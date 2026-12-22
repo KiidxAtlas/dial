@@ -28,7 +28,5 @@ pub mod fuzzy;
 pub mod json_carrier;
 pub mod notebook;
 pub mod patch;
-pub mod sloppy;
-pub mod store;
 pub mod text;
 pub mod write_prefixes;

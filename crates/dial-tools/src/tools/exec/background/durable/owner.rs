@@ -1059,6 +1059,14 @@ fn run_owner(launch: Launch) -> Result<()> {
         .start(&ws, &launch.args, None, &cancel)
         .map_err(anyhow::Error::msg)?;
     ensure!(!started.is_error, "command was refused: {}", started.text);
+    // The owner's private table holds exactly one launch. The initial client request is
+    // a list, not a read: link it to later snapshots without consuming output.
+    let instance = bg
+        .table()
+        .procs
+        .first()
+        .context("missing durable job")?
+        .instance;
     let launch_context = started
         .execution
         .shell_launch
@@ -1107,7 +1115,10 @@ fn run_owner(launch: Launch) -> Result<()> {
                         );
                     }
                     let output = match action {
-                        Some("list") => bg.list().with_shell_launch(launch_context.clone()),
+                        Some("list") => super::super::super::execution::with_instance(
+                            bg.list().with_shell_launch(launch_context.clone()),
+                            instance,
+                        ),
                         Some("output" | "admin_log") => snapshot(&bg, &ws)?,
                         Some("kill" | "admin_stop") => {
                             let (output, stopped) = stop(&bg, &ws, "durable job killed")?;

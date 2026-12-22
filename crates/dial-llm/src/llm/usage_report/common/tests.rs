@@ -30,6 +30,11 @@ fn zoned_contract_requires_an_offset_and_non_negative_instant() {
         parse_iso_ms("2026-05-01T02:00:00+02:00"),
         Some(1_777_593_600_000)
     );
+    assert_eq!(
+        parse_iso_ms("2026-01-01T00:00:00.500+01:00"),
+        Some(1_767_222_000_500)
+    );
+    assert_eq!(parse_iso_ms("not a date"), None);
     assert_eq!(parse_iso_ms("2026-01-01T00:00:00"), None);
     assert_eq!(parse_iso_ms("1970-01-02"), None);
     assert_eq!(parse_iso_ms("1969-12-31T23:59:59Z"), None);

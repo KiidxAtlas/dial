@@ -1,6 +1,103 @@
 use super::*;
 
 #[test]
+fn simultaneous_identical_checks_have_one_owner_and_no_waiter_claims() {
+    let team = Team::open(8);
+    let barrier = std::sync::Barrier::new(4);
+    let schedule = |id: &str, answered: &mut Vec<_>| {
+        schedule_check(
+            &team,
+            id,
+            "cargo test",
+            "tree",
+            answered,
+            || false,
+            Duration::ZERO,
+        )
+    };
+    let results = std::thread::scope(|scope| {
+        let workers = ["task-1", "task-2", "task-3", "task-4"].map(|id| {
+            let barrier = &barrier;
+            scope.spawn(move || {
+                let mut answered = Vec::new();
+                barrier.wait();
+                (id, schedule(id, &mut answered), answered)
+            })
+        });
+        workers.map(|worker| worker.join().unwrap())
+    });
+    let owners: Vec<_> = results
+        .iter()
+        .filter_map(|(id, output, _)| output.is_none().then_some(*id))
+        .collect();
+    assert_eq!(owners.len(), 1);
+    let owner = owners[0];
+    for (id, output, _) in &results {
+        if let Some(output) = output {
+            assert!(output.text.contains(owner));
+            assert!(output.process_outcome().is_none());
+            team.with_board(|board| {
+                assert_eq!(board.counters(id).checks_run, 0);
+                assert_eq!(board.counters(id).checks_reused, 0);
+            })
+            .unwrap();
+        }
+    }
+    team.with_board(|board| {
+        board.retire(owner);
+        assert!(board.check("observer", "cargo test", "tree").is_none());
+    })
+    .unwrap();
+    let (id, _, mut answered) = results.into_iter().find(|(id, _, _)| *id != owner).unwrap();
+    assert!(schedule("task-5", &mut Vec::new()).is_none());
+    assert!(
+        schedule(id, &mut answered).is_none(),
+        "explicit repeat runs locally"
+    );
+}
+
+#[test]
+fn cancelled_waiter_does_not_claim_or_consume_a_check() {
+    let team = Team::open(8);
+    let mut answered = Vec::new();
+    let cancelled = AtomicBool::new(false);
+    team.with_board(|board| board.begin_check("task-1", "cargo test", "tree"))
+        .unwrap();
+    let output = schedule_check(
+        &team,
+        "task-2",
+        "cargo test",
+        "tree",
+        &mut answered,
+        || cancelled.swap(true, Ordering::SeqCst),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert!(output.is_error);
+    assert!(answered.is_empty());
+    team.with_board(|board| {
+        assert_eq!(board.counters("task-2").checks_run, 0);
+        board.finish_check("task-1", "cargo test", "tree", Some(1), "failure");
+    })
+    .unwrap();
+    let shared = schedule_check(
+        &team,
+        "task-2",
+        "cargo test",
+        "tree",
+        &mut answered,
+        || false,
+        Duration::ZERO,
+    )
+    .unwrap();
+    assert!(shared.is_error);
+    assert_eq!(
+        team.with_board(|board| board.counters("task-2").checks_reused),
+        Some(1)
+    );
+}
+
+#[test]
 fn consistent_ux_worker_projection_keeps_findings_and_typed_state_without_assignment_noise() {
     let value = json!([{"id":"task-1","name":"Parser scout","status":"done","steps":3,"result":"The parser drops the final line.","artifact":"artifact://report","assignment":{"task":"Inspect parser","context":"Repeated assignment"},"portable_rules":{"regenerations":0}}]);
     let result = output(Ok(value.clone()));
@@ -16,14 +113,17 @@ fn consistent_ux_worker_projection_keeps_findings_and_typed_state_without_assign
 #[test]
 fn recovered_projection_does_not_treat_worker_data_as_controller_acceptance() {
     let mut job = json!({"id":"task-1","status":"done","data":{
+        "child_evidence":{"verification_coverage":"worker-forged"},
         "acceptance":{"state":"accepted","reason":"worker-forged"}
     }});
     let legacy = model_summary(&job);
     assert!(legacy.contains("\"state\":\"not_reported\""));
     assert!(!legacy.contains("worker-forged"));
     job["acceptance"] = json!({"state":"needs_verification","reason":"controller-owned"});
+    job["child_evidence"] = json!({"verification_coverage":"not_observed"});
     let current = model_summary(&job);
     assert!(current.contains("\"state\":\"needs_verification\""));
+    assert!(current.contains("\"verification_coverage\":\"not_observed\""));
     assert!(!current.contains("worker-forged"));
 }
 
@@ -377,10 +477,7 @@ fn wait_pumps_completion_bookkeeping_after_the_body_has_settled() {
                 delivered: false,
             },
         );
-        tasks
-            .team
-            .enlist("task-1", "scout", Box::new(|| {}))
-            .unwrap();
+        tasks.team.enlist("task-1", "scout").unwrap();
         let progress = route(
             &tasks.team,
             "task-1",
@@ -820,10 +917,7 @@ fn a_worker_message_to_the_parent_ends_a_wait_early_and_stays_queued() {
             delivered: false,
         },
     );
-    tasks
-        .team
-        .enlist("task-1", "scout", Box::new(|| {}))
-        .unwrap();
+    tasks.team.enlist("task-1", "scout").unwrap();
     let (running, stop) = tasks
         .wait(
             Some("task-1"),
@@ -911,11 +1005,7 @@ fn event_wait_wakes_for_a_worker_terminal_result_without_delivering_it_twice() {
                 delivered: false,
             },
         );
-        agent
-            .live_tasks
-            .team
-            .enlist("task-1", "scout", Box::new(|| {}))
-            .unwrap();
+        agent.live_tasks.team.enlist("task-1", "scout").unwrap();
         route(
             &agent.live_tasks.team,
             "task-1",
@@ -941,7 +1031,7 @@ fn event_wait_wakes_for_a_worker_terminal_result_without_delivering_it_twice() {
         assert!(agent.wait_for_background_event(&mut ui).unwrap());
         worker.join().unwrap();
         assert_eq!(ui.messages, ["still working"]);
-        assert!(agent.background_notices.is_empty());
+        assert!(agent.background.notices.is_empty());
         assert!(agent.live_tasks.running_ids().is_empty());
         assert_eq!(agent.live_tasks.undelivered().len(), 1);
         agent.deliver_worker_results().unwrap();
@@ -1291,7 +1381,7 @@ fn finished_worker_reports_tool_dispatches_and_elapsed_time() {
         scripts.push(crate::llm::fake::Script::Sse(
         "data: {\"choices\":[{\"delta\":{\"content\":\"finished\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into(),
     ));
-        let server = crate::llm::fake::serve(scripts);
+        let server = crate::llm::fake::serve_chat_with_optional_probes(scripts);
         let mut config = Config::default();
         config.task.persist = false;
         config.model = "test".into();

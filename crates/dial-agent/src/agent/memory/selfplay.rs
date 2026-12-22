@@ -45,7 +45,7 @@ pub fn check_case_measured(
     prompt: &str,
     files: &BTreeMap<String, String>,
     check: &Check,
-) -> Result<crate::learn::workflow::CaseMeasurement> {
+) -> Result<crate::learn::measure::CaseMeasurement> {
     ensure!(
         !prompt.trim().is_empty() && prompt.len() <= 65536,
         "prompt must be 1..65536 bytes"
@@ -71,7 +71,7 @@ pub fn check_case_measured(
         Err(error) if format!("{error:#}").contains(BUDGET_MSG) => false,
         Err(error) => return Err(error),
     };
-    Ok(crate::learn::workflow::CaseMeasurement { passed, metrics })
+    Ok(crate::learn::measure::CaseMeasurement { passed, metrics })
 }
 
 /// Self-play: like `check_case`, but the trajectory is recorded (domain `selfplay:<family>`) with the
@@ -81,9 +81,9 @@ pub fn selfplay_run(
     config: &Config,
     store: &Store,
     version: &Version,
-    task: &crate::learn::curriculum::Task,
+    task: &crate::learn::verify::Task,
 ) -> Result<bool> {
-    let crate::learn::curriculum::Task {
+    let crate::learn::verify::Task {
         family,
         prompt,
         files,
@@ -129,7 +129,7 @@ pub fn selfplay_run(
             if !completed || attempt == 1 {
                 return Ok(false);
             }
-            crate::learn::auto::check_stop(config)?;
+            crate::learn::control::check_stop(config)?;
             // This feedback is confined to training cases. Gate cases are never repaired or logged.
             input = "The independent training-task verifier rejected the result. Revisit the original requirements, inspect the smallest relevant implementation, and correct the behavior. Preserve tests and requirements. Change your approach instead of repeating the failed attempt, and run relevant checks before finishing.".into();
         }

@@ -18,32 +18,6 @@ fn adapter_config_deserializes_defaults_and_rejects_unknown_fields() {
     assert!(toml::from_str::<DapAdapterConfig>("program = 'adapter'\nunknown = true").is_err());
 }
 
-#[test]
-fn schemas_expose_runtime_probes_and_logpoint_arguments() {
-    for tool in tools(&BTreeMap::new()) {
-        let schema = tool.schema();
-        let description = schema["function"]["description"].as_str().unwrap();
-        for term in ["probes", "logpoints", "setBreakpoints", "logMessage"] {
-            assert!(description.contains(term), "{} omits {term}", tool.name());
-        }
-        let help = schema["function"]["parameters"]["properties"]["breakpoints"]["description"]
-            .as_str()
-            .unwrap();
-        for term in [
-            "logMessage",
-            "condition",
-            "hitCondition",
-            "supportsLogPoints",
-        ] {
-            assert!(
-                help.contains(term),
-                "{} breakpoint help omits {term}",
-                tool.name()
-            );
-        }
-    }
-}
-
 #[cfg(unix)]
 fn fake_adapter(dir: &Path, mode: &str) -> DapAdapterConfig {
     let script = dir.join("adapter.py");

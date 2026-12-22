@@ -162,7 +162,10 @@ mod unix {
 
     /// Notifies waiters when `pid` exits. It waits with `WNOWAIT`, so the zombie is left for the
     /// owner to reap and its PID stays reserved. Must be called while the child is still unreaped.
-    pub(in crate::tools::exec::background) fn watch_exit(pid: u32) {
+    pub(in crate::tools::exec::background) fn on_exit(
+        pid: u32,
+        finish: impl FnOnce() + Send + 'static,
+    ) {
         // A failed spawn drops the closure; output and refresh paths still notify on exit.
         let _ = std::thread::Builder::new()
             .name("dial-bg-exit".into())
@@ -182,7 +185,11 @@ mod unix {
                             libc::WEXITED | libc::WNOWAIT,
                         )
                     };
-                    if rc == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    if rc == 0 {
+                        finish();
+                        break;
+                    }
+                    if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
                         break;
                     }
                 }
@@ -202,7 +209,10 @@ mod windows {
 
     /// Notifies waiters when `pid` exits. The handle is opened here, while the child is still
     /// unreaped, so the PID cannot have been reused; the thread only waits on that handle.
-    pub(in crate::tools::exec::background) fn watch_exit(pid: u32) {
+    pub(in crate::tools::exec::background) fn on_exit(
+        pid: u32,
+        finish: impl FnOnce() + Send + 'static,
+    ) {
         // SAFETY: OpenProcess takes scalar arguments, requests only SYNCHRONIZE with
         // inheritance disabled, and its failure/null result is checked before adoption.
         let raw = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
@@ -215,13 +225,19 @@ mod windows {
             .name("dial-bg-exit".into())
             .spawn(move || {
                 // SAFETY: `owned` stays alive for the whole call.
-                unsafe { WaitForSingleObject(owned.as_raw_handle() as HANDLE, INFINITE) };
+                if unsafe { WaitForSingleObject(owned.as_raw_handle() as HANDLE, INFINITE) } == 0 {
+                    finish();
+                }
                 notify();
             });
     }
 }
 
 #[cfg(unix)]
-pub(super) use unix::{Waker, watch_exit};
+pub(super) use unix::{Waker, on_exit};
 #[cfg(windows)]
-pub(super) use windows::watch_exit;
+pub(super) use windows::on_exit;
+
+pub(super) fn watch_exit(pid: u32) {
+    on_exit(pid, || {});
+}

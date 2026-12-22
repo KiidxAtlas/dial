@@ -33,12 +33,7 @@ impl Agent<'_> {
             .collect::<Vec<_>>();
         let plan_limits = self.related_test_plan(&paths).limits;
         let configured = &self.config.verification;
-        let coverage = crate::agent::verify::requirements::snapshot(
-            configured,
-            &self.step_checks.evidence,
-            revision,
-            &self.step_checks.visual,
-        );
+        let coverage = self.requirement_coverage();
         // Include configured checks even before any changed path selects their extension filter.
         // Keep name/command pairs distinct: ambiguous configuration is not a valid mapping.
         let mut checks: Vec<_> = configured

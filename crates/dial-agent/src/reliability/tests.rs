@@ -1,31 +1,5 @@
 use super::*;
 use crate::llm::reliability::{constrain_openai, omit_optional_nulls, strict_parameters};
-#[test]
-fn renders_edit_verification_progress() {
-    let rendered = render(&json!({
-        "enabled":true,
-        "session":{
-            "stats":{},
-            "edit_loop":{
-                "phase":"checks_passed_diff_surfaced_review_pending",
-                "mutations":2,
-                "checked_mutations":2,
-                "diff_surfaced_mutations":1,
-                "failed_checks":["related Rust tests: api::parser::tests::"],
-                "uncheckpointed_shell_commands":1,
-                "disclosed_shell_commands":0,
-                "uncheckpointed_extension_calls":2,
-                "disclosed_extension_calls":1,
-                "uncheckpointed_extension_tools":["mcp__fixture"]
-            }
-        }
-    }));
-    assert!(rendered.contains(
-        "Edit loop: checks_passed_diff_surfaced_review_pending · 2 edits · 2 checked · 1 diffs surfaced · 1 shell commands (0 disclosed) · 2 extension calls (1 disclosed)"
-    ));
-    assert!(rendered.contains("Failed focused checks: related Rust tests: api::parser::tests::"));
-    assert!(rendered.contains("Uncheckpointed extension tools: mcp__fixture"));
-}
 
 #[test]
 fn capability_deadline_aborts_incomplete_reply_without_scoring_it() {
@@ -217,7 +191,7 @@ fn measurement_is_bound_to_model_backend_and_edit_contract() {
         ..Default::default()
     };
     config.edit.mode = EditMode::Replace;
-    let data = json!({"version":1,"measured_at":crate::learn::improve::now(),"binding":binding(&config),"batch_passed":false});
+    let data = json!({"version":1,"measured_at":crate::learn::control::now(),"binding":binding(&config),"batch_passed":false});
     std::fs::write(
         root.path().join("reliability.json"),
         serde_json::to_vec(&data).unwrap(),
@@ -291,7 +265,7 @@ fn binding_changes_with_context_window_and_sampling() {
         state_dir: root.path().into(),
         ..Default::default()
     };
-    let data = json!({"version":1,"measured_at":crate::learn::improve::now(),"binding":binding(&config),"batch_passed":true,"passed":7,"total":7});
+    let data = json!({"version":1,"measured_at":crate::learn::control::now(),"binding":binding(&config),"batch_passed":true,"passed":7,"total":7});
     std::fs::write(
         root.path().join("reliability.json"),
         serde_json::to_vec(&data).unwrap(),
@@ -338,7 +312,7 @@ fn live_report_reads_only_the_session_snapshot() {
         ..Default::default()
     };
     // A saved record that a live report must not read.
-    let saved = json!({"version":1,"measured_at":crate::learn::improve::now(),"binding":binding(&config),"batch_passed":true,"passed":9,"total":9});
+    let saved = json!({"version":1,"measured_at":crate::learn::control::now(),"binding":binding(&config),"batch_passed":true,"passed":9,"total":9});
     std::fs::write(
         root.path().join("reliability.json"),
         serde_json::to_vec(&saved).unwrap(),

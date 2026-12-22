@@ -2,7 +2,6 @@
 use super::*;
 pub(super) static COMPACTION: &[SettingDef] = &[
     field!(
-        "compaction.enabled",
         compaction.enabled,
         MO,
         "Compaction",
@@ -11,7 +10,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.strategy",
         compaction.strategy,
         MO,
         "Compaction",
@@ -20,7 +18,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Enum(COMPACTION_STRATEGY),
     ),
     field!(
-        "compaction.method_order",
         compaction.method_order,
         MO,
         "Compaction",
@@ -29,59 +26,38 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::StringList,
     ),
     field!(
-        "compaction.threshold_percent",
         compaction.threshold_percent,
         MO,
         "Compaction",
         "Percentage trigger",
         "Auto uses the planning window minus reserve (normally 85%); windows up to 65536 tokens use 80% of that usable window. A percentage replaces that trigger; model and exact-agent policies may override it.",
-        Kind::AutoFloat {
-            min: 0.000001,
-            max: 100.0,
-            step: 5.0
-        },
+        numeric!(AutoFloat, 0.000001..=100.0, step = 5.0),
     ),
     field!(
-        "compaction.threshold_tokens",
         compaction.threshold_tokens,
         MO,
         "Compaction",
         "Fixed token trigger",
         "Auto uses the derived policy. A positive integer is the exact trigger, clamped to the actual model capacity.",
-        Kind::AutoInt {
-            min: 1,
-            max: 9_007_199_254_740_991,
-            step: 1024
-        },
+        numeric!(AutoInt, 1..=9_007_199_254_740_991, step = 1024),
     ),
     field!(
-        "compaction.reserve_tokens",
         compaction.reserve_tokens,
         MO,
         "Compaction",
         "Budget reserve",
         "Auto preserves the default reserve policy. Explicit reserves and the actual next output limit are bounded by the model window.",
-        Kind::AutoInt {
-            min: 1,
-            max: u32::MAX as i64,
-            step: 1024
-        },
+        numeric!(AutoInt, 1..=u32::MAX as i64, step = 1024),
     ),
     field!(
-        "compaction.keep_recent_tokens",
         compaction.keep_recent_tokens,
         MO,
         "Compaction",
         "Recent history tokens",
         "Retain newest complete assistant/tool groups within the effective budget. Never split calls from their results. The default 20000 scales with the window (smaller on small windows, 10% of large ones); any other value is used as set.",
-        Kind::Int {
-            min: 0,
-            max: u32::MAX as i64,
-            step: 1024
-        },
+        numeric!(Int, 0..=u32::MAX as i64, step = 1024),
     ),
     field!(
-        "compaction.mid_turn_enabled",
         compaction.mid_turn_enabled,
         MO,
         "Compaction",
@@ -90,7 +66,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.auto_continue",
         compaction.auto_continue,
         MO,
         "Compaction",
@@ -99,7 +74,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.model_thresholds_enabled",
         compaction.model_thresholds_enabled,
         MO,
         "Compaction",
@@ -108,7 +82,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.model_thresholds",
         compaction.model_thresholds,
         MO,
         "Compaction",
@@ -117,7 +90,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Table,
     ),
     field!(
-        "compaction.agent_threshold_overrides",
         compaction.agent_threshold_overrides,
         MO,
         "Compaction",
@@ -126,7 +98,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Table,
     ),
     field!(
-        "compaction.remote_enabled",
         compaction.remote_enabled,
         MO,
         "Compaction",
@@ -135,7 +106,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.remote_endpoint",
         compaction.remote_endpoint,
         MO,
         "Compaction",
@@ -144,7 +114,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Text,
     ),
     field!(
-        "compaction.remote_streaming_v2_enabled",
         compaction.remote_streaming_v2_enabled,
         MO,
         "Compaction",
@@ -153,20 +122,14 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.v2_retained_message_budget",
         compaction.v2_retained_message_budget,
         MO,
         "Compaction",
         "V2 retained user tokens",
         "Maximum retained authored user-token budget for the native V2 route.",
-        Kind::Int {
-            min: 1,
-            max: 64000,
-            step: 1024
-        },
+        numeric!(Int, 1..=64000, step = 1024),
     ),
     field!(
-        "compaction.native_models",
         compaction.native_models,
         MO,
         "Compaction",
@@ -175,7 +138,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Table,
     ),
     field!(
-        "compaction.snapcompact.shape",
         compaction.snapcompact.shape,
         MO,
         "Compaction",
@@ -184,33 +146,22 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Enum(SNAP_SHAPES),
     ),
     field!(
-        "compaction.snapcompact.frame_size",
         compaction.snapcompact.frame_size,
         MO,
         "Compaction",
         "Image frame size",
         "Auto follows the shape and model: 1932 for Claude Opus 4.7+, Fable and Mythos, 2048 for Gemini, otherwise 1568; 5x8 shapes use their native 2576. Explicit values are pixels from 64 to 2576.",
-        Kind::AutoInt {
-            min: 64,
-            max: 2576,
-            step: 1,
-        },
+        numeric!(AutoInt, 64..=2576, step = 1),
     ),
     field!(
-        "compaction.snapcompact.max_edge",
         compaction.snapcompact.max_edge,
         MO,
         "Compaction",
         "Image maximum edge",
         "Auto leaves the frame edge uncapped. An explicit value caps every shape's frame edge in pixels from 64 to 2576.",
-        Kind::AutoInt {
-            min: 64,
-            max: 2576,
-            step: 1,
-        },
+        numeric!(AutoInt, 64..=2576, step = 1),
     ),
     field!(
-        "compaction.snapcompact.image_detail",
         compaction.snapcompact.image_detail,
         MO,
         "Compaction",
@@ -219,7 +170,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Enum(SNAP_IMAGE_DETAIL),
     ),
     field!(
-        "compaction.snapcompact.system_prompt",
         compaction.snapcompact.system_prompt,
         MO,
         "Compaction",
@@ -228,7 +178,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Enum(SNAP_SYSTEM),
     ),
     field!(
-        "compaction.snapcompact.tool_results",
         compaction.snapcompact.tool_results,
         MO,
         "Compaction",
@@ -237,7 +186,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.snapcompact.overlay",
         compaction.snapcompact.overlay,
         MO,
         "Compaction",
@@ -246,7 +194,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.snapcompact_models",
         compaction.snapcompact_models,
         MO,
         "Compaction",
@@ -255,7 +202,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Table,
     ),
     field!(
-        "compaction.async_enabled",
         compaction.async_enabled,
         MO,
         "Compaction",
@@ -264,7 +210,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.idle_enabled",
         compaction.idle_enabled,
         MO,
         "Compaction",
@@ -273,33 +218,22 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.idle_threshold_tokens",
         compaction.idle_threshold_tokens,
         MO,
         "Compaction",
         "Idle token threshold",
         "Only consider idle maintenance above this context size.",
-        Kind::Int {
-            min: 1,
-            max: i64::MAX,
-            step: 1024
-        },
+        numeric!(Int, 1..=i64::MAX, step = 1024),
     ),
     field!(
-        "compaction.idle_timeout_seconds",
         compaction.idle_timeout_seconds,
         MO,
         "Compaction",
         "Idle delay",
         "Required inactivity before idle maintenance; positive seconds.",
-        Kind::Int {
-            min: 1,
-            max: i64::MAX,
-            step: 30
-        },
+        numeric!(Int, 1..=i64::MAX, step = 30),
     ),
     field!(
-        "compaction.handoff_save_to_disk",
         compaction.handoff_save_to_disk,
         MO,
         "Compaction",
@@ -308,7 +242,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.supersede_reads",
         compaction.supersede_reads,
         MO,
         "Compaction",
@@ -317,7 +250,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.drop_useless",
         compaction.drop_useless,
         MO,
         "Compaction",
@@ -326,7 +258,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.experimental_context_management",
         compaction.experimental_context_management,
         MO,
         "Compaction",
@@ -335,7 +266,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.summary_instructions",
         compaction.summary_instructions,
         MO,
         "Compaction",
@@ -344,7 +274,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Text,
     ),
     field!(
-        "compaction.promotion.enabled",
         compaction.promotion.enabled,
         MO,
         "Compaction",
@@ -353,7 +282,6 @@ pub(super) static COMPACTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "compaction.promotion.targets",
         compaction.promotion.targets,
         MO,
         "Compaction",
@@ -364,17 +292,12 @@ pub(super) static COMPACTION: &[SettingDef] = &[
 ];
 
 pub(super) static ARGUMENT_PROJECTION: &[SettingDef] = &[field!(
-    "compaction.argument_projection_tokens",
     compaction.argument_projection_tokens,
     MO,
     "Compaction",
     "Settled argument projection",
     "Opt-in raw-history token interval for replacing large settled plain-history argument bodies with retained artifact references. Preserves native replay and failed/pending calls. Batches cache-invalidating changes; 0 disables it. Not enabled by default or counted as a benchmark gain.",
-    Kind::Int {
-        min: 0,
-        max: 2000000,
-        step: 8192
-    },
+    numeric!(Int, 0..=2000000, step = 8192),
     true
 )];
 

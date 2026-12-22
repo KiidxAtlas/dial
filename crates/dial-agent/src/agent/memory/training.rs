@@ -53,7 +53,6 @@ impl Capture {
     /// Keep each exact wire schema list once; descriptions can change without changing a tool
     /// contract, so its complete wire hash is the lossless reference identity.
     fn retained_payload(&self) -> Value {
-        use sha2::{Digest, Sha256};
         let mut tools = serde_json::Map::new();
         let examples: Vec<_> = self
             .examples
@@ -64,7 +63,7 @@ impl Capture {
                     .as_object_mut()
                     .and_then(|item| item.remove("tools"))
                 {
-                    let key = crate::hex(&Sha256::digest(schema.to_string().as_bytes()));
+                    let key = dial_core::sha256_hex(schema.to_string().as_bytes());
                     tools.entry(key.clone()).or_insert(schema);
                     example["tools_ref"] = json!(key);
                 }

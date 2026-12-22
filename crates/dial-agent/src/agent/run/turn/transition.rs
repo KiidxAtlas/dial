@@ -48,6 +48,7 @@ impl TurnState<'_> {
             turn_started: _,
             budget: _,
             iteration: _,
+            schema_retries: _,
             rule_root: _,
             rule_catalog: _,
             rule_regenerations: _,
@@ -94,7 +95,6 @@ impl TurnState<'_> {
             rejected_edit_previews,
             reasoning_budget,
             todo_recovery,
-            solo_todo_noted,
             notices,
             // Turn-wide: steering or a resumed round cannot reopen the reminder budget.
             exploration_reminders: _,
@@ -110,7 +110,6 @@ impl TurnState<'_> {
             stall,
             edit_churn,
             completion_candidate,
-            artifact_decision_due,
             deferred_receipt,
             capability_search,
             enrichment_epoch,
@@ -120,7 +119,6 @@ impl TurnState<'_> {
         if steering {
             // A new instruction is a new task: its advice and reviews start over.
             *enrichment_epoch = enrichment_epoch.wrapping_add(1);
-            *solo_todo_noted = false;
             *coach_turn = Default::default();
             *review_stalled_round = false;
             *review_restart_evidence = None;
@@ -129,7 +127,6 @@ impl TurnState<'_> {
             // The rejected or replaced answer's completion attempt and recovery rounds end. A
             // resumed round keeps the advice already delivered and the coach's repair history.
             *completion_candidate = None;
-            *artifact_decision_due = false;
             *deferred_receipt = None;
             *capability_search = Default::default();
             *pending = None;

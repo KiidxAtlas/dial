@@ -108,14 +108,13 @@ impl<'a> Advisory<'a> {
     fn attach(&self, output: &mut ToolOutput) {
         // Each native record is bounded; producer values (including colliding keys) stay intact.
         // Existing array entries are opaque data, never treated as trusted recovery decisions.
-        let bounded = |text: &str, max: usize| text.chars().take(max).collect::<String>();
         let record = json!({
             "advisory_only": self.advisory_only,
-            "category": bounded(self.category, 128),
-            "source_call_id": bounded(self.source_call_id, 256),
+            "category": dial_core::text::take_chars(self.category, 128),
+            "source_call_id": dial_core::text::take_chars(self.source_call_id, 256),
             "evidence_ref": self.evidence_ref,
             "recovery": output.recovery(),
-            "required_observation": bounded(self.required_observation, 2048),
+            "required_observation": dial_core::text::take_chars(self.required_observation, 2048),
             "candidates": self.candidates.iter().take(3).collect::<Vec<_>>(),
         });
         let data = output.data.get_or_insert_with(|| json!({}));
@@ -254,10 +253,6 @@ pub fn user_failure_text(error: &anyhow::Error) -> String {
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_provider_failure(error: anyhow::Error) -> anyhow::Error {
     error.context(PROVIDER_RECOVERY)
-}
-
-pub(in crate::agent) fn provider_failure(error: &anyhow::Error) -> String {
-    format!("{error:#}\n{PROVIDER_RECOVERY}")
 }
 
 /// Classification for a call the controller refused against the offered contract before
@@ -428,10 +423,9 @@ pub(in crate::agent) fn offered_eval_language(
     if capability != Some(Capability::Offered) {
         return None;
     }
-    let languages = crate::tools::exec::eval::installed_languages(workspace, config);
-    ["py", "js"]
+    crate::tools::exec::eval::installed_languages(workspace, config)
         .into_iter()
-        .find(|lang| languages.contains(lang))
+        .next()
 }
 
 /// A completed shell command whose program is missing (exit 127 "command not found").
@@ -502,7 +496,6 @@ pub(in crate::agent) fn obstacle(
     call: &ToolCall,
     output: &ToolOutput,
 ) -> Option<([u8; 32], &'static str)> {
-    use sha2::{Digest, Sha256};
     let args = &call.arguments;
     let (subject, pivot) = match call.name.as_str() {
         "bash" => {
@@ -539,6 +532,12 @@ pub(in crate::agent) fn obstacle(
         }
         _ => return None,
     };
+    Some((obstacle_key(call, &subject), pivot))
+}
+
+fn obstacle_key(call: &ToolCall, subject: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let args = &call.arguments;
     let scope = json!([
         call.name,
         args["cwd"],
@@ -546,7 +545,92 @@ pub(in crate::agent) fn obstacle(
         args["language"],
         subject
     ]);
-    Some((Sha256::digest(scope.to_string()).into(), pivot))
+    Sha256::digest(scope.to_string()).into()
+}
+
+/// A pipeline can exit zero even when the installer failed. Remember only the last
+/// install subject outside retry barriers; never treat a pipeline as a failed call.
+#[derive(Default)]
+pub(in crate::agent) struct InstallAttempts {
+    last: Option<[u8; 32]>,
+    advised: bool,
+}
+
+impl InstallAttempts {
+    pub(in crate::agent) fn observe(
+        &mut self,
+        call: &ToolCall,
+        output: &ToolOutput,
+    ) -> Option<String> {
+        if call.name != "bash" {
+            return None;
+        }
+        let process = output.execution.process.as_ref()?;
+        let command = call.arguments["command"].as_str()?;
+        let piped = command.contains('|');
+        match ToolStatus::from_output(output) {
+            ToolStatus::Error if process.completed_failure() => {}
+            ToolStatus::Ok
+                if process.started
+                    && process.exit_code == Some(0)
+                    && process.output_complete
+                    && !process.cancelled
+                    && !process.timed_out
+                    && process.signal.is_none() => {}
+            _ => return None,
+        }
+        let subject = install_subject(command)?;
+        if !piped && process.exit_code == Some(0) {
+            *self = Self::default();
+            return None;
+        }
+        let key = obstacle_key(call, &subject);
+        if self.last.replace(key) != Some(key) {
+            self.advised = false;
+            return piped.then(|| {
+                recovery_notice(
+                    "install_status",
+                    "Pipeline status may hide an installer failure. Verify availability in the consuming runtime before relying on the dependency.",
+                )
+            });
+        }
+        if self.advised {
+            return None;
+        }
+        self.advised = true;
+        Some(recovery_notice(
+            "repeated_install",
+            "Repeated dependency install: a pipeline can mask failure. Verify availability; if still missing, switch to existing tools or the standard library instead of retrying in another directory. Report any required check left unverified.",
+        ))
+    }
+}
+
+/// Match simple installer invocations by first package, not target or output filter.
+fn install_subject(command: &str) -> Option<String> {
+    let mut words = shlex::Shlex::new(command.split('|').next()?);
+    let launcher = words.find(|word| !word.contains('='))?;
+    let manager = match launcher.rsplit('/').next()? {
+        "pip" | "pip3" => "pip",
+        "python" | "python3" if words.next()?.as_str() == "-m" && words.next()? == "pip" => "pip",
+        "uv" if words.next()? == "pip" => "pip",
+        "npm" | "pnpm" => "npm",
+        _ => return None,
+    };
+    match words.next()?.as_str() {
+        "install" => {}
+        "i" | "add" if manager == "npm" => {}
+        _ => return None,
+    }
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "-t" | "--target" | "--prefix" | "--cache-dir" | "--index-url" | "-i" => {
+                words.next()?;
+            }
+            _ if word.starts_with('-') => continue,
+            _ => return Some(format!("{manager}:{word}")),
+        }
+    }
+    None
 }
 
 /// Command-shape facts a model routinely misreads, for `bash`, `browser` and `eval` results: a
@@ -568,7 +652,7 @@ pub(in crate::agent) fn command_shape_hint(call: &ToolCall, output: &ToolOutput)
         {
             return Some(notice(
                 "eval_module",
-                "Cells are scripts. For Python imports set language=py; for Node use await import('node:…'), not a static import. Embedded JS supports require('fs') and require('path') only.".into(),
+                "Cells are scripts. For Node use await import('node:…'), not a static import. Embedded JS supports require('fs') and require('path') only.".into(),
             ));
         }
         return (output.is_error && eval_spawn_denied(&output.text))
@@ -679,7 +763,7 @@ pub(in crate::agent) fn directory_request_unavailable(
     (!approvable
         && output
             .text
-            .contains("outside the workspace; call `ask` action=directory"))
+            .contains(crate::tools::Workspace::OUTSIDE_WORKSPACE_ASK_HINT))
     .then_some(policy::DIRECTORY_REQUEST_UNAVAILABLE)
     .map(str::to_owned)
 }

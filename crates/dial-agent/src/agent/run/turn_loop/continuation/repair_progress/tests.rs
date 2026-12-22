@@ -5,45 +5,59 @@ fn fingerprint(text: &str, revision: [u64; 3], inputs: Vec<Option<u8>>) -> Finge
 }
 
 #[test]
-fn same_diagnosis_with_unchanged_declared_inputs_is_a_stall() {
-    let before = fingerprint("test failed: a", [1, 0, 0], vec![Some(7)]);
-    let after = fingerprint("test failed: a", [1, 0, 0], vec![Some(7)]);
-    assert!(before.repeats(&after));
-}
-
-#[test]
-fn a_no_op_or_reverted_edit_is_still_a_stall_when_every_input_is_declared() {
-    // The effect epoch moved, but the declared inputs read the same bytes afterwards.
-    let before = fingerprint("test failed: a", [1, 0, 0], vec![Some(7)]);
-    let after = fingerprint("test failed: a", [2, 0, 0], vec![Some(7)]);
-    assert!(before.repeats(&after));
-}
-
-#[test]
-fn a_changed_declared_input_allows_another_round() {
-    let before = fingerprint("test failed: a", [1, 0, 0], vec![Some(7)]);
-    let after = fingerprint("test failed: a", [2, 0, 0], vec![Some(8)]);
-    assert!(!before.repeats(&after));
-}
-
-#[test]
-fn undeclared_inputs_fall_back_to_the_effect_epoch() {
-    let base = fingerprint("test failed: a", [1, 0, 0], vec![None]);
-    assert!(base.repeats(&fingerprint("test failed: a", [1, 0, 0], vec![None])));
-    assert!(!base.repeats(&fingerprint("test failed: a", [2, 0, 0], vec![None])));
-    let no_checks = fingerprint("test failed: a", [1, 0, 0], Vec::new());
-    assert!(!no_checks.repeats(&fingerprint("test failed: a", [2, 0, 0], Vec::new())));
-}
-
-#[test]
-fn a_different_diagnosis_or_check_set_allows_another_round() {
-    let base = fingerprint("test failed: a", [1, 0, 0], vec![Some(7)]);
-    assert!(!base.repeats(&fingerprint("test failed: b", [1, 0, 0], vec![Some(7)])));
-    assert!(!base.repeats(&fingerprint(
-        "test failed: a",
-        [1, 0, 0],
-        vec![Some(7), Some(7)]
-    )));
+fn a_repair_stalls_only_when_nothing_a_rerun_reads_moved() {
+    let declared = || vec![Some(7)];
+    // Every case starts at effect epoch 1 with the diagnosis "a".
+    for (label, before, diagnosis, epoch, after, stalled) in [
+        ("nothing moved", declared(), "a", 1, declared(), true),
+        // The effect epoch moved, but the declared inputs read the same bytes afterwards.
+        (
+            "no-op or reverted edit",
+            declared(),
+            "a",
+            2,
+            declared(),
+            true,
+        ),
+        (
+            "changed declared input",
+            declared(),
+            "a",
+            2,
+            vec![Some(8)],
+            false,
+        ),
+        (
+            "undeclared input, same epoch",
+            vec![None],
+            "a",
+            1,
+            vec![None],
+            true,
+        ),
+        (
+            "undeclared input, later epoch",
+            vec![None],
+            "a",
+            2,
+            vec![None],
+            false,
+        ),
+        ("no checks, later epoch", vec![], "a", 2, vec![], false),
+        ("different diagnosis", declared(), "b", 1, declared(), false),
+        (
+            "different check set",
+            declared(),
+            "a",
+            1,
+            vec![Some(7), Some(7)],
+            false,
+        ),
+    ] {
+        let before = fingerprint("test failed: a", [1, 0, 0], before);
+        let after = fingerprint(&format!("test failed: {diagnosis}"), [epoch, 0, 0], after);
+        assert_eq!(before.repeats(&after), stalled, "{label}");
+    }
 }
 
 #[test]

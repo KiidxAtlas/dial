@@ -102,14 +102,6 @@ fn malformed_payloads_are_errors() {
 }
 
 #[test]
-fn iso_timestamps_parse_with_fraction_and_offset() {
-    assert_eq!(parse_iso_ms("2026-05-01T00:00:00Z"), Some(NOW));
-    assert_eq!(parse_iso_ms("2026-05-01T00:00:00.000Z"), Some(NOW));
-    assert_eq!(parse_iso_ms("2026-05-01T02:00:00+02:00"), Some(NOW));
-    assert_eq!(parse_iso_ms("not a date"), None);
-}
-
-#[test]
 fn fetch_without_stored_grant_is_none() {
     let dir = tempfile::tempdir().unwrap();
     let cancel = Arc::new(AtomicBool::new(false));

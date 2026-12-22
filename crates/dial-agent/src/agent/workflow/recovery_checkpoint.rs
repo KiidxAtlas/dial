@@ -181,10 +181,18 @@ impl RecoveryCheckpoint {
             (Some(advice), Some(escalation)) => Some(format!("{advice}\n{escalation}")),
             (advice, _) => advice,
         };
+        // A search has no reliable pre-dispatch source version. Compare its next result
+        // after execution rather than hiding new matches behind a stale retry barrier.
+        if duplicate.is_some()
+            && (call.name == "ast_search"
+                || crate::tools::surface::families::is_file_search(&call.name))
+        {
+            return (duplicate, None, None);
+        }
         if duplicate.is_some() && !output.is_error {
             self.cached_observations.insert(
                 key,
-                crate::agent::workflow::investigation::observation_key(call, &output.text),
+                crate::agent::workflow::investigation::result_key(call, output),
             );
         }
         let repeat = if duplicate.is_some() {

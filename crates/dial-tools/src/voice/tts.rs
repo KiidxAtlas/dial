@@ -202,6 +202,7 @@ fn piper_command(program: &Path, env: &VoiceEnv) -> Result<CommandSpec> {
 }
 
 pub(crate) mod kokoro;
+mod lead_in;
 mod streaming;
 use streaming::OpenAiStream;
 pub(super) use streaming::Piper;
@@ -337,14 +338,26 @@ impl Audio {
         if cancel.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(());
         }
+        let (_playing, lead_in) = lead_in::begin(env.voice.tts.lead_in_ms);
         match self.0 {
-            AudioSource::Stream(stream) => stream.play(cancel, envelope),
+            AudioSource::Stream(stream) => stream.play(cancel, envelope, lead_in),
             AudioSource::File {
                 _temp,
                 path,
                 #[cfg(windows)]
                 native_wav,
             } => {
+                // Best effort: a player that cannot play the silence reports its error on the
+                // clip itself. Echo matching starts with the clip, not the silence.
+                if let Ok(Some(silence)) = lead_in::silent_wav(_temp.path(), lead_in) {
+                    let _ = play_file(
+                        env,
+                        &silence,
+                        #[cfg(windows)]
+                        true,
+                        cancel,
+                    );
+                }
                 if let Some(envelope) = envelope {
                     envelope.start_reference(std::time::Instant::now());
                 }

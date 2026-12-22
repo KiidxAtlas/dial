@@ -14,7 +14,7 @@ use windows_sys::Win32::{
     Storage::FileSystem::{ReadFile, WriteFile},
     System::{
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
-        Pipes::{ConnectNamedPipe, PeekNamedPipe},
+        Pipes::ConnectNamedPipe,
         Threading::{CreateEventW, INFINITE, WaitForSingleObject},
     },
 };
@@ -187,26 +187,6 @@ impl WindowsPipeStream {
         check_timeout(timeout)?;
         self.write_timeout.set(timeout);
         Ok(())
-    }
-
-    pub fn has_inbound(&self) -> io::Result<bool> {
-        let mut available = 0;
-        // SAFETY: pipe remains live and available is writable output; no data is consumed.
-        if unsafe {
-            PeekNamedPipe(
-                self.as_handle().as_raw_handle(),
-                ptr::null_mut(),
-                0,
-                ptr::null_mut(),
-                &mut available,
-                ptr::null_mut(),
-            )
-        } == 0
-        {
-            let error = io::Error::last_os_error();
-            return if ended(&error) { Ok(true) } else { Err(error) };
-        }
-        Ok(available != 0)
     }
 
     pub fn shutdown(&self) -> io::Result<()> {

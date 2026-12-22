@@ -61,3 +61,28 @@ fn open_steps_refuse_completion_while_optional_follow_ups_do_not() {
     assert!(notice.contains("0 execution step(s)"));
     assert!(notice.contains("1 optional follow-up(s)"));
 }
+
+#[test]
+fn next_action_prefers_the_first_ready_step_then_actionable_deliverables() {
+    let mut todo = TodoList::default();
+    let tasks = json!({"op":"set","tasks":[
+        {"content":"first"}, {"content":"second","depends_on":[]}
+    ]});
+    assert!(!todo.call(&tasks).is_error);
+    let control = json!({"working_state":{"deliverables":[
+        {"id":"legacy","description":"unconfirmed","status":"cancelled"},
+        {"id":"wait","description":"key","status":"blocked"},
+        {"id":"ship","description":"build","status":"in_progress"}
+    ]}});
+    for (index, next, count) in [(1, "first", 3), (2, "second", 2)] {
+        let snapshot = Obligations::collect(&todo, &control);
+        assert_eq!(snapshot.next_action(), Some(next));
+        assert_eq!(snapshot.unblocked_work(), count);
+        assert!(!todo.call(&json!({"op":"done","index":index})).is_error);
+    }
+    let snapshot = Obligations::collect(&todo, &control);
+    assert_eq!(snapshot.next_action(), Some("ship"));
+    assert_eq!(snapshot.unblocked_work(), 1);
+    assert_eq!(snapshot.remaining_work(), 3);
+    assert_eq!(snapshot.rejection_outcome(), TurnOutcome::Blocked);
+}

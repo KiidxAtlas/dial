@@ -26,10 +26,11 @@ fn namespace(server: &str) -> String {
 /// collision counter. Overlapping prefixes must settle together before the registry allocates
 /// names; disjoint prefixes cannot affect one another's released identities.
 pub fn namespace_prefix(server: &str) -> String {
-    truncate(
+    dial_core::text::take_chars(
         &namespace(server),
         MAX_NAME - "_ffffff_18446744073709551615".len(),
     )
+    .to_owned()
 }
 
 /// Hands out unique names. A name that no other tool sanitises or truncates to stays as it is; a
@@ -43,10 +44,11 @@ pub struct Namer {
 
 impl Namer {
     pub fn name(&mut self, server: &str, tool: &str) -> String {
-        let base = truncate(
+        let base = dial_core::text::take_chars(
             &format!("{}{}", namespace(server), sanitize(tool)),
             MAX_NAME,
-        );
+        )
+        .to_owned();
         if self.taken.insert(base.clone()) {
             return base;
         }
@@ -54,7 +56,10 @@ impl Namer {
         let mut suffix = format!("_{digest}");
         let mut n = 2;
         loop {
-            let name = format!("{}{suffix}", truncate(&base, MAX_NAME - suffix.len()));
+            let name = format!(
+                "{}{suffix}",
+                dial_core::text::take_chars(&base, MAX_NAME - suffix.len())
+            );
             if self.taken.insert(name.clone()) {
                 return name;
             }
@@ -70,10 +75,6 @@ pub(super) fn identity_digest(server: &str, tool: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(format!("{server}\0{tool}").as_bytes());
     crate::hex(&digest[..3])
-}
-
-fn truncate(text: &str, max: usize) -> String {
-    dial_core::text::take_chars(text, max).to_owned()
 }
 
 #[cfg(test)]

@@ -115,24 +115,9 @@ fn git_bash_needs_bash_and_git_from_the_same_installation() {
 }
 
 #[test]
-fn inprocess_resolves_ignoring_installed_bash() {
-    assert_eq!(
-        resolve_runner(ShellBackend::InProcess, Some(bash()), true, false),
-        Ok(Runner::InProcess)
-    );
-}
-
-#[test]
-fn inprocess_without_the_feature_is_a_clear_error() {
-    let err = resolve_runner(ShellBackend::InProcess, Some(bash()), false, false).unwrap_err();
-    assert!(err.contains("embedded-shell"), "{err}");
-}
-
-#[test]
-fn inprocess_config_name_round_trips() {
+fn the_removed_inprocess_setting_loads_as_auto() {
     let backend: ShellBackend = serde_json::from_str("\"inprocess\"").unwrap();
-    assert_eq!(backend, ShellBackend::InProcess);
-    assert_eq!(serde_json::to_string(&backend).unwrap(), "\"inprocess\"");
+    assert_eq!(backend, ShellBackend::Auto);
 }
 
 #[test]
@@ -201,7 +186,6 @@ fn bash_policy_never_allows_a_runner_that_can_fall_back_to_powershell() {
         ShellBackend::Auto,
         ShellBackend::System,
         ShellBackend::Embedded,
-        ShellBackend::InProcess,
         ShellBackend::PowerShell,
     ] {
         for embedded in [false, true] {

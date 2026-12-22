@@ -724,7 +724,7 @@ fn inactivity_guard_is_opt_in_and_resets_only_on_meaningful_progress() {
         // Without the opt-in, silence ends at the wall deadline and never as an inactivity failure.
         (SILENT_CHILD, 1, 0, Some("timed out"), None),
     ];
-    for (script, wall, inactivity, expected, preserved) in cases {
+    let check = |(script, wall, inactivity, expected, preserved): Row| {
         let dir = tempfile::tempdir().unwrap();
         let child = dir.path().join("rpc-child");
         std::fs::write(&child, script).unwrap();
@@ -772,7 +772,13 @@ fn inactivity_guard_is_opt_in_and_resets_only_on_meaningful_progress() {
                 outcome.map(|metrics| metrics.agent_succeeded)
             ),
         }
-    }
+    };
+    // The cases only wait on their own child process, so they run side by side.
+    std::thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(move || check(case));
+        }
+    });
 }
 
 #[test]

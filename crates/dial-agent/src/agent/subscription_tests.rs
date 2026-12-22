@@ -135,8 +135,16 @@ fn codex_server_without_websocket_costs_one_handshake_per_session() {
     .unwrap();
     struct Ui;
     impl crate::agent::Ui for Ui {}
-    assert_eq!(agent.turn("first", &mut Ui).unwrap().text, "one");
-    assert_eq!(agent.turn("second", &mut Ui).unwrap().text, "two");
+    for (prompt, text, route) in [
+        ("first", "one", "http_fallback_setup"),
+        ("second", "two", "http_fallback_pinned"),
+    ] {
+        assert_eq!(agent.turn(prompt, &mut Ui).unwrap().text, text);
+        let wire = agent.backend.as_ref().unwrap().wire_observation().unwrap();
+        assert_eq!(wire.transport, "http");
+        assert_eq!(wire.route, Some(route));
+        assert!(!wire.chained);
+    }
     let requests = server.requests();
     assert_eq!(
         requests.len(),

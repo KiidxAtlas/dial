@@ -608,7 +608,7 @@
     );
   };
   globalThis.__dial_prelude__ = async (name, parameters) => callback('prelude', { name, parameters }).data;
-  globalThis.__dial_check__ = (name, passed, source) => callback('check', { name, passed, source });
+  globalThis.__dial_check__ = (name, passed, source, observation) => callback('check', { name, passed, source, observation });
   globalThis.__dial_display__ = value => {
     callback('display', { text: typeof value === 'string' ? value : inspect(value, 2) });
   };

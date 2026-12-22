@@ -30,18 +30,9 @@ fn merge_dedupes_case_insensitively_and_orders_categories() {
             vec!["Dropped flag".to_owned()],
         ),
     ];
-    let updated = apply_to_content(CHANGELOG, &entries, &[]).expect("applied");
+    let updated = apply_to_content(CHANGELOG, &entries).expect("applied");
     let expected = "# Changelog\n\n## [Unreleased]\n\n### Breaking Changes\n- Dropped flag\n\n### Added\n- New thing\n\n### Fixed\n- Crash on start\n\n## [1.0.0]\n\n### Added\n- Old\n";
     assert_eq!(updated, expected);
-}
-
-#[test]
-fn deletions_apply_before_merge() {
-    let deletions = vec![("Fixed".to_owned(), vec!["CRASH ON START".to_owned()])];
-    let entries = vec![("Fixed".to_owned(), vec!["Fixed parser".to_owned()])];
-    let updated = apply_to_content(CHANGELOG, &entries, &deletions).expect("applied");
-    assert!(updated.contains("### Fixed\n- Fixed parser\n"));
-    assert!(!updated.contains("Crash on start"));
 }
 
 #[test]

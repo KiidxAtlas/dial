@@ -35,10 +35,7 @@ pub fn target_config(
 
 /// Preserve an existing negative source verdict. Source paths in journals are untrusted;
 /// only a direct model-state child of this project's private models directory may be read.
-pub(in crate::learn) fn source_approved(
-    config: &Config,
-    example: &SessionTrainingExample,
-) -> Result<bool> {
+pub fn source_approved(config: &Config, example: &SessionTrainingExample) -> Result<bool> {
     match (&example.source_state, example.source_trajectory) {
         (None, None) => Ok(true),
         (Some(state), Some(trajectory)) => {

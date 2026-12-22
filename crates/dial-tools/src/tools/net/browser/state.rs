@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use super::page::emulation::{present, reject_unknown};
 use super::profile;
 
 #[cfg(test)]
@@ -492,17 +493,6 @@ fn state_path(state_dir: &Path, name: &str) -> Result<PathBuf, String> {
         .join(format!("{name}.json")))
 }
 
-fn present<'a>(args: &'a Value, key: &str) -> Option<&'a Value> {
-    args.get(key).filter(|value| !value.is_null())
-}
-
 fn field<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     object.get(key).filter(|value| !value.is_null())
-}
-
-fn reject_unknown(object: &Map<String, Value>, allowed: &[&str], name: &str) -> Result<(), String> {
-    match object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        Some(key) => Err(format!("{name} does not accept {key:?}")),
-        None => Ok(()),
-    }
 }

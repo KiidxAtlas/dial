@@ -489,6 +489,9 @@ pub struct ToolView {
     pub output: Option<Block>,
     /// Changed files, relative to the workspace.
     pub changed_paths: Vec<String>,
+    /// `changed_paths` were found by comparing the project around a shell command, not reported by
+    /// the tool, so another process may have written them.
+    pub paths_observed: bool,
     /// Lines each changed file gained and lost, when the call reported them (relative paths).
     pub line_counts: Vec<LineCount>,
     /// Absolute paths of images the call produced or viewed, shown inline in the row.
@@ -533,11 +536,14 @@ impl ToolView {
             .or(Some(tool.name.as_str()).filter(|n| !n.is_empty()))
             .unwrap_or("tool")
             .to_owned();
+        // Calls replayed without a card (or a summary) still name what they act on in their
+        // arguments; without this the row reads as a bare tool name.
         let target = card
             .map(|c| c.target.as_str())
             .filter(|t| !t.is_empty())
-            .unwrap_or(&tool.summary)
-            .to_owned();
+            .or(Some(tool.summary.as_str()).filter(|s| !s.trim().is_empty()))
+            .map(str::to_owned)
+            .unwrap_or_else(|| argument_target(&args));
         // An edit's hunks say what changed; its patch arguments and line-numbered receipt do not.
         let diff = tool.result.as_ref().and_then(|r| change_preview(&r.text));
         let input = match card.and_then(|c| c.preview.as_deref()) {
@@ -573,10 +579,13 @@ impl ToolView {
         };
         let mut facts = Vec::new();
         let mut changed_paths = Vec::new();
+        let mut paths_observed = false;
         if let Some(result) = &tool.result {
+            paths_observed = result.changed_paths.is_empty() && !result.observed_paths.is_empty();
             changed_paths = result
                 .changed_paths
                 .iter()
+                .chain(&result.observed_paths)
                 .map(|p| workspace.relative(p).to_owned())
                 .collect();
             if let Some(status) = result.status.as_deref().filter(|s| *s != "ok") {
@@ -620,11 +629,41 @@ impl ToolView {
             output,
             images: shown_images(tool, workspace, activity, &args),
             changed_paths,
+            paths_observed,
             line_counts,
             facts,
             spoken: spoken_text(&tool.name, &args),
             batch: tool.batch,
         }
+    }
+}
+
+/// The first argument that identifies what a call acts on, as one line, for calls that
+/// arrived without a card or summary. Empty when no such argument exists.
+fn argument_target(args: &Value) -> String {
+    const FIELDS: [&str; 9] = [
+        "command",
+        "query",
+        "pattern",
+        "path",
+        "file_path",
+        "url",
+        "name",
+        "action",
+        "description",
+    ];
+    let first = FIELDS
+        .iter()
+        .filter_map(|field| args[*field].as_str())
+        .map(str::trim)
+        .find(|value| !value.is_empty());
+    match first {
+        Some(value) => value.split_whitespace().collect::<Vec<_>>().join(" "),
+        None => match args["paths"].as_array().map(Vec::len) {
+            Some(1) => args["paths"][0].as_str().unwrap_or_default().to_owned(),
+            Some(n) if n > 1 => format!("{n} paths"),
+            _ => String::new(),
+        },
     }
 }
 
@@ -804,6 +843,8 @@ pub struct ApprovalView {
     pub tool: String,
     pub summary: String,
     pub preview: Option<crate::model::ApprovalPreview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<dial_core::runtime::operation::OperationView>,
 }
 
 /// The open `ask` request: one or more questions answered together.
@@ -813,6 +854,8 @@ pub struct QuestionView {
     /// Identity the answer refers to; empty when the request cannot be answered from here.
     pub id: String,
     pub items: Vec<QuestionItemView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<dial_core::runtime::operation::OperationView>,
 }
 
 /// One question of an `ask` request.
@@ -1154,6 +1197,10 @@ impl Snapshot {
                 tool: p.request.tool.clone(),
                 summary: p.request.summary.clone(),
                 preview: model.approval_previews.get(&p.request.approval_id).cloned(),
+                operation: model
+                    .approval_operations
+                    .get(&p.request.approval_id)
+                    .cloned(),
             })
             .collect();
         let plan = conversation
@@ -1242,7 +1289,11 @@ impl Snapshot {
                 HashMap::new()
             },
             approvals,
-            question: conversation.question().map(question_view),
+            question: conversation.question().map(|request| {
+                let mut view = question_view(request);
+                view.operation = model.question_operation.clone();
+                view
+            }),
             plan,
             changes,
             stats: StatsView {
@@ -1713,6 +1764,7 @@ fn question_view(request: &Value) -> QuestionView {
         return QuestionView {
             id: id.to_owned(),
             items,
+            operation: None,
         };
     }
     QuestionView {
@@ -1727,5 +1779,6 @@ fn question_view(request: &Value) -> QuestionView {
             multi: false,
             recommended: None,
         }],
+        operation: None,
     }
 }

@@ -58,13 +58,7 @@ pub(crate) fn route(feature: &str, resolved: &Config) -> Result<Route> {
 
 /// Image media type from magic bytes, for data URLs.
 pub(crate) fn image_mime(bytes: &[u8]) -> Result<&'static str> {
-    Ok(match image::guess_format(bytes)? {
-        image::ImageFormat::Png => "image/png",
-        image::ImageFormat::Jpeg => "image/jpeg",
-        image::ImageFormat::Gif => "image/gif",
-        image::ImageFormat::WebP => "image/webp",
-        other => anyhow::bail!("unsupported image format {other:?}"),
-    })
+    crate::llm::images::sniff_mime(bytes).ok_or_else(|| anyhow::anyhow!("unsupported image format"))
 }
 
 #[cfg(test)]

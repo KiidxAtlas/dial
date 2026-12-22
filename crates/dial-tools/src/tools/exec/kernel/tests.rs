@@ -4,6 +4,7 @@ use super::*;
 #[test]
 fn quote_preserves_shell_metacharacters() {
     assert_eq!(shell_quote("a'b;$(x)"), "'a'\\''b;$(x)'");
+    assert_eq!(shell_quote(""), "''");
 }
 #[test]
 fn deadline_is_operator_bounded() {

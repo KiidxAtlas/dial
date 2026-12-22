@@ -570,14 +570,6 @@ impl std::fmt::Display for AgentUnavailable {
 }
 impl std::error::Error for AgentUnavailable {}
 
-fn floor_boundary(text: &str, mut index: usize) -> usize {
-    index = index.min(text.len());
-    while !text.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
-}
-
 /// Redacts, then bounds a failure reason to [`MAX_FAILURE_DETAIL_BYTES`]: the head of the error
 /// chain (where the cause is named) and the tail of child diagnostics (where the last words are).
 pub fn failure_detail(error: &str, diagnostics: &str) -> String {
@@ -589,24 +581,18 @@ pub fn failure_detail(error: &str, diagnostics: &str) -> String {
     } else {
         MAX_FAILURE_DETAIL_BYTES / 2
     };
-    let mut detail = if error.len() > error_budget {
-        let end = floor_boundary(&error, error_budget - ELLIPSIS.len());
-        format!("{}{ELLIPSIS}", &error[..end])
-    } else {
-        error.into_owned()
-    };
+    let mut detail = dial_core::text::clip_bytes_to(&error, error_budget, ELLIPSIS);
     if !diagnostics.is_empty() {
         const LABEL: &str = "\ndiagnostics: ";
         let budget = MAX_FAILURE_DETAIL_BYTES.saturating_sub(detail.len() + LABEL.len());
         if budget > ELLIPSIS.len() {
             detail.push_str(LABEL);
             if diagnostics.len() > budget {
-                let mut start = diagnostics.len() - (budget - ELLIPSIS.len());
-                while !diagnostics.is_char_boundary(start) {
-                    start += 1;
-                }
                 detail.push_str(ELLIPSIS);
-                detail.push_str(&diagnostics[start..]);
+                detail.push_str(dial_core::text::tail_bytes(
+                    &diagnostics,
+                    budget - ELLIPSIS.len(),
+                ));
             } else {
                 detail.push_str(&diagnostics);
             }
@@ -663,9 +649,10 @@ pub fn invalid_run_reason(cases: &[CaseResult]) -> Option<String> {
         .map_or_else(
             || "no failure detail recorded".to_owned(),
             |(id, detail)| {
-                let end = floor_boundary(detail, 512);
-                let ellipsis = if end < detail.len() { "…" } else { "" };
-                format!("case {id}: {}{ellipsis}", &detail[..end])
+                format!(
+                    "case {id}: {}",
+                    dial_core::text::truncate_bytes_with(detail, 512, "…")
+                )
             },
         );
     Some(format!(
@@ -1002,6 +989,7 @@ pub struct AssistanceOverrides {
     /// Master switch for experience reuse, syntax guard and selective verification.
     pub enabled: Option<bool>,
     pub compact_tools: Option<bool>,
+    pub coding_core: Option<bool>,
     pub initial_tool_limit: Option<usize>,
     pub tool_grammar: Option<bool>,
     pub repair_hints: Option<bool>,

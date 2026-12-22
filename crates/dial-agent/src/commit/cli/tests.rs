@@ -18,7 +18,7 @@ fn parse_accepts_all_flags_and_aliases() {
     ]))
     .unwrap()
     .unwrap();
-    assert!(parsed.push && parsed.dry_run && parsed.no_changelog && parsed.legacy);
+    assert!(parsed.push && parsed.dry_run && parsed.no_changelog);
     assert_eq!(parsed.context.as_deref(), Some("focus on api"));
     assert_eq!(parsed.model.as_deref(), Some("small"));
 }

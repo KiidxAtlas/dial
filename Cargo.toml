@@ -30,6 +30,7 @@ dial-storage = { path = "crates/dial-storage" }
 dial-tools = { path = "crates/dial-tools", default-features = false }
 dial-computer = { path = "crates/dial-computer", default-features = false }
 dial-agent = { path = "crates/dial-agent" }
+dial-training = { path = "crates/dial-training" }
 dial-git-panel = { path = "crates/dial-git-panel" }
 dial-ui = { path = "crates/dial-ui", default-features = false }
 dial-app = { path = "crates/dial-app" }
@@ -153,6 +154,7 @@ zbus = { version = "5.19", default-features = false, features = ["async-io", "bl
 xcap = { version = "=0.9.6", default-features = false }
 cpal = "0.16"
 earshot = "2.0"
+nnnoiseless = { version = "0.5.2", default-features = false }
 block2 = "=0.6.2"
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std"] }
@@ -175,6 +177,9 @@ dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
 rc_mutex = "deny"
+rc_buffer = "deny"
+empty_drop = "deny"
+lossy_float_literal = "deny"
 undocumented_unsafe_blocks = "deny"
 
 # Local builds and tests: line tables for our crate (panics and backtraces keep file:line), no debug
@@ -197,6 +202,16 @@ debug = false
 # Hashing runs at a few MB/s unoptimized; tests that fingerprint the test binary (benchmark
 # contracts) spent over a minute in SHA-256. Optimize just the digest crates in dev/ci builds.
 [profile.dev.package.sha2]
+opt-level = 3
+
+# Image tests encode and resize multi-megapixel pictures; the codecs dominate their run time.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
 opt-level = 3
 
 # Shipped binaries: no cross-crate LTO, no symbols. Fat LTO with one codegen unit took 14-43 min

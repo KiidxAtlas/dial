@@ -137,6 +137,13 @@ pub struct AxRegistry {
     refs: HashMap<String, HashMap<AxHandle, u64>>,
 }
 
+#[cfg_attr(
+    not(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux, test)),
+    expect(
+        clippy::derivable_impls,
+        reason = "next_ref initializes to 1 when a desktop backend or test is enabled"
+    )
+)]
 impl Default for AxRegistry {
     fn default() -> Self {
         Self {
@@ -475,11 +482,8 @@ fn filter_node(mut node: WalkNode, all: bool) -> Option<WalkNode> {
 }
 
 fn escaped_truncated(value: &str, max: usize) -> String {
-    let mut out: String = value.chars().take(max).collect();
-    if value.chars().count() > max {
-        out.push('…');
-    }
-    out.replace('\\', "\\\\")
+    dial_core::text::truncate_chars(value, max)
+        .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', " ")
 }

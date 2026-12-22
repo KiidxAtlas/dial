@@ -1,9 +1,7 @@
 use super::TICK;
-use std::{
-    io,
-    os::{fd::AsRawFd, unix::net::UnixStream},
-    path::Path,
-};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
+use std::{io, os::unix::net::UnixStream, path::Path};
 pub(super) type Listener = std::os::unix::net::UnixListener;
 pub(super) type Stream = UnixStream;
 
@@ -80,43 +78,8 @@ fn verify_peer(_: &Stream) -> io::Result<()> {
 // The socket path is not a credential. Check both ends against the kernel before
 // exchanging data: a project subprocess is not a sibling Desktop engine.
 fn verify_peer(stream: &UnixStream) -> io::Result<()> {
-    let mut pid: libc::pid_t = 0;
-    let mut len = size_of_val(&pid) as libc::socklen_t;
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-    let size = size_of::<libc::proc_bsdinfo>() as i32;
-    let mut exe = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: all output buffers have the supplied size and remain live through the calls.
-    // Read the process record only after a complete result.
-    unsafe {
-        if libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            (&raw mut pid).cast(),
-            &raw mut len,
-        ) != 0
-            || pid <= 0
-            || libc::proc_pidinfo(
-                pid,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                info.as_mut_ptr().cast(),
-                size,
-            ) != size
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        let info = info.assume_init();
-        let n = libc::proc_pidpath(pid, exe.as_mut_ptr().cast(), exe.len() as u32);
-        if info.pbi_uid != libc::geteuid()
-            || info.pbi_ppid != libc::getppid() as u32
-            || info.pbi_ppid <= 1
-            || n <= 0
-            || exe.get(..n as usize)
-                != Some(std::env::current_exe()?.as_os_str().as_encoded_bytes())
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+    if dial_core::platform::process::verify_local_peer(stream)? != parent()? {
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(())
 }

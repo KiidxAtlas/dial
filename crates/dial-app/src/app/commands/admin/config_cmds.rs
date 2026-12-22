@@ -1,0 +1,842 @@
+//! Config-tier slash commands: `/fast`, `/slow`, `/extended-context`, `/modelpreset`, `/usage`
+//! and `/ssh`. Each reads or writes `service_tier`, `extended_context`, `model_presets`,
+//! `ssh_hosts` or the usage reporter, and persists through the shared settings path.
+
+use crate::agent::Agent;
+use crate::app::presets::{self, Save, valid_name};
+use crate::app::{App, Shell, Step};
+use crate::checks::{CHECKS_USAGE, parse_check_add};
+use crate::config::settings_store::{self, Change, Scope};
+use crate::config::types::{Config, ModelPreset, SshHostConfig};
+use crate::config::working_modes::{TierPlan, fast_plan, set_value, slow_plan};
+use crate::llm::usage_report::{self, Outcome, UsageReport, resolve_used_fraction};
+use anyhow::{Result, anyhow, bail};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// How often the status-line usage cache refreshes from the providers.
+const USAGE_REFRESH_MS: u64 = 5 * 60 * 1000;
+
+/// Provider usage for the status line. The render path only reads the cache; a background thread
+/// refreshes it at most once per [`USAGE_REFRESH_MS`], so no network call blocks drawing.
+pub struct UsageStatus {
+    user_dir: PathBuf,
+    reports: Arc<parking_lot::Mutex<Vec<UsageReport>>>,
+    next_due_ms: Arc<AtomicU64>,
+    in_flight: Arc<AtomicBool>,
+}
+
+impl UsageStatus {
+    pub fn new(user_dir: PathBuf) -> Self {
+        Self {
+            user_dir,
+            reports: Arc::default(),
+            next_due_ms: Arc::default(),
+            in_flight: Arc::default(),
+        }
+    }
+
+    /// Cached one-line summary (`None` hides the segment). Starts a background refresh when one is
+    /// due; never waits for it.
+    pub fn poll(&self) -> Option<String> {
+        let now = now_ms();
+        if now >= self.next_due_ms.load(Ordering::SeqCst)
+            && !self.in_flight.swap(true, Ordering::SeqCst)
+        {
+            self.next_due_ms
+                .store(now + USAGE_REFRESH_MS, Ordering::SeqCst);
+            let dir = self.user_dir.clone();
+            let reports = self.reports.clone();
+            let in_flight = self.in_flight.clone();
+            let spawned = std::thread::Builder::new()
+                .name("usage-status".into())
+                .spawn(move || {
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let fresh: Vec<UsageReport> = usage_report::fetch_all(&dir, &cancel)
+                        .into_iter()
+                        .filter_map(|outcome: Outcome| outcome.result.ok())
+                        .collect();
+                    *reports.lock() = fresh;
+                    in_flight.store(false, Ordering::SeqCst);
+                });
+            if spawned.is_err() {
+                self.in_flight.store(false, Ordering::SeqCst);
+            }
+        }
+        usage_report::status_summary(&self.reports.lock(), now)
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Every form of these commands, including the ones that save settings. `agent` is `None` during
+/// a turn: the write lands at once and the agent adopts it when the turn finishes.
+pub(in crate::app::commands) fn run_settings(
+    shell: &mut Shell,
+    app: &App,
+    agent: Option<&mut Agent<'_>>,
+    name: &str,
+    args: &str,
+) -> Option<Result<Step>> {
+    let result = match name {
+        "set" => set(shell, app, agent, args),
+        "fast" => fast(shell, app, agent, args),
+        "slow" => slow(shell, app, agent, args),
+        "extended-context" => extended_context(shell, app, agent, args),
+        "modelpreset" => modelpreset(shell, app, agent, args),
+        "ssh" => ssh(shell, app, agent, args),
+        "checks" => checks(shell, app, agent, args),
+        _ => return None,
+    };
+    Some(result)
+}
+
+fn setting_distance(left: &str, right: &str) -> usize {
+    let mut row: Vec<_> = (0..=right.chars().count()).collect();
+    for (i, a) in left.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, b) in right.chars().enumerate() {
+            let old = row[j + 1];
+            row[j + 1] = (row[j] + 1)
+                .min(old + 1)
+                .min(diagonal + usize::from(a != b));
+            diagonal = old;
+        }
+    }
+    row.last().copied().unwrap_or(0)
+}
+
+fn setting_value(key: &str, raw: &str) -> Result<toml::Value> {
+    let defs = crate::config::schema::registry();
+    if !defs.iter().any(|def| def.path == key) {
+        let suggestion = defs
+            .iter()
+            .min_by_key(|def| setting_distance(def.path, key))
+            .map(|def| def.path)
+            .unwrap_or("ui.theme");
+        bail!(
+            "Unknown setting {key:?}. Did you mean {suggestion:?}? Open /settings to browse keys."
+        );
+    }
+    let value = crate::cli::config_models::parse_value(raw);
+    crate::config::schema::check_value(key, &value).map_err(anyhow::Error::msg)?;
+    Ok(value)
+}
+
+fn set(shell: &mut Shell, app: &App, agent: Option<&mut Agent<'_>>, args: &str) -> Result<Step> {
+    let args = args.trim();
+    let (scope, args) = if let Some(args) = args.strip_prefix("--project ") {
+        (Scope::Project, args.trim())
+    } else if let Some(args) = args.strip_suffix(" --project") {
+        (Scope::Project, args.trim())
+    } else {
+        (Scope::Global, args)
+    };
+    let (key, raw) = args
+        .split_once(char::is_whitespace)
+        .map_or((args, ""), |(key, raw)| (key, raw.trim()));
+    if key.is_empty() {
+        bail!("Usage: /set <key> [value] [--project]");
+    }
+    // Check the key even for a query, so unknown paths never silently display a default.
+    if !crate::config::schema::registry()
+        .iter()
+        .any(|def| def.path == key)
+    {
+        setting_value(key, "")?;
+    }
+    if raw.is_empty() {
+        let config = shell.settings_config(app);
+        let values = config.settings_values()?;
+        let sensitive = crate::config::schema::registry()
+            .iter()
+            .find(|def| def.path == key)
+            .is_some_and(|def| def.sensitive());
+        let value = if sensitive {
+            "[redacted]".into()
+        } else {
+            crate::config::schema::get(&values, key)
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "unset".into())
+        };
+        let source = config
+            .setting_sources
+            .get(key)
+            .copied()
+            .unwrap_or("default");
+        shell.note("Setting", format!("{key} = {value} ({source})"));
+        return Ok(Step::Done);
+    }
+    let value = setting_value(key, raw)?;
+    crate::cli::config_models::check_written_value(&app.layout.user_dir, key, &value)?;
+    let step = shell.save(app, agent, &[set_value(key, value)], scope)?;
+    shell.note(
+        "Setting",
+        format!(
+            "Saved {key} to {} settings.",
+            if scope == Scope::Project {
+                "project"
+            } else {
+                "global"
+            }
+        ),
+    );
+    Ok(step)
+}
+
+/// The status, list and help forms, plus `/usage`: they only read settings or start a background
+/// job, so they run at once even during a turn.
+pub(in crate::app::commands) fn run_live(
+    shell: &mut Shell,
+    app: &App,
+    name: &str,
+    args: &str,
+) -> Option<Result<Step>> {
+    let config = shell.settings_config(app).clone();
+    let result = match (name, args) {
+        ("fast" | "slow", "status") => {
+            let provider = config.selection().provider;
+            let (title, plan) = if name == "fast" {
+                ("Fast", fast_plan(&config, &provider, args))
+            } else {
+                ("Slow", slow_plan(&config, &provider, args))
+            };
+            plan.map(|plan| {
+                shell.note(title, plan.note);
+                Step::Done
+            })
+        }
+        ("extended-context", "status") => {
+            let state = if config.extended_context { "on" } else { "off" };
+            shell.note("Extended context", format!("Extended context is {state}."));
+            Ok(Step::Done)
+        }
+        ("modelpreset", "" | "list") => {
+            let presets = &config.model_presets;
+            let text = if presets.is_empty() {
+                format!(
+                    "No presets saved.\n{MODELPRESET_USAGE}\nIn /models → Roles, the Presets rows do the same: n saves the current roles, Enter applies."
+                )
+            } else {
+                let rows = presets
+                    .iter()
+                    .map(|(name, preset)| {
+                        let roles = presets::describe(preset);
+                        format!("{name}\n  {}", roles.join("\n  "))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!("Presets:\n{rows}\n\n{MODELPRESET_USAGE}")
+            };
+            shell.note("Model preset", text);
+            Ok(Step::Done)
+        }
+        ("usage", _) => usage(shell, app, args),
+        ("ssh", "" | "list") => {
+            let text = format!(
+                "{}\n\nAdd a host with /ssh add <name> --host <host>.",
+                ssh_list(&config)
+            );
+            shell.note("SSH", text);
+            Ok(Step::Done)
+        }
+        ("ssh", "help") => {
+            shell.note("SSH", SSH_USAGE);
+            Ok(Step::Done)
+        }
+        ("checks", "" | "list") => {
+            shell.note("Checks", checks_list(&config));
+            Ok(Step::Done)
+        }
+        ("checks", "help") => {
+            shell.note("Checks", CHECKS_USAGE);
+            Ok(Step::Done)
+        }
+        _ => return None,
+    };
+    Some(result)
+}
+
+fn apply_tier_plan(
+    shell: &mut Shell,
+    app: &App,
+    agent: Option<&mut Agent<'_>>,
+    title: &str,
+    plan: TierPlan,
+) -> Result<Step> {
+    if plan.changes.is_empty() {
+        shell.note(title, plan.note);
+        return Ok(Step::Done);
+    }
+    let step = shell.save(app, agent, &plan.changes, Scope::Global)?;
+    shell.note(title, plan.note);
+    Ok(step)
+}
+
+fn fast(shell: &mut Shell, app: &App, agent: Option<&mut Agent<'_>>, args: &str) -> Result<Step> {
+    let config = shell.settings_config(app);
+    let provider = config.selection().provider;
+    let plan = fast_plan(config, &provider, args)?;
+    apply_tier_plan(shell, app, agent, "Fast", plan)
+}
+
+fn slow(shell: &mut Shell, app: &App, agent: Option<&mut Agent<'_>>, args: &str) -> Result<Step> {
+    let config = shell.settings_config(app);
+    let provider = config.selection().provider;
+    let plan = slow_plan(config, &provider, args)?;
+    apply_tier_plan(shell, app, agent, "Slow", plan)
+}
+
+fn extended_context(
+    shell: &mut Shell,
+    app: &App,
+    agent: Option<&mut Agent<'_>>,
+    args: &str,
+) -> Result<Step> {
+    const TITLE: &str = "Extended context";
+    let current = shell.settings_config(app).extended_context;
+    let (enabled, reply) = match args.trim() {
+        "" | "toggle" => {
+            let enabled = !current;
+            (
+                enabled,
+                format!(
+                    "Extended context {}.",
+                    if enabled { "enabled" } else { "disabled" }
+                ),
+            )
+        }
+        "on" => (true, "Extended context enabled.".to_owned()),
+        "off" => (false, "Extended context disabled.".to_owned()),
+        other => bail!("Usage: /extended-context [on|off|status] (got {other:?})"),
+    };
+    let step = shell.save(
+        app,
+        agent,
+        &[Change::Set {
+            path: "extended_context".into(),
+            value: toml::Value::Boolean(enabled),
+        }],
+        Scope::Global,
+    )?;
+    shell.note(TITLE, reply);
+    Ok(step)
+}
+
+const MODELPRESET_USAGE: &str = "Usage: /modelpreset [list|new <name>|update <name>|rename <old> <new>|delete <name>|preview <name>|apply <name>|capture <name>]. new saves the current roles (main model, helper roles and thinking levels); update replaces a preset's models with the current ones; apply (or switch) restores one.";
+
+fn capture_setup(config: &Config) -> ModelPreset {
+    let values = [
+        config.fast_mode,
+        config.slow_mode,
+        config.extended_context,
+        config.ui.tips,
+        config.memory.enabled,
+        config.assistance.teacher_enabled,
+        config.improve.distill,
+        config.escalation.enabled,
+        config.escalation.allow_remote,
+    ];
+    ModelPreset {
+        setup: ModelPreset::SETUP_KEYS
+            .iter()
+            .zip(values)
+            .map(|(key, value)| ((*key).into(), value.into()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+// Every write is visible, including selection-owner clears. Never print auth material.
+pub(in crate::app::commands) fn changes_preview(changes: &[Change]) -> String {
+    fn sensitive_path(path: &str) -> bool {
+        ["headers", "api_key", "token", "secret", "password"]
+            .iter()
+            .any(|part| path.to_ascii_lowercase().contains(part))
+    }
+    fn redact(value: &toml::Value) -> toml::Value {
+        match value {
+            toml::Value::Table(table) => toml::Value::Table(
+                table
+                    .iter()
+                    .map(|(key, value)| {
+                        let sensitive = sensitive_path(key);
+                        (
+                            key.clone(),
+                            if sensitive {
+                                "[redacted]".into()
+                            } else {
+                                redact(value)
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
+            toml::Value::Array(values) => toml::Value::Array(values.iter().map(redact).collect()),
+            _ => value.clone(),
+        }
+    }
+    changes
+        .iter()
+        .map(|change| match change {
+            Change::Set { path, value } | Change::Insert { path, value } => {
+                let value = if sensitive_path(path) {
+                    "[redacted]".into()
+                } else {
+                    redact(value)
+                };
+                format!("• {path} = {value}")
+            }
+            Change::Remove { path } => {
+                format!("• Remove {path} from this scope (inherited values may remain)")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn modelpreset(
+    shell: &mut Shell,
+    app: &App,
+    agent: Option<&mut Agent<'_>>,
+    args: &str,
+) -> Result<Step> {
+    const TITLE: &str = "Model preset";
+    let config = shell.settings_config(app);
+    let trimmed = args.trim();
+    let (sub, rest) = match trimmed.split_once(char::is_whitespace) {
+        Some((sub, rest)) => (sub, rest.trim()),
+        None => (trimmed, ""),
+    };
+    match sub {
+        "capture" => {
+            if !valid_name(rest) {
+                bail!("Usage: /modelpreset capture <name>");
+            }
+            let preset = capture_setup(config);
+            preset.validate_setup()?;
+            let preview = format!(
+                "Save safe working setup \"{rest}\" (global). Included controls:\n{}\n\nExcluded: all model assignments, endpoints, credentials, headers, paths, vision and checkpoints. Existing names in either scope are refused to avoid inherited model fields. Apply later with /modelpreset switch {rest}.",
+                changes_preview(&presets::apply_changes(config, &preset)?)
+            );
+            shell.note(TITLE, &preview);
+            if shell.ask(
+                "Capture working setup",
+                &preview,
+                &[("Cancel", 'c'), ("Save named setup", 's')],
+            ) != Some(1)
+            {
+                return Ok(Step::Done);
+            }
+            let step = shell.save(
+                app,
+                agent,
+                &[Change::Insert {
+                    path: format!("model_presets.{rest}"),
+                    value: toml::Value::try_from(preset)?,
+                }],
+                Scope::Global,
+            )?;
+            shell.note(TITLE, format!("Saved safe working setup \"{rest}\"."));
+            Ok(step)
+        }
+        "new" | "create" | "save" | "update" | "edit" => {
+            let mode = match sub {
+                "new" | "create" => Save::Create,
+                "update" | "edit" => Save::Update,
+                _ => Save::Overwrite,
+            };
+            if rest.is_empty() {
+                bail!("Usage: /modelpreset {sub} <name>; {}", presets::NAME_RULE);
+            }
+            let changes = presets::save_changes(config, rest, mode)?;
+            let step = shell.save(app, agent, &changes, Scope::Global)?;
+            let verb = if mode == Save::Update {
+                "Updated"
+            } else {
+                "Saved"
+            };
+            shell.note(
+                TITLE,
+                format!("{verb} model preset \"{rest}\" from the current roles."),
+            );
+            Ok(step)
+        }
+        "rename" => {
+            let Some((from, to)) = rest.split_once(char::is_whitespace) else {
+                bail!("Usage: /modelpreset rename <old> <new>");
+            };
+            let (from, to) = (from.trim(), to.trim());
+            let changes = presets::rename_changes(&app.layout, config, from, to)?;
+            let step = shell.save(app, agent, &changes, Scope::Global)?;
+            shell.note(
+                TITLE,
+                format!("Renamed model preset \"{from}\" to \"{to}\"."),
+            );
+            Ok(step)
+        }
+        "switch" | "apply" | "preview" => {
+            if !config.model_presets.contains_key(rest) {
+                shell.note(TITLE, format!("Preset not found: {rest}"));
+                return Ok(Step::Done);
+            }
+            let changes = presets::apply_named(config, rest)?;
+            settings_store::preview_config(&app.layout, Scope::Global, &changes, &app.overlay)?;
+            let preview = format!(
+                "Preset \"{rest}\" · Global defaults\n{}\n\nAll writes above are one validated transaction. Project and command-line overrides remain in effect. No downloads or provider calls. No settings have changed yet.",
+                changes_preview(&changes)
+            );
+            shell.note(TITLE, &preview);
+            if sub == "preview"
+                || shell.ask(
+                    "Apply model/setup preset",
+                    &preview,
+                    &[
+                        ("Cancel — change nothing", 'c'),
+                        ("Save reviewed settings", 's'),
+                    ],
+                ) != Some(1)
+            {
+                return Ok(Step::Done);
+            }
+            let step = shell.save(app, agent, &changes, Scope::Global)?;
+            shell.note(TITLE, format!("Switched to preset \"{rest}\". Checklist: settings saved; model routes not probed; run /doctor to review readiness."));
+            Ok(step)
+        }
+        "delete" | "remove" => {
+            if !config.model_presets.contains_key(rest) {
+                shell.note(TITLE, format!("Preset not found: {rest}"));
+                return Ok(Step::Done);
+            }
+            let changes = presets::delete_changes(&app.layout, config, rest)?;
+            let step = shell.save(app, agent, &changes, Scope::Global)?;
+            shell.note(TITLE, format!("Deleted model preset \"{rest}\"."));
+            Ok(step)
+        }
+        other => bail!("Unknown /modelpreset subcommand: {other}. {MODELPRESET_USAGE}"),
+    }
+}
+
+fn usage(shell: &mut Shell, app: &App, args: &str) -> Result<Step> {
+    let args = args.trim();
+    let (sub, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+    let user_dir = app.config.user_dir.clone();
+    match sub {
+        "" | "show" if rest.trim().is_empty() => {
+            super::extensions::spawn_job(shell, "Usage", move |cancel: Arc<AtomicBool>| {
+                Ok(usage_text(&usage_report::fetch_all(&user_dir, &cancel)))
+            });
+            Ok(Step::Done)
+        }
+        "reset" => {
+            let rest = rest.trim().to_owned();
+            super::extensions::spawn_job(shell, "Usage reset", move |cancel: Arc<AtomicBool>| {
+                usage_report::resets::run(&user_dir, &rest, &cancel)
+            });
+            Ok(Step::Done)
+        }
+        _ => bail!("Usage: /usage [show|reset [anthropic|openai-codex] [confirm]] (got {args:?})"),
+    }
+}
+
+/// Renders every signed-in provider's limits; failures stay per provider.
+fn usage_text(outcomes: &[Outcome]) -> String {
+    if outcomes.is_empty() {
+        return "No usage data: no supported provider is signed in.".to_owned();
+    }
+    outcomes
+        .iter()
+        .map(|outcome| match &outcome.result {
+            Ok(report) => report_text(report),
+            Err(error) => format!("{}: error: {error}", outcome.provider),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn report_text(report: &UsageReport) -> String {
+    let mut lines = vec![match report.plan() {
+        Some(plan) => format!("{} · {plan}", report.provider),
+        None => report.provider.clone(),
+    }];
+    for limit in &report.limits {
+        let label = match &limit.window {
+            Some(window) if window.label != limit.label => {
+                format!("{} · {}", limit.label, window.label)
+            }
+            _ => limit.label.clone(),
+        };
+        let used = resolve_used_fraction(limit)
+            .map(|used| format!("{:.0}% used", used * 100.0))
+            .unwrap_or_else(|| {
+                if limit.notes.iter().any(|note| note == "Unlimited") {
+                    "Unlimited".to_owned()
+                } else {
+                    "usage unknown".to_owned()
+                }
+            });
+        lines.push(format!("  {label}: {used}"));
+        lines.extend(
+            limit
+                .notes
+                .iter()
+                .filter(|note| note.as_str() != used)
+                .map(|note| format!("    note: {note}")),
+        );
+    }
+    lines.extend(report.notes.iter().map(|note| format!("  note: {note}")));
+    lines.join("\n")
+}
+
+const SSH_USAGE: &str = "Usage: /ssh [list|add <name> --host <host> [--user <user>] [--port <port>] [--key <path>] [--scope project|user]|remove <name> [--scope project|user]|help]";
+
+fn ssh(shell: &mut Shell, app: &App, agent: Option<&mut Agent<'_>>, args: &str) -> Result<Step> {
+    const TITLE: &str = "SSH";
+    let trimmed = args.trim();
+    let (sub, rest) = match trimmed.split_once(char::is_whitespace) {
+        Some((sub, rest)) => (sub, rest.trim()),
+        None => (trimmed, ""),
+    };
+    match sub {
+        "add" => {
+            let (name, host, scope) = parse_ssh_add(rest)?;
+            if shell.settings_config(app).ssh_hosts.contains_key(&name) {
+                bail!("SSH host {name} already exists; remove it first.");
+            }
+            let change = Change::Set {
+                path: format!("ssh_hosts.{name}"),
+                value: toml::Value::try_from(&host)?,
+            };
+            let step = shell.save(app, agent, &[change], scope)?;
+            shell.note(TITLE, format!("Added SSH host {name}."));
+            Ok(step)
+        }
+        "remove" => {
+            let (name, scope) = parse_ssh_remove(rest)?;
+            if !shell.settings_config(app).ssh_hosts.contains_key(&name) {
+                bail!("SSH host not found: {name}");
+            }
+            let step = shell.save(
+                app,
+                agent,
+                &[Change::Remove {
+                    path: format!("ssh_hosts.{name}"),
+                }],
+                scope,
+            )?;
+            shell.note(TITLE, format!("Removed SSH host {name}."));
+            Ok(step)
+        }
+        other => bail!("Unknown /ssh subcommand: {other}. {SSH_USAGE}"),
+    }
+}
+
+fn ssh_list(config: &Config) -> String {
+    let Some(home) = crate::config::paths::home_dir() else {
+        return configured_only_list(config);
+    };
+    let hosts = crate::tools::integrations::ssh::resolve_hosts(&home, &config.ssh_hosts);
+    let lines: Vec<String> = hosts
+        .iter()
+        .map(|host| {
+            let user = host
+                .user
+                .as_deref()
+                .map(|user| format!("{user}@"))
+                .unwrap_or_default();
+            let target = host.hostname.as_deref().unwrap_or(&host.alias);
+            let port = host.port.map(|port| format!(":{port}")).unwrap_or_default();
+            let origin = if host.source.as_os_str().is_empty() {
+                "dial"
+            } else {
+                "~/.ssh/config"
+            };
+            format!("{}  {user}{target}{port}  ({origin})", host.alias)
+        })
+        .collect();
+    if lines.is_empty() {
+        "No SSH hosts found in ~/.ssh/config or Dial's host store.".to_owned()
+    } else {
+        lines.join("\n")
+    }
+}
+
+fn checks(shell: &mut Shell, app: &App, agent: Option<&mut Agent<'_>>, args: &str) -> Result<Step> {
+    const TITLE: &str = "Checks";
+    let trimmed = args.trim();
+    let (sub, rest) = match trimmed.split_once(char::is_whitespace) {
+        Some((sub, rest)) => (sub, rest.trim()),
+        None => (trimmed, ""),
+    };
+    match sub {
+        "add" => {
+            let (name, check) = parse_check_add(rest)?;
+            // The shared owner refuses a name the saved configuration already has and writes under
+            // the settings locks; `save_with` then applies the result as every settings save does.
+            let step = shell.save_with(app, agent, |app| {
+                app.save_project_checks(|layout| crate::checks::add_project(layout, &check))
+            })?;
+            shell.note(TITLE, format!("Added check {name}."));
+            Ok(step)
+        }
+        "remove" => {
+            let name = rest;
+            if name.is_empty() {
+                bail!("Usage: /checks remove <name>");
+            }
+            let step = shell.save_with(app, agent, |app| {
+                app.save_project_checks(|layout| crate::checks::remove_project(layout, name))
+            })?;
+            shell.note(TITLE, format!("Removed check {name}."));
+            Ok(step)
+        }
+        other => bail!("Unknown /checks subcommand: {other}. {CHECKS_USAGE}"),
+    }
+}
+
+/// Automatic checks for the uncommitted changes plus configured commands.
+fn checks_list(config: &Config) -> String {
+    let crate::checks::Plan { changed, automatic } = crate::checks::plan(config);
+    let mut lines = Vec::new();
+    if !config.verification.enabled {
+        lines.push("Automatic checks: off (verification is disabled in the config).".to_owned());
+    }
+    lines.push("Automatic checks for the current changes:".to_owned());
+    if changed.is_empty() {
+        lines.push("  none; there are no uncommitted changes yet.".to_owned());
+    } else if automatic.is_empty() {
+        lines.push("  none for these changes.".to_owned());
+    } else {
+        lines.extend(
+            automatic
+                .iter()
+                .map(|check| format!("  {}: {}", check.name, check.command)),
+        );
+    }
+    lines.push("Configured checks:".to_owned());
+    if config.verification.commands.is_empty() {
+        lines
+            .push("  none. Add one with /checks add <name> [--ext rs,py] -- <command>.".to_owned());
+    }
+    for check in &config.verification.commands {
+        let scope = if check.file_extensions.is_empty() {
+            "any source edit".to_owned()
+        } else {
+            check.file_extensions.join(", ")
+        };
+        let timeout = if check.timeout_secs == 0 {
+            "default".to_owned()
+        } else {
+            format!("{}s", check.timeout_secs)
+        };
+        lines.push(format!(
+            "  {}: {} (files: {scope}; timeout: {timeout})",
+            check.name, check.command
+        ));
+    }
+    lines.join("\n")
+}
+
+/// Without `HOME` there is no `~/.ssh/config` to merge; list only Dial's configured hosts.
+fn configured_only_list(config: &Config) -> String {
+    if config.ssh_hosts.is_empty() {
+        return "No SSH hosts configured in Dial's host store.".to_owned();
+    }
+    config
+        .ssh_hosts
+        .iter()
+        .map(|(name, host)| format!("{name}  {}  (dial)", describe_host(host)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn describe_host(host: &SshHostConfig) -> String {
+    let user = host
+        .user
+        .as_deref()
+        .map(|user| format!("{user}@"))
+        .unwrap_or_default();
+    let port = host.port.map(|port| format!(":{port}")).unwrap_or_default();
+    format!("{user}{}{port}", host.host)
+}
+
+fn parse_scope(value: &str) -> Result<Scope> {
+    match value {
+        "project" => Ok(Scope::Project),
+        "user" => Ok(Scope::Global),
+        other => bail!("--scope must be project or user (got {other:?})"),
+    }
+}
+
+fn parse_ssh_add(rest: &str) -> Result<(String, SshHostConfig, Scope)> {
+    let tokens: Vec<&str> = rest.split_whitespace().collect();
+    let name = tokens
+        .first()
+        .filter(|name| !name.starts_with("--"))
+        .ok_or_else(|| anyhow!("Usage: /ssh add <name> --host <host> [...]"))?;
+    if !valid_name(name) {
+        bail!("SSH host names start with a letter, then letters, digits, '-' or '_'");
+    }
+    let mut host = SshHostConfig::default();
+    let mut scope = Scope::Global;
+    let mut index = 1;
+    while index < tokens.len() {
+        let flag = tokens[index];
+        let value = tokens
+            .get(index + 1)
+            .copied()
+            .ok_or_else(|| anyhow!("{flag} needs a value"))?;
+        match flag {
+            "--host" => host.host = value.to_owned(),
+            "--user" => host.user = Some(value.to_owned()),
+            "--port" => {
+                let port: u16 = value
+                    .parse()
+                    .map_err(|_| anyhow!("--port must be 1..65535 (got {value:?})"))?;
+                if port == 0 {
+                    bail!("--port must be 1..65535 (got 0)");
+                }
+                host.port = Some(port);
+            }
+            "--key" => host.key = Some(value.to_owned()),
+            "--scope" => scope = parse_scope(value)?,
+            other => bail!("Unknown /ssh add option: {other}"),
+        }
+        index += 2;
+    }
+    if host.host.is_empty() {
+        bail!("/ssh add needs --host <host>");
+    }
+    Ok((name.to_string(), host, scope))
+}
+
+fn parse_ssh_remove(rest: &str) -> Result<(String, Scope)> {
+    let tokens: Vec<&str> = rest.split_whitespace().collect();
+    let name = tokens
+        .first()
+        .ok_or_else(|| anyhow!("Usage: /ssh remove <name> [--scope project|user]"))?;
+    let mut scope = Scope::Global;
+    let mut index = 1;
+    while index < tokens.len() {
+        match tokens[index] {
+            "--scope" => {
+                let value = tokens
+                    .get(index + 1)
+                    .ok_or_else(|| anyhow!("--scope needs a value"))?;
+                scope = parse_scope(value)?;
+                index += 2;
+            }
+            other => bail!("Unknown /ssh remove option: {other}"),
+        }
+    }
+    Ok(((*name).to_owned(), scope))
+}
+
+#[cfg(test)]
+mod tests;

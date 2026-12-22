@@ -335,6 +335,28 @@ fn shell(command: &str) -> ToolCall {
     }
 }
 
+#[test]
+fn install_advice_requires_completed_processes_in_the_same_scope() {
+    let mut attempts = InstallAttempts::default();
+    let mut call = shell("npm install dep | tail");
+    let mut out = ToolOutput::ok(String::new()).with_process(process(0));
+    out.execution.status = Some(ToolStatus::Blocked);
+    assert!(attempts.observe(&call, &out).is_none());
+    out.execution.status = None;
+    for cwd in ["a", "b"] {
+        call.arguments["cwd"] = cwd.into();
+        let hint = attempts.observe(&call, &out).unwrap();
+        assert!(hint.contains("install_status"), "{hint}");
+    }
+    call.arguments["command"] = "npm i dep | tail".into();
+    assert!(
+        attempts
+            .observe(&call, &out)
+            .unwrap()
+            .contains("repeated_install")
+    );
+}
+
 const MISSING_READ: &str = "bash: line 1: read: command not found";
 
 /// A started process that exited 127 with the given diagnostic, optionally altered.
@@ -926,7 +948,7 @@ fn eval_module_advice_requires_a_failed_js_cell_not_printed_text() {
     assert!(command_shape_hint(&eval, &output).is_none());
     output.data = Some(json!({"error":error}));
     let hint = command_shape_hint(&eval, &output).unwrap();
-    assert!(hint.contains("await import") && hint.contains("language=py"));
+    assert!(hint.contains("await import") && !hint.contains("language=py"));
     eval.arguments["language"] = json!("py");
     assert!(command_shape_hint(&eval, &output).is_none());
 }

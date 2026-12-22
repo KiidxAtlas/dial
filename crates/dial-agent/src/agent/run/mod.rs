@@ -1,31 +1,25 @@
 //! Turn execution: the step loop, dispatch of model tool calls, call bookkeeping and steering.
 
-pub(in crate::agent) mod call_summary;
-pub mod calls;
-pub(in crate::agent) mod coordination;
-pub(in crate::agent) mod dependency_dispatch;
-pub(in crate::agent) mod directory_access;
+mod context_ops;
+pub use context_ops::outcome_gradient;
+pub(in crate::agent) use context_ops::{enrichment, guidance, intent, search_frontier};
 pub(in crate::agent) mod dispatch;
-pub(in crate::agent) mod edit_runtime;
+mod dispatching;
+pub use dispatching::calls;
+pub(in crate::agent) use dispatching::{
+    call_summary, dependency_dispatch, streaming_dispatch, tool_compat,
+};
 pub(in crate::agent) mod engine;
-pub(in crate::agent) mod enrichment;
-pub(in crate::agent) mod guidance;
-pub(in crate::agent) mod intent;
-pub(in crate::agent) mod monitoring;
-pub(in crate::agent) mod notice_bus;
-pub mod outcome_gradient;
+mod lifecycle;
+pub(in crate::agent) use lifecycle::{
+    coordination, directory_access, edit_runtime, monitoring, notice_bus, waiting,
+};
 pub mod public_tools;
-pub(in crate::agent) mod reply_triage;
-pub mod scheduling_replay;
-pub(in crate::agent) mod search_frontier;
-pub(in crate::agent) mod steering;
-pub(in crate::agent) mod streaming_dispatch;
-pub(in crate::agent) mod tool_compat;
+pub(in crate::agent) mod settlement;
 pub(in crate::agent) mod tool_exposure;
-pub(in crate::agent) mod tool_runner;
 pub(in crate::agent) mod turn;
 pub use turn::{ContinuationPolicy, PauseCause, continuation_policy};
-pub(in crate::agent) mod turn_draft;
 pub(in crate::agent) mod turn_loop;
-pub(in crate::agent) mod turn_recovery;
-pub(in crate::agent) mod waiting;
+mod turning;
+pub use turning::scheduling_replay;
+pub(in crate::agent) use turning::{reply_triage, steering, turn_draft, turn_recovery};

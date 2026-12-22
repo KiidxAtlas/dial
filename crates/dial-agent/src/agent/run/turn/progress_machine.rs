@@ -1,7 +1,7 @@
 //! Deterministic turn progress state machine.
 //!
 //! Coordinates per-request and per-round progress guards (`RepeatedToolCall`, `StallGuard`,
-//! `PaceGuard`, `NarrationGuard` output, `OutcomeGradient`, and contract-failure reliability)
+//! `PaceGuard`, `OutcomeGradient`, and contract-failure reliability)
 //! into one ordered decision surface instead of scattering guard checks across `prepare.rs` and
 //! `settle.rs`.
 use crate::agent::outcome::completion::TurnOutcome;
@@ -68,10 +68,8 @@ pub(in crate::agent::run::turn) fn evaluate_request_advisories(
 pub(in crate::agent::run::turn) struct RoundSignals<'a> {
     pub(in crate::agent::run::turn) raw_progress: RoundProgress,
     pub(in crate::agent::run::turn) short_circuited: bool,
-    pub(in crate::agent::run::turn) narration_warning: Option<String>,
     pub(in crate::agent::run::turn) round_succeeded: bool,
     pub(in crate::agent::run::turn) tool_calls: &'a [ToolCall],
-    pub(in crate::agent::run::turn) repeat_streak: Option<&'a guard::RepeatedToolCall>,
     pub(in crate::agent::run::turn) form_kinds: &'a [String],
     pub(in crate::agent::run::turn) execution_failed: bool,
     /// An `edit` or `write` in the round failed, so nothing from it landed.
@@ -102,9 +100,6 @@ pub(in crate::agent::run::turn) struct RoundEvaluation {
     pub(in crate::agent::run::turn) effective_progress: RoundProgress,
     pub(in crate::agent::run::turn) schema_contract_failed: bool,
     pub(in crate::agent::run::turn) tool_round_failed: bool,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(in crate::agent::run::turn) hard_stop: Option<HardStop>,
-    pub(in crate::agent::run::turn) narration_event: Option<String>,
     pub(in crate::agent::run::turn) advisories: Vec<(Priority, String)>,
 }
 
@@ -175,12 +170,7 @@ pub(in crate::agent::run::turn) fn evaluate_round(
         signals.observed_check_failure,
         schema_contract_failed,
     );
-    let hard_stop = repeated_call_hard_stop(signals.short_circuited, signals.repeat_streak);
     let mut advisories = Vec::new();
-    let narration_event = signals.narration_warning.clone();
-    if let Some(advice) = signals.narration_warning {
-        advisories.push((Priority::Loop, advice));
-    }
     // A short-circuited round neither failed nor succeeded, so it must not advance failure streaks.
     if !signals.short_circuited
         && let guard::Stall::Warn(advice) = stall.round(!signals.round_succeeded)
@@ -227,8 +217,6 @@ pub(in crate::agent::run::turn) fn evaluate_round(
         effective_progress,
         schema_contract_failed,
         tool_round_failed,
-        hard_stop,
-        narration_event,
         advisories,
     }
 }

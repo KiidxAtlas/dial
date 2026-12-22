@@ -18,7 +18,6 @@ fn run(f: RunFn, cwd: &Path, env: &[(String, String)], args: &[&str]) -> (i32, S
             stdout: &mut out,
             stderr: &mut err,
             declined: None,
-            in_process: false,
         },
         &args,
     );
@@ -61,7 +60,6 @@ async fn sleep_in_tempdir(args: &[&str]) -> i32 {
             stdout: &mut out,
             stderr: &mut err,
             declined: None,
-            in_process: false,
         },
         &args,
     )
@@ -138,6 +136,28 @@ fn install(dir: &Path, name: &str) -> String {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
     file
+}
+
+#[test]
+fn environment_readers_see_current_shell_exports() {
+    use crate::embedded_shell::builtins::tests::run_script;
+
+    let dir = tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    install(&bin, "sampletool");
+    let script = r#"export SHELL_SAMPLE=first
+env | grep -q '^SHELL_SAMPLE=first$' || exit 1
+export SHELL_SAMPLE=second TMPDIR="$PWD" PATH="$PWD/bin"
+env | grep -q '^SHELL_SAMPLE=second$' || exit 2
+which sampletool > result || exit 3
+mktemp > created"#;
+    assert_eq!(run_script(dir.path(), script), 0);
+    let created = fs::read_to_string(dir.path().join("created")).unwrap();
+    assert_eq!(
+        fs::canonicalize(Path::new(created.trim()).parent().unwrap()).unwrap(),
+        fs::canonicalize(dir.path()).unwrap()
+    );
 }
 
 #[test]

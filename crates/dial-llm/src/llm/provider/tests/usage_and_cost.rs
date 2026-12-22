@@ -27,6 +27,11 @@ fn costs_require_complete_usage_supported_prices_and_remote_provider() {
     let mut missing = reply.clone();
     missing.prompt_tokens = None;
     assert_eq!(remote.reply_cost(&missing), None);
+    let binding =
+        llm::oauth::Binding::selected(tempfile::tempdir().unwrap().path(), "kimi-code").unwrap();
+    let subscription = remote.with_oauth(Some(binding));
+    assert!(!subscription.local_inference());
+    assert_eq!(subscription.reply_cost(&reply), None);
     assert_eq!(
         backend(endpoint("https://api.example.com")).reply_cost(&reply),
         None

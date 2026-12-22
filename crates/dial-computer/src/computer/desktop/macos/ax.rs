@@ -619,7 +619,7 @@ impl AxBackend for MacAx {
             };
             let value = copy_attribute(element, &name)
                 .map_or_else(|| "<no value>".to_string(), |value| stringify_value(&value));
-            result.push((name, truncate_chars(value, 200)));
+            result.push((name, dial_core::text::clip_chars_to(&value, 200, "…")));
         }
         Ok(result)
     }
@@ -1250,15 +1250,6 @@ fn stringify_number(number: &CFNumber) -> String {
 
 fn nonempty(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.is_empty())
-}
-
-fn truncate_chars(value: String, max: usize) -> String {
-    if value.chars().count() <= max {
-        return value;
-    }
-    let mut result: String = value.chars().take(max.saturating_sub(1)).collect();
-    result.push('…');
-    result
 }
 
 fn ax_result(error: AXError, context: impl Into<String>) -> CoreResult<()> {

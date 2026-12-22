@@ -1027,6 +1027,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                         let mut reported = llm::ModelProgress::new(llm::InferencePhase::Generating);
                         reported.output_tokens = reply.completion_tokens;
                         reported.prompt_tokens = reply.prompt_tokens;
+                        reported.tokens_per_second = reply.decode_tokens_per_second;
                         progress.observe(reported, Instant::now());
                         ui.model_progress(&progress.value);
                     }

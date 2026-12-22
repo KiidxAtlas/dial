@@ -241,7 +241,7 @@ for (const name of Object.getOwnPropertyNames(context)) {
 }
 context.tool = tool;
 context.__dial_prelude__ = async (name, parameters) => callback('prelude', { name, parameters }).data;
-context.__dial_check__ = (name, passed, source) => callback('check', { name, passed, source });
+context.__dial_check__ = (name, passed, source, observation) => callback('check', { name, passed, source, observation });
 context.__dial_display__ = value => { callback('display', { text: typeof value === 'string' ? value : util.inspect(value) }); };
 context.console = Object.fromEntries(['log', 'info', 'debug', 'warn', 'error', 'dir'].map(name => [name, (...args) => {
   const operation = operationStorage.getStore();

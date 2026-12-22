@@ -5,6 +5,7 @@ use crate::{
     config::types::Config as AppConfig,
     learn::task_policy::Kind,
     llm::profiles::{ModelProfile, ReasoningApi, ReasoningEffort},
+    tools::surface::families::is_file_search,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -217,7 +218,7 @@ impl State {
         } else if settled.committed {
             self.phase = Phase::Editing;
             self.reason = "a source mutation succeeded; continue focused implementation".into();
-        } else if matches!(name, "read" | "grep" | "glob" | "find" | "ast_search") {
+        } else if matches!(name, "read" | "ast_search") || is_file_search(name) {
             self.phase = if self.mutated {
                 Phase::Editing
             } else {

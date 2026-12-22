@@ -4,6 +4,10 @@
 //! [`Proc`] is dropped (see `ProcessGroup`), so removing an entry, dropping the table and
 //! dropping the tool all reap everything they started.
 
+mod activity;
+mod queued;
+use crate::tools::exec::schedule::{Ticket, Timing};
+
 #[cfg(not(windows))]
 use super::input;
 use super::input::{Handle, Input};
@@ -11,6 +15,7 @@ use super::wake;
 use crate::runtime::execution::{ProcessOutcome, ShellLaunch, ShellStdin};
 use crate::storage::artifact::ArtifactSpool;
 use crate::tools::Workspace;
+use crate::tools::exec::execution::{next_instance, with_instance};
 use crate::tools::exec::shell::session::SessionClaim;
 use crate::tools::exec::shell::{ProcessGroup, shell_command_mode};
 use crate::tools::integrations::ext::ToolEvent;
@@ -21,8 +26,8 @@ use std::os::fd::AsRawFd;
 #[cfg(not(windows))]
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::process::ExitStatus;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -88,6 +93,8 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Terminal (PTY) processes also feed every byte through a terminal emulator, so the model can
 /// be shown the rendered screen rather than raw escape sequences.
 pub(super) struct Ring {
+    index: super::super::output_index::Index,
+    activity: activity::Progress,
     data: VecDeque<u8>,
     cap: usize,
     /// Bytes ever written (absolute offset one past the newest byte).
@@ -96,6 +103,8 @@ pub(super) struct Ring {
     pub(super) cursor: u64,
     /// Last request-boundary preview. Previews must not consume explicit output or UI events.
     preview_cursor: u64,
+    /// End of the last lock or prompt hint. A hint never consumes explicit output.
+    pub(super) hint_cursor: u64,
     /// First actionable line from a pipe shell, captured before eviction.
     live_failure: Option<LiveFailure>,
     /// The output reader has finished, including artifact finalization.
@@ -117,6 +126,8 @@ pub(super) struct Ring {
     pub(super) tool_log_tail: Option<String>,
     /// Explicit user stop request, independent of observed completion.
     pub(super) stop_requested: bool,
+    last_output: Instant,
+    pub(super) pending: bool,
 }
 
 #[derive(Default)]
@@ -203,11 +214,14 @@ impl Write for ResultLimit {
 impl Ring {
     pub(super) fn new(cap: usize) -> Self {
         Ring {
+            index: Default::default(),
+            activity: activity::Progress::default(),
             data: VecDeque::new(),
             cap,
             total: 0,
             cursor: 0,
             preview_cursor: 0,
+            hint_cursor: 0,
             live_failure: None,
             closed: false,
             artifact: None,
@@ -222,6 +236,8 @@ impl Ring {
             tool_progress: None,
             tool_log_tail: None,
             stop_requested: false,
+            last_output: Instant::now(),
+            pending: false,
         }
     }
 
@@ -234,6 +250,13 @@ impl Ring {
     }
 
     pub(super) fn push(&mut self, chunk: &[u8]) {
+        if !chunk.is_empty() {
+            self.last_output = Instant::now();
+        }
+        if self.screen.is_none() && !self.tool_job {
+            self.index
+                .feed_with(chunk, |line| self.activity.observe(line));
+        }
         if let Some(scan) = &mut self.live_failure {
             scan.push(self.total, chunk);
         }
@@ -253,6 +276,18 @@ impl Ring {
             self.data.drain(..excess);
             self.data.extend(chunk);
         }
+    }
+
+    pub(super) fn activity(&self) -> Option<String> {
+        if self.screen.is_some() || self.tool_job {
+            return None;
+        }
+        let (tail, lost) = self.recent_since(0, super::SPOOL_OVERLAP);
+        self.activity.describe(&tail, lost != 0)
+    }
+
+    pub(super) fn diagnostics(&self) -> Option<String> {
+        self.index.clone().finish(self.reached_eof).diagnostics()
     }
 
     /// Resize the emulated screen after the PTY was resized.
@@ -504,7 +539,9 @@ fn spawn_reader<R: Read + Send + 'static>(
                     Ok(uri) => ring.artifact = uri,
                     Err(e) => error = Some(format!("saving complete output artifact: {e}")),
                 }
-                ring.error = error;
+                if error.is_some() {
+                    ring.error = error;
+                }
                 ring.closed = true;
             }
             wake::notify();
@@ -610,6 +647,7 @@ pub(super) fn work_key(command: &str) -> Option<String> {
 }
 
 enum ManagedProcess {
+    Pending(Arc<queued::Pending>),
     Group(ProcessGroup),
     #[cfg(windows)]
     Pty {
@@ -629,12 +667,13 @@ impl ManagedProcess {
             Self::Group(group) => group.id(),
             #[cfg(windows)]
             Self::Pty { child, .. } => child.id(),
-            Self::Cell { .. } => 0,
+            Self::Pending(_) | Self::Cell { .. } => 0,
         }
     }
     fn terminate(&mut self) {
         match self {
             Self::Group(group) => group.terminate(),
+            Self::Pending(pending) => pending.stop(),
             Self::Cell { cancel, .. } => cancel.store(true, Ordering::Release),
             #[cfg(windows)]
             Self::Pty { child, terminated } => {
@@ -648,6 +687,7 @@ impl ManagedProcess {
     fn exited(&mut self) -> io::Result<bool> {
         match self {
             Self::Group(group) => group.exited(),
+            Self::Pending(_) => Ok(false),
             Self::Cell { done, .. } => Ok(done.load(Ordering::Acquire)),
             #[cfg(windows)]
             Self::Pty { child, .. } => child.try_wait().map(|status| status.is_some()),
@@ -655,6 +695,7 @@ impl ManagedProcess {
     }
     fn wait(&mut self) -> io::Result<ExitStatus> {
         match self {
+            Self::Pending(_) => Err(io::Error::other("not started")),
             Self::Group(group) => group.wait(),
             Self::Cell { .. } => Err(io::Error::other("cell has no process status")),
             #[cfg(windows)]
@@ -676,7 +717,6 @@ pub struct CellJob {
     pub network: bool,
     pub work: Box<dyn FnOnce(Arc<AtomicBool>) -> String + Send>,
 }
-static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
 pub(super) struct Proc {
     pub(super) instance: u64,
@@ -686,6 +726,8 @@ pub(super) struct Proc {
     group: ManagedProcess,
     pub(super) ring: Arc<Mutex<Ring>>,
     started: Instant,
+    ticket: Option<Arc<Ticket>>,
+    timing: Option<Timing>,
     pub(super) state: State,
     stop: Arc<AtomicBool>,
     reader: Option<JoinHandle<()>>,
@@ -698,10 +740,10 @@ pub(super) struct Proc {
     completion_notified: bool,
     /// Started by a `bash` call that moved to the background (not an explicit `bg start`).
     /// Only these are awaited at turn end and block `finish`.
-    adopted: bool,
+    pub(super) adopted: bool,
     /// An adopted job the caller explicitly sent to the background (`bash background: true`).
     /// An unattended run does not wait on these at turn end; it reports them at once.
-    requested: bool,
+    pub(super) requested: bool,
     /// Named shell session this job holds busy; settled when the process exits or is removed.
     session: Option<SessionClaim>,
 }
@@ -724,6 +766,11 @@ impl Proc {
         cwd: &Path,
         attachment: Attachment,
     ) -> Result<Proc, String> {
+        let ticket = (!attachment.terminal && !attachment.stdin)
+            .then(|| Ticket::reserve(ws, cwd, command))
+            .flatten();
+        let timing =
+            (!attachment.terminal && !attachment.stdin).then(|| Timing::new(ws, cwd, command));
         let Attachment {
             terminal,
             stdin,
@@ -737,21 +784,6 @@ impl Proc {
             ws.artifacts().map(|store| store.spool()).transpose(),
             "creating background output artifact",
         )?;
-        #[cfg(not(windows))]
-        let terminal_pair = if terminal {
-            Some(input::terminal(rows, cols)?)
-        } else {
-            None
-        };
-        #[cfg(not(windows))]
-        let mut spawn = shell_command_mode(
-            ws,
-            command,
-            cwd,
-            terminal_pair.as_ref().map(|(_, slave)| slave.as_raw_fd()),
-        )?;
-        #[cfg(windows)]
-        let mut spawn = shell_command_mode(ws, command, cwd, None)?;
         let stop = Arc::new(AtomicBool::new(false));
         let ring = Arc::new(Mutex::new(if terminal {
             Ring::terminal(MAX_BUFFER, rows, cols)
@@ -761,144 +793,124 @@ impl Proc {
             ring
         }));
         lock(&ring).error = artifact_error;
-        #[cfg(not(windows))]
-        let (group, reader, input) = if let Some((master, slave)) = terminal_pair {
-            let input = Input::new(
-                Handle::terminal_input(
-                    master
-                        .try_clone()
-                        .map_err(|e| format!("cloning PTY: {e}"))?,
-                ),
-                stop.clone(),
+        let (group, reader, input) = if let Some(ticket) = ticket.as_ref().filter(|t| !t.ready()) {
+            queued::enqueue(ws, cwd, command, &ring, spool, &stop, ticket.clone())?
+        } else {
+            #[cfg(not(windows))]
+            let terminal_pair = if terminal {
+                Some(input::terminal(rows, cols)?)
+            } else {
+                None
+            };
+            #[cfg(not(windows))]
+            let mut spawn = shell_command_mode(
+                ws,
+                command,
+                cwd,
+                terminal_pair.as_ref().map(|(_, slave)| slave.as_raw_fd()),
             )?;
-            spawn
-                .stdin(slave.try_clone().map_err(|e| format!("cloning PTY: {e}"))?)
-                .stdout(slave.try_clone().map_err(|e| format!("cloning PTY: {e}"))?)
-                .stderr(slave)
-                .env("TERM", "xterm-256color");
-            let limits = ws.resource_limits();
-            // SAFETY: after fork this closure only calls async-signal-safe getrlimit/setrlimit,
-            // setsid, the TIOCSCTTY ioctl with integer arguments, and last_os_error; it neither
-            // allocates nor locks Rust state. Command installs the owned PTY slave at fd 0.
-            unsafe {
-                spawn.pre_exec(move || {
-                    crate::platform::process::apply_resource_limits(limits)?;
-                    if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-            let child = crate::platform::process::spawn(&mut spawn).map_err(|e| {
-                crate::tools::exec::shell::discard_unspawned_script(&spawn);
-                format!("starting sandboxed PTY shell: {e}")
-            })?;
-            drop(spawn);
-            let group = ManagedProcess::Group(ProcessGroup::new(child));
-            let reader = spawn_pipe_reader(master, true, ring.clone(), spool, stop.clone())
-                .map_err(|e| format!("starting PTY output reader: {e}"))?;
-            (group, reader, Some(Arc::new(input)))
-        } else {
-            let (reader, writer) = io::pipe().map_err(|e| format!("creating output pipe: {e}"))?;
-            let writer_err = writer
-                .try_clone()
-                .map_err(|e| format!("creating output pipe: {e}"))?;
-            let input = if stdin {
-                let (read, write) = io::pipe().map_err(|e| format!("creating stdin pipe: {e}"))?;
-                spawn.stdin(read);
-                Some(Arc::new(Input::new(Handle::pipe(write), stop.clone())?))
-            } else {
-                spawn.stdin(Stdio::null());
-                None
-            };
-            spawn.stdout(writer).stderr(writer_err);
-            let child =
-                crate::platform::process::spawn_group_limited(&mut spawn, ws.resource_limits())
-                    .map_err(|e| {
-                        crate::tools::exec::shell::discard_unspawned_script(&spawn);
-                        format!("starting sandboxed shell: {e}")
-                    })?;
-            drop(spawn);
-            let group = ManagedProcess::Group(ProcessGroup::new(child));
-            let reader = spawn_pipe_reader(reader, false, ring.clone(), spool, stop.clone())
-                .map_err(|e| format!("starting output reader: {e}"))?;
-            (group, reader, input)
-        };
-        #[cfg(windows)]
-        let (group, reader, input) = if terminal {
-            use std::ffi::OsString;
-            let args: Vec<OsString> = spawn.get_args().map(OsString::from).collect();
-            let env: Vec<(OsString, OsString)> = spawn
-                .get_envs()
-                .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.to_owned())))
-                .collect();
-            let mut child = crate::platform::spawn_conpty(
-                spawn.get_program(),
-                &args,
-                spawn.get_current_dir(),
-                &env,
-                cols,
-                rows,
-            )
-            .map_err(|e| format!("starting ConPTY shell: {e}"))?;
-            let output = child
-                .output()
-                .try_clone()
-                .map_err(|e| format!("cloning ConPTY output: {e}"))?;
-            let input = if stdin {
-                let input = child
-                    .input()
-                    .try_clone()
-                    .map_err(|e| format!("cloning ConPTY input: {e}"))?;
-                Some(Arc::new(Input::new(
-                    Handle::terminal_input(input),
+            #[cfg(windows)]
+            let mut spawn = shell_command_mode(ws, command, cwd, None)?;
+            #[cfg(not(windows))]
+            let (group, reader, input) = if let Some((master, slave)) = terminal_pair {
+                let input = Input::new(
+                    Handle::terminal_input(
+                        master
+                            .try_clone()
+                            .map_err(|e| format!("cloning PTY: {e}"))?,
+                    ),
                     stop.clone(),
-                )?))
+                )?;
+                spawn
+                    .stdin(slave.try_clone().map_err(|e| format!("cloning PTY: {e}"))?)
+                    .stdout(slave.try_clone().map_err(|e| format!("cloning PTY: {e}"))?)
+                    .stderr(slave)
+                    .env("TERM", "xterm-256color");
+                let limits = ws.resource_limits();
+                // SAFETY: after fork this closure only calls async-signal-safe getrlimit/setrlimit,
+                // setsid, the TIOCSCTTY ioctl with integer arguments, and last_os_error; it neither
+                // allocates nor locks Rust state. Command installs the owned PTY slave at fd 0.
+                unsafe {
+                    spawn.pre_exec(move || {
+                        crate::platform::process::apply_resource_limits(limits)?;
+                        if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                let child = crate::platform::process::spawn(&mut spawn).map_err(|e| {
+                    crate::tools::exec::shell::discard_unspawned_script(&spawn);
+                    format!("starting sandboxed PTY shell: {e}")
+                })?;
+                drop(spawn);
+                let group = ManagedProcess::Group(ProcessGroup::new(child));
+                let reader = spawn_pipe_reader(master, true, ring.clone(), spool, stop.clone())
+                    .map_err(|e| format!("starting PTY output reader: {e}"))?;
+                (group, reader, Some(Arc::new(input)))
             } else {
-                None
+                queued::pipe(spawn, ws, stdin, &ring, spool, &stop)?
             };
-            let group = ManagedProcess::Pty {
-                child,
-                terminated: false,
-            };
-            let reader = spawn_pipe_reader(output, true, ring.clone(), spool, stop.clone())
-                .map_err(|e| format!("starting ConPTY output reader: {e}"))?;
-            (group, reader, input)
-        } else {
-            let (reader, writer) = io::pipe().map_err(|e| format!("creating output pipe: {e}"))?;
-            let writer_err = writer
-                .try_clone()
-                .map_err(|e| format!("creating output pipe: {e}"))?;
-            let input = if stdin {
-                let (read, write) = io::pipe().map_err(|e| format!("creating stdin pipe: {e}"))?;
-                spawn.stdin(read);
-                Some(Arc::new(Input::new(Handle::pipe(write), stop.clone())?))
+            #[cfg(windows)]
+            let (group, reader, input) = if terminal {
+                use std::ffi::OsString;
+                let args: Vec<OsString> = spawn.get_args().map(OsString::from).collect();
+                let env: Vec<(OsString, OsString)> = spawn
+                    .get_envs()
+                    .filter_map(|(key, value)| {
+                        value.map(|value| (key.to_owned(), value.to_owned()))
+                    })
+                    .collect();
+                let mut child = crate::platform::spawn_conpty(
+                    spawn.get_program(),
+                    &args,
+                    spawn.get_current_dir(),
+                    &env,
+                    cols,
+                    rows,
+                )
+                .map_err(|e| format!("starting ConPTY shell: {e}"))?;
+                let output = child
+                    .output()
+                    .try_clone()
+                    .map_err(|e| format!("cloning ConPTY output: {e}"))?;
+                let input = if stdin {
+                    let input = child
+                        .input()
+                        .try_clone()
+                        .map_err(|e| format!("cloning ConPTY input: {e}"))?;
+                    Some(Arc::new(Input::new(
+                        Handle::terminal_input(input),
+                        stop.clone(),
+                    )?))
+                } else {
+                    None
+                };
+                let group = ManagedProcess::Pty {
+                    child,
+                    terminated: false,
+                };
+                let reader = spawn_pipe_reader(output, true, ring.clone(), spool, stop.clone())
+                    .map_err(|e| format!("starting ConPTY output reader: {e}"))?;
+                (group, reader, input)
             } else {
-                spawn.stdin(Stdio::null());
-                None
+                queued::pipe(spawn, ws, stdin, &ring, spool, &stop)?
             };
-            spawn.stdout(writer).stderr(writer_err);
-            let child =
-                crate::platform::process::spawn_group_limited(&mut spawn, ws.resource_limits())
-                    .map_err(|e| {
-                        crate::tools::exec::shell::discard_unspawned_script(&spawn);
-                        format!("starting shell: {e}")
-                    })?;
-            drop(spawn);
-            let group = ManagedProcess::Group(ProcessGroup::new(child));
-            let reader = spawn_pipe_reader(reader, false, ring.clone(), spool, stop.clone())
-                .map_err(|e| format!("starting output reader: {e}"))?;
             (group, reader, input)
         };
         let pid = group.id();
-        wake::watch_exit(pid);
+        if pid != 0 {
+            queued::watch(pid, ticket.as_ref());
+        }
         Ok(Proc {
             name: name.clone(),
             command: command.to_owned(),
             pid,
             group,
             ring,
-            instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
+            instance: next_instance(),
+            timing,
+            ticket,
             started: Instant::now(),
             state: State::Running,
             stop,
@@ -926,6 +938,28 @@ impl Proc {
         })
     }
 
+    pub(super) fn typical(&self) -> Option<u64> {
+        self.timing.as_ref()?.typical
+    }
+
+    pub(super) fn activity(&self) -> Option<String> {
+        let ring = lock(&self.ring);
+        if !self.is_running() {
+            return None;
+        }
+        if ring.pending {
+            return Some("queued for shared build resource".into());
+        }
+        let phase = ring.activity();
+        if let Some(typical) = self.typical()
+            && self.uptime() > typical.saturating_mul(3)
+            && ring.last_output.elapsed().as_secs() >= typical.max(60)
+        {
+            return Some("unusually long and quiet; possible stall".into());
+        }
+        phase
+    }
+
     pub(super) fn is_running(&self) -> bool {
         matches!(self.state, State::Running)
     }
@@ -942,6 +976,33 @@ impl Proc {
     fn refresh(&mut self) {
         if !self.is_running() {
             return;
+        }
+        if let ManagedProcess::Pending(pending) = &mut self.group {
+            let Some(result) = pending.take() else {
+                return;
+            };
+            let mut ring = lock(&self.ring);
+            ring.pending = false;
+            match result {
+                Ok((group, started)) => {
+                    self.pid = group.id();
+                    self.group = ManagedProcess::Group(group);
+                    self.started = started;
+                    if let Some(timing) = &mut self.timing {
+                        timing.started = started;
+                    }
+                }
+                Err(error) => {
+                    ring.error = Some(error.clone());
+                    self.state = State::Exited {
+                        at: Instant::now(),
+                        detail: error,
+                        status: None,
+                    };
+                    self.ticket.take();
+                    return;
+                }
+            }
         }
         if lock(&self.ring).tool_job {
             if !self.group.exited().unwrap_or(false) {
@@ -982,6 +1043,14 @@ impl Proc {
         self.stop.store(true, Ordering::Release);
         self.input.take();
         let status = self.group.wait().ok();
+        self.ticket.take();
+        if let Some(timing) = self.timing.take()
+            && failure.is_none()
+            && status.is_some_and(|s| s.success())
+            && !lock(&self.ring).stop_requested
+        {
+            timing.record();
+        }
         // A normal nonzero exit still publishes session state; signals and unavailable status do not.
         let clean = failure.is_none()
             && status
@@ -1105,7 +1174,9 @@ impl Proc {
                 lock(&self.ring).resize_screen(rows, cols);
                 Ok(None)
             }
-            ManagedProcess::Cell { .. } => Err("resize requires a PTY process".into()),
+            ManagedProcess::Pending(_) | ManagedProcess::Cell { .. } => {
+                Err("resize requires a PTY process".into())
+            }
             ManagedProcess::Group(_) => Ok(Some(PendingResize {
                 input: self.input.clone().ok_or("resize requires a PTY process")?,
                 ring: self.ring.clone(),
@@ -1168,7 +1239,19 @@ impl Snapshot {
     /// Retain immutable launch context even after the input handle closes or the child exits.
     pub(super) fn with_launch(&self, output: crate::tools::ToolOutput) -> crate::tools::ToolOutput {
         match &self.shell_launch {
-            Some(launch) => output.with_shell_launch(launch.clone()),
+            Some(launch) => {
+                let mut output =
+                    with_instance(output.with_shell_launch(launch.clone()), self.instance);
+                if matches!(self.state, State::Exited { .. }) && !self.terminal {
+                    let ring = lock(&self.ring);
+                    if ring.closed {
+                        let (index, eof) = (ring.index.clone(), ring.reached_eof);
+                        drop(ring);
+                        index.finish(eof).attach(&mut output, false);
+                    }
+                }
+                output
+            }
             None => output,
         }
     }
@@ -1357,7 +1440,7 @@ impl Table {
         command: &str,
         cwd: &Path,
         attachment: Attachment,
-    ) -> Result<(String, u32, Option<String>), String> {
+    ) -> Result<(String, u32, u64, Option<String>), String> {
         self.refresh();
         let name = match name {
             Some(name) => {
@@ -1386,15 +1469,20 @@ impl Table {
         }
         self.prune_finished();
         let pid = proc.pid;
+        let instance = proc.instance;
         let capture_error = lock(&proc.ring).error.clone();
         self.procs.push(proc);
         self.notice(ToolEvent {
             kind: "start".into(),
             name: name.clone(),
-            text: format!("started (pid {pid})"),
+            text: if pid == 0 {
+                "queued for shared build resource".into()
+            } else {
+                format!("started (pid {pid})")
+            },
             artifact: None,
         });
-        Ok((name, pid, capture_error))
+        Ok((name, pid, instance, capture_error))
     }
     /// Take ownership of a foreground process and its already-open output reader.
     pub(super) fn adopt(
@@ -1402,12 +1490,15 @@ impl Table {
         job: crate::tools::exec::shell::ForegroundJob,
     ) -> Result<String, String> {
         let crate::tools::exec::shell::ForegroundParts {
+            instance,
+            schedule,
             workspace,
             command,
             child,
             reader,
             captured,
             captured_total,
+            index,
             spool,
             artifact_error,
             mut session,
@@ -1425,6 +1516,8 @@ impl Table {
         let mut ring = Ring::new(MAX_BUFFER);
         // Output read before adoption is part of this process's output and artifact.
         ring.push(&captured);
+        // Adopt the absolute stream positions, not just the retained suffix.
+        ring.index = index;
         ring.total = captured_total;
         ring.error = artifact_error;
         // The foreground handoff already reported the captured prefix to the model.
@@ -1435,7 +1528,9 @@ impl Table {
         let reader = spawn_pipe_reader(reader, false, ring.clone(), spool, stop.clone())
             .map_err(|error| format!("starting adopted output reader: {error}"))?;
         let pid = group.id();
-        wake::watch_exit(pid);
+        let (ticket, timing) = schedule.unzip();
+        let ticket = ticket.flatten();
+        queued::watch(pid, ticket.as_ref());
         if let Some(claim) = session.as_mut() {
             claim.mark(&name);
         }
@@ -1445,8 +1540,10 @@ impl Table {
             pid,
             group,
             ring,
-            instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
-            started: Instant::now(),
+            instance,
+            started: timing.as_ref().map_or_else(Instant::now, |t| t.started),
+            ticket,
+            timing,
             state: State::Running,
             stop,
             reader: Some(reader),
@@ -1510,8 +1607,10 @@ impl Table {
             pid: 0,
             group: ManagedProcess::Cell { cancel, done },
             ring,
-            instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
+            instance: next_instance(),
             started: Instant::now(),
+            ticket: None,
+            timing: None,
             state: State::Running,
             stop: Arc::new(AtomicBool::new(false)),
             reader: Some(reader),
@@ -1607,8 +1706,10 @@ impl Table {
             pid: 0,
             group: ManagedProcess::Cell { cancel, done },
             ring,
-            instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
+            instance: next_instance(),
             started: Instant::now(),
+            ticket: None,
+            timing: None,
             state: State::Running,
             stop: Arc::new(AtomicBool::new(false)),
             reader: Some(reader),

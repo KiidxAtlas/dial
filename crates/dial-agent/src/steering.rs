@@ -43,7 +43,7 @@ impl Drop for VectorLease {
 /// Import, evaluation, automatic creation and promotion share this lock identity.
 pub(crate) fn lock_vector(path: &Path) -> Result<VectorLease> {
     crate::platform::atomic::private_dir(path.parent().context("steering directory")?)?;
-    let lock = crate::learn::auto::lock_file(&path.with_extension("job.lock"))?;
+    let lock = crate::learn::control::lock_file(&path.with_extension("job.lock"))?;
     std::fs::File::try_lock(&lock)
         .map_err(std::io::Error::from)
         .context("another steering job already owns this vector")?;
@@ -166,7 +166,7 @@ fn automatic_with(
     let path = vector_path(config);
     crate::platform::atomic::private_dir(path.parent().unwrap())?;
     let status_path = path.with_extension("automatic.json");
-    let allowed = crate::learn::harvest::steering_pairs(store)?;
+    let allowed = crate::learn::records::steering_pairs(store)?;
     let mut pairs = Vec::new();
     let mut seen = std::collections::HashSet::new();
     if let Ok(mut file) = fs::File::open(&config.training.train_data) {
@@ -235,7 +235,7 @@ fn automatic_with(
         }
     }
     let previous = read(&status_path).unwrap_or(Value::Null);
-    let now = crate::learn::improve::now();
+    let now = crate::learn::control::now();
     if previous["finished"] == true
         && previous["fingerprint"] == fingerprint
         && now.saturating_sub(previous["attempted_at"].as_u64().unwrap_or(0)) < 86400
@@ -247,7 +247,7 @@ fn automatic_with(
     let candidate = path.with_extension("candidate.json");
     let progress = path.with_extension("progress.json");
     let result = (|| -> Result<()> {
-        crate::learn::auto::check_stop(config)?;
+        crate::learn::control::check_stop(config)?;
         // The sweep picks layer and absolute strength by cross-validated pair margin.
         let extracted = call(
             &json!({"op":"steering_extract","model":config.model,"adapter":adapter,"output":candidate,"progress":progress,"strength":config.steering.strength,"layer":null,"pairs":pairs,"sweep":true}),
@@ -258,7 +258,7 @@ fn automatic_with(
         state["sweep"] = json!({"layer":extracted["layer"],"strength":strength,"margin":extracted["margin"],"baseline_margin":extracted["baseline_margin"]});
         state["phase"] = json!("evaluating held-out tool contracts");
         publish(&state)?;
-        crate::learn::auto::check_stop(config)?;
+        crate::learn::control::check_stop(config)?;
         call(
             &json!({"op":"steering_evaluate","model":config.model,"adapter":adapter,"output":candidate,"progress":progress,"strength":strength,"cases":automatic_cases(),"max_tokens":128}),
         )?;
@@ -286,7 +286,7 @@ fn automatic_with(
         }
         bundle["automatic_adapter"] = json!(adapter);
         bundle["origin"] = json!("automatic verified repairs");
-        crate::learn::auto::check_stop(config)?;
+        crate::learn::control::check_stop(config)?;
         // Atomic publication keeps the last admitted vector intact on failure/cancellation.
         write_private(&path, &serde_json::to_vec(&bundle)?)?;
         Ok(())
@@ -519,7 +519,7 @@ pub fn render(value: &Value) -> String {
     if let Some(reason) = runtime["reason"].as_str() {
         out.push_str(&format!("\n{reason}"));
     }
-    out.push_str(&format!("\n{} → Activation steering: automatic creation, manual vector, strength.\nMaintenance: dial steering extract --pairs FILE --layer N; dial steering evaluate --cases FILE.\nExperimental response contracts; full coding accuracy has not been certified.", crate::learn::improve::SETTINGS_PATH));
+    out.push_str(&format!("\n{} → Activation steering: automatic creation, manual vector, strength.\nMaintenance: dial steering extract --pairs FILE --layer N; dial steering evaluate --cases FILE.\nExperimental response contracts; full coding accuracy has not been certified.", crate::learn::control::SETTINGS_PATH));
     out
 }
 

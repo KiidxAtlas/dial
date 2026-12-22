@@ -240,14 +240,19 @@ fn queued_deadline_exits_before_holder_releases() {
         let key = key.clone();
         scope.spawn(move || {
             let deadline = std::time::Instant::now() + Duration::from_millis(100);
-            let result = acquire_key_checked(key, 1, || {
-                queued_tx.send(()).unwrap();
-                if std::time::Instant::now() >= deadline {
-                    Err("operation expired")
-                } else {
-                    Ok(())
-                }
-            });
+            let result = acquire_key_checked_notify(
+                key,
+                1,
+                || {
+                    queued_tx.send(()).unwrap();
+                    if std::time::Instant::now() >= deadline {
+                        Err("operation expired")
+                    } else {
+                        Ok(())
+                    }
+                },
+                || {},
+            );
             done_tx.send(result.err()).unwrap();
         });
         queued_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -266,10 +271,15 @@ fn checked_wait_wakes_normally_when_holder_releases() {
         let (queued_tx, queued_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         scope.spawn(move || {
-            let result = acquire_key_checked(key, 1, || {
-                queued_tx.send(()).unwrap();
-                Ok::<_, ()>(())
-            });
+            let result = acquire_key_checked_notify(
+                key,
+                1,
+                || {
+                    queued_tx.send(()).unwrap();
+                    Ok::<_, ()>(())
+                },
+                || {},
+            );
             done_tx.send(result.is_ok()).unwrap();
         });
         queued_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -283,7 +293,7 @@ fn checked_wait_wakes_normally_when_holder_releases() {
 fn checked_admission_rejects_cancelled_free_and_unlimited_routes() {
     for limit in [0, 1] {
         let key = format!("test-provider-checked-reject-{limit}");
-        let result = acquire_key_checked(key.clone(), limit, || Err("cancel cause"));
+        let result = acquire_key_checked_notify(key.clone(), limit, || Err("cancel cause"), || {});
         assert_eq!(result.err(), Some("cancel cause"));
         assert!(try_acquire_key(key, 1).is_some());
     }

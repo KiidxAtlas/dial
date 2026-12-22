@@ -347,33 +347,25 @@ const ASSIST_CASE_TIMEOUT_SECS: u64 = 600;
 /// One single-feature variant of the shipped `dial` baseline. `enable-*` turns on a feature that
 /// ships off; `ablate-*` turns off or changes a feature that ships on. Either way exactly one
 /// lever differs from `dial`.
-type FeatureVariant = fn(&mut AssistanceOverrides, EditMode);
+type FeatureVariant = fn(&mut AssistanceOverrides);
 const ASSIST_VARIANTS: [(&str, FeatureVariant); 10] = [
     // The stable compact tool offer ships on; the ablation offers the whole catalog.
-    ("ablate-compact_tools", |o, _| o.compact_tools = Some(false)),
-    ("enable-repair_hints", |o, _| o.repair_hints = Some(true)),
+    ("ablate-compact_tools", |o| o.compact_tools = Some(false)),
+    ("enable-coding_core", |o| o.coding_core = Some(true)),
+    ("enable-repair_hints", |o| o.repair_hints = Some(true)),
     // 0 means unlimited: the initial tool budget is removed.
-    ("ablate-initial_tool_limit", |o, _| {
+    ("ablate-initial_tool_limit", |o| {
         o.initial_tool_limit = Some(0)
     }),
-    ("ablate-tool_grammar", |o, _| o.tool_grammar = Some(false)),
-    ("ablate-edit_mode", |o, shipped| {
-        o.edit_mode = Some(if shipped == EditMode::Replace {
-            EditMode::Hashline
-        } else {
-            EditMode::Replace
-        })
-    }),
-    ("ablate-reliability_gate", |o, _| {
+    ("ablate-tool_grammar", |o| o.tool_grammar = Some(false)),
+    ("ablate-reliability_gate", |o| {
         o.reliability_gate = Some(false)
     }),
-    ("ablate-lean_local", |o, _| {
-        o.lean_local = Some(LeanLocal::Off)
-    }),
-    ("ablate-local_profile", |o, _| o.local_profile = Some(false)),
-    ("ablate-bash_hints", |o, _| o.bash_hints = Some(false)),
+    ("ablate-lean_local", |o| o.lean_local = Some(LeanLocal::Off)),
+    ("ablate-local_profile", |o| o.local_profile = Some(false)),
+    ("ablate-bash_hints", |o| o.bash_hints = Some(false)),
     // Removes the structured file and search tools; the shell edits and searches instead.
-    ("ablate-structured_tools", |o, _| o.bash_only = Some(true)),
+    ("ablate-structured_tools", |o| o.bash_only = Some(true)),
 ];
 
 /// The shipped assistance and context-economy values, read from `Config` rather than restated, so
@@ -384,6 +376,7 @@ fn shipped_overrides(shipped: &Config) -> (AssistanceOverrides, EfficiencyOverri
         AssistanceOverrides {
             enabled: Some(assistance.enabled),
             compact_tools: Some(assistance.compact_tools),
+            coding_core: Some(assistance.coding_core),
             initial_tool_limit: Some(assistance.initial_tool_limit),
             tool_grammar: Some(assistance.tool_grammar),
             repair_hints: Some(assistance.repair_hints),
@@ -407,8 +400,8 @@ fn shipped_overrides(shipped: &Config) -> (AssistanceOverrides, EfficiencyOverri
     )
 }
 
-/// `raw` turns assistance off, `dial` is the shipped defaults (not the user's config), `lean` turns on
-/// the lean local profile that ships on `auto`, and each variant changes exactly one lever from `dial`.
+/// `raw` turns assistance off, `dial` pins shipped defaults (not the user's config), and each
+/// variant changes exactly one lever from `dial`.
 fn assist_configurations(
     config: &Config,
     provider: &str,
@@ -420,6 +413,7 @@ fn assist_configurations(
     let raw = AssistanceOverrides {
         enabled: Some(false),
         compact_tools: Some(false),
+        coding_core: Some(false),
         initial_tool_limit: Some(0),
         tool_grammar: Some(false),
         repair_hints: Some(false),
@@ -457,19 +451,33 @@ fn assist_configurations(
     ];
     for (name, variant) in ASSIST_VARIANTS {
         let mut overrides = dial.clone();
-        variant(&mut overrides, default_edit);
+        variant(&mut overrides);
         configurations.push(machine(name.into(), overrides));
     }
-    for (name, strict) in [
-        ("enable-strict_requirements", true),
-        ("enable-independent_review", false),
+    // `dial` already measures the shipped mode. Preserve the historical replace row name.
+    for (name, mode) in [
+        ("edit-hashline", EditMode::Hashline),
+        ("ablate-edit_mode", EditMode::Replace),
+        ("edit-apply_patch", EditMode::ApplyPatch),
     ] {
-        let mut variant = machine(name.into(), dial.clone());
-        if strict {
-            variant.policy.strict_requirements = Some(true);
-        } else {
-            variant.policy.review_enabled = Some(true);
+        if mode != default_edit {
+            let mut variant = machine(name.into(), dial.clone());
+            variant.assistance.edit_mode = Some(mode);
+            configurations.push(variant);
         }
+    }
+    type PolicySwitch = fn(&mut PolicyOverrides);
+    let policies: [(&str, PolicySwitch); 2] = [
+        ("enable-strict_requirements", |p| {
+            p.strict_requirements = Some(true)
+        }),
+        ("enable-independent_review", |p| {
+            p.review_enabled = Some(true)
+        }),
+    ];
+    for (name, enable) in policies {
+        let mut variant = machine(name.into(), dial.clone());
+        enable(&mut variant.policy);
         configurations.push(variant);
     }
     // Elide recoverable tool evidence before paying for a summary request.
@@ -516,7 +524,7 @@ fn assist_configurations(
     configurations
 }
 
-/// Machine benchmark over `raw`, `dial`, `lean` and one ablation per assistance feature.
+/// Machine benchmark over `raw`, `dial` and one-factor variants.
 pub fn run_assist(
     layout: &Layout,
     config: &Config,
@@ -833,6 +841,9 @@ fn apply_assistance(config: &mut Config, overrides: &AssistanceOverrides) {
     if let Some(value) = overrides.compact_tools {
         config.assistance.compact_tools = value;
     }
+    if let Some(value) = overrides.coding_core {
+        config.assistance.coding_core = value;
+    }
     if let Some(value) = overrides.initial_tool_limit {
         config.assistance.initial_tool_limit = value;
     }
@@ -851,6 +862,7 @@ fn apply_assistance(config: &mut Config, overrides: &AssistanceOverrides) {
     if let Some(mode) = overrides.edit_mode {
         config.edit.mode = mode;
         config.harness.edit_mode = Some(mode);
+        config.edit_mode_override = Some(mode);
     }
     if let Some(value) = overrides.reliability_gate {
         config.reliability.enabled = value;
@@ -1020,6 +1032,7 @@ fn assistance_settings(config: &Config) -> serde_json::Value {
     json!({
         "enabled": config.assistance.enabled,
         "compact_tools": config.assistance.compact_tools,
+        "coding_core": config.assistance.coding_core,
         "initial_tool_limit": config.assistance.initial_tool_limit,
         "tool_grammar": config.assistance.tool_grammar,
         "repair_hints": config.assistance.repair_hints,
@@ -1140,11 +1153,7 @@ fn select_configuration(
         };
         dial::llm::provider::endpoint_url(&endpoint.base_url, endpoint.allow_insecure)?;
         let uri: ureq::http::Uri = endpoint.base_url.parse()?;
-        let host = uri.host().unwrap_or("").trim_matches(['[', ']']);
-        let loopback = host.eq_ignore_ascii_case("localhost")
-            || host
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
+        let loopback = uri.host().is_some_and(dial::llm::is_loopback_host);
         ensure!(
             policy.allow_remote || loopback,
             "remote benchmark inference requires [machine] allow_remote = true"

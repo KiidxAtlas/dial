@@ -487,17 +487,19 @@ def _observed_tokens(iterator, publish, prompt_tokens=None):
                 first = (now, count)
             elapsed = now - first[0]
             rate = (count - first[1]) / elapsed if elapsed > 0 and count > first[1] else None
+            source = "observed" if rate is not None else None
             reported_rate = getattr(item, "generation_tps", None)
             if reported_rate is not None and math.isfinite(reported_rate) and reported_rate > 0:
                 rate = reported_rate
+                source = "native"
             if now - last_sent >= 0.08 or getattr(item, "finish_reason", None):
                 publish(_progress_packet("generating", output_tokens=count,
-                    prompt_tokens=prompt_tokens or getattr(item, "prompt_tokens", None), tokens_per_second=rate))
+                    prompt_tokens=prompt_tokens or getattr(item, "prompt_tokens", None), tokens_per_second=rate, rate_source=source))
                 last_sent = now
             yield item
         if first is not None:
             publish(_progress_packet("generating", output_tokens=count, prompt_tokens=prompt_tokens,
-                tokens_per_second=rate))
+                tokens_per_second=rate, rate_source=source))
     finally:
         close = getattr(iterator, "close", None)
         if close is not None:

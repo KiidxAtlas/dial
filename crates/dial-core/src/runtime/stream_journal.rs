@@ -587,11 +587,6 @@ pub fn recover(session: &Path) -> anyhow::Result<Vec<Node>> {
     scan(session).map(|(nodes, _)| nodes)
 }
 
-/// Recover an already-open stream journal without reopening its path.
-pub fn recover_file(file: File) -> anyhow::Result<Vec<Node>> {
-    scan_file(file).map(|(nodes, _)| nodes)
-}
-
 /// Recover at most `len` bytes starting at the current position of an already-open file.
 /// A previously captured file may no longer have a name after a stream checkpoint.
 pub fn recover_file_prefix(file: &File, len: u64) -> anyhow::Result<Vec<Node>> {

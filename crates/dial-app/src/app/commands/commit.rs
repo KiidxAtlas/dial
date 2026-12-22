@@ -104,12 +104,7 @@ pub(crate) fn poll(shell: &mut Shell) -> bool {
         match job.events.try_recv() {
             Ok(CommitEvent::Confirm { message, reply }) => {
                 handled = true;
-                // The split-plan question already ends with its own prompt; a generated message needs one.
-                let body = if message.starts_with("Split commit plan") {
-                    message.trim_end().to_owned()
-                } else {
-                    format!("{message}\n\nCommit with this message?")
-                };
+                let body = format!("{message}\n\nCommit with this message?");
                 let yes = shell.ask("Commit", &body, &[("Yes", 'y'), ("No", 'n')]) == Some(0);
                 let _ = reply.send(yes);
             }

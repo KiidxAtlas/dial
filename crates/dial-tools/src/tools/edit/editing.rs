@@ -42,16 +42,13 @@ pub fn instructions(mode: EditMode) -> &'static str {
     match mode {
         EditMode::Hashline => crate::tools::HASHLINE_EDIT_DESC,
         EditMode::Replace => {
-            "Replace old_string with new_string in a literal path. Read every touched line first. Use exact, nonempty old_string, unique unless replace_all=true. If enabled, fuzzy matching normalizes Unicode and whitespace, then tries bounded high-confidence matches and adjusts indentation. Recovery reports matched source. Ambiguity, generated-file and unread-line guards apply before one transaction. On failure reread the range before retrying."
+            "Replace old_string with new_string in a literal path. Read every touched line first. Copy old_string exactly, with just enough context to be unique; set replace_all=true to change every match. If enabled, fuzzy matching normalizes Unicode and whitespace, then tries bounded high-confidence matches and adjusts indentation. Recovery reports matched source. Ambiguity, generated-file and unread-line guards apply before one transaction. On failure, reread the range before retrying."
         }
         EditMode::Patch => {
-            "Edit one literal path with {path,edits:[{op?:'create'|'update'|'delete',rename?:string,diff?:string}]}. Read all anchors and touched lines first. Entries run in order and commit once. Update: use @@ line hints or symbolic/hierarchical context and space/+/- rows. *** End of File pins EOF. Matching tries exact, normalized Unicode/whitespace, indentation and bounded high-confidence recovery; repeated context repairs are reported. Ambiguity and conflicting overlaps reject. Create: full source, optionally +prefixed. Delete: no diff. Rename only to a new path. : and ? are literal. On failed or stale hunks reread the range before retrying."
+            "Edit one literal path; send all its decided changes in one call: {path,edits:[{op?:'create'|'update'|'delete',rename?:string,diff?:string}]}. Read all anchors and touched lines first. Entries run in order and commit once. Update: use @@ line hints or symbolic/hierarchical context and space/+/- rows. *** End of File pins EOF. Matching tries exact, normalized Unicode/whitespace, indentation and bounded high-confidence recovery; repeated context repairs are reported. Ambiguity and conflicting overlaps reject. Create: full source, optionally +prefixed. Delete: no diff. Rename only to a new path. : and ? are literal. On failed or stale hunks reread the range before retrying."
         }
         EditMode::ApplyPatch => {
-            "Patch files in one transaction. Read existing anchors and touched lines first. Wrap input in *** Begin Patch and *** End Patch (optional shell EOF wrapper). Use *** Add File: path (+prefixed full content), *** Update File: path (optional *** Move to: destination, then @@ context/+/- hunks) or *** Delete File: path. Placement supports normalized, hierarchical, indentation-aware and bounded high-confidence matches. Ambiguity, conflicting overlaps, stale reads and existing destinations reject. On failed or stale hunks reread the range before retrying."
-        }
-        EditMode::Sloppy => {
-            "Edit original source positions in one transaction. Read every matched and captured region first. Start input with *** Edit File: path (JSON-quote ambiguous paths; append all for all matches). Bare *** Edit File: continues the prior path. Give *** Find existing text, then *** Replace final text (empty deletes), *** Insert Before or *** Insert After new lines. Use exact text without diff prefixes, envelopes or fences. Find … captures gaps on one line or across lines at line end. Replace … replays captures in order. Supports «…» selections and desired-state fragments. Recovery reports normalized, fuzzy, context or copy/prefix/header repairs; never guesses replacement operators or delimiters. Ambiguity and conflicting overlaps reject. On failure reread the range before retrying."
+            "Patch files in one transaction; send all decided changes together. Read existing anchors and touched lines first. Wrap input in *** Begin Patch and *** End Patch (optional shell EOF wrapper). Use *** Add File: path (+prefixed full content), *** Update File: path (optional *** Move to: destination, then @@ context/+/- hunks) or *** Delete File: path. Placement supports normalized, hierarchical, indentation-aware and bounded high-confidence matches. Ambiguity, conflicting overlaps, stale reads and existing destinations reject. On failed or stale hunks reread the range before retrying."
         }
     }
 }
@@ -131,7 +128,6 @@ pub fn schema(mode: EditMode) -> Value {
             json!({"input":{"type":"string","description":match mode {
                 EditMode::Hashline => "Hashline patch text: one or more `[PATH#TAG]` sections, each with any number of PUT/CUT operations; the tool description is the complete contract.",
                 EditMode::ApplyPatch => "Apply-patch text using *** Begin Patch and *** End Patch; follow the tool description.",
-                EditMode::Sloppy => "Sloppy patch text; the tool description is the complete contract.",
                 _ => unreachable!(),
             }},"allow_syntax_errors":allow,"verify":verify,"acceptance":acceptance_property()}),
             &["input"],
@@ -177,7 +173,7 @@ pub(crate) fn mode_argument_names(mode: EditMode) -> &'static [&'static str] {
             "verify",
             "acceptance",
         ],
-        EditMode::Hashline | EditMode::ApplyPatch | EditMode::Sloppy => {
+        EditMode::Hashline | EditMode::ApplyPatch => {
             &["input", "allow_syntax_errors", "verify", "acceptance"]
         }
     }
@@ -192,7 +188,6 @@ pub fn accepted_argument_names() -> Vec<&'static str> {
         EditMode::Replace,
         EditMode::Patch,
         EditMode::ApplyPatch,
-        EditMode::Sloppy,
     ] {
         for name in mode_argument_names(mode) {
             if !names.contains(name) {
@@ -223,7 +218,7 @@ pub(crate) fn validate_shape(mode: EditMode, args: &Value) -> Result<(), String>
 }
 
 /// Detect the edit grammar implied by `args`, falling back to `configured` (default: Hashline).
-/// Allows any supported edit method (`Replace`, `Patch`, `ApplyPatch`, `Sloppy`, `Hashline`) to
+/// Allows any supported edit method (`Replace`, `Patch`, `ApplyPatch`, `Hashline`) to
 /// work through the single `edit` tool without adding extra tools or schemas to the prompt.
 pub fn effective_mode(configured: EditMode, args: &Value) -> EditMode {
     if present(args, "edits") {
@@ -247,9 +242,6 @@ pub fn effective_mode(configured: EditMode, args: &Value) -> EditMode {
         } else {
             wrapped
         };
-        if first_non_empty.is_some_and(|line| line.starts_with("*** Edit File:")) {
-            return EditMode::Sloppy;
-        }
         if first_non_empty.is_some_and(|line| line.starts_with('[')) {
             return EditMode::Hashline;
         }
@@ -377,51 +369,6 @@ fn apply_entries(input: &str, streaming: bool) -> Result<Vec<Entry>, String> {
         })
         .collect()
 }
-fn sloppy_sections(
-    input: &str,
-) -> Result<Vec<super::edit_native::sloppy::types::SloppySection>, String> {
-    if input.len() > 8 * 1024 * 1024 {
-        return Err("sloppy input exceeds 8 MiB".into());
-    }
-    let sections = super::edit_native::sloppy::parse::split_sloppy_sections(input)
-        .map_err(|e| e.to_string())?;
-    if sections.is_empty() || sections.len() > 128 {
-        return Err("sloppy payload requires 1..128 file sections".into());
-    }
-    if sections
-        .iter()
-        .map(|s| s.body.lines().filter(|line| line.starts_with('«')).count())
-        .sum::<usize>()
-        > 256
-    {
-        return Err("sloppy payload exceeds 256 operations".into());
-    }
-    Ok(sections)
-}
-/// Literal proposals from the native sloppy grammar, without opening any source file.
-pub fn proposed_sloppy_sources(input: &str) -> Result<Vec<(String, String)>, String> {
-    use super::edit_native::sloppy::types::OperationRewrite;
-    let mut sources = Vec::new();
-    for section in sloppy_sections(input)? {
-        for operation in
-            super::edit_native::sloppy::parse::parse_operations(&section.body, "", &section.path)
-                .map_err(|error| error.to_string())?
-        {
-            match operation.rewrite {
-                OperationRewrite::Explicit { text } | OperationRewrite::Insert { text, .. } => {
-                    sources.push((section.path.clone(), text))
-                }
-                OperationRewrite::Inline { replacements } => sources.extend(
-                    replacements
-                        .into_iter()
-                        .map(|text| (section.path.clone(), text)),
-                ),
-            }
-        }
-    }
-    Ok(sources)
-}
-
 /// Permission extraction fully validates mode grammar; payload bodies never grant targets.
 pub fn targets(mode: EditMode, args: &Value) -> Result<Vec<String>, String> {
     let effective = validate_effective_shape(mode, args)?;
@@ -440,10 +387,6 @@ pub fn targets(mode: EditMode, args: &Value) -> Result<Vec<String>, String> {
         EditMode::ApplyPatch => apply_entries(req_str(args, "input")?, false)?
             .into_iter()
             .flat_map(|entry| std::iter::once(entry.path).chain(entry.rename))
-            .collect(),
-        EditMode::Sloppy => sloppy_sections(req_str(args, "input")?)?
-            .into_iter()
-            .map(|s| s.path)
             .collect(),
     };
     out.sort();
@@ -467,11 +410,7 @@ fn strip_outer_markdown_fence(input: &str) -> &str {
 pub fn declared_targets(args: &Value) -> Result<Vec<String>, String> {
     let mode = if let Some(input) = args["input"].as_str() {
         let unwrapped = strip_outer_markdown_fence(input);
-        // A sloppy payload that fails to compile stays sloppy so its parse error is reported.
-        if !matches!(super::edit_native::sloppy::parse::split_sloppy_sections(unwrapped), Ok(sections) if sections.is_empty())
-        {
-            EditMode::Sloppy
-        } else if unwrapped
+        if unwrapped
             .lines()
             .map(str::trim)
             .find(|line| !line.is_empty() && *line != "*** Begin Patch")
@@ -489,50 +428,6 @@ pub fn declared_targets(args: &Value) -> Result<Vec<String>, String> {
         EditMode::Replace
     };
     targets(mode, args)
-}
-/// Only an entire unfenced final text payload is recoverable; examples/prose never execute.
-pub fn inline_payload(text: &str) -> Option<(std::ops::Range<usize>, Value)> {
-    let trimmed = text.trim();
-    if !trimmed.starts_with("*** Edit File:") {
-        return None;
-    }
-    if trimmed
-        .lines()
-        .any(|line| line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~"))
-    {
-        return None;
-    }
-    let regions = super::edit_native::sloppy::parse::extract_inline_sloppy_regions(trimmed);
-    if regions.len() != 1 || regions[0].payload.trim() != trimmed {
-        return None;
-    }
-    sloppy_sections(trimmed).ok()?;
-    let mut pending = false;
-    let mut pairs = 0;
-    for line in trimmed.lines() {
-        match line {
-            "*** Find" => {
-                if pending {
-                    return None;
-                }
-                pending = true;
-            }
-            "*** Replace" | "*** Insert Before" | "*** Insert After" => {
-                if !pending {
-                    return None;
-                }
-                pending = false;
-                pairs += 1;
-            }
-            _ if line.starts_with("*** Edit File:") && pending => return None,
-            _ => {}
-        }
-    }
-    if pending || pairs == 0 {
-        return None;
-    }
-    let start = text.len() - text.trim_start().len();
-    Some((start..start + trimmed.len(), json!({"input":trimmed})))
 }
 
 pub(crate) fn generated_guard(
@@ -741,11 +636,29 @@ fn replace_plan(
             super::edit_source::display_path(ws.rel(&change.path))
         )));
     }
+    let show_unseen = preview_no_change.is_none() && ws.edit_settings.enforce_seen_lines;
+    let rel = super::edit_source::display_path(ws.rel(&change.path));
+    if all && show_unseen && revision.is_none() {
+        let norm_old = hashline::normalize_body(old);
+        let ranges: Vec<_> = lf
+            .match_indices(norm_old.as_ref())
+            .take(4096)
+            .map(|(at, _)| line_range(lf, at, at + norm_old.len()))
+            .collect();
+        if !ranges.is_empty() {
+            ws.store()
+                .check_or_show_ranges(&change.path, &rel, lf, source.raw_revision, &ranges)
+                .map_err(PrepareError::Refused)?;
+        }
+    }
     let witness = |start, end| {
         let ranges = [line_range(lf, start, end)];
         let checked = if revision.is_some() {
             ws.store()
                 .check_version_ranges(&change.path, lf, source.raw_revision, &ranges)
+        } else if show_unseen {
+            ws.store()
+                .check_or_show_ranges(&change.path, &rel, lf, source.raw_revision, &ranges)
         } else {
             source.check_ranges(ws, &change.path, &ranges)
         };
@@ -1137,77 +1050,6 @@ fn entries_plan(
     }
     Ok(changes.into_values().collect())
 }
-fn sloppy_plan(
-    ws: &Workspace,
-    sections: Vec<super::edit_native::sloppy::types::SloppySection>,
-    preview_no_change: Option<&std::cell::Cell<bool>>,
-) -> Result<Vec<Change>, String> {
-    use super::edit_native::{
-        error::EditError,
-        sloppy::apply::{ApplyContext, apply_sloppy},
-    };
-    let mut grouped: BTreeMap<PathBuf, String> = BTreeMap::new();
-    for section in sections {
-        let path = ws.resolve(&section.path)?;
-        let body = grouped.entry(path).or_default();
-        if !body.is_empty() {
-            body.push('\n');
-        }
-        body.push_str(&section.body);
-    }
-    let mut changes = Vec::new();
-    for (path, body) in grouped {
-        let mut change = Change::load(ws, path, None)?;
-        let text = change.require_text()?;
-        let source = super::edit_source::Source::load(&change.path, Some(text))?;
-        let lf = &source.text;
-        let mut notes = Vec::new();
-        let witness = |start, end| {
-            source
-                .check_ranges(ws, &change.path, &[line_range(lf, start, end)])
-                .map_err(EditError::apply)
-        };
-        let after = apply_sloppy(
-            lf,
-            &body,
-            ApplyContext {
-                path: &super::edit_source::display_path(ws.rel(&change.path)),
-                notes: &mut notes,
-                store: &ws.native_edits,
-                canonical: &change.path,
-                streaming: false,
-                witness: &witness,
-            },
-        )
-        .map_err(|e| {
-            if matches!(&e, EditError::NoChange(_))
-                && let Some(flag) = preview_no_change
-            {
-                flag.set(true);
-            }
-            e.to_string()
-        })?;
-        if after.len() > edit_transaction::MAX_FILE {
-            return Err("edited source exceeds 4 MiB".into());
-        }
-        let flags = hashline::transition_flags(lf, &after, &source.flags(ws, &change.path));
-        let persisted = source.persist_checked(ws, after, &change.path, &flags)?;
-        change.projection = persisted.projection;
-        change.seen_after = Some(flags);
-        change.after = Some(persisted.raw);
-        change.report = Some(format!(
-            "updated {}{}",
-            super::edit_source::display_path(ws.rel(&change.path)),
-            if notes.is_empty() {
-                String::new()
-            } else {
-                format!("\n{}", notes.join("\n"))
-            }
-        ));
-        changes.push(change);
-    }
-    Ok(changes)
-}
 pub(crate) fn prepare(ws: &Workspace, args: &Value) -> Result<PreparedEdit, PrepareError> {
     prepare_with_preview(ws, args, None, false)
 }
@@ -1228,13 +1070,6 @@ pub(crate) fn prepare_with_preview(
             ws,
             apply_entries(req_str(args, "input")?, streaming)?,
             false,
-        )
-        .map(PreparedEdit::Changes)
-        .map_err(Into::into),
-        EditMode::Sloppy => sloppy_plan(
-            ws,
-            sloppy_sections(req_str(args, "input")?)?,
-            preview_no_change,
         )
         .map(PreparedEdit::Changes)
         .map_err(Into::into),

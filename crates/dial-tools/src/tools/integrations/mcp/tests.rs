@@ -349,13 +349,6 @@ fn declared_read_only_tools_are_effect_free_external_reads_but_still_need_approv
 }
 
 #[test]
-fn extension_version_and_mcp_lifecycle_config_default() {
-    assert_eq!(EXTENSION_API_VERSION, 1);
-    let server: McpServerConfig = serde_json::from_value(json!({"program": "server"})).unwrap();
-    assert!(server.lifecycle_hooks.is_empty());
-}
-
-#[test]
 fn mcp_lifecycle_hooks_are_opt_in_and_do_not_bypass_approval() {
     let mut server = fake_config("", 30);
     server.lifecycle_hooks = vec!["tool_finished".into()];

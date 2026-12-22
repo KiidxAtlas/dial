@@ -12,26 +12,17 @@ impl Agent<'_> {
         storage_before: crate::storage::session::SessionIoMetrics,
         ui: &mut dyn Ui,
     ) -> Result<TurnReport> {
-        // Contracted nodes are fail-closed even after late hooks, user edits and persistence errors.
         self.sync_contracts()?;
+        // Contracted nodes and strict requirements are fail-closed even after late hooks,
+        // user edits and persistence errors, without launching extra processes.
         if let Ok(report) = &mut result
             && report.outcome == TurnOutcome::Completed
-            && let Some(reason) = self.workflow_contracts.blocker()
-        {
-            report.outcome = TurnOutcome::Incomplete;
-            report.text = unsettled_report(&report.text, &reason);
-            ui.notice(&reason);
-        }
-        // Hooks and late verification may invalidate an earlier accepted candidate. Strict
-        // requirements are checked again at final settlement without launching extra processes.
-        if let Ok(report) = &mut result
-            && report.outcome == TurnOutcome::Completed
-            && let Some(reason) = crate::agent::verify::requirements::strict_blocker(
-                &self.config.verification,
-                &self.step_checks.evidence,
-                self.step_checks.revision(),
-                &self.step_checks.visual,
-            )
+            && let Some(reason) = self.workflow_contracts.blocker().or_else(|| {
+                crate::agent::verify::requirements::strict_blocker(
+                    &self.config.verification,
+                    &self.requirement_coverage(),
+                )
+            })
         {
             report.outcome = TurnOutcome::Incomplete;
             report.text = unsettled_report(&report.text, &reason);

@@ -18,14 +18,6 @@ fn browser_lockfile_is_readable_by_the_minimum_supported_bun() {
 }
 
 #[test]
-fn digest_dir_is_stable_and_hex() {
-    let first = digest_dir();
-    assert_eq!(first, digest_dir());
-    assert_eq!(first.len(), 16);
-    assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
-}
-
-#[test]
 fn layout_points_at_playwright_and_readability_inside_node_modules() {
     let runtime = layout(Path::new("/cache/r"));
     assert_eq!(

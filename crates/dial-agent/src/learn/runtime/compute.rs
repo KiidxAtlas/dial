@@ -181,7 +181,7 @@ pub fn register(user: &Path, kind: &str, project: &Path, state: &Path, model: &s
         &user.join("compute-owner.json"),
         serde_json::json!({
             "pid":std::process::id(),"proc":ProcId::current(),"kind":kind,"project":project,"state":state,"model":model,
-            "since":super::improve::now(),"protocol":1
+            "since":super::control::now(),"protocol":1
         })
         .to_string()
         .as_bytes(),
@@ -295,7 +295,7 @@ pub fn background_call_controlled<T>(
                             .unwrap_or_else(|e| e.into_inner())
                             .sample(since.elapsed().as_secs(), at);
                         if let Err(error) =
-                            super::auto::check_compute_budget_at(config, elapsed, at)
+                            super::control::check_compute_budget_at(config, elapsed, at)
                         {
                             flag.store(true, Ordering::SeqCst);
                             return Err(error);
@@ -332,19 +332,20 @@ pub fn background_call_controlled<T>(
             return result;
         }
         backend.release();
-        super::auto::check_stop(config)?;
+        super::control::check_stop(config)?;
         Background::yield_controlled(config, external.map(|flag| flag.as_ref()))?;
     }
 }
 
 fn acquire(config: &Config, cancel: Option<&AtomicBool>) -> Result<File> {
-    let file = super::auto::lock_file(&crate::config::paths::compute_lock_file(&config.user_dir))?;
+    let file =
+        super::control::lock_file(&crate::config::paths::compute_lock_file(&config.user_dir))?;
     loop {
         ensure!(
             !cancel.is_some_and(|c| c.load(Ordering::SeqCst)),
             "steering job interrupted"
         );
-        super::auto::check_stop(config)?;
+        super::control::check_stop(config)?;
         if !should_yield(&config.user_dir)? {
             match file.try_lock().map_err(std::io::Error::from) {
                 Ok(()) => {
@@ -369,7 +370,7 @@ fn wait_unlocked(config: &Config, cancel: Option<&AtomicBool>) -> Result<()> {
             !cancel.is_some_and(|c| c.load(Ordering::SeqCst)),
             "steering job interrupted"
         );
-        super::auto::check_stop(config)?;
+        super::control::check_stop(config)?;
         if !paused(&config.user_dir) {
             return Ok(());
         }
@@ -392,7 +393,7 @@ impl Background {
             "background compute lease is already held"
         );
         retry_usage(&config.user_dir, super::resources::now())?;
-        super::auto::check_compute_budget_at(config, 0, super::resources::now())?;
+        super::control::check_compute_budget_at(config, 0, super::resources::now())?;
         if config.compute_locks {
             let _request = Request::new(&config.user_dir, "background-compute")?;
             let file = acquire(config, cancel)?;

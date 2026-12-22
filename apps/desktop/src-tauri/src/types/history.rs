@@ -85,9 +85,7 @@ fn versions(dir: &Path) -> Result<Vec<Version>, String> {
     Ok(out)
 }
 
-fn digest(bytes: &[u8]) -> String {
-    dial_core::hex(&Sha256::digest(bytes))
-}
+use dial_core::sha256_hex as digest;
 
 impl Snapshot {
     fn bytes(&self) -> Result<Vec<u8>, String> {

@@ -306,7 +306,7 @@ pub(crate) struct Cli {
     #[arg(long, global = true, help_heading = section::SAFETY, value_parser = ["off", "dev", "strict"])]
     pub(crate) sandbox: Option<String>,
     /// Preferred grammar shown for the edit tool; other edit grammars are still accepted.
-    #[arg(long, global = true, help_heading = section::CONTEXT, value_parser = ["apply_patch", "hashline", "patch", "replace", "sloppy"])]
+    #[arg(long, global = true, help_heading = section::CONTEXT, value_parser = ["apply_patch", "hashline", "patch", "replace"])]
     pub(crate) edit_mode: Option<String>,
     /// Automatic context policy when the window fills.
     #[arg(long, global = true, help_heading = section::CONTEXT, value_parser = ["context-full", "handoff", "shake", "snapcompact", "off"])]
@@ -803,7 +803,7 @@ pub(crate) enum Command {
     /// Generate a commit message for the working tree and commit it.
     #[command(trailing_var_arg = true, allow_hyphen_values = true)]
     Commit {
-        /// Same flags as `/commit`: --push, --dry-run, --legacy, --no-changelog, -c <context>, -m <model>.
+        /// Same flags as `/commit`: --push, --dry-run, --no-changelog, -c <context>, -m <model>.
         #[arg(num_args = 0.., allow_hyphen_values = true)]
         args: Vec<String>,
     },

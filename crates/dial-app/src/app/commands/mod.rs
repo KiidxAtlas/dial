@@ -16,25 +16,23 @@ use crate::agent::Agent;
 use crate::config::types::Config;
 use anyhow::Result;
 
-mod advanced;
+mod admin;
+pub(crate) use admin::maintenance;
+use admin::{advanced, config_cmds, setup};
 pub(super) mod branch;
 mod collab;
 pub(crate) mod commit;
-mod config_cmds;
 pub(crate) use config_cmds::UsageStatus;
 pub(super) mod evidence;
 pub(crate) mod extensions;
 pub(crate) mod extensions_browser;
 mod image;
-pub(crate) mod maintenance;
 mod modes;
 pub(crate) use modes::contract_kickoff;
 pub(crate) use modes::{cleanse_args, cleanse_run};
 pub(in crate::app) mod peers;
-mod security;
 pub(in crate::app) mod session;
 pub(crate) use session::session_info_text;
-mod setup;
 pub(super) mod smithery;
 pub(in crate::app) mod workspace;
 

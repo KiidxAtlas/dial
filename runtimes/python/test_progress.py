@@ -27,6 +27,7 @@ class TokenTests(unittest.TestCase):
             result = list(dial._observed_tokens(tokens(), progress.append, 42))
         self.assertEqual([p["dial_progress"]["output_tokens"] for p in progress], [2, 5, 5])
         self.assertAlmostEqual(progress[-1]["dial_progress"]["tokens_per_second"], 30)
+        self.assertEqual(progress[-1]["dial_progress"]["rate_source"], "observed")
         self.assertEqual(result[1].text, "answer")
         self.assertEqual(closed, [True])
         iterator = dial._observed_tokens(tokens(), progress.append)
@@ -44,6 +45,7 @@ class TokenTests(unittest.TestCase):
         progress = []
         list(dial._observed_tokens(iter([NS(generation_tokens=7, generation_tps=22.5)]), progress.append))
         self.assertEqual(progress[-1]["dial_progress"]["tokens_per_second"], 22.5)
+        self.assertEqual(progress[-1]["dial_progress"]["rate_source"], "native")
 
 
 class TextProgressTests(unittest.TestCase):

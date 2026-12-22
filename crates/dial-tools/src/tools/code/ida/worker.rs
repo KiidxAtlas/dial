@@ -16,7 +16,7 @@ use crate::platform::process::{kill_group, spawn_group, wait_exited};
 const WORKER_SOURCE: &str = include_str!("worker.py");
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a worker has to answer an interrupt before its process group is killed.
-const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
+const INTERRUPT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
 /// How long a worker has to exit after a successful `close` before it is killed.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(25);

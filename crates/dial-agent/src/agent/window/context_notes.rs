@@ -1,4 +1,5 @@
 //! Experimental branch-local notebook tools and owner-committed, notes-backed context windows.
+use crate::agent::compact::compaction::{main_identity, request_tokens_with_policy};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -449,7 +450,6 @@ pub fn prepare_rollover(
 pub struct RolloverOutcome {
     pub entry_id: String,
     pub digest: String,
-    pub source_leaf: Option<String>,
     pub prompt_tokens: u64,
     pub history_generation: u64,
     /// None acknowledges a durable reset. Some means applied, but NOT durably acknowledged:
@@ -492,7 +492,6 @@ pub fn commit_rollover(
     Ok(RolloverOutcome {
         entry_id: commit.entry_id,
         digest: plan.digest,
-        source_leaf: plan.source_leaf,
         prompt_tokens: plan.prompt_tokens,
         history_generation: plan.history_generation,
         durability_error: commit.durability_error,
@@ -619,11 +618,7 @@ impl crate::agent::Agent<'_> {
         let cancel = self.interrupt.clone();
         let window = self.budget_window();
         let selection = self.auth_config.selection();
-        let identity = crate::config::compaction::CompactionIdentity {
-            provider: &selection.provider,
-            model: &selection.model,
-            agent: None,
-        };
+        let identity = main_identity(&selection);
         let fixed_tokens = self.projected_tokens(&self.projected_fixed_request(template)?);
         let keep_recent =
             self.config
@@ -643,9 +638,10 @@ impl crate::agent::Agent<'_> {
         self.memory_controller.compaction_advice = None;
         let projection = self.projected_request(&history, template)?;
         let signature = self.compaction_configuration_signature()?;
+        let estimate = request_tokens_with_policy(&projection, &self.config.compaction, identity);
         let budget = RolloverBudget {
             identity: &signature,
-            prompt_tokens: self.projected_tokens(&projection),
+            prompt_tokens: self.context_meter.calibrated(estimate),
             prompt_budget: crate::agent::compact::compaction::prompt_budget(
                 &self.config.compaction,
                 self.budget_window(),
@@ -693,16 +689,6 @@ impl crate::agent::Agent<'_> {
         self.reported_messages = 0;
         self.task_packet.clear();
         self.superseded = Default::default();
-        let selection = self.auth_config.selection();
-        let estimate = crate::agent::compact::compaction::request_tokens_with_policy(
-            &projection,
-            &self.config.compaction,
-            crate::config::compaction::CompactionIdentity {
-                provider: &selection.provider,
-                model: &selection.model,
-                agent: None,
-            },
-        );
         self.context_meter
             .rebase(estimate, self.session.message_count());
         self.metrics.compactions += 1;
@@ -753,11 +739,7 @@ impl crate::agent::Agent<'_> {
         let request = maintenance_request(&self.session, &owner, true, &self.interrupt)?;
         let outcome = self.rollover_context_using(backend, ui, request, template)?;
         let selection = self.auth_config.selection();
-        let identity = crate::config::compaction::CompactionIdentity {
-            provider: &selection.provider,
-            model: &selection.model,
-            agent: None,
-        };
+        let identity = main_identity(&selection);
         let threshold = self
             .config
             .compaction

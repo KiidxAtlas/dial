@@ -106,12 +106,10 @@ pub(in crate::agent) fn pending_sizes<'a>(
 pub(in crate::agent) fn budget_exempt(call: &ToolCall, output: &ToolOutput) -> bool {
     output.is_error
         || !output.execution.changed_paths.is_empty()
+        || crate::tools::surface::families::is_file_edit(&call.name)
         || matches!(
             call.name.as_str(),
-            "edit"
-                | "write"
-                | "ast_edit"
-                | "edit_preview"
+            "edit_preview"
                 | "revert_edit"
                 | "todo"
                 | "finish"

@@ -508,6 +508,7 @@ fn main() -> anyhow::Result<()> {
                 "Next: send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn · /review files · /undo (checkpointed edits only)"
                     .into(),
             ],
+            ..Default::default()
         });
         transcript.turn_stats(dial_ui::ui::transcript::TurnStats {
             clock: "2026-11-06 18:00:00".into(),
@@ -515,6 +516,7 @@ fn main() -> anyhow::Result<()> {
             prompt_tokens: None,
             output_tokens: None,
             tokens_per_second: None,
+            inference_timing: Default::default(),
             outcome: None,
         });
         transcript.finish_turn();
@@ -1499,6 +1501,7 @@ fn main() -> anyhow::Result<()> {
             prompt_tokens: None,
             output_tokens: None,
             tokens_per_second: None,
+            inference_timing: Default::default(),
             outcome: Some(dial_ui::ui::transcript::TurnOutcome {
                 status: "answered".into(),
                 open_tasks: 1,

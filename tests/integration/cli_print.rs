@@ -326,8 +326,8 @@ fn commit_dry_run_tolerates_non_unicode_environment() {
         .args(["commit", "--dry-run"])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("No changes to commit"));
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("No changes to commit"));
 }
 fn events(output: &Output) -> Vec<Value> {
     String::from_utf8(output.stdout.clone())

@@ -2541,6 +2541,7 @@ const ENGINE_CALLS: &[(&str, u64)] = &[
     ("session_tree", 20),
     ("tree_navigate", 60),
     ("computer_status", 30),
+    ("mic_test", 20),
     ("replay_status", 20),
     ("replay_save", 30),
     // Held-out evaluation of a learned candidate: unloads the model and can run for a long time.

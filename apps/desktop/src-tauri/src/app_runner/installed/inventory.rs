@@ -28,7 +28,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 #[cfg(test)]
 mod tests;
@@ -547,11 +546,7 @@ fn first_executable(candidates: &[PathBuf]) -> Option<PathBuf> {
 
 /// A short, stable, path-free id suffix: the first 16 bytes of SHA-256, in hex.
 fn digest_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .take(16)
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    dial_core::sha256_hex(text.as_bytes())[..32].to_owned()
 }
 
 /// Reads a whole file of at most `max` bytes; `None` when it is missing, unreadable or larger.

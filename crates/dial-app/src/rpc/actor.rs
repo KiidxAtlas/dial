@@ -919,39 +919,61 @@ impl ActorRuntime<'_> {
         }
     }
 
+    /// Speculative loads must not queue behind another compute owner or stall input.
+    fn try_idle_compute(&mut self) -> Result<bool> {
+        if self.compute.is_some() || !self.config.compute_locks {
+            return Ok(true);
+        }
+        let lock = crate::learn::auto::lock_file(&crate::config::paths::compute_lock_file(
+            &self.layout.user_dir,
+        ))?;
+        match std::fs::File::try_lock_shared(&lock).map_err(std::io::Error::from) {
+            Ok(()) => {
+                crate::learn::compute::register(
+                    &self.layout.user_dir,
+                    "session",
+                    &self.layout.project_root,
+                    &self.config.state_dir,
+                    &self.config.model,
+                )?;
+                self.compute = Some(lock);
+                Ok(true)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn idle_tick(&mut self) -> Result<()> {
         self.agent.pump_subagents(&mut self.ui);
-        // Project maintenance must not attach paid work to an unused startup chat.
-        if self.current
-            && self.agent.session().message_count() > 0
-            && !crate::collab::room::is_guest()
-        {
+        if self.current && !crate::collab::room::is_guest() {
             let queued = self.worker_prompt_queued.load(Ordering::SeqCst)
                 || self.active.load(Ordering::SeqCst);
-            let foreground =
-                self.config.compute_locks && self.agent.foreground_idle_pending(queued)?;
-            let mut ready = !foreground || self.compute.is_some();
-            if foreground && self.compute.is_none() {
-                let lock = crate::learn::auto::lock_file(
-                    &crate::config::paths::compute_lock_file(&self.layout.user_dir),
-                )?;
-                match std::fs::File::try_lock(&lock).map_err(std::io::Error::from) {
-                    Ok(()) => {
-                        crate::learn::compute::register(
-                            &self.layout.user_dir,
-                            "session",
-                            &self.layout.project_root,
-                            &self.config.state_dir,
-                            &self.config.model,
-                        )?;
-                        self.compute = Some(lock);
-                        ready = true;
+            // Never attach general project maintenance to an unused startup chat.
+            let startup = self.agent.session().message_count() == 0;
+            let had_compute = self.compute.is_some();
+            let result = if startup {
+                if self.agent.preparation_local_pending(queued) && self.try_idle_compute()? {
+                    let result = self.agent.prepare_local_idle(&mut self.ui);
+                    self.ui.projection_dirty = true;
+                    if !had_compute && !self.agent.any_local_model_resident() {
+                        self.release_foreground_compute()?;
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(error) => return Err(error.into()),
+                    result
+                } else {
+                    Ok(())
                 }
-            }
-            if ready && let Err(error) = self.agent.maintenance_tick(&mut self.ui, queued) {
+            } else if !self.config.compute_locks
+                || !self.agent.foreground_idle_pending(queued)?
+                || self.try_idle_compute()?
+            {
+                self.agent
+                    .maintenance_tick(&mut self.ui, queued)
+                    .map(|_| ())
+            } else {
+                Ok(())
+            };
+            if let Err(error) = result {
                 self.ui
                     .notice(&format!("Idle maintenance did not commit: {error:#}"));
             }
@@ -967,11 +989,11 @@ impl ActorRuntime<'_> {
         }
         if !self.active.load(Ordering::SeqCst)
             && !self.worker_prompt_queued.load(Ordering::SeqCst)
-            && self.agent.release_idle_local_models(Duration::from_secs(
-                crate::agent::Agent::LOCAL_MODEL_IDLE_UNLOAD_SECS,
-            ))
+            && self.agent.expire_idle_local_models()
         {
-            let _ = self.release_foreground_compute();
+            if !self.agent.any_local_model_resident() {
+                self.release_foreground_compute()?;
+            }
             self.ui.notice(
                 "Unloaded idle local model to free memory; it will reload on your next message.",
             );
@@ -1856,9 +1878,18 @@ impl ActorRuntime<'_> {
             }
             "run_shell" | "loop_condition" => self.run_shell(params, method == "loop_condition"),
             "warm_local_model" => {
-                let warmed = self
-                    .agent
-                    .warm_local_model()
+                let had_compute = self.compute.is_some();
+                let result = if !self.agent.local_preload_available() {
+                    Ok(false)
+                } else if self.try_idle_compute()? {
+                    self.agent.warm_local_model()
+                } else {
+                    return Err(coded(ErrorCode::Busy, "local compute is busy"));
+                };
+                if !had_compute && !self.agent.any_local_model_resident() {
+                    self.release_foreground_compute()?;
+                }
+                let warmed = result
                     .map_err(|error| coded(ErrorCode::InvalidParams, format!("{error:#}")))?;
                 self.ui.projection_dirty = true;
                 Ok(json!({"warmed": warmed, "resident": self.agent.local_model_resident()}))
@@ -2352,6 +2383,7 @@ impl ActorRuntime<'_> {
                 .clone()
                 .context("no live voice session is active")?;
             stop_speech(&mut state);
+            state.mic_test = None;
             if state.wake_word.is_none() {
                 state.listen_params = voice_stream::listen_params(params);
             }

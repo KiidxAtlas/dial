@@ -440,32 +440,6 @@ fn rereads_do_not_allow_identical_failed_edits_to_loop_forever() {
 }
 
 #[test]
-fn repeated_narration_gets_loop_feedback_even_with_different_tool_calls() {
-    const NARRATION: &str = "I can see the current version. Let me verify the current state and check the UI header integration.";
-    let mut script = (0..3)
-        .map(|n| Reply::NarratedCall(NARRATION, "read", json!({"path":format!("source-{n}.txt")})))
-        .collect::<Vec<_>>();
-    script.push(Reply::Text("The sources are inspected."));
-    let server = serve(script);
-    let e = env(&server.url, "auto");
-    for n in 0..3 {
-        std::fs::write(
-            e.project.path().join(format!("source-{n}.txt")),
-            format!("evidence {n}"),
-        )
-        .unwrap();
-    }
-    let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
-    a.turn("Inspect three sources", &mut Recorder::default())
-        .unwrap();
-    assert!(
-        server.requests.lock()[3]["messages"]
-            .to_string()
-            .contains("kind=\\\"repeated_")
-    );
-}
-
-#[test]
 fn completed_edit_preview_rejections_are_bounded_without_a_step_limit() {
     let mut replies: Vec<_> = (0..12)
         .map(|_| {

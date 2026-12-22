@@ -196,9 +196,6 @@ where
             each(&mut BufReader::new(&mut *io.stdin), &mut *io.stdout)
         } else {
             let path = io.path(name);
-            if io.guard_inprocess_lock_file(&path) {
-                return 2;
-            }
             match File::open(path) {
                 Ok(file) => {
                     header(&mut *io.stdout, multi, &mut printed, label);
@@ -511,9 +508,6 @@ fn head_bytes(io: &mut Io<'_>, operands: &[&str], bytes: usize) -> i32 {
             copy_prefix(&mut *io.stdin, &mut *io.stdout, bytes)
         } else {
             let path = io.path(name);
-            if io.guard_inprocess_lock_file(&path) {
-                return 2;
-            }
             match File::open(path) {
                 Ok(mut file) => {
                     header(&mut *io.stdout, multi, &mut printed, label);
@@ -785,9 +779,6 @@ pub(super) fn wc(io: &mut Io<'_>, args: &[String]) -> i32 {
             count_stream(&mut *io.stdin)
         } else {
             let path = io.path(name);
-            if io.guard_inprocess_lock_file(&path) {
-                return 2;
-            }
             match File::open(path) {
                 Ok(mut file) => count_stream(&mut file),
                 Err(e) => {

@@ -25,6 +25,11 @@ pub fn message_text(message: &Value) -> String {
     content_text(&message["content"])
 }
 
+/// Conservative byte-based token estimate (`bytes / 4`, rounded up). Never billed usage.
+pub const fn estimate_tokens_from_bytes(bytes: u64) -> u64 {
+    bytes.div_ceil(4)
+}
+
 /// Longest prefix of `text` that fits in `max_bytes`, cut on a UTF-8 char boundary.
 pub fn truncate_bytes(text: &str, max_bytes: usize) -> &str {
     &text[..text.floor_char_boundary(max_bytes.min(text.len()))]

@@ -618,8 +618,6 @@ impl Default for LiveTasks {
     }
 }
 struct Bridge {
-    signals: crate::tools::exec::signals::CallSignals,
-    interruptible: Arc<AtomicBool>,
     body: crate::runtime::Body,
     tx: mpsc::Sender<Event>,
     interrupt: Arc<AtomicBool>,
@@ -638,10 +636,82 @@ struct Bridge {
     answered: Vec<(String, String)>,
 }
 
-/// Longest a worker waits for a teammate's identical running check before running it itself.
-const CHECK_WAIT: Duration = Duration::from_secs(30 * 60);
+/// Briefly coalesce fast checks. Long checks give the worker back its turn rather than
+/// occupying a worker slot until a build finishes or silently starting a competing build.
+fn schedule_check(
+    team: &Team,
+    who: &str,
+    command: &str,
+    fingerprint: &str,
+    answered: &mut Vec<(String, String)>,
+    cancelled: impl Fn() -> bool,
+    wait: Duration,
+) -> Option<ToolOutput> {
+    use mailbox::board::CheckStatus;
+    let key = (command.to_owned(), fingerprint.to_owned());
+    let local = answered.contains(&key);
+    let deadline = Instant::now() + wait;
+    let check = loop {
+        // Lookup and claim must share the board lock, including after another owner withdraws.
+        let found = team.with_board(|board| {
+            if cancelled() {
+                return Err(());
+            }
+            if !local && let Some(check) = board.check(who, command, fingerprint) {
+                if check.status != CheckStatus::Running {
+                    board.reused(who);
+                }
+                return Ok(Some(check));
+            }
+            board.begin_check(who, command, fingerprint);
+            Ok(None)
+        })?;
+        let check = match found {
+            Ok(check) => check?,
+            Err(()) => return Some(ToolOutput::err("Check cancelled before launch")),
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if check.status != CheckStatus::Running || remaining.is_zero() {
+            break check;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(100)));
+    };
+    if answered.len() >= 64 {
+        answered.remove(0);
+    }
+    answered.push(key);
+    if check.status == CheckStatus::Running {
+        return Some(ToolOutput::ok(format!(
+            "[Not started: {} is running the same check on this source tree. Ask that worker for the result and continue independent work. Repeat only to run a separate copy here. This is not verification.]",
+            check.owner
+        )));
+    }
+    let status = if check.status == CheckStatus::Passed {
+        "passed"
+    } else {
+        "failed"
+    };
+    let exit = check
+        .exit_code
+        .map(|code| format!(" (exit code {code})"))
+        .unwrap_or_default();
+    let mut output = ToolOutput::ok(format!(
+        "[Shared result, not run here: {} ran `{}` on an identical source tree and it {status}{exit}.]\n{}\n[Run the same command again to execute it in this worker. A shared result is a teammate's observation, not this worker's own verification.]",
+        check.owner, check.command, check.summary
+    ));
+    output.is_error = check.status == CheckStatus::Failed;
+    Some(output)
+}
 
 impl Bridge {
+    fn send_request(&self, event: Event) -> bool {
+        if self.tx.send(event).is_err() {
+            return false;
+        }
+        crate::platform::wake::signal();
+        true
+    }
+
     /// Consume declared `task-N/result` inputs so the worker starts with its prerequisites' results.
     fn consume_results(&mut self) -> Option<String> {
         if self.result_inputs.is_empty() {
@@ -667,19 +737,6 @@ impl Bridge {
     }
 }
 impl Approver for Bridge {
-    fn tool_signals(
-        &mut self,
-        call: &ToolCall,
-        registry: &Registry,
-    ) -> Option<crate::tools::exec::signals::CallSignals> {
-        self.interruptible.store(
-            registry
-                .get(&call.name)
-                .is_some_and(|tool| tool.interruptible(&call.arguments)),
-            Ordering::SeqCst,
-        );
-        Some(self.signals.clone())
-    }
     fn model_route(&mut self, route: &Value) {
         subagents::update_model_route(&self.body, route);
     }
@@ -712,78 +769,34 @@ impl Approver for Bridge {
         publish_settings(&self.body, &slot, None);
     }
     fn memory_capture_allowed(&mut self, cancel: &Arc<AtomicBool>) -> Result<bool, String> {
-        if cancel.load(Ordering::SeqCst) || self.interrupt.load(Ordering::SeqCst) {
-            return Err("memory capture cancelled".into());
-        }
-        let (answer, rx) = mpsc::channel();
-        self.tx
-            .send(Event::CapturePolicy {
+        subagents::request_capture_policy(&self.interrupt, cancel, |answer| {
+            self.send_request(Event::CapturePolicy {
                 cancel: cancel.clone(),
                 interrupt: self.interrupt.clone(),
                 answer,
             })
-            .map_err(|_| "memory capture owner disconnected".to_owned())?;
-        crate::platform::wake::signal();
-        loop {
-            if cancel.load(Ordering::SeqCst) || self.interrupt.load(Ordering::SeqCst) {
-                return Err("memory capture cancelled".into());
-            }
-            match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(result) => return result,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err("memory capture owner disconnected".into());
-                }
-            }
-        }
+        })
     }
     fn ask_questions(
         &mut self,
         request: &crate::agent::workflow::questions::QuestionRequest,
         cancel: &AtomicBool,
     ) -> crate::agent::workflow::questions::QuestionOutcome {
-        use crate::agent::workflow::questions::QuestionOutcome;
-        if cancel.load(Ordering::SeqCst) || self.interrupt.load(Ordering::SeqCst) {
-            return QuestionOutcome::Cancelled;
-        }
-        let mut request = request.clone();
-        request.owner_task_id = self.body.read(|node| {
-            node.result
-                .data
-                .as_ref()
-                .and_then(|data| data["id"].as_str())
-                .map(str::to_owned)
-        });
-        let (answer, rx) = mpsc::channel();
-        if self
-            .tx
-            .send(Event::Question {
+        subagents::request_questions(&self.interrupt, cancel, |answer| {
+            let mut request = request.clone();
+            request.owner_task_id = self.body.read(|node| {
+                node.result
+                    .data
+                    .as_ref()
+                    .and_then(|data| data["id"].as_str())
+                    .map(str::to_owned)
+            });
+            self.send_request(Event::Question {
                 request,
                 cancel: self.interrupt.clone(),
                 answer,
             })
-            .is_err()
-        {
-            return QuestionOutcome::Disconnected;
-        }
-        crate::platform::wake::signal();
-        loop {
-            if cancel.load(Ordering::SeqCst) || self.interrupt.load(Ordering::SeqCst) {
-                return QuestionOutcome::Cancelled;
-            }
-            match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(outcome) => {
-                    return if cancel.load(Ordering::SeqCst) || self.interrupt.load(Ordering::SeqCst)
-                    {
-                        QuestionOutcome::Cancelled
-                    } else {
-                        outcome
-                    };
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return QuestionOutcome::Disconnected,
-            }
-        }
+        })
     }
     fn progress(&mut self, steps: u32, phase: &str, text: &str) {
         self.body.progress(phase, steps);
@@ -818,20 +831,8 @@ impl Approver for Bridge {
         provenance: approval::CallProvenance,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(), Denial> {
-        let interrupted = || {
-            if self.interrupt.load(Ordering::SeqCst) {
-                // The job's cancellation also ends its currently pending callback approval.
-                cancel.store(true, Ordering::SeqCst);
-            }
-            cancel.load(Ordering::SeqCst)
-        };
-        if interrupted() {
-            return Err(Denial::User);
-        }
-        let (answer, rx) = mpsc::channel();
-        if self
-            .tx
-            .send(Event::Approve {
+        subagents::request_approval(&self.interrupt, cancel, |answer| {
+            self.send_request(Event::Approve {
                 call: call.clone(),
                 summary: summary.to_owned(),
                 needs,
@@ -840,27 +841,7 @@ impl Approver for Bridge {
                 interrupt: self.interrupt.clone(),
                 answer,
             })
-            .is_err()
-        {
-            return Err(Denial::User);
-        }
-        crate::platform::wake::signal();
-        loop {
-            if interrupted() {
-                return Err(Denial::User);
-            }
-            match rx.recv_timeout(Duration::from_millis(80)) {
-                Ok(result) => {
-                    return if interrupted() {
-                        Err(Denial::User)
-                    } else {
-                        result
-                    };
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Denial::User),
-            }
-        }
+        })
     }
     fn authorize_mutation(
         &mut self,
@@ -871,19 +852,8 @@ impl Approver for Bridge {
         cancel: &Arc<AtomicBool>,
         scope: subagents::MutationScope,
     ) -> Result<(), String> {
-        let interrupted = || {
-            if self.interrupt.load(Ordering::SeqCst) {
-                cancel.store(true, Ordering::SeqCst);
-            }
-            cancel.load(Ordering::SeqCst)
-        };
-        if interrupted() {
-            return Err("native mutation cancelled".into());
-        }
-        let (answer, rx) = mpsc::channel();
-        if self
-            .tx
-            .send(Event::NativeMutation {
+        subagents::request_mutation(&self.interrupt, cancel, |answer| {
+            self.send_request(Event::NativeMutation {
                 original: original.clone(),
                 tool: tool.to_owned(),
                 paths: paths.to_vec(),
@@ -893,29 +863,7 @@ impl Approver for Bridge {
                 interrupt: self.interrupt.clone(),
                 answer,
             })
-            .is_err()
-        {
-            return Err("native mutation controller unavailable".into());
-        }
-        crate::platform::wake::signal();
-        loop {
-            if interrupted() {
-                return Err("native mutation cancelled".into());
-            }
-            match rx.recv_timeout(Duration::from_millis(80)) {
-                Ok(result) => {
-                    return if interrupted() {
-                        Err("native mutation cancelled".into())
-                    } else {
-                        result
-                    };
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err("native mutation controller unavailable".into());
-                }
-            }
-        }
+        })
     }
     fn policy_explanation(&mut self, call: &ToolCall, explanation: &approval::PolicyExplanation) {
         let _ = self
@@ -932,7 +880,6 @@ impl Approver for Bridge {
         crate::platform::wake::signal();
     }
     fn take_messages(&mut self) -> Vec<String> {
-        self.signals.clear();
         let mut messages: Vec<String> = self
             .team
             .drain(&self.id)
@@ -992,56 +939,15 @@ impl Approver for Bridge {
         fingerprint: &str,
         cancel: &AtomicBool,
     ) -> Option<ToolOutput> {
-        let key = (command.to_owned(), fingerprint.to_owned());
-        if !self.answered.contains(&key) {
-            let deadline = std::time::Instant::now() + CHECK_WAIT;
-            let mut announced = false;
-            loop {
-                let found = self
-                    .team
-                    .with_board(|board| board.check(&self.id, command, fingerprint))
-                    .flatten();
-                let Some(check) = found else { break };
-                if check.status == mailbox::board::CheckStatus::Running {
-                    if cancel.load(Ordering::SeqCst)
-                        || self.interrupt.load(Ordering::SeqCst)
-                        || std::time::Instant::now() >= deadline
-                    {
-                        break;
-                    }
-                    if !announced {
-                        announced = true;
-                        self.body
-                            .progress(&format!("waiting for {}'s identical check", check.owner), 0);
-                    }
-                    std::thread::sleep(Duration::from_millis(500));
-                    continue;
-                }
-                if self.answered.len() >= 64 {
-                    self.answered.remove(0);
-                }
-                self.answered.push(key);
-                self.team.with_board(|board| board.reused(&self.id));
-                let status = if check.status == mailbox::board::CheckStatus::Passed {
-                    "passed"
-                } else {
-                    "failed"
-                };
-                let exit = check
-                    .exit_code
-                    .map(|code| format!(" (exit code {code})"))
-                    .unwrap_or_default();
-                let mut output = ToolOutput::ok(format!(
-                    "[Shared result, not run here: {} ran `{}` on an identical source tree and it {status}{exit}.]\n{}\n[Run the same command again to execute it in this worker. A shared result is a teammate's observation, not this worker's own verification.]",
-                    check.owner, check.command, check.summary
-                ));
-                output.is_error = check.status == mailbox::board::CheckStatus::Failed;
-                return Some(output);
-            }
-        }
-        self.team
-            .with_board(|board| board.begin_check(&self.id, command, fingerprint));
-        None
+        schedule_check(
+            &self.team,
+            &self.id,
+            command,
+            fingerprint,
+            &mut self.answered,
+            || cancel.load(Ordering::SeqCst) || self.interrupt.load(Ordering::SeqCst),
+            Duration::from_secs(2),
+        )
     }
     fn check_after(&mut self, command: &str, fingerprint: &str, exit: Option<i32>, text: &str) {
         self.team
@@ -1545,7 +1451,7 @@ impl LiveTasks {
                 for (offset, inputs) in job_inputs.iter().enumerate() {
                     let id = format!("task-{}", self.next + 1 + offset as u64);
                     self.outputs
-                        .register(&id, inputs.as_deref().unwrap_or_default(), None)?;
+                        .register_step(&id, inputs.as_deref().unwrap_or_default())?;
                 }
             }
             candidates
@@ -1656,6 +1562,10 @@ impl LiveTasks {
             let started_ms = epoch_ms();
             let mut status = json!({"id":id,"runtime_node":body.read(|node| node.id.clone()),"status":"running","name":job.label,"agent":job.kind,"model":role.selection().display_name(),"role":job.role,"model_source":job.model_routes[0].source,"model_explanation":job.model_routes[0].explanation,"phase":"starting","steps":0,"tools":0,"started_ms":started_ms,
                 "assignment":assignment, "task":original_task, "instruction":job.prompt});
+            if after.is_some() {
+                status["step"] =
+                    json!({"index":job.index,"name":job.label,"requires":collaboration_inputs});
+            }
             status["model_fallback"] = json!(false);
             if collaboration_inputs.is_some() {
                 status["waiting_for_outputs"] = json!(true);
@@ -1698,7 +1608,11 @@ impl LiveTasks {
                         Some(json!({"id":id,"status":"failed"})),
                         crate::runtime::Phase::Failed,
                     );
-                    result.push(json!({"id":id,"status":"failed","result":why}));
+                    let mut failure = json!({"id":id,"status":"failed","result":why});
+                    if let Some(step) = status.get("step") {
+                        failure["step"] = step.clone();
+                    }
+                    result.push(failure);
                     continue;
                 }
             };
@@ -1710,8 +1624,6 @@ impl LiveTasks {
             let done_id = id.clone();
             let active_tool: ActiveTool = Arc::default();
             let active = active_tool.clone();
-            let signals = crate::tools::exec::signals::CallSignals::new();
-            let interruptible = Arc::new(AtomicBool::new(false));
             let (slot_store, continuation) = match route.take() {
                 Some(SlotRoute {
                     store,
@@ -1735,21 +1647,10 @@ impl LiveTasks {
                 acceptance: Mutex::new(None),
                 owner_shutdown: AtomicBool::new(false),
             });
-            let wake_signals = signals.clone();
-            let wake_interruptible = interruptible.clone();
-            let wake_active = active_tool.clone();
-            let mut wake: Option<mailbox::Wake> = Some(Box::new(move || {
-                wake_signals.request_steering();
-                wake_signals.interrupt_waits();
-                if wake_interruptible.load(Ordering::SeqCst) {
-                    cancel_active(&wake_active);
-                }
-            }));
             let enlisted = if collaboration_inputs.is_some() {
                 Ok(())
             } else {
-                self.team
-                    .enlist(&id, &job.label, wake.take().expect("new mailbox wake"))
+                self.team.enlist(&id, &job.label)
             };
             // Settle this job alone, as for a transcript failure: a batch error would leave a
             // phantom running worker and hide jobs this batch already started.
@@ -1813,7 +1714,8 @@ impl LiveTasks {
             let outputs = self.outputs.clone();
             let is_collaborating = collaboration_inputs.is_some();
             // Only `after` batches publish results; single `inputs` workers keep their own drafts.
-            let publishes_result = after.is_some();
+            let pipeline = status.get("step").cloned();
+            let requires_acceptance = !job.acceptance_checks.is_empty();
             let pending_transcript = transcript.clone();
             let lease_owner = layout
                 .clone()
@@ -1842,8 +1744,6 @@ impl LiveTasks {
                     reported: false,
                 };
                 let mut bridge = Bridge {
-                    signals,
-                    interruptible,
                     body: shared_body,
                     tx: tx.clone(),
                     interrupt: cancel.clone(),
@@ -1947,9 +1847,24 @@ impl LiveTasks {
                 let text = outcome.status.text;
                 let mut value =
                     json!({"id":done_id,"status":status,"steps":outcome.steps,"result":text});
+                if let Some(step) = pipeline {
+                    value["step"] = step;
+                    if status == "done"
+                        && requires_acceptance
+                        && outcome.acceptance.state
+                            != crate::agent::verify::worker_acceptance::State::Accepted
+                    {
+                        value["status"] = json!("incomplete");
+                        value["step"]["error"] =
+                            json!("configured checks did not establish acceptance");
+                    }
+                }
                 value["inspections"] = json!(outcome.inspections);
                 value["scheduling"] = json!(outcome.scheduling);
                 value["acceptance"] = json!(outcome.acceptance);
+                if let Some(evidence) = outcome.child_evidence {
+                    value["child_evidence"] = evidence;
+                }
                 value["read_receipts"] = json!(outcome.read_receipts);
                 *control
                     .acceptance
@@ -2031,21 +1946,13 @@ impl LiveTasks {
                         }
                 }
                 value["collaboration"] = team.counters(&done_id);
-                if publishes_result && value["status"] == "done" {
-                    // Downstream `after` tasks consume this as `task-N/result`.
-                    let publish = |data: Value| {
-                        outputs.call(&done_id, &json!({"publish": "result", "data": data}))
-                    };
-                    let full = value
-                        .get("data")
-                        .cloned()
-                        .unwrap_or_else(|| json!({"text": value["result"]}));
-                    if publish(full).is_err() {
-                        let text = value["result"].as_str().unwrap_or("");
-                        let end = text.floor_char_boundary(6 * 1024);
-                        let _ = publish(
-                            json!({"text": &text[..end], "truncated": end < text.len(), "artifact": value["artifact"]}),
-                        );
+                if value.get("step").is_some() && value["status"] == "done" {
+                    match outputs.finish_step(&done_id, &value) {
+                        Ok(receipt) => value["step"]["output"] = receipt,
+                        Err(error) => {
+                            value["status"] = json!("incomplete");
+                            value["step"]["error"] = json!(error);
+                        }
                     }
                 }
                 // Once terminal status is visible, new messages must be refused.
@@ -2078,7 +1985,6 @@ impl LiveTasks {
                         limit,
                         plan_mode,
                         label: job.label.clone(),
-                        wake: wake.expect("parked mailbox wake"),
                         lease_owner,
                         role: pending_role.expect("parked worker config"),
                     },
@@ -2661,6 +2567,9 @@ fn model_summary_view(value: &Value, delivered: &impl Fn(&Value) -> bool) -> Str
         let status = job["status"].as_str().unwrap_or("unknown");
         let steps = job["steps"].as_u64().unwrap_or(0);
         let mut text = format!("Worker {id}: {status} ({steps} requests)");
+        if let Some(step) = job.get("step") {
+            text.push_str(&format!("\nPipeline step: {step}"));
+        }
         for (key, label) in [
             ("stale", "Stale collaboration inputs"),
             ("outputs", "Published drafts"),

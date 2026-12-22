@@ -1,5 +1,5 @@
 //! Native compaction transport. Native success requires real provider state, never a text fallback.
-use super::{Backend, ProviderKind, anthropic_url, attest_claude_code_body, endpoint_url};
+use super::{ApiProtocol, Backend, ProviderKind, attest_claude_code_body, endpoint_url};
 use crate::{
     config::compaction::NativeCompactionCapability,
     llm::{self, Chat, Reply},
@@ -117,18 +117,11 @@ impl Backend {
     /// The declared wire family controls image hints; model lineage controls typography.
     pub fn compaction_snapcompact_family(&self) -> crate::config::snapcompact::SnapcompactFamily {
         use crate::config::snapcompact::SnapcompactFamily as Family;
-        use llm::model_config::ApiProtocol;
         let protocol = match self.kind {
             ProviderKind::ChatGpt { .. } => ApiProtocol::Responses,
             ProviderKind::AnthropicSubscription { .. } => ApiProtocol::Anthropic,
             ProviderKind::Endpoint { .. } | ProviderKind::AnthropicEndpoint { .. } => {
-                self.protocol.unwrap_or(
-                    if matches!(self.kind, ProviderKind::AnthropicEndpoint { .. }) {
-                        ApiProtocol::Anthropic
-                    } else {
-                        ApiProtocol::ChatCompletions
-                    },
-                )
+                self.endpoint_protocol()
             }
             _ => return Family::Unknown,
         };
@@ -147,6 +140,38 @@ impl Backend {
         crate::config::snapcompact::ImageDetail::Auto
             .resolved_for_model(self.route_model(), self.compaction_snapcompact_family())
     }
+    /// Resolve the same URL for native-state validation and the initial dispatch. The caller
+    /// checks capability separately; replay alone does not require generation support.
+    fn native_route(&self) -> Result<(String, ApiProtocol)> {
+        match &self.kind {
+            ProviderKind::ChatGpt { .. } => Ok((
+                format!("{}/codex/responses", llm::chatgpt::BASE_URL),
+                ApiProtocol::Responses,
+            )),
+            ProviderKind::AnthropicSubscription { .. } => Ok((
+                format!("{}/messages", llm::anthropic::BASE_URL),
+                ApiProtocol::Anthropic,
+            )),
+            ProviderKind::Endpoint { base_url, .. }
+            | ProviderKind::AnthropicEndpoint { base_url, .. } => {
+                let protocol = self.endpoint_protocol();
+                ensure!(
+                    matches!(protocol, ApiProtocol::Responses | ApiProtocol::Anthropic),
+                    "native history cannot be replayed through this protocol; compact the immutable archive to portable history"
+                );
+                Ok((
+                    llm::transports::route_url(protocol, base_url, self.allow_insecure)?,
+                    protocol,
+                ))
+            }
+            ProviderKind::Local { .. }
+            | ProviderKind::Apple
+            | ProviderKind::Unconfigured { .. } => {
+                bail!("native history cannot be replayed through a local provider")
+            }
+        }
+    }
+
     /// Resolve actual transport identity without sending a model request. Cache routing is not authority.
     pub fn validate_compaction_request(
         &self,
@@ -165,85 +190,14 @@ impl Backend {
             return Ok(());
         }
         self.require_session_identity()?;
-        let codex = match &self.kind {
-            ProviderKind::ChatGpt { user_dir, .. } => Some(llm::chatgpt::scoped_account_access(
-                user_dir,
-                self.account_id
-                    .as_deref()
-                    .context("ChatGPT backend has no pinned account")?,
-                interrupt.clone(),
-            )?),
-            _ => None,
-        };
-        let oauth = match &self.kind {
-            ProviderKind::AnthropicSubscription { user_dir, .. } => {
-                Some(llm::anthropic_oauth::access_token(user_dir, interrupt)?)
-            }
-            _ => None,
-        };
+        let subscription = self.subscription_access(&interrupt)?;
         let headers = llm::model_config::resolve_validated_headers(&self.headers)?;
         let pairs: Vec<_> = headers.pairs().collect();
         let endpoint_key = self.endpoint_api_key()?;
-        let (url, model, token, account, anthropic) = match &self.kind {
-            ProviderKind::ChatGpt { model, .. } => (
-                format!("{}/codex/responses", llm::chatgpt::BASE_URL),
-                model.as_str(),
-                codex.as_ref().map(|a| a.1.as_str()),
-                codex.as_ref().map(|a| a.0.as_str()),
-                false,
-            ),
-            ProviderKind::AnthropicSubscription { model, .. } => (
-                format!("{}/messages", llm::anthropic::BASE_URL),
-                model.as_str(),
-                oauth.as_ref().map(llm::auth::SecretToken::as_str),
-                None,
-                true,
-            ),
-            ProviderKind::Endpoint {
-                base_url, model, ..
-            }
-            | ProviderKind::AnthropicEndpoint {
-                base_url, model, ..
-            } => {
-                let protocol = self.protocol.unwrap_or(
-                    if matches!(self.kind, ProviderKind::AnthropicEndpoint { .. }) {
-                        llm::model_config::ApiProtocol::Anthropic
-                    } else {
-                        llm::model_config::ApiProtocol::ChatCompletions
-                    },
-                );
-                ensure!(
-                    matches!(
-                        protocol,
-                        llm::model_config::ApiProtocol::Responses
-                            | llm::model_config::ApiProtocol::Anthropic
-                    ),
-                    "native history cannot be replayed through this protocol; compact the immutable archive to portable history"
-                );
-                let anthropic = protocol == llm::model_config::ApiProtocol::Anthropic;
-                let url = if anthropic {
-                    anthropic_url(base_url, self.allow_insecure)?
-                } else {
-                    endpoint_url(base_url, self.allow_insecure)?
-                        .trim_end_matches("/chat/completions")
-                        .to_owned()
-                        + "/responses"
-                };
-                (
-                    url,
-                    model.as_str(),
-                    endpoint_key.as_deref(),
-                    None,
-                    anthropic,
-                )
-            }
-            ProviderKind::Local { .. }
-            | ProviderKind::Apple
-            | ProviderKind::Unconfigured { .. } => {
-                bail!("native history cannot be replayed through a local provider")
-            }
-        };
-        if anthropic {
+        let (url, protocol) = self.native_route()?;
+        let model = self.route_model();
+        let token = subscription.token().or(endpoint_key.as_deref());
+        if protocol == ApiProtocol::Anthropic {
             let scope = llm::model_config::native_replay_scope(
                 "anthropic-compaction",
                 &url,
@@ -259,7 +213,7 @@ impl Backend {
             "responses",
             &url,
             None,
-            account,
+            subscription.account.as_deref(),
             Some(token.unwrap_or("")),
             &pairs,
         );
@@ -297,36 +251,23 @@ impl Backend {
     /// Proxies and other hosts never qualify.
     pub fn documented_native_compaction(&self) -> Option<NativeCompactionCapability> {
         match &self.kind {
-            ProviderKind::ChatGpt { .. } => Some(NativeCompactionCapability::ResponsesV2),
-            ProviderKind::AnthropicSubscription { model, .. } => {
-                llm::catalog::bundled_model("anthropic", model)
-                    .is_some_and(|record| record.has(llm::catalog::ModelFact::NativeCompaction))
-                    .then_some(NativeCompactionCapability::Anthropic)
-            }
-            ProviderKind::Endpoint {
-                base_url, model, ..
-            }
-            | ProviderKind::AnthropicEndpoint {
-                base_url, model, ..
-            } => {
-                let host = llm::host_of(base_url);
-                let anthropic = self.protocol == Some(llm::model_config::ApiProtocol::Anthropic)
-                    || (self.protocol.is_none()
-                        && matches!(self.kind, ProviderKind::AnthropicEndpoint { .. }));
-                if anthropic && host.as_deref() == Some("api.anthropic.com") {
-                    return llm::catalog::bundled_model("anthropic", model)
-                        .is_some_and(|record| record.has(llm::catalog::ModelFact::NativeCompaction))
-                        .then_some(NativeCompactionCapability::Anthropic);
+            ProviderKind::ChatGpt { .. } => return Some(NativeCompactionCapability::ResponsesV2),
+            ProviderKind::AnthropicSubscription { .. } => {}
+            ProviderKind::Endpoint { base_url, .. }
+            | ProviderKind::AnthropicEndpoint { base_url, .. } => {
+                match (self.endpoint_protocol(), llm::host_of(base_url).as_deref()) {
+                    (ApiProtocol::Anthropic, Some("api.anthropic.com")) => {}
+                    (ApiProtocol::Responses, Some("api.openai.com")) => {
+                        return Some(NativeCompactionCapability::ResponsesV1);
+                    }
+                    _ => return None,
                 }
-                if self.protocol == Some(llm::model_config::ApiProtocol::Responses)
-                    && host.as_deref() == Some("api.openai.com")
-                {
-                    return Some(NativeCompactionCapability::ResponsesV1);
-                }
-                None
             }
-            _ => None,
+            _ => return None,
         }
+        llm::catalog::bundled_model("anthropic", self.route_model())
+            .is_some_and(|record| record.has(llm::catalog::ModelFact::NativeCompaction))
+            .then_some(NativeCompactionCapability::Anthropic)
     }
     /// The native compaction capability to use: the configured `compaction.native_models` match,
     /// or, when that map declares no models at all, the route's documented capability.
@@ -354,19 +295,12 @@ impl Backend {
             }
             ProviderKind::AnthropicSubscription { .. } => capability == Some(Anthropic),
             ProviderKind::Endpoint { .. } | ProviderKind::AnthropicEndpoint { .. } => {
-                let protocol = self.protocol.unwrap_or(
-                    if matches!(self.kind, ProviderKind::AnthropicEndpoint { .. }) {
-                        llm::model_config::ApiProtocol::Anthropic
-                    } else {
-                        llm::model_config::ApiProtocol::ChatCompletions
-                    },
-                );
-                match protocol {
-                    llm::model_config::ApiProtocol::Responses => {
+                match self.endpoint_protocol() {
+                    ApiProtocol::Responses => {
                         matches!(capability, Some(ResponsesV1 | ResponsesV1V2))
                             || (streaming_v2 && capability == Some(ResponsesV2))
                     }
-                    llm::model_config::ApiProtocol::Anthropic => capability == Some(Anthropic),
+                    ApiProtocol::Anthropic => capability == Some(Anthropic),
                     _ => false,
                 }
             }
@@ -476,99 +410,22 @@ impl Backend {
             &mut |text| notices.push(text.to_owned()),
         );
         let request = prepared.as_ref().unwrap_or(request);
-        let (base_url, model, anthropic) = match &self.kind {
-            ProviderKind::ChatGpt { model, .. } => (
-                format!("{}/codex/responses", llm::chatgpt::BASE_URL),
-                model.clone(),
-                false,
-            ),
-            ProviderKind::AnthropicSubscription { model, .. } => (
-                format!("{}/messages", llm::anthropic::BASE_URL),
-                model.clone(),
-                true,
-            ),
-            ProviderKind::Endpoint {
-                base_url, model, ..
-            }
-            | ProviderKind::AnthropicEndpoint {
-                base_url, model, ..
-            } => {
-                let anthropic = self.protocol == Some(llm::model_config::ApiProtocol::Anthropic)
-                    || (self.protocol.is_none()
-                        && matches!(self.kind, ProviderKind::AnthropicEndpoint { .. }));
-                let url = if anthropic {
-                    anthropic_url(base_url, self.allow_insecure)?
-                } else {
-                    endpoint_url(base_url, self.allow_insecure)?
-                        .trim_end_matches("/chat/completions")
-                        .to_owned()
-                        + "/responses"
-                };
-                (url, model.clone(), anthropic)
-            }
-            ProviderKind::Local { .. }
-            | ProviderKind::Apple
-            | ProviderKind::Unconfigured { .. } => {
-                bail!("local providers have no native compaction route")
-            }
-        };
-        let initial_codex = match &self.kind {
-            ProviderKind::ChatGpt { user_dir, .. } => Some(llm::chatgpt::scoped_account_access(
-                user_dir,
-                self.account_id
-                    .as_deref()
-                    .context("ChatGPT backend has no pinned account")?,
-                interrupt.clone(),
-            )?),
-            _ => None,
-        };
-        let initial_oauth = match &self.kind {
-            ProviderKind::AnthropicSubscription { user_dir, .. } => Some(
-                llm::anthropic_oauth::access_token(user_dir, interrupt.clone())?,
-            ),
-            _ => None,
-        };
-        let retry_policy = llm::retry::Policy::new(
-            &self
-                .retry_override
-                .clone()
-                .or_else(|| {
-                    self.steering_config
-                        .as_ref()
-                        .map(|config| config.retry.clone())
-                })
-                .unwrap_or_default(),
-            self.retry_backoff,
-        );
-        let mut tried_accounts = std::collections::BTreeSet::new();
-        if let Some(id) = self.account_id.clone() {
-            tried_accounts.insert(id);
-        }
-        let mut state = super::recovery::RetryState {
-            profile: self.compaction_profile().cloned(),
-            reasoning_stripped: false,
-            oauth_retry: super::recovery::OAuthRetry::NotRequested,
-            active_account: self.account_id.clone(),
-            tried_accounts,
-            chatgpt_renewed: false,
-            skip_cooldown_for: None,
-            last_failure: None,
-        };
-        let request_started = std::time::Instant::now();
+        let (base_url, protocol) = self.native_route()?;
+        let anthropic = protocol == ApiProtocol::Anthropic;
+        let model = self.route_model().to_owned();
+        let subscription = self.subscription_access(&interrupt)?;
+        let retry_policy = self.retry_policy();
+        let mut state = self.retry_state(self.compaction_profile().cloned());
         for attempt in 1..=retry_policy.max_attempts {
             if interrupt.load(Ordering::SeqCst) {
                 return Err(llm::Interrupted.into());
             }
-            let fallback_auth = initial_codex
-                .as_ref()
-                .map(|a| a.1.as_str())
-                .or_else(|| initial_oauth.as_ref().map(|a| a.as_str()));
             let prepared_auth = self.prepare_remote_auth(
                 &mut state,
                 super::recovery::AuthAttempt {
                     attempt,
                     interrupt: &interrupt,
-                    fallback_auth,
+                    fallback_auth: subscription.token(),
                     fallback_url: &base_url,
                 },
             )?;
@@ -589,7 +446,7 @@ impl Backend {
             let account = state
                 .active_account
                 .as_deref()
-                .or_else(|| initial_codex.as_ref().map(|a| a.0.as_str()));
+                .or(subscription.account.as_deref());
             let attempt_started = std::time::Instant::now();
             let result = if anthropic {
                 anthropic_compact(
@@ -688,7 +545,6 @@ impl Backend {
                             route,
                             retry_policy: &retry_policy,
                             attempt_started,
-                            request_started,
                             interrupt: &interrupt,
                         },
                         &mut |text| notices.push(text.to_owned()),
@@ -724,7 +580,7 @@ impl Backend {
             .trim_end_matches('/')
             .ends_with("/chat/completions");
         let body = remote_summary_body(self.model_label(), request, chat);
-        let billing = if llm::host_of(endpoint).is_some_and(|h| llm::is_local_host(&h)) {
+        let billing = if llm::is_local_url(endpoint) {
             llm::usage::Billing::Local
         } else {
             llm::usage::Billing::Api

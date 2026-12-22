@@ -18,6 +18,20 @@
     }
   ],
   "$defs": {
+    "operationView": {
+      "type": "object",
+      "description": "Engine-emitted lifecycle view state projected from the shared operation contract so clients never parse prose to infer state or available actions.",
+      "properties": {
+        "state": {"enum": ["running", "waiting", "completed", "failed", "interrupted", "cancelled"]},
+        "reason": {"enum": ["approval_required", "user_input_required", "dependency_pending", "rate_limit_backoff"]},
+        "available_actions": {
+          "type": "array",
+          "items": {"enum": ["approve_once", "deny", "reply", "cancel", "retry", "inspect"]}
+        }
+      },
+      "required": ["state"],
+      "additionalProperties": false
+    },
     "textGenerationRequest": {
       "description": "Only on dial rpc --text-generation, instead of the session method table. One isolated global-model completion at a time, without project settings, tools or chat. Emits text events, returns {text}, shutdown cancels.",
       "type": "object",
@@ -2743,6 +2757,22 @@
         },
         {
           "type": "object",
+          "description": "Check the configured microphone without recording, transcribing or sending anything. start opens it, read returns the latest levels, stop closes it. It closes by itself 3 seconds after the last read, after 2 minutes, or when voice input needs the microphone. Saved microphone settings apply on the next read. Refused while voice mode holds the microphone or capture is paused.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "mic_test"},
+            "params": {
+              "type": "object",
+              "properties": {"action": {"enum": ["start", "read", "stop"]}},
+              "required": ["action"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Replace the Identity or wake chat aliases for future microphone input without restarting capture. A turn already admitted keeps its Identity.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
@@ -4130,7 +4160,7 @@
         },
         {
           "type": "object",
-          "description": "The session's background (`bg`) jobs. Result: {jobs:[{name, instance, command, status, running, stop_requested, terminal, output?}]}. With `output:true` each session row also carries `output`: its newest plain output rows, newest last (at most 200 rows of 2 KiB and 64 KiB per job; PTY jobs may be empty), read without consuming them. Answered by the controller, also during a turn.",
+          "description": "The session's background (`bg`) jobs. Result: {jobs:[{name, instance, command, status, running, stop_requested, terminal, elapsed_secs, activity?, typical_secs?, output?}]}. Activity and historical typical duration are advisory, not receipts. With `output:true` each session row also carries `output`: its newest plain output rows, newest last (at most 200 rows of 2 KiB and 64 KiB per job; PTY jobs may be empty), read without consuming them. Answered by the controller, also during a turn.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -4721,7 +4751,7 @@
         },
         {
           "type": "object",
-          "description": "Inspect optional capability dependencies and memory configuration, matching `dial doctor --json`. Read-only; runs off the agent. Result: {capabilities: [{id, name, installed, path, setupBlocker}], notes}. setupBlocker is empty when automatic setup is available, or contains manual instructions.",
+          "description": "Inspect optional capability dependencies and memory configuration, matching `dial doctor --json`. Read-only; runs off the agent. Result: {capabilities: [{id, name, installed, path, setupBlocker}], notes, resolved}. setupBlocker is empty when automatic setup is available, or contains manual instructions. resolved carries the scoped ResolvedCapabilities snapshot for the host environment (with model omitted when unprobed).",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
             "method": { "const": "doctor" },
@@ -5707,7 +5737,8 @@
             },
             "summary": {
               "type": "string"
-            }
+            },
+            "operation": { "$ref": "#/$defs/operationView" }
           },
           "required": [
             "event"
@@ -5868,7 +5899,9 @@
             "status": {"enum": ["ok", "error", "blocked", "skipped", "timeout", "aborted"], "description": "Controller-owned execution status (falls back to ok/error from is_error); never derived from output text."},
             "effects": {"enum": ["none", "known", "unknown"], "description": "Whether the call's side effects are known; a timeout or abort can leave unknown effects."},
             "changed_paths": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths of files the call changed, for review and diff cards."},
+            "observed_paths": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths of project files that differed after a shell command from just before it. Found by comparison, so another process may have written them. Omitted when empty or when shell.undo_snapshot is off."},
             "process": {"type": "object", "description": "Optional controller-observed subprocess outcome. A tool error without a started process does not establish that a command ran.", "properties": {"started": {"type": "boolean"}, "exit_code": {"type": ["integer", "null"]}, "signal": {"type": ["integer", "null"]}, "timed_out": {"type": "boolean"}, "cancelled": {"type": "boolean"}, "output_complete": {"type": "boolean"}}},
+            "operation": { "$ref": "#/$defs/operationView" },
             "data": {}
           },
           "required": [
@@ -6067,7 +6100,16 @@
             "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
             "compacting": {"type": "boolean", "description": "Foreground context compaction started (true) or ended (false). Absent during ordinary inference updates."},
             "background_compacting": {"type": "boolean", "description": "A speculative summary is running alongside the turn. Does not replace inference telemetry."},
-            "progress": {"description": "Request-local model telemetry (loading, processing, or generating). Null clears the last sample and leaves the request waiting for the server."}
+            "progress": {
+              "description": "Request-local model telemetry. Null clears the sample and starts a fresh sampling window.",
+              "type": ["object", "null"],
+              "properties": {
+                "phase": {"enum": ["loading", "processing", "generating"]},
+                "tokens_per_second": {"type": ["number", "null"], "description": "Phase-local speed: prefill during processing, decode during generation."},
+                "rate_source": {"enum": ["native", "observed", "estimated", null], "description": "Engine measurement, sampled exact counts, or sampled byte estimates."},
+                "estimated": {"type": "boolean", "description": "Output token count is approximate; independent of rate_source."}
+              }
+            }
           },
           "required": [
             "event"
@@ -6143,6 +6185,11 @@
                 "null"
               ]
             },
+            "first_output_ms": {"type": "integer", "minimum": 0, "description": "Final attempt dispatch to first streamed output, including reasoning or tool arguments."},
+            "load_secs": {"type": "number", "minimum": 0, "description": "Engine-reported model loading time."},
+            "prefill_tokens_per_second": {"type": "number", "exclusiveMinimum": 0, "description": "Engine-reported prompt processing rate."},
+            "decode_tokens_per_second": {"type": "number", "exclusiveMinimum": 0, "description": "Engine-reported generation rate."},
+            "request_tokens_per_second": {"type": "number", "exclusiveMinimum": 0, "description": "End-to-end output rate over the entire request, including retries and prefill."},
             "seconds": {
               "type": "number"
             }
@@ -6198,7 +6245,8 @@
                 "unavailableReason": {"type": ["string", "null"]}
               },
               "required": ["session", "project", "unavailableReason"]
-            }
+            },
+            "operation": { "$ref": "#/$defs/operationView" }
           },
           "required": [
             "event",
@@ -6247,7 +6295,8 @@
             },
             "capabilities": {
               "type": "object"
-            }
+            },
+            "operation": { "$ref": "#/$defs/operationView" }
           },
           "required": [
             "event",

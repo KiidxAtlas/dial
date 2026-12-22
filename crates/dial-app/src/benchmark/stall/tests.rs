@@ -95,6 +95,10 @@ fn execution_metrics_come_from_the_recorded_trace() {
     assert_eq!(m.text_only_unfinished, Some(1));
     assert_eq!(m.silent_unfinished, Some(0));
     assert_eq!(m.announced_not_taken, Some(1));
+    assert_eq!(m.first_pass_ms, Some(2_100));
+    assert_eq!(m.check_passed_events, Some(1));
+    assert_eq!(m.verify_tool_calls, Some(0));
+    assert_eq!(m.edit_error_results, Some(0));
     assert_eq!(m.post_first_pass_ms, Some(1_000));
     // a: 1200 -> first text at 2000; b: 2300 -> tool arguments at 2500.
     assert_eq!(m.reasoning_ms, 800 + 200);
@@ -128,6 +132,46 @@ fn final_text_only_reply_of_an_incomplete_turn_counts_as_unfinished() {
     assert_eq!(m.text_only_unfinished, Some(1));
     assert_eq!(m.announced_not_taken, Some(1));
     assert_eq!(m.first_tool_call_ms, None);
+    assert_eq!(m.first_pass_ms, None);
+    assert_eq!(m.check_passed_events, Some(0));
+}
+
+#[test]
+fn verify_calls_edit_errors_and_pass_events_are_independent() {
+    let mut r = StallRecorder::default();
+    r.send_started(10);
+    feed(
+        &mut r,
+        &[
+            (11, call("edit")),
+            (
+                12,
+                json!({"event":"tool_result","name":"edit","is_error":true}),
+            ),
+            (
+                13,
+                json!({"event":"tool_result","name":"read","is_error":true}),
+            ),
+            (14, call("verify")),
+            (
+                15,
+                json!({"event":"tool_result","name":"verify","is_error":false}),
+            ),
+        ],
+    );
+    r.send_finished(16, Some("answered"));
+    let m = r.finish(FinishFacts::default()).unwrap();
+    assert_eq!(m.first_pass_ms, None);
+    assert_eq!(m.edit_error_results, Some(1));
+    assert_eq!(m.verify_tool_calls, Some(1));
+    r.send_started(20);
+    r.observe(22, &json!({"event":"check_passed"}));
+    r.observe(25, &json!({"event":"check_passed"}));
+    let m = r.finish(FinishFacts::default()).unwrap();
+    assert_eq!(m.first_pass_ms, Some(12));
+    assert_eq!(m.post_first_pass_ms, None);
+    assert_eq!(m.check_passed_events, Some(2));
+    assert_eq!(m.verify_tool_calls, Some(1));
 }
 
 #[test]
@@ -285,6 +329,7 @@ fn duplicate_calls_use_exact_input_digests_and_never_claim_zero_from_partial_tra
         record(3, "read", "b"),
         record(4, "bash", "a"),
         record(5, "read", "a"),
+        record(6, "bash", "a"),
     ];
     let mut trace = ToolTrace {
         complete: true,
@@ -301,19 +346,30 @@ fn duplicate_calls_use_exact_input_digests_and_never_claim_zero_from_partial_tra
     let m = r.finish(facts(&trace)).unwrap();
     assert_eq!(
         (m.duplicate_tool_calls, m.duplicate_tool_calls_lower_bound),
-        (Some(2), false)
+        (Some(3), false)
     );
+    assert_eq!(m.duplicate_read_calls, Some(2));
     trace.complete = false;
     let m = r.finish(facts(&trace)).unwrap();
     assert_eq!(
         (m.duplicate_tool_calls, m.duplicate_tool_calls_lower_bound),
-        (Some(2), true)
+        (Some(3), true)
     );
+    assert_eq!(m.duplicate_read_calls, Some(2));
+    trace.calls = Some(vec![record(1, "bash", "a"), record(2, "bash", "a")]);
+    let m = r.finish(facts(&trace)).unwrap();
+    assert_eq!(m.duplicate_tool_calls, Some(1));
+    assert_eq!(m.duplicate_read_calls, None);
     trace.calls = Some(vec![record(1, "read", "a")]);
     assert_eq!(r.finish(facts(&trace)).unwrap().duplicate_tool_calls, None);
     trace.complete = true;
+    assert_eq!(
+        r.finish(facts(&trace)).unwrap().duplicate_read_calls,
+        Some(0)
+    );
     trace.calls_omitted = 1;
     assert_eq!(r.finish(facts(&trace)).unwrap().duplicate_tool_calls, None);
+    assert_eq!(r.finish(facts(&trace)).unwrap().duplicate_read_calls, None);
 }
 
 #[test]

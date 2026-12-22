@@ -81,12 +81,7 @@ impl Hindsight {
         let token = credential(&self.config)?;
         let url = format!("{}{path}", self.config.endpoint.trim_end_matches('/'));
         let parsed = url::Url::parse(&url)?;
-        let local = parsed.host_str().is_some_and(|host| {
-            host == "localhost"
-                || host
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        });
+        let local = parsed.host_str().is_some_and(llm::is_loopback_host);
         let timeout = match purpose {
             "recall" => self.config.recall_timeout_secs,
             "reflect" => self.config.reflect_timeout_secs,

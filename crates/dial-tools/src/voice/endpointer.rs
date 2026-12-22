@@ -32,6 +32,9 @@ pub struct EndpointerConfig {
     pub calibrate_ms: u32,
     /// Highest noise floor calibration may set, so speech from the first moment still counts.
     pub max_calibrated_floor: f32,
+    /// Factor on the fixed soft-speech limits that apply below `min_threshold`. Set through
+    /// [`EndpointerConfig::scaled`], which moves the other thresholds with it.
+    pub threshold_scale: f32,
 }
 
 impl Default for EndpointerConfig {
@@ -48,7 +51,30 @@ impl Default for EndpointerConfig {
             min_threshold: 0.008,
             calibrate_ms: 300,
             max_calibrated_floor: 0.04,
+            threshold_scale: 1.0,
         }
+    }
+}
+
+impl EndpointerConfig {
+    /// Require `scale` times the usual level, and margin over the room, before sound is speech.
+    pub fn scaled(self, scale: f32) -> Self {
+        Self {
+            min_threshold: self.min_threshold * scale,
+            energy_ratio: 1.0 + (self.energy_ratio - 1.0) * scale,
+            threshold_scale: self.threshold_scale * scale,
+            ..self
+        }
+    }
+
+    /// Softest frame accepted once a neural vote or an earlier word confirms speech.
+    fn quiet_speech(&self) -> f32 {
+        QUIET_SPEECH_RMS * self.threshold_scale
+    }
+
+    /// Softest frame that continues speech without a neural vote.
+    fn soft_continuation(&self) -> f32 {
+        0.004 * self.threshold_scale
     }
 }
 
@@ -303,9 +329,9 @@ impl Endpointer {
         // Don't settle a snapshot over a soft restart while the next analysis
         // frame is filling. A stationary room or hiss must not block it forever.
         let minimum = if self.live && self.confirmed {
-            QUIET_SPEECH_RMS
+            self.cfg.quiet_speech()
         } else {
-            0.004
+            self.cfg.soft_continuation()
         };
         let energy = super::wav::rms(&self.leftover);
         !self.leftover.is_empty()
@@ -347,6 +373,13 @@ impl Endpointer {
         let mut events = Vec::new();
         self.finalize_segment(&mut events);
         events
+    }
+
+    /// Level a frame must exceed to start speech without a neural vote.
+    pub(super) fn onset_threshold(&self) -> f32 {
+        self.cfg
+            .min_threshold
+            .max(self.noise_floor * self.cfg.energy_ratio)
     }
 
     pub(super) fn recently_voiced(&self) -> bool {
@@ -456,9 +489,9 @@ impl Endpointer {
         // Neural evidence can rescue a soft onset even when calibration
         // included speech. Without it the adaptive room gate still applies.
         let minimum = if self.live && speech_evidence == Some(true) {
-            self.cfg.min_threshold.min(QUIET_SPEECH_RMS)
+            self.cfg.min_threshold.min(self.cfg.quiet_speech())
         } else if self.live && self.confirmed {
-            self.cfg.min_threshold.min(0.004)
+            self.cfg.min_threshold.min(self.cfg.soft_continuation())
         } else {
             self.cfg.min_threshold
         };
@@ -579,7 +612,9 @@ impl Endpointer {
                 .segment
                 .rchunks_exact(self.frame_samples)
                 .take((VOTE_WINDOW_MS / self.cfg.frame_ms.max(1)) as usize)
-                .take_while(|frame| super::wav::rms(frame) > QUIET_SPEECH_RMS && speech_like(frame))
+                .take_while(|frame| {
+                    super::wav::rms(frame) > self.cfg.quiet_speech() && speech_like(frame)
+                })
                 .count();
             frames as u32 * self.cfg.frame_ms
         } else {

@@ -48,18 +48,7 @@ pub(crate) fn render_gemini_tool_call_reminder(count: usize) -> String {
 
 /// Advice for a model repeating one call or cycling through a few: an event line for the UI and
 /// the guidance text to send. A streak past [`TOOL_CALL_LOOP_THRESHOLD`] gets the stronger
-/// escalation. Shared by the main loop and child workers so both see the same redirect.
-pub(crate) fn repetition_guidance(messages: &[serde_json::Value]) -> Option<(String, String)> {
-    let repeat = crate::agent::safety::guard::RepeatedToolCall::detect(
-        messages,
-        TOOL_CALL_LOOP_THRESHOLD,
-        TOOL_CALL_LOOP_EXEMPT_TOOLS,
-    );
-    repetition_guidance_with_streak(messages, repeat.as_ref())
-}
-
-/// The parent retains the detected streak for duplicate-call suppression; workers only need
-/// advice. Both use the same priority and rendering without detecting the streak twice.
+/// escalation. The caller also uses the detected streak to suppress duplicate calls.
 pub(crate) fn repetition_guidance_with_streak(
     messages: &[serde_json::Value],
     repeat: Option<&crate::agent::safety::guard::RepeatedToolCall>,

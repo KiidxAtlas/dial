@@ -228,11 +228,6 @@ pub fn used_today(user_dir: &Path) -> u64 {
     read_usage(user_dir, now())
 }
 
-/// Today's usage, or an error when the record is corrupt or unreadable (admission fails closed).
-pub fn used_today_checked(user_dir: &Path) -> Result<u64> {
-    read_usage_checked(user_dir, now())
-}
-
 pub(in crate::learn) fn used_at_checked(user_dir: &Path, at: u64) -> Result<u64> {
     read_usage_checked(user_dir, at)
 }

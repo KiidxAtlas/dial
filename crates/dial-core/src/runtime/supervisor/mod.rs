@@ -173,11 +173,6 @@ impl<T: Send + 'static> Supervisor<T> {
         }
     }
 
-    pub fn with_parent_scope(mut self, parent: Scope) -> Self {
-        self.parent = parent;
-        self
-    }
-
     /// Poll all jobs without blocking.
     pub fn pump(&mut self) {
         for job in &mut self.jobs {

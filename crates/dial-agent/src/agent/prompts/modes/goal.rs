@@ -14,7 +14,7 @@ Remaining tokens: {{remainingTokens}}.
 
 Keep the full active scope. Before `plan({action:"goal_complete"})`, match every deliverable and required check to current evidence at the scope claimed. Reuse unchanged evidence; recheck stale or missing evidence. Tool success, memory and todo state don't prove completion. If activity closed no concrete gap, change approach.
 
-Continue actionable work. If budget, permission, input or another prerequisite blocks progress, record blocked steps when possible, report the blocker and next step, and leave the goal active.
+Park local blockers with reasons and continue independent permitted work. Only when nothing can proceed or a stop condition applies, report blockers and next steps and leave the goal active.
 </dial-notice>"#;
 
 pub(crate) const BUDGET_LIMIT: &str = r#"<dial-notice kind="goal_budget_limit">
@@ -50,7 +50,7 @@ Interpret later user messages before continuing: distinguish refinement from rep
 
 Before `plan({action:"goal_complete"})`, audit current state against every concrete deliverable and match verification scope to claim scope. Reuse observed evidence while its supporting state is unchanged; inspect or rerun only where evidence is missing, stale, or invalidated by relevant changes. If any deliverable lacks direct current-state evidence, it is not yet verified.
 
-Continue actionable work within the objective. If blocked on user input, approval, unavailable prerequisites, or an objective stop condition, use `plan` action=update op=block with a concrete reason for each remaining task that cannot proceed, if offered. Report the blocker and next step, then stop without completing or dropping the goal.
+Continue actionable work within the objective. Record each unavailable prerequisite with `plan` action=update op=block if offered. Finish independent permitted work before reporting blockers. Respect approval, input, budget and objective stop conditions; leave unfinished goals active.
 
 Budget exhaustion ≠ completion. If work unfinished, leave goal active.
 </goal_context>"#;

@@ -10,84 +10,43 @@
 //! that a server returned as plain text (`<tool_call>…</tool_call>`) into structured
 //! [`ToolCall`]s when the request offered tools.
 
-pub mod agy;
-pub mod anthropic;
-mod anthropic_cache;
-pub mod anthropic_oauth;
-pub mod apple;
-pub mod auth;
+mod adapters;
+use adapters::{copilot, coreweave, factory_droid, gitlab_duo_agent, opencode};
+mod auth_state;
+pub use auth_state::{auth, catalog, credential_store, secrets};
+mod clients;
+use clients::anthropic_cache;
+pub use clients::{
+    agy, anthropic, anthropic_oauth, apple, chatgpt, codex_ws, ollama, openrouter, responses,
+};
+pub(crate) use clients::{azure, gemini};
 pub mod auth_service;
-mod aws_credentials;
-pub(crate) mod azure;
-pub mod batch;
-mod bedrock;
-pub mod cache_warmer;
-mod cancel;
-pub mod catalog;
-pub mod chatgpt;
-pub mod codex_ws;
-mod connect;
-mod copilot;
-mod coreweave;
-pub mod credential_store;
-mod cursor;
 pub mod decision;
-mod devin;
-pub mod download;
-pub mod errors;
-mod factory_droid;
-pub mod fallback;
-pub(crate) mod gemini;
-mod gitlab_duo;
-mod gitlab_duo_agent;
-pub mod identity;
-pub mod images;
-pub mod json_repair;
-mod key_pool;
-pub mod local_evidence;
-pub mod local_fit;
-pub mod local_format;
-pub mod local_hints;
-pub mod local_runtime;
-pub mod local_sampling;
-pub mod local_server;
-mod markup;
-pub mod media;
-pub mod messages;
-pub mod model_config;
-pub mod model_sampling;
+mod local;
+pub use local::{
+    local_evidence, local_fit, local_format, local_hints, local_runtime, local_sampling,
+    local_server,
+};
+mod model_meta;
+pub use model_meta::{
+    download, identity, model_config, model_sampling, policy, profiles, template_options,
+};
 pub mod oauth;
-pub mod ollama;
-mod opencode;
-pub mod openrouter;
-pub mod policy;
-pub mod profiles;
-pub mod prompt;
 pub mod provider;
-mod reasoning_memory;
-pub mod reliability;
-pub mod responses;
-mod retry;
-pub mod secrets;
+mod requests;
+pub use requests::{batch, cache_warmer, fallback, images, media, messages, prompt, usage, wire};
+mod resilience;
+use resilience::retry;
+pub use resilience::{errors, reasoning_memory, reliability, steering, thinking_loop};
 pub mod server;
-pub mod steering;
-mod stream;
-pub mod template_options;
-mod text_tool_calls;
-pub mod tool_dialect;
+mod tool_codec;
 pub use text_tool_calls::mentions_call_markup;
-pub mod thinking_loop;
-pub mod tool_offer;
-pub mod tool_repair;
-mod transports;
-pub mod usage;
+pub use tool_codec::{json_repair, tool_dialect, tool_offer, tool_repair};
+use tool_codec::{markup, text_tool_calls};
+mod transport;
+use transport::{cancel, connect, key_pool, stream, transports, ws_setup};
 pub mod usage_report;
-mod vertex;
-mod vertex_adc;
-pub mod wire;
 pub mod wire_exchange;
-mod ws_proxy;
-mod ws_setup;
 pub(crate) use cancel::Patience;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
@@ -491,6 +450,44 @@ pub enum InferencePhase {
     Generating,
 }
 
+/// Origin of a phase-local rate, independent of whether the current token count is exact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RateSource {
+    Native,
+    Observed,
+    Estimated,
+}
+
+/// Optional measurements from a completed request. First output is measured from the
+/// final attempt, not from the beginning of the (possibly retried) request.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct InferenceTiming {
+    pub first_output_ms: Option<u64>,
+    pub load_secs: Option<f64>,
+    pub prefill_tokens_per_second: Option<f64>,
+    pub decode_tokens_per_second: Option<f64>,
+}
+
+/// Whole-request output throughput includes prompt processing and retry delays.
+pub fn request_tokens_per_second(output: Option<u64>, seconds: f64) -> Option<f64> {
+    output
+        .map(|n| n as f64 / seconds)
+        .filter(|r| r.is_finite() && *r > 0.0)
+}
+
+impl Reply {
+    pub fn inference_timing(&self) -> InferenceTiming {
+        let valid = |rate: &f64| rate.is_finite() && *rate > 0.0;
+        InferenceTiming {
+            first_output_ms: self.first_output.map(|d| d.as_millis() as u64),
+            load_secs: self.load_secs.filter(|n| n.is_finite() && *n >= 0.0),
+            prefill_tokens_per_second: self.prefill_tokens_per_second.filter(valid),
+            decode_tokens_per_second: self.decode_tokens_per_second.filter(valid),
+        }
+    }
+}
+
 /// Request-local telemetry. It never becomes conversation content or billable usage.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct ModelProgress {
@@ -503,6 +500,8 @@ pub struct ModelProgress {
     pub output_tokens: Option<u64>,
     #[serde(default)]
     pub tokens_per_second: Option<f64>,
+    #[serde(default)]
+    pub rate_source: Option<RateSource>,
     #[serde(default)]
     pub estimated: bool,
     /// Prompt tokens served from the server's prompt cache (llama.cpp `prompt_progress.cache`).
@@ -521,6 +520,7 @@ impl ModelProgress {
             prompt_tokens: None,
             output_tokens: None,
             tokens_per_second: None,
+            rate_source: None,
             estimated: false,
             cached_tokens: None,
             eta_secs: None,
@@ -529,6 +529,9 @@ impl ModelProgress {
 
     pub fn normalize(&mut self) {
         self.tokens_per_second = self.tokens_per_second.filter(|n| n.is_finite() && *n > 0.0);
+        self.rate_source = self
+            .tokens_per_second
+            .map(|_| self.rate_source.unwrap_or(RateSource::Native));
         self.eta_secs = self.eta_secs.filter(|n| n.is_finite() && *n >= 0.0);
         if let (Some(done), Some(total)) = (self.processed_tokens, self.prompt_tokens) {
             self.processed_tokens = Some(done.min(total));
@@ -950,11 +953,8 @@ fn chat_stream_at_controlled(
     } = endpoint;
     let (body, dialect) = profiled_chat_body(url, model_label, req, timeout_secs, true, profile)?;
     let reasoning_requested = requests_reasoning(&body, profile);
-    let patience = Patience::for_stream(
-        timeout_secs,
-        host_of(url).is_some_and(|host| is_local_host(&host)),
-    )
-    .expecting_reasoning(reasoning_requested);
+    let patience = Patience::for_stream(timeout_secs, is_local_url(url))
+        .expecting_reasoning(reasoning_requested);
     let mut response = send_with_headers(
         url,
         auth,
@@ -1224,7 +1224,7 @@ fn lift_text_calls(reply: &mut Reply, url: &str, tools: &[Value]) {
 }
 
 fn lift_calls(reply: &mut Reply, url: &str, tools: &[Value]) {
-    if !host_of(url).is_some_and(|host| is_local_host(&host)) || !reply.tool_calls.is_empty() {
+    if !is_local_url(url) || !reply.tool_calls.is_empty() {
         return;
     }
     let offered: Vec<String> = tools
@@ -1302,8 +1302,13 @@ fn wire_body(
         (output_limit): req.max_tokens,
         "stream": streaming,
     });
+    // Local prompts must keep matching the text that training captures render.
+    let remote = route.is_some_and(|(url, _)| !is_local_url(url));
     for tool in body["tools"].as_array_mut().into_iter().flatten() {
         tool_offer::strip_bookkeeping(tool);
+        if remote && let Some(parameters) = tool.pointer_mut("/function/parameters") {
+            tool_offer::type_root_branches(parameters);
+        }
     }
     let replay = route.map(|(url, _)| replay_route(url, model_label));
     for message in body["messages"].as_array_mut().into_iter().flatten() {
@@ -1460,7 +1465,7 @@ pub(super) fn agent_for(
     interrupt: Option<Arc<AtomicBool>>,
     patience: Option<Patience>,
 ) -> ureq::Agent {
-    let local = host_of(url).is_some_and(|host| is_local_host(&host));
+    let local = is_local_url(url);
     agent_with(timeout_secs, !local, interrupt, patience)
 }
 

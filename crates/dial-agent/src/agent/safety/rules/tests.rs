@@ -17,13 +17,8 @@ fn sources(catalog: &Catalog) -> Vec<&str> {
 }
 
 #[test]
-fn edit_paths_include_native_sloppy_targets_and_structured_renames() {
+fn edit_paths_include_structured_renames() {
     let root = Path::new("/project");
-    let sloppy = serde_json::json!({"input": "*** Edit File: \"source file.rs\" all\n*** Find\nold\n*** Replace\nnew"});
-    assert_eq!(
-        argument_paths(root, "edit", &sloppy),
-        BTreeSet::from(["source file.rs".into()])
-    );
     let patch =
         serde_json::json!({"files": [{"path":"old.rs", "rename":"new.rs", "diff":"-old\n+new"}]});
     assert_eq!(

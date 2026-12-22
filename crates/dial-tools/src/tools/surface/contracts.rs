@@ -284,7 +284,7 @@ const ADDITIVE_ENUM_VALUES: &[(&str, &str, &[&str])] = &[
         "op",
         &["pr_list", "pr_view", "pr_comment", "pr_approve", "pr_merge"],
     ),
-    ("eval", "language", &["py"]),
+    // Eval's language offers are matched explicitly in registry_additive_compatible.
     ("find", "ranking", &["embedding"]),
     ("find", "mode", &["path"]),
     ("find", "mode", &["code_context"]),
@@ -895,7 +895,6 @@ fn native_identities(name: &str, legacy: bool) -> Vec<Identity> {
         EditMode::Replace,
         EditMode::Patch,
         EditMode::ApplyPatch,
-        EditMode::Sloppy,
     ]
     .into_iter()
     .filter_map(|mode| crate::tools::schema(name, mode))
@@ -1054,6 +1053,25 @@ fn registry_additive_compatible(
             for (list, kept) in additions.iter().zip(&kept) {
                 for property in &list[*kept..] {
                     map.remove(*property);
+                }
+            }
+        }
+        // Eval settings narrow the advertised languages, not the execution contract.
+        // Recognize earlier offers (including the original JS-first order) exactly.
+        if old.name == "eval" {
+            let variants = [
+                json!(["py"]),
+                json!(["js"]),
+                json!(["py", "js"]),
+                json!(["js", "py"]),
+            ];
+            let languages = &candidate["function"]["parameters"]["properties"]["language"]["enum"];
+            if variants.contains(languages) {
+                for variant in variants {
+                    candidate["function"]["parameters"]["properties"]["language"]["enum"] = variant;
+                    if shape_sha256(&candidate) == old.schema_sha256 {
+                        return true;
+                    }
                 }
             }
         }

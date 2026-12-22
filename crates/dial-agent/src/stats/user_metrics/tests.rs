@@ -20,28 +20,18 @@ fn profanity_anguish_negation_repetition_and_blame_are_detected() {
 }
 
 #[test]
-fn neutral_message_is_not_flagged() {
-    let metrics = compute("thanks, that worked perfectly");
-    assert!(!metrics.flagged());
-    assert!(metrics.chars > 0);
-}
-
-#[test]
-fn pasted_prose_with_several_lines_is_not_scored() {
-    let metrics = compute("damn\ndamn\ndamn\ndamn");
-    assert_eq!(metrics.profanity, 0);
-    assert!(!metrics.flagged());
-    assert!(metrics.chars > 0);
-}
-
-#[test]
-fn fenced_code_is_not_scored() {
-    assert_eq!(compute("```\ndamn it\n```").profanity, 0);
-}
-
-#[test]
-fn urls_are_not_scored() {
-    assert_eq!(compute("see https://example.com/damn").profanity, 0);
+fn neutral_pasted_and_structured_text_is_counted_but_not_scored() {
+    for (label, text) in [
+        ("neutral", "thanks, that worked perfectly"),
+        ("pasted lines", "damn\ndamn\ndamn\ndamn"),
+        ("fenced code", "```\ndamn it\n```"),
+        ("url", "see https://example.com/damn"),
+    ] {
+        let metrics = compute(text);
+        assert_eq!(metrics.profanity, 0, "{label}");
+        assert!(!metrics.flagged(), "{label}");
+        assert!(metrics.chars > 0, "{label}");
+    }
 }
 
 #[test]

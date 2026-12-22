@@ -80,3 +80,11 @@ fn clip_middle_bytes_keeps_head_and_tail_on_char_boundaries() {
     assert!(clipped.starts_with('😀'));
     assert!(clipped.ends_with('😀'));
 }
+
+#[test]
+fn estimate_tokens_from_bytes_rounds_up_by_four() {
+    assert_eq!(estimate_tokens_from_bytes(0), 0);
+    assert_eq!(estimate_tokens_from_bytes(1), 1);
+    assert_eq!(estimate_tokens_from_bytes(4), 1);
+    assert_eq!(estimate_tokens_from_bytes(5), 2);
+}

@@ -13,7 +13,7 @@ pub(crate) fn quoted(text: &str) -> String {
     text.replace("</dial-notice", "<\\/dial-notice")
 }
 
-pub(crate) const RESEARCH_CUE: &str = "<dial-notice kind=\"research_progress\">\nUse the evidence you have. If you can safely produce the requested result, do that and run the most relevant check. If the result is already checked, report it. Otherwise seek only the specific evidence that could change your next decision.\n</dial-notice>";
+pub(crate) const RESEARCH_CUE: &str = "<dial-notice kind=\"research_progress\">\nAct on the evidence you have. If it is enough, produce the result now and run the most relevant check. If the result is already checked, report it. If not, get only the evidence that could change your next decision.\n</dial-notice>";
 
 pub(crate) const DISCOVERY_RECOVERY: &str = "If you are locating a declaration, read that file's declaration before guessing another representation. If these were intentional absence checks, use the negative evidence rather than searching again.";
 /// Route-specific clauses: targets must already be known; serial rounds do not prove that
@@ -110,7 +110,7 @@ pub(in crate::agent) const REPEATED_DIAGNOSTIC: &str = "If unclear, test one dis
 pub(in crate::agent) const PROVIDER_RECOVERY: &str = "Inference failed before tool dispatch. Earlier effects remain; don't replay them. Resolve the provider error, then continue.";
 /// Thinking-loop redirect notice, appended only to the re-sampled request.
 pub(in crate::agent) const THINKING_LOOP_REDIRECT: &str = "<dial-notice kind=\"thinking_loop\">\nInterrupted repetitive output without progress. Prior effects remain. Take the next justified step, answer, or name the missing permission or clarification; don't guess consequential details.\n</dial-notice>";
-pub const INITIAL_GUIDANCE: &str = "Visual evidence may help this task. Decide what needs to be seen and inspect it proactively, without waiting for the user to ask for screenshots. For a site, discover/load browser, open the actual relevant page or approved local preview, and capture a baseline before visual edits when available. For a desktop GUI program, run its real command. Inspect supplied images with read when needed. After edits, capture and inspect the updated result. DOM/source text and a passing build do not show appearance. Report unavailable rendering or image input honestly; a stubbed GUI library shows nothing about the real program, so it is not a substitute for running it.";
+pub const INITIAL_GUIDANCE: &str = "This task may need visual evidence. Decide what must be seen and inspect it without waiting to be asked. For a site, discover/load browser, open the actual page or approved local preview, and capture a baseline before visual edits when available. For a desktop GUI program, run its real command, not a stubbed GUI library. Inspect supplied images with read when needed. After edits, capture and inspect the result: DOM/source text and a passing build do not show appearance. Say so if rendering or image input is unavailable.";
 
 // Guidance selected by typed failure classification, not by model interpretation.
 pub(crate) const EFFECTS_UNKNOWN: &str =
@@ -127,7 +127,7 @@ pub(crate) const NOT_EXECUTED: &str =
 /// A call the offered contract refused before execution; correctable, not a permission boundary.
 pub(crate) const CALL_CONTRACT: &str = "Nothing ran: schema mismatch, not a permission refusal. Fix the arguments or use an offered action; find eligible actions with `tools` action=discover when offered.";
 /// An identical repeat of a failed call, withheld by the retry barrier without running.
-pub(crate) const RETRY_BARRIER: &str = "Identical failed call withheld, not a permission boundary. Fix its original cause by changing arguments or the relevant state. Summarize what the prior results rule out, if anything. If the cause is still unclear, choose one materially different diagnostic that tests a remaining cause. Do not replace required verification with that diagnostic; rerun the required check after correcting the cause, or report what remains unverified.";
+pub(crate) const RETRY_BARRIER: &str = "Identical failed call withheld, not a permission boundary. Fix its original cause by changing arguments or the relevant state. Summarize what the prior results rule out, if anything. If the cause is still unclear, run one materially different diagnostic that tests a remaining cause. It does not replace required verification: fix the cause and rerun the required check, or report what remains unverified.";
 /// A browser request that found no listener.
 pub(crate) const NOTHING_LISTENING: &str = "Connection refused. If permitted and needed, use `jobs` action=start to start the server and wait for readiness before browsing. A shell command with `&` does not keep it alive.";
 /// A `&` job inside a foreground `bash` call.
@@ -146,12 +146,12 @@ pub(crate) fn filter_exit(filter: &str) -> String {
 }
 pub(crate) const VERIFICATION_ENVIRONMENT: &str = "Resolve the runner prerequisite without unapproved installs or unrelated edits; rerun the check, use an available equivalent, or report the gap.";
 pub(crate) const VERIFICATION_CODE: &str = "Fix the observed failure, not the criterion; rerun the original check. A fast build or typecheck can diagnose compilation, not prove tests pass. Verify causality before calling a failure pre-existing.";
-pub(crate) const VERIFICATION_FAILED_UNCLASSIFIED: &str = "Check failed; distinguish setup from code before editing. A fast build or typecheck diagnoses compile errors, not a test verdict. Fix the cause and rerun without changing the criterion; verify causality before blaming pre-existing code.";
-pub(crate) const VERIFICATION_UNAVAILABLE: &str = "No passing check or code diagnosis. Inspect termination and runner evidence; resolve or report the verification gap.";
+pub(crate) const VERIFICATION_FAILED_UNCLASSIFIED: &str = "Check failed. Decide whether setup or code is at fault before editing. A fast build or typecheck diagnoses compile errors, not a test verdict. Fix the cause and rerun without changing the criterion; verify causality before blaming pre-existing code.";
+pub(crate) const VERIFICATION_UNAVAILABLE: &str = "The check gave no verdict on the code. Find out why the runner stopped; fix that or report the verification gap.";
 pub(crate) const EDIT_NOT_APPLIED: &str = "Edit not applied. Fix the cause; reuse the current header and complete rows, reading only missing anchors before retrying.";
 pub(crate) const WRITE_NOT_APPLIED: &str =
     "Write not applied. Fix the reported cause before retrying or relying on the file.";
-pub(crate) const TOOL_FAILURE: &str = "Correct the cause before retrying; fix arguments or pivot rather than repeating an identical failing call.";
+pub(crate) const TOOL_FAILURE: &str = "Correct the cause before retrying: fix the arguments or change approach. Don't repeat an identical failing call.";
 
 pub(crate) fn shell_tool_mistake(name: &str, next: &str) -> String {
     format!(
@@ -173,7 +173,7 @@ pub(crate) fn missing_program(
             Some("py") => return format!(
                 "\n<dial-notice kind=\"missing_program\">`{name}` missing in this shell. Use offered `eval` language=py for equivalent checks. Reuse existing variables; check saved bytes with dial.check bound to dial.read. Versions/packages may differ; rerun any required shell check or report it unverified.</dial-notice>"
             ),
-            Some("js") => " No Python eval resolved. Offered `eval` (language `js`) checks only portable logic; don't change the solution for JS-only discrepancies." ,
+            Some("js") => " Offered `eval` (language `js`) checks only portable logic; don't change the solution for JS-only discrepancies." ,
             _ => " No launcher-backed eval is offered; loading a schema won't install Python. Report alternatives as partial coverage.",
         }.to_owned()
     } else {

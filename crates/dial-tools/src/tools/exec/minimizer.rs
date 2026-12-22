@@ -935,6 +935,12 @@ pattern!(
 // first field happens to be `error` (`error:interrupted|30`, `error:fatal,6`) does not.
 pattern!(ERROR_FIELD, r"^error(\[E\d+\])?:\S");
 
+pub(super) fn failure_line(line: &str) -> bool {
+    (FAILURE_HEAD.is_match(line) && !ERROR_FIELD.is_match(line))
+        || SHELL_NOT_FOUND.is_match(line.trim_start())
+        || line == "Traceback (most recent call last):"
+}
+
 /// Failure lines that an earlier step of a compound command or pipeline printed although the
 /// whole command exited zero (`step 2>&1; ls`): the reported status belongs to the last step, not
 /// to the step that failed. Uses the digest's failure vocabulary, the shell's missing-program
@@ -948,11 +954,7 @@ pub fn masked_failure(command: &str, text: &str) -> Option<String> {
     let failures: Vec<String> = clean_terminal(text)
         .lines()
         .map(str::trim_end)
-        .filter(|line| {
-            (FAILURE_HEAD.is_match(line) && !ERROR_FIELD.is_match(line))
-                || SHELL_NOT_FOUND.is_match(line.trim_start())
-                || *line == "Traceback (most recent call last):"
-        })
+        .filter(|line| failure_line(line))
         .take(2)
         .map(clip)
         .collect();

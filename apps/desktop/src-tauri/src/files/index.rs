@@ -23,11 +23,11 @@ struct Snapshot<T> {
     root: PathBuf,
     generation: u64,
     built: Instant,
-    entries: Arc<Vec<T>>,
+    entries: Arc<[T]>,
 }
 
 impl<T> Cache<T> {
-    fn get(&self, root: &Path, ttl: Duration, build: impl FnOnce() -> Vec<T>) -> Arc<Vec<T>> {
+    fn get(&self, root: &Path, ttl: Duration, build: impl FnOnce() -> Vec<T>) -> Arc<[T]> {
         // Coalesce concurrent cold requests. The watcher never waits for a scan, and an
         // invalidation during discovery makes even that in-flight result miss next time.
         let mut slot = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
@@ -39,7 +39,7 @@ impl<T> Cache<T> {
         {
             return hit.entries.clone();
         }
-        let entries = Arc::new(build());
+        let entries: Arc<[T]> = Arc::from(build());
         *slot = Some(Snapshot {
             root: root.to_owned(),
             generation,
@@ -59,7 +59,7 @@ impl WorkspaceIndex {
     }
 
     // TTLs cover lost events, unavailable watchers and excludes outside the workspace.
-    pub(super) fn worktrees(&self, root: &Path) -> Arc<Vec<PathBuf>> {
+    pub(super) fn worktrees(&self, root: &Path) -> Arc<[PathBuf]> {
         self.trees
             .get(root, Duration::from_secs(30), || nested_worktrees(root))
     }

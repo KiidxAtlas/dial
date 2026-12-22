@@ -406,12 +406,8 @@ impl Session {
 
 #[test]
 fn termination_restores_terminal_and_stops_owned_relay() {
-    let mut failures = Vec::new();
-    for (name, signal) in [
-        ("TERM", libc::SIGTERM),
-        ("HUP", libc::SIGHUP),
-        ("QUIT", libc::SIGQUIT),
-    ] {
+    let case = |name: &str, signal| {
+        let mut failures = Vec::new();
         // A real local socket, but no inference server: any connection is a fixture violation.
         let backend = TcpListener::bind("127.0.0.1:0").unwrap();
         backend.set_nonblocking(true).unwrap();
@@ -432,7 +428,20 @@ fn termination_restores_terminal_and_stops_owned_relay() {
         }
         // Per-case cleanup happens only after all observations were captured above.
         drop(session);
-    }
+        failures
+    };
+    // Each case mostly waits for its silent backend, and shares nothing with the others.
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        [
+            ("TERM", libc::SIGTERM),
+            ("HUP", libc::SIGHUP),
+            ("QUIT", libc::SIGQUIT),
+        ]
+        .map(|(name, signal)| scope.spawn(move || case(name, signal)))
+        .into_iter()
+        .flat_map(|case| case.join().unwrap())
+        .collect()
+    });
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 

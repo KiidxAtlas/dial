@@ -139,6 +139,54 @@ const PLAYING: Gate = Gate::Playback {
 };
 
 #[test]
+fn microphone_settings_shape_what_live_voice_hears() {
+    let noisy = |speech: &[f32]| {
+        let mut seed = 0x2545_f491_u32;
+        speech
+            .iter()
+            .map(|sample| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                sample + (seed as f32 / u32::MAX as f32 - 0.5) * 0.02
+            })
+            .collect::<Vec<f32>>()
+    };
+    let hear = |stt: &SttConfig, amplitude: f32| {
+        let mut pipeline = Pipeline::new(stt);
+        let mut mic = silence(900);
+        mic.extend(voiced(16_000, amplitude));
+        mic.extend(silence(2_000));
+        let mut steps = Vec::new();
+        for (i, chunk) in noisy(&mic).chunks(FRAME).enumerate() {
+            let at = Instant::now() + Duration::from_millis(30 * i as u64);
+            steps.extend(pipeline.capture(&mut chunk.to_vec(), at, &Playback::default()));
+        }
+        steps.extend(pipeline.flush());
+        steps
+    };
+    let stt = |input_sensitivity, noise_suppression| SttConfig {
+        input_sensitivity,
+        noise_suppression,
+        ..Default::default()
+    };
+    for (settings, amplitude, heard) in [
+        (stt(50, false), 0.05, 1),
+        (stt(0, false), 0.02, 0),
+        (stt(0, false), 0.2, 1),
+        (stt(50, true), 0.1, 1),
+    ] {
+        let steps = hear(&settings, amplitude);
+        assert_eq!(utterances(&steps), heard, "{settings:?} at {amplitude}");
+    }
+    // Wake-phrase standby keeps the unfiltered audio its model was tuned on.
+    let mut standby = Pipeline::new(&stt(50, true));
+    assert!(standby.denoiser.is_some());
+    standby.enable_standby();
+    assert!(standby.denoiser.is_none());
+}
+
+#[test]
 fn quiet_speech_with_nothing_playing_is_one_utterance() {
     let mut pipeline = pipeline();
     let mut mic = silence(600);
@@ -712,11 +760,11 @@ fn stalled_recorder_closes_with_input_error() {
 #[test]
 fn silent_samples_reset_stall_timer() {
     let elapsed = assert_stall(
-        "sleep 2; dd if=/dev/zero bs=3200 count=1 2>/dev/null; exec sleep 30",
+        "sleep 1; dd if=/dev/zero bs=3200 count=1 2>/dev/null; exec sleep 30",
         true,
     );
     assert!(
-        elapsed >= Duration::from_secs(6),
+        elapsed >= Duration::from_secs(3),
         "closed after {elapsed:?}"
     );
 }
@@ -752,7 +800,7 @@ fn assert_stall(command: &str, delivers_audio: bool) -> Duration {
     let next = || events.recv_timeout(Duration::from_secs(10)).unwrap();
     if delivers_audio {
         assert!(matches!(next(), ListenEvent::Opened { .. }));
-        assert!(start.elapsed() >= Duration::from_secs(2));
+        assert!(start.elapsed() >= Duration::from_secs(1));
     }
     assert!(
         matches!(next(), ListenEvent::Closed { error: Some(e) } if e.contains("no audio samples"))

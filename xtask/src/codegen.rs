@@ -98,9 +98,21 @@ fn generate_protocol_ts() -> String {
 
 fn generate_capabilities_ts() -> String {
     format!(
-        "{HEADER}export type CapabilityState = \"available\" | \"degraded\" | \"requires_setup\" | \"unsupported\";\n\n\
+        "{HEADER}export type CapabilityState = \"available\" | \"degraded\" | \"requires_setup\" | \"unsupported\" | \"unknown\";\n\n\
+export type EnvironmentScope = \"host\" | \"sandbox\" | \"container\" | \"remote\" | \"guest_vm\" | \"worker\";\n\n\
+export interface ModelCapabilities {{\n  supports_tools: CapabilityState;\n  supports_parallel_calls: CapabilityState;\n  supports_images: CapabilityState;\n  supports_reasoning_control: CapabilityState;\n}}\n\n\
 export interface CapabilityStatus {{\n  state: CapabilityState;\n  backend?: string;\n  detail?: string;\n  remediation?: string;\n}}\n\n\
-export interface PlatformCapabilities {{\n  os: string;\n  arch: string;\n  sandbox: CapabilityStatus;\n  pty: CapabilityStatus;\n  local_inference: CapabilityStatus;\n  webview_capture: CapabilityStatus;\n  vm_hypervisor: CapabilityStatus;\n  service_manager: CapabilityStatus;\n  notifications: CapabilityStatus;\n  learn: CapabilityStatus;\n}}\n"
+export interface PlatformCapabilities {{\n  os: string;\n  arch: string;\n  sandbox: CapabilityStatus;\n  pty: CapabilityStatus;\n  local_inference: CapabilityStatus;\n  webview_capture: CapabilityStatus;\n  vm_hypervisor: CapabilityStatus;\n  service_manager: CapabilityStatus;\n  notifications: CapabilityStatus;\n  learn: CapabilityStatus;\n}}\n\n\
+export interface ResolvedCapabilities {{\n  scope: EnvironmentScope;\n  model?: ModelCapabilities;\n  runtimes?: Record<string, CapabilityStatus>;\n  platform?: PlatformCapabilities;\n}}\n"
+    )
+}
+
+fn generate_operation_ts() -> String {
+    format!(
+        "{HEADER}export type OperationState = \"running\" | \"waiting\" | \"completed\" | \"failed\" | \"interrupted\" | \"cancelled\";\n\n\
+export type WaitingReason = \"approval_required\" | \"user_input_required\" | \"dependency_pending\" | \"rate_limit_backoff\";\n\n\
+export type OperationAction = \"approve_once\" | \"deny\" | \"reply\" | \"cancel\" | \"retry\" | \"inspect\";\n\n\
+export interface OperationView {{\n  state: OperationState;\n  reason?: WaitingReason;\n  available_actions?: OperationAction[];\n}}\n"
     )
 }
 
@@ -256,6 +268,12 @@ pub fn run(root: &Path, check_only: bool) -> Result<()> {
     write_or_check(
         &root.join("packages/protocol/generated/commands.ts"),
         &generate_commands_ts(),
+        check_only,
+        &mut drifted,
+    )?;
+    write_or_check(
+        &root.join("packages/protocol/generated/operation.ts"),
+        &generate_operation_ts(),
         check_only,
         &mut drifted,
     )?;

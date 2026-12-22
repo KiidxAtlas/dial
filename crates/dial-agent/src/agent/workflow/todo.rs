@@ -130,7 +130,7 @@ impl LateFinding {
 }
 
 impl Task {
-    fn ready(&self, tasks: &[Task]) -> bool {
+    pub(in crate::agent) fn ready(&self, tasks: &[Task]) -> bool {
         self.status == Status::Pending
             && self.kind == Kind::Step
             && self
@@ -480,9 +480,14 @@ impl TodoList {
         self.tasks.is_empty()
     }
 
+    /// Includes retained steps and optional follow-ups, in ledger order.
+    pub(in crate::agent) fn open_tasks(&self) -> impl Iterator<Item = &Task> {
+        self.tasks.iter().filter(|task| task.status.is_open())
+    }
+
     /// Whether any task is still owed (pending, in progress or blocked).
     pub fn has_open(&self) -> bool {
-        self.tasks.iter().any(|t| t.status.is_open())
+        self.open_tasks().next().is_some()
     }
 
     /// Work declared safe to do alongside the active task, in displayed order.
@@ -508,19 +513,10 @@ impl TodoList {
             .collect()
     }
 
-    /// Only execution steps can block a completion claim. Follow-ups are retained separately.
-    pub fn blocked_steps(&self) -> impl Iterator<Item = &Task> {
-        self.tasks
-            .iter()
-            .filter(|task| task.status == Status::Blocked && task.kind == Kind::Step)
-    }
-
     /// `(closed, total)`: completed or abandoned tasks against all tasks.
     pub fn progress(&self) -> (usize, usize) {
-        (
-            self.tasks.iter().filter(|t| !t.status.is_open()).count(),
-            self.tasks.len(),
-        )
+        let total = self.tasks.len();
+        (total - self.open_tasks().count(), total)
     }
 
     fn follow_up_label(&self, late: &LateFinding) -> String {
@@ -646,24 +642,34 @@ impl TodoList {
         serde_json::to_value(&self.tasks).unwrap_or_else(|_| json!([]))
     }
 
-    pub(in crate::agent) fn instruction_scope(&self) -> Value {
-        json!(
+    /// Persist controller provenance separately from the public task records.
+    pub(in crate::agent) fn save_to_control(&self, control: &mut Value) {
+        control["todo"] = self.snapshot();
+        control["todo_instruction_entries"] = json!(
             self.tasks
                 .iter()
                 .map(|task| task.instruction_entry.as_deref())
                 .collect::<Vec<_>>()
-        )
+        );
     }
 
-    pub(in crate::agent) fn restore_instruction_scope(&mut self, scope: &Value) {
-        if let Some(entries) = scope
-            .as_array()
-            .filter(|entries| entries.len() == self.tasks.len())
+    pub(in crate::agent) fn restore_scoped(
+        &mut self,
+        snapshot: &Value,
+        control: &Value,
+    ) -> Result<(), String> {
+        self.restore(snapshot)?;
+        // An independently supplied snapshot must never inherit another plan's scope.
+        if *snapshot == control["todo"]
+            && let Some(entries) = control["todo_instruction_entries"]
+                .as_array()
+                .filter(|entries| entries.len() == self.tasks.len())
         {
             for (task, entry) in self.tasks.iter_mut().zip(entries) {
                 task.instruction_entry = entry.as_str().map(str::to_owned);
             }
         }
+        Ok(())
     }
 
     /// Replace the list from a previously persisted snapshot. The snapshot is validated like model

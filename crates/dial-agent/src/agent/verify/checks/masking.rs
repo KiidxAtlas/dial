@@ -182,27 +182,69 @@ fn body<'r>(node: BashNode<'r>) -> BashNode<'r> {
     }
 }
 
-/// `exit N`, `return N` (literal N ≠ 0) or `false`, alone or ending a `{ …; }` group whose other
-/// statements only display: the script stops with a failure.
+/// Diagnostics on a failure path are not independent checks. Restrict the exemption to
+/// simple commands: no early exit, background work, or concealed pipeline in a substitution.
+fn diagnostic(node: &BashNode) -> bool {
+    let cmd = body(node.clone());
+    cmd.kind() == "command"
+        && matches!(
+            program(&cmd).as_str(),
+            "echo" | "printf" | "cat" | "diff" | "cmp"
+        )
+        && !node
+            .dfs()
+            .any(|n| matches!(n.kind().as_ref(), "pipeline" | "&"))
+        && commands(node).all(|c| {
+            c.node_id() == cmd.node_id()
+                || matches!(program(&c).as_str(), "echo" | "printf" | "cat")
+        })
+}
+
+/// Bash keeps only the low byte of a literal exit status, so `exit 256` is success.
+/// A diagnostic group must terminate with an actual `exit`, not just report a failure
+/// which could be overwritten by a later statement.
 fn is_guard(node: &BashNode) -> bool {
     let node = body(node.clone());
     match node.kind().as_ref() {
-        "command" => match program(&node).as_str() {
-            "false" => true,
-            "exit" | "return" => node
-                .field("argument")
-                .and_then(|arg| arg.text().parse::<i64>().ok())
-                .is_some_and(|code| code != 0),
+        "command" => match node.field("name").as_ref().map(|n| n.text()).as_deref() {
+            Some("false") => true,
+            Some("exit" | "return") => {
+                node.field_children("argument").count() == 1
+                    && node
+                        .field("argument")
+                        .and_then(|arg| arg.text().parse::<i64>().ok())
+                        .is_some_and(|code| code % 256 != 0)
+            }
             _ => false,
         },
         "compound_statement" => {
             let inner = statements(&node);
             inner.split_last().is_some_and(|((last, bg), rest)| {
-                !bg && is_guard(last) && rest.iter().all(|(s, bg)| !bg && !is_work(s))
+                !bg && last.kind() == "command"
+                    && program(last) == "exit"
+                    && is_guard(last)
+                    && rest.iter().all(|(s, bg)| !bg && diagnostic(s))
             })
         }
         _ => false,
     }
+}
+
+/// A comparison of captured output cannot detect that its producer failed after
+/// writing that output. Don't discard a masked pipeline supplying a check operand.
+fn captured_operand(statement: &BashNode, later: &[(BashNode, bool)]) -> bool {
+    statement.kind() == "variable_assignment"
+        && statement
+            .dfs()
+            .any(|n| n.kind() == "pipeline" && !filter_only(&n))
+        && statement.field("name").is_some_and(|name| {
+            later.iter().any(|(check, _)| {
+                claimed(check)
+                    && check
+                        .dfs()
+                        .any(|n| n.kind() == "variable_name" && n.text() == name.text())
+            })
+        })
 }
 
 /// `exit` or `exit $?` after the check: it passes the previous status through.
@@ -244,7 +286,10 @@ impl Shell {
                 continue;
             }
             let is_last = Some(index) == last && !in_loop;
-            let matters = is_last || claimed(statement) || Some(index) == effective;
+            let matters = is_last
+                || claimed(statement)
+                || Some(index) == effective
+                || captured_operand(statement, &items[index + 1..]);
             if !matters {
                 // Lenient sequencing: still track `set`, but a swallowed setup step is not a
                 // swallowed check.
@@ -368,8 +413,9 @@ impl Shell {
                 let [left, operator, right] = items.as_slice() else {
                     return Err(Mask::Unparsed);
                 };
+                let guard = is_guard(right);
                 if operator.kind() == "||"
-                    && !is_guard(right)
+                    && !guard
                     && !is_work(right)
                     && is_work(left)
                     && !pos.condition
@@ -377,8 +423,18 @@ impl Shell {
                     return Err(Mask::Or);
                 }
                 // `test X && exit 1`: the left side only decides whether to fail.
-                let guarded_if = operator.kind() == "&&" && is_guard(right);
+                let guarded_if = operator.kind() == "&&" && guard;
                 self.walk(left, if guarded_if { pos.condition() } else { pos })?;
+                if operator.kind() == "||" && right.kind() == "compound_statement" {
+                    if guard {
+                        return Ok(());
+                    }
+                    // A diagnostic diff makes the group look like work even when it
+                    // can exit successfully before or after reporting the mismatch.
+                    if commands(right).any(|c| program(&c) == "exit") {
+                        return Err(Mask::Or);
+                    }
+                }
                 self.walk(right, pos.conditional())
             }
             "negated_command" => {
@@ -498,3 +554,6 @@ impl Shell {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

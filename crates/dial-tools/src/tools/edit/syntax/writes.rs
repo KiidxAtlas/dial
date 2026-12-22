@@ -225,7 +225,6 @@ fn allow_syntax_errors_is_valid_in_every_edit_grammar() {
         EditMode::Replace,
         EditMode::Patch,
         EditMode::ApplyPatch,
-        EditMode::Sloppy,
     ] {
         let schema = crate::tools::edit::editing::schema(mode);
         assert_eq!(

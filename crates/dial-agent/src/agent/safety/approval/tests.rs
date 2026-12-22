@@ -972,6 +972,8 @@ fn read_only_inspection_batches_split_only_at_unquoted_separators() {
         mixed_git.as_str(),
         // Pipelines of inspections and line filters write nothing either.
         "ls | wc -l",
+        // Blank lines between commands run nothing.
+        "\nls -la\n\n  \necho ''\nstat -c '%a %n' key.pem\n",
     ] {
         assert!(read_only_inspection_batch(command), "{command}");
     }
@@ -985,6 +987,9 @@ fn read_only_inspection_batches_split_only_at_unquoted_separators() {
         "ls && rm x",
         "ls; rm -rf target",
         "ls\nrm x",
+        "\nls\n\nrm x\n",
+        "\n\n",
+        "ls &&\n\npwd",
         "ls;;ls",
         "ls;",
         "ls $HOME; ls",

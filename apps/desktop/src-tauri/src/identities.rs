@@ -9,6 +9,7 @@
 //! - `links/`: fetched & internalized site snapshots (`<link_id>.md`)
 //! - `docs/`: stack & project documentation entries (`<doc_id>.md`)
 
+use crate::types::{valid_color, valid_id};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -201,39 +202,11 @@ fn now_ms() -> i64 {
 }
 
 fn clip(text: &str, max: usize) -> String {
-    let trimmed = text.trim();
-    if trimmed.len() <= max {
-        return trimmed.to_owned();
-    }
-    let mut end = max;
-    while !trimmed.is_char_boundary(end) {
-        end -= 1;
-    }
-    trimmed[..end].to_owned()
+    dial_core::text::truncate_bytes(text.trim(), max).to_owned()
 }
 
 fn clip_raw(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
-}
-
-fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
-fn valid_color(text: &str) -> bool {
-    let hex = text.strip_prefix('#').unwrap_or("");
-    matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit())
+    dial_core::text::truncate_bytes(text, max).to_owned()
 }
 
 fn slug_id(name: &str) -> String {
@@ -258,12 +231,7 @@ fn short_id(seed: &str, now: i64) -> String {
     let mut hasher = Sha256::new();
     hasher.update(seed.as_bytes());
     hasher.update(now.to_le_bytes());
-    hasher
-        .finalize()
-        .iter()
-        .take(6)
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    dial_core::hex(&hasher.finalize()[..6])
 }
 
 fn sanitize_filename(name: &str) -> String {

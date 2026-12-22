@@ -1,38 +1,20 @@
 use super::*;
-use std::sync::atomic::AtomicUsize;
-
-fn counter() -> (Arc<AtomicUsize>, Wake) {
-    let count = Arc::new(AtomicUsize::new(0));
-    let hook = count.clone();
-    (
-        count,
-        Box::new(move || {
-            hook.fetch_add(1, Ordering::SeqCst);
-        }),
-    )
-}
-
-fn quiet() -> Wake {
-    Box::new(|| {})
-}
 
 #[test]
-fn send_never_waits_for_the_recipient_and_wakes_it_per_letter() {
+fn send_never_waits_for_the_recipient() {
     let team = Team::open(8);
-    let (woken, wake) = counter();
-    team.enlist("task-1", "scout", wake).unwrap();
+    team.enlist("task-1", "scout").unwrap();
     // The recipient never drains; every send still returns at once.
     for n in 0..3 {
         let receipt = team.send(PARENT, "task-1", &format!("note {n}")).unwrap();
         assert_eq!(receipt.queued, ["task-1"]);
     }
-    assert_eq!(woken.load(Ordering::SeqCst), 3);
 }
 
 #[test]
 fn delivery_keeps_send_order_and_is_taken_once() {
     let team = Team::open(8);
-    team.enlist("task-1", "scout", quiet()).unwrap();
+    team.enlist("task-1", "scout").unwrap();
     team.send(PARENT, "task-1", "first").unwrap();
     team.send(PARENT, "task-1", "second").unwrap();
     team.send(PARENT, "task-1", "third").unwrap();
@@ -47,7 +29,7 @@ fn delivery_keeps_send_order_and_is_taken_once() {
 #[test]
 fn letters_sent_after_a_step_arrive_at_the_next_step() {
     let team = Team::open(8);
-    team.enlist("task-1", "scout", quiet()).unwrap();
+    team.enlist("task-1", "scout").unwrap();
     team.send(PARENT, "task-1", "before").unwrap();
     assert_eq!(team.drain("task-1").len(), 1);
     team.send(PARENT, "task-1", "after").unwrap();
@@ -59,7 +41,7 @@ fn letters_sent_after_a_step_arrive_at_the_next_step() {
 #[test]
 fn a_full_mailbox_refuses_explicitly_and_keeps_its_queue() {
     let team = Team::open(2);
-    team.enlist("task-1", "scout", quiet()).unwrap();
+    team.enlist("task-1", "scout").unwrap();
     team.send(PARENT, "task-1", "one").unwrap();
     team.send(PARENT, "task-1", "two").unwrap();
     let why = team.send(PARENT, "task-1", "three").err().unwrap();
@@ -72,7 +54,7 @@ fn a_full_mailbox_refuses_explicitly_and_keeps_its_queue() {
 #[test]
 fn the_byte_budget_refuses_before_the_count_limit() {
     let team = Team::open(100);
-    team.enlist("task-1", "scout", quiet()).unwrap();
+    team.enlist("task-1", "scout").unwrap();
     let body = "x".repeat(MAX_TEXT_BYTES);
     for _ in 0..8 {
         team.send(PARENT, "task-1", &body).unwrap();
@@ -84,7 +66,7 @@ fn the_byte_budget_refuses_before_the_count_limit() {
 #[test]
 fn oversized_and_empty_text_are_refused() {
     let team = Team::open(8);
-    team.enlist("task-1", "scout", quiet()).unwrap();
+    team.enlist("task-1", "scout").unwrap();
     assert!(team.send(PARENT, "task-1", "   ").is_err());
     let big = "x".repeat(MAX_TEXT_BYTES + 1);
     assert!(
@@ -97,8 +79,8 @@ fn oversized_and_empty_text_are_refused() {
 #[test]
 fn unknown_recipients_fail_with_the_live_roster_and_finished_ones_get_a_receipt() {
     let team = Team::open(8);
-    team.enlist("task-1", "scout", quiet()).unwrap();
-    team.enlist("task-2", "fixer", quiet()).unwrap();
+    team.enlist("task-1", "scout").unwrap();
+    team.enlist("task-2", "fixer").unwrap();
     let unknown = team.send(PARENT, "task-9", "hi").unwrap_err();
     assert!(
         unknown.contains("no live recipient named task-9"),
@@ -136,7 +118,7 @@ fn unknown_recipients_fail_with_the_live_roster_and_finished_ones_get_a_receipt(
 fn tombstones_are_bounded_and_a_live_label_wins() {
     let team = Team::open(8);
     for n in 0..=TOMBSTONES_KEEP {
-        team.enlist(&format!("task-{n}"), "w", quiet()).unwrap();
+        team.enlist(&format!("task-{n}"), "w").unwrap();
         team.retire(&format!("task-{n}"), "completed");
     }
     assert!(team.send(PARENT, "task-0", "x").is_err(), "oldest evicted");
@@ -144,7 +126,7 @@ fn tombstones_are_bounded_and_a_live_label_wins() {
         team.send(PARENT, &format!("task-{TOMBSTONES_KEEP}"), "x")
             .is_ok()
     );
-    team.enlist("task-new", "w", quiet()).unwrap();
+    team.enlist("task-new", "w").unwrap();
     assert_eq!(team.send(PARENT, "w", "x").unwrap().queued, ["task-new"]);
 }
 
@@ -163,7 +145,7 @@ fn a_project_peer_id_is_explained_and_not_delivered_by_the_team() {
 #[test]
 fn a_worker_reaches_the_parent_and_the_parent_reaches_a_worker() {
     let team = Team::open(8);
-    team.enlist("task-1", "scout", quiet()).unwrap();
+    team.enlist("task-1", "scout").unwrap();
     let receipt = team.send("task-1", PARENT, "found it").unwrap();
     assert_eq!(receipt.queued, [PARENT]);
     assert!(team.has_mail(PARENT) && !team.has_mail("task-1"));
@@ -177,7 +159,7 @@ fn a_worker_reaches_the_parent_and_the_parent_reaches_a_worker() {
 #[test]
 fn progress_does_not_spend_actionable_capacity_or_skip_ui_when_delivery_races() {
     let team = Team::open(1);
-    team.enlist("task-1", "scout", quiet()).unwrap();
+    team.enlist("task-1", "scout").unwrap();
     team.send_progress("task-1", PARENT, "first").unwrap();
     assert!(!team.has_mail(PARENT));
     assert!(team.drain_progress().is_empty(), "not shown yet");
@@ -200,9 +182,9 @@ fn progress_does_not_spend_actionable_capacity_or_skip_ui_when_delivery_races() 
 #[test]
 fn a_worker_broadcast_reaches_siblings_but_not_itself_or_the_parent() {
     let team = Team::open(8);
-    team.enlist("task-1", "a", quiet()).unwrap();
-    team.enlist("task-2", "b", quiet()).unwrap();
-    team.enlist("task-3", "c", quiet()).unwrap();
+    team.enlist("task-1", "a").unwrap();
+    team.enlist("task-2", "b").unwrap();
+    team.enlist("task-3", "c").unwrap();
     let receipt = team.send("task-1", ALL, "status").unwrap();
     assert_eq!(receipt.queued, ["task-2", "task-3"]);
     assert!(team.drain("task-1").is_empty());
@@ -211,25 +193,16 @@ fn a_worker_broadcast_reaches_siblings_but_not_itself_or_the_parent() {
 }
 
 #[test]
-fn a_parent_broadcast_reaches_every_worker() {
-    let team = Team::open(8);
-    team.enlist("task-1", "a", quiet()).unwrap();
-    team.enlist("task-2", "b", quiet()).unwrap();
-    let receipt = team.send(PARENT, ALL, "regroup").unwrap();
-    assert_eq!(receipt.queued, ["task-1", "task-2"]);
-}
-
-#[test]
 fn a_broadcast_with_no_recipients_is_an_error() {
     let team = Team::open(8);
-    team.enlist("task-1", "a", quiet()).unwrap();
+    team.enlist("task-1", "a").unwrap();
     assert!(team.send("task-1", ALL, "anyone?").is_err());
 }
 
 #[test]
 fn traffic_keeps_only_the_newest_entries_per_participant() {
     let team = Team::open(64);
-    team.enlist("task-1", "scout", quiet()).unwrap();
+    team.enlist("task-1", "scout").unwrap();
     for n in 0..TRAFFIC_KEEP + 3 {
         team.send("task-1", PARENT, &format!("report {n}")).unwrap();
     }
@@ -246,8 +219,8 @@ fn traffic_keeps_only_the_newest_entries_per_participant() {
 #[test]
 fn traffic_records_only_delivered_letters_and_both_endpoints() {
     let team = Team::open(1);
-    team.enlist("task-1", "a", quiet()).unwrap();
-    team.enlist("task-2", "b", quiet()).unwrap();
+    team.enlist("task-1", "a").unwrap();
+    team.enlist("task-2", "b").unwrap();
     team.send(PARENT, "task-2", "queued").unwrap();
     assert!(team.send(PARENT, "task-2", "refused").is_err());
     assert!(team.send(PARENT, "task-9", "unknown").is_err());
@@ -275,9 +248,9 @@ fn preview_is_one_bounded_line() {
 #[test]
 fn a_broadcast_reports_full_mailboxes_without_failing_the_rest() {
     let team = Team::open(1);
-    team.enlist("task-1", "a", quiet()).unwrap();
-    team.enlist("task-2", "b", quiet()).unwrap();
-    team.enlist("task-3", "c", quiet()).unwrap();
+    team.enlist("task-1", "a").unwrap();
+    team.enlist("task-2", "b").unwrap();
+    team.enlist("task-3", "c").unwrap();
     team.send(PARENT, "task-2", "already queued").unwrap();
     let receipt = team.send(PARENT, ALL, "news").unwrap();
     assert_eq!(receipt.queued, ["task-1", "task-3"]);
@@ -297,9 +270,9 @@ fn a_broadcast_reports_full_mailboxes_without_failing_the_rest() {
 #[test]
 fn labels_resolve_only_when_unambiguous() {
     let team = Team::open(8);
-    team.enlist("task-1", "scout", quiet()).unwrap();
-    team.enlist("task-2", "scout", quiet()).unwrap();
-    team.enlist("task-3", "reviewer", quiet()).unwrap();
+    team.enlist("task-1", "scout").unwrap();
+    team.enlist("task-2", "scout").unwrap();
+    team.enlist("task-3", "reviewer").unwrap();
     let ambiguous = team.send(PARENT, "scout", "hi").unwrap_err();
     assert!(ambiguous.contains("several live workers"), "{ambiguous}");
     assert_eq!(
@@ -311,7 +284,7 @@ fn labels_resolve_only_when_unambiguous() {
 #[test]
 fn an_agent_cannot_message_itself() {
     let team = Team::open(8);
-    team.enlist("task-1", "scout", quiet()).unwrap();
+    team.enlist("task-1", "scout").unwrap();
     assert!(team.send("task-1", "task-1", "me").is_err());
     assert!(team.send("task-1", "scout", "me").is_err());
     assert!(team.send(PARENT, PARENT, "me").is_err());
@@ -321,7 +294,7 @@ fn an_agent_cannot_message_itself() {
 fn teams_are_isolated_from_each_other() {
     let first = Team::open(8);
     let second = Team::open(8);
-    first.enlist("task-1", "scout", quiet()).unwrap();
+    first.enlist("task-1", "scout").unwrap();
     assert!(second.send(PARENT, "task-1", "wrong team").is_err());
     assert!(second.drain("task-1").is_empty());
 }
@@ -329,7 +302,7 @@ fn teams_are_isolated_from_each_other() {
 #[test]
 fn a_queued_receipt_is_reported_per_recipient_and_never_claims_delivery() {
     let team = Team::open(8);
-    team.enlist("task-1", "a", quiet()).unwrap();
+    team.enlist("task-1", "a").unwrap();
     let receipt = team.send(PARENT, "task-1", "hi").unwrap();
     assert_eq!(
         receipt.json(),
@@ -389,7 +362,7 @@ fn board_shares_a_finished_check_counts_duplicates_and_withdraws_untrusted_runs(
 #[test]
 fn board_claims_report_overlaps_with_workers_and_peers_and_release_on_retire() {
     let team = Team::open(8);
-    team.enlist("task-1", "a", quiet()).unwrap();
+    team.enlist("task-1", "a").unwrap();
     assert!(team.claim("task-1", &["src/parser".into()]).is_empty());
     team.set_peers(vec![json!({"id":"peer1","scopes":["docs/guide.md"]})]);
     let overlaps = team.claim(

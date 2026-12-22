@@ -16,7 +16,7 @@ use super::{Operation, arguments, call_worker, directory, job, lock, stored, val
 use crate::config::paths::Layout;
 use crate::config::settings_store::Change;
 use crate::config::types::Config;
-use crate::learn::{gate::sign_test_p, improve::now};
+use crate::learn::{control::now, measure::sign_test_p};
 use crate::llm::model_config::ModelSelection;
 use crate::platform::atomic::{private_dir, write_private};
 use anyhow::{Context, Result, bail, ensure};

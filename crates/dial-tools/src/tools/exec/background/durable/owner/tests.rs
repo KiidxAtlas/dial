@@ -247,6 +247,10 @@ fn explicit_kill_and_deadline_stop_owned_jobs() {
             output.text
         );
         assert_eq!(output.execution.shell_launch.as_ref(), Some(&launch));
+        let id = started.data.as_ref().unwrap()["execution_id"]
+            .as_str()
+            .unwrap();
+        assert_eq!(output.data.as_ref().unwrap()["execution_id"], id);
         assert!(
             !ws.root.join("late").exists(),
             "terminated command must not finish its later write"

@@ -120,6 +120,9 @@ pub struct ToolOutcome {
     pub effects: Option<String>,
     /// Absolute paths the call changed.
     pub changed_paths: Vec<String>,
+    /// Absolute paths that differed after a shell command ran. Found by comparison, so another
+    /// process may have written them; `changed_paths` holds what the tool itself reported.
+    pub observed_paths: Vec<String>,
     /// Controller-observed process outcome, separate from tool-supplied result data.
     pub process: Option<Value>,
     /// Structured result data the engine attached, when present.
@@ -135,6 +138,7 @@ impl Default for ToolOutcome {
             status: None,
             effects: None,
             changed_paths: Vec::new(),
+            observed_paths: Vec::new(),
             process: None,
             data: None,
         }
@@ -142,6 +146,14 @@ impl Default for ToolOutcome {
 }
 
 impl Event {
+    /// Engine-emitted canonical lifecycle view (`state`, optional `reason`, `available_actions`)
+    /// when supplied and valid on `tool_call`, `tool_result`, `approval`, or interactive `question`
+    /// events.
+    pub fn operation(&self) -> Option<dial_protocol::OperationView> {
+        let value = self.body.get("operation")?;
+        serde_json::from_value(value.clone()).ok()
+    }
+
     /// Decode a live tool result with the same outcome rules as persisted conversation history.
     pub fn tool_outcome(&self) -> Option<ToolOutcome> {
         (self.kind == "tool_result").then(|| {
@@ -1288,6 +1300,10 @@ fn tool_outcome(
         changed_paths: strings(
             body.get("changed_paths")
                 .unwrap_or(&body["dial_execution"]["changed_paths"]),
+        ),
+        observed_paths: strings(
+            body.get("observed_paths")
+                .unwrap_or(&body["dial_execution"]["observed_paths"]),
         ),
         process: body
             .get("process")

@@ -4,121 +4,7 @@
 //! cross-check each entry against `Config::default()`.
 use toml::{Table, Value};
 
-/// Settings that form one valid override. Consumers still stage and publish changes themselves;
-/// a bulk reset must review every stored partner rather than silently expanding its selection.
-pub fn pair_partner(path: &str) -> Option<&'static str> {
-    match path {
-        "memory.semantic.embedding_base_url" => Some("memory.semantic.embedding_model"),
-        "memory.semantic.embedding_model" => Some("memory.semantic.embedding_base_url"),
-        _ => None,
-    }
-}
-
-pub type EnumValues = &'static [(&'static str, &'static str)];
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kind {
-    Bool,
-    /// A boolean, or `auto`, which the configuration resolves from the model it serves.
-    AutoBool,
-    /// `(stored value, label)` pairs, in cycling order.
-    Enum(EnumValues),
-    /// Suggested picker values for an open string domain (for example a model selector).
-    Choice(EnumValues),
-    Int {
-        min: i64,
-        max: i64,
-        step: i64,
-    },
-    /// Auto follows the model; an integer sets a retained-context cap.
-    AutoInt {
-        min: i64,
-        max: i64,
-        step: i64,
-    },
-    Float {
-        min: f64,
-        max: f64,
-        step: f64,
-    },
-    AutoFloat {
-        min: f64,
-        max: f64,
-        step: f64,
-    },
-    Text,
-    StringList,
-    /// A TOML inline table, validated against the complete configuration before saving.
-    Table,
-    /// A complete TOML value, including arrays of tables and optional structured settings.
-    /// The controller still deserializes and validates the complete configuration before saving.
-    Toml,
-    /// Names come from the theme manager (passed to `SettingsOverlay::new`).
-    Theme,
-}
-
-/// Machine-readable discriminant of [`Kind`], serialized cleanly without `Debug` parsing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KindName {
-    Bool,
-    AutoBool,
-    Enum,
-    Choice,
-    Int,
-    AutoInt,
-    Float,
-    AutoFloat,
-    Text,
-    StringList,
-    Table,
-    Toml,
-    Theme,
-}
-
-impl Kind {
-    /// Machine-readable variant name for RPC/Desktop consumers.
-    pub const fn name(self) -> KindName {
-        match self {
-            Self::Bool => KindName::Bool,
-            Self::AutoBool => KindName::AutoBool,
-            Self::Enum(_) => KindName::Enum,
-            Self::Choice(_) => KindName::Choice,
-            Self::Int { .. } => KindName::Int,
-            Self::AutoInt { .. } => KindName::AutoInt,
-            Self::Float { .. } => KindName::Float,
-            Self::AutoFloat { .. } => KindName::AutoFloat,
-            Self::Text => KindName::Text,
-            Self::StringList => KindName::StringList,
-            Self::Table => KindName::Table,
-            Self::Toml => KindName::Toml,
-            Self::Theme => KindName::Theme,
-        }
-    }
-
-    /// Canonical UI widget category for this setting kind.
-    pub const fn widget(self) -> &'static str {
-        match self {
-            Self::Bool => "toggle",
-            Self::AutoBool | Self::Enum(_) | Self::Theme => "select",
-            Self::Int { .. }
-            | Self::AutoInt { .. }
-            | Self::Float { .. }
-            | Self::AutoFloat { .. } => "number",
-            Self::StringList => "list",
-            Self::Table | Self::Toml => "table",
-            Self::Choice(_) | Self::Text => "text",
-        }
-    }
-
-    /// Static `(value, label)` choices for `Enum` and `Choice` kinds.
-    pub const fn choices(self) -> Option<EnumValues> {
-        match self {
-            Self::Enum(values) | Self::Choice(values) => Some(values),
-            _ => None,
-        }
-    }
-}
+pub use dial_config::schema::{EnumValues, Kind, KindName, pair_partner};
 
 #[derive(Clone, Copy, Debug)]
 pub struct SettingDef {
@@ -155,54 +41,11 @@ impl SettingDef {
     /// Goal-oriented discovery terms shared by every settings surface. These are static
     /// metadata, never configured values (which may contain credentials).
     pub fn search_terms(&self) -> &'static str {
-        match self.path {
-            "approval" => "stop asking fewer prompts permissions approval confirm confirmations",
-            "sandbox.allow_network" => "stay offline no network internet privacy",
-            "sandbox.mode" => "stay offline confinement isolation safety permissions",
-            "sandbox.extra_write" | "extra_dirs" => {
-                "allow directories folders writable paths permissions access"
-            }
-            "isolation.backend" => "isolate workers separate checkout workspace safety",
-            "budget" => "spend less cost costs cheaper money spending limit budget",
-            "thinking_auto" | "thinking_level" | "harness.max_tokens" => {
-                "spend less faster cheaper reasoning thinking tokens latency"
-            }
-            "ui.notify" | "ui.notify_errors" | "ask.notify" => {
-                "notifications alerts notify bell attention finished failure questions"
-            }
-            "providers" | "endpoint" | "provider" => {
-                "connections connect credentials authentication login api server endpoint provider"
-            }
-            "mcp" => "connections connect mcp external tools servers integrations",
-            "keys" => "keyboard shortcuts hotkeys bindings remap keys",
-            "ui.theme" => "appearance colors colours dark light theme",
-            path if path.starts_with("memory.") => {
-                "memory remember forget recall knowledge facts previous sessions persistence"
-            }
-            path if path.starts_with("improve.") || path.starts_with("training.") => {
-                "learning learn improve training fine tune finetune adaptation"
-            }
-            _ => "",
-        }
+        dial_config::schema::search_terms(self.path)
     }
     /// Collections that may contain credentials never render their contents in the panel.
     pub fn sensitive(&self) -> bool {
-        matches!(
-            self.path,
-            "secrets.values"
-                | "mcp"
-                | "telemetry"
-                | "telemetry.headers"
-                | "endpoint"
-                | "providers"
-                | "model_roles"
-                | "model_favorites"
-                | "model_presets"
-                | "tools"
-                | "hooks"
-                | "dap"
-                | "lsp"
-        )
+        dial_config::schema::is_sensitive(self.path)
     }
     /// Machine-readable UI constraints; open choices remain suggestions, never closed enums.
     pub fn constraints(&self) -> serde_json::Value {
@@ -237,17 +80,11 @@ impl SettingDef {
             && let Ok(config) =
                 Value::Table(values.clone()).try_into::<crate::config::types::Config>()
         {
-            return Kind::Int {
-                min: 0,
-                max: i64::from(
-                    config
-                        .active_model_profile()
-                        .and_then(|profile| profile.max_tokens)
-                        .unwrap_or(8192)
-                        .max(8192),
-                ),
-                step: 256,
-            };
+            return model::output_tokens(
+                config
+                    .active_model_profile()
+                    .and_then(|profile| profile.max_tokens),
+            );
         }
         self.kind
     }
@@ -346,7 +183,6 @@ const SHELL_BACKEND: EnumValues = &[
     ("auto", "Auto"),
     ("system", "System"),
     ("embedded", "Embedded"),
-    ("inprocess", "In-process (sandbox off only)"),
     ("powershell", "PowerShell"),
 ];
 const GIT_GUARD: EnumValues = &[
@@ -364,7 +200,6 @@ const EDIT_MODE: EnumValues = &[
     ("replace", "Replace"),
     ("apply_patch", "Apply patch"),
     ("patch", "Structured patch"),
-    ("sloppy", "Sloppy"),
 ];
 const LOCAL_EDIT_MODE: EnumValues = &[
     ("inherit", "Inherit [edit] mode"),
@@ -372,7 +207,6 @@ const LOCAL_EDIT_MODE: EnumValues = &[
     ("replace", "Replace"),
     ("apply_patch", "Apply patch"),
     ("patch", "Structured patch"),
-    ("sloppy", "Sloppy"),
 ];
 const LOCAL_THINKING: EnumValues = &[("phase", "Phase"), ("model", "Model decides")];
 const REPRO_FIRST: EnumValues = &[("off", "Off"), ("advise", "Advise"), ("gate", "Gate")];
@@ -495,26 +329,47 @@ macro_rules! def {
     };
 }
 
+// Use the typed field for both the dotted key and the default accessor. Only
+// serde renames need an explicit `"stored_key" => rust_field` mapping.
 macro_rules! field {
-    ($path:expr, $($field:ident).+, $($metadata:expr),+ $(,)?) => {{
+    ($root:ident $(.$part:ident)*, $($metadata:expr),+ $(,)?) => {
+        field!(
+            concat!(stringify!($root) $(, ".", stringify!($part))*) => $root$(.$part)*,
+            $($metadata),+
+        )
+    };
+    ($path:expr => $($field:ident).+, $($metadata:expr),+ $(,)?) => {{
         let mut declaration = def!($path, $($metadata),+);
         declaration.accessor = Some(|config| Value::try_from(&config.$($field).+).ok());
         declaration
     }};
 }
+
+// Numeric declarations share an inclusive validation range. The step affects
+// the editor only; it does not restrict the values accepted in that range.
+macro_rules! numeric {
+    ($kind:ident, $range:expr, step = $step:expr $(,)?) => {{
+        let range: std::ops::RangeInclusive<_> = $range;
+        Kind::$kind {
+            min: *range.start(),
+            max: *range.end(),
+            step: $step,
+        }
+    }};
+}
+
 mod compaction;
 mod coordination;
-mod experimental;
-mod ida;
 mod image;
 mod improvement;
 mod management;
 mod memory;
 pub use memory::{EMBEDDING_MODEL_PATH, EMBEDDING_URL_PATH, memory_needs};
-mod message_routing;
 mod model;
 mod preparation;
 mod replay;
+mod sections;
+use sections::{experimental, ida, message_routing};
 mod sources;
 mod tools;
 pub use sources::{
@@ -525,7 +380,6 @@ mod voice;
 mod web;
 pub(super) static APPEARANCE: &[SettingDef] = &[
     field!(
-        "ui.theme",
         ui.theme,
         AP,
         "Theme",
@@ -534,7 +388,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Theme,
     ),
     field!(
-        "ui.theme_dark",
         ui.theme_dark,
         AP,
         "Theme",
@@ -543,7 +396,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Theme,
     ),
     field!(
-        "ui.theme_light",
         ui.theme_light,
         AP,
         "Theme",
@@ -552,7 +404,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Theme,
     ),
     field!(
-        "ui.color_blind",
         ui.color_blind,
         AP,
         "Theme",
@@ -561,7 +412,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.symbols",
         ui.symbols,
         AP,
         "Symbols",
@@ -570,16 +420,14 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Enum(SYMBOLS),
     ),
     field!(
-        "ui.composer_shape",
         ui.composer_shape,
         AP,
         "Composer",
         "Composer shape",
-        "Box (default): rounded frame with the status line in its border. Band: a shaded band with the status line inside it. Line: plain rules, easier to copy from.",
+        "Line (default): compact prompt and contextual hints. Box: rounded frame. Band: a shaded input area.",
         Kind::Enum(SHAPE),
     ),
     field!(
-        "ui.session_accent",
         ui.session_accent,
         AP,
         "Composer",
@@ -588,7 +436,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.hints",
         ui.hints,
         AP,
         "Composer",
@@ -597,7 +444,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.word_completion",
         ui.word_completion,
         AP,
         "Composer",
@@ -606,7 +452,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.status",
         ui.status,
         AP,
         "Status Line",
@@ -615,7 +460,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Enum(STATUS),
     ),
     field!(
-        "ui.status_separator",
         ui.status_separator,
         AP,
         "Status Line",
@@ -624,7 +468,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Enum(SEPARATOR),
     ),
     field!(
-        "ui.status_left",
         ui.status_left,
         AP,
         "Status Line",
@@ -633,7 +476,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::StringList,
     ),
     field!(
-        "ui.status_right",
         ui.status_right,
         AP,
         "Status Line",
@@ -642,7 +484,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::StringList,
     ),
     field!(
-        "ui.status_path_abbreviate",
         ui.status_path_abbreviate,
         AP,
         "Status Line",
@@ -651,7 +492,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.status_git_counts",
         ui.status_git_counts,
         AP,
         "Status Line",
@@ -660,7 +500,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.welcome",
         ui.welcome,
         AP,
         "Display",
@@ -669,7 +508,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.tips",
         ui.tips,
         AP,
         "Display",
@@ -678,7 +516,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.motion",
         ui.motion,
         AP,
         "Display",
@@ -687,7 +524,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.smooth_reveal",
         ui.smooth_reveal,
         AP,
         "Display",
@@ -696,7 +532,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.show_tools",
         ui.show_tools,
         AP,
         "Display",
@@ -705,20 +540,14 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.tool_output_lines",
         ui.tool_output_lines,
         AP,
         "Display",
         "Tool output lines",
         "Lines of tool output shown before collapsing (Ctrl+O expands).",
-        Kind::Int {
-            min: 0,
-            max: 1000,
-            step: 1
-        },
+        numeric!(Int, 0..=1000, step = 1),
     ),
     field!(
-        "ui.session_rail",
         ui.session_rail,
         AP,
         "Display",
@@ -727,7 +556,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.pinned_workers",
         ui.pinned_workers,
         AP,
         "Display",
@@ -736,7 +564,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Enum(PINNED_WORKERS),
     ),
     field!(
-        "ui.worker_live_preview",
         ui.worker_live_preview,
         AP,
         "Display",
@@ -745,7 +572,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.show_turn_stats",
         ui.show_turn_stats,
         AP,
         "Display",
@@ -754,7 +580,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.show_thinking",
         ui.show_thinking,
         AP,
         "Display",
@@ -763,7 +588,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.mouse",
         ui.mouse,
         IN,
         "Terminal",
@@ -772,7 +596,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.notify",
         ui.notify,
         IN,
         "Notifications",
@@ -781,7 +604,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.notify_errors",
         ui.notify_errors,
         IN,
         "Notifications",
@@ -790,7 +612,6 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ui.terminal_integration",
         ui.terminal_integration,
         IN,
         "Notifications",
@@ -802,33 +623,22 @@ pub(super) static APPEARANCE: &[SettingDef] = &[
 
 pub(super) static COMPOSER: &[SettingDef] = &[
     field!(
-        "ui.autocomplete_items",
         ui.autocomplete_items,
         IN,
         "Input",
         "Menu rows",
         "Rows shown in the slash-command menu before it scrolls.",
-        Kind::Int {
-            min: 1,
-            max: 50,
-            step: 1
-        },
+        numeric!(Int, 1..=50, step = 1),
     ),
     field!(
-        "ui.history_limit",
         ui.history_limit,
         IN,
         "Input",
         "History size",
         "Submitted prompts remembered for Up and Ctrl+R; 0 means unlimited.",
-        Kind::Int {
-            min: 0,
-            max: 10000,
-            step: 100
-        },
+        numeric!(Int, 0..=10000, step = 100),
     ),
     field!(
-        "ui.busy_send",
         ui.busy_send,
         IN,
         "Input",
@@ -1139,7 +949,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "Language servers",
             "Web",
             "Browser",
-            "JavaScript code mode",
+            "Eval code mode",
             "Image generation",
             "Screen replay",
             "IDA",
@@ -1184,7 +994,13 @@ const LAYOUT: &[(&str, &[&str])] = &[
     ),
     (
         VO,
-        &["Read-aloud", "Dictation", "Live voice", "Configuration"],
+        &[
+            "Read-aloud",
+            "Microphone",
+            "Dictation",
+            "Live voice",
+            "Configuration",
+        ],
     ),
     (
         EX,

@@ -57,8 +57,6 @@ impl Conditions {
             }
             if input.trim_start().starts_with('[') {
                 owned = crate::tools::edit::hashline::proposed_sources(input)?;
-            } else if input.trim_start().starts_with("*** Edit File:") {
-                owned = crate::tools::edit::editing::proposed_sloppy_sources(input)?;
             } else if input.trim_start().starts_with("*** Begin Patch") {
                 let mut path = None;
                 let mut source = String::new();

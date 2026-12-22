@@ -217,7 +217,7 @@ fn bounded(text: &str, limit: usize) -> String {
     if total <= limit {
         return text.to_owned();
     }
-    let kept: String = text.chars().take(limit).collect();
+    let kept = dial_core::text::take_chars(text, limit);
     format!(
         "{kept}\n[diff truncated: {} characters omitted]",
         total - limit

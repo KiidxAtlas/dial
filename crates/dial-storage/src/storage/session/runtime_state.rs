@@ -178,7 +178,12 @@ impl Session {
                 self.runtime.restore((**node).clone());
             }
         }
-        if let Some(path) = &self.path {
+        let mut nodes = match &self.path {
+            Some(path) => crate::runtime::stream_journal::recover(path)?,
+            None => Vec::new(),
+        };
+        // Only stream supplements need a parent index and a copy of restored revisions.
+        if !nodes.is_empty() {
             let mut parents: HashSet<String> = self
                 .active
                 .branch
@@ -195,7 +200,6 @@ impl Session {
                     (node.id, node.result.revision)
                 })
                 .collect();
-            let mut nodes = crate::runtime::stream_journal::recover(path)?;
             for node in &nodes {
                 self.runtime.reserve(&node.id);
             }

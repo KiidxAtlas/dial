@@ -1,5 +1,8 @@
 //! Agent-side compaction entry points: snapshot, summarization and commit.
 
+use super::compaction::{
+    main_identity, request_accounting_with_policy, request_tokens_with_policy,
+};
 use crate::agent::*;
 
 /// Evidence references shown in regenerated compaction notes. The complete index is kept in session
@@ -177,15 +180,8 @@ impl<'a> Agent<'a> {
             "regenerated compaction notes need about {notes_tokens} tokens, too large for the context window; no summary was requested. Reduce retained instructions or select a larger-window model"
         );
         let selection = self.auth_config.selection();
-        let raw_tokens = crate::agent::compact::compaction::request_tokens_with_policy(
-            &native_request,
-            &policy,
-            crate::config::compaction::CompactionIdentity {
-                provider: &selection.provider,
-                model: &selection.model,
-                agent: None,
-            },
-        );
+        let identity = main_identity(&selection);
+        let accounting = request_accounting_with_policy(&native_request, &policy, identity);
         // The commit re-reads edited files; reserve what they take now (bounded by the carry budget).
         let files_tokens = if self.hermetic {
             0
@@ -194,35 +190,20 @@ impl<'a> Agent<'a> {
                 &self.workspace,
                 &crate::agent::compact::compaction::edited_this_turn(&visible_history),
                 self.budget_window(),
+                |path| self.workspace.resolve(path).ok(),
             )
-            .map_or(0, |files| crate::llm::wire::estimate(&files))
+            .map_or(0, |files| crate::llm::wire::estimate(&files.message))
         };
         // Provider calibration that the commit-time projection will apply to what survives:
         // the immutable request plus at most the configured recent tail. The share of the gap that
         // belongs to history compaction can remove is not immutable and must not be reserved, or
         // an overflow measured on a large history makes the fixed context look as if it cannot fit.
-        let identity = crate::config::compaction::CompactionIdentity {
-            provider: &selection.provider,
-            model: &selection.model,
-            agent: None,
-        };
-        let fixed_raw = crate::agent::compact::compaction::request_tokens_with_policy(
-            &crate::agent::compact::compaction::replacement_request(&native_request, &[]),
-            &policy,
-            identity,
-        );
+        let fixed_raw = accounting.fixed_tokens;
         let survivor_raw = fixed_raw
             .saturating_add(policy.keep_recent_budget(identity, self.budget_window(), fixed_raw)?)
-            .min(raw_tokens);
-        let calibration_tokens = self
-            .context_meter
-            .predict(survivor_raw)
-            .max(survivor_raw)
-            .saturating_sub(survivor_raw)
-            .min(
-                self.projected_tokens(&native_request)
-                    .saturating_sub(raw_tokens),
-            );
+            .min(accounting.tokens);
+        let gap = |tokens| self.context_meter.predict(tokens).saturating_sub(tokens);
+        let calibration_tokens = gap(survivor_raw).min(gap(accounting.tokens));
         let retained_overhead_tokens = notes_tokens
             .saturating_add(crate::llm::wire::estimate(&critical))
             .saturating_add(files_tokens)
@@ -234,7 +215,7 @@ impl<'a> Agent<'a> {
             native_request,
             visible_history,
             policy,
-            model_selection: self.auth_config.selection(),
+            model_selection: selection,
             main_config: self.auth_config.clone(),
             native_profile: self.config.active_model_profile().cloned(),
             config_signature: self.compaction_configuration_signature()?,
@@ -491,6 +472,35 @@ impl<'a> Agent<'a> {
 
     /// Claim only a current branch-prefix result, preserving newly appended complete message groups.
     /// The exact current request, schemas, transient guidance and next output reserve must fit BEFORE append.
+    /// File text to re-attach, preferred choice last: the files this turn edited, then those
+    /// together with the files its next steps name. Every file passes the caller's read rules.
+    fn file_carries(
+        &self,
+        history: &[Value],
+        summary: &str,
+        ui: &mut dyn Ui,
+    ) -> Vec<super::critical::FileCarry> {
+        use crate::agent::compact::compaction::{add_next_step_files, edited_this_turn};
+        if self.hermetic {
+            return Vec::new();
+        }
+        let mut carry = |files: &[_]| {
+            super::critical::files_message(&self.workspace, files, self.budget_window(), |path| {
+                crate::tools::code::diagnostics::admitted_source(&self.workspace, path, |path| {
+                    self.unasked_read_allowed(path, "Re-attach a file after compaction", &mut *ui)
+                })
+            })
+        };
+        let mut files = edited_this_turn(history);
+        let edited = carry(&files);
+        let named = (self.tool_eligible("read")
+            && !self.read_hooked("read")
+            && add_next_step_files(&mut files, summary, &self.todo.snapshot()))
+        .then(|| carry(&files))
+        .flatten();
+        edited.into_iter().chain(named).collect()
+    }
+
     pub fn commit_compaction(
         &mut self,
         ui: &mut dyn Ui,
@@ -527,6 +537,7 @@ impl<'a> Agent<'a> {
             "compaction cannot commit while a tool-call group is incomplete"
         );
         let growth = &current[snapshot.visible_history.len()..];
+        let mut carries = self.file_carries(&current, &prepared.summary, ui);
         let notes = self.compaction_evidence_notes(&prepared.summary, &snapshot.source.messages);
         if matches!(
             prepared.method,
@@ -552,54 +563,65 @@ impl<'a> Agent<'a> {
         } else {
             prepared.prefix.insert(0, critical);
         }
-        if !self.hermetic {
-            let edited = crate::agent::compact::compaction::edited_this_turn(&current);
-            if let Some(files) =
-                super::critical::files_message(&self.workspace, &edited, self.budget_window())
-            {
-                prepared.prefix.push(files);
-            }
-        }
+        let files_at = prepared.prefix.len();
         let portable_migration =
             snapshot.archive_migration && prepared.outcome.native_usage.is_none();
         // A client-side summary replaces the history that every retained turn's signed thinking
         // was produced after; on a preserved-thinking model those blocks would be rejected. A
         // native compaction block keeps the retained turns' thinking valid, so it is left alone.
-        let unbind = prepared.outcome.native_usage.is_none()
-            && snapshot.context().identity.preserved_thinking();
-        let carry = |message: &Value| {
-            let message = if portable_migration {
-                crate::agent::compact::compaction::portable_history_message(message)
-            } else {
-                message.clone()
-            };
-            if unbind {
-                crate::agent::compact::compaction::unbind_thinking(&message)
-            } else {
-                message
-            }
-        };
-        if unbind {
-            for message in &mut prepared.prefix {
-                *message = crate::agent::compact::compaction::unbind_thinking(message);
-            }
-        }
-        let mut candidate = prepared.prefix.clone();
+        let identity = snapshot.context().identity;
+        let unbind = prepared.outcome.native_usage.is_none() && identity.preserved_thinking();
+        // Validate the exact prefix we will commit. A filtered tail cannot be represented
+        // by a journal count: it may contain obsolete carry interspersed with real turns.
+        let mut candidate = prepared.prefix;
+        let check_growth = !growth.is_empty()
+            && !candidate
+                .iter()
+                .any(|m| m["dial_anthropic_compaction"].is_object());
         candidate.extend(
             snapshot.source.messages[prepared.first_kept..]
                 .iter()
                 .filter(super::critical::retained)
-                .map(&carry),
+                .map(|message| {
+                    if portable_migration {
+                        crate::agent::compact::compaction::portable_history_message(message)
+                    } else {
+                        message.clone()
+                    }
+                }),
         );
-        candidate.extend(growth.iter().map(|message| {
-            if unbind {
-                crate::agent::compact::compaction::unbind_thinking(message)
-            } else {
-                message.clone()
+        candidate.extend_from_slice(growth);
+        if unbind {
+            for message in &mut candidate {
+                *message = crate::agent::compact::compaction::unbind_thinking(message);
             }
-        }));
-        let projected = self.projected_request(&candidate, template)?;
-        let remaining = self.projected_tokens(&projected);
+        }
+        let previous = self.projected_request(&current, template)?;
+        let previous_tokens = self.projected_tokens(&previous);
+        // Files named by the next steps were not reserved for, so they are dropped before they
+        // would stop a compaction that fits without them.
+        let base = candidate;
+        let threshold = self
+            .config
+            .compaction
+            .effective_threshold(identity, self.budget_window())?;
+        let (mut candidate, files, projected, estimate, remaining) = loop {
+            let files = carries.pop();
+            let mut candidate = base.clone();
+            if let Some(files) = &files {
+                candidate.insert(files_at, files.message.clone());
+            }
+            let projected = self.projected_request(&candidate, template)?;
+            let estimate =
+                request_tokens_with_policy(&projected, &self.config.compaction, identity);
+            let remaining = self.context_meter.calibrated(estimate);
+            if carries.is_empty()
+                || (remaining < previous_tokens
+                    && remaining < crate::config::compaction::continue_band(threshold))
+            {
+                break (candidate, files, projected, estimate, remaining);
+            }
+        };
         let output = live_backend
             .as_deref()
             .or(self.backend.as_ref())
@@ -615,29 +637,12 @@ impl<'a> Agent<'a> {
             remaining <= budget,
             "next projected request needs about {remaining} tokens, above safe budget {budget}; no compaction was committed. Trim immutable instructions/tools, retained evidence, or select a larger-window model"
         );
-        let identity = crate::config::compaction::CompactionIdentity {
-            provider: &snapshot.model_selection.provider,
-            model: &snapshot.model_selection.model,
-            agent: None,
-        };
-        if !growth.is_empty()
-            && !prepared
-                .prefix
-                .iter()
-                .any(|m| m["dial_anthropic_compaction"].is_object())
-        {
+        if check_growth {
             ensure!(
-                remaining
-                    <= crate::config::compaction::continue_band(
-                        self.config
-                            .compaction
-                            .effective_threshold(identity, self.budget_window())?,
-                    ),
+                remaining <= crate::config::compaction::continue_band(threshold),
                 "grown speculative compaction did not recover the threshold hysteresis band; original history is unchanged"
             );
         }
-        let previous = self.projected_request(&current, template)?;
-        let previous_tokens = self.projected_tokens(&previous);
         ensure!(
             options.reason == crate::config::compaction::CompactionReason::RejectedResponsesState
                 || remaining < previous_tokens,
@@ -663,32 +668,19 @@ impl<'a> Agent<'a> {
         if self.interrupt.load(Ordering::SeqCst) {
             return Err(llm::Interrupted.into());
         }
-        let mut prefix = prepared.prefix;
-        let retained_source = snapshot.source.messages[prepared.first_kept..]
-            .iter()
-            .filter(super::critical::retained);
-        // Reinstall the exact selected tail, excluding obsolete machine carry. Counting a filtered
-        // tail as `keep` would retain different source messages when an older carry was in it.
-        prefix.extend(retained_source.map(&carry));
-        // Grown turns were produced after the replaced history too: on a preserved-thinking model
-        // they are re-inserted without their thinking, as part of the prefix.
-        let keep = if unbind && !growth.is_empty() {
-            prefix.extend(
-                growth
-                    .iter()
-                    .map(crate::agent::compact::compaction::unbind_thinking),
-            );
-            0
-        } else {
-            growth.len()
-        };
+        // Unchanged growth stays in the journal; unbound growth must use the validated copy.
+        let keep = if unbind { 0 } else { growth.len() };
+        candidate.truncate(candidate.len() - keep);
         self.retire_memory_capture();
         if let Some(memory) = &self.memory_runtime {
             memory.cancel();
         }
-        let committed = self
-            .session
-            .compact_with_prefix(prepared.summary, Some(prefix), keep)?;
+        let committed =
+            self.session
+                .compact_with_prefix(prepared.summary, Some(candidate), keep)?;
+        if let Some(files) = files {
+            files.record(&self.workspace);
+        }
         prepared.outcome.journal_warning = committed.durability_error;
         // The complete evidence index is durable session state; prompts show only its bounded tail.
         let index = self.evidence_index(&snapshot.source.messages);
@@ -727,16 +719,6 @@ impl<'a> Agent<'a> {
         self.metrics.compactions += 1;
         self.last_prompt_tokens = 0;
         self.reported_messages = 0;
-        let identity = crate::config::compaction::CompactionIdentity {
-            provider: &snapshot.model_selection.provider,
-            model: &snapshot.model_selection.model,
-            agent: None,
-        };
-        let estimate = crate::agent::compact::compaction::request_tokens_with_policy(
-            &projected,
-            &self.config.compaction,
-            identity,
-        );
         self.context_meter
             .rebase(estimate, self.session.message_count());
         // Both sides must use the same final projection and provider calibration. The prepared
@@ -1141,101 +1123,6 @@ fn recent_check_evidence(messages: &[Value]) -> String {
         out.push_str(&line);
     }
     out
-}
-
-/// Qualitative health of the active conversation context, independent of raw token percentage alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextHealthStatus {
-    Healthy,
-    Noisy,
-    Pressured,
-    Critical,
-}
-
-/// Deterministic context-health assessment separating token utilization from redundant tool noise
-/// and unresolved verification failures.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct ContextHealth {
-    pub utilization_pct: u8,
-    pub tool_messages: usize,
-    pub duplicate_reads: usize,
-    pub failed_checks: usize,
-    pub status: ContextHealthStatus,
-}
-
-/// Assess active context health from visible history and the effective token window.
-#[must_use]
-pub fn assess_context_health(
-    messages: &[Value],
-    used_tokens: u64,
-    window_tokens: u64,
-) -> ContextHealth {
-    let utilization_pct = used_tokens
-        .saturating_mul(100)
-        .checked_div(window_tokens)
-        .unwrap_or(0)
-        .min(100) as u8;
-    let mut tool_messages = 0_usize;
-    let mut seen_reads = std::collections::HashSet::new();
-    let mut duplicate_reads = 0_usize;
-    let mut latest_checks: std::collections::HashMap<&str, bool> = std::collections::HashMap::new();
-
-    for message in messages {
-        if message["role"] == "tool" {
-            tool_messages += 1;
-        }
-        if let Some(path) = message["dial_evidence"]["source"]["path"]
-            .as_str()
-            .filter(|p| !p.is_empty())
-            && !seen_reads.insert(path)
-        {
-            duplicate_reads += 1;
-        }
-        if let Some(results) = message["dial_verify"]["results"].as_array() {
-            for row in results {
-                if let (Some(command), Some(status)) =
-                    (row["command"].as_str(), row["status"].as_str())
-                {
-                    latest_checks.insert(command, status == "passed");
-                }
-            }
-        }
-    }
-
-    let failed_checks = latest_checks.values().filter(|&&passed| !passed).count();
-    let noisy =
-        duplicate_reads >= 3 || (tool_messages >= 12 && tool_messages * 2 >= messages.len().max(1));
-    let status = if utilization_pct >= 90 {
-        ContextHealthStatus::Critical
-    } else if utilization_pct >= 75 {
-        ContextHealthStatus::Pressured
-    } else if noisy {
-        ContextHealthStatus::Noisy
-    } else {
-        ContextHealthStatus::Healthy
-    };
-
-    ContextHealth {
-        utilization_pct,
-        tool_messages,
-        duplicate_reads,
-        failed_checks,
-        status,
-    }
-}
-
-impl Agent<'_> {
-    /// Assess the qualitative health of the session's current visible history against the active window.
-    #[must_use]
-    pub fn context_health(&self) -> ContextHealth {
-        let history = self.session.model_history();
-        let used = history
-            .iter()
-            .map(crate::llm::wire::estimate)
-            .fold(0_u64, u64::saturating_add);
-        assess_context_health(&history, used, u64::from(self.context_window()))
-    }
 }
 
 #[cfg(test)]

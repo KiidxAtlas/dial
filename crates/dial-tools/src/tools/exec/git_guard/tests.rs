@@ -166,6 +166,7 @@ fn the_message_names_the_form_and_the_way_forward() {
 #[test]
 fn policy_decides_where_the_guard_applies() {
     use crate::config::types::GitGuard;
+    use crate::runtime::execution::{DiagnosticCode, Effects, ToolStatus};
     let dir = tempfile::tempdir().unwrap();
     let base = Workspace::new(dir.path()).unwrap();
     let root = base.root().to_path_buf();
@@ -198,6 +199,10 @@ fn policy_decides_where_the_guard_applies() {
     let refusal = guard(&base.with_shared_checkout(true), "git stash", &root).unwrap();
     assert!(refusal.is_error);
     assert_eq!(ToolStatus::from_output(&refusal), ToolStatus::Blocked);
+    assert_eq!(refusal.execution.effects, Effects::None);
+    let diagnostic = refusal.execution.diagnostic.unwrap();
+    assert_eq!(diagnostic.code, DiagnosticCode::PermissionDenied);
+    assert_eq!(diagnostic.source.as_deref(), Some("git_guard"));
 }
 
 #[test]

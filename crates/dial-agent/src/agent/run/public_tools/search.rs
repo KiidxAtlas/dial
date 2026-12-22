@@ -40,7 +40,7 @@ pub(super) fn action_source(route: &Route, source: &Value) -> Option<Value> {
             .is_none()
         {
             let description = match route.action {
-                "paths" => "List glob-matching paths; the footer gives coverage and next_cursor.",
+                "paths" => "Find files by glob; the footer gives coverage and next_cursor.",
                 "text" => {
                     "Search literal text or Rust regex; the footer gives coverage and next_cursor."
                 }
@@ -54,7 +54,7 @@ pub(super) fn action_source(route: &Route, source: &Value) -> Option<Value> {
     }
     let mut schema = crate::tools::edit::ast::search_schema();
     schema["function"]["description"] = json!(
-        "Find code by syntax with ast-grep. Use $VAR for one node or $$$ARGS for a sequence. Returns captures and source observations."
+        "Find code by syntax with ast-grep, when structure matters and a regex would match too much or too little. Use $VAR for one node or $$$ARGS for a sequence. Returns captures and their source."
     );
     let grep_properties = &source["function"]["parameters"]["properties"];
     let properties = &mut schema["function"]["parameters"]["properties"];

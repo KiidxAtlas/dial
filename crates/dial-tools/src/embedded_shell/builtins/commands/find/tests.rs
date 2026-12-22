@@ -48,28 +48,11 @@ fn plan_rejects_malformed_expressions() {
         &["-name"],
         &["-bogus"],
         &["!", "-name", "x"],
-    ];
-    for case in cases {
-        assert!(Plan::parse(&args(case)).is_err(), "args {case:?}");
-    }
-}
-
-#[test]
-fn plan_rejects_repeated_tests_instead_of_overwriting_them() {
-    let cases: &[&[&str]] = &[
+        // A repeated test is refused, not overwritten.
         &["-name", "*.rs", "-name", "*.md"],
         &["-type", "f", "-type", "d"],
         &["-maxdepth", "1", "-maxdepth", "2"],
-    ];
-    for case in cases {
-        assert!(Plan::parse(&args(case)).is_err(), "args {case:?}");
-    }
-}
-
-#[test]
-fn plan_rejects_tests_after_actions() {
-    // Tests apply to every match, so a test that follows an action would be misapplied.
-    let cases: &[&[&str]] = &[
+        // Tests apply to every match, so a test that follows an action would be misapplied.
         &["-print", "-name", "x"],
         &["-exec", "true", ";", "-type", "f"],
     ];

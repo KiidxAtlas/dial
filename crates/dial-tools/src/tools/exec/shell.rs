@@ -4,6 +4,9 @@ use super::sandbox::inherit_allowed_env;
 #[cfg(not(windows))]
 use super::sandbox::{Policy, Sandbox};
 use crate::config::types::ShellBackend;
+use crate::runtime::execution::{
+    Completeness, Effects, OutputIntegrity, ProcessOutcome, ShellLaunch, ShellStdin, ToolStatus,
+};
 use crate::tools::{ToolOutput, Workspace, opt_bool, opt_u64, req_str};
 use crate::workspace_copy::SCRATCH_DIR;
 use anyhow::Result;
@@ -15,8 +18,7 @@ use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 pub mod session;
-pub(in crate::tools) mod worker;
-use session::{SessionClaim, admit, read_published};
+use session::{SessionClaim, admit};
 
 const DEFAULT_BASH_TIMEOUT_SECS: u64 = 300;
 
@@ -335,7 +337,11 @@ fn interpreter_guidance_for(ws: &Workspace, path: Option<&std::ffi::OsStr>) -> S
 struct DirectoryEntries {
     /// Levels walked; the later snapshot uses the same depth so the two compare like for like.
     depth: usize,
-    entries: std::collections::BTreeMap<std::path::PathBuf, Option<u64>>,
+    /// Size and modification time, for the directory's own files only.
+    entries: std::collections::BTreeMap<
+        std::path::PathBuf,
+        Option<(u64, Option<std::time::SystemTime>)>,
+    >,
 }
 
 /// Levels below the working directory whose new entries are reported.
@@ -367,14 +373,14 @@ fn entries_to_depth(dir: &Path, max_depth: usize) -> Option<DirectoryEntries> {
                 continue;
             }
             let kind = entry.file_type().ok();
-            // Only top-level entries are checked for size shrinkage in `created_entries_note`;
+            // Only top-level entries are compared for changes in `created_entries_note`;
             // skip per-file `stat` syscalls at deeper levels.
             let size = (depth == 1)
                 .then_some(kind)
                 .flatten()
                 .filter(|kind| kind.is_file())
                 .and_then(|_| entry.metadata().ok())
-                .map(|meta| meta.len());
+                .map(|meta| (meta.len(), meta.modified().ok()));
             let path = relative.join(&name);
             if depth < max_depth
                 && kind.is_some_and(|kind| kind.is_dir())
@@ -408,8 +414,74 @@ const UNWALKED_DIRS: &[&str] = &[
     ".pytest_cache",
 ];
 
+const PREVIEW_FILES: usize = 2;
+const PREVIEW_LINES: usize = 3;
+const PREVIEW_CHARS: usize = 160;
+/// Larger files are not read for a preview.
+const PREVIEW_READ: u64 = 64 * 1024;
+
+/// ` (12 bytes)` for a regular file, ` (3 entries)` for a directory, otherwise nothing.
+fn entry_size(path: &Path) -> String {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => format!(" ({} bytes)", metadata.len()),
+        Ok(metadata) if metadata.is_dir() => {
+            fs::read_dir(path).map_or(String::new(), |entries| match entries.take(100).count() {
+                100 => " (100 or more entries)".to_owned(),
+                1 => " (1 entry)".to_owned(),
+                count => format!(" ({count} entries)"),
+            })
+        }
+        _ => String::new(),
+    }
+}
+
+/// The first lines of a small text file as one quoted line, so file content cannot pass for a
+/// notice. Files that are private by name, location, mode or content are never previewed.
+fn file_preview(ws: &Workspace, path: &Path) -> Option<String> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > PREVIEW_READ {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 == 0 {
+            return None;
+        }
+    }
+    // Judge the path inside the workspace: a parent such as `/private/tmp` is not a secret.
+    let resolved = ws.resolve_read(path.to_str()?).ok()?;
+    if crate::tools::code::navigation::sensitive_path(&ws.rel(&resolved).replace('\\', "/")) {
+        return None;
+    }
+    let text = fs::read_to_string(&resolved).ok()?;
+    if text.contains('\0')
+        || matches!(
+            crate::storage::redact::redact_text(&text),
+            std::borrow::Cow::Owned(_)
+        )
+    {
+        return None;
+    }
+    let head: String = text
+        .split_inclusive('\n')
+        .take(PREVIEW_LINES)
+        .flat_map(str::chars)
+        .take(PREVIEW_CHARS)
+        .collect();
+    let more = if head.len() < text.len() { " ..." } else { "" };
+    Some(format!("{}{more}", Value::from(head)))
+}
+
 /// Bounded directory deltas are observations, never proof that removal was unintended.
-fn created_entries_note(before: Option<&DirectoryEntries>, dir: &Path) -> Option<String> {
+/// `detail` also names rewritten files and shows the first lines of small text files. Checks go
+/// without it: their output is read for failures and compared between runs.
+fn created_entries_note(
+    ws: &Workspace,
+    before: Option<&DirectoryEntries>,
+    dir: &Path,
+    detail: bool,
+) -> Option<String> {
     let (before, after) = (
         &before?.entries,
         entries_to_depth(dir, before?.depth)?.entries,
@@ -431,29 +503,55 @@ fn created_entries_note(before: Option<&DirectoryEntries>, dir: &Path) -> Option
         .filter(|(path, _)| path.components().count() == 1)
         .filter_map(|(name, size)| match after.get(name) {
             None => Some(format!("{} disappeared", name.to_string_lossy())),
-            Some(Some(now)) if size.is_some_and(|old| *now < old) => Some(format!(
+            Some(Some((now, _))) if size.is_some_and(|(old, _)| *now < old) => Some(format!(
                 "{} shrank from {} to {now} bytes",
                 name.to_string_lossy(),
-                size.unwrap_or(0)
+                size.map_or(0, |(old, _)| old)
             )),
             _ => None,
         })
         .collect();
-    let mut note = String::new();
-    if !created.is_empty() {
-        let shown = created
+    let changed: Vec<_> = before
+        .iter()
+        .filter_map(|(path, old)| {
+            let (old, now) = ((*old)?, (*after.get(path)?)?);
+            (old != now && now.0 >= old.0).then(|| path.to_string_lossy().replace('\\', "/"))
+        })
+        .collect();
+    let described = |names: &[String]| {
+        let shown = names
             .iter()
             .take(10)
-            .cloned()
+            .map(|name| format!("{name}{}", entry_size(&dir.join(name))))
             .collect::<Vec<_>>()
             .join(", ");
-        let more = created.len().saturating_sub(10);
-        let suffix = if more > 0 {
-            format!(" and {more} more")
-        } else {
-            String::new()
-        };
-        note.push_str(&format!("[new in the working directory: {shown}{suffix}; remove scratch outputs the task does not want]\n"));
+        match names.len().saturating_sub(10) {
+            0 => shown,
+            more => format!("{shown} and {more} more"),
+        }
+    };
+    let mut note = String::new();
+    if !created.is_empty() {
+        note.push_str(&format!(
+            "[new in the working directory: {}; remove scratch outputs the task does not want]\n",
+            described(&created)
+        ));
+    }
+    if detail && !changed.is_empty() {
+        note.push_str(&format!(
+            "[changed in the working directory: {}]\n",
+            described(&changed)
+        ));
+    }
+    if detail {
+        for (name, text) in created
+            .iter()
+            .chain(&changed)
+            .filter_map(|name| Some((name, file_preview(ws, &dir.join(name))?)))
+            .take(PREVIEW_FILES)
+        {
+            note.push_str(&format!("[{name} starts: {text}]\n"));
+        }
     }
     if !lost.is_empty() {
         // A copy exists only when input preservation retained one; that path adds its own
@@ -471,6 +569,8 @@ pub(crate) fn release_process(group: ProcessGroup) -> Child {
 /// A foreground process and its output stream, transferred intact to the managed background owner.
 #[doc(hidden)]
 pub struct ForegroundJob {
+    schedule: Option<super::schedule::Run>,
+    pub(crate) instance: u64,
     pub(crate) workspace: Workspace,
     pub(crate) command: String,
     pub(crate) cwd: std::path::PathBuf,
@@ -479,6 +579,7 @@ pub struct ForegroundJob {
     /// Output already read before adoption, so the adopted job keeps it.
     pub(crate) captured: Vec<u8>,
     pub(crate) captured_total: u64,
+    pub(super) index: super::output_index::Index,
     /// Complete-output artifact already being written before adoption.
     pub(crate) spool: Option<crate::storage::artifact::ArtifactSpool>,
     pub(crate) artifact_error: Option<String>,
@@ -650,12 +751,15 @@ fn may_adopt(cancelled: bool, due: bool) -> bool {
 
 /// The parts of a [`ForegroundJob`] that an adopter takes over; the job itself is not dropped.
 pub(crate) struct ForegroundParts {
+    pub(super) schedule: Option<super::schedule::Run>,
+    pub(crate) instance: u64,
     pub(crate) workspace: Workspace,
     pub(crate) command: String,
     pub(crate) child: Child,
     pub(crate) reader: io::PipeReader,
     pub(crate) captured: Vec<u8>,
     pub(crate) captured_total: u64,
+    pub(super) index: super::output_index::Index,
     pub(crate) spool: Option<crate::storage::artifact::ArtifactSpool>,
     pub(crate) artifact_error: Option<String>,
     pub(crate) session: Option<SessionClaim>,
@@ -673,12 +777,15 @@ impl ForegroundJob {
         // no fallible calls intervene, and the child's kill/reap obligation transfers with it.
         unsafe {
             ForegroundParts {
+                schedule: std::ptr::read(&job.schedule),
+                instance: job.instance,
                 workspace: std::ptr::read(&job.workspace),
                 command: std::ptr::read(&job.command),
                 child: std::ptr::read(&job.child),
                 reader: std::ptr::read(&job.reader),
                 captured: std::ptr::read(&job.captured),
                 captured_total: job.captured_total,
+                index: std::ptr::read(&job.index),
                 spool: std::ptr::read(&job.spool),
                 artifact_error: std::ptr::read(&job.artifact_error),
                 session: std::ptr::read(&job.session),
@@ -705,6 +812,7 @@ struct Capture {
     tail: Vec<u8>,
     total: usize,
     newlines: usize,
+    index: super::output_index::Index,
     diagnostics: crate::tools::code::diagnostics::Collector,
 }
 
@@ -715,6 +823,7 @@ impl Capture {
             tail: Vec::new(),
             total: 0,
             newlines: 0,
+            index: Default::default(),
             diagnostics: crate::tools::code::diagnostics::Collector::new(BASH_DIAGNOSTICS),
         }
     }
@@ -727,6 +836,7 @@ impl Capture {
     }
 
     fn push(&mut self, mut chunk: &[u8]) {
+        self.index.feed(chunk);
         self.total += chunk.len();
         self.newlines += chunk.iter().filter(|byte| **byte == b'\n').count();
         if self.head.len() < BASH_HEAD {
@@ -829,65 +939,108 @@ pub(in crate::tools::exec) fn complete_utf8_prefix(bytes: &[u8]) -> usize {
     }
 }
 
-/// Read what is available without blocking. Returns true at EOF.
-fn drain_pipe(
-    reader: &mut (impl Read + crate::platform::io::Pipe),
-    capture: &mut Capture,
-    spool: &mut Option<crate::storage::artifact::ArtifactSpool>,
-    artifact_error: &mut Option<String>,
-    on_output: &(dyn Fn(&[u8]) + Sync),
-) -> io::Result<bool> {
-    let mut buffer = [0u8; 16 * 1024];
-    // Bounded work per pass so a noisy child cannot starve the deadline check.
-    for _ in 0..16 {
-        match crate::platform::io::read_nonblocking(reader, &mut buffer) {
-            Ok(0) => return Ok(true),
-            Ok(count) => {
-                if let Some(writer) = spool
-                    && let Err(error) = writer.write_all(&buffer[..count])
-                {
-                    *artifact_error = Some(format!("capturing complete output: {error}"));
-                    *spool = None;
-                }
-                capture.push(&buffer[..count]);
-                on_output(&buffer[..count]);
-            }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(false)
+/// The contract of one foreground command.
+#[derive(Clone, Copy)]
+struct Foreground<'a> {
+    ws: &'a Workspace,
+    command: &'a str,
+    cwd: &'a Path,
+    expected_codes: &'a [i32],
+    focus: Option<&'a output_focus::Focus>,
 }
 
-/// After the process (group) is dead, collects what it wrote. A process that escaped may still hold
-/// the pipe, so the wait is bounded by a 300ms grace; missing EOF is reported as a capture error.
-#[allow(clippy::too_many_arguments)]
-fn drain_after_exit<R: Read + crate::platform::io::Pipe>(
-    reader: &mut R,
-    capture: &mut Capture,
-    spool: &mut Option<crate::storage::artifact::ArtifactSpool>,
-    artifact_error: &mut Option<String>,
-    capture_error: &mut Option<String>,
-    eof: &mut bool,
-    waiter: &crate::platform::wake::Waiter,
-    on_output: &(dyn Fn(&[u8]) + Sync),
-    grace_limit: Duration,
-) -> Result<(), String> {
-    let grace = Instant::now();
-    // Probe once more after a wait, even if scheduling used up the grace. Readiness (including EOF)
-    // may already be available; the deadline bounds additional waiting, not this nonblocking probe.
-    while !*eof && capture_error.is_none() {
-        match drain_pipe(reader, capture, spool, artifact_error, on_output) {
-            Ok(closed) => *eof = closed,
-            Err(error) => {
-                *capture_error = Some(format!("reading command output: {error}"));
-                break;
+#[derive(Clone, Copy)]
+enum Interruption {
+    Cancelled,
+    Timeout,
+    Idle(Duration),
+}
+
+/// Output and interruption facts travel together through streaming, cleanup and publication.
+/// An interrupted command can have neither EOF nor a read error.
+struct ForegroundRun {
+    capture: Capture,
+    spool: Option<crate::storage::artifact::ArtifactSpool>,
+    capture_error: Option<String>,
+    artifact_error: Option<String>,
+    eof: bool,
+    interruption: Option<Interruption>,
+}
+
+impl ForegroundRun {
+    fn open(ws: &Workspace) -> Result<Self, String> {
+        let (spool, artifact_error) = command_spool(
+            ws.artifacts().map(|store| store.spool()).transpose(),
+            "creating command output artifact",
+        )?;
+        Ok(Self {
+            capture: Capture::new(),
+            spool,
+            artifact_error,
+            capture_error: None,
+            eof: false,
+            interruption: None,
+        })
+    }
+
+    /// Bounded work per pass so a noisy child cannot starve the deadline check.
+    fn drain(
+        &mut self,
+        reader: &mut (impl Read + crate::platform::io::Pipe),
+        on_output: &(dyn Fn(&[u8]) + Sync),
+    ) {
+        if self.eof || self.capture_error.is_some() {
+            return;
+        }
+        let mut buffer = [0u8; 16 * 1024];
+        for _ in 0..16 {
+            match crate::platform::io::read_nonblocking(reader, &mut buffer) {
+                Ok(0) => {
+                    self.eof = true;
+                    break;
+                }
+                Ok(count) => {
+                    let bytes = &buffer[..count];
+                    if let Some(writer) = &mut self.spool
+                        && let Err(error) = writer.write_all(bytes)
+                    {
+                        self.artifact_error = Some(format!("capturing complete output: {error}"));
+                        self.spool = None;
+                    }
+                    self.capture.push(bytes);
+                    on_output(bytes);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    self.capture_error = Some(format!("reading command output: {error}"));
+                    break;
+                }
             }
         }
-        if !*eof {
+    }
+
+    /// A descendant may hold the pipe after exit. Bound the wait, but always probe
+    /// once more after waking: ready output or EOF can outlive the grace period.
+    fn drain_after_exit(
+        &mut self,
+        reader: &mut (impl Read + crate::platform::io::Pipe),
+        waiter: &crate::platform::wake::Waiter,
+        on_output: &(dyn Fn(&[u8]) + Sync),
+        grace_limit: Duration,
+    ) -> Result<(), String> {
+        let grace = Instant::now();
+        loop {
+            self.drain(reader, on_output);
+            if self.eof || self.capture_error.is_some() {
+                return Ok(());
+            }
             if grace.elapsed() >= grace_limit {
-                break;
+                self.capture_error = Some(format!(
+                    "pipe did not reach EOF within the {}ms cleanup grace; output may be incomplete",
+                    grace_limit.as_millis(),
+                ));
+                return Ok(());
             }
             waiter
                 .wait(
@@ -898,13 +1051,6 @@ fn drain_after_exit<R: Read + crate::platform::io::Pipe>(
                 .map_err(|e| format!("waiting for command output: {e}"))?;
         }
     }
-    if !*eof && capture_error.is_none() {
-        *capture_error = Some(format!(
-            "pipe did not reach EOF within the {}ms cleanup grace; output may be incomplete",
-            grace_limit.as_millis(),
-        ));
-    }
-    Ok(())
 }
 
 /// The captured stream as result text: `(no output)` when empty, always newline-terminated.
@@ -924,6 +1070,25 @@ fn failure_source_pointer(cwd: &Path, text: &str) -> Option<Value> {
         cwd,
         &super::minimizer::clean_terminal(text),
     )
+}
+
+/// Recover only the missing innermost frame from the submitted script, never from disk.
+fn python_stdin_hint(command: &str, output: &str) -> Option<String> {
+    use crate::tools::code::diagnostics::{first_error_location, shorten};
+
+    let (_, traceback) = output.rsplit_once("Traceback (most recent call last):")?;
+    let body = saved_script::python_body(command)?;
+    let ("<stdin>", number, _) = first_error_location(traceback)? else {
+        return None;
+    };
+    let source = body.lines().nth(number - 1)?.trim();
+    if source.is_empty()
+        || source.contains(char::is_control)
+        || traceback.lines().any(|line| line.trim() == source)
+    {
+        return None;
+    }
+    Some(format!("[<stdin>:{number}] {}\n", shorten(source)))
 }
 
 /// Recognize a scratch path in an actual diagnostic, not just `/tmp` and an errno.
@@ -994,8 +1159,7 @@ fn output_integrity(
     artifact: Option<String>,
     complete: bool,
     minimized: bool,
-) -> crate::runtime::execution::OutputIntegrity {
-    use crate::runtime::execution::{Completeness, OutputIntegrity};
+) -> OutputIntegrity {
     let retained = if artifact.is_some() {
         original.saturating_sub(elided.unwrap_or(0))
     } else {
@@ -1027,12 +1191,7 @@ fn output_integrity(
 
 /// Drop only the generated trailer, never a lookalike printed by the command.
 /// The raw artifact stays available through the structured integrity record.
-fn omit_inline_link(
-    text: &mut String,
-    notes_start: usize,
-    integrity: &crate::runtime::execution::OutputIntegrity,
-) {
-    use crate::runtime::execution::Completeness;
+fn omit_inline_link(text: &mut String, notes_start: usize, integrity: &OutputIntegrity) {
     if integrity.capture == Completeness::Complete
         && integrity.retention == Completeness::Complete
         && integrity.presentation == Completeness::Complete
@@ -1077,9 +1236,11 @@ pub(super) fn command_spool(
 
 /// Finishes the artifact spool and appends the `[complete|partial output: uri]` block plus any
 /// capture/artifact error lines. A failed spool finish becomes the artifact error.
+/// A stop before EOF leaves capture incomplete even without a read error.
 fn append_output_notes(
     text: &mut String,
     spool: Option<crate::storage::artifact::ArtifactSpool>,
+    complete_capture: bool,
     capture_error: &Option<String>,
     artifact_error: &mut Option<String>,
 ) -> Option<String> {
@@ -1088,7 +1249,7 @@ fn append_output_notes(
         let elided = spool.elided_bytes();
         match spool.finish() {
             Ok(uri) => {
-                let completeness = if capture_error.is_some() || elided > 0 {
+                let completeness = if !complete_capture || elided > 0 {
                     "partial"
                 } else {
                     "complete"
@@ -1110,6 +1271,240 @@ fn append_output_notes(
         ));
     }
     artifact
+}
+
+/// Publish launch and termination facts together after the backend has stopped the command.
+/// A reaped timeout is a known failure; cancellation or incomplete cleanup stays uncertain.
+fn finish_foreground(
+    mut output: ToolOutput,
+    mut process: ProcessOutcome,
+    integrity: OutputIntegrity,
+    uncertain: bool,
+) -> ToolOutput {
+    process.output_complete &= integrity.retention == Completeness::Complete;
+    if process.cancelled {
+        output = super::execution::stopped(output, "shell", ToolStatus::Aborted);
+    } else if process.timed_out {
+        output = super::execution::stopped(output, "shell", ToolStatus::Timeout);
+    }
+    if process.cancelled || uncertain {
+        output = output.with_effects(Effects::Unknown);
+    }
+    output
+        .with_process(process)
+        .with_output_integrity(integrity)
+        .with_shell_launch(ShellLaunch {
+            stdin: ShellStdin::Eof,
+            terminal_allocated: false,
+            job: None,
+        })
+}
+
+/// What a backend knows once its command stops. Backends word their own cleanup, so the
+/// shared result code never needs to ask which one ran.
+#[derive(Default)]
+struct BackendExit<'a> {
+    /// `None` when the backend has no authoritative code, such as an interrupted script.
+    exit_code: Option<i32>,
+    signal: Option<i32>,
+    /// How the command was stopped; empty when it ended by itself.
+    stop_note: String,
+    /// Observations placed directly after the exit status.
+    exit_note: String,
+    /// Observation placed after everything else.
+    closing_note: Option<String>,
+    diagnostics: Option<LaunchDiagnostics>,
+    /// The backend could not establish that everything it started has stopped.
+    uncertain: bool,
+    /// Filter clipped output from the saved artifact and lead a failure with a digest.
+    digest_clipped: bool,
+    session: Option<session::ForegroundSession<'a>>,
+}
+
+fn child_stop_note(stop: Option<Interruption>, timeout_secs: u64) -> String {
+    match stop {
+        None => String::new(),
+        Some(Interruption::Cancelled) => "[cancelled; process group killed]\n".into(),
+        Some(Interruption::Idle(idle)) => format!(
+            "[no output for {}s; process group killed by idle_timeout]\n[idle_timeout stops a command that was silent for the full limit; for long quiet work use jobs.start if offered, or raise idle_timeout]\n",
+            idle.as_secs()
+        ),
+        Some(Interruption::Timeout) => format!(
+            "[timed out after {timeout_secs}s; process group killed]\n[foreground commands do not survive this timeout; reuse an existing service or use jobs.start if offered, then wait for readiness before browsing]\n"
+        ),
+    }
+}
+
+impl ForegroundRun {
+    fn finish(self, call: Foreground<'_>, exit: BackendExit<'_>) -> ToolOutput {
+        let Foreground {
+            ws,
+            command,
+            cwd,
+            focus,
+            ..
+        } = call;
+        let Self {
+            capture,
+            spool,
+            capture_error,
+            mut artifact_error,
+            eof,
+            interruption,
+        } = self;
+        let original = capture.total as u64;
+        let inline_retained = (capture.head.len() + capture.tail.len().min(BASH_TAIL)) as u64;
+        let elided = spool.as_ref().map(|spool| spool.elided_bytes());
+        let mut capture = capture;
+        let index = std::mem::take(&mut capture.index).finish(eof);
+        let mut text = captured_text(capture);
+        let body_len = text.len();
+        let interrupted = interruption.is_some();
+        let cancelled = matches!(interruption, Some(Interruption::Cancelled));
+        let BackendExit {
+            exit_code,
+            signal,
+            stop_note,
+            exit_note,
+            closing_note,
+            diagnostics,
+            uncertain,
+            digest_clipped,
+            mut session,
+        } = exit;
+        text.push_str(&stop_note);
+        if !interrupted {
+            if let Some(code) = exit_code {
+                append_exit_note(&mut text, command, code, call.expected_codes);
+            } else if let Some(signal) = signal {
+                text.push_str(&format!("[terminated by signal {signal}]\n"));
+            }
+        }
+        text.push_str(&exit_note);
+        let success =
+            !interrupted && exit_code.is_some_and(|code| call.expected_codes.contains(&code));
+        let notes_start = text.len();
+        let complete_capture = eof && capture_error.is_none();
+        let artifact = append_output_notes(
+            &mut text,
+            spool,
+            complete_capture,
+            &capture_error,
+            &mut artifact_error,
+        );
+        let successful_zero = success && exit_code == Some(0) && !uncertain;
+        let has_failure_source = !interrupted && !success && exit_code.is_some();
+        // All backends use the full raw output for focus and hidden failure locations.
+        let full = if complete_capture
+            && elided == Some(0)
+            && (((digest_clipped || has_failure_source) && original != inline_retained)
+                || (focus.is_some() && successful_zero))
+        {
+            read_full_output(ws, artifact.as_deref())
+        } else {
+            None
+        };
+        let raw_body = full.as_deref().unwrap_or(&text[..body_len]);
+        let failure_source = if has_failure_source {
+            failure_source_pointer(cwd, raw_body)
+        } else {
+            None
+        };
+        if has_failure_source && exit_code != Some(0) && !uncertain && complete_capture {
+            let source = python_stdin_hint(command, raw_body);
+            if let Some(hint) = scratch_write_hint(ws.root(), raw_body) {
+                text.push_str(hint);
+                text.push('\n');
+            }
+            if let Some(source) = source {
+                text.push_str(&source);
+            }
+        }
+        let state_error = if let Some(session) = &mut session
+            && let Err(error) =
+                session.publish(ws, !interrupted && capture_error.is_none(), &mut text)
+        {
+            text.push_str(&format!("[shell state invalidated: {error}]\n"));
+            true
+        } else {
+            false
+        };
+        let successful_zero = successful_zero && !state_error;
+        let minimized = if let Some(focus) = focus {
+            let source = if !successful_zero {
+                Err("the command did not settle successfully with exit 0")
+            } else {
+                full.as_deref()
+                    .ok_or("no complete readable raw artifact within 4 MiB")
+            };
+            focus.apply(command, body_len, &mut text, source)
+        } else {
+            let raw = full.as_deref().filter(|_| digest_clipped);
+            minimize_body(
+                ws,
+                command,
+                body_len,
+                &mut text,
+                complete_capture && (original == inline_retained || raw.is_some()),
+                raw,
+            )
+        };
+        if digest_clipped
+            && !success
+            && !interrupted
+            && let Some(digest) =
+                super::minimizer::failure_digest(command, full.as_deref().unwrap_or(&text), &text)
+        {
+            text.insert_str(
+                0,
+                &format!("[failure digest: failing tests and first errors; the output follows]\n{digest}[end of digest]\n"),
+            );
+        }
+        let integrity = output_integrity(
+            original,
+            inline_retained,
+            elided,
+            artifact,
+            complete_capture,
+            minimized,
+        );
+        if successful_zero {
+            omit_inline_link(&mut text, notes_start, &integrity);
+        }
+        if let Some(note) = closing_note {
+            text.push_str(&note);
+        }
+        let mut output = ToolOutput {
+            execution: Default::default(),
+            data: diagnostics.map(|diagnostics| diagnostics.data()),
+            text,
+            is_error: !success
+                || capture_error.is_some()
+                || artifact_error.is_some()
+                || uncertain
+                || state_error,
+        };
+        crate::tools::code::diagnostics::attach_failure_source(&mut output, failure_source);
+        if has_failure_source && !uncertain && complete_capture {
+            index.guide(ws, command, &mut output);
+        }
+        index.attach(
+            &mut output,
+            digest_clipped
+                && has_failure_source
+                && elided == Some(0)
+                && integrity.artifact.is_some(),
+        );
+        let process = ProcessOutcome {
+            started: true,
+            exit_code,
+            signal,
+            timed_out: interrupted && !cancelled,
+            cancelled,
+            output_complete: complete_capture && artifact_error.is_none(),
+        };
+        finish_foreground(output, process, integrity, uncertain)
+    }
 }
 
 fn read_full_output(ws: &Workspace, artifact: Option<&str>) -> Option<String> {
@@ -1758,8 +2153,36 @@ fn run_bash(
     let timeout_secs = effective_timeout(requested_timeout, timeout_secs);
     let idle_timeout = idle_timeout_secs(args, asynchronous, session.is_some(), timeout_secs)?;
 
+    let ticket = if session.is_none() && start_marker.is_none() {
+        super::schedule::Ticket::reserve(ws, &cwd, &command)
+    } else {
+        None
+    };
+    // Ordering is advisory: an explicit background request starts at once and only keeps its place,
+    // and a foreground command stops queueing at the point it would have moved to the background.
+    if let Some(ticket) = &ticket
+        && !asynchronous
+        && !ticket.ready()
+    {
+        let queued = Instant::now();
+        let limit = Duration::from_secs(
+            [timeout_secs, auto_background_secs, 60]
+                .into_iter()
+                .filter(|secs| *secs > 0)
+                .min()
+                .unwrap_or(60),
+        );
+        ticket.wait(|| {
+            cancel.load(Ordering::Acquire)
+                || crate::tools::exec::signals::steering_requested()
+                || queued.elapsed() >= limit
+        });
+    }
     if cancel.load(Ordering::Acquire) {
-        return Ok(ToolOutput::err("[cancelled before command started]\n"));
+        return Ok(super::execution::cancelled(
+            "shell",
+            "[cancelled before command started]\n",
+        ));
     }
     let command_observations = if !asynchronous {
         Some(ws.snapshot_command_observations(&cwd, &command))
@@ -1777,53 +2200,13 @@ fn run_bash(
     } else {
         command
     };
-    // Background requests need a child process, so they take the child-host path below.
-    if !asynchronous
-        && session.is_none()
-        && idle_timeout.is_none()
-        && runner_for(ws)? == Runner::InProcess
-    {
-        let result = inprocess::run(
-            ws,
-            &command,
-            &cwd,
-            timeout_secs,
-            expected_codes,
-            on_output,
-            cancel,
-            focus,
-        );
-        if let Some(snapshot) = &command_observations {
-            ws.acknowledge_command_observations(snapshot);
-        }
-        return result;
-    }
-    // Steering and deadline hand-offs transfer an entire child process and its pipes.
-    // Sandboxed commands also need a per-call process group to reap descendants.
-    if !asynchronous
-        && ws.unsandboxed
-        && !command.contains('&')
-        && (must_stay_foreground || (auto_background_secs == 0 && !on_adopt.available()))
-        && session.is_none()
-        && idle_timeout.is_none()
-        && runner_for(ws)? == Runner::Embedded
-        && std::env::var_os("DIAL_NO_SHELL_WORKER").is_none()
-    {
-        let result = worker::run(
-            ws,
-            &command,
-            &cwd,
-            timeout_secs,
-            expected_codes,
-            on_output,
-            cancel,
-            focus,
-        );
-        if let Some(snapshot) = &command_observations {
-            ws.acknowledge_command_observations(snapshot);
-        }
-        return result;
-    }
+    let call = Foreground {
+        ws,
+        command: &command,
+        cwd: &cwd,
+        expected_codes,
+        focus,
+    };
     if asynchronous && !on_adopt.available() {
         return Err(
             "cannot run command in background: background job slots are unavailable or disabled; wait for or kill an existing job first".into(),
@@ -1834,16 +2217,15 @@ fn run_bash(
     } else {
         directory_entries(&cwd)
     };
-    let (mut spool, mut artifact_error) = command_spool(
-        ws.artifacts().map(|store| store.spool()).transpose(),
-        "creating command output artifact",
-    )?;
+    let schedule = (session.is_none() && start_marker.is_none())
+        .then(|| (ticket, super::schedule::Timing::new(ws, &cwd, &command)));
+    let mut run = ForegroundRun::open(ws)?;
     let ShellCommand {
         mut spawn,
         diagnostics,
     } = shell_command_with_state(
         ws,
-        ShellInput::Script(&command),
+        &command,
         &cwd,
         None,
         exchange.as_ref().map(|exchange| exchange.path()),
@@ -1871,18 +2253,13 @@ fn run_bash(
     drop(spawn);
 
     let mut group = ProcessGroup::new(child);
+    let instance = super::execution::next_instance();
     crate::platform::io::set_nonblocking(&reader)
         .map_err(|e| format!("configuring output pipe: {e}"))?;
 
     let timeout = Duration::from_secs(timeout_secs);
     let started = Instant::now();
     let mut last_output = started;
-    let mut capture = Capture::new();
-    let mut capture_error = None;
-    let mut eof = false;
-    let mut timed_out = false;
-    let mut idle_killed = false;
-    let mut cancelled = false;
     let auto_background = Duration::from_secs(auto_background_secs);
     let requested = requested_timeout
         .filter(|secs| *secs > 0)
@@ -1920,6 +2297,12 @@ fn run_bash(
         } else if may_adopt(cancel_now, adoption_wanted) {
             crate::platform::io::set_blocking(&reader)
                 .map_err(|e| format!("restoring adopted output pipe mode: {e}"))?;
+            let ForegroundRun {
+                capture,
+                spool,
+                artifact_error,
+                ..
+            } = run;
             let mut captured = capture.retained();
             if captured.len() < capture.total {
                 // Only a contiguous suffix can be placed in bg's offset-addressed ring.
@@ -1927,6 +2310,8 @@ fn run_bash(
             }
             let so_far = output_tail(&captured);
             let job = ForegroundJob {
+                schedule,
+                instance,
                 workspace: ws.clone(),
                 command: command.clone(),
                 cwd: cwd.clone(),
@@ -1934,7 +2319,8 @@ fn run_bash(
                 reader,
                 captured,
                 captured_total: capture.total as u64,
-                spool: spool.take(),
+                index: capture.index,
+                spool,
                 artifact_error: artifact_error.clone(),
                 session: session
                     .zip(exchange)
@@ -1972,6 +2358,7 @@ fn run_bash(
                 }
                 // Structured so the controller can follow the job without parsing this prose.
                 output.data = Some(serde_json::json!({"background_job": id}));
+                let output = super::execution::with_instance(output, instance);
                 output.with_shell_launch(crate::runtime::execution::ShellLaunch {
                     stdin: crate::runtime::execution::ShellStdin::Eof,
                     terminal_allocated: false,
@@ -1980,29 +2367,16 @@ fn run_bash(
             });
         }
         if cancel_now {
-            cancelled = true;
+            run.interruption = Some(Interruption::Cancelled);
             break;
         }
-        if !eof {
-            let before = capture.total;
-            match drain_pipe(
-                &mut reader,
-                &mut capture,
-                &mut spool,
-                &mut artifact_error,
-                on_output,
-            ) {
-                Ok(closed) => {
-                    eof = closed;
-                    if capture.total != before {
-                        last_output = Instant::now();
-                    }
-                }
-                Err(error) => {
-                    capture_error = Some(format!("reading command output: {error}"));
-                    break;
-                }
-            }
+        let before = run.capture.total;
+        run.drain(&mut reader, on_output);
+        if run.capture_error.is_some() {
+            break;
+        }
+        if run.capture.total != before {
+            last_output = Instant::now();
         }
         if group
             .exited()
@@ -2022,14 +2396,15 @@ fn run_bash(
             }
         }
         if timeout_kills(timeout, started.elapsed(), adopt_after) {
-            timed_out = true;
+            run.interruption = Some(Interruption::Timeout);
             break;
         }
         // Opt-in silence limit: only output (not elapsed wall time) resets it, and the wall deadline
         // above still bounds the command. A quiet command shorter than the limit is never touched.
-        if idle_timeout.is_some_and(|idle| last_output.elapsed() >= idle) {
-            timed_out = true;
-            idle_killed = true;
+        if let Some(idle) = idle_timeout
+            && last_output.elapsed() >= idle
+        {
+            run.interruption = Some(Interruption::Idle(idle));
             break;
         }
         // Block until output arrives, the leader exits, a cancel is signalled, or a deadline
@@ -2043,194 +2418,50 @@ fn run_bash(
         }
         let limit = Some(limit.map_or(slice, |l| l.min(slice)));
         waiter
-            .wait((!eof).then_some(&reader), Some(group.child()), limit)
+            .wait((!run.eof).then_some(&reader), Some(group.child()), limit)
             .map_err(|e| format!("waiting for command output: {e}"))?;
     }
     group.terminate();
     let status = group.wait().map_err(|e| format!("reaping command: {e}"))?;
+    if let Some((_, timing)) = schedule
+        && status.success()
+        && run.interruption.is_none()
+    {
+        timing.record();
+    }
     // Everything in the group is dead; collect what it wrote.
-    drain_after_exit(
-        &mut reader,
-        &mut capture,
-        &mut spool,
-        &mut artifact_error,
-        &mut capture_error,
-        &mut eof,
-        &waiter,
-        on_output,
-        Duration::from_millis(300),
-    )?;
+    run.drain_after_exit(&mut reader, &waiter, on_output, Duration::from_millis(300))?;
     if let Some(snapshot) = &command_observations {
         ws.acknowledge_command_observations(snapshot);
     }
 
-    use crate::runtime::execution::Completeness;
-    let original = capture.total as u64;
-    let inline_retained = (capture.head.len() + capture.tail.len().min(BASH_TAIL)) as u64;
-    let elided = spool.as_ref().map(|spool| spool.elided_bytes());
-    let mut text = captured_text(capture);
-    let body_len = text.len();
-    let success = status
-        .code()
-        .is_some_and(|code| expected_codes.contains(&code))
-        && !timed_out
-        && !cancelled;
-    if cancelled {
-        text.push_str("[cancelled; process group killed]\n");
-    } else if idle_killed {
-        text.push_str(&format!(
-            "[no output for {}s; process group killed by idle_timeout]\n",
-            idle_timeout.map_or(0, |idle| idle.as_secs())
-        ));
-        text.push_str("[idle_timeout stops a command that was silent for the full limit; for long quiet work use jobs.start if offered, or raise idle_timeout]\n");
-    } else if timed_out {
-        text.push_str(&format!(
-            "[timed out after {timeout_secs}s; process group killed]\n"
-        ));
-        text.push_str("[foreground commands do not survive this timeout; reuse an existing service or use jobs.start if offered, then wait for readiness before browsing]\n");
-    } else if let Some(code) = status.code() {
-        append_exit_note(&mut text, &command, code, expected_codes);
-    } else if let Some(signal) = crate::platform::process::exit_signal(&status) {
-        text.push_str(&format!("[terminated by signal {signal}]\n"));
-    }
-    text.push_str(&stall_notes);
-    let artifact = append_output_notes(&mut text, spool, &capture_error, &mut artifact_error);
-    let complete_capture = eof && capture_error.is_none();
-    // When the inline body was cut, use the complete artifact if it fits the filter budget.
-    // Explicit focus always reads the raw artifact, never a lossy view with synthetic notes.
-    let full = if complete_capture
-        && elided == Some(0)
-        && (original != inline_retained || (focus.is_some() && success && status.code() == Some(0)))
-    {
-        read_full_output(ws, artifact.as_deref())
-    } else {
-        None
+    let session = match (session, sessions.as_mut(), exchange.as_ref()) {
+        (Some(name), Some(sessions), Some(exchange)) => Some(session::ForegroundSession {
+            name,
+            sessions,
+            exchange,
+        }),
+        _ => None,
     };
-    let failure_source = if !success && !cancelled && !timed_out && status.code().is_some() {
-        failure_source_pointer(&cwd, full.as_deref().unwrap_or(&text[..body_len]))
-    } else {
-        None
-    };
-    if !success
-        && !cancelled
-        && !timed_out
-        && status.code().is_some_and(|code| code != 0)
-        && complete_capture
-        && let Some(hint) =
-            scratch_write_hint(ws.root(), full.as_deref().unwrap_or(&text[..body_len]))
-    {
-        text.push_str(hint);
-        text.push('\n');
-    }
-    let mut state_error = None;
-    if let (Some(name), Some(sessions), Some(exchange)) =
-        (session, sessions.as_mut(), exchange.as_ref())
-    {
-        sessions.remove(name);
-        if !cancelled && !timed_out && capture_error.is_none() {
-            match read_published(ws, exchange) {
-                Ok(state) => {
-                    sessions.insert(name.to_owned(), state);
-                }
-                Err(error) => {
-                    text.push_str(&format!("[shell state invalidated: {error}]\n"));
-                    state_error = Some(error);
-                }
-            }
-        } else {
-            text.push_str("[shell state invalidated by incomplete execution]\n");
-        }
-    }
-    let minimized = if let Some(focus) = focus {
-        let source = if !success || status.code() != Some(0) || state_error.is_some() {
-            Err("the command did not settle successfully with exit 0")
-        } else {
-            full.as_deref()
-                .ok_or("no complete readable raw artifact within 4 MiB")
-        };
-        focus.apply(&command, body_len, &mut text, source)
-    } else {
-        minimize_body(
-            ws,
-            &command,
-            body_len,
-            &mut text,
-            complete_capture && (original == inline_retained || full.is_some()),
-            full.as_deref(),
-        )
-    };
-    // Output shown in full inline needs no pointer to the same bytes; the artifact URI stays in
-    // the structured output integrity record. Truncated or filtered output keeps the link.
-    if !minimized
-        && original == inline_retained
-        && let Some(uri) = &artifact
-    {
-        text = text.replacen(&format!("[complete output: {uri}]\n"), "", 1);
-    }
-    // A failed build or test whose failing tests or first errors are not visible near the top of
-    // the shown text (filtered, cut to head and tail, or pages down) gets them up front, taken from
-    // the complete output when it was read; the shown output still follows (and stays in the artifact).
-    if !success
-        && !cancelled
-        && !timed_out
-        && let Some(digest) =
-            super::minimizer::failure_digest(&command, full.as_deref().unwrap_or(&text), &text)
-    {
-        text.insert_str(
-            0,
-            &format!("[failure digest: failing tests and first errors; the output follows]\n{digest}[end of digest]\n"),
-        );
-    }
-    let integrity = output_integrity(
-        original,
-        inline_retained,
-        elided,
-        artifact,
-        eof && capture_error.is_none(),
-        minimized,
-    );
-    if !cancelled && let Some(note) = created_entries_note(entries_before.as_ref(), &cwd) {
-        text.push_str(&note);
-    }
-    let mut output = ToolOutput {
-        execution: Default::default(),
-        data: Some(diagnostics.data()),
-        text,
-        is_error: !success
-            || capture_error.is_some()
-            || artifact_error.is_some()
-            || state_error.is_some(),
-    };
-    crate::tools::code::diagnostics::attach_failure_source(&mut output, failure_source);
-    let output = output.with_process(crate::runtime::execution::ProcessOutcome {
-        started: true,
+    let cancelled = matches!(run.interruption, Some(Interruption::Cancelled));
+    let exit = BackendExit {
+        // A reaped child keeps its raw status even when a deadline stopped it.
         exit_code: status.code(),
         signal: crate::platform::process::exit_signal(&status),
-        timed_out,
-        cancelled,
-        output_complete: capture_error.is_none()
-            && artifact_error.is_none()
-            && eof
-            && integrity.retention == Completeness::Complete,
-    });
-    let output = output.with_output_integrity(integrity).with_shell_launch(
-        crate::runtime::execution::ShellLaunch {
-            stdin: crate::runtime::execution::ShellStdin::Eof,
-            terminal_allocated: false,
-            job: None,
-        },
-    );
-    // The group was killed and its leader reaped above, so a timeout is a known (failed)
-    // outcome the model can inspect and retry; only a user cancel stays uncertain.
-    Ok(if cancelled {
-        output
-            .with_status(crate::tools::ToolStatus::Aborted)
-            .with_effects(crate::tools::surface::outcome::Effects::Unknown)
-    } else if timed_out {
-        output.with_status(crate::tools::ToolStatus::Timeout)
-    } else {
-        output
-    })
+        stop_note: child_stop_note(run.interruption, timeout_secs),
+        exit_note: stall_notes,
+        closing_note: (!cancelled)
+            .then(|| created_entries_note(ws, entries_before.as_ref(), &cwd, args["check"] != true))
+            .flatten(),
+        diagnostics: Some(diagnostics),
+        digest_clipped: true,
+        session,
+        ..Default::default()
+    };
+    Ok(super::execution::with_instance(
+        run.finish(call, exit),
+        instance,
+    ))
 }
 
 /// Build the platform shell command in `cwd`. Commands use the workspace sandbox policy or its
@@ -2253,16 +2484,7 @@ pub(super) fn shell_command_fenced(
     cwd: &Path,
     bundle: Option<&crate::setup::deps::bundled_python::Runtime>,
 ) -> Result<std::process::Command, String> {
-    shell_command_with_state(
-        ws,
-        ShellInput::Script(script),
-        cwd,
-        None,
-        None,
-        true,
-        bundle,
-    )
-    .map(|command| command.spawn)
+    shell_command_with_state(ws, script, cwd, None, None, true, bundle).map(|command| command.spawn)
 }
 
 /// Whether approval may use the Bash parser for this trusted backend selection.
@@ -2283,10 +2505,7 @@ impl ShellPolicy {
             // Do not probe for Git Bash here: it could disappear before `resolve_runner` is
             // called at launch. A slim Windows build can opt in to Bash policy via `system`.
             ShellBackend::Auto if windows && !embedded_built => Self::Opaque,
-            ShellBackend::Auto
-            | ShellBackend::System
-            | ShellBackend::Embedded
-            | ShellBackend::InProcess => Self::Bash,
+            ShellBackend::Auto | ShellBackend::System | ShellBackend::Embedded => Self::Bash,
         }
     }
 }
@@ -2307,8 +2526,6 @@ enum Runner {
     PowerShell,
     /// Dial's built-in shell, hosted by a child Dial process.
     Embedded,
-    /// Dial's built-in shell run inside this process; allowed only with `sandbox.mode = "off"`.
-    InProcess,
 }
 
 /// Maps `shell.backend` to a runner. `auto` uses the built-in shell on every OS when compiled in;
@@ -2338,11 +2555,6 @@ fn resolve_runner(
             "shell.backend is \"powershell\" but PowerShell is only available on Windows; set shell.backend to \"system\" or \"embedded\""
                 .into(),
         ),
-        ShellBackend::InProcess if embedded_built => Ok(Runner::InProcess),
-        ShellBackend::InProcess => Err(
-            "the in-process shell is not in this build (the embedded-shell feature is disabled); set shell.backend to \"system\""
-                .into(),
-        ),
         ShellBackend::Embedded if embedded_built => Ok(Runner::Embedded),
         ShellBackend::Embedded => Err(
             "the built-in shell is not in this build (the embedded-shell feature is disabled); set shell.backend to \"system\""
@@ -2351,23 +2563,14 @@ fn resolve_runner(
     }
 }
 
-/// The runner for this workspace. The in-process shell shares Dial's address space, credentials
-/// and file access, so it is refused unless the operator turned the OS sandbox off; it never
-/// falls back to another backend or runs beside a configured sandbox.
+/// The runner for this workspace.
 fn runner_for(ws: &Workspace) -> Result<Runner, String> {
-    let runner = resolve_runner(
+    resolve_runner(
         ws.shell_backend,
         find_system_bash(),
         cfg!(feature = "embedded-shell"),
         cfg!(windows),
-    )?;
-    if runner == Runner::InProcess && !ws.unsandboxed {
-        return Err(
-            "shell.backend is \"inprocess\", which runs commands inside the Dial process and is allowed only when sandbox.mode is \"off\"; nothing was run. Set sandbox.mode to \"off\", or set shell.backend to \"auto\", \"system\" or \"embedded\""
-                .into(),
-        );
-    }
-    Ok(runner)
+    )
 }
 
 /// One variable a caller adds to a command's environment through [`environment_prefix`].
@@ -2497,11 +2700,6 @@ pub fn host_script_command(script: &str) -> Result<std::process::Command, String
     }
 }
 
-enum ShellInput<'a> {
-    Script(&'a str),
-    Worker,
-}
-
 struct ShellCommand {
     spawn: std::process::Command,
     diagnostics: LaunchDiagnostics,
@@ -2585,16 +2783,8 @@ pub(in crate::tools) fn shell_command_mode(
     cwd: &Path,
     owned_terminal: Option<i32>,
 ) -> Result<std::process::Command, String> {
-    shell_command_with_state(
-        ws,
-        ShellInput::Script(script),
-        cwd,
-        owned_terminal,
-        None,
-        false,
-        None,
-    )
-    .map(|command| command.spawn)
+    shell_command_with_state(ws, script, cwd, owned_terminal, None, false, None)
+        .map(|command| command.spawn)
 }
 
 /// Command that runs `script` in `ws`'s root through the workspace's configured shell backend (the
@@ -2609,23 +2799,18 @@ pub fn verifier_command(ws: &Workspace, script: &str) -> Result<std::process::Co
 }
 fn shell_command_with_state(
     ws: &Workspace,
-    input: ShellInput<'_>,
+    script: &str,
     cwd: &Path,
     owned_terminal: Option<i32>,
     state: Option<&Path>,
     fork_fence: bool,
     bundle: Option<&crate::setup::deps::bundled_python::Runtime>,
 ) -> Result<ShellCommand, String> {
-    // Workers receive cwd and script over the pipe; all other launch policy is shared.
-    let (runner, script) = match input {
-        ShellInput::Worker => (Runner::Embedded, None),
-        ShellInput::Script(script) => (runner_for(ws)?, Some(script)),
-    };
+    let runner = runner_for(ws)?;
     let backend = match &runner {
         Runner::Bash(_) => "system",
         Runner::PowerShell => "powershell",
-        Runner::Embedded if script.is_none() => "embedded_worker",
-        Runner::Embedded | Runner::InProcess => "embedded",
+        Runner::Embedded => "embedded",
     };
     #[cfg(not(windows))]
     let strict = !ws.unsandboxed && matches!(ws.policy, None | Some(Policy::Strict { .. }));
@@ -2660,33 +2845,16 @@ fn shell_command_with_state(
     #[cfg(target_os = "linux")]
     let entered;
     #[cfg(target_os = "linux")]
-    let script = if let Some(script) = script
-        && !ws.unsandboxed
-        && cwd != ws.root.as_path()
-    {
+    let script = if !ws.unsandboxed && cwd != ws.root.as_path() {
         // bubblewrap starts scripts in the workspace root, not the requested cwd.
         let cwd_str = cwd.to_str().ok_or("working directory is not UTF-8")?;
         entered = format!(
             "cd {} || exit 1\n{script}",
             crate::tools::exec::kernel::shell_quote(cwd_str)
         );
-        Some(entered.as_str())
+        entered.as_str()
     } else {
         script
-    };
-    let embedded = || match script {
-        Some(script) => embedded_invocation(&scratch, script, state),
-        None => {
-            let (program, args) = crate::embedded_shell::worker_invocation()
-                .map_err(|e| format!("preparing persistent embedded shell worker: {e}"))?;
-            Ok((
-                program
-                    .into_os_string()
-                    .into_string()
-                    .map_err(|_| "Dial executable path is not UTF-8")?,
-                args,
-            ))
-        }
     };
     #[cfg(windows)]
     {
@@ -2699,21 +2867,16 @@ fn shell_command_with_state(
         let mut spawn = match runner {
             Runner::Bash(bash) => {
                 let mut spawn = std::process::Command::new(bash);
-                spawn.args([
-                    "-c",
-                    &missing_program::decorate(script.ok_or("bash requires a script")?),
-                ]);
+                spawn.args(["-c", &missing_program::decorate(script)]);
                 spawn
             }
-            Runner::Embedded | Runner::InProcess => {
-                let (program, args) = embedded()?;
+            Runner::Embedded => {
+                let (program, args) = embedded_invocation(&scratch, script, state)?;
                 let mut spawn = std::process::Command::new(program);
                 spawn.args(args);
                 spawn
             }
-            Runner::PowerShell => {
-                powershell_command(script.ok_or("PowerShell requires a script")?)?
-            }
+            Runner::PowerShell => powershell_command(script)?,
         };
         let mut spawn = if ws.unsandboxed {
             inherit_allowed_env(&mut spawn);
@@ -2760,7 +2923,6 @@ fn shell_command_with_state(
         let bundle = bundle.or(python.as_ref().map(|(runtime, _)| *runtime));
         let (program, args) = match runner {
             Runner::Bash(bash) => {
-                let script = script.ok_or("bash requires a script")?;
                 (
                     bash.to_str().ok_or("bash path is not UTF-8")?.to_owned(),
                     // Missing-program hints are for model commands. A fenced launch script is
@@ -2776,7 +2938,7 @@ fn shell_command_with_state(
                     ],
                 )
             }
-            Runner::Embedded | Runner::InProcess => embedded()?,
+            Runner::Embedded => embedded_invocation(&scratch, script, state)?,
             Runner::PowerShell => return Err("PowerShell is only available on Windows".into()),
         };
         let mut spawn;
@@ -2865,9 +3027,9 @@ fn shell_command_with_state(
 }
 
 mod bundled_path;
-mod inprocess;
 mod missing_program;
 mod output_focus;
+pub mod saved_script;
 mod trace;
 
 #[cfg(test)]
@@ -2875,9 +3037,6 @@ mod backend_tests;
 
 #[cfg(all(test, unix))]
 mod tests;
-
-#[cfg(all(test, unix))]
-mod inprocess_tests;
 
 #[cfg(all(test, unix))]
 mod drain_tests;

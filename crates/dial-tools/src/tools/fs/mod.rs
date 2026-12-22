@@ -1,25 +1,19 @@
 //! Filesystem-facing tools: file read/write, search, archives, documents, notebooks and selectors.
 
-pub mod archive;
-pub mod audio;
-pub(in crate::tools) mod binary;
-pub(in crate::tools) mod conflicts;
-pub(in crate::tools) mod data_io;
-pub(in crate::tools) mod delta;
 pub mod documents;
 pub(in crate::tools) mod files;
-pub(in crate::tools) mod fold;
-pub mod image_weights;
-pub(in crate::tools) mod media;
+mod media_tools;
+pub(in crate::tools) use media_tools::media;
+pub use media_tools::{audio, image_weights, video, visual};
 pub mod notebook;
-pub(in crate::tools) mod outline;
+mod ops;
+pub use ops::archive;
+pub(in crate::tools) use ops::{
+    binary, conflicts, data_io, delta, fold, outline, suggest, summary,
+};
 pub(in crate::tools) mod search;
 pub(in crate::tools) mod select;
-pub(in crate::tools) mod suggest;
-pub(in crate::tools) mod summary;
 pub mod system;
-pub mod video;
-pub mod visual;
 pub(crate) mod walk;
 mod workers;
 pub(in crate::tools) mod write;

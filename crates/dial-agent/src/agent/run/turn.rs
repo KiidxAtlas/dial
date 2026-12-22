@@ -1,7 +1,7 @@
 //! Parent-turn orchestration: live steering, durable session state and learning policy.
 //! Model transport, result recovery and native execution are shared with worker controllers.
 //!
-//! [`Agent::run_round`] drives one [`Agent::turn_step`] per engine tick over a [`TurnState`].
+//! [`Agent::run_round`] runs the agent loop ([`step`]) over a [`TurnState`], for main turns and workers.
 use crate::agent::*;
 
 mod begin;
@@ -17,6 +17,7 @@ mod step;
 mod transition;
 
 #[cfg(test)]
+#[path = "turn/tests/lifecycle_tests.rs"]
 mod lifecycle_tests;
 
 /// A reply admitted for tool execution, with the request facts its round still needs.
@@ -47,13 +48,14 @@ struct Round {
 /// What a round's tool calls produced; written by dispatch, consumed by settlement.
 #[derive(Default)]
 struct ToolOutcome {
-    narration_warning: Option<String>,
     /// An identical repeated call set was answered from earlier results instead of running.
     short_circuited: bool,
     form_kinds: Vec<String>,
     rejected_calls: Vec<Value>,
     execution_failed: bool,
     observed_check_failure: bool,
+    /// A call in this batch committed file changes; background checks start once, at batch end.
+    committed: bool,
     /// `experimental.outcome_gradient_rounds`: checks observed this round and their failures.
     checked: bool,
     failing_tests: std::collections::BTreeSet<String>,
@@ -132,7 +134,6 @@ pub(in crate::agent) struct TurnState<'a> {
     pending_thinking: Option<String>,
     // Guidance, coaching and planning.
     todo_recovery: crate::agent::workflow::todo_recovery::TodoRecovery,
-    solo_todo_noted: bool,
     /// The most recent `edit`/`write` this turn failed, so nothing from it landed.
     last_edit_refused: bool,
     /// Calls whose name or arguments `tool_compat` repaired this step, by reply position, so stats can
@@ -158,8 +159,8 @@ pub(in crate::agent) struct TurnState<'a> {
     capability_search: crate::agent::behavior::capability_search::CapabilitySearch,
     // Completion acceptance.
     completion_candidate: Option<String>,
-    /// Re-evaluate the batch's saved-output evidence before the next model decision.
-    artifact_decision_due: bool,
+    /// Answers rejected by a worker's output schema this turn.
+    schema_retries: u32,
     /// Single-file receipt held for one verification round, not evidence of a pass.
     deferred_receipt: Option<DeferredReceipt>,
     /// One retry for a mode acknowledgment instead of a result, even across tool rounds.
@@ -297,7 +298,7 @@ impl Agent<'_> {
         max_steps: u32,
         ui: &mut dyn Ui,
     ) -> Result<TurnReport> {
-        let driven = engine.drive(|engine| self.turn_step(turn, engine, backend, schemas, ui));
+        let driven = self.drive_steps(turn, engine, backend, schemas, ui);
         let driven = match driven {
             Err(error)
                 if error
@@ -336,7 +337,8 @@ impl Agent<'_> {
             bail!("agent exhausted the admitted step budget without a final answer")
         }
         let reason = step_limit_reason(max_steps);
-        let reason = match turn.completion_candidate.take() {
+        let written = turn.completion_candidate.take();
+        let reason = match written.or_else(|| self.worker_findings()) {
             Some(candidate) => format!("{candidate}\n\n{reason}"),
             None => reason,
         };
@@ -411,7 +413,11 @@ impl Agent<'_> {
         let reviewed_paths = std::collections::BTreeSet::new();
         let prechecked_paths = std::collections::BTreeSet::new();
         let revalidated_paths = std::collections::BTreeSet::new();
-        let harness = self.config.effective_harness(&self.version.harness)?;
+        let mut harness = self.config.effective_harness(&self.version.harness)?;
+        if let Some(grant) = &self.grant {
+            // Report the assignment's limit, not the operator's `[harness]` pin.
+            harness.max_steps = grant.job.max_steps;
+        }
         let adapter = self.version.adapter.clone();
         let max_tokens = backend.output_budget(harness.max_tokens);
         self.report_retained_fallback(ui);
@@ -476,7 +482,6 @@ impl Agent<'_> {
             turn_effort: None,
             pending_thinking,
             todo_recovery: Default::default(),
-            solo_todo_noted: false,
             last_edit_refused: false,
             repaired_calls: HashSet::new(),
             notices: Default::default(),
@@ -494,7 +499,7 @@ impl Agent<'_> {
             capability_gaps: Default::default(),
             capability_search: Default::default(),
             completion_candidate: None,
-            artifact_decision_due: false,
+            schema_retries: 0,
             deferred_receipt: None,
             mode_ack_retried: false,
             enrichment: Default::default(),
@@ -601,19 +606,25 @@ fn record_rejected_reply(
 }
 
 #[cfg(test)]
+#[path = "turn/tests/usage_join_tests.rs"]
 mod usage_join_tests;
 
 #[cfg(test)]
+#[path = "turn/tests/completion_tests.rs"]
 mod completion_tests;
 
 #[cfg(test)]
+#[path = "turn/tests/reliability_tests.rs"]
 mod reliability_tests;
 
 #[cfg(test)]
+#[path = "turn/tests/roster_tests.rs"]
 mod roster_tests;
 
 #[cfg(test)]
+#[path = "turn/tests/thinking_tests.rs"]
 mod thinking_tests;
 
 #[cfg(test)]
+#[path = "turn/tests/rule_tests.rs"]
 mod rule_tests;

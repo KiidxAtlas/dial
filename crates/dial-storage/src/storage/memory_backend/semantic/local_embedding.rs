@@ -9,33 +9,55 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Weak, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 
-// Memory and code search can share the same loaded weights. The last consumer drops the server.
-type Worker = Mutex<Option<ModelServer>>;
-type Workers = HashMap<(PathBuf, String, String), Weak<Worker>>;
+#[cfg(target_os = "macos")]
+mod shared;
+
+// Keep the supervising handle local. Only the owner may stop the child.
+#[derive(Default)]
+struct Worker {
+    server: Option<ModelServer>,
+    #[cfg(target_os = "macos")]
+    owner: Option<shared::Owner>,
+}
+type Workers = HashMap<(PathBuf, PathBuf, String, String), Weak<Mutex<Worker>>>;
 static WORKERS: LazyLock<Mutex<Workers>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(super) struct LocalEmbedder {
     model: String,
     python: PathBuf,
     timeout_secs: u64,
-    worker: Arc<Worker>,
+    worker: Arc<Mutex<Worker>>,
+    #[cfg(target_os = "macos")]
+    socket: Option<PathBuf>,
     revision: Option<String>,
     artifact_stamp: String,
 }
 
 impl LocalEmbedder {
-    pub(super) fn new(model: String, python: PathBuf, timeout_secs: u64) -> Self {
+    pub(super) fn new(
+        model: String,
+        python: PathBuf,
+        user_dir: PathBuf,
+        timeout_secs: u64,
+    ) -> Self {
         let path = std::path::Path::new(&model);
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let revision = snapshot_revision(&canonical);
         let artifact_stamp = artifact_stamp(&canonical);
+        #[cfg(target_os = "macos")]
+        let socket = shared::socket_path(&user_dir, &python, &model, &artifact_stamp);
         let mut workers = WORKERS.lock();
         workers.retain(|_, worker| worker.strong_count() > 0);
         let slot = workers
-            .entry((python.clone(), model.clone(), artifact_stamp.clone()))
+            .entry((
+                user_dir,
+                python.clone(),
+                model.clone(),
+                artifact_stamp.clone(),
+            ))
             .or_default();
         let worker = slot.upgrade().unwrap_or_else(|| {
-            let worker = Arc::new(Mutex::new(None));
+            let worker = Arc::new(Mutex::new(Worker::default()));
             *slot = Arc::downgrade(&worker);
             worker
         });
@@ -44,6 +66,8 @@ impl LocalEmbedder {
             python,
             timeout_secs,
             worker,
+            #[cfg(target_os = "macos")]
+            socket,
             revision,
             artifact_stamp,
         }
@@ -146,14 +170,34 @@ impl Embedder for LocalEmbedder {
             }
         };
         ensure!(!remaining().is_zero(), "no time left for MLX embeddings");
-        if worker.as_ref().is_none_or(|server| !server.is_running()) {
+        if worker
+            .server
+            .as_ref()
+            .is_none_or(|server| !server.is_running())
+        {
+            worker.server = None;
+            #[cfg(target_os = "macos")]
+            let mut pending = worker.owner.take();
+            #[cfg(target_os = "macos")]
+            if pending.is_none()
+                && let Some(path) = &self.socket
+            {
+                match shared::elect(path, &self.worker, deadline, &cancel)? {
+                    shared::Role::Client(stream) => {
+                        drop(worker);
+                        return shared::request(stream, inputs, deadline, &cancel);
+                    }
+                    shared::Role::Owner(owner) => pending = Some(owner),
+                    shared::Role::Private => {}
+                }
+            }
             // A short recall must not repeatedly spawn and kill a cold worker. Background
             // indexing or an explicit search with a full budget can warm it.
             ensure!(
                 remaining() >= Duration::from_secs(3),
                 "MLX embedding model is not loaded yet"
             );
-            *worker = Some(
+            worker.server = Some(
                 ModelServer::start_embedding(
                     &self.python,
                     &self.model,
@@ -163,19 +207,38 @@ impl Embedder for LocalEmbedder {
                 )
                 .context("starting the local MLX embedding model")?,
             );
+            #[cfg(target_os = "macos")]
+            {
+                worker.owner = pending;
+            }
         }
-        let server = worker.as_ref().context("MLX embedding worker is missing")?;
-        ensure!(!remaining().is_zero(), "no time left for MLX embeddings");
-        HttpEmbedder {
-            url: format!("{}/v1/embeddings", server.base_url()),
-            wire: EmbeddingWire::OpenAi,
-            model: server.request_model().to_owned(),
-            token: None,
-            headers: Vec::new(),
-            timeout_secs: self.timeout_secs,
-            revision_scope: None,
-            autostart: None,
-        }
-        .attempt(inputs, whole_seconds_left(deadline), Some(cancel))
+        let server = worker
+            .server
+            .as_ref()
+            .context("MLX embedding worker is missing")?;
+        infer(server, inputs, deadline, cancel)
     }
+}
+
+fn infer(
+    server: &ModelServer,
+    inputs: &[String],
+    deadline: Instant,
+    cancel: Arc<AtomicBool>,
+) -> Result<Vec<Vec<f32>>> {
+    ensure!(
+        Instant::now() < deadline && server.is_running(),
+        "MLX embedding worker unavailable or timed out"
+    );
+    HttpEmbedder {
+        url: format!("{}/v1/embeddings", server.base_url()),
+        wire: EmbeddingWire::OpenAi,
+        model: server.request_model().to_owned(),
+        token: None,
+        headers: Vec::new(),
+        timeout_secs: whole_seconds_left(deadline),
+        revision_scope: None,
+        autostart: None,
+    }
+    .attempt(inputs, whole_seconds_left(deadline), Some(cancel))
 }

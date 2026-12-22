@@ -87,7 +87,8 @@ pub struct RequestRecord {
 /// prompt extended the previous one, so a low `cache_read` there is provider-side.
 #[derive(Debug, Clone, Default)]
 pub struct WireRecord {
-    /// `http`, `websocket` or `websocket_chained` (delta over `previous_response_id`).
+    /// Final transport, including `http_fallback_*` and `websocket_new`/`websocket_reused`.
+    /// `_chained` means a delta over `previous_response_id`; older rows omit socket detail.
     pub transport: String,
     /// `initial`, `none`, `prompt_changed`, `model_changed` or `transport_changed`.
     pub invalidation: String,

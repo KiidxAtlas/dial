@@ -103,19 +103,6 @@ pub(crate) fn spec(runtime: &str) -> Option<RuntimeSpec> {
     SPECS.iter().copied().find(|s| s.id == runtime)
 }
 
-fn dial_home() -> Option<PathBuf> {
-    env::var_os("DIAL_HOME")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-            env::var_os(key)
-                .filter(|s| !s.is_empty())
-                .map(|h| PathBuf::from(h).join(".dial"))
-        })
-        .filter(|p| p.is_absolute())
-}
-
 /// Returns `true` if the preview describes an automatic install (`Method:` line present) or
 /// `false` when it is manual-only on this host.
 pub(crate) fn preview_is_automatic(preview: &str) -> bool {
@@ -161,7 +148,7 @@ async fn setup_ik_llama(
         );
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let home = dial_home().ok_or("Cannot locate Dial's private tools directory")?;
+        let home = crate::attachments::media::dial_home().ok_or("Cannot locate Dial's private tools directory")?;
         let root = home.join("tools/ik-llama");
         let binary = root.join("ik-llama-server");
         if crate::launcher::is_executable(&binary) {

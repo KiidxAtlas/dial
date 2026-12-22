@@ -36,7 +36,6 @@ const fn image_api_declaration() -> SettingDef {
 
 pub(super) static DECLARATIONS: &[SettingDef] = &[
     field!(
-        "image.auto",
         image.auto,
         TO,
         "Image generation",
@@ -46,17 +45,14 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         true,
     ),
     field!(
-        "image.allow_weight_edits",
         image.allow_weight_edits,
         TO,
         "Image generation",
         "Allow layer weight edits",
         "Enable image_weights to inspect and scale actual local image-model tensors into a separate checkpoint file. Scaling still requires approval and authorized source/output paths. Originals are never overwritten; MLX-Serve must load the modified checkpoint separately. Off by default.",
         Kind::Bool,
-        false,
     ),
     field!(
-        "image.base_url",
         image.base_url,
         TO,
         "Image generation",
@@ -65,7 +61,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Text,
     ),
     field!(
-        "image.model",
         image.model,
         TO,
         "Image generation",
@@ -74,17 +69,12 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Text,
     ),
     field!(
-        "image.timeout_secs",
         image.timeout_secs,
         TO,
         "Image generation",
         "Timeout",
         "Seconds to wait for one image generation. Zero disables the timeout.",
-        Kind::Int {
-            min: 0,
-            max: 3600,
-            step: 10,
-        },
+        numeric!(Int, 0..=3600, step = 10),
     ),
     image_api_declaration(),
 ];

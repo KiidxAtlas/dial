@@ -363,12 +363,17 @@ fn claude_subscription_exchange_reaches_transport_after_finalizing_body() {
                 auth: Some("sk-ant-oat01-test"),
                 model: "claude-test",
             },
-            &request(),
-            5,
-            &mut on_text,
-            Arc::new(AtomicBool::new(true)),
-            Some(&profile),
-            &mut |_| true,
+            Exchange {
+                req: &request(),
+                limits: llm::Limits {
+                    timeout_secs: 5,
+                    interrupt: Arc::new(AtomicBool::new(true)),
+                },
+                profile: Some(&profile),
+                on_text: &mut on_text,
+                on_event: &mut |_| true,
+            },
+            None,
         )
         .unwrap_err();
         assert!(

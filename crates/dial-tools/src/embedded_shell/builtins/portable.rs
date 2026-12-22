@@ -342,9 +342,6 @@ pub(super) fn diff(io: &mut Io<'_>, args: &[String]) -> i32 {
             return Ok(s);
         }
         let path = io.path(name);
-        if io.guard_inprocess_lock_file(&path) {
-            return Err(2);
-        }
         match fs::read_to_string(&path) {
             Ok(s) => Ok(s),
             Err(err) => {

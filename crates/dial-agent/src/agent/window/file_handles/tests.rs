@@ -120,16 +120,6 @@ fn expansion_covers_all_edit_grammars_tagless_headers_and_extra_tool_fields() {
     expand(&ws, &mut tagless).unwrap();
     assert_eq!(tagless.arguments["input"], "[src/a.rs]\nPUT 1.=1:\n+x\n");
 
-    let mut sloppy = call(
-        "edit",
-        json!({"input": "*** Edit File: @f1\n*** Find\na\n*** Replace\nb\n"}),
-    );
-    expand(&ws, &mut sloppy).unwrap();
-    assert_eq!(
-        sloppy.arguments["input"],
-        "*** Edit File: src/a.rs\n*** Find\na\n*** Replace\nb\n"
-    );
-
     let mut apply = call(
         "edit",
         json!({"input": "*** Begin Patch\n*** Update File: @f1\n@@\n-a\n+b\n*** End Patch\n", "verify": ["@f1::smoke"]}),

@@ -239,14 +239,6 @@ pub fn write_private_volatile(path: &Path, bytes: &[u8]) -> Result<()> {
     write_private_with(path, bytes, false)
 }
 
-/// Open a trusted owner-private directory used to hold local IPC credentials.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub fn open_protected_dir(dir: &Path) -> Result<File> {
-    let file = dial_local_ipc::unix_path::open_trusted_dir(dir, false)?;
-    check_protected_dir(&file, false)?;
-    Ok(file)
-}
-
 /// Prepare an owner-private credential directory. Only tighten an already non-writable,
 /// owner-controlled directory, using the same pinned handle used for publication.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -341,8 +333,9 @@ fn write_private_with(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
             );
             let target =
                 platform_fs::open_nofollow_nonblocking(OpenOptions::new().read(true), path)?;
+            // Another writer may replace the target after it is opened, leaving it with no links.
             ensure!(
-                platform_fs::link_count(&target)? == 1
+                platform_fs::link_count(&target)? <= 1
                     && platform_fs::owned_by_current_user(&target)?,
                 "unsafe private storage target"
             );

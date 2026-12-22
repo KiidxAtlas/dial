@@ -85,7 +85,7 @@ fn budget_expiry_interrupts_background_requests_without_retry() {
         assert!(
             result
                 .unwrap_err()
-                .downcast_ref::<super::super::auto::BudgetReached>()
+                .downcast_ref::<super::super::control::BudgetReached>()
                 .is_some()
         );
         assert_eq!(calls, 1);
@@ -93,7 +93,7 @@ fn budget_expiry_interrupts_background_requests_without_retry() {
         drop(lease);
         assert!(!can_yield());
         assert!(!background_active());
-        let file = super::super::auto::lock_file(&config.user_dir.join("compute.lock")).unwrap();
+        let file = super::super::control::lock_file(&config.user_dir.join("compute.lock")).unwrap();
         file.try_lock().map_err(std::io::Error::from).unwrap();
     }
 }

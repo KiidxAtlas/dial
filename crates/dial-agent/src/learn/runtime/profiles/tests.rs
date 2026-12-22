@@ -1,4 +1,4 @@
-use super::super::workflow::{Attempt, CaseMeasurement};
+use super::super::measure::{Attempt, CaseMeasurement};
 use super::*;
 use crate::config::types::{Admission, Harness, SuiteScore};
 #[test]

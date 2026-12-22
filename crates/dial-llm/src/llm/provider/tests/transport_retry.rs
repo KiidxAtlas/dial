@@ -597,3 +597,46 @@ fn retry_elapsed_budget_bounds_a_server_wait_without_replaying_or_losing_its_cau
     ));
     assert_eq!(server.requests().len(), 1);
 }
+
+#[test]
+fn a_long_reply_that_drops_is_retried_because_streaming_time_is_not_retry_time() {
+    let pieces = (0..5)
+        .map(|i| {
+            format!(
+                "data: {}\n\n",
+                json!({"choices": [{"delta": {"content": format!("w{i}")}}]})
+            )
+        })
+        .collect();
+    // The first reply streams for longer than the whole retry budget, then ends unfinished.
+    let server = fake::serve(vec![
+        Script::SseSlow {
+            pieces,
+            pause: Duration::from_millis(300),
+        },
+        ok("recovered"),
+    ]);
+    let mut config = crate::config::types::Config::default();
+    config.retry.max_elapsed_secs = 1;
+    let mut remote = backend(endpoint(&server.url)).with_steering(&config);
+    let started = Instant::now();
+    let mut notices = Vec::new();
+    let reply = remote
+        .chat_with_control(
+            None,
+            &request(),
+            5,
+            Some(&mut |_| true),
+            &mut |notice| notices.push(notice.to_owned()),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+    assert_eq!(reply.text, "recovered");
+    assert!(started.elapsed() > Duration::from_secs(1));
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(
+        notices[0].contains("discarding the partial reply"),
+        "{notices:?}"
+    );
+    assert_eq!(server.requests().len(), 2);
+}

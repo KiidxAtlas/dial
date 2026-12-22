@@ -83,6 +83,7 @@ pub fn guidance(visual: bool) -> String {
             concise: false,
             unattended: false,
             eval_deferred: false,
+            attached_checks: true,
         },
         &every,
     )
@@ -97,6 +98,8 @@ struct Presentation {
     concise: bool,
     unattended: bool,
     eval_deferred: bool,
+    /// `write` accepts an `acceptance` check. This needs verification enabled, not `verify` offered.
+    attached_checks: bool,
 }
 
 /// `has` decides which tool-specific sentences are included.
@@ -108,6 +111,7 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
         concise,
         unattended,
         eval_deferred,
+        attached_checks,
     } = presentation;
     let visual = if visual { VISUAL_VERIFICATION } else { "" };
     let lean = lean || one_call;
@@ -150,7 +154,7 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
     let mut optional: Vec<&str> = [
         (
             &["bash"][..],
-            "Checks: preserve exit status (`output`, not `| tail`).",
+            "Checks: `check:true`; preserve exit status (no `tail`).",
         ),
         (&["skill"][..], SKILL_RULE),
         (&["checkpoint"], CHECKPOINT_RULE),
@@ -196,6 +200,9 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
     })
     .map(|(_, rule)| rule)
     .collect();
+    if has("eval") && !eval_deferred {
+        optional.push("Eval checks: only `dial.check` counts.");
+    }
     if EVIDENCE_DATA_TOOLS.iter().any(|tool| has(tool)) {
         optional.push(EVIDENCE_DATA_RULE);
     }
@@ -206,12 +213,19 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
         policy.push_str("\n- ");
         policy.push_str(rule);
     }
-    if has("write") && (has("verify") || has("bash")) {
-        // With `verify` the write carries its own check, so no second call needs ordering.
-        let check = if has("verify") {
-            ARTIFACT_CHECK_RULE.to_owned()
+    if has("write") && (attached_checks || has("bash")) {
+        // An attached check runs inside the write, so no second call needs ordering.
+        let check = if attached_checks {
+            let shell = if has("bash") {
+                ARTIFACT_GENERATED_RULE
+            } else {
+                ""
+            };
+            format!("{ARTIFACT_CHECK_RULE}{shell}")
         } else if one_call {
-            format!("{ARTIFACT_SHELL_CHECK} after the write succeeds")
+            format!(
+                "{ARTIFACT_SHELL_CHECK} after the write succeeds. If generating by shell, chain generation && saved-file check in that call"
+            )
         } else {
             format!("{ARTIFACT_SHELL_CHECK} in the same response, write first")
         };
@@ -231,7 +245,7 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
         rules.push_str(TODO_RULE);
     }
     rules.push_str(if compact {
-        "\n- Ordinary edits need no plan. Update callers and docs.\n- Test settled changes, not after each edit: narrowest useful check first. Broaden for risks or gates."
+        "\n- Ordinary edits need no plan. Update callers and docs.\n- Test settled changes, not after each edit: narrowest useful check first, then broader."
     } else {
         CHANGE_RULES
     });
@@ -264,6 +278,8 @@ fn scoped_guidance_for(
     // Compact prose must not change tool policy, capability scoping or visual rules.
     let visual = (!lean && !unattended) || has("browser") || has("computer");
     let eval_deferred = discoverable.iter().any(|(tool, _)| tool == "eval");
+    // `verify` is offered or loadable only while verification is enabled, which `acceptance` needs.
+    let attached_checks = has("verify") || discoverable.iter().any(|(tool, _)| tool == "verify");
     let mut out = full_guidance(
         Presentation {
             visual,
@@ -272,6 +288,7 @@ fn scoped_guidance_for(
             concise,
             unattended,
             eval_deferred,
+            attached_checks,
         },
         &has,
     );
@@ -342,9 +359,6 @@ fn example_edit(mode: EditMode) -> serde_json::Value {
         }
         EditMode::ApplyPatch => {
             json!({"input": "*** Begin Patch\n*** Update File: src/pager.rs\n@@\n-    total / size\n+    total.div_ceil(size)\n*** End Patch"})
-        }
-        EditMode::Sloppy => {
-            json!({"input": "*** Edit File: src/pager.rs\n*** Find\n    total / size\n*** Replace\n    total.div_ceil(size)"})
         }
     }
 }
@@ -1101,9 +1115,7 @@ pub fn worker_instruction_messages(context: &[ContextFile]) -> Vec<serde_json::V
 
 /// Single-line preview of `text`: trimmed, line breaks (`\n`, `\r\n`, `\r`) folded to spaces, and at
 /// most `max` characters plus an ellipsis.
-pub fn truncate_chars(text: &str, max: usize) -> String {
-    dial_core::text::clip_single_line(text, max)
-}
+pub use dial_core::text::clip_single_line as truncate_chars;
 
 /// Offered MCP server `instructions`, each at most 2,000 characters and wrapped as untrusted data,
 /// within an 8,000-byte total. Servers keep their order; an oversized block is skipped so later,

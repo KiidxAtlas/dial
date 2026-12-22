@@ -2,6 +2,49 @@ use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus};
 
+/// Verify the peer runs this executable under this user and return its parent PID.
+#[cfg(target_os = "macos")]
+pub fn verify_local_peer(stream: &std::os::unix::net::UnixStream) -> io::Result<u32> {
+    use std::os::fd::AsRawFd;
+    let mut pid: libc::pid_t = 0;
+    let mut len = size_of_val(&pid) as libc::socklen_t;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    let mut exe = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: all output buffers have the supplied size and remain live through the calls.
+    // Read the process record only after a complete result.
+    unsafe {
+        if libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &raw mut len,
+        ) != 0
+            || pid <= 0
+            || libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            ) != size
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let info = info.assume_init();
+        let n = libc::proc_pidpath(pid, exe.as_mut_ptr().cast(), exe.len() as u32);
+        if info.pbi_uid != libc::geteuid()
+            || n <= 0
+            || exe.get(..n as usize)
+                != Some(std::env::current_exe()?.as_os_str().as_encoded_bytes())
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(info.pbi_ppid)
+    }
+}
+
 fn pid(value: u32) -> io::Result<libc::pid_t> {
     libc::pid_t::try_from(value)
         .ok()

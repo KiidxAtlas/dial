@@ -33,39 +33,6 @@ fn a_done_after_a_refused_edit_is_flagged_including_shorthand() {
 }
 
 #[test]
-fn todo_only_responses_are_noted_once_and_not_when_forced() {
-    let read = ToolCall {
-        id: "r".into(),
-        name: "read".into(),
-        arguments: json!({"path":"a.rs"}),
-        malformed_arguments: false,
-    };
-    for (batch_enabled, offered, already_noted, expected) in [
-        (true, &["todo", "read"][..], false, true),
-        (false, &["todo", "read"][..], false, false),
-        (true, &["todo", "finish", "tool_search"][..], false, false),
-        (true, &["todo"][..], false, false),
-        (true, &["todo", "read"][..], true, false),
-    ] {
-        assert_eq!(
-            solo_update_note(
-                &[call("set")],
-                batch_enabled,
-                offered.iter().copied(),
-                already_noted
-            )
-            .is_some(),
-            expected,
-            "batch_enabled={batch_enabled}, offered={offered:?}, already_noted={already_noted}"
-        );
-    }
-    let offer = || ["todo", "read"].into_iter();
-    assert!(solo_update_note(&[call("done"), call("start")], true, offer(), false).is_some());
-    assert!(solo_update_note(&[call("done"), read], true, offer(), false).is_none());
-    assert!(solo_update_note(&[], true, offer(), false).is_none());
-}
-
-#[test]
 fn empty_plan_recovery_does_not_recommend_done() {
     let mut recovery = TodoRecovery::default();
     let advice = recovery

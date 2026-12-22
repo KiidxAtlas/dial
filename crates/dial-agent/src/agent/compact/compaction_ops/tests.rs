@@ -202,6 +202,10 @@ fn thinking(message: &Value) -> bool {
 /// thinking (which the replaced history invalidated), and the files this turn edited are
 /// re-attached from the workspace.
 fn commit_soft_summary(model: &str, keep_user: bool) -> Vec<Value> {
+    commit_with_growth(model, keep_user, false)
+}
+
+fn commit_with_growth(model: &str, keep_user: bool, grow: bool) -> Vec<Value> {
     with_agent("", |agent| {
         agent.auth_config.provider = Some("anthropic".into());
         agent.auth_config.model = model.into();
@@ -228,6 +232,15 @@ fn commit_soft_summary(model: &str, keep_user: bool) -> Vec<Value> {
             }
         }
         let snapshot = agent.compaction_snapshot(None).unwrap();
+        if grow {
+            agent
+                .push(json!({"role":"user","content":"additional input"}))
+                .unwrap();
+            agent
+                .push(json!({"role":"assistant","content":"noted",
+                "dial_provider_content":signed("noted", json!({"type":"text","text":"noted"}))}))
+                .unwrap();
+        }
         let first_kept = snapshot
             .source
             .messages
@@ -301,6 +314,22 @@ fn soft_compaction_unbinds_retained_thinking_only_on_preserved_thinking_models()
     );
     let other = commit_soft_summary("claude-opus-5", true);
     assert_eq!(other.iter().filter(|m| thinking(m)).count(), 2);
+}
+
+#[test]
+fn speculative_compaction_preserves_new_turn_once_and_rebinds_only_when_required() {
+    for (model, signed) in [("claude-opus-5-5", false), ("claude-opus-5", true)] {
+        let history = commit_with_growth(model, true, true);
+        assert_eq!(history[history.len() - 2]["content"], "additional input");
+        let reply = history.last().unwrap();
+        assert_eq!(reply["content"], "noted");
+        assert_eq!(thinking(reply), signed);
+        assert_eq!(
+            history.iter().filter(|m| m["content"] == "noted").count(),
+            1
+        );
+        assert!(history.iter().all(|m| m["dial_compaction_files"] != true));
+    }
 }
 
 #[test]
@@ -658,39 +687,4 @@ fn a_large_calibration_gap_on_history_does_not_block_compaction() {
         outcome.unwrap_or_else(|error| panic!("the commit check must pass: {error:#}"));
         assert!(agent.session.model_history().len() < 121);
     });
-}
-
-#[test]
-fn context_health_distinguishes_noisy_low_usage_from_healthy_and_critical_windows() {
-    use super::{ContextHealthStatus, assess_context_health};
-
-    let clean = [
-        json!({"role":"user","content":"fix bug"}),
-        json!({"role":"assistant","content":"working"}),
-        json!({"role":"tool","dial_evidence":{"source":{"path":"src/a.rs"}}}),
-        json!({"role":"tool","dial_verify":{"results":[{"command":"cargo test","status":"passed"}]}}),
-    ];
-    let healthy = assess_context_health(&clean, 400, 1000);
-    assert_eq!(healthy.status, ContextHealthStatus::Healthy);
-    assert_eq!(healthy.utilization_pct, 40);
-    assert_eq!(healthy.duplicate_reads, 0);
-    assert_eq!(healthy.failed_checks, 0);
-
-    let noisy_messages = [
-        json!({"role":"tool","dial_evidence":{"source":{"path":"src/a.rs"}}}),
-        json!({"role":"tool","dial_evidence":{"source":{"path":"src/a.rs"}}}),
-        json!({"role":"tool","dial_evidence":{"source":{"path":"src/a.rs"}}}),
-        json!({"role":"tool","dial_evidence":{"source":{"path":"src/a.rs"}}}),
-        json!({"role":"tool","dial_verify":{"results":[{"command":"cargo test","status":"code_failed"}]}}),
-    ];
-    let noisy = assess_context_health(&noisy_messages, 300, 1000);
-    assert_eq!(noisy.status, ContextHealthStatus::Noisy);
-    assert_eq!(noisy.duplicate_reads, 3);
-    assert_eq!(noisy.failed_checks, 1);
-
-    let pressured = assess_context_health(&clean, 800, 1000);
-    assert_eq!(pressured.status, ContextHealthStatus::Pressured);
-
-    let critical = assess_context_health(&clean, 950, 1000);
-    assert_eq!(critical.status, ContextHealthStatus::Critical);
 }

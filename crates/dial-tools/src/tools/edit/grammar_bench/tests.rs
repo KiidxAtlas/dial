@@ -108,12 +108,7 @@ fn hashline_applies_every_case_exactly_even_after_the_file_shifted() {
 
 #[test]
 fn context_grammars_refuse_instead_of_misapplying_after_the_file_shifted() {
-    for grammar in [
-        Grammar::Replace,
-        Grammar::ApplyPatch,
-        Grammar::Patch,
-        Grammar::Sloppy,
-    ] {
+    for grammar in [Grammar::Replace, Grammar::ApplyPatch, Grammar::Patch] {
         let report = run(&Options {
             grammars: vec![grammar],
             ..options(0..4)

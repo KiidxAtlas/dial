@@ -20,16 +20,15 @@ impl Inspections {
     const LIMIT: usize = 256;
 
     fn signature(call: &crate::llm::ToolCall) -> Option<String> {
-        if !matches!(call.name.as_str(), "read" | "grep" | "glob" | "find") {
+        if call.name != "read" && !crate::tools::surface::families::is_file_search(&call.name) {
             return None;
         }
         Self::call_digest(call)
     }
 
     fn call_digest(call: &crate::llm::ToolCall) -> Option<String> {
-        use sha2::Digest;
         let bytes = serde_json::to_vec(&(&call.name, &call.arguments)).ok()?;
-        Some(crate::hex(&sha2::Sha256::digest(bytes)))
+        Some(dial_core::sha256_hex(bytes))
     }
 
     pub fn record(&mut self, call: &crate::llm::ToolCall) {
@@ -57,7 +56,6 @@ impl Inspections {
 /// Lexical hints only: a different range may be unrelated, and even an identical
 /// command can be intentional. Never resolve paths or use these keys for reuse.
 fn possible_followup_keys(call: &crate::llm::ToolCall) -> impl Iterator<Item = String> + '_ {
-    use sha2::Digest;
     let args = &call.arguments;
     let repeat = match call.name.as_str() {
         "bash" | "grep" | "glob" | "find" => Inspections::call_digest(call),
@@ -86,10 +84,7 @@ fn possible_followup_keys(call: &crate::llm::ToolCall) -> impl Iterator<Item = S
             }
             _ => path,
         };
-        Some(format!(
-            "read:{}",
-            crate::hex(&sha2::Sha256::digest(base.as_bytes()))
-        ))
+        Some(format!("read:{}", dial_core::sha256_hex(base.as_bytes())))
     }))
 }
 
@@ -256,6 +251,11 @@ struct RequestBytes {
 pub(in crate::agent) struct Metrics {
     #[serde(skip)]
     pub scheduling: Scheduling,
+    /// Reported to a worker's owner; empty for other turns.
+    #[serde(skip)]
+    pub inspections: Inspections,
+    #[serde(skip)]
+    pub read_receipts: crate::agent::workers::read_receipts::ReadReceipts,
     #[serde(skip)]
     pub worker_scheduling: Scheduling,
     pub questions_before_investigation: u64,
@@ -801,20 +801,19 @@ pub(in crate::agent) fn local_preview_limit(
         }
         return base;
     }
-    if matches!(
-        tool,
-        "edit"
-            | "write"
-            | "ast_edit"
-            | "edit_preview"
-            | "revert_edit"
-            | "tool_load"
-            | "tool_search"
-            | "todo"
-            | "finish"
-            | "ask"
-            | "codebase_memory"
-    ) {
+    if crate::tools::surface::families::is_file_edit(tool)
+        || matches!(
+            tool,
+            "edit_preview"
+                | "revert_edit"
+                | "tool_load"
+                | "tool_search"
+                | "todo"
+                | "finish"
+                | "ask"
+                | "codebase_memory"
+        )
+    {
         base
     } else {
         base.min(LOCAL_TOOL_PREVIEW_BYTES)

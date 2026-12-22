@@ -46,6 +46,8 @@ pub(in crate::agent) struct Outcome {
     /// Execution lifecycle, never mixed into an output-schema payload.
     pub isolation: Option<crate::agent::workers::isolation::Merge>,
     pub acceptance: crate::agent::verify::worker_acceptance::Acceptance,
+    /// Child-local observations at settlement, not acceptance of the integrated workspace.
+    pub child_evidence: Option<Value>,
     /// Non-executing guidance identities/reminders, separate from validated child output.
     pub portable_rules: Option<Value>,
     /// Model requests made.
@@ -75,12 +77,32 @@ impl crate::agent::run::engine::Terminal for Outcome {
 }
 
 impl Outcome {
+    /// Only short status tags may leave the private evidence record, never commands or output.
+    pub(in crate::agent::workers) fn record_child_evidence(&mut self, evidence: &Value) {
+        fn tag(value: &Value) -> Option<&str> {
+            value.as_str().filter(|s| {
+                (1..=64).contains(&s.len())
+                    && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+            })
+        }
+        let checks = &evidence["checks"];
+        self.child_evidence = tag(&evidence["verification_coverage"]).map(|coverage| {
+            serde_json::json!({
+                "verification_coverage": coverage,
+                "current_inspection": tag(&checks["current_inspection"]),
+                "unattended_evidence_reason": tag(&checks["unattended_evidence_reason"]),
+                "result_review_status": tag(&checks["result_review_status"]),
+            })
+        });
+    }
+
     pub fn incomplete(steps: u32, why: impl Into<String>) -> Self {
         Self {
             status: Status::incomplete(why.into()),
             data: None,
             isolation: None,
             acceptance: Default::default(),
+            child_evidence: None,
             portable_rules: None,
             steps,
             retryable_provider: false,
@@ -97,6 +119,7 @@ impl Outcome {
             data: None,
             isolation: None,
             acceptance: Default::default(),
+            child_evidence: None,
             portable_rules: None,
             steps,
             retryable_provider: false,
@@ -113,6 +136,7 @@ impl Outcome {
             data: None,
             isolation: None,
             acceptance: Default::default(),
+            child_evidence: None,
             portable_rules: None,
             steps,
             retryable_provider: false,
@@ -122,18 +146,6 @@ impl Outcome {
             scheduling: Default::default(),
             conversation: None,
         }
-    }
-    pub fn provider_failed(
-        steps: u32,
-        error: &anyhow::Error,
-        fallback_on: crate::config::types::FallbackOn,
-    ) -> Self {
-        let mut outcome = Self::failed(
-            steps,
-            crate::agent::behavior::failure_guidance::provider_failure(error),
-        );
-        outcome.retryable_provider = crate::llm::fallback::should_fallback(error, fallback_on);
-        outcome
     }
 }
 

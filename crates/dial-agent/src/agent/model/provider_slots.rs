@@ -11,11 +11,12 @@
 //! raises that, e.g. for a llama.cpp server started with several `--parallel` slots. Parallel
 //! requests on a single-slot server would also evict each other's prompt cache.
 use crate::config::types::Config;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
         LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     time::Duration,
@@ -117,6 +118,7 @@ fn route(config: &Config) -> (String, usize) {
 }
 
 /// Wait for a request slot, or `None` once `interrupt` is set.
+#[cfg(test)]
 pub(in crate::agent) fn acquire(config: &Config, interrupt: &AtomicBool) -> Option<Slot> {
     let (key, limit) = route(config);
     acquire_key(key, limit, interrupt)
@@ -186,27 +188,14 @@ pub(in crate::agent) fn try_acquire_key(key: String, limit: usize) -> Option<Slo
     })
 }
 
+#[cfg(test)]
 pub(in crate::agent) fn acquire_key(
     key: String,
     limit: usize,
     interrupt: &AtomicBool,
 ) -> Option<Slot> {
-    acquire_key_checked(key, limit, || {
-        if interrupt.load(Ordering::SeqCst) {
-            Err(())
-        } else {
-            Ok(())
-        }
-    })
-    .ok()
-}
-
-fn acquire_key_checked<E>(
-    key: String,
-    limit: usize,
-    check: impl FnMut() -> Result<(), E>,
-) -> Result<Slot, E> {
-    acquire_key_checked_notify(key, limit, check, || {})
+    let check = || (!interrupt.load(Ordering::SeqCst)).then_some(()).ok_or(());
+    acquire_key_checked_notify(key, limit, check, || {}).ok()
 }
 
 fn acquire_key_checked_notify<E>(

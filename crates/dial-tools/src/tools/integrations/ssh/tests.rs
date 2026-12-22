@@ -19,11 +19,11 @@ fn staged_write_ignores_predictable_symlink_and_preserves_destination() {
                 .expect("target mode");
             symlink(&target, &dest).expect("destination link");
         }
-        let path = url::sh_quote(&dest.to_string_lossy());
+        let path = crate::tools::exec::kernel::shell_quote(&dest.to_string_lossy());
         // The attack is planted by the shell itself so $$ matches the staging process exactly.
         let script = format!(
             "dest={path}; ln -s {} \"${{dest}}.dial-tmp-$$\"; {}",
-            url::sh_quote(&victim.to_string_lossy()),
+            crate::tools::exec::kernel::shell_quote(&victim.to_string_lossy()),
             write_script(&path)
         );
         let mut child = Command::new("sh")
@@ -97,7 +97,9 @@ fn failed_staging_leaves_destination_untouched_and_cleans_private_directory() {
             .expect("executable fixture");
         let script = format!(
             "STAGING_SHELL=$$; export STAGING_SHELL; {}",
-            write_script(&url::sh_quote(&dest.to_string_lossy()))
+            write_script(&crate::tools::exec::kernel::shell_quote(
+                &dest.to_string_lossy(),
+            ))
         );
         let status = Command::new("sh")
             .args(["-c", &script])

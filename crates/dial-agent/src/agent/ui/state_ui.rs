@@ -30,7 +30,6 @@ pub(in crate::agent) struct StateUi<'a> {
     attempt_arguments: bool,
     // Foreground surfaces announce a discarded attempt; worker surfaces stay quiet so their
     // retries never mark rows of the parent conversation as abandoned.
-    announce_retry: bool,
     inference: Option<Body>,
     // Keep the request identity through discard/cancellation until its worker actually finishes.
     timing_body: Option<Body>,
@@ -88,15 +87,9 @@ impl<'a> StateUi<'a> {
             reasoning: None,
             attempt_bodies: Vec::new(),
             attempt_arguments: false,
-            announce_retry: true,
             tools: Vec::new(),
             registry,
         }
-    }
-    /// Worker surfaces keep retry attempts local: the parent conversation is not told about them.
-    pub fn without_retry_notice(mut self) -> Self {
-        self.announce_retry = false;
-        self
     }
     fn close_prose(&mut self) {
         for body in [self.prose.take(), self.reasoning.take()]
@@ -267,6 +260,53 @@ impl<'a> StateUi<'a> {
             }
         }
     }
+
+    /// Record a phase of the current model request. The caller forwards it to the inner surface.
+    fn observe_phase(&mut self, phase: crate::agent::RequestPhase) {
+        use crate::agent::RequestPhase;
+        // Backoff follows a failed attempt: its whole reply is discarded, and the surface
+        // gets one typed attempt boundary, emitted only when some of that reply streamed.
+        if phase == RequestPhase::Backoff {
+            let had_output = self.discard_attempt_output();
+            if had_output {
+                self.publish(|ui| {
+                    ui.event(&crate::agent::ui::ui_event::UiEvent::new(
+                        crate::agent::ui::ui_event::EventKind::Retry,
+                        "Provider retry: the partial answer from the failed attempt was discarded; the next attempt starts fresh.",
+                    ))
+                });
+            }
+        }
+        if let Some(clock) = &mut self.request_clock {
+            clock.phase(phase, Instant::now());
+        }
+        if let Some(body) = &self.timing_body {
+            match phase {
+                RequestPhase::Retrying => body.milestone(Milestone::Restart),
+                RequestPhase::Cancelling => body.milestone(Milestone::CancelRequested),
+                _ => {}
+            }
+        }
+        if let Some(body) = &self.inference {
+            let state = if phase == RequestPhase::Cancelling {
+                Phase::Interrupted
+            } else {
+                Phase::Running
+            };
+            if body.read(|node| node.result.phase != state || node.result.text != phase.label()) {
+                body.settle(
+                    phase.label().to_string(),
+                    Some(serde_json::json!({"phase":phase.label(),"scope":"inference attempt"})),
+                    state,
+                );
+                let body = body.clone();
+                self.publish(|ui| ui.result_node(&body));
+            } else if phase == RequestPhase::Retrying {
+                let body = body.clone();
+                self.publish(|ui| ui.result_node(&body));
+            }
+        }
+    }
 }
 impl Ui for StateUi<'_> {
     fn execution_error(&self) -> Option<String> {
@@ -280,6 +320,9 @@ impl Ui for StateUi<'_> {
     }
     fn runtime_tree(&self) -> Option<Tree> {
         Some(self.tree.clone())
+    }
+    fn owner(&mut self) -> Option<crate::agent::ui::surface::Owner<'_>> {
+        self.inner.owner()
     }
     fn runtime(&mut self, tree: &Tree) {
         self.inner.runtime(tree)
@@ -467,6 +510,16 @@ impl Ui for StateUi<'_> {
     fn usage(&mut self, p: Option<u64>, o: Option<u64>, s: f64) {
         self.inner.usage(p, o, s)
     }
+    fn usage_with_timing(
+        &mut self,
+        prompt: Option<u64>,
+        output: Option<u64>,
+        seconds: f64,
+        timing: crate::llm::InferenceTiming,
+    ) {
+        self.inner
+            .usage_with_timing(prompt, output, seconds, timing);
+    }
     fn context_usage(&mut self, tokens: u64, estimated: bool) {
         self.inner.context_usage(tokens, estimated)
     }
@@ -603,52 +656,11 @@ impl Ui for StateUi<'_> {
             self.parent.clone(),
         ));
         self.timing_body = self.inference.clone();
-        self.request_phase(crate::agent::RequestPhase::Waiting);
+        self.observe_phase(crate::agent::RequestPhase::Waiting);
+        self.inner.request_started();
     }
     fn request_phase(&mut self, phase: crate::agent::RequestPhase) {
-        use crate::agent::RequestPhase;
-        // Backoff follows a failed attempt: its whole reply is discarded, and a foreground surface
-        // gets one typed attempt boundary, emitted only when some of that reply streamed.
-        if phase == RequestPhase::Backoff {
-            let had_output = self.discard_attempt_output();
-            if had_output && self.announce_retry {
-                self.publish(|ui| {
-                    ui.event(&crate::agent::ui::ui_event::UiEvent::new(
-                        crate::agent::ui::ui_event::EventKind::Retry,
-                        "Provider retry: the partial answer from the failed attempt was discarded; the next attempt starts fresh.",
-                    ))
-                });
-            }
-        }
-        if let Some(clock) = &mut self.request_clock {
-            clock.phase(phase, Instant::now());
-        }
-        if let Some(body) = &self.timing_body {
-            match phase {
-                RequestPhase::Retrying => body.milestone(Milestone::Restart),
-                RequestPhase::Cancelling => body.milestone(Milestone::CancelRequested),
-                _ => {}
-            }
-        }
-        if let Some(body) = &self.inference {
-            let state = if phase == RequestPhase::Cancelling {
-                Phase::Interrupted
-            } else {
-                Phase::Running
-            };
-            if body.read(|node| node.result.phase != state || node.result.text != phase.label()) {
-                body.settle(
-                    phase.label().to_string(),
-                    Some(serde_json::json!({"phase":phase.label(),"scope":"inference attempt"})),
-                    state,
-                );
-                let body = body.clone();
-                self.publish(|ui| ui.result_node(&body));
-            } else if phase == RequestPhase::Retrying {
-                let body = body.clone();
-                self.publish(|ui| ui.result_node(&body));
-            }
-        }
+        self.observe_phase(phase);
         self.inner.request_phase(phase)
     }
     fn take_steering(&mut self) -> Vec<String> {
@@ -686,6 +698,16 @@ impl Ui for StateUi<'_> {
     }
     fn todo(&mut self, t: &TodoList) {
         self.inner.todo(t)
+    }
+    fn tool_not_run(&mut self, call: &crate::llm::ToolCall, summary: &str, output: &ToolOutput) {
+        self.start_tool(&call.name, Some(&call.id));
+        let view = self.registry.render_call(&call.name, &call.arguments);
+        if let Some(tool) = self.tools.last_mut() {
+            tool.args = call.arguments.clone();
+            tool.body.present(view);
+        }
+        self.settle_tool(&call.name, Some(&call.id), output);
+        self.publish(|ui| ui.tool_not_run(call, summary, output));
     }
 }
 

@@ -43,15 +43,18 @@ pub(super) static FAILURE_LINE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("failure-line pattern")
 });
 
+pub(super) const PROMPT: &str =
+    r"(?i)\b(?:ok to proceed\? \(y\)|press enter to continue\b)|\? *\[y/n\]";
+
 // Application logs also have severity labels, less structured messages and interactive
 // prompts. A prompt can wake a watch, but isn't evidence of a failed command.
 static DEFAULT_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    let logs = concat!(
-        r"(?i)\b(?:error|exception|traceback|panic|fatal|failed|failure)\b",
-        r"|\b(?:ok to proceed\? \(y\)|press enter to continue\b)|\? *\[y/n\]",
-    );
-    Regex::new(&format!("(?:{})|(?:{logs})", FAILURE_LINE.as_str()))
-        .expect("default monitor pattern")
+    let logs = r"(?i)\b(?:error|exception|traceback|panic|fatal|failed|failure)\b";
+    Regex::new(&format!(
+        "(?:{})|(?:{logs})|(?:{PROMPT})",
+        FAILURE_LINE.as_str()
+    ))
+    .expect("default monitor pattern")
 });
 
 fn default_match(text: &str) -> Option<regex::Match<'_>> {

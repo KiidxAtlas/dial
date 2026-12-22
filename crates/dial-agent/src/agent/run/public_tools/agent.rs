@@ -71,7 +71,11 @@ pub(super) fn controller_route_available(agent: &crate::agent::Agent<'_>, route:
             agent.controller_operation_available(route.owner)
         }
         // The parent only attaches message's native schema when task survives the offer.
-        "message" => agent.controller_operation_available("task") && agent.tool_eligible("message"),
+        // A worker is granted `message` on its own, to reach its owner and siblings.
+        "message" => {
+            (agent.grant.is_some() || agent.controller_operation_available("task"))
+                && agent.tool_eligible("message")
+        }
         _ => false,
     }
 }

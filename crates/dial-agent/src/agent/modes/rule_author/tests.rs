@@ -26,10 +26,20 @@ fn parses_fenced_rule_and_assembles_frontmatter() {
 
 #[test]
 fn falls_back_to_balanced_object_without_fence() {
-    let reply =
-        r#"noise {"name":"x","description":"d","condition":"a}b","scope":"text","body":"b"} tail"#;
-    let candidate = candidate_from_reply(reply).expect("valid rule");
-    assert_eq!(candidate.name, "x");
+    for (label, reply) in [
+        (
+            "brace inside a string",
+            r#"noise {"name":"x","description":"d","condition":"a}b","scope":"text","body":"b"} tail"#,
+        ),
+        (
+            "braces in prose before the rule",
+            r#"Use {name} placeholders. {"name":"x","description":"d","condition":"a","scope":"text","body":"b"}"#,
+        ),
+    ] {
+        let candidate =
+            candidate_from_reply(reply).unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert_eq!(candidate.name, "x", "{label}");
+    }
 }
 
 #[test]
@@ -97,11 +107,4 @@ fn prompt_carries_complaint_and_feedback() {
 fn sanitizes_names_to_kebab_identifiers() {
     assert_eq!(sanitize_name("  \"Go Range!!Int\" "), "go-range-int");
     assert_eq!(sanitize_name("snake_case-ok"), "snake_case-ok");
-}
-
-#[test]
-fn skips_braces_in_prose_before_the_rule() {
-    let reply = r#"Use {name} placeholders. {"name":"x","description":"d","condition":"a","scope":"text","body":"b"}"#;
-    let candidate = candidate_from_reply(reply).expect("rule after prose braces");
-    assert_eq!(candidate.name, "x");
 }

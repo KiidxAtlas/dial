@@ -1,6 +1,7 @@
 //! Deterministic repository retrieval: lexical evidence and actual syntax declarations, not embeddings.
 mod cache;
 mod related;
+pub(in crate::tools) use related::sensitive_path;
 mod semantic;
 mod sources;
 mod vector;
@@ -90,7 +91,7 @@ impl Tool for Find {
     fn schema(&self) -> Value {
         tool_schema(
             "find",
-            "Find code by behavior (default), exact text or path words. Use code_context for compact lexical snippets (max 12). Complete numbered rows count as reads for edits; paths alone do not. For known identifiers use action=text.",
+            "Find code when you don't know its name or location: describe the behavior (default), or give exact text or path words. For known identifiers use action=text. Use code_context for compact lexical snippets (max 12). Edit directly from complete numbered rows; read the file first if you only have its path.",
             json!({
                 "query": {"type":"string", "description":"Behavior, quoted phrases, exact text, or path words: all match the path, at least one overlaps the basename; case/order ignored"},
                 "path": {"type":"string", "description":"File/directory scope, default workspace"},

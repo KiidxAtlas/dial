@@ -71,16 +71,6 @@ pub struct BoundsCheck {
 }
 
 impl BoundsCheck {
-    pub fn from_window(window: &DesktopWindow) -> Self {
-        Self {
-            x: window.x,
-            y: window.y,
-            width: window.width,
-            height: window.height,
-            tolerance_px: None,
-        }
-    }
-
     pub fn matches(&self, window: &DesktopWindow) -> bool {
         let tol = i64::from(self.tolerance_px.unwrap_or(DEFAULT_BOUNDS_TOLERANCE_PX));
         (i64::from(self.x) - i64::from(window.x)).abs() <= tol

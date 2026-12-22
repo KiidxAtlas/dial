@@ -6,6 +6,73 @@ use crate::llm::ToolCall;
 use super::*;
 
 #[test]
+fn worker_queries_distinguish_disconnection_from_interruption() {
+    use crate::agent::workflow::questions::QuestionOutcome;
+
+    let interrupt = AtomicBool::new(false);
+    let cancel = AtomicBool::new(false);
+    for sent in [false, true] {
+        assert!(matches!(
+            request_questions(&interrupt, &cancel, |_| sent),
+            QuestionOutcome::Disconnected
+        ));
+        assert_eq!(
+            request_capture_policy(&interrupt, &cancel, |_| sent).unwrap_err(),
+            "memory capture owner disconnected"
+        );
+    }
+    let outcome = request_questions(&interrupt, &cancel, |reply| {
+        reply.send(QuestionOutcome::Disconnected).unwrap();
+        interrupt.store(true, Ordering::SeqCst);
+        true
+    });
+    assert!(matches!(outcome, QuestionOutcome::Cancelled));
+    assert_eq!(
+        request_capture_policy(&interrupt, &cancel, |_| panic!("sent after interruption"))
+            .unwrap_err(),
+        "memory capture cancelled"
+    );
+    assert!(!cancel.load(Ordering::SeqCst));
+}
+
+#[test]
+fn controller_grant_cannot_override_job_or_callback_cancellation() {
+    let interrupt = AtomicBool::new(false);
+    let cancel = AtomicBool::new(true);
+    assert!(matches!(
+        request_approval(&interrupt, &cancel, |_| panic!("sent a cancelled request")),
+        Err(Denial::User)
+    ));
+    cancel.store(false, Ordering::SeqCst);
+    let result = request_mutation(&interrupt, &cancel, |reply| {
+        reply.send(Ok(())).unwrap();
+        interrupt.store(true, Ordering::SeqCst);
+        true
+    });
+    assert_eq!(result.unwrap_err(), "native mutation cancelled");
+    assert!(cancel.load(Ordering::SeqCst));
+}
+
+#[test]
+fn mutation_controller_distinguishes_disconnect_from_a_decision() {
+    let interrupt = AtomicBool::new(false);
+    let cancel = AtomicBool::new(false);
+    for sent in [false, true] {
+        let result = request_mutation(&interrupt, &cancel, |_| sent);
+        assert_eq!(
+            result.unwrap_err(),
+            "native mutation controller unavailable"
+        );
+    }
+    for decision in [Ok(()), Err(String::from("outside scope"))] {
+        let result = request_mutation(&interrupt, &cancel, |reply| {
+            reply.send(decision.clone()).is_ok()
+        });
+        assert_eq!(result, decision);
+    }
+}
+
+#[test]
 fn fresh_run_and_start_handoffs_match_without_replacing_explicit_context() {
     let config = config(&[]);
     let args = json!({"task":"inspect parser","solution_space":"area audit","context":"explicit background"});
@@ -367,11 +434,32 @@ fn synchronous_structured_results_remain_intact() {
     let mut outcome = Outcome::failed(2, "");
     outcome.status = Status::done(text.clone());
     outcome.data = Some(value.clone());
+    outcome.record_child_evidence(&json!({
+        "verification_coverage":"observed_checks_passed",
+        "checks":{
+            "current_inspection":"x".repeat(65),
+            "unattended_evidence_reason":"file_bound_eval",
+            "result_review_status":"tested",
+            "output":"private check output"
+        }
+    }));
     let output = render(&request, vec![Some(outcome)], None);
     assert!(!output.is_error);
     assert_eq!(output.text, text);
     let data = output.data.unwrap();
     assert_eq!(data["jobs"][0]["result"], value);
+    let job = &data["jobs"][0];
+    assert_eq!(
+        job["child_evidence"],
+        json!({
+            "verification_coverage":"observed_checks_passed",
+            "current_inspection":null,
+            "unattended_evidence_reason":"file_bound_eval",
+            "result_review_status":"tested"
+        })
+    );
+    assert_eq!(job["projection"]["child_evidence"], job["child_evidence"]);
+    assert_eq!(job["acceptance"]["state"], "needs_verification");
     assert!(
         data["jobs"][0]["id"]
             .as_str()

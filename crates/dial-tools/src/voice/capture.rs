@@ -4,6 +4,9 @@
 //! platform can also read an installed recorder program that writes raw signed 16-bit
 //! little-endian 16 kHz mono PCM to stdout; the first installed one is used.
 
+pub(super) mod denoise;
+pub mod mic_test;
+
 use crate::config::voice::{CaptureChoice, SttConfig};
 use crate::voice::process::{self, CommandSpec};
 use crate::voice::wav;
@@ -45,12 +48,20 @@ impl Captured {
 const COMMAND_CHUNKS: usize = 128; // at most 12.8 seconds at 100 ms/read
 const OVERFLOW: &str = "microphone queue overflow: listener fell behind";
 
+/// Deliver samples at the configured input volume. The gain stays linear (no clipping here), so
+/// the live listener can still match and subtract our own playback.
 fn enqueue(
     tx: &mpsc::SyncSender<Chunk>,
-    samples: Vec<f32>,
+    mut samples: Vec<f32>,
+    gain: f32,
 ) -> Result<(), mpsc::TrySendError<Chunk>> {
     if samples.is_empty() {
         return Ok(());
+    }
+    if gain != 1.0 {
+        for sample in &mut samples {
+            *sample *= gain;
+        }
     }
     tx.try_send(Ok(Captured::new(samples)))
 }
@@ -102,6 +113,7 @@ impl Capture {
         let native = || {
             native::start(
                 &config.input_device,
+                config.input_gain(),
                 cancel,
                 follow_default && config.input_device.trim().is_empty(),
             )
@@ -179,6 +191,7 @@ impl Capture {
         let thread_child = child.clone();
         let source = spec.program.display().to_string();
         let name = source.clone();
+        let gain = config.input_gain();
         let thread = thread::spawn(move || {
             // 100 ms of 16 kHz 16-bit audio per read.
             let mut buf = vec![0u8; 3200];
@@ -202,7 +215,7 @@ impl Capture {
                             None => wav::pcm16le_into(bytes, &mut samples),
                         };
                         carry = rest;
-                        if let Err(error) = enqueue(&tx, samples.clone()) {
+                        if let Err(error) = enqueue(&tx, samples.clone(), gain) {
                             if matches!(error, mpsc::TrySendError::Full(_)) {
                                 terminal(&tx, &thread_stop, OVERFLOW.into());
                             }
@@ -436,6 +449,7 @@ mod native {
     struct Converter {
         channels: usize,
         resampler: Resampler,
+        gain: f32,
         mono: Vec<f32>,
         tx: mpsc::SyncSender<Chunk>,
         events: Option<mpsc::SyncSender<NativeEvent>>,
@@ -451,7 +465,7 @@ mod native {
             let mut out = Vec::with_capacity(self.mono.len());
             self.resampler.process(&self.mono, &mut out);
             if matches!(
-                super::enqueue(&self.tx, out),
+                super::enqueue(&self.tx, out, self.gain),
                 Err(mpsc::TrySendError::Full(_))
             ) && let Some(events) = self.events.take()
             {
@@ -518,6 +532,7 @@ mod native {
 
     pub fn start(
         device_name: &str,
+        gain: f32,
         cancel: &AtomicBool,
         follow_default: bool,
     ) -> Result<(Capture, mpsc::Receiver<Chunk>)> {
@@ -549,6 +564,7 @@ mod native {
                 let make = |tx: mpsc::SyncSender<Chunk>| Converter {
                     channels: config.channels.max(1) as usize,
                     resampler: Resampler::new(config.sample_rate.0, SAMPLE_RATE),
+                    gain,
                     mono: Vec::new(),
                     tx,
                     events: Some(overflow.clone()),
@@ -589,7 +605,9 @@ mod native {
                             &config,
                             move |data: &[i32], _: &cpal::InputCallbackInfo| {
                                 scratch.clear();
-                                scratch.extend(data.iter().map(|&s| s as f32 / 2_147_483_648.0));
+                                scratch.extend(
+                                    data.iter().map(|&s| (s as f64 / 2_147_483_648.0) as f32),
+                                );
                                 convert.push(&scratch);
                             },
                             on_error,
@@ -678,6 +696,7 @@ mod native {
 
     pub fn start(
         _device: &str,
+        _gain: f32,
         _cancel: &std::sync::atomic::AtomicBool,
         _follow_default: bool,
     ) -> Result<(Capture, mpsc::Receiver<Chunk>)> {

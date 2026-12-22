@@ -348,7 +348,7 @@ fn adaptive_settings_follow_real_reads_edits_checks_and_review_handoff() {
         Reply::Call("write", json!({"path":"marker.txt","content":"after\n"})),
         Reply::Call(
             "shell",
-            json!({"action":"run","command":"python3 -m unittest discover -s tests"}),
+            json!({"action":"run","command":"python3 -m unittest discover -s tests","check":true}),
         ),
         Reply::Call("read", json!({"path":"missing.txt"})),
         Reply::Text("Updated and checked the marker."),

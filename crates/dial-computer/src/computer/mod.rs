@@ -44,7 +44,6 @@ const INLINE_BYTE_CAP: usize = 50 * 1024;
 const FN_SCOPE: &[&str] = &["desktop", "wait", "assert"];
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
-pub const TOOL_PROMPT: &str = include_str!("prompts/computer.md");
 const SCHEMA_DESCRIPTION: &str = "Control the host desktop (windows, screenshots, native input, OS accessibility trees, clipboard). \
 action=call runs a `chain` of helper steps (e.g. [{\"method\":\"window\",\"args\":[{\"app\":\"Calculator\"}]},{\"method\":\"screenshot\"}]); \
 action=run executes a JS body (`code`) or function (`fn`) with `{desktop, wait, assert}` in scope (`read_only:true` disables input helpers); \

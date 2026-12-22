@@ -27,9 +27,6 @@ use std::{
 pub mod accounts;
 pub mod util;
 
-mod alibaba_coding_plan;
-mod alibaba_token_plan;
-mod cloudflare_ai_gateway;
 pub mod copilot;
 mod cursor;
 mod devin;
@@ -37,11 +34,12 @@ mod factory;
 mod gitlab;
 mod kilo;
 mod kimi;
-pub mod muse_code;
-mod perplexity;
-mod snowflake;
+mod providers;
+use providers::{
+    alibaba_coding_plan, alibaba_token_plan, cloudflare_ai_gateway, perplexity, snowflake,
+};
+pub use providers::{muse_code, xiaomi};
 mod xai;
-pub mod xiaomi;
 mod zai;
 
 /// Refresh grants this long before their recorded expiry.

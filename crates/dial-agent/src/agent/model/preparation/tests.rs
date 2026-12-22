@@ -157,3 +157,53 @@ fn configured_cargo_preparation_keeps_ordinary_shell_approval() {
     assert!(a.backend.is_some());
     assert_eq!(a.session.message_count(), 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn preload_requires_installed_managed_weights_and_never_sends_project_context() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.preparation.local_preload = true;
+    let mut a = agent(&config, root.path());
+    assert!(!a.preparation_local_pending(false), "not for endpoints");
+    let model = root.path().join("model");
+    std::fs::create_dir(&model).unwrap();
+    a.backend = Some(Backend::new(
+        ProviderKind::Local {
+            model_dir: model.to_string_lossy().into_owned(),
+        },
+        llm::server::fixtures::fake_python(root.path()),
+        5,
+    ));
+    assert!(!a.preparation_local_pending(false), "no weights");
+    std::fs::write(model.join("config.json"), "{}").unwrap();
+    std::fs::write(model.join("model.safetensors"), "fixture weights").unwrap();
+    a.agents_messages = vec![json!({"role":"system","content":"private project context"})];
+    assert!(a.preparation_local_pending(false));
+    assert!(!a.preparation_local_pending(true));
+    a.prepare_local_idle(&mut NullUi).unwrap();
+    assert!(a.local_model_resident());
+    assert!(!a.expire_idle_local_models());
+    assert!(!a.preparation_local_pending(false));
+    assert_eq!(a.session.message_count(), 0);
+    let info: Value =
+        serde_json::from_slice(&std::fs::read(model.join("info.json")).unwrap()).unwrap();
+    assert_eq!(info["requests"].as_array().unwrap().len(), 1);
+    assert!(
+        !info["requests"]
+            .to_string()
+            .contains("private project context")
+    );
+    // A role can still own compute even when the main backend has no resident server.
+    let main = a.backend.take().unwrap();
+    a.role_backends.insert("memory".into(), main);
+    assert!(!a.local_model_resident());
+    assert!(a.any_local_model_resident());
+    assert!(a.release_idle_local_models(Duration::ZERO));
+    assert!(!a.any_local_model_resident());
+    a.backend = a.role_backends.remove("memory");
+    assert!(
+        !a.preparation_local_pending(false),
+        "expiry must not trigger another preload"
+    );
+}

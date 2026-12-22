@@ -134,6 +134,10 @@ fn spots(result: &Value) -> Vec<Spot> {
     found
 }
 
+pub fn no_locations(result: &Value) -> bool {
+    spots(result).is_empty()
+}
+
 pub fn locations(lines: &mut Lines, result: &Value, noun: &str) -> String {
     let found = spots(result);
     if found.is_empty() {
@@ -283,14 +287,16 @@ pub fn signature_help(result: &Value) -> String {
 /// Callers (`incoming`, each `from`) or callees (`outgoing`, each `to`) of the prepared `item`,
 /// with the first call site of each. Call-site ranges are in the calling document for incoming
 /// calls and in the prepared item's document for outgoing ones; both are resolved by `Lines`.
-pub fn call_hierarchy(lines: &mut Lines, item: &Value, result: &Value, incoming: bool) -> String {
+/// `noun` names the listed side, such as `caller` or `test caller`.
+pub fn call_hierarchy(
+    lines: &mut Lines,
+    item: &Value,
+    calls: &[Value],
+    noun: &str,
+    incoming: bool,
+) -> String {
     let name = clip(item["name"].as_str().unwrap_or("?"), MAX_LINE_TEXT);
-    let (noun, key) = if incoming {
-        ("caller", "from")
-    } else {
-        ("callee", "to")
-    };
-    let calls = result.as_array().map_or(&[][..], Vec::as_slice);
+    let key = if incoming { "from" } else { "to" };
     if calls.is_empty() {
         return format!("no {noun}s of {name}");
     }
@@ -322,6 +328,22 @@ pub fn call_hierarchy(lines: &mut Lines, item: &Value, result: &Value, incoming:
         out.push(format!("… {} more not shown", calls.len() - MAX_CALLS));
     }
     out.join("\n")
+}
+
+/// Where a prepared call hierarchy item is declared.
+pub fn declaration(lines: &mut Lines, item: &Value) -> Option<String> {
+    let at = spot(&item["uri"], item.get("selectionRange"))?;
+    Some(format!(
+        "definition  {}",
+        lines.describe(&at.path, at.line, at.character)
+    ))
+}
+
+/// Whether an incoming call comes from a file that is a test by its workspace path.
+pub fn called_from_test(lines: &Lines, call: &Value) -> bool {
+    spot(&call["from"]["uri"], None).is_some_and(|at| {
+        crate::tools::fs::search::conventional_test(Path::new(&lines.display(&at.path)))
+    })
 }
 
 /// `MarkupContent`, `MarkedString`, or an array of them, flattened to plain text.

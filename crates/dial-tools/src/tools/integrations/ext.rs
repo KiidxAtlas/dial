@@ -115,6 +115,20 @@ pub enum ToolCallback {
     Call { name: String, arguments: Value },
 }
 
+impl ToolCallback {
+    /// How many calls this request counts as against a cell's callback limit.
+    pub fn entries(&self) -> usize {
+        match self {
+            Self::Call { name, arguments } if name == crate::tools::exec::eval::BATCH_CALLBACK => {
+                arguments["calls"]
+                    .as_array()
+                    .map_or(1, |calls| calls.len().max(1))
+            }
+            _ => 1,
+        }
+    }
+}
+
 /// How a call may be scheduled within one assistant batch. Shared calls between exclusive
 /// barriers run concurrently; an exclusive call waits for everything before it and blocks
 /// everything after it until it finishes.
@@ -446,6 +460,9 @@ pub struct JobEntry {
     pub instance: u64,
     pub command: String,
     pub status: String,
+    pub elapsed_secs: u64,
+    pub activity: Option<String>,
+    pub typical_secs: Option<u64>,
     /// Optional native owner receipt; absent for older/custom job-view providers.
     pub process_outcome: Option<crate::runtime::execution::ProcessOutcome>,
     pub running: bool,

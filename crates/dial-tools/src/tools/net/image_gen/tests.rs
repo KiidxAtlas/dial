@@ -2196,16 +2196,13 @@ fn a_configured_mlx_serve_endpoint_is_not_launched_by_dial() {
     assert_eq!(super::current_route(&config).unwrap().api, "MLX-Serve");
 }
 
-#[test]
-#[ignore = "installs MLX-Serve when missing, starts it on DIAL_TEST_MLX_IMAGE_PACK and generates one image"]
-fn generates_with_a_dial_launched_mlx_serve() {
-    let model = std::env::var("DIAL_TEST_MLX_IMAGE_PACK").expect("downloaded MLX image pack");
+fn assert_generates_an_apple(model: &str, size: &str) {
     let (_dir, ws) = testkit::workspace();
-    let config = checkpoint_role_config(std::path::Path::new(&model));
+    let config = checkpoint_role_config(std::path::Path::new(model));
     let out = run(
         &ws,
         &config,
-        json!({"prompt": "a red apple on a table", "output": "apple.png", "size": "1024x1024"}),
+        json!({"prompt": "a red apple on a table", "output": "apple.png", "size": size}),
     );
     assert!(!out.is_error, "{}", out.text);
     let bytes = std::fs::read(ws.root().join("apple.png")).unwrap();
@@ -2214,20 +2211,17 @@ fn generates_with_a_dial_launched_mlx_serve() {
 }
 
 #[test]
+#[ignore = "installs MLX-Serve when missing, starts it on DIAL_TEST_MLX_IMAGE_PACK and generates one image"]
+fn generates_with_a_dial_launched_mlx_serve() {
+    let model = std::env::var("DIAL_TEST_MLX_IMAGE_PACK").expect("downloaded MLX image pack");
+    assert_generates_an_apple(&model, "1024x1024");
+}
+
+#[test]
 #[ignore = "starts the real sd-server (DIAL_SD_SERVER or /setup sd-cpp) on DIAL_TEST_IMAGE_CHECKPOINT and generates one image"]
 fn generates_with_a_dial_launched_sd_server() {
     let model = std::env::var("DIAL_TEST_IMAGE_CHECKPOINT").expect("downloaded image checkpoint");
-    let (_dir, ws) = testkit::workspace();
-    let config = checkpoint_role_config(std::path::Path::new(&model));
-    let out = run(
-        &ws,
-        &config,
-        json!({"prompt": "a red apple on a table", "output": "apple.png", "size": "auto"}),
-    );
-    assert!(!out.is_error, "{}", out.text);
-    let bytes = std::fs::read(ws.root().join("apple.png")).unwrap();
-    let decoded = image::load_from_memory(&bytes).unwrap();
-    assert!(decoded.width() >= 256 && decoded.height() >= 256);
+    assert_generates_an_apple(&model, "auto");
 }
 
 #[test]

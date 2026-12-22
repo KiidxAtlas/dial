@@ -8,16 +8,16 @@ shared cli
 shared unix
 shared mcp
 test-lib dial-tools tools::net::browser::
-test-lib dial-tools tools::fs::documents::executable::
+test-lib dial-tools tools::fs::documents::formats::executable::
 test-lib dial-tools tools::surface::catalog::
 test-lib dial-tools setup::
 test-lib dial-tools voice::
-test-lib dial-app app::commands::maintenance::
+test-lib dial-app app::commands::admin::maintenance::
 test-lib dial-app app::overlay::settings::
 test-lib dial-app app::shell::
 test-lib dial-computer computer::
 test-lib dial-llm llm::
 test-lib dial-llm config::paths::
-test-lib dial-ui ui::clipboard
-test-lib dial-ui ui::composer::
-test-lib dial-ui ui::keys::
+test-lib dial-ui ui::terminal::clipboard
+test-lib dial-ui ui::widgets::composer::
+test-lib dial-ui ui::widgets::keys::

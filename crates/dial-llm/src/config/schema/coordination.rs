@@ -3,7 +3,6 @@ use super::*;
 
 pub(super) static DECLARATIONS: &[SettingDef] = &[
     field!(
-        "coordination.enabled",
         coordination.enabled,
         TO,
         "Session coordination",
@@ -13,7 +12,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         true,
     ),
     field!(
-        "coordination.auto_wake",
         coordination.auto_wake,
         TO,
         "Session coordination",

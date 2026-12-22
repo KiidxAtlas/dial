@@ -38,6 +38,18 @@ pub(in crate::agent) fn project_request(
         |route| route_eligible(agent, route),
         Some(&agent.ext),
     );
+    // Only shell.run defaults to the same validated public route in decode_inner. Omitted
+    // selectors on read/edit take a legacy native path instead, not the public grammar.
+    if agent.config.assistance.coding_core
+        && agent.stable_tool_offer()
+        && let Some(shell) = request.tools.iter_mut().find(|tool| {
+            name(tool) == Some("shell")
+                && tool[ROUTES]["run"] == "bash"
+                && parameters(tool)["properties"]["action"]["enum"] == json!(["run"])
+        })
+    {
+        rewrite_required(&mut shell["function"]["parameters"], "action", None);
+    }
     retain_references(&mut request.messages, &request.tools);
     project_history(&mut request.messages);
 }
@@ -550,11 +562,10 @@ pub(in crate::agent) fn project_with(
         let Some(public) = public else {
             if name(schema).is_none_or(|owner| !groups.contains_key(owner)) {
                 let mut projected = schema.clone();
-                // Advertise the existing runtime condition only on the wire. The durable
-                // native schema and the controller's language-specific refusal stay intact.
+                // Only control operations may omit code; the runtime resolves the language.
                 if name(schema) == Some("eval") && parameters(schema)["anyOf"].is_null() {
                     projected["function"]["parameters"]["anyOf"] = json!([
-                        {"required":["language","code"]},
+                        {"required":["code"]},
                         {"required":["action"],"properties":{"action":{"enum":["status","reset","cancel"]}}}
                     ]);
                 }
@@ -690,79 +701,7 @@ fn widen_branch_property(key: &str, shapes: &[Value]) -> Value {
         .filter_map(|shape| shape["properties"].get(key))
         .filter(|prop| prop.as_object().is_some_and(|obj| !obj.is_empty()))
         .collect();
-    if candidates.is_empty() {
-        return json!({});
-    }
-    widen_values(&candidates)
-}
-
-fn widen_values(candidates: &[&Value]) -> Value {
-    let mut out = Map::new();
-    let first_type = candidates.first().and_then(|c| c.get("type"));
-    let same_type = first_type.is_some() && candidates.iter().all(|c| c.get("type") == first_type);
-    if same_type && let Some(kind) = first_type {
-        if kind == "array" {
-            let item_candidates: Vec<&Value> =
-                candidates.iter().filter_map(|c| c.get("items")).collect();
-            if item_candidates.len() == candidates.len() {
-                let widened_items = widen_values(&item_candidates);
-                if widened_items
-                    .as_object()
-                    .is_some_and(|obj| obj.contains_key("type") || obj.contains_key("enum"))
-                {
-                    out.insert("type".into(), kind.clone());
-                    out.insert("items".into(), widened_items);
-                }
-            }
-        } else {
-            out.insert("type".into(), kind.clone());
-        }
-    }
-    if candidates
-        .iter()
-        .all(|c| c.get("enum").and_then(Value::as_array).is_some())
-    {
-        let mut united = Vec::new();
-        for c in candidates {
-            if let Some(items) = c.get("enum").and_then(Value::as_array) {
-                for item in items {
-                    if !united.contains(item) {
-                        united.push(item.clone());
-                    }
-                }
-            }
-        }
-        if !united.is_empty() {
-            out.insert("enum".into(), Value::Array(united));
-        }
-    }
-    let mut descs: Vec<&str> = Vec::new();
-    for c in candidates {
-        if let Some(desc) = c
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            && !descs
-                .iter()
-                .any(|existing| *existing == desc || existing.contains(desc))
-        {
-            descs.push(desc);
-        }
-    }
-    if !descs.is_empty() {
-        let mut combined = String::new();
-        for desc in descs {
-            if combined.is_empty() {
-                combined.push_str(desc);
-            } else if combined.len() + 3 + desc.len() <= 220 {
-                combined.push_str(" | ");
-                combined.push_str(desc);
-            }
-        }
-        out.insert("description".into(), Value::String(combined));
-    }
-    Value::Object(out)
+    tool_offer::widen_combinator_property(&candidates)
 }
 
 fn factor_properties(shapes: &mut [Value]) -> Map<String, Value> {

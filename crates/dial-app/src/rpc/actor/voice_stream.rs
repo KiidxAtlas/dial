@@ -807,6 +807,7 @@ pub(in crate::rpc) fn open_mic(
         !crate::computer::replay::capture_paused(),
         "Resume capture in Desktop’s privacy menu first"
     );
+    state.mic_test = None;
     state.mic_seq += 1;
     let (mic, generation) = (state.mic_seq, state.session_seq);
     let (weak, out, busy) = (Arc::downgrade(live), out.clone(), busy.clone());
@@ -848,6 +849,53 @@ pub(in crate::rpc) fn close_mic(state: &mut LiveState, out: &Sender, reason: &st
         }
         out.emit(json!({"event":"live_listening","listening":false,"reason":reason}));
     }
+}
+
+/// `mic_test`: start, read or stop the microphone level check. It never keeps or sends audio.
+pub(in crate::rpc) fn mic_test(
+    state: &mut LiveState,
+    action: &str,
+    saved: &crate::config::voice::SttConfig,
+) -> Result<Value> {
+    use crate::voice::capture::mic_test::MicTest;
+    match action {
+        "start" | "read" if crate::computer::replay::capture_paused() => {
+            state.mic_test = None;
+            return Err(coded(
+                ErrorCode::Refused,
+                "Resume capture in Desktop’s privacy menu first",
+            ));
+        }
+        "start" if state.mic.is_some() || state.capture.is_some() => {
+            return Err(coded(
+                ErrorCode::Refused,
+                "The microphone is in use by voice mode",
+            ));
+        }
+        "start" => state.mic_test = Some(MicTest::start(saved.clone())),
+        "read" => {}
+        "stop" => state.mic_test = None,
+        _ => {
+            return Err(coded(
+                ErrorCode::InvalidParams,
+                "mic_test action must be start, read or stop",
+            ));
+        }
+    }
+    let status = state
+        .mic_test
+        .as_mut()
+        .map(|test| test.read(saved))
+        .unwrap_or_default();
+    let round = |level: f32| (f64::from(level) * 10_000.0).round() / 10_000.0;
+    Ok(json!({
+        "listening": status.running,
+        "source": status.source,
+        "level": status.reading.map(|r| round(r.rms)),
+        "threshold": status.reading.map(|r| round(r.threshold)),
+        "speech": status.reading.is_some_and(|r| r.speech),
+        "problem": status.problem,
+    }))
 }
 
 /// Stop the live session's voice: microphone, queued speech and transcriptions in flight.

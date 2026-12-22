@@ -187,9 +187,9 @@ fn command_capture_decodes_pcm_and_reports_end() {
 fn stalled_capture_reports_overflow_after_buffered_audio_or_stops() {
     for cancel in [false, true] {
         let (tx, rx) = mpsc::sync_channel(1);
-        assert!(enqueue(&tx, vec![0.25]).is_ok());
+        assert!(enqueue(&tx, vec![0.25], 1.0).is_ok());
         assert!(matches!(
-            enqueue(&tx, vec![0.5]),
+            enqueue(&tx, vec![0.5], 1.0),
             Err(mpsc::TrySendError::Full(_))
         ));
         let stop = Arc::new(AtomicBool::new(false));

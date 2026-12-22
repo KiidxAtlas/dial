@@ -433,6 +433,18 @@ pub fn render_result(name: &str, args: &Value, output: &ToolOutput) -> Presentat
     {
         view.facts.push(format!("exit {code}"));
     }
+    match output.execution.observed_paths.as_slice() {
+        [] => {}
+        [path] => view.facts.push(format!(
+            "changed {}",
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+        )),
+        paths => view
+            .facts
+            .push(format!("{} changed", plural(paths.len(), "file"))),
+    }
     view
 }
 

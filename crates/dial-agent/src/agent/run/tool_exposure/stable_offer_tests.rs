@@ -4,33 +4,74 @@ use super::*;
 const HOSTED: &str = "[endpoint]\nbase_url='https://example.com/v1'";
 
 #[test]
-fn projected_eval_requires_language_for_cells_but_not_controls() {
-    for profile in [HOSTED, "[assistance]\nlean_local=true"] {
-        with_agent(profile, |agent| {
-            let mut tools = agent.schemas(&["eval".into()]).unwrap();
-            crate::agent::run::public_tools::project(&mut tools);
-            let function = &tools[0]["function"];
-            let params = &function["parameters"];
-            for (args, valid) in [
-                (json!({"code":"for s in skills: print(s)"}), false),
-                (json!({"action":"eval","language":"py"}), false),
-                (json!({"action":"eval","code":"1"}), false),
-                (json!({"language":"py","code":"1"}), true),
-                (json!({"action":"eval","language":"js","code":"1"}), true),
-                (json!({"action":"status"}), true),
-                (json!({"action":"reset"}), true),
-                (json!({"action":"cancel"}), true),
-            ] {
+fn active_eval_helper_examples_match_the_selected_language() {
+    for mode in ["python", "javascript", "both"] {
+        super::default_offer_tests::with_agent(
+            &format!("[eval]\ndefault_language='{mode}'"),
+            |agent| {
+                agent.activate_tools(&["eval".into()]).unwrap();
+                let prompt = format!("{:?}", agent.system_messages());
                 assert_eq!(
-                    crate::runtime::schema::validate(params, &args).is_ok(),
-                    valid,
-                    "{profile}: {args}"
+                    prompt.contains("await dial.search(prop, {gen})"),
+                    mode == "javascript"
                 );
-            }
-            // Some providers strip root alternatives and property descriptions.
-            let help = function["description"].as_str().unwrap();
-            assert!(help.contains("require language") && help.contains("tool.schemas"));
-        });
+                assert_eq!(
+                    prompt.contains("dial.search(prop, gen)"),
+                    mode != "javascript"
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn projected_eval_defaults_language_but_still_requires_code_for_cells() {
+    for profile in [HOSTED, "[assistance]\nlean_local=true"] {
+        for (mode, py, js) in [
+            ("python", true, false),
+            ("javascript", false, true),
+            ("both", true, true),
+        ] {
+            with_agent(
+                &format!("{profile}\n[eval]\ndefault_language='{mode}'"),
+                |agent| {
+                    let mut tools = agent.schemas(&["eval".into()]).unwrap();
+                    crate::agent::run::public_tools::project(&mut tools);
+                    let function = &tools[0]["function"];
+                    let params = &function["parameters"];
+                    for (args, valid) in [
+                        (json!({"code":"for s in skills: print(s)"}), true),
+                        (json!({"action":"eval","language":"py"}), false),
+                        (json!({"action":"eval","code":"1"}), true),
+                        (json!({"action":"eval"}), false),
+                        (json!({"language":"ruby","code":"1"}), false),
+                        (json!({"language":"py","code":"1"}), py),
+                        (json!({"action":"eval","language":"js","code":"1"}), js),
+                        (json!({"action":"status"}), true),
+                        (json!({"action":"reset"}), true),
+                        (json!({"action":"cancel"}), true),
+                    ] {
+                        assert_eq!(
+                            crate::runtime::schema::validate(params, &args).is_ok(),
+                            valid,
+                            "{profile}: {args}"
+                        );
+                    }
+                    // Some providers strip root alternatives and property descriptions.
+                    let help = function["description"].as_str().unwrap();
+                    assert!(help.contains("tool.schemas"));
+                    assert_eq!(help.contains("Python"), py, "{help}");
+                    assert_eq!(help.contains("JavaScript"), js, "{help}");
+                    let prompt = format!("{:?}", agent.system_messages());
+                    assert_eq!(prompt.contains("Eval launchers: Python"), py);
+                    assert_eq!(
+                        prompt.contains("JavaScript resolved")
+                            || prompt.contains("JavaScript not found"),
+                        js
+                    );
+                },
+            );
+        }
     }
 }
 
@@ -222,7 +263,7 @@ fn automatic_eval_exposure_can_be_ablated_without_refusing_an_explicit_load() {
 #[test]
 fn missing_eval_interpreters_are_disclosed_before_loading_or_generating_code() {
     with_agent(
-        "[eval]\nnode='/missing-dial-test-node'\n[kernel]\npython='/missing-dial-test-python'",
+        "[eval]\ndefault_language='both'\nnode='/missing-dial-test-node'\n[kernel]\npython='/missing-dial-test-python'",
         |agent| {
             let before = agent.system_messages();
             let text = format!("{before:?}");
@@ -348,16 +389,81 @@ fn hosted_and_local_core_offers_obey_the_byte_budget_and_ignore_task_routing() {
     }
 }
 
-/// Unattended hosted runs (print mode, benchmarks) defer session helpers, `glob`, and `eval`
-/// so the first request stays under the 10 KiB unattended budget; deferred tools remain loadable.
 #[test]
-fn unattended_hosted_runs_defer_eval_under_lean_budget() {
+fn coding_core_keeps_the_edit_loop_and_defers_loadable_helpers() {
+    with_agent(
+        &format!("{HOSTED}\n[assistance]\ncoding_core=true\n[ask]\nenabled=true"),
+        |agent| {
+            for unattended in [false, true] {
+                agent.modes.launch.unattended = unattended;
+                let offered = agent.offered_with_eval_readiness(false, || true);
+                for tool in [
+                    "tool_search",
+                    "read",
+                    "grep",
+                    "edit",
+                    "write",
+                    "bash",
+                    "verify",
+                ] {
+                    assert!(
+                        offered.iter().any(|name| name == tool),
+                        "{tool}: {offered:?}"
+                    );
+                }
+                for tool in ["ask", "finish"] {
+                    assert_eq!(offered.iter().any(|name| name == tool), !unattended);
+                }
+                for tool in ["task", "message", "todo", "eval", "glob", "find", "bg"] {
+                    assert!(!offered.iter().any(|name| name == tool), "{offered:?}");
+                }
+                let bytes = serde_json::to_vec(&agent.schemas(&offered).unwrap())
+                    .unwrap()
+                    .len();
+                assert!(bytes <= agent.core_schema_budget(), "{bytes}: {offered:?}");
+            }
+            agent.modes.launch.unattended = false;
+            agent.select_tools(&["glob".into()], &[]).unwrap();
+            assert!(agent.offered().iter().any(|name| name == "glob"));
+            agent.select_tools(&[], &["glob".into()]).unwrap();
+            assert!(!agent.offered().iter().any(|name| name == "glob"));
+            // Without discovery, keep the sole allowed action callable. Interactive
+            // launches also retain the finish control, just as in the unrestricted offer.
+            agent.modes.launch.tools = Some(["glob".to_owned()].into());
+            assert_eq!(agent.offered(), ["finish", "glob"]);
+            agent.modes.launch.unattended = true;
+            assert_eq!(agent.offered(), ["glob"]);
+        },
+    );
+}
+
+/// Exercise both runtime states independently of the host's installed interpreters.
+#[test]
+fn unattended_hosted_runs_offer_eval_when_ready_under_lean_budget() {
     with_agent(HOSTED, |agent| {
         agent.modes.launch.unattended = true;
-        let offered = agent.offered();
-        assert!(!offered.iter().any(|name| name == "eval"), "{offered:?}");
-        let schemas = agent.schemas(&offered).unwrap();
-        assert!(serde_json::to_vec(&schemas).unwrap().len() <= Agent::UNATTENDED_CORE_SCHEMA_BYTES);
+        for ready in [true, false] {
+            let offered = agent.offered_with_eval_readiness(false, || ready);
+            assert_eq!(
+                offered.iter().any(|name| name == "eval"),
+                ready,
+                "{offered:?}"
+            );
+            let schemas = agent.schemas(&offered).unwrap();
+            assert!(
+                serde_json::to_vec(&schemas).unwrap().len() <= Agent::UNATTENDED_CORE_SCHEMA_BYTES
+            );
+            if ready {
+                let eval = schemas
+                    .iter()
+                    .find(|s| s["function"]["name"] == "eval")
+                    .unwrap();
+                let help = eval["function"]["description"].as_str().unwrap();
+                for rule in ["real records", "near miss", "independently"] {
+                    assert!(help.contains(rule), "{rule}: {help}");
+                }
+            }
+        }
     });
 }
 
@@ -371,7 +477,7 @@ fn unattended_hosted_runs_defer_session_helpers_but_keep_them_loadable() {
         let offered = agent.offered();
         let discoverable = agent.discoverable_tools(&offered);
         for deferred in [
-            "bg", "todo", "verify", "finish", "task", "message", "find", "glob", "eval",
+            "bg", "todo", "verify", "finish", "task", "message", "find", "glob",
         ] {
             assert!(!offered.iter().any(|name| name == deferred), "{offered:?}");
         }

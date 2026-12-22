@@ -2,7 +2,6 @@
 use super::*;
 pub(super) static DECLARATIONS: &[SettingDef] = &[
     field!(
-        "voice.tts.backend",
         voice.tts.backend,
         VO,
         "Read-aloud",
@@ -11,7 +10,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Enum(TTS_BACKENDS),
     ),
     field!(
-        "voice.tts.auto_speak",
         voice.tts.auto_speak,
         VO,
         "Read-aloud",
@@ -20,20 +18,46 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "voice.tts.volume",
         voice.tts.volume,
         VO,
         "Read-aloud",
         "Speech volume (%)",
         "How loud spoken replies play, including Companion's, as a share of the system volume. Applies to the built-in players (afplay on macOS, paplay, pw-play or ffplay); a custom player keeps its own options.",
-        Kind::Int {
-            min: 0,
-            max: 100,
-            step: 5,
-        },
+        numeric!(Int, 0..=100, step = 5),
     ),
     field!(
-        "voice.stt.enabled",
+        voice.stt.input_device,
+        VO,
+        "Microphone",
+        "Microphone",
+        "Microphone for dictation, live voice and Companion, by name (or a unique part of it) as System Settings > Sound > Input lists it. Empty uses the system default.",
+        Kind::Text,
+    ),
+    field!(
+        voice.stt.input_volume,
+        VO,
+        "Microphone",
+        "Input volume (%)",
+        "How loud Dial hears your microphone. 100 leaves it as the system delivers it. Raise it for a quiet microphone; lower it if loud speech distorts.",
+        numeric!(Int, 10..=200, step = 10),
+    ),
+    field!(
+        voice.stt.input_sensitivity,
+        VO,
+        "Microphone",
+        "Input sensitivity (%)",
+        "How easily sound counts as speech. Lower it if background voices or typing trigger Dial; raise it if quiet speech is missed. 50 is the default.",
+        numeric!(Int, 0..=100, step = 5),
+    ),
+    field!(
+        voice.stt.noise_suppression,
+        VO,
+        "Microphone",
+        "Noise suppression",
+        "Remove steady background noise such as fans, traffic or hiss before speech is detected and transcribed. Runs on this computer. Listening for the wake phrase is not affected. Off by default, because recognition already copes with light noise.",
+        Kind::Bool,
+    ),
+    field!(
         voice.stt.enabled,
         VO,
         "Dictation",
@@ -42,7 +66,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "voice.stt.backend",
         voice.stt.backend,
         VO,
         "Dictation",
@@ -51,7 +74,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Enum(STT_BACKENDS),
     ),
     field!(
-        "voice.stt.input_mode",
         voice.stt.input_mode,
         VO,
         "Dictation",
@@ -60,16 +82,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Enum(&[("toggle", "Press to talk"), ("hold", "Hold to talk")]),
     ),
     field!(
-        "voice.stt.input_device",
-        voice.stt.input_device,
-        VO,
-        "Dictation",
-        "Microphone",
-        "Microphone for dictation, live voice and Companion, by name (or a unique part of it) as System Settings > Sound > Input lists it. Empty uses the system default.",
-        Kind::Text,
-    ),
-    field!(
-        "voice.stt.submit_trigger",
         voice.stt.submit_trigger,
         VO,
         "Dictation",
@@ -83,7 +95,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         ]),
     ),
     field!(
-        "voice.live.barge_in",
         voice.live.barge_in,
         VO,
         "Live voice",
@@ -92,7 +103,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "voice.live.instructions",
         voice.live.instructions,
         VO,
         "Live voice",

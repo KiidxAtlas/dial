@@ -10,13 +10,10 @@ fn sse_text(text: &str) -> Script {
 
 /// `/rule` generation is a non-streaming chat call, so its reply is a complete JSON body.
 fn json_text(text: &str) -> Script {
-    let body =
-        json!({"choices":[{"message":{"role":"assistant","content":text},"finish_reason":"stop"}]});
-    Script::Http {
-        status: 200,
-        content_type: "application/json",
-        body: body.to_string().into_bytes(),
-    }
+    fake::json(
+        200,
+        &json!({"choices":[{"message":{"role":"assistant","content":text},"finish_reason":"stop"}]}),
+    )
 }
 
 fn rule_reply(condition: &str) -> String {
@@ -73,10 +70,7 @@ fn generated_rule_matching_session_output_is_accepted() {
         ],
         workspace.path(),
     );
-    let reply = agent
-        .rule_generate(&build_prompt("stop using any", "", None))
-        .unwrap();
-    match agent.rule_evaluate(&reply) {
+    match agent.rule_draft("stop using any", None).unwrap() {
         Evaluation::Matched(candidate) => assert_eq!(candidate.name, "no-any"),
         _ => panic!("expected a matching rule"),
     }
@@ -109,17 +103,30 @@ fn generated_rule_matching_nothing_in_session_is_unmatched() {
 fn invalid_model_reply_is_reported_as_invalid() {
     let config = Config::default();
     let workspace = tempfile::tempdir().unwrap();
-    let (mut agent, _server) = agent_with_history(
+    let (mut agent, server) = agent_with_history(
         &config,
         "say hello",
-        vec![sse_text("hello"), json_text("I cannot do that.")],
+        vec![
+            sse_text("hello"),
+            json_text("invalid"),
+            json_text("invalid"),
+            json_text("invalid"),
+        ],
         workspace.path(),
     );
-    let reply = agent.rule_generate(&build_prompt("c", "", None)).unwrap();
-    match agent.rule_evaluate(&reply) {
-        Evaluation::Invalid(reason) => assert_eq!(reason, "Missing generated rule JSON object"),
-        _ => panic!("expected an invalid rule"),
-    }
+    let Evaluation::Invalid(reason) = agent.rule_evaluate("invalid") else {
+        panic!("expected an invalid rule");
+    };
+    assert_eq!(reason, "Missing generated rule JSON object");
+    assert!(matches!(
+        agent.rule_draft("c", None).unwrap(),
+        Evaluation::Invalid(_)
+    ));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    let retry = fake::body(&requests[2]);
+    let prompt = retry["messages"].as_array().unwrap().last().unwrap();
+    assert!(prompt["content"].as_str().unwrap().contains(&reason));
 }
 
 #[test]

@@ -68,6 +68,11 @@ fn embedded_contrast_requires_rejection_of_a_distinct_near_miss() {
         ]);
         let check = frames.iter().find(|f| f["callback"] == "check").unwrap();
         assert_eq!(check["passed"], passed);
+        let outcome = if passed { "rejected" } else { "not_rejected" };
+        assert_eq!(
+            check["observation"],
+            json!({"kind":"contrast","outcome":outcome})
+        );
         assert_eq!(check["source"]["path"], "out");
     }
 }
@@ -85,6 +90,10 @@ fn embedded_cases_reuse_examples_after_a_failed_check() {
     assert_eq!(checks.len(), 2, "{frames:?}");
     assert_eq!(checks[0]["passed"], false);
     assert_eq!(checks[1]["passed"], true);
+    assert_eq!(
+        checks[0]["observation"],
+        json!({"kind":"cases","positive":1,"negative":1,"failed":1})
+    );
     assert_eq!(frames.last().unwrap()["result"]["value"], "2");
 }
 

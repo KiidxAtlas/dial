@@ -67,6 +67,33 @@ fn requests_give_up_when_scripted_connections_stop_arriving() {
     );
 }
 
+/// A scripted silence lasts its full length for a connected client and ends when the client hangs up.
+#[test]
+fn scripted_silence_ends_early_only_when_the_client_hangs_up() {
+    let connect = |fake: &Fake| {
+        let mut client =
+            std::net::TcpStream::connect(fake.url.trim_start_matches("http://")).unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        let mut head = vec![0u8; SSE_HEAD.len()];
+        client.read_exact(&mut head).unwrap();
+        client
+    };
+    let silence = Duration::from_millis(400);
+    let fake = serve(vec![Script::Stall { silence }]);
+    let started = Instant::now();
+    let mut client = connect(&fake);
+    assert_eq!(client.read(&mut [0u8; 1]).unwrap(), 0);
+    assert!(started.elapsed() >= silence, "{:?}", started.elapsed());
+
+    let fake = serve(vec![Script::Stall {
+        silence: Duration::from_secs(60),
+    }]);
+    drop(connect(&fake));
+    let started = Instant::now();
+    assert_eq!(fake.requests().len(), 1);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
 #[test]
 fn optional_capability_probes_do_not_consume_chat_replies() {
     for probes in [false, true] {

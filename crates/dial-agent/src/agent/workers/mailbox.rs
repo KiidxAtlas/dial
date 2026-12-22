@@ -43,8 +43,6 @@ pub struct Traffic {
     pub preview: String,
 }
 
-pub type Wake = Box<dyn Fn() + Send + Sync>;
-
 #[derive(Default)]
 struct Queue {
     letters: VecDeque<Letter>,
@@ -55,19 +53,17 @@ struct Queue {
 
 struct Inbox {
     queue: Mutex<Queue>,
-    wake: Option<Wake>,
 }
 
 impl Inbox {
-    fn new(wake: Option<Wake>) -> Arc<Self> {
+    fn new() -> Arc<Self> {
         Arc::new(Self {
             queue: Mutex::default(),
-            wake,
         })
     }
 
-    /// Queues `letter` unless the count or byte budget is spent. The wake hook runs after the
-    /// queue lock is released.
+    /// Queues `letter` unless the count or byte budget is spent. The process
+    /// wake runs after the queue lock is released.
     fn push(&self, letter: Letter, limit: usize) -> Result<(), String> {
         {
             let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -79,9 +75,6 @@ impl Inbox {
             }
             queue.bytes += letter.text.len();
             queue.letters.push_back(letter);
-        }
-        if let Some(wake) = &self.wake {
-            wake();
         }
         crate::platform::wake::signal();
         Ok(())
@@ -190,8 +183,8 @@ impl Team {
             id,
             Room {
                 limit,
-                parent: Inbox::new(None),
-                parent_progress: Inbox::new(None),
+                parent: Inbox::new(),
+                parent_progress: Inbox::new(),
                 workers: BTreeMap::new(),
                 traffic: BTreeMap::new(),
                 retired: VecDeque::new(),
@@ -212,8 +205,8 @@ impl Team {
         }
     }
 
-    /// Adds a worker mailbox. `wake` runs after each letter is queued for it.
-    pub fn enlist(&self, id: &str, label: &str, wake: Wake) -> Result<(), String> {
+    /// Adds a worker mailbox.
+    pub fn enlist(&self, id: &str, label: &str) -> Result<(), String> {
         let mut rooms = rooms();
         let room = rooms.get_mut(&self.id()).ok_or("message team is closed")?;
         if room.workers.contains_key(id) {
@@ -223,7 +216,7 @@ impl Team {
             id.to_owned(),
             Member {
                 label: label.to_owned(),
-                inbox: Inbox::new(Some(wake)),
+                inbox: Inbox::new(),
             },
         );
         Ok(())

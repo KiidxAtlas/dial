@@ -42,7 +42,10 @@ pub struct FileIdentity {
 pub mod fs;
 
 /// Process groups: a leader and every descendant, signalled and killed together.
-pub mod process;
+mod proc;
+#[cfg(windows)]
+pub use proc::processes;
+pub use proc::{interrupt, pipe_stall, process, process_record, procinfo, wake};
 
 /// Blanking free-text arguments so commands matching the process list do not match Dial itself.
 pub mod argv;
@@ -53,19 +56,9 @@ pub mod capabilities;
 pub mod env;
 /// Hardened `git` command builder shared across the workspace.
 pub mod git;
-pub mod interrupt;
 /// Shared owner-only file locks and locked document updates.
 pub mod lock;
-/// Commands stuck on a pipe that only a detached daemon keeps open.
-pub mod pipe_stall;
 pub mod power;
-pub mod process_record;
-/// Windows process listing, PEB-backed command line/cwd/environment reads and socket owners.
-#[cfg(windows)]
-pub mod processes;
-pub mod procinfo;
-/// Event-driven waits: pipe readiness, child exit, and cancellation wakeups.
-pub mod wake;
 
 /// Nonblocking pipe I/O.
 pub mod io;

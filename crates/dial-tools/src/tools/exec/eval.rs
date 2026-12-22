@@ -1,5 +1,5 @@
 //! Owner-local persistent JavaScript/Python execution. The OS sandbox is the security boundary.
-use crate::config::tools::eval::EvalConfig;
+use crate::config::tools::eval::{EvalConfig, EvalLanguage};
 
 use super::background::AdoptedJob;
 use super::kernel::{
@@ -37,7 +37,7 @@ pub fn callback_unavailable(name: &str) -> String {
 
 pub(super) mod cells;
 pub(super) mod checks;
-pub use checks::{check_source_digest, is_check_source_path};
+pub use checks::{check_observation, check_source_digest, is_check_source_path};
 #[cfg(feature = "embedded-js")]
 mod embedded;
 #[cfg(feature = "embedded-js")]
@@ -136,15 +136,17 @@ fn js_launcher(workspace: &Path, node: &str) -> Result<Option<std::path::PathBuf
     }
 }
 
-/// Languages backed by a resolved operator launcher or the compiled JavaScript engine. Only
+/// Selected languages backed by a resolved launcher or compiled engine, in preference order. Only
 /// paths/build facts are inspected; version and containment preflight runs at cell launch.
 pub fn installed_languages(workspace: &std::path::Path, config: &Config) -> Vec<&'static str> {
     let mut languages = Vec::new();
-    if js_launcher(workspace, &config.eval.node).is_ok() {
-        languages.push("js");
-    }
-    if super::kernel::python_launcher_resolves(workspace, &config.kernel) {
+    let offered = config.eval.default_language.offered();
+    if offered.contains(&"py") && super::kernel::python_launcher_resolves(workspace, &config.kernel)
+    {
         languages.push("py");
+    }
+    if offered.contains(&"js") && js_launcher(workspace, &config.eval.node).is_ok() {
+        languages.push("js");
     }
     languages
 }
@@ -168,7 +170,7 @@ pub fn runtime_readiness(
     use crate::tools::surface::catalog::Readiness;
     if installed_languages(workspace, config).is_empty() {
         Readiness::MissingPrerequisite {
-            reason: "No eval interpreter resolves. JavaScript needs a usable Node 22+ launcher or the embedded engine; Python needs a bundled or configured Python 3.8+ launcher. Loading eval does not install an interpreter. Status/reset/cancel remain available.".into(),
+            reason: "No selected eval interpreter resolves. Loading eval does not install an interpreter. Status/reset/cancel remain available.".into(),
         }
     } else {
         containment_readiness()
@@ -177,22 +179,31 @@ pub fn runtime_readiness(
 
 /// Bounded environment facts for the session prompt, using the same resolution as eval itself.
 pub fn runtime_guidance(workspace: &std::path::Path, config: &Config) -> String {
-    let js = match js_launcher(workspace, &config.eval.node) {
-        Ok(Some(_)) => {
-            "resolved: Node (language=js; await import('node:…') or await import('pkg') from workspace root, not require)"
-        }
-        Ok(None) => {
-            "resolved: embedded QuickJS (language=js; not Node; only fs/path shims via require; no Buffer)"
-        }
-        Err(_) => "not found",
-    };
-    let python = if super::kernel::python_launcher_resolves(workspace, &config.kernel) {
-        "resolved (language=py; prefer Python first even without shell Python; packages may differ)"
-    } else {
-        "not found"
-    };
+    let mode = config.eval.default_language;
+    let mut facts = Vec::new();
+    if mode.offered().contains(&"py") {
+        facts.push(if super::kernel::python_launcher_resolves(workspace, &config.kernel) {
+            "Python resolved (language=py; prefer Python first even without shell Python; packages may differ)"
+        } else {
+            "Python not found"
+        });
+    }
+    if mode.offered().contains(&"js") {
+        let js = match js_launcher(workspace, &config.eval.node) {
+            Ok(Some(_)) => {
+                "JavaScript resolved: Node (language=js; await import('node:…') or await import('pkg') from workspace root, not require)"
+            }
+            Ok(None) => {
+                "JavaScript resolved: embedded QuickJS (language=js; not Node; only fs/path shims via require; no Buffer)"
+            }
+            Err(_) => "JavaScript not found",
+        };
+        facts.push(js);
+    }
     format!(
-        "- Eval launchers: Python {python}; JavaScript {js}. Use the target runtime for checks (not a simulation). Prefer stdlib or installed project packages; reuse imports. No auto-install; ask before installing dependencies.\n"
+        "- Eval launchers: {}. Default: {}. Use the target runtime for checks (not a simulation). Prefer installed utilities, stdlib or installed project packages; reuse imports. No auto-install; ask before installing dependencies.\n",
+        facts.join("; "),
+        mode.tag()
     )
 }
 
@@ -297,27 +308,49 @@ impl JsRuntime {
     }
 }
 
+/// Shared by full and compact native offers.
+pub const DATA_GUIDANCE: &str = "Inspect real records before computing; match fields, not mentions. Test a known case and a near miss. Check saved results independently from source, not via the same parser.";
+
 impl Tool for EvalTool {
     fn name(&self) -> &str {
         "eval"
     }
     fn schema(&self) -> Value {
+        let mode = self.js.config.default_language;
+        let preference = match mode {
+            EvalLanguage::Python => {
+                "Default: Python 3.8+ (language=py). Calls are synchronous; never await tool.* or dial.*."
+            }
+            EvalLanguage::JavaScript => {
+                "Default: JavaScript (language=js). Use var; await tool calls and dial I/O. Embedded JS: require fs/path only; no subprocesses or native addons."
+            }
+            EvalLanguage::Both => {
+                "Default: Python 3.8+ (language=py; synchronous tool.* and dial.*, no await). JavaScript (language=js): use var; await tool calls and dial I/O. Embedded JS: require fs/path only; no subprocesses or native addons. Separate state."
+            }
+        };
         let helpers = if self.js.config.portable_helpers {
-            "dial.* (await in JS): read/readText/readJson/readBytes(path), readLines/lines, writeText/writeJson, writeBytes (new only), run, batch (throws unless collect:true), check(name,bool,optional dial.read result; local only), snapshot/fresh/restore, hex/pack/unpack. Overwrite with whole-file read hash (JS expectedSha256, Python expected_sha256=). Project-relative paths; 1 MiB/file."
+            let overwrite = match mode {
+                EvalLanguage::Python => "expected_sha256=",
+                EvalLanguage::JavaScript => "expectedSha256",
+                EvalLanguage::Both => "Python expected_sha256=, JS expectedSha256",
+            };
+            format!(
+                "dial.*: read/readText/readJson/readBytes(path), readLines/lines, writeText/writeJson, writeBytes (new only), run, batch (throws unless collecting), check(name,bool,optional dial.read result; local only), snapshot/fresh/restore, hex/pack/unpack. Overwrite with whole-file read hash ({overwrite}). Project-relative paths; 1 MiB/file."
+            )
         } else {
-            "Portable helpers are disabled."
+            "Portable helpers are disabled.".into()
         };
         let description = format!(
-            "Cells require language and code. Prefer Python 3.8+ (language=py) when available. Use JavaScript (language=js) for JS semantics or if Python is unavailable. Reuse variables and results across cells in the same language; use var in JS. Embedded JS can only require fs/path; no subprocesses or native addons. \
+            "Cells require code; language optional. {preference} Reuse variables and results across cells. Prefer installed utilities and stdlib. \
              Call only tools in tool.schemas: tool.<name>({{...}}) or tool.batch([{{name,args}},...]); denial raises ToolError. {helpers} \
-             Test logic on a known answer. Write and verify saved bytes in one cell; never retype results. For large scans check sizes and read each file once. Print summaries only; output is not check evidence. Failed cells can leave changes."
+             {DATA_GUIDANCE} Never retype results. Check sizes before large scans. Print summaries; output is not check evidence. Failed cells can leave changes."
         );
         tool_schema(
             "eval",
             &crate::tools::surface::catalog::execution_description("eval", &description),
             json!({
-                "language":{"type":"string","enum":["js","py"],"description":"Required for code. Windows Python needs explicit unsandboxed opt-in."},
-                "action":{"type":"string","enum":["eval","reset","cancel","status"],"description":"Default eval; reset/status/cancel need no code. Cancel without language: both."},
+                "language":{"type":"string","enum":mode.offered(),"description":if mode == EvalLanguage::JavaScript {"Optional runtime."} else {"Windows Python needs explicit unsandboxed opt-in."}},
+                "action":{"type":"string","enum":["eval","reset","cancel","status"],"description":"Default eval; reset/status/cancel need no code. Cancel without language: all runtimes."},
                 "code":{"type":"string","description":"Nonblank source for eval, max 64 KiB."},
                 "timeout":{"type":"integer","minimum":0,"maximum":3600,"description":"Seconds; timeout/cancel discards the namespace; callback time excluded."},
                 "background":{"type":"boolean","description":"Omit: follow shell.auto_background_secs (default 0 = foreground); false: foreground; true: move now."},
@@ -487,7 +520,10 @@ impl Tool for EvalTool {
                 .as_ref()
                 .is_some_and(|data| data["reset"] == true)
         {
-            output.execution.namespace_reset = match args["language"].as_str().unwrap_or("js") {
+            output.execution.namespace_reset = match args["language"]
+                .as_str()
+                .unwrap_or(ctx.config.eval.default_language.tag())
+            {
                 "js" => Some(crate::runtime::execution::EvalNamespace::JavaScript),
                 "py" => Some(crate::runtime::execution::EvalNamespace::Python),
                 _ => None,
@@ -649,7 +685,8 @@ impl EvalTool {
         };
 
         let language = match args.get("language") {
-            None | Some(Value::Null) => None,
+            None => None,
+            Some(Value::Null) if action == "cancel" => None,
             Some(value) => Some(
                 value
                     .as_str()
@@ -660,7 +697,8 @@ impl EvalTool {
             && !matches!(other, "js" | "py")
         {
             return Err(EvalError::Invalid(format!(
-                "unsupported eval language {other:?}; use js or py"
+                "unsupported eval language {other:?}; use {}",
+                ctx.config.eval.default_language.offered().join(" or ")
             )));
         }
         if action == "cancel" {
@@ -676,6 +714,7 @@ impl EvalTool {
                 json!({"cancelled":cancelled,"namespace_discarded":cancelled}),
             ));
         }
+        let language = language.unwrap_or(ctx.config.eval.default_language.tag());
         let action = match action {
             "status" => CellAction::Status,
             "reset" => CellAction::Reset,
@@ -687,9 +726,19 @@ impl EvalTool {
                     )));
                 }
                 let code = code.filter(|s| !s.trim().is_empty()).ok_or_else(|| EvalError::Invalid(format!(
-                    r#"No cell ran. Send a nonblank string in the top-level code field, e.g. {{"language":"{}","code":"1 + 1"}}. Only status, reset and cancel omit code."#, language.unwrap_or("py")
+                    r#"No cell ran. Send a nonblank string in the top-level code field, e.g. {{"language":"{language}","code":"1 + 1"}}. Only status, reset and cancel omit code."#
                 )))?;
-                validate_cell_language(language, code).map_err(invalid)?;
+                validate_cell_language(language, code).map_err(|hint| {
+                    match ctx.config.eval.default_language {
+                        EvalLanguage::Both => invalid(hint),
+                        EvalLanguage::Python => {
+                            invalid("No cell ran. Use Python syntax (language=py).")
+                        }
+                        EvalLanguage::JavaScript => {
+                            invalid("No cell ran. Use JavaScript syntax (language=js).")
+                        }
+                    }
+                })?;
                 CellAction::Eval(code)
             }
             other => {
@@ -698,7 +747,7 @@ impl EvalTool {
                 )));
             }
         };
-        if language == Some("py") {
+        if language == "py" {
             self.python
                 .run(ctx, action, args, cancel, adopt, dispatch, effect_started)
                 .map_err(|error| python_unavailable_hint(error, ctx))
@@ -710,11 +759,13 @@ impl EvalTool {
     }
 }
 
-/// A Python interpreter that cannot be found or started is not the end of eval: when JavaScript
-/// resolves, the error says so. Other Python failures are returned unchanged.
+/// Suggest a fallback only when offered and resolved.
 fn python_unavailable_hint(error: String, ctx: &ToolContext) -> String {
     let launcher_failed = error.contains("kernel.python");
-    if launcher_failed && installed_languages(ctx.workspace.root(), ctx.config).contains(&"js") {
+    if launcher_failed
+        && ctx.config.eval.default_language == EvalLanguage::Both
+        && installed_languages(ctx.workspace.root(), ctx.config).contains(&"js")
+    {
         format!(
             "{error}\nJavaScript eval is available for language-independent work. It cannot verify Python-specific behavior."
         )
@@ -724,7 +775,7 @@ fn python_unavailable_hint(error: String, ctx: &ToolContext) -> String {
 }
 
 // Only inspect the opening statement. Later lines may be inside a string or template.
-fn validate_cell_language(language: Option<&str>, code: &str) -> Result<(), &'static str> {
+fn validate_cell_language(language: &str, code: &str) -> Result<(), &'static str> {
     use std::sync::LazyLock;
     static PYTHON: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
@@ -742,14 +793,11 @@ fn validate_cell_language(language: Option<&str>, code: &str) -> Result<(), &'st
         .map(str::trim)
         .find(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"))
         .unwrap_or_default();
-    if language != Some("py") && PYTHON.is_match(first) {
+    if language != "py" && PYTHON.is_match(first) {
         return Err("No cell ran. Python syntax detected; retry with language=py.");
     }
-    if language != Some("js") && JAVASCRIPT.is_match(first) {
+    if language != "js" && JAVASCRIPT.is_match(first) {
         return Err("No cell ran. JavaScript syntax detected; retry with language=js.");
-    }
-    if language.is_none() {
-        return Err("No cell ran. Specify language=py for Python or language=js for JavaScript.");
     }
     Ok(())
 }

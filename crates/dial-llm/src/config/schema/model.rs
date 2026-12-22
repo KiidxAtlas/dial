@@ -5,62 +5,58 @@ const CACHE_WARM: EnumValues = &[
     ("streaming", "While streaming"),
     ("idle", "Streaming and idle"),
 ];
+
+const CONTEXT_WINDOW: Kind = numeric!(
+    AutoInt,
+    2048..=crate::llm::model_config::MAX_CONTEXT_WINDOW as i64,
+    step = 1024
+);
+
+// A profile may extend the editor's range, never shrink it below the built-in cap.
+pub(super) const fn output_tokens(profile_limit: Option<u32>) -> Kind {
+    const BASE_MAX: u32 = 8192;
+    let max = match profile_limit {
+        Some(limit) if limit > BASE_MAX => limit,
+        _ => BASE_MAX,
+    };
+    numeric!(Int, 0..=max as i64, step = 256)
+}
+
 pub(super) static MODEL: &[SettingDef] = &[
     field!(
-        "codebase.context_max_bytes",
         codebase.context_max_bytes,
         MO,
         "Project understanding",
         "Context budget (bytes)",
         "Maximum saved project context added to a user turn; 0 means unlimited, subject to model context capacity.",
-        Kind::Int {
-            min: 0,
-            max: 24000,
-            step: 1024
-        },
+        numeric!(Int, 0..=24000, step = 1024),
         true
     ),
     field!(
-        "context_window",
-        context_limit,
+        "context_window" => context_limit,
         MO,
         "Context",
         "Current model context",
         "Auto follows this model's capacity and the cloud/local default. Enter auto or a token cap. Model changes reset this override to Auto; smaller loaded server limits still apply.",
-        Kind::AutoInt {
-            min: 2048,
-            max: crate::llm::model_config::MAX_CONTEXT_WINDOW as i64,
-            step: 1024
-        },
+        CONTEXT_WINDOW,
     ),
     field!(
-        "cloud_context_window",
         cloud_context_window,
         MO,
         "Context",
         "Cloud context default",
         "Auto uses each cloud model's reported capacity. Enter a token cap to compact cloud history earlier; a numeric current-model override takes precedence.",
-        Kind::AutoInt {
-            min: 2048,
-            max: crate::llm::model_config::MAX_CONTEXT_WINDOW as i64,
-            step: 1024
-        },
+        CONTEXT_WINDOW,
     ),
     field!(
-        "local_context_window",
         local_context_window,
         MO,
         "Context",
         "Local context default",
         "Auto uses downloaded model metadata or the local server's loaded capacity. Enter a token cap for local models and local/LAN endpoints. This budgets history without preallocating model memory.",
-        Kind::AutoInt {
-            min: 2048,
-            max: crate::llm::model_config::MAX_CONTEXT_WINDOW as i64,
-            step: 1024
-        },
+        CONTEXT_WINDOW,
     ),
     field!(
-        "service_tier",
         service_tier,
         MO,
         "Requests",
@@ -69,7 +65,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         Kind::Enum(SERVICE_TIER),
     ),
     field!(
-        "fast_mode",
         fast_mode,
         MO,
         "Requests",
@@ -78,7 +73,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "slow_mode",
         slow_mode,
         MO,
         "Requests",
@@ -87,7 +81,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "extended_context",
         extended_context,
         MO,
         "Requests",
@@ -96,7 +89,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "thinking_auto",
         thinking_auto,
         MO,
         "Requests",
@@ -105,7 +97,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "decision_advice",
         decision_advice,
         MO,
         "Requests",
@@ -114,60 +105,39 @@ pub(super) static MODEL: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "harness.temperature",
         harness.temperature,
         MO,
         "Roles & Sampling",
         "Temperature",
         "Sampling temperature. An explicitly configured value wins, including 0.2; when unset, local hosts use their own API defaults. Select harness sampling to use the admitted harness instead.",
-        Kind::Float {
-            min: 0.0,
-            max: 2.0,
-            step: 0.1
-        },
+        numeric!(Float, 0.0..=2.0, step = 0.1),
     ),
     field!(
-        "harness.max_tokens",
         harness.max_tokens,
         MO,
         "Roles & Sampling",
         "Max output tokens",
         "Output limit per model call; 0 means no operator cap (local hosts choose their API default). Shared by reasoning and the answer; explicit model-profile limits still apply.",
-        Kind::Int {
-            min: 0,
-            max: 8192,
-            step: 256
-        },
+        output_tokens(None),
     ),
     field!(
-        "harness.max_steps",
         harness.max_steps,
         MO,
         "Roles & Sampling",
         "Max steps per turn",
         "Model steps allowed before a turn stops; 0 means unlimited, including automatic repair. Explicit settings survive harness changes.",
-        Kind::Int {
-            min: 0,
-            max: 64,
-            step: 1
-        },
+        numeric!(Int, 0..=64, step = 1),
     ),
     field!(
-        "worker_timeout_secs",
         worker_timeout_secs,
         MO,
         "Local worker",
         "Worker timeout (s)",
         "Deadline for local workers and local model silence. 0 means unlimited; cancellation remains available.",
-        Kind::Int {
-            min: 0,
-            max: 86400,
-            step: 60
-        },
+        numeric!(Int, 0..=86400, step = 60),
         true
     ),
     field!(
-        "improve.teach",
         improve.teach,
         MO,
         "Learning",
@@ -176,49 +146,33 @@ pub(super) static MODEL: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "remote_model_idle_timeout_secs",
         remote_model_idle_timeout_secs,
         MO,
         "Roles & Sampling",
         "Remote idle timeout (s)",
         "Remote model stream silence limit: waits for the first event and for silence between events. Defaults to 60 s, so a stalled connection fails and retries. 0 means unlimited. Keep-alives do not reset a positive limit, except Anthropic pings after the reply has started (Anthropic may stream only keep-alives while it thinks or writes a large call), for at most 10 minutes after the last real progress. A request that asks an OpenAI-style server to reason may wait up to 5 minutes (or this limit, if longer) for its first event, and once the server is silently reasoning, silence may last that long until the answer starts. Local model servers are not limited.",
-        Kind::Int {
-            min: 0,
-            max: 86400,
-            step: 30
-        },
+        numeric!(Int, 0..=86400, step = 30),
         true
     ),
     field!(
-        "retry.max_attempts",
         retry.max_attempts,
         MO,
         "Roles & Sampling",
         "Provider retry attempts",
         "Attempts per model request (including the first) for transient failures, throttles and incomplete streams.",
-        Kind::Int {
-            min: 1,
-            max: 50,
-            step: 1
-        },
+        numeric!(Int, 1..=50, step = 1),
         true
     ),
     field!(
-        "retry.max_delay_secs",
         retry.max_delay_secs,
         MO,
         "Roles & Sampling",
         "Longest retry wait (s)",
         "Longest single server-requested or backoff wait honoured; a longer retry-after ends the request.",
-        Kind::Int {
-            min: 1,
-            max: 3600,
-            step: 10
-        },
+        numeric!(Int, 1..=3600, step = 10),
         true
     ),
     field!(
-        "retry.wait_for_quota_reset",
         retry.wait_for_quota_reset,
         MO,
         "Roles & Sampling",
@@ -228,7 +182,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         true
     ),
     field!(
-        "retry.rotate_accounts",
         retry.rotate_accounts,
         MO,
         "Roles & Sampling",
@@ -238,7 +191,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         true
     ),
     field!(
-        "compute_locks",
         compute_locks,
         MO,
         "Local worker",
@@ -247,21 +199,15 @@ pub(super) static MODEL: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "efficiency.history_token_cap",
         efficiency.history_token_cap,
         MO,
         "Roles & Sampling",
         "History token ceiling",
         "Window that compaction and pruning plan against when the model's context window is larger; 0 uses the full window. Every step resends the history, so a 1M-token model would otherwise carry requests of several hundred thousand tokens. The default compacts near 223k. Applies when the efficiency policy is on.",
-        Kind::Int {
-            min: 0,
-            max: 2000000,
-            step: 8192
-        },
+        numeric!(Int, 0..=2000000, step = 8192),
         true
     ),
     field!(
-        "efficiency.task_packet",
         efficiency.task_packet,
         MO,
         "Roles & Sampling",
@@ -271,21 +217,15 @@ pub(super) static MODEL: &[SettingDef] = &[
         true
     ),
     field!(
-        "efficiency.batch_result_percent",
         efficiency.batch_result_percent,
         MO,
         "Roles & Sampling",
         "Reply result budget (%)",
         "Share of the remaining context window that the tool results of one reply may fill together. The largest successful results are clipped first and keep their full text as an artifact; errors and edits are never clipped. 0 turns the budget off.",
-        Kind::Int {
-            min: 0,
-            max: 80,
-            step: 5
-        },
+        numeric!(Int, 0..=80, step = 5),
         true
     ),
     field!(
-        "codebase.enabled",
         codebase.enabled,
         MO,
         "Project understanding",
@@ -295,7 +235,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         true
     ),
     field!(
-        "codebase.synthesize_architecture",
         codebase.synthesize_architecture,
         MO,
         "Project understanding",
@@ -305,7 +244,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         true
     ),
     field!(
-        "codebase.ambient_context",
         codebase.ambient_context,
         MO,
         "Project understanding",
@@ -315,7 +253,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         true
     ),
     field!(
-        "codebase.history",
         codebase.history,
         MO,
         "Project understanding",
@@ -325,7 +262,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         true
     ),
     field!(
-        "codebase.architecture_model",
         codebase.architecture_model,
         MO,
         "Project understanding",
@@ -335,7 +271,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         true
     ),
     field!(
-        "retry.fallback_on",
         retry.fallback_on,
         MO,
         "Roles & Sampling",
@@ -345,7 +280,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         true
     ),
     field!(
-        "retry.fallback_revert",
         retry.fallback_revert,
         MO,
         "Roles & Sampling",
@@ -355,7 +289,6 @@ pub(super) static MODEL: &[SettingDef] = &[
         true
     ),
     field!(
-        "cache.warm",
         cache.warm,
         MO,
         "Cache warming",
@@ -364,24 +297,18 @@ pub(super) static MODEL: &[SettingDef] = &[
         Kind::Enum(CACHE_WARM)
     ),
     field!(
-        "retry.max_elapsed_secs",
         retry.max_elapsed_secs,
         MO,
         "Roles & Sampling",
         "Retry elapsed budget (s)",
         "Stop starting or waiting for retries after this elapsed request time; 0 is unlimited. A successful first attempt keeps its model timeout.",
-        Kind::Int {
-            min: 0,
-            max: 3600,
-            step: 10
-        },
+        numeric!(Int, 0..=3600, step = 10),
         true
     ),
 ];
 
 pub(super) static EFFICIENCY: &[SettingDef] = &[
     field!(
-        "efficiency.preserve_task_inputs",
         efficiency.preserve_task_inputs,
         MO,
         "Roles & Sampling",
@@ -391,21 +318,15 @@ pub(super) static EFFICIENCY: &[SettingDef] = &[
         true
     ),
     field!(
-        "efficiency.evidence_stall_rounds",
         efficiency.evidence_stall_rounds,
         MO,
         "Roles & Sampling",
         "Evidence stall limit",
         "Unattended work rounds without new independent observations or changed check verdicts before stopping blocked. A hypothesis checkpoint occurs halfway. 0 disables the guard for an ablation.",
-        Kind::Int {
-            min: 0,
-            max: 256,
-            step: 4
-        },
+        numeric!(Int, 0..=256, step = 4),
         true
     ),
     field!(
-        "efficiency.small_case_guard",
         efficiency.small_case_guard,
         MO,
         "Roles & Sampling",

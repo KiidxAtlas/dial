@@ -349,6 +349,44 @@ fn history_reply(message: &Value) -> Reply {
 }
 
 impl Agent<'_> {
+    /// Draft for review, never for automatic saving. A match ends the search; otherwise keep
+    /// the last loadable rule even if a later reply is invalid. An amendment starts a fresh
+    /// attempt budget with only the reviewed candidate and the user's requested change.
+    pub fn rule_draft(
+        &mut self,
+        complaint: &str,
+        amendment: Option<(Candidate, String)>,
+    ) -> Result<Evaluation> {
+        let (mut feedback, previous) = match amendment {
+            Some((candidate, text)) => (
+                format!("User requested this amendment before saving:\n{text}\n"),
+                Some(candidate.json),
+            ),
+            None => (String::new(), None),
+        };
+        let mut unmatched = None;
+        for attempt in 1..=MAX_ATTEMPTS {
+            let prompt = build_prompt(complaint, &feedback, previous.as_deref());
+            let reply = self.rule_generate(&prompt)?;
+            match self.rule_evaluate(&reply) {
+                matched @ Evaluation::Matched(_) => return Ok(matched),
+                Evaluation::Invalid(reason) => feedback.push_str(&format!(
+                    "Attempt {attempt} failed: invalid rule ({reason})\n"
+                )),
+                Evaluation::Unmatched(candidate) => {
+                    feedback.push_str(&format!(
+                        "Attempt {attempt} failed validation: the candidate did not match any assistant output in this conversation.\nFailed candidate:\n{}\n",
+                        candidate.json
+                    ));
+                    unmatched = Some(Evaluation::Unmatched(candidate));
+                }
+            }
+        }
+        Ok(unmatched.unwrap_or_else(|| {
+            Evaluation::Invalid("The model did not return a valid stream rule.".into())
+        }))
+    }
+
     /// One ephemeral turn over the session plus the `/rule` prompt. No tools; nothing is appended.
     pub fn rule_generate(&mut self, prompt: &str) -> Result<String> {
         let config = self.config;

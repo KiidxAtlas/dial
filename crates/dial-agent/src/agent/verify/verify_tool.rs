@@ -28,7 +28,7 @@ const DIAGNOSTIC_BYTES: usize = 1500;
 /// Registered reproductions get the deadline a model `bash` call gets by default.
 const REPRO_TIMEOUT_SECS: u64 = 300;
 const REPRO_PREFIX: &str = "repro: ";
-const ACCEPTANCE_PREFIX: &str = "acceptance: ";
+pub(super) const ACCEPTANCE_PREFIX: &str = "acceptance: ";
 const REPRO_NAME_BYTES: usize = 128;
 const REPRO_COMMAND_BYTES: usize = 4000;
 
@@ -721,9 +721,13 @@ impl Agent<'_> {
                 .failed_checks
                 .retain(|failed| failed.command != check.command);
             let name = status_name(status);
-            text.push(format!("{name}: {}\n  $ {}", check.name, check.command));
             if reused {
-                text.push("  reused: declared inputs unchanged; not rerun".into());
+                text.push(format!(
+                    "{name}: {} (reused: declared inputs unchanged; not rerun)",
+                    check.name
+                ));
+            } else {
+                text.push(format!("{name}: {}\n  $ {}", check.name, check.command));
             }
             let reason = self.step_checks.evidence.unverified_reason(&check.command);
             if let (Some(output), Some(reason)) = (&output, reason) {
@@ -752,7 +756,8 @@ impl Agent<'_> {
                     text.push(diagnostics(&output.text));
                     if status == CheckStatus::CodeFailed
                         && !showed_failure_source
-                        && let Some(source) = self.command_failure_source(output)
+                        && let Some(source) =
+                            self.command_failure_source(output, &check.command, ui)
                     {
                         text.push(source);
                         showed_failure_source = true;
@@ -805,16 +810,7 @@ impl Agent<'_> {
         }
         self.step_checks.failed = !self.step_checks.failed_checks.is_empty();
         self.publish_edit_loop_results(ui, Some(&results));
-        let changed_paths: Vec<PathBuf> = self
-            .step_checks
-            .turn
-            .zip(self.checkpoints.as_ref())
-            .map(|(turn, checkpoints)| checkpoints.changed_files(turn))
-            .unwrap_or_default()
-            .into_iter()
-            .map(PathBuf::from)
-            .collect();
-        let limits = self.related_test_plan(&changed_paths).limits;
+        let limits = self.turn_coverage_limits();
         text.insert(
             0,
             format!(
@@ -851,7 +847,7 @@ impl Agent<'_> {
             } else if registered.is_some() && selected.len() == 1 {
                 "Reproduction registered. Fix the code, then rerun it by name or with targets [\"failed\"]; the final gate reruns it.".into()
             } else {
-                "Repair confirmed code failures, then rerun with targets [\"failed\"]. Environment, permission and timeout results are not code defects.".into()
+                "Repair confirmed code failures (pass verify: [\"failed\"] on the repairing edit, or rerun verify with targets [\"failed\"]). Environment, permission and timeout results are not code defects.".into()
             });
         }
         if !limits.is_empty() {
@@ -1020,6 +1016,15 @@ impl Agent<'_> {
             (true, false) => return Ok(repro_name),
             (false, true) => return Ok(acceptance),
             (false, false) => {}
+        }
+        if let Some(saved) = self
+            .step_checks
+            .saved_checks
+            .iter()
+            .find(|check| check.name == name)
+        {
+            candidates.push(saved.clone());
+            return Ok(saved.name.clone());
         }
         match test_targets::target_check(
             self.workspace.root(),

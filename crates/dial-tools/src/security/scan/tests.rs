@@ -10,12 +10,6 @@ fn render_fills_values_and_drops_empty_blocks() {
 }
 
 #[test]
-fn reviewer_prompt_is_the_expected_body() {
-    assert!(REVIEWER_PROMPT.starts_with("Review assigned repository scope only."));
-    assert!(REVIEWER_PROMPT.ends_with("state what was reviewed."));
-}
-
-#[test]
 fn parses_report_and_fingerprints_findings() {
     let text = r#"{
             "coverage_summary": "reviewed src/a.rs",

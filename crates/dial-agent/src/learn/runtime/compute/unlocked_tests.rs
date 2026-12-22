@@ -13,7 +13,7 @@ fn config(root: &Path) -> Config {
 fn disabled_background_ignores_shared_lock_and_requests_but_accounts_usage() {
     let root = tempfile::tempdir().unwrap();
     let config = config(root.path());
-    let lock = super::super::auto::lock_file(&config.user_dir.join("compute.lock")).unwrap();
+    let lock = super::super::control::lock_file(&config.user_dir.join("compute.lock")).unwrap();
     lock.try_lock().map_err(std::io::Error::from).unwrap();
     let _foreground = Request::foreground(&config.user_dir).unwrap();
     // Even an owner record belonging to this process must survive the unlocked guard.
@@ -57,7 +57,7 @@ fn disabled_background_ignores_shared_lock_and_requests_but_accounts_usage() {
         std::fs::read(config.user_dir.join("compute-owner.json")).unwrap(),
         owner
     );
-    let probe = super::super::auto::lock_file(&config.user_dir.join("compute.lock")).unwrap();
+    let probe = super::super::control::lock_file(&config.user_dir.join("compute.lock")).unwrap();
     assert_eq!(
         probe
             .try_lock()

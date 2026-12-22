@@ -1109,6 +1109,38 @@ fn tool_activity_is_stable_across_live_cards_and_reopened_records() {
 }
 
 #[test]
+fn reopened_calls_without_a_card_name_their_target_from_arguments() {
+    let w = workspace();
+    let cases = [
+        (
+            "bash",
+            json!({"command":"cargo test\n  -p demo"}),
+            "cargo test -p demo",
+        ),
+        ("read", json!({"file_path":"src/lib.rs"}), "src/lib.rs"),
+        ("grep", json!({"pattern":"fn main","path":"src"}), "fn main"),
+        ("glob", json!({"pattern":"**/*.vue"}), "**/*.vue"),
+        ("read", json!({"paths":["a.rs"]}), "a.rs"),
+        ("read", json!({"paths":["a.rs","b.rs"]}), "2 paths"),
+        ("todo", json!({"todos":[]}), ""),
+    ];
+    for (name, args, target) in cases {
+        let mut model = preview::model(Preview::Empty, &w.root);
+        feed(&mut model, json!({"event":"ready","session_id":"s"}));
+        model.conversation.load_history(Some("s"), &[
+            json!({"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":name,"arguments":args.to_string()}}]}),
+            json!({"role":"tool","tool_call_id":"c","content":"recorded","is_error":false}),
+        ]);
+        let Some(Entry::Tool(tool)) = model.conversation.entries().last() else {
+            panic!("missing {name} tool row");
+        };
+        let view = ToolView::new(0, tool, &w);
+        assert_eq!(view.label, name);
+        assert_eq!(view.target, target, "{name} {args}");
+    }
+}
+
+#[test]
 fn a_plan_receipt_without_argument_deltas_is_not_a_passed_check() {
     let w = workspace();
     let mut model = preview::model(Preview::Empty, &w.root);
@@ -1322,4 +1354,28 @@ fn the_session_preview_speaks_one_line_and_rate_limits_another() {
             (json!("failed"), json!("Checking the build once more.")),
         ]
     );
+}
+
+#[test]
+fn files_a_shell_command_changed_show_on_its_row_and_in_changes() {
+    let mut model = Model::starting();
+    for body in [
+        json!({"event": "tool_call", "call_id": "run", "name": "bash", "summary": "python edit.py"}),
+        json!({"event": "tool_result", "call_id": "run", "name": "bash", "text": "ok", "is_error": false, "status": "ok", "changed_paths": [], "observed_paths": ["/w/src/a.rs"]}),
+    ] {
+        feed(&mut model, body);
+    }
+    assert_eq!(model.changed_paths(), [("/w/src/a.rs".to_owned(), 1)]);
+    let snap = Snapshot::new(&model, Some(&workspace()), 0);
+    let row = snap
+        .entries
+        .iter()
+        .find_map(|entry| match &**entry {
+            EntryView::Tool(tool) => Some(tool),
+            _ => None,
+        })
+        .unwrap();
+    assert!(row.paths_observed);
+    assert_eq!(row.changed_paths.len(), 1);
+    assert!(row.changed_paths[0].ends_with("src/a.rs"));
 }

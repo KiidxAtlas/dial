@@ -6,16 +6,12 @@
 //! environment variables, travel only in headers (Google CSE: its query string) to the provider's
 //! own https origin, and never appear in results, errors or logs.
 
-mod anthropic;
-mod codex;
-mod deepseek;
+mod apis;
+use apis::{anthropic, codex, deepseek, gemini, kimi, openai, xai};
 mod domains;
-mod gemini;
 mod grounded;
 mod json_apis;
-mod kimi;
 mod ollama;
-mod openai;
 mod openrouter;
 mod perplexity;
 mod public;
@@ -25,7 +21,6 @@ mod scrapers;
 mod searxng;
 mod synthetic;
 mod tinyfish;
-mod xai;
 pub use domains::DomainFilter;
 pub use grounded::saved_key;
 pub(super) use public::dedup_key;

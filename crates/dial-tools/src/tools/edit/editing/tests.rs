@@ -420,7 +420,7 @@ fn replacing_text_keeps_lone_and_doubled_carriage_returns_in_untouched_lines() {
 }
 
 #[test]
-fn hashline_exact_noop_is_stable_but_stale_and_mixed_batches_remain_atomic_refusals() {
+fn hashline_exact_noop_skips_in_mixed_batches_while_stale_and_non_exact_refuse() {
     let (_dir, ws, path, observed) = workspace("desired\n");
     let ws = ws.with_edit_mode(EditMode::Hashline);
     let tag = ws.store().record_all(&path, "desired\n");
@@ -433,19 +433,71 @@ fn hashline_exact_noop_is_stable_but_stale_and_mixed_batches_remain_atomic_refus
     let other = ws.root().join("b.txt");
     fs::write(&other, "before\n").unwrap();
     let other_tag = ws.store().record_all(&other, "before\n");
+    // Multi-file all-exact witnessed no-op returns already_applied without writing.
+    let all_noop = execute(
+        &ws,
+        "edit",
+        &json!({"input":format!("[a.txt#{tag}]\nPUT 1.=1:\n+desired\n[b.txt#{other_tag}]\nPUT 1.=1:\n+before\n")}),
+        20,
+    );
+    assert!(!all_noop.is_error, "{}", all_noop.text);
+    assert_observational(&all_noop, "already_applied");
+    assert!(observed.0.lock().unwrap().is_empty());
+
+    // Mixed exact witnessed no-op + real change skips the no-op and commits the change.
     let mixed = execute(
         &ws,
         "edit",
         &json!({"input":format!("[a.txt#{tag}]\nPUT 1.=1:\n+desired\n[b.txt#{other_tag}]\nPUT 1.=1:\n+after\n")}),
         20,
     );
-    assert!(mixed.is_error, "{}", mixed.text);
-    assert!(mixed.execution.changed_paths.is_empty());
-    assert_eq!(fs::read_to_string(&other).unwrap(), "before\n");
+    assert!(!mixed.is_error, "{}", mixed.text);
+    assert!(
+        mixed
+            .text
+            .contains("unchanged (already matched desired state; nothing written)"),
+        "{}",
+        mixed.text
+    );
+    assert_eq!(
+        mixed.execution.changed_paths.as_slice(),
+        std::slice::from_ref(&other)
+    );
+    assert_eq!(
+        observed.0.lock().unwrap().as_slice(),
+        std::slice::from_ref(&other)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "desired\n");
+    assert_eq!(fs::read_to_string(&other).unwrap(), "after\n");
+
+    // Stale no-op mixed batch still refuses atomically.
+    let after_tag = ws.store().record_all(&other, "after\n");
+    observed.0.lock().unwrap().clear();
     fs::write(&path, "external\n").unwrap();
-    let stale = execute(&ws, "edit", &args, 20);
+    let stale = execute(
+        &ws,
+        "edit",
+        &json!({"input":format!("[a.txt#{tag}]\nPUT 1.=1:\n+desired\n[b.txt#{after_tag}]\nPUT 1.=1:\n+never\n")}),
+        20,
+    );
     assert!(stale.is_error, "{}", stale.text);
     assert_eq!(fs::read_to_string(&path).unwrap(), "external\n");
+    assert_eq!(fs::read_to_string(&other).unwrap(), "after\n");
+    assert!(observed.0.lock().unwrap().is_empty());
+
+    // Non-exact (stale/remapped or insert/delete mismatch / enforce_seen off) no-op mixed batch
+    // also refuses atomically.
+    let mut unseen_ws = ws.clone();
+    unseen_ws.edit_settings.enforce_seen_lines = false;
+    let ext_tag = unseen_ws.store().record_all(&path, "external\n");
+    let no_enforce = execute(
+        &unseen_ws,
+        "edit",
+        &json!({"input":format!("[a.txt#{ext_tag}]\nPUT 1.=1:\n+external\n[b.txt#{after_tag}]\nPUT 1.=1:\n+never\n")}),
+        20,
+    );
+    assert!(no_enforce.is_error, "{}", no_enforce.text);
+    assert_eq!(fs::read_to_string(&other).unwrap(), "after\n");
     assert!(observed.0.lock().unwrap().is_empty());
 }
 
@@ -483,7 +535,6 @@ fn optional_check_is_boolean_and_valid_in_every_edit_grammar() {
         EditMode::Replace,
         EditMode::Patch,
         EditMode::ApplyPatch,
-        EditMode::Sloppy,
     ] {
         for verify in [json!([]), json!(["tests/test_a.py::test_b"]), Value::Null] {
             assert!(
@@ -586,28 +637,8 @@ fn hashline_default_accepts_every_edit_method_without_extra_tools() {
     assert!(!out.is_error, "{}", out.text);
     assert_eq!(fs::read_to_string(&path).unwrap(), "alpha\nBETA3\ngamma\n");
 
-    // 4. Sloppy payload works while Hashline is default.
-    let sloppy_args = json!({
-        "input": "*** Edit File: sample.txt\n*** Find\nBETA3\n*** Replace\nBETA4\n"
-    });
-    assert_eq!(
-        effective_mode(EditMode::Hashline, &sloppy_args),
-        EditMode::Sloppy
-    );
-    assert!(
-        crate::tools::surface::catalog::validate_tool_arguments(
-            "edit",
-            &offered_schema,
-            &sloppy_args
-        )
-        .is_ok()
-    );
-    let out = edit_output(&ws, &sloppy_args).unwrap();
-    assert!(!out.is_error, "{}", out.text);
-    assert_eq!(fs::read_to_string(&path).unwrap(), "alpha\nBETA4\ngamma\n");
-
-    // 5. Hashline remains default and works directly.
-    let tag = hashline::tag_of("alpha\nBETA4\ngamma\n");
+    // 4. Hashline remains default and works directly.
+    let tag = hashline::tag_of("alpha\nBETA3\ngamma\n");
     let hashline_args = json!({
         "input": format!("[sample.txt#{tag}]\nPUT 2.=2:\n+BETA5")
     });
@@ -658,12 +689,7 @@ fn edit_accepts_fenced_hashline_and_bare_unified_diff() {
 
 #[test]
 fn preferred_edit_style_still_allows_a_witnessed_hashline_edit() {
-    for mode in [
-        EditMode::Replace,
-        EditMode::Patch,
-        EditMode::ApplyPatch,
-        EditMode::Sloppy,
-    ] {
+    for mode in [EditMode::Replace, EditMode::Patch, EditMode::ApplyPatch] {
         let (_dir, ws, path, _) = workspace("first\nsecond\n");
         let ws = ws.with_edit_mode(mode);
         let read = execute(&ws, "read", &json!({"path":"a.txt:2"}), 20);
@@ -708,7 +734,6 @@ fn accepted_argument_names_are_exactly_the_fields_each_method_admits() {
         EditMode::Replace,
         EditMode::Patch,
         EditMode::ApplyPatch,
-        EditMode::Sloppy,
     ] {
         for name in mode_argument_names(mode) {
             assert!(accepted.contains(name), "{name} missing for {mode:?}");
@@ -741,4 +766,46 @@ fn deterministic_fuzzy_tiers_match_whitespace_and_line_number_prefixes() {
             .unwrap_or_else(|| panic!("{label} should match"));
         assert_eq!(hit.start_line, 2, "{label}: unexpected line");
     }
+}
+
+#[test]
+fn replace_and_replace_all_auto_show_unseen_rows_for_current_snapshot_retry() {
+    let content = "keep\nold_val = 1\nmiddle\nold_val = 1\ntail\n";
+    let (_dir, ws, path, observed) = workspace(content);
+    // Partially read only line 1 so the snapshot matches current disk bytes.
+    ws.store().record(&path, content, &[(1, 1)]);
+
+    // replace_all reveals both unseen matches together in one refusal and records them as seen.
+    let args = json!({"path":"a.txt", "old_string":"old_val = 1", "new_string":"new_val = 2", "replace_all":true});
+    let first = execute(&ws, "edit", &args, 20);
+    assert!(first.is_error, "{}", first.text);
+    assert!(first.text.contains("2:old_val = 1"), "{}", first.text);
+    assert!(first.text.contains("4:old_val = 1"), "{}", first.text);
+    assert!(observed.0.lock().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), content);
+
+    // Retry succeeds immediately without an extra read call.
+    let second = execute(&ws, "edit", &args, 20);
+    assert!(!second.is_error, "{}", second.text);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "keep\nnew_val = 2\nmiddle\nnew_val = 2\ntail\n"
+    );
+
+    // Unread file is still refused without auto-showing its contents.
+    let unseen = ws.root().join("secret.txt");
+    fs::write(&unseen, "top\nneedle\n").unwrap();
+    let refused = execute(
+        &ws,
+        "edit",
+        &json!({"path":"secret.txt", "old_string":"needle", "new_string":"changed"}),
+        20,
+    );
+    assert!(refused.is_error, "{}", refused.text);
+    assert!(
+        refused.text.contains("no current source/read witness"),
+        "{}",
+        refused.text
+    );
+    assert!(!refused.text.contains("2:needle"), "{}", refused.text);
 }

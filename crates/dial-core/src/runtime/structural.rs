@@ -68,13 +68,8 @@ fn parse(src: &str, lang: SupportLang) -> Result<AstGrep<Doc>, String> {
 }
 
 fn squash(text: &str, limit: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= limit {
-        return flat;
-    }
-    let mut cut: String = flat.chars().take(limit).collect();
-    cut.push('…');
-    cut
+    let flat = crate::text::collapse_whitespace(text);
+    crate::text::truncate_chars(&flat, limit)
 }
 
 impl Query {

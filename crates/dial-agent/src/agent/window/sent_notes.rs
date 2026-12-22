@@ -11,7 +11,7 @@
 //! unchanged task context) accumulates only when it changes. A compaction or context reset starts
 //! a new epoch; its replacement history already unbinds retained thinking.
 use crate::agent::Agent;
-use crate::config::compaction::CompactionIdentity;
+use crate::agent::compact::compaction::{history_messages, main_identity};
 use crate::storage::transcript::is_history;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -49,9 +49,7 @@ fn resend(message: &Value) -> Value {
 
 /// History identity: a compaction or context reset replaces the first message of the history.
 fn epoch(messages: &[Value]) -> Option<String> {
-    let first = messages
-        .iter()
-        .find(|message| is_history(message) && message.get(MARKER).is_none())?;
+    let first = history_messages(messages).find(|message| message.get(MARKER).is_none())?;
     let digest = Sha256::digest(serde_json::to_vec(first).ok()?);
     Some(crate::hex(&digest[..8]))
 }
@@ -142,14 +140,7 @@ fn reinsert(messages: &mut Vec<Value>, records: &[(usize, Value)], session_messa
 
 impl Agent<'_> {
     pub(in crate::agent) fn preserved_thinking_route(&self) -> bool {
-        let selection = self.auth_config.selection();
-        !self.hermetic
-            && CompactionIdentity {
-                provider: &selection.provider,
-                model: &selection.model,
-                agent: None,
-            }
-            .preserved_thinking()
+        !self.hermetic && main_identity(&self.auth_config.selection()).preserved_thinking()
     }
 
     /// Projection step: re-send the notes earlier requests of this history carried.
@@ -182,9 +173,8 @@ impl Agent<'_> {
             return;
         }
         let notes = sent_tail(sent);
-        let history = sent
-            .iter()
-            .filter(|message| is_history(message) && message.get(MARKER).is_none())
+        let history = history_messages(sent)
+            .filter(|message| message.get(MARKER).is_none())
             .count();
         // The notes followed exactly the session's current history; anything else (input that
         // arrived during the request) would misplace them.

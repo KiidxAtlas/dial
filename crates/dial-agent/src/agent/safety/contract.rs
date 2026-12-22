@@ -2,7 +2,6 @@
 //! (`deny` > `ask` > `allow`) and required verification checks.
 
 use crate::config::types::{ContractApproval, ContractRule, RepoContractConfig};
-use crate::llm::ToolCall;
 use std::collections::BTreeMap;
 
 /// Normalize a project-relative path for cross-platform glob matching.
@@ -129,15 +128,6 @@ pub fn required_checks_for_paths(
         .into_iter()
         .filter_map(|check| by_check.remove(&check).map(|rules| (check, rules)))
         .collect()
-}
-
-/// True when `call` is a file-mutating tool subject to path-scoped contract approval rules.
-pub fn is_mutating_path_call(call: &ToolCall) -> bool {
-    match call.name.as_str() {
-        "write" | "edit" | "ast_edit" | "revert_edit" => true,
-        "notebook" => call.arguments["action"].as_str() != Some("read"),
-        _ => false,
-    }
 }
 
 #[cfg(test)]

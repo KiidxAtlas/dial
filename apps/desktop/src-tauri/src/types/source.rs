@@ -1,7 +1,8 @@
 //! Host-only Save to Type originals. Never include these in Full, item data, exports or tools.
 //! Even a project Type keeps these outside the checkout. No image paths are dereferenced here.
 
-use super::{Digest, Path, PathBuf, Sha256, Store, write_atomic};
+use super::{Path, PathBuf, Store, write_atomic};
+use dial_core::sha256_hex as hash;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read};
 
@@ -29,10 +30,6 @@ pub struct OriginalSummary {
     image_count: usize,
     session_id: Option<String>,
     digest: String,
-}
-
-fn hash(bytes: &[u8]) -> String {
-    dial_core::hex(&Sha256::digest(bytes))
 }
 
 fn read_header(reader: &mut impl BufRead, id: &str) -> Result<OriginalSummary, String> {

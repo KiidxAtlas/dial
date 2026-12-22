@@ -6,7 +6,6 @@ fn proposal(path: &str) -> ChangelogTargetProposal {
     ChangelogTargetProposal {
         path: path.to_owned(),
         entries: vec![("Added".to_owned(), vec!["New thing".to_owned()])],
-        deletions: Vec::new(),
     }
 }
 

@@ -21,7 +21,6 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    net::IpAddr,
     path::{Component, Path, PathBuf},
     sync::{Arc, atomic::Ordering},
 };
@@ -751,12 +750,7 @@ fn local_route(mut config: Config, allow_remote: bool) -> Result<Config> {
     );
     let host = authority.host();
     let localhost = host.eq_ignore_ascii_case("localhost");
-    let numeric = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .parse::<IpAddr>()
-        .ok();
-    let loopback = localhost || numeric.is_some_and(|ip| ip.is_loopback());
+    let loopback = crate::llm::is_loopback_host(host);
     ensure!(
         loopback || allow_remote,
         "non-loopback endpoint requires explicit escalation.allow_remote=true"
@@ -901,10 +895,11 @@ pub(in crate::agent) fn ask(
         ),
     }
     let reply = result?;
-    ui.usage(
+    ui.usage_with_timing(
         reply.prompt_tokens,
         reply.completion_tokens,
         started.elapsed().as_secs_f64(),
+        reply.inference_timing(),
     );
     if let Some(price) = backend.reply_cost(&reply) {
         *cost = Some(cost.unwrap_or(0.0) + price);

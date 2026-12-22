@@ -118,7 +118,7 @@ impl<'de> Deserialize<'de> for LocalEditMode {
             .map_err(|_| {
                 serde::de::Error::invalid_value(
                     serde::de::Unexpected::Str(&word),
-                    &"\"inherit\" or an edit mode (hashline, replace, apply_patch, patch, sloppy)",
+                    &"\"inherit\" or an edit mode (hashline, replace, apply_patch, patch)",
                 )
             })
     }
@@ -251,13 +251,15 @@ pub struct AssistanceConfig {
     pub syntax_guard: bool,
     pub selective_verification: bool,
     pub compact_tools: bool,
+    /// Defer optional specialists from the stable coding offer until requested.
+    pub coding_core: bool,
     /// Initial core count limit; discovery controls and explicit pins remain available.
     pub initial_tool_limit: usize,
     pub context_max_bytes: usize,
     /// Requires an explicitly assigned experience model role; no implicit downloads or calls.
     pub teacher_enabled: bool,
     pub teacher_timeout_secs: u64,
-    /// Constrain local MLX tool calls to the advertised tool schemas (supported tool-parser formats only).
+    /// Use supported MLX grammars and advertised strict tools on local Chat Completions endpoints.
     pub tool_grammar: bool,
     /// Offer verified repair hints and similar verified examples from this project.
     pub repair_hints: bool,
@@ -280,6 +282,7 @@ impl Default for AssistanceConfig {
             syntax_guard: true,
             selective_verification: true,
             compact_tools: true,
+            coding_core: false,
             initial_tool_limit: 16,
             context_max_bytes: 0,
             teacher_enabled: false,

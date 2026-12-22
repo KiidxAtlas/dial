@@ -3,6 +3,7 @@ use crate::agent::Ui;
 use crate::agent::safety::approval;
 use crate::agent::safety::approval::Denial;
 use crate::agent::safety::approval::PermissionRule;
+use crate::agent::workflow::questions::QuestionOutcome;
 use crate::config::paths::Layout;
 use crate::config::types::Approval;
 use crate::llm::ToolCall;
@@ -13,17 +14,120 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// A job interrupt must also dismiss the controller's pending callback prompt.
+/// Recheck after receiving a reply so a racing approval cannot override cancellation.
+fn controller_reply<E>(
+    interrupt: &AtomicBool,
+    cancel: &AtomicBool,
+    send: impl FnOnce(mpsc::Sender<Result<(), E>>) -> bool,
+    cancelled: impl Fn() -> E,
+    disconnected: impl Fn() -> E,
+) -> Result<(), E> {
+    let check = || {
+        if interrupt.load(Ordering::SeqCst) {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+        Ok(())
+    };
+    check()?;
+    let (tx, rx) = mpsc::channel();
+    if !send(tx) {
+        return Err(disconnected());
+    }
+    loop {
+        check()?;
+        match rx.recv_timeout(Duration::from_millis(80)) {
+            Ok(result) => {
+                check()?;
+                return result;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(disconnected()),
+        }
+    }
+}
+
+pub(in crate::agent::workers) fn request_approval(
+    interrupt: &AtomicBool,
+    cancel: &AtomicBool,
+    send: impl FnOnce(mpsc::Sender<Result<(), Denial>>) -> bool,
+) -> Result<(), Denial> {
+    controller_reply(interrupt, cancel, send, || Denial::User, || Denial::User)
+}
+
+pub(in crate::agent::workers) fn request_mutation(
+    interrupt: &AtomicBool,
+    cancel: &AtomicBool,
+    send: impl FnOnce(mpsc::Sender<Result<(), String>>) -> bool,
+) -> Result<(), String> {
+    controller_reply(
+        interrupt,
+        cancel,
+        send,
+        || "native mutation cancelled".into(),
+        || "native mutation controller unavailable".into(),
+    )
+}
+
+// Unlike approval prompts, these requests observe interruption without setting
+// the caller's cancellation flag. Only questions recheck it after a reply.
+pub(in crate::agent::workers) fn request_capture_policy(
+    interrupt: &AtomicBool,
+    cancel: &AtomicBool,
+    send: impl FnOnce(mpsc::Sender<Result<bool, String>>) -> bool,
+) -> Result<bool, String> {
+    let cancelled = || cancel.load(Ordering::SeqCst) || interrupt.load(Ordering::SeqCst);
+    if cancelled() {
+        return Err("memory capture cancelled".into());
+    }
+    let (tx, rx) = mpsc::channel();
+    if !send(tx) {
+        return Err("memory capture owner disconnected".into());
+    }
+    while !cancelled() {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(result) => return result,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("memory capture owner disconnected".into());
+            }
+        }
+    }
+    Err("memory capture cancelled".into())
+}
+
+pub(in crate::agent::workers) fn request_questions(
+    interrupt: &AtomicBool,
+    cancel: &AtomicBool,
+    send: impl FnOnce(mpsc::Sender<QuestionOutcome>) -> bool,
+) -> QuestionOutcome {
+    let cancelled = || cancel.load(Ordering::SeqCst) || interrupt.load(Ordering::SeqCst);
+    if cancelled() {
+        return QuestionOutcome::Cancelled;
+    }
+    let (tx, rx) = mpsc::channel();
+    if !send(tx) {
+        return QuestionOutcome::Disconnected;
+    }
+    while !cancelled() {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(_) if cancelled() => return QuestionOutcome::Cancelled,
+            Ok(outcome) => return outcome,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return QuestionOutcome::Disconnected,
+        }
+    }
+    QuestionOutcome::Cancelled
+}
 
 /// Asks the user (or applies the mode) for a child's approval-requiring call.
 pub(in crate::agent) trait Approver {
-    fn tool_signals(
-        &mut self,
-        _call: &ToolCall,
-        _registry: &Registry,
-    ) -> Option<crate::tools::exec::signals::CallSignals> {
-        None
-    }
-
     fn model_route(&mut self, _route: &Value) {}
     fn progress(&mut self, _steps: u32, _phase: &str, _text: &str) {}
     fn ask_questions(

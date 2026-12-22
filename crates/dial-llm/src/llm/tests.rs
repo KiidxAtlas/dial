@@ -636,6 +636,23 @@ fn reasoning_details_replay_only_to_the_route_that_produced_them() {
 }
 
 #[test]
+fn remote_chat_tools_type_root_union_branches_and_local_prompts_stay_as_authored() {
+    let branches = json!([{"required": ["code"]}, {"required": ["action"]}]);
+    let tool = json!({"type": "function", "function": {"name": "eval", "parameters": {
+        "type": "object", "properties": {"code": {}, "action": {}}, "anyOf": branches}}});
+    let req = request(vec![tool], None);
+    let sent = |url| {
+        let body = wire_body("x-ai/grok", &req, false, Some((url, Default::default()))).unwrap();
+        body["tools"][0]["function"]["parameters"]["anyOf"].clone()
+    };
+    assert_eq!(
+        sent("https://openrouter.ai/api/v1/chat/completions"),
+        json!([{"type": "object", "required": ["code"]}, {"type": "object", "required": ["action"]}])
+    );
+    assert_eq!(sent("http://127.0.0.1:1234/v1/chat/completions"), branches);
+}
+
+#[test]
 fn chat_wire_rules_shape_stream_usage_tool_ids_and_reasoning_history() {
     let call = |id: &str| json!({"id": id, "type": "function", "function": {"name": "read", "arguments": "{}"}});
     let mut req = request(vec![], None);

@@ -56,6 +56,21 @@ impl<'a> Agent<'a> {
         "task",
     ];
 
+    /// Coding-only initial offer. Keep interactive controls and explicit delegation preferences;
+    /// other eligible capabilities (including job control) remain loadable through discovery.
+    const CODING_TOOLS: &[&str] = &[
+        "tool_search",
+        "finish",
+        "read",
+        "grep",
+        "edit",
+        "write",
+        "bash",
+        "verify",
+        "ask",
+        "task",
+    ];
+
     /// The main model is served by a hosted provider: not a local route (`local_tier`) and not a
     /// hermetic run. Hosted routes get the larger core budget and the full discovery descriptions.
     pub(in crate::agent) fn hosted_route(&self) -> bool {
@@ -180,16 +195,14 @@ impl<'a> Agent<'a> {
     /// Initial tool budget under the lean local profile. A configured 0 (unlimited) becomes this bound.
     const LEAN_INITIAL_TOOL_LIMIT: usize = 8;
 
-    /// Helpers for a long, steerable session or alternate search/runtime tools that an unattended
+    /// Helpers for a long, steerable session or alternate search tools that an unattended
     /// run (`Launch::unattended`) keeps loadable: delegation (`message` follows `task`), progress
     /// bookkeeping, cross-session `memory`, background job control (`bash` names `bg` as loadable),
     /// the optional structured `finish` (a plain answer ends the turn), on-demand `verify` (the
-    /// completion gate still runs its checks), `git` (`bash` covers it), `find`/`glob` (`grep`+`bash`
-    /// cover search) and `eval` (loadable or directly callable when needed). This keeps unattended
-    /// first-request offers to 6 core tools (`tool_search`, `read`, `edit`, `write`, `bash`, `grep`)
-    /// under [`Self::UNATTENDED_CORE_SCHEMA_BYTES`].
+    /// completion gate still runs its checks), `git` (`bash` covers it) and `find`/`glob`.
+    /// `eval` follows the usual runtime, containment and auto-offer checks.
     const UNATTENDED_DEFERRED: &[&str] = &[
-        "task", "todo", "memory", "bg", "finish", "verify", "git", "find", "glob", "eval",
+        "task", "todo", "memory", "bg", "finish", "verify", "git", "find", "glob",
     ];
     /// Lean local profile (`assistance.lean_local`): compact tool interface, a bounded initial tool
     /// budget, omitted optional prompt sections and, on a single-request server, no up-front delegation.
@@ -368,7 +381,36 @@ impl<'a> Agent<'a> {
         self.rebuild_system();
         Ok(())
     }
+}
 
+#[derive(Debug)]
+pub(in crate::agent) enum SelectToolsError {
+    Conflict(String),
+    Unavailable,
+    Ineligible(String),
+    Persist(String),
+}
+
+impl std::fmt::Display for SelectToolsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict(name) => write!(
+                f,
+                "tool_search cannot load and unload {name} in the same call; no selection changed"
+            ),
+            Self::Unavailable => f.write_str(
+                "`tools` action=load contains an unavailable tool; discover it with a query first",
+            ),
+            Self::Ineligible(name) => write!(
+                f,
+                "tool {name} is unavailable under the current mode or tool allowlist"
+            ),
+            Self::Persist(error) => write!(f, "persisting enabled tools: {error}"),
+        }
+    }
+}
+
+impl Agent<'_> {
     /// The one owner of explicit tool selection: `tool_load`, `tool_search` with `load`, and the
     /// controller's `bg` load after a command became a background job. Every requested name must
     /// be in the catalog and eligible under the current mode and allowlists; the selection persists
@@ -377,7 +419,7 @@ impl<'a> Agent<'a> {
         &mut self,
         requested: &[String],
         unload: &[String],
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<(), SelectToolsError> {
         let requested: Vec<String> = requested
             .iter()
             .map(|name| controller_name(name).to_owned())
@@ -388,9 +430,7 @@ impl<'a> Agent<'a> {
             .collect();
         let (requested, unload) = (requested.as_slice(), unload.as_slice());
         if let Some(name) = requested.iter().find(|name| unload.contains(name)) {
-            return Err(format!(
-                "tool_search cannot load and unload {name} in the same call; no selection changed"
-            ));
+            return Err(SelectToolsError::Conflict(name.clone()));
         }
         if requested
             .iter()
@@ -406,15 +446,10 @@ impl<'a> Agent<'a> {
                 .chain(unload)
                 .any(|name| !catalog.contains(name))
         {
-            return Err(
-                "`tools` action=load contains an unavailable tool; discover it with a query first"
-                    .into(),
-            );
+            return Err(SelectToolsError::Unavailable);
         }
         if let Some(name) = requested.iter().find(|name| !self.tool_eligible(name)) {
-            return Err(format!(
-                "tool {name} is unavailable under the current mode or tool allowlist"
-            ));
+            return Err(SelectToolsError::Ineligible(name.clone()));
         }
         let mut enabled = self.enabled_tools.clone();
         enabled.extend(requested.iter().cloned());
@@ -430,7 +465,7 @@ impl<'a> Agent<'a> {
         state["discovered_tools"] = json!(discovered);
         self.session
             .set_control_state(state)
-            .map_err(|error| format!("persisting enabled tools: {error:#}"))?;
+            .map_err(|error| SelectToolsError::Persist(format!("{error:#}")))?;
         self.enabled_tools = enabled;
         self.tool_routing.unload(unload);
         self.rebuild_system();
@@ -900,7 +935,7 @@ impl<'a> Agent<'a> {
     /// text that names `bg` must say it is a Dial tool to load first.
     pub(in crate::agent) fn bg_loadable(&self) -> bool {
         if self.stable_tool_offer() {
-            // The core offer includes `bg` wherever the route's budget allows it.
+            // Job control can be deferred by the selected core or the route budget.
             return self.catalog().iter().any(|name| name == "bg")
                 && self.tool_eligible("bg")
                 && !self.offered().iter().any(|name| name == "bg");
@@ -939,6 +974,14 @@ impl<'a> Agent<'a> {
     }
 
     pub(in crate::agent) fn offered_with(&self, selection_only: bool) -> Vec<String> {
+        if let Some(grant) = &self.grant {
+            return grant
+                .tools
+                .iter()
+                .filter(|name| self.tool_eligible(name))
+                .cloned()
+                .collect();
+        }
         self.offered_with_eval_readiness(selection_only, || self.automatic_eval_ready())
     }
 
@@ -1275,10 +1318,12 @@ impl<'a> Agent<'a> {
         };
         // Stable across turns: spend the lean offer on finding, changing and checking files.
         // If discovery isn't permitted, don't hide other directly callable tools.
-        let candidates: &[&str] = if self.lean_local()
-            && self.tool_eligible("tool_search")
-            && catalog.iter().any(|name| name == "tool_search")
-        {
+        let discovery =
+            self.tool_eligible("tool_search") && catalog.iter().any(|name| name == "tool_search");
+        let coding = self.config.assistance.coding_core && discovery;
+        let candidates: &[&str] = if coding {
+            Self::CODING_TOOLS
+        } else if discovery && self.lean_local() {
             &Self::LEAN_TOOLS
         } else {
             Self::CORE_TOOLS
@@ -1303,7 +1348,17 @@ impl<'a> Agent<'a> {
             // helpers here as in the discovery offer; a run that needs one loads it with
             // `tool_search`. Peer messaging joins with `task` (one budget decision).
             let delegation = name == "task";
-            if (delegation && !self.hosted_route()) || self.unattended_deferred(name) {
+            if delegation
+                && (!self.hosted_route() || (coding && !self.config.task.prefer_subagents))
+            {
+                continue;
+            }
+            // Defer actions only when discovery can restore them. A plain answer can
+            // still replace finish; the coding core always includes verification.
+            if self.unattended_deferred(name)
+                && (discovery || name == "finish")
+                && !(coding && name == "verify")
+            {
                 continue;
             }
             let mut size = schema_size(name);
@@ -1411,6 +1466,19 @@ impl<'a> Agent<'a> {
     /// return in the error of a call whose arguments do not fit ([`Self::parameter_help`]).
     /// Contract identities ignore descriptions, so recorded sessions are unaffected.
     pub(in crate::agent) fn schemas(&self, names: &[String]) -> Result<Vec<Value>> {
+        if let Some(grant) = &self.grant {
+            return names
+                .iter()
+                .map(|name| {
+                    grant
+                        .tools
+                        .iter()
+                        .position(|granted| granted == name)
+                        .map(|index| grant.schemas[index].clone())
+                        .with_context(|| format!("subagents cannot use {name}"))
+                })
+                .collect();
+        }
         let mut schemas = self.full_schemas(names)?;
         bare_schemas_for(
             &mut schemas,
@@ -1425,11 +1493,23 @@ impl<'a> Agent<'a> {
         {
             for schema in &mut schemas {
                 let description = match schema["function"]["name"].as_str() {
+                    Some("read")
+                        if self.modes.launch.unattended
+                            && !foreign_tool("read", self.config, &self.ext) =>
+                    {
+                        "Files/dirs, up to 16 paths. 48 KiB; page offset/limit. :outline :sym=NAME :50-100 :bytes=O+N :raw :table :img. [PATH#TAG] LINE:TEXT; rereads diff."
+                    }
+                    Some("edit")
+                        if self.modes.launch.unattended
+                            && !foreign_tool("edit", self.config, &self.ext) =>
+                    {
+                        "[PATH#TAG] per file; reread on conflict. PUT N.=M: replace 1-based inclusive; CUT N.=M deletes. PUT <N: before; PUT >N: after; PUT >$: end. PUT N*: replace block; PUT >N*: append after. Move: CUT 3.=5 @tmp then PUT >9 @tmp. Prefix rows with +.\n[src/main.rs#3FA9]\nPUT 4.=4:\n+    let total = a + b;"
+                    }
                     Some("read") if !foreign_tool("read", self.config, &self.ext) => {
-                        "File/dir: path or 16 paths max. Text/docs/data/DB/archive/media/binary. Large: :outline, :sym=NAME or search. 48 KiB; page offset/limit. :50-100 :50+20 :-30 :80~10 :outline=NAME :bytes=O+N :raw :member :table :profile :rows=O+N :sheet=N ?q=<jq> :img :page=N:img. ssh:// http(s):// pr://N issue://N conflict:// artifact://H sys://procs|ports|host. [PATH#TAG] LINE:TEXT; rereads diff."
+                        "Read files/dirs; put all known targets in one call (max 16 paths). Large files: :outline, :sym=NAME or search first, then only needed ranges. Text/docs/data/DB/archive/media/binary. 48 KiB; page offset/limit. :50-100 :50+20 :-30 :80~10 :outline=NAME :bytes=O+N :raw :member :table :profile :rows=O+N :sheet=N ?q=<jq> :img :page=N:img. ssh:// http(s):// pr://N issue://N conflict:// artifact://H sys://procs|ports|host. Returns [PATH#TAG] LINE:TEXT; rereads diff."
                     }
                     Some("edit") if !foreign_tool("edit", self.config, &self.ext) => {
-                        "Existing files: input starts each file with [PATH#TAG] from read/search/edit/write. Complete numbered snapshot rows only (1-based; no clips/outlines).\nPUT N.=M: replace inclusive (N.=N single); CUT N.=M deletes. PUT <N: before; PUT >N: after; PUT >$: end.\nPUT N*: replace block; PUT >N*: append after block; CUT N* deletes block. REM deletes file; MV new/path after edits.\nPrefix PUT lines with + before indentation (blank +, signs ++x/+-x); no - rows or empty PUT. Move: CUT 3.=5 @tmp then PUT >9 @tmp or PUT N.=M @tmp (omit @tmp for unnamed).\nEx:\n[src/main.rs#3FA9]\nPUT 4.=4:\n+    let total = a + b;\nOn conflict reuse complete rows, read gaps, retry with fresh header."
+                        "Existing files: send all decided changes in one call. Start each file with [PATH#TAG] from read/search/edit/write. Complete 1-based rows (no clips/outlines).\nPUT N.=M: replace inclusive (N.=N single); CUT N.=M deletes. PUT <N: before; PUT >N: after; PUT >$: end.\nPUT N*: replace block; PUT >N*: append after block; CUT N* deletes block. REM deletes file; MV new/path after edits.\nPrefix PUT lines with + before indentation (blank +, signs ++x/+-x); no - rows or empty PUT. Move: CUT 3.=5 @tmp then PUT >9 @tmp or PUT N.=M @tmp (omit @tmp for unnamed).\nEx:\n[src/main.rs#3FA9]\nPUT 4.=4:\n+    let total = a + b;\nOn conflict, read only gaps and retry with fresh tag. Also: {path,old_string,new_string,replace_all?} or *** Begin Patch."
                     }
                     _ => continue,
                 };
@@ -1627,13 +1707,33 @@ impl<'a> Agent<'a> {
             // Lean, local and unattended routes take shorter texts for the most-used tools; each
             // keeps the facts a first call depends on (regex dialect, output format, scopes,
             // paging, the sandbox). Attended hosted routes keep the tools' own descriptions.
-            if self.tool_discovery() && (!self.hosted_route() || self.modes.launch.unattended) {
+            if (self.tool_discovery() && (!self.hosted_route() || self.modes.launch.unattended))
+                || (self.modes.launch.unattended && name == "eval")
+            {
                 let description = match name.as_str() {
+                    "eval" if self.modes.launch.unattended => {
+                        use crate::config::tools::eval::EvalLanguage;
+                        let runtime = match self.config.eval.default_language {
+                            EvalLanguage::Python => "py; synchronous",
+                            EvalLanguage::JavaScript => "js; use var, await tool calls and dial I/O",
+                            EvalLanguage::Both => "py (sync); js: use var, await tool calls and dial I/O",
+                        };
+                        Some(format!(
+                            "Persistent code ({runtime}). {} Print summaries; failures can leave changes.",
+                            tools::exec::eval::DATA_GUIDANCE
+                        ))
+                    }
+                    "grep" if self.modes.launch.unattended => Some(
+                        "Rust regex (no lookaround/backrefs); path: files/dirs or ; scopes. path:line:text; next_cursor.".to_owned(),
+                    ),
+                    "write" if self.modes.launch.unattended => Some(
+                        "Whole files: path + content/source or files batch. Read first. 1 MiB/file, 8 MiB total.".to_owned(),
+                    ),
                     "write" => Some(
-                        "Write complete files using path + content/source, or files for a local UTF-8 batch (1 MiB/file, 8 MiB total). Existing files must be read first; use edit for small changes. Artifact sources require SHA-256. Optional destination preconditions, idempotent retries and compact receipts; normal approvals apply.".to_owned(),
+                        "Write whole files: path + content/source, or files for a local UTF-8 batch (1 MiB/file, 8 MiB total). Read existing files first; use edit for small changes. Artifacts need SHA-256.".to_owned(),
                     ),
                     "bash" => Some(format!(
-                        "Run a shell command with normal approvals. Set `cwd` instead of `cd`; inspect raw exit status. {}",
+                        "Use `cwd`, not `cd`. Tests: set check:true; exit nonzero on mismatch. {}",
                         if cfg!(windows) {
                             "Windows sandbox: dev uses Low integrity; strict or no-network uses an AppContainer."
                         } else {
@@ -1641,7 +1741,7 @@ impl<'a> Agent<'a> {
                         }
                     )),
                     "glob" => Some(
-                        "List workspace paths matching a glob such as `src/**/*.rs`; ignore-aware, sorted, 500 per page, the footer gives next_cursor.".to_owned(),
+                        "Find files by name with a glob such as `src/**/*.rs`; ignore-aware, sorted, 500 per page, the footer gives next_cursor.".to_owned(),
                     ),
                     "grep" => Some(
                         "Search file contents with a Rust regex (no lookaround or backreferences); `path` takes files, directories or `;`-separated scopes. Returns path:line:text; the footer names capped scopes and next_cursor.".to_owned(),
@@ -1659,9 +1759,12 @@ impl<'a> Agent<'a> {
                     .as_str()
                     .unwrap_or_default()
                     .to_owned();
-                schema["function"]["description"] = json!(format!(
-                    "{description} Job control is not offered yet. Dial offers it after backgrounding, or use `tools` action=load names:[\"bg\"] for all job controls."
-                ));
+                let note = if self.modes.launch.unattended {
+                    "Job control is not offered yet: `tools` action=load names:[\"bg\"]."
+                } else {
+                    "Job control is not offered yet. Dial offers it after backgrounding, or use `tools` action=load names:[\"bg\"] for all job controls."
+                };
+                schema["function"]["description"] = json!(format!("{description} {note}"));
             }
             // An offered `eval` may have only one runtime installed (a Node-only or Python-only
             // image). Name the missing one so the first cell does not discover it by failing.
@@ -1670,7 +1773,14 @@ impl<'a> Agent<'a> {
                     tools::exec::eval::installed_languages(self.workspace.root(), self.config);
                 let missing: Vec<&str> = [("js", "JavaScript"), ("py", "Python")]
                     .into_iter()
-                    .filter(|(language, _)| !installed.contains(language))
+                    .filter(|(language, _)| {
+                        self.config
+                            .eval
+                            .default_language
+                            .offered()
+                            .contains(language)
+                            && !installed.contains(language)
+                    })
                     .map(|(_, label)| label)
                     .collect();
                 if !missing.is_empty() {

@@ -119,6 +119,36 @@ fn legacy_execution_deserializes_without_new_facts() {
     );
     assert!(facts.integration.is_none());
     assert!(facts.native_edit_retry.is_none());
+    assert!(facts.diagnostic.is_none());
+}
+
+#[test]
+fn diagnostic_code_retryability_and_round_trip_ignore_prose() {
+    let cases = [
+        (DiagnosticCode::Retryable, true),
+        (DiagnosticCode::RateLimited, true),
+        (DiagnosticCode::Busy, true),
+        (DiagnosticCode::AuthRequired, false),
+        (DiagnosticCode::PermissionDenied, false),
+        (DiagnosticCode::EnvironmentUnavailable, false),
+        (DiagnosticCode::NotFound, false),
+        (DiagnosticCode::InvalidInput, false),
+        (DiagnosticCode::Conflict, false),
+        (DiagnosticCode::Timeout, false),
+        (DiagnosticCode::Cancelled, false),
+        (DiagnosticCode::UnknownEffect, false),
+        (DiagnosticCode::SyntaxError, false),
+        (DiagnosticCode::ContextOverflow, false),
+        (DiagnosticCode::InternalFault, false),
+        (DiagnosticCode::Other, false),
+    ];
+    for (code, expected_retryable) in cases {
+        let diag = Diagnostic::new(code, "timeout permission denied 429").with_source("test");
+        assert_eq!(diag.is_retryable(), expected_retryable, "{code:?}");
+        let json = serde_json::to_string(&diag).unwrap();
+        let decoded: Diagnostic = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, diag);
+    }
 }
 
 #[test]

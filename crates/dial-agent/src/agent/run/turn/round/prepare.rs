@@ -13,7 +13,6 @@ impl Agent<'_> {
         let reply = &round.reply;
         let single_call = round.single_call;
         let repeat_streak = &round.repeat_streak;
-        let narration_warning = engine.narration.observe(reply);
         self.edit_preview_intercepted = false;
         let mut journal_schemas = std::borrow::Cow::Borrowed(schemas);
         if !round.deferred_calls.is_empty() {
@@ -90,7 +89,7 @@ impl Agent<'_> {
                 .take(32)
                 .enumerate()
                 .filter_map(|(index, call)| {
-                    if !matches!(call.name.as_str(), "edit" | "write" | "ast_edit")
+                    if !crate::tools::surface::families::is_file_edit(&call.name)
                         || round.argument_errors.contains_key(&index)
                         || call_form_error(call, schemas, &turn.names).is_some()
                         || engine.rejection_at(&self.workspace, call).is_some()
@@ -146,7 +145,6 @@ impl Agent<'_> {
                     && engine.rejection_at(&self.workspace, first).is_none()
             });
         Ok(BatchState {
-            narration_warning,
             duplicates,
             single_call_first_ran,
             ..Default::default()

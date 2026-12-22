@@ -315,18 +315,10 @@ fn plain_http_service_urls_are_allowed_only_for_loopback_services() {
 }
 
 #[test]
-fn downloads_from_the_service_origin_are_allowed() {
-    validate_download_url(
-        "https://api.example.com/v1",
-        "https://api.example.com/v1/files/a.png",
-        Wire::Fal,
-    )
-    .unwrap();
-}
-
-#[test]
 fn downloads_follow_each_wire_delivery_allow_list() {
     let allowed = [
+        // The service's own origin needs no delivery host.
+        (Wire::Fal, "https://api.example.com/v1/files/a.png"),
         (Wire::Fal, "https://fal.media/a.png"),
         (Wire::Fal, "https://v3.fal.media/files/a.png"),
         (Wire::Replicate, "https://replicate.delivery/a.png"),

@@ -94,9 +94,7 @@ pub fn question_id(question: &Question<'_>) -> String {
     crate::hex(&hasher.finalize())
 }
 
-fn fact_hash(fact: &str) -> String {
-    crate::hex(&Sha256::digest(fact.as_bytes()))
-}
+use dial_core::sha256_hex as fact_hash;
 
 /// Cache key over the plain judgment key and the offer (names and descriptions, not values: the
 /// values a decision used are checked when its cached answer is read).

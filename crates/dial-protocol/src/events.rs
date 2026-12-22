@@ -74,17 +74,6 @@ pub const EVENTS: &[&str] = &[
     "fatal",
 ];
 
-/// Shared turn status snapshot mirrored across engine, terminal UI, RPC, and Desktop.
-#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct TurnStatus {
-    #[serde(default)]
-    pub compacting: bool,
-    #[serde(default)]
-    pub background_compacting: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub progress: Option<serde_json::Value>,
-}
-
 /// Typed plain-RPC event payloads replacing ad-hoc `json!({"event": ...})` construction.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -105,6 +94,16 @@ pub enum RpcEvent {
         prompt_tokens: Option<u64>,
         output_tokens: Option<u64>,
         seconds: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_output_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        load_secs: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prefill_tokens_per_second: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decode_tokens_per_second: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_tokens_per_second: Option<f64>,
     },
     Efficiency {
         report: serde_json::Value,

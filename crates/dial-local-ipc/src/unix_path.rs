@@ -18,12 +18,6 @@ pub fn open_trusted_dir(path: &Path, create: bool) -> io::Result<File> {
     open_dir(path, create, false)
 }
 
-/// Validate an existing directory used as a base for new private children. Unlike a
-/// credential directory, the base itself may be a system alias (e.g. Darwin `/tmp`).
-pub fn open_trusted_base(path: &Path) -> io::Result<File> {
-    open_dir(path, false, true)
-}
-
 fn open_dir(path: &Path, create: bool, allow_final_alias: bool) -> io::Result<File> {
     if path.as_os_str().is_empty() || path.components().any(|part| part == Component::ParentDir) {
         return Err(insecure(

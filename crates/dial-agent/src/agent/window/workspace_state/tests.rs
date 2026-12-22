@@ -37,19 +37,29 @@ fn porcelain_parser_counts_tracked_and_untracked() {
 }
 
 #[test]
-fn configured_checks_line_lists_sorted_unique_names() {
-    let mut config = Config::default();
-    config.verification.enabled = true;
-    config.verification.commands = vec![
-        VerificationCommand::new("fmt", "cargo fmt --check", vec![], 60).unwrap(),
-        VerificationCommand::new("test", "cargo test", vec![], 60).unwrap(),
-        VerificationCommand::new("fmt", "cargo fmt --check", vec![], 60).unwrap(),
-    ];
-    let line = configured_checks_line(&config).unwrap();
-    assert_eq!(
-        line,
-        "- Configured verify checks: fmt, test (run via `verify`)\n"
-    );
+fn configured_checks_line_lists_sorted_unique_names_and_required_behavioral_checks() {
+    for (commands, behavioral, expected) in [
+        (
+            &["test", "fmt", "test"][..],
+            &[] as &[&str],
+            "- Configured verify checks: fmt, test (run via `verify`)\n",
+        ),
+        (
+            &["test"],
+            &["test"],
+            "- Configured verify checks: test (required behavioral: test; run via `verify`)\n",
+        ),
+    ] {
+        let mut config = Config::default();
+        config.verification.enabled = true;
+        config.verification.commands = commands
+            .iter()
+            .map(|name| VerificationCommand::new(name, "cargo test", vec![], 60).unwrap())
+            .collect();
+        config.verification.behavioral_checks =
+            behavioral.iter().map(|name| (*name).into()).collect();
+        assert_eq!(configured_checks_line(&config).unwrap(), expected);
+    }
 }
 
 #[test]
@@ -150,20 +160,6 @@ fn jj_status_parser_extracts_working_copy_and_change_count() {
     let parsed = parse_jj_status(sample).unwrap();
     assert_eq!(parsed.changed_files, 2);
     assert!(parsed.working_copy.contains("kxyz1234"));
-}
-
-#[test]
-fn configured_checks_line_surfaces_required_behavioral_checks() {
-    let mut config = Config::default();
-    config.verification.enabled = true;
-    config.verification.commands =
-        vec![VerificationCommand::new("test", "cargo test", vec![], 60).unwrap()];
-    config.verification.behavioral_checks = vec!["test".into()];
-    let line = configured_checks_line(&config).unwrap();
-    assert_eq!(
-        line,
-        "- Configured verify checks: test (required behavioral: test; run via `verify`)\n"
-    );
 }
 
 #[test]

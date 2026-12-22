@@ -46,6 +46,7 @@ struct State {
 #[derive(Default)]
 struct Job {
     phase: Phase,
+    pipeline: bool,
     inputs: BTreeMap<Key, Input>,
     outputs: BTreeMap<String, VecDeque<Revision>>,
 }
@@ -200,6 +201,20 @@ impl Outputs {
         inputs: &[String],
         eviction_candidates: Option<&[String]>,
     ) -> Result<Option<String>, String> {
+        self.register_job(id, inputs, eviction_candidates, false)
+    }
+
+    pub(super) fn register_step(&self, id: &str, inputs: &[String]) -> Result<(), String> {
+        self.register_job(id, inputs, None, true).map(|_| ())
+    }
+
+    fn register_job(
+        &self,
+        id: &str,
+        inputs: &[String],
+        eviction_candidates: Option<&[String]>,
+        pipeline: bool,
+    ) -> Result<Option<String>, String> {
         let number = task_number(id).ok_or("collaboration requires a live task-N identity")?;
         let keys = input_keys(inputs.iter().map(|input| Key::parse(input)))?;
         let mut state = self.lock()?;
@@ -249,6 +264,7 @@ impl Outputs {
         state.jobs.insert(
             number,
             Job {
+                pipeline,
                 inputs: keys
                     .into_iter()
                     .map(|key| (key, Input::default()))
@@ -312,6 +328,51 @@ impl Outputs {
         }
     }
 
+    fn encode(data: &Value) -> Result<Vec<u8>, String> {
+        let data = serde_json::to_vec(data).map_err(|error| error.to_string())?;
+        if data.len() > MAX_DATA_BYTES {
+            return Err(format!(
+                "collaboration output exceeds {MAX_DATA_BYTES} JSON bytes"
+            ));
+        }
+        // Programmatically constructed Values may exceed the JSON decoder's nesting
+        // limit. Do not offer a draft that later cannot be consumed.
+        serde_json::from_slice::<Value>(&data)
+            .map_err(|error| format!("invalid collaboration output: {error}"))?;
+        Ok(data)
+    }
+
+    /// Only the controller can release an `after` dependency. Commit the final revision and
+    /// success together so a waiting consumer never sees a speculative result.
+    pub(super) fn finish_step(&self, id: &str, report: &Value) -> Result<Value, String> {
+        let payload = report
+            .get("data")
+            .cloned()
+            .unwrap_or_else(|| json!({"text": report["result"]}));
+        let data = Self::encode(&payload).or_else(|_| {
+            let text = report["result"].as_str().unwrap_or("");
+            let preview = |limit| {
+                let end = text.floor_char_boundary(limit);
+                Self::encode(&json!({"text": &text[..end], "truncated": true, "artifact": report["artifact"]}))
+            };
+            // A control byte can expand to six JSON bytes. Keep the ordinary 6 KiB
+            // preview where possible and reserve room for metadata in the fallback.
+            preview(6 * 1024).or_else(|_| preview((MAX_DATA_BYTES - 512) / 6))
+        })?;
+        let mut state = self.lock()?;
+        let number = state.open_number(id)?;
+        if !state.jobs[&number].pipeline {
+            return Err("not a pipeline step".into());
+        }
+        let receipt = state.publish(id, "result", data)?;
+        state
+            .jobs
+            .get_mut(&number)
+            .expect("job still tracked")
+            .phase = Phase::Successful;
+        Ok(receipt)
+    }
+
     pub(in crate::agent) fn call(&self, id: &str, args: &Value) -> Result<Value, String> {
         let fields = args.as_object().ok_or("collaboration must be an object")?;
         match (
@@ -329,17 +390,19 @@ impl Outputs {
                         "output name must be 1-{MAX_NAME_BYTES} ASCII letters, digits, underscores or hyphens"
                     ));
                 }
-                let data = serde_json::to_vec(data).map_err(|error| error.to_string())?;
-                if data.len() > MAX_DATA_BYTES {
-                    return Err(format!(
-                        "collaboration output exceeds {MAX_DATA_BYTES} JSON bytes"
-                    ));
+                let data = Self::encode(data)?;
+                let mut state = self.lock()?;
+                let number = state.open_number(id)?;
+                let job = &state.jobs[&number];
+                if job.pipeline {
+                    if name == "result" {
+                        return Err("result is reserved for a successful pipeline step".into());
+                    }
+                    if job.outputs.len() >= MAX_NAMES - 1 && !job.outputs.contains_key(name) {
+                        return Err("one output slot is reserved for the pipeline result".into());
+                    }
                 }
-                // Programmatically constructed Values may exceed the JSON decoder's nesting
-                // limit. Do not offer a draft that later cannot be consumed.
-                serde_json::from_slice::<Value>(&data)
-                    .map_err(|error| format!("invalid collaboration output: {error}"))?;
-                self.lock()?.publish(id, name, data)
+                state.publish(id, name, data)
             }
             (None, Some(Value::String(reference)), None, 1) => {
                 let (key, number) = if let Some((key, number)) = reference.split_once('@') {

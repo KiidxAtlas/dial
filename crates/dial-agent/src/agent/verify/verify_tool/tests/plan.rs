@@ -374,10 +374,9 @@ fn artifact_local_checks_track_bytes_not_turn_revision_and_never_credit_requirem
     let args = json!({"action":"eval","code":"..."});
     let sha = |s: &str| dial_core::sha256_hex(s.as_bytes());
     std::fs::write(&path, "one").unwrap();
-    let mut out = eval_reply(json!([
-        eval_check("node", false, &sha("one")),
-        eval_check("quickjs", true, &sha("one"))
-    ]));
+    let mut contrast = eval_check("node", false, &sha("one"));
+    contrast["observation"] = json!({"kind":"contrast","outcome":"not_rejected"});
+    let mut out = eval_reply(json!([contrast, eval_check("quickjs", true, &sha("one"))]));
     out.is_error = true; // An exception after a callback doesn't erase it.
     agent.step_checks.eval_checks.observe(&args, &out);
     std::fs::write(root.path().join("unrelated.txt"), "other").unwrap();
@@ -388,6 +387,8 @@ fn artifact_local_checks_track_bytes_not_turn_revision_and_never_credit_requirem
     assert_eq!(receipts.len(), 2);
     assert!(receipts.iter().all(|r| r["freshness"] == "current"));
     assert_eq!(receipts[0]["runtime"], "node");
+    assert_eq!(receipts[0]["observation"], contrast["observation"]);
+    assert_eq!(receipts[1]["observation"]["kind"], "check"); // legacy callback
     assert_eq!(receipts[0]["passed"], false);
     assert_eq!(receipts[1]["runtime"], "quickjs");
     assert_eq!(receipts[1]["passed"], true);

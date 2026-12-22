@@ -56,6 +56,7 @@ fn eligible(message: &Value, call: &Value) -> bool {
 // which require the model to reconstruct rows from the anchor.
 const MIN_EXACT_BYTES: usize = 512;
 const MIN_DELTA_BYTES: usize = 1024;
+const MIN_DELTA_SAVINGS: usize = 512;
 
 // Keep coverage, pagination and edit headers verbatim. Omit only byte-identical
 // runs at the same result positions; a new file tag requires all its fresh rows.
@@ -65,7 +66,9 @@ fn changed_rows(first: &str, old: &str, text: &str, artifact: &str) -> Option<St
         format!("[Same grep as {first}; full result: {artifact}; retrieve with read.]\n");
     let mut skipped = 0;
     let mut same_header = true;
+    let mut consumed = 0;
     for row in text.split_inclusive('\n') {
+        consumed += row.len();
         // A split-inclusive row is never empty. Extra trailing rows therefore pass
         // through verbatim; the final iterator check still rejects shorter pages.
         let prior = before.next().unwrap_or_default();
@@ -86,7 +89,9 @@ fn changed_rows(first: &str, old: &str, text: &str, artifact: &str) -> Option<St
             skipped = 0;
         }
         output.push_str(row);
-        if output.len() > 4096 {
+        // Stop speculative work after 4 KiB, but don't discard an already profitable
+        // delta just because the fresh evidence itself is large.
+        if output.len() > 4096 && output.len() + MIN_DELTA_SAVINGS > consumed {
             return None;
         }
     }
@@ -276,7 +281,7 @@ pub(super) fn project_duplicates(messages: &mut [Value], memo: &mut Supersession
         } else {
             continue;
         };
-        let min_savings = if exact { 256 } else { 512 };
+        let min_savings = if exact { 256 } else { MIN_DELTA_SAVINGS };
         if replacement.len() + min_savings <= text.len() {
             memo.duplicates.insert(
                 id.to_owned(),

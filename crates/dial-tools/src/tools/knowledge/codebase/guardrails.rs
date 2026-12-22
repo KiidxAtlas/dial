@@ -92,7 +92,8 @@ fn now_secs() -> i64 {
 }
 
 /// Distinct failing test names in common runner formats (Rust/libtest, pytest, Go, Jest/Vitest).
-fn extract_failing_tests(text: &str) -> BTreeSet<String> {
+/// Unrecognized output contributes nothing; the score then rests on failing checks alone.
+pub fn failing_tests(text: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for line in text.lines() {
         let line = line.trim();
@@ -101,10 +102,12 @@ fn extract_failing_tests(text: &str) -> BTreeSet<String> {
         {
             Some(name)
         } else if let Some(rest) = line.strip_prefix("FAILED ") {
+            // pytest: `FAILED tests/test_x.py::test_y - AssertionError`
             rest.split(" - ").next()
         } else if let Some(rest) = line.strip_prefix("--- FAIL: ") {
             rest.split_whitespace().next()
         } else {
+            // Jest/Vitest failure markers.
             line.strip_prefix("✕ ").or_else(|| line.strip_prefix("× "))
         };
         if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
@@ -505,7 +508,7 @@ impl Codebase {
 
         let failure_lower = failure_text.to_ascii_lowercase();
         let failure_tokens = navigation::tokens(failure_text);
-        let failed_tests = extract_failing_tests(failure_text);
+        let failed_tests = failing_tests(failure_text);
         let mut matched: Vec<(usize, DeadEndRow)> = Vec::new();
         let mut observed = BTreeMap::new();
 

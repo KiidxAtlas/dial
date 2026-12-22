@@ -334,7 +334,7 @@ pub fn validate_arguments(schema: &Value, arguments: &Value) -> Result<(), Strin
 }
 
 /// Validate arguments for `name` against `schema`. For `edit`, also accepts any other supported
-/// edit grammar (`Replace`, `Patch`, `ApplyPatch`, `Sloppy`, `Hashline`) validated against that
+/// edit grammar (`Replace`, `Patch`, `ApplyPatch`, `Hashline`) validated against that
 /// grammar's own strict schema, so alternate edit methods work without adding tools to the prompt.
 pub fn validate_tool_arguments(
     name: &str,
@@ -361,12 +361,6 @@ pub fn validate_tool_arguments(
             .is_some_and(|desc| desc.contains("*** Begin Patch"))
         {
             crate::config::types::EditMode::ApplyPatch
-        } else if schema
-            .pointer("/function/description")
-            .and_then(Value::as_str)
-            .is_some_and(|desc| desc.contains("*** Edit File:"))
-        {
-            crate::config::types::EditMode::Sloppy
         } else {
             crate::config::types::EditMode::default()
         };

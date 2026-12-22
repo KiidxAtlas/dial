@@ -172,11 +172,6 @@ pub struct DaemonServer {
 }
 
 impl DaemonServer {
-    /// Returns a shutdown handle that stops the accept loop cleanly when set to `true`.
-    pub fn shutdown_handle(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.shutdown)
-    }
-
     /// Binds the local IPC endpoint and atomically writes the daemon lockfile.
     #[cfg(unix)]
     pub fn bind(info: DaemonInfo, lock: DaemonLockfile) -> Result<Self> {
@@ -218,8 +213,8 @@ impl DaemonServer {
         bail!("diald local IPC server is not yet implemented on this platform")
     }
 
-    /// Runs the accept loop until `Stop` is requested, `shutdown_handle()` is signaled,
-    /// or the idle timeout expires with zero active sessions, pools, or connections.
+    /// Runs the accept loop until `Stop` is requested or the
+    /// idle timeout expires with zero active sessions, pools, or connections.
     #[cfg(unix)]
     pub fn run(self, on_ready: impl FnOnce(&DaemonInfo)) -> Result<()> {
         use std::os::unix::io::AsRawFd;

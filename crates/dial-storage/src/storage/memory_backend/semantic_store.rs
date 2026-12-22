@@ -177,7 +177,7 @@ fn keep_nearest(heap: &mut BinaryHeap<VectorMatch>, candidate: VectorMatch, limi
 
 /// Rough token cost of one rendered fact: four bytes per token plus fixed framing.
 pub fn estimate_tokens(content: &str) -> usize {
-    content.len().div_ceil(4) + 8
+    dial_core::text::estimate_tokens_from_bytes(content.len() as u64) as usize + 8
 }
 
 /// Keeps facts in rank order while they fit `limit` and `token_budget`. Stops at the first overflow so

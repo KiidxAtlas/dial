@@ -1,10 +1,10 @@
 //! Read-only decision support over the ordinary request projection and compaction policies.
 use crate::agent::Agent;
-use crate::agent::compact::compaction::{self, cut_with_policy, prompt_budget};
-use crate::agent::window::context_breakdown::ContextBreakdown;
-use crate::config::compaction::{
-    CompactionIdentity, CompactionMethod, CompactionOptions, CompactionStrategy,
+use crate::agent::compact::compaction::{
+    self, cut_with_policy, history_messages, main_identity, prompt_budget,
 };
+use crate::agent::window::context_breakdown::ContextBreakdown;
+use crate::config::compaction::{CompactionMethod, CompactionOptions, CompactionStrategy};
 use anyhow::Result;
 use serde_json::Value;
 
@@ -52,11 +52,7 @@ impl Agent<'_> {
         let fixed = self.projected_fixed_request(None)?;
         let selection = self.auth_config.selection();
         let policy = &self.config.compaction;
-        let identity = CompactionIdentity {
-            provider: &selection.provider,
-            model: &selection.model,
-            agent: None,
-        };
+        let identity = main_identity(&selection);
         let window = self.budget_window();
         // Do not calibrate against a previous model's billed usage: this estimate belongs to
         // today's selected model and the prospective input, not the last dispatched request.
@@ -96,32 +92,17 @@ impl Agent<'_> {
     pub fn compaction_preflight(&self, options: &CompactionOptions) -> Result<CompactionPreflight> {
         let policy = &self.config.compaction;
         let selection = self.auth_config.selection();
-        let identity = CompactionIdentity {
-            provider: &selection.provider,
-            model: &selection.model,
-            agent: None,
-        };
+        let identity = main_identity(&selection);
         let request = self.projected_request(&self.session.model_history(), None)?;
-        let fixed = compaction::replacement_request(&request, &[]);
-        let fixed_tokens = compaction::request_tokens_with_policy(&fixed, policy, identity);
+        let fixed_tokens = compaction::fixed_request_tokens(&request, policy, identity);
         let keep_recent_tokens = match options.keep_recent_tokens {
             Some(tokens) => u64::from(tokens),
             None => policy.keep_recent_budget(identity, self.budget_window(), fixed_tokens)?,
         };
         let cut = cut_with_policy(&request.messages, keep_recent_tokens, policy, identity);
-        let count = |messages: &[Value]| {
-            messages
-                .iter()
-                .filter(|m| crate::storage::transcript::is_history(m))
-                .count()
-        };
-        let (eligible_messages, retained_messages) =
-            cut.map_or((0, count(&request.messages)), |at| {
-                (
-                    count(&request.messages[..at]),
-                    count(&request.messages[at..]),
-                )
-            });
+        let (eligible, retained) = request.messages.split_at(cut.map_or(0, |tail| tail.at));
+        let eligible_messages = history_messages(eligible).count();
+        let retained_messages = history_messages(retained).count();
         let supported = self
             .backend
             .as_ref()

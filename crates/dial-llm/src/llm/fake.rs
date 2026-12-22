@@ -329,6 +329,32 @@ fn read_request(stream: &mut std::net::TcpStream) -> Vec<u8> {
 
 const SSE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
 
+/// Keep the connection open and silent for `pause`, or until the client hangs up. Returns whether
+/// the client is still there, so a finished client never makes its test wait out the script.
+fn hold(stream: &mut std::net::TcpStream, pause: Duration) -> bool {
+    let deadline = Instant::now() + pause;
+    let mut ignored = [0u8; 256];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        if stream.set_read_timeout(Some(left)).is_err() {
+            return false;
+        }
+        match stream.read(&mut ignored) {
+            Ok(0) => return false,
+            Ok(_) => {}
+            Err(error) => match error.kind() {
+                std::io::ErrorKind::WouldBlock
+                | std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::Interrupted => {}
+                _ => return false,
+            },
+        }
+    }
+}
+
 fn respond(stream: &mut std::net::TcpStream, script: Script) {
     // Clients may hang up early (oversized or interrupted streams); ignore it.
     match script {
@@ -389,7 +415,9 @@ fn respond(stream: &mut std::net::TcpStream, script: Script) {
                 {
                     return;
                 }
-                std::thread::sleep(pause);
+                if !hold(stream, pause) {
+                    return;
+                }
             }
         }
         Script::SseControlled(pieces) => {
@@ -411,13 +439,15 @@ fn respond(stream: &mut std::net::TcpStream, script: Script) {
                 {
                     return;
                 }
-                std::thread::sleep(pause);
+                if !hold(stream, pause) {
+                    return;
+                }
             }
         }
         Script::Stall { silence } => {
             let _ = stream.write_all(SSE_HEAD.as_bytes());
             let _ = stream.flush();
-            std::thread::sleep(silence);
+            hold(stream, silence);
         }
         Script::DripAfter {
             first,
@@ -434,19 +464,23 @@ fn respond(stream: &mut std::net::TcpStream, script: Script) {
                 {
                     return;
                 }
-                std::thread::sleep(pause);
+                if !hold(stream, pause) {
+                    return;
+                }
             }
         }
         Script::StallAfter { first, silence } => {
             let _ = stream.write_all(SSE_HEAD.as_bytes());
             let _ = stream.write_all(first.as_bytes());
             let _ = stream.flush();
-            std::thread::sleep(silence);
+            hold(stream, silence);
         }
         Script::ColdStart { delay, body } => {
             let _ = stream.write_all(SSE_HEAD.as_bytes());
             let _ = stream.flush();
-            std::thread::sleep(delay);
+            if !hold(stream, delay) {
+                return;
+            }
             let _ = stream.write_all(body.as_bytes());
         }
     }

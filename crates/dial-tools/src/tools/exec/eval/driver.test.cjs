@@ -134,6 +134,7 @@ for (const python of [false, true]) {
       cell(3, local), reply(4, 3, null)], python);
     const checks = frames.filter(frame => frame.callback === 'check');
     assert.deepEqual(checks.map(frame => frame.source), [source, undefined]);
+    assert.deepEqual(checks.map(c => c.observation.kind), ['check','check']);
     assert.match(frames.find(frame => frame.id === 2).result.error, /whole-file/);
   });
 
@@ -155,6 +156,7 @@ for (const python of [false, true]) {
     assert.match(checks[0].name, /3 failed: yes\[0\] not bool/);
     assert.equal(checks[1].name, '1 failed: no[0]');
     assert.deepEqual(checks[2].source, source);
+    assert.deepEqual(checks.map(c => c.observation), [3,1,0].map(failed => ({kind:'cases', positive:1, negative:2, failed})));
     const results = frames.filter(f => f.result).map(f => f.result);
     assert.match(results[2].error, /nonempty/);
     assert.ok(results[3].error && results[4].error);
@@ -166,10 +168,11 @@ for (const python of [false, true]) {
     const source = {path:'allocation.json', sha256:'a'.repeat(64)};
     const exact = python ? 'lambda s: _dial_json.loads(s) == [7,3]' : 's => JSON.stringify(JSON.parse(s)) === "[7,3]"';
     const weak = python ? 'lambda s: sum(_dial_json.loads(s)) == 10' : 's => JSON.parse(s).reduce((x,y)=>x+y) === 10';
-    for (const [content, predicate, passed] of [
-      ['[7,3]', exact, true], ['[7,3]', weak, false], ['[3,7]', exact, false],
-      ['[7,3]', python ? 'lambda s: 1' : 's => 1', false],
+    for (const [content, predicate, outcome] of [
+      ['[7,3]', exact, 'rejected'], ['[7,3]', weak, 'not_rejected'], ['[3,7]', exact, 'saved_mismatch'],
+      ['[3,7]', weak, 'identical'], ['[7,3]', python ? 'lambda s: 1' : 's => 1', 'saved_mismatch'],
     ]) {
+      const passed = outcome === 'rejected';
       const code = `${python ? '' : 'await '}dial.contrast('allocation', 'allocation.json', ${predicate}, '[3,7]')`;
       const frames = run([cell(0, install), cell(1, code),
         reply(1, 1, {...source, encoding:'text', content, bytes:5}), reply(2, 1, null, 'check failed', !passed)], python);
@@ -177,7 +180,43 @@ for (const python of [false, true]) {
       assert.equal(checks.length, 1);
       assert.deepEqual(checks[0].source, source);
       assert.equal(checks[0].passed, passed);
+      assert.deepEqual(checks[0].observation, {kind:'contrast', outcome});
       assert.equal(!!frames.at(-1).result.error, !passed);
+    }
+  });
+
+  test(`regression replays original, variants and shrunk failure (${python ? 'Python' : 'Node'})`, () => {
+    const install = fs.readFileSync(path.join(__dirname, python ? 'portable.py' : 'portable.js'), 'utf8');
+    const generate = python ? `
+suite = dial.regression(lambda x: x < 5, [2], dial.gen.int(0, 10))
+replay = suite['test']
+suite['counterexample']` : `
+var suite = await dial.regression(async x => x < 5, [2], {gen:dial.gen.int(0, 10)});
+var replay = suite.test; suite.counterexample`;
+    const check = (py, js) => python ? `replay('limit', lambda x: ${py})` : `await replay('limit', async x => ${js})`;
+    const frames = run([cell(0, install), cell(1, generate),
+      cell(2, check('x != 2', 'x !== 2')), reply(1, 2, null, 'check failed', true),
+      cell(3, check('x != 5', 'x !== 5')), reply(2, 3, null, 'check failed', true),
+      cell(4, check('x != 10', 'x !== 10')), reply(3, 4, null, 'check failed', true),
+      cell(5, check('0 <= x <= 10', 'x >= 0 && x <= 10')), reply(4, 5, null)], python);
+    assert.equal(frames[1].result.error, null);
+    assert.equal(frames[1].result.value, '5');
+    const checks = frames.filter(f => f.callback === 'check');
+    assert.deepEqual(checks.map(c => c.passed), [false, false, false, true]);
+    assert.ok(checks.every(c => c.observation.kind === 'regression' && c.observation.runs > 0));
+  });
+
+  test(`regression rejects missing verdicts and timed-out replays (${python ? 'Python' : 'Node'})`, () => {
+    const install = fs.readFileSync(path.join(__dirname, python ? 'portable.py' : 'portable.js'), 'utf8');
+    for (const timeout of [false, true]) {
+      const generate = python
+        ? `s = dial.regression(lambda x: ${timeout ? 'True' : 'None'}, [1], dial.gen.int(), timeout=${timeout ? -1 : 10})\ns['passed']`
+        : `var s = await dial.regression(x => ${timeout ? 'true' : 'undefined'}, [1], {gen:dial.gen.int(), timeoutMs:${timeout ? -1 : 10000}}); s.passed`;
+      const replay = python ? "s['test']('strict')" : "await s.test('strict')";
+      const frames = run([cell(0, install), cell(1, generate), cell(2, replay), reply(1, 2, null, 'check failed', true)], python);
+      assert.equal(frames[1].result.value, python ? 'False' : 'false');
+      assert.equal(frames[2].passed, false);
+      assert.ok(frames[3].result.error);
     }
   });
 

@@ -393,3 +393,44 @@ fn completion_evidence_surfaces_session_recovery_once_without_injecting_damaged_
             .contains("DO_NOT_TRUST_JOURNAL")
     );
 }
+
+#[test]
+fn live_shell_results_name_the_files_each_command_changed() {
+    if skip_without_sandbox() {
+        return;
+    }
+    #[derive(Default)]
+    struct Observed(Vec<(Vec<std::path::PathBuf>, String)>);
+    impl Ui for Observed {
+        fn tool_result(&mut self, _: &str, output: &ToolOutput) {
+            self.0
+                .push((output.execution.observed_paths.clone(), output.text.clone()));
+        }
+        fn approve(&mut self, _: &str, _: &str) -> Decision {
+            Decision::Allow
+        }
+    }
+    let run = |command: &str| ("shell", json!({"action":"run","command":command}));
+    let server = serve(vec![
+        Reply::Calls(vec![
+            run("printf one > a.txt"),
+            run("printf longer > a.txt; printf two > b.txt"),
+        ]),
+        Reply::Text("done"),
+    ]);
+    let mut e = env(&server.url, "auto");
+    e.config.shell.undo_snapshot = true;
+    let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
+    let mut ui = Observed::default();
+    a.turn("change files through shell", &mut ui).unwrap();
+    let names: Vec<Vec<_>> =
+        ui.0.iter()
+            .map(|(paths, _)| {
+                paths
+                    .iter()
+                    .map(|path| path.file_name().unwrap().to_str().unwrap())
+                    .collect()
+            })
+            .collect();
+    assert_eq!(names, [vec!["a.txt"], vec!["a.txt", "b.txt"]], "{:?}", ui.0);
+}

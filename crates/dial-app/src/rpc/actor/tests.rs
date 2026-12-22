@@ -68,7 +68,14 @@ pub(in crate::rpc) fn typed_ui_events() -> Vec<Value> {
             ui.compacting(true);
             ui.background_compacting(false);
             ui.context_usage(12, true);
-            ui.usage(Some(10), None, 0.5);
+            let reply = crate::llm::Reply {
+                first_output: Some(std::time::Duration::from_millis(200)),
+                load_secs: Some(0.1),
+                prefill_tokens_per_second: Some(500.0),
+                decode_tokens_per_second: Some(40.0),
+                ..Default::default()
+            };
+            ui.usage_with_timing(Some(10), Some(12), 0.5, reply.inference_timing());
             ui.efficiency(&json!({}));
             ui.session_review("fixture", &json!({}));
             ui.check_passed_with_delivery(&|| 2);
@@ -1481,6 +1488,79 @@ fn two_replies(first: &str) -> crate::llm::fake::Fake {
         ),
         reply("Next."),
     ])
+}
+
+#[test]
+fn rule_author_amendment_replaces_the_last_reviewable_draft() {
+    use crate::llm::fake;
+    let rule = |condition: &str| {
+        json!({"name":"no-any","description":"No any","condition":condition,
+            "scope":"text","body":"Use unknown."})
+        .to_string()
+    };
+    let reply = |content: String| {
+        fake::json(
+            200,
+            &json!({"choices":[{"message":{"role":"assistant","content":content},"finish_reason":"stop"}]}),
+        )
+    };
+    let server = fake::serve_chat_with_optional_probes(vec![
+        reply(rule("first_miss")),
+        reply(rule("last_miss")),
+        reply("invalid".into()),
+        reply(rule(": any")),
+    ]);
+    with_runtime_at(
+        &format!("{}/v1", server.url),
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let session = runtime.agent.session_mut();
+            session
+                .append(json!({"role":"assistant","content":"const x: any = 1;"}))
+                .unwrap();
+            let history = session.messages();
+            let id = session.id().to_owned();
+            let mut draft = json!({"method":"rule_author","params":{"action":"draft","session_id":id,"complaint":"avoid any"}});
+            let first = runtime.handle_request(&draft).unwrap();
+            assert_eq!(first["matched"], false);
+            assert!(first["markdown"].as_str().unwrap().contains("last_miss"));
+            draft["params"]["amend"] = json!({"token":first["token"],"text":"match annotations"});
+            let next = runtime.handle_request(&draft).unwrap();
+            assert_eq!(next["matched"], true);
+            assert_eq!(runtime.agent.session().messages(), history);
+            let save = |token: &Value, confirm: bool| {
+                json!({"method":"rule_author","params":{
+                "action":"save","session_id":id,"scope":"project","token":token,"confirm":confirm}})
+            };
+            for (request, expected) in [
+                (save(&first["token"], true), ErrorCode::Conflict),
+                (save(&next["token"], false), ErrorCode::Refused),
+            ] {
+                assert_eq!(
+                    code(&runtime.handle_request(&request).unwrap_err()),
+                    expected
+                );
+            }
+            let confirmed = save(&next["token"], true);
+            let saved = runtime.handle_request(&confirmed).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(saved["path"].as_str().unwrap()).unwrap(),
+                next["markdown"]
+            );
+            assert_eq!(
+                code(&runtime.handle_request(&confirmed).unwrap_err()),
+                ErrorCode::Conflict
+            );
+        },
+    );
+    let requests = server.requests();
+    let amended = fake::body(requests.last().unwrap());
+    let prompt = amended["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(prompt.contains("match annotations") && prompt.contains("last_miss"));
+    assert!(!prompt.contains("first_miss"));
 }
 
 #[test]

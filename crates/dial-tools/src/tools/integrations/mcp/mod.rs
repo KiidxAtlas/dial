@@ -26,23 +26,17 @@
 //! Limits: `sampling` and `roots` are not offered, and servers are killed when the returned tools are
 //! dropped.
 
-pub mod catalog;
 mod client;
-mod fetch;
-pub mod foreign;
-mod github;
-mod http;
-mod inventory;
+mod discovery;
+pub use discovery::{catalog, foreign, registry};
 mod names;
-mod npm;
 mod oauth;
-mod osv;
-pub mod registry;
-pub mod smithery;
 pub use names::namespace_prefix;
 pub use oauth::{login, logout};
+mod transport;
+pub use transport::smithery;
+use transport::{fetch, http, inventory, signals};
 mod live;
-mod signals;
 mod startup;
 mod startup_cache;
 mod tool;

@@ -5,7 +5,7 @@ use crate::agent::workers::mailbox::PARENT;
 fn team_with(workers: &[(&str, &str)]) -> Team {
     let team = Team::open(8);
     for (id, label) in workers {
-        team.enlist(id, label, Box::new(|| {})).unwrap();
+        team.enlist(id, label).unwrap();
     }
     team
 }

@@ -138,8 +138,6 @@ const MAX_INPUT: usize = 64 * 1024;
 const MAX_OUTPUT: usize = 32 * 1024;
 /// 16 hex digits, two separators, and two unsigned 64-bit decimal fields.
 const MAX_OUTPUT_CURSOR: usize = 58;
-// `Proc::instance` is unique only within a process; never follow a saved token across restarts.
-static OUTPUT_CURSOR_EPOCH: std::sync::LazyLock<u64> = std::sync::LazyLock::new(rand::random);
 const MAX_MATCH_LINE: usize = 300;
 const MAX_LISTED_COMMAND: usize = 80;
 const DEFAULT_WAIT_SECS: u64 = 5;
@@ -243,8 +241,7 @@ impl Background {
             return Err(format!("interactive PTY input exceeds {MAX_INPUT} bytes"));
         }
         let input = {
-            let mut table = self.table();
-            table.refresh();
+            let table = self.refreshed_table();
             Self::pty_input(Self::running_pty(&table, name)?, instance)?.clone()
         };
         // A clone can only write to this exact process's master, never to a name reused later.
@@ -253,8 +250,7 @@ impl Background {
 
     /// Job table and the attached job's output. Pipe views never consume the tool-output cursor.
     pub fn jobs_view(&self, attached: Option<&str>) -> JobsView {
-        let mut table = self.table();
-        table.refresh();
+        let table = self.refreshed_table();
         let jobs = table
             .procs
             .iter()
@@ -263,6 +259,9 @@ impl Background {
                 instance: proc.instance,
                 command: proc.command.clone(),
                 status: proc.state.label(),
+                elapsed_secs: proc.uptime(),
+                activity: proc.activity(),
+                typical_secs: proc.typical(),
                 process_outcome: {
                     let ring = lock(&proc.ring);
                     (!ring.tool_job).then(|| proc.state.outcome(&ring))
@@ -295,6 +294,42 @@ impl Background {
 
     fn table(&self) -> MutexGuard<'_, Table> {
         lock(&self.table)
+    }
+
+    fn refreshed_table(&self) -> MutexGuard<'_, Table> {
+        let mut table = self.table();
+        table.refresh();
+        table
+    }
+
+    fn emit_call_notifications(&self, on_event: Option<&(dyn Fn(ToolEvent) + Sync)>) {
+        if let Some(emit) = on_event {
+            // Drop the table lock before calling the observer.
+            let events = self.table().drain_call_notifications();
+            for event in events {
+                emit(event);
+            }
+        }
+    }
+
+    fn run_action(
+        &self,
+        ctx: &ToolContext,
+        args: &Value,
+        on_event: Option<&(dyn Fn(ToolEvent) + Sync)>,
+        cancel: &AtomicBool,
+    ) -> ToolOutput {
+        let interrupted = self.interrupt.swap(false, Ordering::AcqRel);
+        if cancel.load(Ordering::Acquire) || interrupted {
+            return super::execution::cancelled("bg", "cancelled before background action");
+        }
+        let output = self
+            .dispatch(ctx.workspace, args, on_event, cancel)
+            .unwrap_or_else(ToolOutput::err);
+        // A cancel that arrived after this call began belongs to it, not to the next call.
+        self.interrupt.store(false, Ordering::Release);
+        self.emit_call_notifications(on_event);
+        output
     }
 
     /// Appended when a session start names `lifetime`, which only durable jobs honour.
@@ -348,6 +383,7 @@ impl Background {
                 on_event,
                 cancel,
                 WaitFor::Requested(Ready::parse(args)?),
+                None,
             ),
             "input" | "close_stdin" | "resize" => self.input(args, cancel),
             "kill" => self.kill(args),
@@ -416,7 +452,7 @@ impl Background {
             return Ok(refusal);
         }
         let duplicates = self.table().running_same_work(command);
-        let (name, pid, capture_error) = self.table().start(
+        let (name, pid, instance, capture_error) = self.table().start(
             ws,
             opt_str(args, "name")?,
             command,
@@ -439,9 +475,16 @@ impl Background {
             terminal_allocated: pty,
             job: Some(name.clone()),
         };
-        let started = format!("started {name} (pid {pid}) in {}: {command}", ws.rel(&cwd));
+        let started = if pid == 0 {
+            format!(
+                "queued {name} behind another build of the same target in {}: {command}",
+                ws.rel(&cwd)
+            )
+        } else {
+            format!("started {name} (pid {pid}) in {}: {command}", ws.rel(&cwd))
+        };
         // Structured so the controller can follow the job without parsing this prose.
-        let job = json!({"name": name, "pid": pid, "terminal": pty});
+        let job = json!({"name": name, "pid": (pid != 0).then_some(pid), "terminal": pty});
         let mut output = if ready.is_some() || pty {
             let (wait_args, wait_for) = if ready.is_some() {
                 let mut args = args.clone();
@@ -452,7 +495,7 @@ impl Background {
                 // input action, or a caller-supplied wait timeout (including unlimited waits).
                 (json!({"name": name}), WaitFor::PtyStartup)
             };
-            match self.wait(ws, &wait_args, on_event, cancel, wait_for) {
+            match self.wait(ws, &wait_args, on_event, cancel, wait_for, Some(instance)) {
                 Ok(mut output) => {
                     output.text.push_str(&format!("\n{started}"));
                     output
@@ -477,7 +520,10 @@ impl Background {
         if let Some(data) = output.data.get_or_insert_with(|| json!({})).as_object_mut() {
             data.insert("job".into(), job);
         }
-        Ok(output.with_shell_launch(launch))
+        Ok(super::execution::with_instance(
+            output.with_shell_launch(launch),
+            instance,
+        ))
     }
 
     /// The job an action targets: the given `name`, else the only running job, else the only
@@ -486,8 +532,7 @@ impl Background {
         if let Some(name) = opt_str(args, "name")? {
             return Ok(name.to_owned());
         }
-        let mut table = self.table();
-        table.refresh();
+        let table = self.refreshed_table();
         let running: Vec<&str> = table
             .procs
             .iter()
@@ -509,6 +554,33 @@ impl Background {
                 })
             }
         }
+    }
+
+    /// An unnamed controller-managed wait anchors to the first live job that will end by itself.
+    /// The controller yields it when any sibling becomes actionable, so the anchor's own result is
+    /// never reported as observed on a sibling's behalf.
+    fn wait_target(&self, args: &Value) -> Result<String, String> {
+        if !present(args, "name") && super::signals::cooperative_wait() {
+            let anchor = self
+                .refreshed_table()
+                .procs
+                .iter()
+                .find(|proc| proc.is_running() && !proc.terminal && proc.input.is_none())
+                .map(|proc| proc.name.clone());
+            if let Some(name) = anchor {
+                return Ok(name);
+            }
+        }
+        self.target_name(args)
+    }
+
+    /// Advisory phase and historical duration of a live job; never evidence of its outcome.
+    fn progress_note(&self, name: &str) -> Option<String> {
+        let table = self.table();
+        let proc = table.procs.iter().find(|proc| proc.name == name)?;
+        let typical = proc.typical().map(|secs| format!("typically {secs}s"));
+        let parts: Vec<String> = proc.activity().into_iter().chain(typical).collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
     fn input(&self, args: &Value, cancel: &AtomicBool) -> Result<ToolOutput, String> {
@@ -543,15 +615,14 @@ impl Background {
     }
 
     fn list(&self) -> ToolOutput {
-        let mut table = self.table();
-        table.refresh();
+        let table = self.refreshed_table();
         if table.procs.is_empty() {
             return ToolOutput::ok("no background processes".to_string());
         }
+        let running = table.running();
         let mut text = format!(
-            "{} running, {} finished\n",
-            table.running(),
-            table.procs.len() - table.running()
+            "{running} running, {} finished\n",
+            table.procs.len() - running
         );
         for proc in &table.procs {
             let bytes = lock(&proc.ring).total;
@@ -562,12 +633,15 @@ impl Background {
                 ""
             };
             text.push_str(&format!(
-                "{}  pid {}  {}{}  up {}s  {bytes} bytes of output  $ {command}{ellipsis}\n",
+                "{}  {}  {}{}  up {}s  {bytes} bytes of output{}  $ {command}{ellipsis}\n",
                 proc.name,
-                proc.pid,
+                pid_label(proc.pid),
                 proc.state.label(),
                 if proc.terminal { " PTY" } else { "" },
                 proc.uptime(),
+                proc.activity()
+                    .map(|a| format!("  [{a}]"))
+                    .unwrap_or_default(),
             ));
         }
         ToolOutput::ok(text)
@@ -576,11 +650,7 @@ impl Background {
     fn output(&self, ws: &Workspace, args: &Value) -> Result<ToolOutput, String> {
         let name = self.target_name(args)?;
         let name = name.as_str();
-        let tail = match opt_u64(args, "tail")? {
-            Some(0) => return Err("tail must be at least 1 line".to_string()),
-            Some(lines) => Some(lines as usize),
-            None => None,
-        };
+        let tail = tail_lines(args)?;
         let snap = self.table().snapshot(name)?;
         let cursor = opt_str(args, "cursor")?;
         let from = cursor
@@ -600,14 +670,11 @@ impl Background {
         on_event: Option<&(dyn Fn(ToolEvent) + Sync)>,
         cancel: &AtomicBool,
         wait_for: WaitFor,
+        launched: Option<u64>,
     ) -> Result<ToolOutput, String> {
-        let name = self.target_name(args)?;
+        let name = self.wait_target(args)?;
         let name = name.as_str();
-        let tail = match opt_u64(args, "tail")? {
-            Some(0) => return Err("tail must be at least 1 line".to_string()),
-            Some(lines) => Some(lines as usize),
-            None => None,
-        };
+        let tail = tail_lines(args)?;
         let (ready, startup) = match wait_for {
             WaitFor::Requested(ready) => (ready, false),
             WaitFor::PtyStartup => (None, true),
@@ -641,14 +708,32 @@ impl Background {
             ),
         };
         let initial = self.table().snapshot(name)?;
+        if launched.is_some_and(|instance| instance != initial.instance) {
+            return Err(format!("not ready: {name} was replaced before observation"));
+        }
         let tool_job = lock(&initial.ring).tool_job;
-        if tool_job && (until.is_some() || port.is_some()) {
+        let conditions = until.is_some() || port.is_some();
+        let observation = if conditions {
+            ObservationKind::Readiness
+        } else {
+            ObservationKind::Wait
+        };
+        if tool_job && conditions {
             return Err(
                 "tool jobs support completion waits, not shell readiness conditions".into(),
             );
         }
         // Direct callers lack a controller to wake them when other work becomes actionable.
         let plain = !startup && !service && until.is_none();
+        // A finite command that moved here by itself will exit. The controller ends this wait for
+        // anything actionable, so a periodic timeout would only spend a model request. A job the
+        // caller backgrounded or started may be a service and keeps the bound.
+        let finite = super::signals::cooperative_wait()
+            && self
+                .table()
+                .procs
+                .iter()
+                .any(|proc| proc.name == name && proc.adopted && !proc.requested);
         let secs = match requested_timeout {
             Some(secs) => secs.min(MAX_WAIT_SECS),
             None if !plain || initial.terminal => DEFAULT_WAIT_SECS,
@@ -661,7 +746,9 @@ impl Background {
             {
                 PLAIN_WAIT_SECS
             }
-            None if !until_exit || self.unattended.load(Ordering::Acquire) => BOUNDED_WAIT_SECS,
+            None if self.unattended.load(Ordering::Acquire) || !(until_exit || finite) => {
+                BOUNDED_WAIT_SECS
+            }
             None => 0,
         };
         let secs = ready_timeout.unwrap_or(secs);
@@ -681,15 +768,12 @@ impl Background {
             });
         // Update the wait card even for quiet jobs without consuming output or waking inference.
         let started = Instant::now();
-        let mut next_progress = started + Duration::from_secs(1);
+        let mut last_progress = started;
+        let mut progress_bytes = None;
+        let mut cadence = Duration::from_secs(1);
         loop {
             let seen = wake::generation();
-            if let Some(on_event) = on_event {
-                let events = self.table().drain_call_notifications();
-                for event in events {
-                    on_event(event);
-                }
-            }
+            self.emit_call_notifications(on_event);
             let hard_cancel = cancel.load(Ordering::Acquire);
             if hard_cancel
                 || self.interrupt.load(Ordering::Acquire)
@@ -705,13 +789,12 @@ impl Background {
                     ))
                     .with_effects(crate::tools::surface::outcome::Effects::None)));
                 }
-                return Ok(initial.with_launch(
-                    ToolOutput::err(format!(
+                return Ok(initial.with_launch(super::execution::cancelled(
+                    "bg",
+                    format!(
                         "cancelled waiting for {name}; background process remains managed by bg"
-                    ))
-                    .with_status(crate::tools::ToolStatus::Aborted)
-                    .with_effects(crate::tools::surface::outcome::Effects::None),
-                ));
+                    ),
+                )));
             }
             let snap = self.table().snapshot(name)?;
             if !Arc::ptr_eq(&snap.ring, &initial.ring) {
@@ -755,6 +838,7 @@ impl Background {
             }
             if let Some(scan) = failure_scan.as_mut()
                 && !exited
+                && scan.cursor < lock(&snap.ring).total
             {
                 match find_match_with_store(
                     &snap.ring,
@@ -775,7 +859,19 @@ impl Background {
                             .with_output_integrity(integrity),
                         ));
                     }
-                    Ok(None) => {}
+                    Ok(None) => {
+                        let piped = snap
+                            .shell_launch
+                            .as_ref()
+                            .is_some_and(|launch| launch.stdin == ShellStdin::Pipe);
+                        if let Some(hint) = scan.wait_hint(&snap.ring, piped) {
+                            return Ok(snap.with_launch(
+                                ToolOutput::ok(format!("{name} is still running. {hint}"))
+                                    .with_observation(ObservationKind::Wait, false)
+                                    .with_process(process_outcome(&snap)),
+                            ));
+                        }
+                    }
                     // Detection is a convenience; an overrun only loses the early return.
                     Err(_) => failure_scan = None,
                 }
@@ -783,19 +879,20 @@ impl Background {
             let mut port_ok = false;
             if let Some(address) = port
                 && !exited
+                // A queued job has no process that could own a listener yet.
+                && snap.pid != 0
                 && Instant::now() >= next_probe
             {
                 port_ok =
                     readiness::port_ready(snap.pid, address, deadline, cancel, &self.interrupt)?;
                 next_probe = Instant::now() + Duration::from_millis(250);
                 let current = self.table().snapshot(name)?;
-                if current.pid != initial.pid || !matches!(current.state, State::Running) {
+                if current.pid != snap.pid || !matches!(current.state, State::Running) {
                     return Err(format!(
                         "not ready: {name} exited or was replaced during its port probe"
                     ));
                 }
             }
-            let conditions = until.is_some() || port.is_some();
             if conditions
                 && (!service || !exited)
                 && until.as_ref().is_none_or(|_| matched.is_some())
@@ -818,8 +915,8 @@ impl Background {
                 ));
             }
             if exited {
-                if lock(&snap.ring).tool_job {
-                    return Ok(snapshot_output(ws, &snap, tail));
+                if tool_job {
+                    return Ok(tool_snapshot_output(ws, &snap, tail));
                 }
                 let state = snap.state.label();
                 let (output, integrity) = if plain && !snap.terminal && tail.is_none() {
@@ -865,14 +962,7 @@ impl Background {
                             ToolOutput::ok(text)
                         }
                     }
-                    .with_observation(
-                        if conditions {
-                            ObservationKind::Readiness
-                        } else {
-                            ObservationKind::Wait
-                        },
-                        observation_satisfied,
-                    )
+                    .with_observation(observation, observation_satisfied)
                     .with_process(process_outcome(&snap))
                     .with_output_integrity(integrity),
                 ));
@@ -888,13 +978,10 @@ impl Background {
             if deadline.is_some_and(|end| Instant::now() >= end) {
                 let mut text =
                     format!("not ready: timed out after {secs}s; {name} is still running");
-                if let Some(hint) = capped_wait_hint(
-                    name,
-                    secs,
-                    startup,
-                    until.is_some() || port.is_some(),
-                    until_exit,
-                ) {
+                if let Some(note) = self.progress_note(name) {
+                    text.push_str(&format!("\n[progress: {note}]"));
+                }
+                if let Some(hint) = capped_wait_hint(name, secs, startup, conditions, until_exit) {
                     text.push('\n');
                     text.push_str(&hint);
                 }
@@ -916,73 +1003,64 @@ impl Background {
                     text.push('\n');
                     text.push_str(&note);
                 }
-                if lock(&snap.ring).tool_job {
+                if tool_job {
                     return Ok(ToolOutput::ok(text).with_observation(ObservationKind::Wait, false));
                 }
-                if snap.terminal {
-                    let (body, lost, integrity) = take_presented(ws, &snap, tail);
-                    text.push('\n');
-                    text.push_str(&render_body(&snap, body, lost, tail));
-                    return Ok(snap.with_launch(
-                        ToolOutput::ok(text)
-                            .with_observation(
-                                if conditions {
-                                    ObservationKind::Readiness
-                                } else {
-                                    ObservationKind::Wait
-                                },
-                                false,
-                            )
-                            .with_process(process_outcome(&snap))
-                            .with_output_integrity(integrity),
-                    ));
-                }
-                if let Some(lines) = tail {
-                    let (body, lost, integrity) = take_presented(ws, &snap, Some(lines));
-                    text.push('\n');
-                    text.push_str(&render_body(&snap, body, lost, Some(lines)));
-                    return Ok(snap.with_launch(
-                        ToolOutput::ok(text)
-                            .with_observation(
-                                if conditions {
-                                    ObservationKind::Readiness
-                                } else {
-                                    ObservationKind::Wait
-                                },
-                                false,
-                            )
-                            .with_process(process_outcome(&snap))
-                            .with_output_integrity(integrity),
-                    ));
-                }
                 text.push('\n');
-                text.push_str(&unread_summary(&snap));
-                return Ok(snap.with_launch(
-                    ToolOutput::ok(text)
-                        .with_observation(
-                            if conditions {
-                                ObservationKind::Readiness
-                            } else {
-                                ObservationKind::Wait
-                            },
-                            false,
-                        )
-                        .with_process(process_outcome(&snap)),
-                ));
+                let integrity = if snap.terminal || tail.is_some() {
+                    let (body, lost, integrity) = take_presented(ws, &snap, tail);
+                    text.push_str(&render_body(&snap, body, lost, tail));
+                    Some(integrity)
+                } else {
+                    // A plain pipe timeout previews output without advancing the read cursor.
+                    text.push_str(&unread_summary(&snap));
+                    None
+                };
+                let output = ToolOutput::ok(text)
+                    .with_observation(observation, false)
+                    .with_process(process_outcome(&snap));
+                return Ok(snap.with_launch(match integrity {
+                    Some(integrity) => output.with_output_integrity(integrity),
+                    None => output,
+                }));
             }
             let mut wake_at = deadline;
             if plain && let Some(emit) = on_event {
-                if Instant::now() >= next_progress {
+                // Coalesce bursts. Idle cards back off; a write wakes the wait immediately
+                // and restores the one-second cadence without polling the process for output.
+                let bytes = lock(&snap.ring).total;
+                let changed = progress_bytes != Some(bytes);
+                if changed {
+                    cadence = Duration::from_secs(1);
+                }
+                if last_progress.elapsed() >= cadence {
                     let elapsed = started.elapsed().as_secs();
-                    let bytes = lock(&snap.ring).total;
+                    let delta = match progress_bytes {
+                        Some(previous) if changed => {
+                            format!(" (+{})", bytes.saturating_sub(previous))
+                        }
+                        Some(_) => " (quiet)".into(),
+                        None => String::new(),
+                    };
+                    let note = self
+                        .progress_note(name)
+                        .map(|note| format!(" · {note}"))
+                        .unwrap_or_default();
                     emit(ToolEvent {
                         kind: "progress".into(),
                         name: "bg".into(),
-                        text: format!("Waiting for {name} · {elapsed}s · {bytes} bytes of output"),
+                        text: format!(
+                            "Waiting for {name} · {elapsed}s · {bytes} bytes of output{delta}{note}"
+                        ),
                         artifact: None,
                     });
-                    next_progress = Instant::now() + Duration::from_secs(1);
+                    last_progress = Instant::now();
+                    progress_bytes = Some(bytes);
+                    if !changed {
+                        cadence = (cadence * 2).min(Duration::from_secs(5));
+                    }
                 }
+                let next_progress = last_progress + cadence;
                 wake_at = Some(wake_at.map_or(next_progress, |end| end.min(next_progress)));
             }
             if port.is_some() {
@@ -1025,8 +1103,7 @@ impl Background {
     }
 
     fn kill_message(&self, name: &str, _previous: &State) -> String {
-        let mut table = self.table();
-        table.refresh();
+        let table = self.refreshed_table();
         let Some(proc) = table.procs.iter().find(|proc| proc.name == name) else {
             return format!("stop requested for {name}; current status unavailable");
         };
@@ -1072,6 +1149,14 @@ fn port_probe_refusal(
         Some(
             "port readiness needs network permission here: without it the sandbox also refuses the job's own listening socket, so the port could never open; use ready.log, or start the job once network is approved",
         )
+    }
+}
+
+fn tail_lines(args: &Value) -> Result<Option<usize>, String> {
+    match opt_u64(args, "tail")? {
+        Some(0) => Err("tail must be at least 1 line".into()),
+        Some(lines) => Ok(Some(lines as usize)),
+        None => Ok(None),
     }
 }
 
@@ -1157,6 +1242,62 @@ struct ReadinessScan {
     raw: Vec<u8>,
     observed: bool,
     spooled: bool,
+}
+
+#[derive(Clone, Copy)]
+enum BlockHint {
+    BuildLock,
+    Input,
+}
+
+fn blocking_hint(line: &str) -> Option<BlockHint> {
+    static PROMPT: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(&format!(r"(?:{})[\t ]*$", monitor::PROMPT)).expect("prompt pattern")
+    });
+    if line.starts_with("Blocking waiting for file lock on ") {
+        Some(BlockHint::BuildLock)
+    } else if PROMPT.is_match(line) {
+        Some(BlockHint::Input)
+    } else {
+        None
+    }
+}
+
+impl ReadinessScan {
+    /// Only plain pipe waits use this. Failure patterns are line-local, so retain just the
+    /// unfinished line between chunks instead of rescanning the full build log on each write.
+    /// Never trim the separate user-regex scan: it may need arbitrary multiline context.
+    fn wait_hint(&mut self, ring: &Mutex<Ring>, piped: bool) -> Option<String> {
+        let raw = self.raw.strip_suffix(b"\n").unwrap_or(&self.raw);
+        let last = raw.rsplit(|&b| b == b'\n').next()?;
+        let start = self
+            .cursor
+            .saturating_sub((self.raw.len() - raw.len() + last.len()) as u64);
+        let line =
+            (last.len() <= SPOOL_OVERLAP).then(|| plain_terminal(&String::from_utf8_lossy(last)));
+        if let Some(end) = self.raw.iter().rposition(|&b| b == b'\n') {
+            self.raw.drain(..=end);
+        }
+        let line = line?.trim().to_owned();
+        let advice = match blocking_hint(&line)? {
+            BlockHint::BuildLock => {
+                "Possible build lock. Check `list` for another build; avoid launching a duplicate."
+            }
+            BlockHint::Input if piped => {
+                "Possible input prompt. Inspect `output` and confirm the response before using `input`."
+            }
+            BlockHint::Input => return None,
+        };
+        let mut ring = lock(ring);
+        if ring.total != self.cursor || start < ring.hint_cursor.max(ring.cursor) {
+            return None;
+        }
+        ring.hint_cursor = self.cursor;
+        Some(format!(
+            "{advice}\n> {}",
+            line.chars().take(MAX_MATCH_LINE).collect::<String>()
+        ))
+    }
 }
 
 fn extract_match_line(raw_bytes: &[u8], terminal: bool, pattern: &Regex) -> Option<String> {
@@ -1433,7 +1574,9 @@ fn completion_body(ws: &Workspace, snap: &Snapshot) -> (String, OutputIntegrity)
                 return Some(line);
             }
             extract_match_line(&bytes, false, &FAILURE_LINE)
-        });
+        })
+        // Categories and line numbers only, for a failure whose text matched nothing above.
+        .or_else(|| lock(&snap.ring).diagnostics());
         digest.filter(|digest| !digest.lines().all(|line| visible.contains(line)))
     } else {
         None
@@ -1528,7 +1671,7 @@ enum OutputFrom {
 }
 
 fn output_cursor_job(snap: &Snapshot) -> String {
-    format!("{:016x}:{}", *OUTPUT_CURSOR_EPOCH, snap.instance)
+    super::execution::execution_id(snap.instance)
 }
 
 fn parse_output_cursor(snap: &Snapshot, cursor: &str) -> Result<OutputFrom, String> {
@@ -1717,12 +1860,21 @@ fn tool_snapshot_output(ws: &Workspace, snap: &Snapshot, tail: Option<usize>) ->
 /// Maximum serialized structured result retained in a tool entry, including execution metadata.
 const MAX_TOOL_RESULT_BYTES: usize = 8 * 1024 * 1024;
 
+/// A queued job has no process yet. Never show its placeholder: `kill 0` signals the caller's group.
+fn pid_label(pid: u32) -> String {
+    if pid == 0 {
+        "no pid".into()
+    } else {
+        format!("pid {pid}")
+    }
+}
+
 fn render_output(snap: &Snapshot, body: String, lost: u64, tail: Option<usize>) -> String {
     format!(
-        "[{}: {}, pid {}]\n{}",
+        "[{}: {}, {}]\n{}",
         snap.name,
         snap.state.label(),
-        snap.pid,
+        pid_label(snap.pid),
         render_body(snap, body, lost, tail)
     )
 }
@@ -1780,8 +1932,7 @@ impl Tool for Background {
     }
     fn job_pty_view(&self, name: &str, instance: Option<&str>) -> Result<JobPtyView, String> {
         const SCREEN_LIMIT: usize = 16 * 1024;
-        let mut table = self.table();
-        table.refresh();
+        let table = self.refreshed_table();
         let proc = Self::running_pty(&table, name)?;
         let input = Self::pty_input(proc, instance)?;
         let mut text = lock(&proc.ring)
@@ -1920,19 +2071,10 @@ impl Tool for Background {
     }
 
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput {
-        if self.interrupt.swap(false, Ordering::AcqRel) {
-            return ToolOutput::err("cancelled before background action");
-        }
-        let output = self
-            .dispatch(ctx.workspace, args, None, &AtomicBool::new(false))
-            .unwrap_or_else(ToolOutput::err);
-        self.interrupt.store(false, Ordering::Release);
-        output
+        self.run_action(ctx, args, None, &AtomicBool::new(false))
     }
     fn accepts_adoption(&self) -> bool {
-        let mut table = self.table();
-        table.refresh();
-        table.running() < table::MAX_PROCESSES
+        self.refreshed_table().running() < table::MAX_PROCESSES
     }
     fn adopt_job(&self, job: AdoptedJob) -> Result<String, String> {
         match job {
@@ -1958,20 +2100,7 @@ impl Tool for Background {
         on_event: &(dyn Fn(ToolEvent) + Sync),
         cancel: &AtomicBool,
     ) -> ToolOutput {
-        let interrupted = self.interrupt.swap(false, Ordering::AcqRel);
-        if cancel.load(Ordering::Acquire) || interrupted {
-            return ToolOutput::err("cancelled before background action");
-        }
-        let output = self
-            .dispatch(ctx.workspace, args, Some(on_event), cancel)
-            .unwrap_or_else(ToolOutput::err);
-        // A cancel that arrived after this call began belongs to it, not to the next call.
-        self.interrupt.store(false, Ordering::Release);
-        let events = self.table().drain_call_notifications();
-        for event in events {
-            on_event(event);
-        }
-        output
+        self.run_action(ctx, args, Some(on_event), cancel)
     }
 
     fn drain_notifications(&self) -> Vec<ToolEvent> {
@@ -1982,15 +2111,11 @@ impl Tool for Background {
     }
 
     fn has_live_work(&self) -> bool {
-        let mut table = self.table();
-        table.refresh();
-        table.running() != 0
+        self.refreshed_table().running() != 0
     }
 
     fn take_live_job_previews(&self) -> Vec<(String, String)> {
-        let mut table = self.table();
-        table.refresh();
-        table
+        self.refreshed_table()
             .procs
             .iter()
             .filter_map(|p| {
@@ -2002,9 +2127,7 @@ impl Tool for Background {
     }
 
     fn take_live_job_failures(&self) -> Vec<(String, String)> {
-        let mut table = self.table();
-        table.refresh();
-        table
+        self.refreshed_table()
             .procs
             .iter()
             .filter(|p| p.is_running())
@@ -2019,32 +2142,22 @@ impl Tool for Background {
     fn awaited_work(&self) -> Vec<String> {
         // A job that exited a moment ago queues its completion only once its reader closes. Let
         // it settle first, so a caller that sees no awaited work also finds the completion queued.
-        let settling = {
-            let mut table = self.table();
-            table.refresh();
-            table.settling()
-        };
+        let settling = self.refreshed_table().settling();
         for name in settling {
             let snap = self.table().snapshot(&name);
             if let Ok(snap) = snap {
                 snap.settle();
             }
         }
-        let mut table = self.table();
-        table.refresh();
-        table.awaited()
+        self.refreshed_table().awaited()
     }
 
     fn requested_background_work(&self) -> Vec<String> {
-        let mut table = self.table();
-        table.refresh();
-        table.requested_background()
+        self.refreshed_table().requested_background()
     }
 
     fn session_work(&self) -> Vec<String> {
-        let mut table = self.table();
-        table.refresh();
-        table.session_owned()
+        self.refreshed_table().session_owned()
     }
 }
 

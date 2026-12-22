@@ -663,31 +663,6 @@ fn a_missing_queue_insert_can_be_reported_without_retrying_the_job() {
 }
 
 #[test]
-fn an_unlaunched_delegation_expires_at_the_queue_deadline() {
-    let mut mind = Mind::open(std::path::Path::new(":memory:")).unwrap();
-    mind.apply(
-        &Plan {
-            delegate: vec![DelegationSpec {
-                goal: "Build".into(),
-                prompt: "Build it".into(),
-            }],
-            ..Plan::default()
-        },
-        100,
-    )
-    .unwrap();
-    mind.expire_queued_delegations(109, 10, "No first turn")
-        .unwrap();
-    assert_eq!(mind.delegations().unwrap()[0].state, "queued");
-    mind.expire_queued_delegations(110, 10, "No first turn")
-        .unwrap();
-    let failed = &mind.delegations().unwrap()[0];
-    assert_eq!(failed.state, "failed");
-    assert_eq!(failed.summary.as_deref(), Some("No first turn"));
-    assert!(mind.start_delegation().unwrap().is_none());
-}
-
-#[test]
 fn delegations_lifecycle_and_briefing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mind.sqlite");
@@ -1080,22 +1055,6 @@ fn queue_research_and_worker_briefing_cover_topic_memory_and_history() {
     assert!(briefing.contains("[id "));
     assert!(briefing.contains("Recently completed research"));
     assert!(briefing.contains("Audit IPC"));
-}
-
-#[test]
-fn open_with_legacy_fallback_migrates_legacy_db_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let legacy = dir.path().join("collab.mind.sqlite");
-    let modern = dir.path().join("companion.mind.sqlite");
-    {
-        let mut old = Mind::open(&legacy).unwrap();
-        old.remember_episode("prefers pnpm", 1).unwrap();
-    }
-    let migrated = Mind::open_with_legacy_fallback(&modern, &legacy).unwrap();
-    assert!(modern.is_file());
-    assert!(!legacy.exists());
-    let board = migrated.board().unwrap();
-    assert!(board.notes.is_empty());
 }
 
 #[test]

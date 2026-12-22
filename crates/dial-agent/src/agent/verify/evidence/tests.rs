@@ -46,6 +46,19 @@ fn unavailable_cancelled_or_unobserved_checks_cannot_earn_credit() {
         CheckStatus::Unverified,
     ] {
         ledger.observe("test", "c", status, [1, 0, 0], true);
+        let grants = ledger.passing_behavioral([1, 0, 0]) > 0;
+        let tool_status = match status {
+            CheckStatus::Cancelled => crate::runtime::execution::ToolStatus::Aborted,
+            CheckStatus::TimedOut => crate::runtime::execution::ToolStatus::Timeout,
+            CheckStatus::PermissionDenied => crate::runtime::execution::ToolStatus::Blocked,
+            _ => crate::runtime::execution::ToolStatus::Error,
+        };
+        crate::runtime::invariants::failed_cannot_prove(
+            tool_status,
+            crate::runtime::execution::Effects::None,
+            grants,
+        )
+        .expect("non-passing check must not prove");
         assert_eq!(ledger.passing_behavioral([1, 0, 0]), 0, "{status:?}");
     }
     ledger.observe("build", "build", CheckStatus::Passed, [1, 0, 0], false);

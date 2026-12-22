@@ -422,6 +422,16 @@ fn qemu_button(button: &str) -> Result<&'static str, Unsupported> {
     }
 }
 
+/// QEMU's qcode for the left-hand key of a modifier.
+pub fn modifier_qcode(modifier: Modifier) -> &'static str {
+    match modifier {
+        Modifier::Shift => "shift",
+        Modifier::Control => "ctrl",
+        Modifier::Alt => "alt",
+        Modifier::Meta => "meta_l",
+    }
+}
+
 /// `KeyboardEvent.code` to QEMU's qcode.
 pub fn qcode_for(code: &str) -> Option<&'static str> {
     const LETTERS: [&str; 26] = [

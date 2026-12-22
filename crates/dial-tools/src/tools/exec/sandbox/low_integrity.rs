@@ -153,7 +153,7 @@ pub(super) fn check_overlap(writable: &[PathBuf], denied: &[PathBuf]) -> Result<
 pub use imp::launcher_main;
 #[cfg(windows)]
 pub(super) use imp::{
-    Attribute, CHILD_PROCESS_RESTRICTED, command, environment, probe, spawn, wide,
+    Attribute, CHILD_PROCESS_RESTRICTED, command, environment, powershell, probe, spawn, wide,
 };
 
 #[cfg(windows)]
@@ -691,7 +691,7 @@ mod imp {
         }
     }
 
-    fn powershell() -> Result<PathBuf, String> {
+    pub(in crate::tools::exec::sandbox) fn powershell() -> Result<PathBuf, String> {
         let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is unavailable")?;
         Ok(Path::new(&root)
             .join("System32")

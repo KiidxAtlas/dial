@@ -483,44 +483,6 @@ pub fn with_locked_layers<T>(
     ])
 }
 
-/// Build the same single-layer candidate as publication. The caller must hold both layer locks
-/// via `with_locked_layers` so cross-scope inserts are checked against the same snapshot.
-pub fn candidate_config_layers(
-    layout: &Layout,
-    scope: Scope,
-    before: &[toml::Table; 2],
-    changes: &[Change],
-) -> Result<[toml::Table; 2]> {
-    check_other_layer_inserts(layout, scope, changes)?;
-    let selected = usize::from(scope == Scope::Project);
-    let mut after = before.clone();
-    after[selected] = apply_changes(after[selected].clone(), changes)?;
-    Ok(after)
-}
-
-/// Plan and check a single-layer publication against the exact before/after snapshots under both
-/// layer locks. The caller validates the raw candidate and its resolved settings. No migrations
-/// or other implicit changes are written, and neither a refusal nor an unchanged layer is saved.
-pub fn update_config_checked<T>(
-    layout: &Layout,
-    scope: Scope,
-    plan: impl FnOnce(&[toml::Table; 2]) -> Result<Vec<Change>>,
-    check: impl FnOnce(&[toml::Table; 2], &[toml::Table; 2]) -> Result<T>,
-) -> Result<T> {
-    with_locked_layers(layout, |before| {
-        let selected = usize::from(scope == Scope::Project);
-        let after = candidate_config_layers(layout, scope, before, &plan(before)?)?;
-        let result = check(before, &after)?;
-        if before[selected] != after[selected] {
-            write_private(
-                &layout.config_files()[selected],
-                toml::to_string_pretty(&after[selected])?.as_bytes(),
-            )?;
-        }
-        Ok(result)
-    })
-}
-
 /// Read-modify-write one project array (for example `verification.commands`) under both layer
 /// locks, so a concurrent save cannot interleave. `update` sees the stored array and the
 /// effective configuration it would replace (both layers, user entries included); an error from

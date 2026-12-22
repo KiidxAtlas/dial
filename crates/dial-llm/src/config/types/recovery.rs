@@ -28,8 +28,8 @@ pub struct RetryConfig {
     pub max_attempts: u32,
     /// Longest single server-requested or backoff wait honoured before giving up (1..=3600 s).
     pub max_delay_secs: u64,
-    /// Elapsed request time beyond which no retry may start or wait; 0 is unlimited.
-    /// Successful first attempts keep the ordinary model timeout.
+    /// Time after a request's first failure beyond which no retry may start or wait; 0 is
+    /// unlimited. The first attempt keeps the ordinary model timeout and is not charged.
     pub max_elapsed_secs: u64,
     /// Wait for a usage-quota window to reset (bounded by `max_delay_secs`) instead of failing fast.
     pub wait_for_quota_reset: bool,

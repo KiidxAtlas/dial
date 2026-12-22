@@ -119,7 +119,10 @@ fn encoded_aliases_keep_reserved_characters() {
 
 #[test]
 fn quoting() {
-    assert_eq!(sh_quote("it's"), "'it'\\''s'");
-    assert_eq!(sh_quote(""), "''");
     assert_eq!(RemotePath::Absolute("/a b".into()).shell_word(), "'/a b'");
+    assert_eq!(
+        RemotePath::Absolute("it's".into()).shell_word(),
+        "'it'\\''s'"
+    );
+    assert_eq!(RemotePath::Absolute("".into()).shell_word(), "''");
 }

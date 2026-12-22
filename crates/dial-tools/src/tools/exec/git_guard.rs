@@ -16,8 +16,7 @@
 //! `if`/`then` bodies are followed. A git command whose resolved directory lies outside every
 //! workspace root works on another repository and is allowed; an unknown directory counts as inside.
 
-use crate::tools::surface::outcome::Effects;
-use crate::tools::{ToolOutput, ToolStatus, Workspace};
+use crate::tools::{ToolOutput, Workspace};
 use std::path::{Component, Path, PathBuf};
 
 /// The refusal for `command` run in `cwd`, when the workspace's guard is active and the command
@@ -29,11 +28,10 @@ pub(super) fn guard(ws: &Workspace, command: &str, cwd: &Path) -> Option<ToolOut
     let roots: Vec<&Path> = ws.roots().collect();
     let danger = find(command, cwd, &roots)?;
     let always = ws.git_guard_policy() == crate::config::types::GitGuard::Always;
-    Some(
-        ToolOutput::err(danger.message(always))
-            .with_status(ToolStatus::Blocked)
-            .with_effects(Effects::None),
-    )
+    Some(super::execution::denied(
+        "git_guard",
+        danger.message(always),
+    ))
 }
 
 /// What a refused command would have done.

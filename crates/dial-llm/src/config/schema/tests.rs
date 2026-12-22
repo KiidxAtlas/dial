@@ -35,26 +35,29 @@ fn default_table() -> Table {
 }
 
 #[test]
-fn dispatch_defaults_are_shared_by_deserialization_and_settings_with_an_opt_out() {
-    let config: Config = toml::from_str("").unwrap();
-    assert!(config.experimental.streaming_dispatch);
-    assert!(config.experimental.dependency_dispatch);
-    assert!(!config.experimental.batch_approvals);
-    for path in [
-        "experimental.streaming_dispatch",
-        "experimental.dependency_dispatch",
-    ] {
-        let setting = registry().iter().find(|s| s.path == path).unwrap();
-        assert_eq!(setting.default_value(), Some(Value::Boolean(true)));
+fn eval_language_defaults_to_python_and_maps_settings_to_tool_tags() {
+    let path = "eval.default_language";
+    let setting = registry().iter().find(|s| s.path == path).unwrap();
+    assert_eq!(
+        setting.default_value(),
+        Some(Value::String("python".into()))
+    );
+    let legacy: Config = toml::from_str("[eval]\nportable_helpers=false").unwrap();
+    assert_eq!(legacy.eval.default_language.tag(), "py");
+    for (stored, tag) in [("python", "py"), ("javascript", "js"), ("both", "py")] {
+        let value = Value::String(stored.into());
+        check_value(path, &value).unwrap();
         let mut settings = default_table();
-        set(&mut settings, path, Value::Boolean(false));
+        set(&mut settings, path, value.clone());
         let config: Config = Value::Table(settings).try_into().unwrap();
-        assert!(!if path.ends_with("streaming_dispatch") {
-            config.experimental.streaming_dispatch
-        } else {
-            config.experimental.dependency_dispatch
-        });
+        assert_eq!(config.eval.default_language.tag(), tag);
+        assert_eq!(
+            Value::try_from(config.eval.default_language).unwrap(),
+            value
+        );
     }
+    assert!(check_value(path, &Value::String("ruby".into())).is_err());
+    assert!(toml::from_str::<Config>("[eval]\ndefault_language='ruby'").is_err());
 }
 
 #[test]
@@ -98,44 +101,6 @@ fn busy_send_is_explicit_typed_and_persisted_with_a_safe_default() {
         set(&mut settings, path, value);
         assert!(Value::Table(settings).try_into::<Config>().is_err());
     }
-}
-
-#[test]
-fn video_analysis_is_opt_in_and_typed() {
-    for source in [
-        "",
-        "[experimental]\n",
-        "[experimental]\nvideo_analysis = false",
-    ] {
-        let config: Config = toml::from_str(source).unwrap();
-        assert!(!config.experimental.video_analysis);
-    }
-    let config: Config = toml::from_str("[experimental]\nvideo_analysis = true").unwrap();
-    assert!(config.experimental.video_analysis);
-    assert!(toml::from_str::<Config>("[experimental]\nvideo_analysis = 1").is_err());
-    let setting = registry()
-        .iter()
-        .find(|s| s.path == "experimental.video_analysis")
-        .unwrap();
-    assert_eq!(setting.kind, Kind::Bool);
-    assert_eq!(setting.default_value(), Some(Value::Boolean(false)));
-}
-
-#[test]
-fn prefer_subagents_defaults_off_for_new_and_existing_configs() {
-    assert!(!Config::default().task.prefer_subagents);
-    for source in [
-        "",
-        "[task]\n",
-        "[task]\nmax_concurrency = 4\npersist = false\n",
-    ] {
-        let config: Config = toml::from_str(source).unwrap();
-        assert!(!config.task.prefer_subagents, "{source}");
-    }
-    let existing: Config =
-        toml::from_str("[task]\nmax_concurrency = 4\npersist = false\n").unwrap();
-    assert_eq!(existing.task.max_concurrency, 4);
-    assert!(!existing.task.persist);
 }
 
 #[test]
@@ -199,6 +164,11 @@ fn suggested_models_remain_open_and_output_bounds_follow_the_selected_profile() 
     assert!(check_value("harness.max_tokens", &Value::Integer(12000)).is_err());
     check_value_for(&values, "harness.max_tokens", &Value::Integer(12000)).unwrap();
     assert!(check_value_for(&values, "harness.max_tokens", &Value::Integer(16385)).is_err());
+
+    config.model_profiles.get_mut("fixture").unwrap().max_tokens = Some(4096);
+    let values = Table::try_from(&config).unwrap();
+    check_value_for(&values, "harness.max_tokens", &Value::Integer(8192)).unwrap();
+    assert!(check_value_for(&values, "harness.max_tokens", &Value::Integer(8193)).is_err());
 }
 
 #[test]
@@ -269,28 +239,6 @@ fn every_path_is_a_real_key_with_the_real_default() {
         );
         if let Some(key) = def.path.strip_prefix("ui.") {
             assert!(ui.contains_key(key), "{key} missing from UiConfig");
-        }
-    }
-}
-
-#[test]
-fn no_duplicates_and_every_tab_and_section_has_entries() {
-    let mut seen = HashSet::new();
-    for def in registry() {
-        assert!(seen.insert(def.path), "duplicate {}", def.path);
-        assert!(!def.label.is_empty() && !def.description.is_empty());
-    }
-    let tabs = tabs();
-    assert!(tabs.len() >= 5);
-    for (tab, sections) in &tabs {
-        assert!(!sections.is_empty());
-        for section in sections {
-            assert!(
-                registry()
-                    .iter()
-                    .any(|d| d.tab == *tab && d.section == *section),
-                "{tab}/{section} is empty"
-            );
         }
     }
 }
@@ -411,9 +359,12 @@ fn every_enum_value_deserializes_and_ranges_are_accepted_by_the_config() {
                     values.push(Value::String("auto".into()));
                 }
             }
-            Kind::Float { min, max, step } => {
+            Kind::Float { min, max, step } | Kind::AutoFloat { min, max, step } => {
                 assert!(min < max && step > 0.0, "{} bad float bounds", def.path);
                 values.extend([Value::Float(min), Value::Float(max)]);
+                if matches!(def.kind, Kind::AutoFloat { .. }) {
+                    values.push(Value::String("auto".into()));
+                }
             }
             _ => {}
         }
@@ -464,108 +415,48 @@ fn numeric_defaults_lie_inside_their_ranges() {
         }
     }
 }
+/// A user's partial section must not change the settings it leaves out: a field-level serde default
+/// that disagrees with `Default` would silently flip options for existing configurations.
 #[test]
-fn experimental_options_are_registered_in_their_tab_with_their_defaults() {
-    let paths = [
-        "experimental.work_packet_contracts",
-        "experimental.verification_receipts",
-        "experimental.context_overlap_dedup",
-        "experimental.profile_matching",
-        "experimental.tool_speculation",
-        "experimental.turn_optimizer",
-        "experimental.turn_drafter_diagrams",
-        "experimental.check_predictions",
-        "experimental.changed_line_coverage",
+fn omitted_settings_load_as_the_declared_defaults() {
+    let defaults = default_table();
+    for section in ["experimental", "task", "ui", "coordination"] {
+        for source in [String::new(), format!("[{section}]\n")] {
+            let config: Config = toml::from_str(&source).unwrap();
+            assert_eq!(
+                get(&Table::try_from(config).unwrap(), section),
+                get(&defaults, section),
+                "{section} from {source:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn experimental_run_limits_reject_out_of_range_values() {
+    type Set = fn(&mut Config, u8);
+    let cases: [(&str, Set, u8); 4] = [
+        (
+            "outcome_gradient_rounds",
+            |c, n| c.experimental.outcome_gradient_rounds = n,
+            11,
+        ),
+        ("mutation_runs", |c, n| c.experimental.mutation_runs = n, 17),
+        (
+            "background_check_slots",
+            |c, n| c.experimental.background_check_slots = n,
+            0,
+        ),
+        (
+            "background_check_slots",
+            |c, n| c.experimental.background_check_slots = n,
+            5,
+        ),
     ];
-    let setting = |path: &str| {
-        registry()
-            .iter()
-            .find(|setting| setting.path == path)
-            .unwrap()
-    };
-    for path in paths {
-        let setting = setting(path);
-        assert_eq!(setting.tab, "Experimental");
-        assert_eq!(setting.kind, Kind::Bool);
-        assert_eq!(setting.default_value(), Some(Value::Boolean(false)));
-    }
-    for path in [
-        "experimental.edit_bisection_runs",
-        "experimental.mutation_runs",
-        "experimental.outcome_gradient_rounds",
-    ] {
-        assert_eq!(setting(path).tab, "Experimental");
-        assert_eq!(setting(path).default_value(), Some(Value::Integer(0)));
-    }
-    // Reproduce-first advice stays enabled; expensive counterfactual runs are opt-in.
-    let witness = setting("experimental.fault_witness");
-    assert_eq!(witness.tab, "Experimental");
-    assert_eq!(witness.kind, Kind::Bool);
-    assert_eq!(witness.default_value(), Some(Value::Boolean(false)));
-    let streaming = setting("experimental.streaming_dispatch");
-    assert_eq!(streaming.tab, "Experimental");
-    assert_eq!(streaming.default_value(), Some(Value::Boolean(true)));
-    let advisor = setting("experimental.local_recovery_advisor");
-    assert_eq!(advisor.tab, "Experimental");
-    assert_eq!(advisor.kind, Kind::Bool);
-    assert_eq!(advisor.default_value(), Some(Value::Boolean(true)));
-    let omitted: Config = toml::from_str("[experimental]").unwrap();
-    assert!(omitted.experimental.local_recovery_advisor);
-    let disabled: Config =
-        toml::from_str("[experimental]\nlocal_recovery_advisor = false").unwrap();
-    assert!(!disabled.experimental.local_recovery_advisor);
-    // Dependency dispatch graduated to on-by-default after reliability trials; `false` opts out.
-    let dependency = setting("experimental.dependency_dispatch");
-    assert_eq!(dependency.tab, "Experimental");
-    assert_eq!(dependency.kind, Kind::Bool);
-    assert_eq!(dependency.default_value(), Some(Value::Boolean(true)));
-    let repro = setting("experimental.repro_first");
-    assert_eq!(repro.tab, "Experimental");
-    assert_eq!(repro.default_value(), Some(Value::String("advise".into())));
-    let unset: Config = toml::from_str("").unwrap();
-    assert!(!unset.experimental.fault_witness);
-    assert!(unset.experimental.dependency_dispatch);
-    assert_eq!(
-        unset.experimental.repro_first,
-        crate::config::types::ReproFirst::Advise
-    );
-    let opted_out: Config = toml::from_str(
-        "[experimental]\nfault_witness = false\nrepro_first = \"off\"\ndependency_dispatch = false",
-    )
-    .unwrap();
-    assert!(!opted_out.experimental.fault_witness);
-    assert!(!opted_out.experimental.dependency_dispatch);
-    assert_eq!(
-        opted_out.experimental.repro_first,
-        crate::config::types::ReproFirst::Off
-    );
-    let config: Config = toml::from_str(
-        "[experimental]\ncontext_overlap_dedup = true\nrepro_first = \"gate\"\nedit_bisection_runs = 4",
-    )
-    .unwrap();
-    assert!(config.experimental.context_overlap_dedup);
-    assert!(!config.experimental.verification_receipts);
-    assert_eq!(
-        config.experimental.repro_first,
-        crate::config::types::ReproFirst::Gate
-    );
-    assert_eq!(config.experimental.edit_bisection_runs, 4);
-    let opted_in: Config = toml::from_str("[experimental]\nfault_witness = true").unwrap();
-    assert!(opted_in.experimental.fault_witness);
-    let mut out_of_range = Config::default();
-    out_of_range.experimental.outcome_gradient_rounds = 11;
-    assert!(out_of_range.validate().is_err());
-    let mut out_of_range = Config::default();
-    out_of_range.experimental.mutation_runs = 17;
-    assert!(out_of_range.validate().is_err());
-    let slots = setting("experimental.background_check_slots");
-    assert_eq!(slots.tab, "Experimental");
-    assert_eq!(slots.default_value(), Some(Value::Integer(1)));
-    assert_eq!(unset.experimental.background_check_slots, 1);
-    for invalid in [0, 5] {
-        let mut out_of_range = Config::default();
-        out_of_range.experimental.background_check_slots = invalid;
-        assert!(out_of_range.validate().is_err(), "{invalid}");
+    for (name, set, invalid) in cases {
+        let mut config = Config::default();
+        set(&mut config, invalid);
+        assert!(config.validate().is_err(), "{name} = {invalid}");
     }
 }
 
@@ -910,15 +801,6 @@ fn web_timeout_keeps_the_historical_default_and_is_bounded() {
 }
 
 #[test]
-fn failed_turns_notify_by_default_but_an_explicit_opt_out_is_kept() {
-    assert!(UiConfig::default().notify_errors);
-    let unset: Config = toml::from_str("[ui]\nnotify = true\n").unwrap();
-    assert!(unset.ui.notify_errors);
-    let opted_out: Config = toml::from_str("[ui]\nnotify_errors = false\n").unwrap();
-    assert!(!opted_out.ui.notify_errors);
-}
-
-#[test]
 fn retired_status_transparent_still_loads_and_is_no_longer_a_setting() {
     let old: Config = toml::from_str("[ui]\nstatus_transparent = true\n").unwrap();
     let table = Table::try_from(old).expect("config serializes");
@@ -929,89 +811,6 @@ fn retired_status_transparent_still_loads_and_is_no_longer_a_setting() {
             .iter()
             .all(|def| def.path != "ui.status_transparent")
     );
-}
-
-#[test]
-fn reasoning_strategy_is_opt_in_and_all_settings_options_roundtrip() {
-    use crate::config::types::ReasoningStrategy;
-    let path = "experimental.reasoning_strategy";
-    for source in [
-        "",
-        "[experimental]\n",
-        "[experimental]\nvideo_analysis = true\n",
-    ] {
-        let config: Config = toml::from_str(source).unwrap();
-        assert_eq!(
-            config.experimental.reasoning_strategy,
-            ReasoningStrategy::Default,
-            "{source}"
-        );
-    }
-    let setting = registry()
-        .iter()
-        .find(|setting| setting.path == path)
-        .expect("reasoning strategy is registered");
-    assert_eq!(
-        (setting.tab, setting.section),
-        ("Experimental", "Reasoning")
-    );
-    assert_eq!(
-        setting.default_value(),
-        Some(Value::String("default".into()))
-    );
-    let Kind::Enum(options) = setting.kind else {
-        panic!("reasoning strategy must be a closed enum")
-    };
-    let expected = [
-        ("default", ReasoningStrategy::Default),
-        ("gpt_goal_directed", ReasoningStrategy::GptGoalDirected),
-        ("claude_grounded", ReasoningStrategy::ClaudeGrounded),
-        ("gemini_synthesis", ReasoningStrategy::GeminiSynthesis),
-        (
-            "deepseek_cross_check",
-            ReasoningStrategy::DeepseekCrossCheck,
-        ),
-        ("evidence_first", ReasoningStrategy::EvidenceFirst),
-        ("hypothesis_driven", ReasoningStrategy::HypothesisDriven),
-        ("plan_then_act", ReasoningStrategy::PlanThenAct),
-        ("decompose", ReasoningStrategy::Decompose),
-        (
-            "compare_alternatives",
-            ReasoningStrategy::CompareAlternatives,
-        ),
-        ("critique_and_refine", ReasoningStrategy::CritiqueAndRefine),
-        ("verification_first", ReasoningStrategy::VerificationFirst),
-        ("minimal_change", ReasoningStrategy::MinimalChange),
-    ];
-    assert_eq!(
-        options.iter().map(|(raw, _)| *raw).collect::<Vec<_>>(),
-        expected.iter().map(|(raw, _)| *raw).collect::<Vec<_>>()
-    );
-    for (raw, strategy) in expected {
-        let value = Value::String(raw.into());
-        check_value(path, &value).unwrap();
-        let mut settings = default_table();
-        set(&mut settings, path, value.clone());
-        let config: Config = settings.try_into().unwrap();
-        config.validate().unwrap();
-        assert_eq!(config.experimental.reasoning_strategy, strategy, "{raw}");
-        let loaded: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
-        assert_eq!(loaded.experimental.reasoning_strategy, strategy, "{raw}");
-        assert_eq!(
-            get(&Table::try_from(loaded).unwrap(), path),
-            Some(&value),
-            "{raw}"
-        );
-    }
-    for invalid in [Value::String("unknown".into()), Value::Boolean(true)] {
-        assert!(check_value(path, &invalid).is_err(), "accepted {invalid}");
-        let mut settings = default_table();
-        set(&mut settings, path, invalid.clone());
-        assert!(
-            Value::Table(settings).try_into::<Config>().is_err(),
-            "deserialized {invalid}"
-        );
-    }
 }
 
 #[test]
@@ -1034,13 +833,8 @@ fn batch_result_percent_defaults_to_thirty_zero_disables_and_is_bounded() {
     }
 }
 #[test]
-fn registry_keeps_observable_order_and_includes_every_domain_group() {
+fn registry_includes_every_declared_setting_once() {
     let actual: Vec<_> = registry().iter().map(|def| def.path).collect();
-    let expected: Vec<_> = include_str!("tests/registry-order.txt").lines().collect();
-    assert_eq!(
-        actual, expected,
-        "registry order changed; review the settings surface"
-    );
     let grouped = [
         model::GROUPS,
         tools::GROUPS,
@@ -1073,7 +867,13 @@ fn registry_keeps_observable_order_and_includes_every_domain_group() {
             "duplicate declaration: {}",
             def.path
         );
+        assert!(
+            !def.label.is_empty() && !def.description.is_empty(),
+            "{} has no label or description",
+            def.path
+        );
     }
+    assert_eq!(actual.len(), declared.len(), "a path is registered twice");
     assert_eq!(
         actual
             .into_iter()

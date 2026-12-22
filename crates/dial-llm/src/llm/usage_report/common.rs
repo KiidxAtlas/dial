@@ -10,7 +10,7 @@
 //!   signed `i64` (JavaScript `Date.parse` behavior for the shapes Cursor sends).
 
 use crate::platform::time::calendar::{days_from_civil, is_valid_date};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::UsageStatus;
 
@@ -28,6 +28,16 @@ pub(super) fn usage_status(used_fraction: f64) -> UsageStatus {
 /// [`usage_status`] for a possibly unknown fraction (`None` is [`UsageStatus::Unknown`]).
 pub(super) fn usage_status_opt(used_fraction: Option<f64>) -> UsageStatus {
     used_fraction.map_or(UsageStatus::Unknown, usage_status)
+}
+
+/// Trimmed, non-empty string field.
+pub(super) fn text(object: &Map<String, Value>, key: &str) -> Option<String> {
+    object
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 /// Finite number from a JSON number or numeric string.

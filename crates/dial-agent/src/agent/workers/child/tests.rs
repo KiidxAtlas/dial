@@ -1,11 +1,15 @@
 use super::*;
+mod callbacks;
 mod scheduling;
 use crate::{
-    agent::{safety::approval::Denial, workers::subagents},
+    agent::{
+        safety::approval::{self, Denial},
+        workers::subagents,
+    },
     config::types::{Config, Harness},
     tools::{
         Workspace,
-        integrations::ext::{Registry, Tool},
+        integrations::ext::{Registry, Tool, ToolContext},
     },
 };
 use std::sync::{Arc, atomic::AtomicBool};
@@ -205,7 +209,7 @@ impl Approver for Reviewer {
 }
 
 #[test]
-fn rule_ui_publishes_assistant_prose_but_only_the_reasoning_phase() {
+fn worker_ui_publishes_assistant_prose_but_only_the_reasoning_phase() {
     use crate::agent::Ui;
     #[derive(Default)]
     struct Observer(Vec<(u32, String, String)>);
@@ -223,14 +227,12 @@ fn rule_ui_publishes_assistant_prose_but_only_the_reasoning_phase() {
         }
     }
     let mut observer = Observer::default();
-    let shared = std::cell::RefCell::new(&mut observer as &mut dyn Approver);
-    let registry = Registry::new();
-    let mut ui = RuleUi {
-        observer: &shared,
+    let mut ui = run::WorkerUi {
+        owner: &mut observer,
+        registry: Registry::new(),
+        transcript: None,
         steps: 3,
-        stream: None,
         stream_error: None,
-        registry: &registry,
     };
     ui.reasoning_delta("private reasoning must not enter the worker preview");
     ui.text_delta("The implementation is ready.");
@@ -245,6 +247,104 @@ fn rule_ui_publishes_assistant_prose_but_only_the_reasoning_phase() {
             ),
         ]
     );
+}
+
+/// Builds the worker exactly as `assignment` does and hands it to `f` without starting a turn.
+fn with_worker<T>(
+    env: Env<'_>,
+    job: &Job<'_>,
+    owner: &mut dyn Approver,
+    f: impl FnOnce(&mut crate::agent::Agent<'_>, &mut Backend, &mut dyn crate::agent::Ui) -> T,
+) -> T {
+    let private = tempfile::tempdir().unwrap();
+    let mut backend =
+        crate::agent::model::backend::unconfigured_backend(env.config, "no model in this test");
+    let (mut agent, _) = run::prepare(env, job, private.path(), &backend, owner).unwrap();
+    let mut ui = run::WorkerUi {
+        owner,
+        registry: env.ext.clone(),
+        transcript: None,
+        steps: 1,
+        stream_error: None,
+    };
+    f(&mut agent, &mut backend, &mut ui)
+}
+
+/// Compaction carries the request from session control. A worker's request is its assignment, which
+/// must survive there without being recorded as something the user said.
+#[test]
+fn a_worker_assignment_is_carried_across_compaction_without_becoming_user_intent() {
+    use crate::agent::run::{intent::runtime_user_request, turn_draft::TurnOrigin};
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    let mut config = Config::default();
+    config.codebase.enabled = false;
+    config.memory.autolearn = false;
+    let harness = Harness::default();
+    let ext = Registry::new();
+    let interrupt = Arc::new(AtomicBool::new(false));
+    let env = Env {
+        config: &config,
+        workspace: &workspace,
+        ext: &ext,
+        layout: None,
+        harness: &harness,
+        interrupt: &interrupt,
+        usage: None,
+        context_cap: None,
+        memory: None,
+        agents_messages: &[],
+        plan_mode: false,
+    };
+    let parsed = subagents::parse(
+        &json!({"agent":"worker","task":"Inspect source","solution_space":"fixtures"}),
+        &config,
+    )
+    .unwrap();
+    let assignment = parsed.jobs[0].brief();
+    struct Owner;
+    impl Approver for Owner {
+        fn authorize(
+            &mut self,
+            _: &llm::ToolCall,
+            _: &str,
+            _: bool,
+        ) -> Result<(), approval::Denial> {
+            Ok(())
+        }
+    }
+    with_worker(env, &parsed.jobs[0], &mut Owner, |agent, _, ui| {
+        agent.backend = Some(crate::agent::model::backend::unconfigured_backend(
+            &config,
+            "no model in this test",
+        ));
+        // The request itself fails: admission has already recorded what a compaction would carry.
+        let _ = agent.turn_with_state(&assignment, ui, false, None, TurnOrigin::Owner);
+        let carried = runtime_user_request(&agent.session.control_state());
+        assert_eq!(carried["current_instruction"], json!(assignment));
+        // The goal is the same one-line excerpt every agent records; the instruction stays exact.
+        assert_eq!(
+            carried["original_goal"],
+            json!(crate::agent::window::prompt::truncate_chars(
+                &assignment,
+                4096
+            ))
+        );
+        assert!(carried["entry_id"].is_string());
+        assert!(carried["user_intent"].is_null(), "{carried}");
+    });
+}
+
+/// One structured call through the worker's own dispatcher.
+fn dispatch(
+    env: Env<'_>,
+    job: &Job<'_>,
+    call: &llm::ToolCall,
+    owner: &mut dyn Approver,
+) -> ToolOutput {
+    with_worker(env, job, owner, |agent, backend, ui| {
+        agent.dispatch(backend, call, ui)
+    })
 }
 
 /// Run one call as a child of type `agent`, with a harmless and an approval-needing extension tool installed.
@@ -293,8 +393,6 @@ fn call_with(agent: &str, tool: &str, arguments: Value, allow: bool) -> (ToolOut
     .ok()
     .unwrap();
     let job = &request.jobs[0];
-    let names = toolset(job.spec, &harness.tools, &ext);
-    let schemas = schemas(env, &names).unwrap();
     let call = llm::ToolCall {
         id: "1".into(),
         name: tool.into(),
@@ -305,22 +403,7 @@ fn call_with(agent: &str, tool: &str, arguments: Value, allow: bool) -> (ToolOut
         allow,
         asked: Vec::new(),
     };
-    (
-        call_tool(
-            env,
-            job,
-            ToolSurface {
-                schemas: &schemas,
-                names: &names,
-                provenance: approval::CallProvenance::Structured,
-            },
-            &call,
-            &mut reviewer,
-            None,
-            None,
-        ),
-        reviewer.asked,
-    )
+    (dispatch(env, job, &call, &mut reviewer), reviewer.asked)
 }
 
 #[test]
@@ -452,14 +535,19 @@ fn rewritten_child_reads_recheck_schema_and_path_authority() {
             }
         }
     }
+    // The owner judges the call that will run, never the one the hook replaced.
     for (replacement, expected, authorized) in [
-        (Value::Null, "hook veto fixture", 1),
-        (json!({"path":"allowed.txt"}), "allowed evidence", 2),
-        (json!({"path":"denied.txt"}), "denied", 2),
+        (Value::Null, "hook veto fixture", &[][..]),
+        (
+            json!({"path":"allowed.txt"}),
+            "allowed evidence",
+            &["allowed.txt"][..],
+        ),
+        (json!({"path":"denied.txt"}), "denied", &["denied.txt"][..]),
         (
             json!({"path":"allowed.txt", "offset":"invalid"}),
-            "fails its schema",
-            1,
+            "$.offset: expected integer",
+            &[][..],
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -507,8 +595,6 @@ fn rewritten_child_reads_recheck_schema_and_path_authority() {
         )
         .unwrap();
         let job = &request.jobs[0];
-        let names = toolset(job.spec, &harness.tools, &ext);
-        let schemas = schemas(env, &names).unwrap();
         let call = llm::ToolCall {
             id: "read".into(),
             name: "read".into(),
@@ -516,62 +602,17 @@ fn rewritten_child_reads_recheck_schema_and_path_authority() {
             malformed_arguments: false,
         };
         let mut reviewer = PathReviewer(Vec::new(), Vec::new());
-        let output = call_tool(
-            env,
-            job,
-            ToolSurface {
-                schemas: &schemas,
-                names: &names,
-                provenance: approval::CallProvenance::Structured,
-            },
-            &call,
-            &mut reviewer,
-            None,
-            None,
-        );
+        let output = dispatch(env, job, &call, &mut reviewer);
         assert!(output.text.contains(expected), "{}", output.text);
         assert_eq!(output.is_error, expected != "allowed evidence");
         assert!(!output.text.contains("secret evidence"));
-        assert_eq!(reviewer.0.len(), authorized);
+        assert_eq!(reviewer.0, authorized);
         if replacement.is_null() {
             assert_eq!(reviewer.1, [approval::PolicyReason::HookVeto]);
         } else {
             assert!(reviewer.1.is_empty());
         }
     }
-}
-
-#[test]
-fn private_carry_does_not_repeat_retained_assignment_or_coordination() {
-    let brief = "Task: inspect source\nScope: worker only";
-    let mut messages = vec![json!({"role":"user","content":brief,"dial_context_request":true})];
-    assert_eq!(
-        child_instruction_carry(&messages, "inspect source", &json!(brief)),
-        json!({})
-    );
-
-    let coordination = json!("Also inspect request budgets");
-    let carry = child_instruction_carry(&messages, "inspect source", &coordination);
-    assert!(carry.get("original_assignment").is_none());
-    assert_eq!(carry["current_instruction"], coordination);
-    messages.push(json!({"role":"user","content":coordination,"dial_child_coordination":true}));
-    assert_eq!(
-        child_instruction_carry(&messages, "inspect source", &coordination),
-        json!({})
-    );
-}
-
-#[test]
-fn private_carry_restores_instructions_missing_after_history_replacement() {
-    let messages = vec![json!({"role":"assistant","content":"inspect source"})];
-    assert_eq!(
-        child_instruction_carry(&messages, "inspect source", &json!("current coordination")),
-        json!({"original_assignment":"inspect source","current_instruction":"current coordination"})
-    );
-    assert_eq!(
-        child_instruction_carry(&[], "inspect source", &Value::Null),
-        json!({"original_assignment":"inspect source"})
-    );
 }
 
 #[test]
@@ -820,6 +861,16 @@ fn silent_worker_generation_retries_without_dispatching_partial_tools() {
     assert!(started.is_empty());
 }
 
+/// Bodies of the model requests a fake server received, without its capability probes.
+fn chat_requests(server: &llm::fake::Fake) -> Vec<Value> {
+    server
+        .requests()
+        .iter()
+        .filter(|raw| raw.starts_with(b"POST /v1/chat/completions "))
+        .map(|raw| llm::fake::body(raw))
+        .collect()
+}
+
 /// Exercise the real child loop, provider projection and admission boundary, not a guard-only
 /// mock. Count actual extension dispatch and all tool starts (including native inline edits).
 fn scripted_worker(
@@ -852,7 +903,7 @@ fn scripted_worker_with_config(
     resume: Vec<Value>,
     configure: impl FnOnce(&mut Config),
 ) -> (Outcome, Vec<Value>, usize, Vec<String>) {
-    scripted_worker_with_history(enabled, scripts, max_steps, resume, configure, |_| {})
+    scripted_worker_with_history(enabled, scripts, max_steps, resume, configure, None, |_| {})
 }
 
 fn scripted_worker_with_history(
@@ -861,6 +912,7 @@ fn scripted_worker_with_history(
     max_steps: u32,
     resume: Vec<Value>,
     configure: impl FnOnce(&mut Config),
+    project_rule: Option<&str>,
     inspect: impl FnOnce(&[Value]),
 ) -> (Outcome, Vec<Value>, usize, Vec<String>) {
     use std::sync::atomic::AtomicUsize;
@@ -886,7 +938,7 @@ fn scripted_worker_with_history(
         }
     }
     #[derive(Default)]
-    struct Observer(Vec<String>);
+    struct Observer(Vec<String>, Vec<String>, Vec<String>);
     impl Approver for Observer {
         fn authorize(
             &mut self,
@@ -911,11 +963,15 @@ fn scripted_worker_with_history(
                 Ok(())
             }
         }
-        fn tool_started(&mut self, _call_id: &str, name: &str, _: &Registry) {
+        fn tool_started(&mut self, call_id: &str, name: &str, _: &Registry) {
             self.0.push(name.into());
+            self.1.push(call_id.into());
+        }
+        fn tool_finished(&mut self, call_id: &str) {
+            self.2.push(call_id.into());
         }
     }
-    let server = llm::fake::serve(scripts);
+    let server = llm::fake::serve_chat_with_optional_probes(scripts);
     let dir = tempfile::tempdir().unwrap();
     for index in 0..27 {
         std::fs::write(
@@ -924,16 +980,23 @@ fn scripted_worker_with_history(
         )
         .unwrap();
     }
-    let mut config = Config::default();
+    let mut config = Config {
+        model: "test".into(),
+        ..Config::default()
+    };
     config.compaction.enabled = false;
     config.codebase.enabled = false;
     config.memory.autolearn = false;
-    config.edit.recover_inline_edits = true;
     configure(&mut config);
+    let layout = project_rule.map(|rule| {
+        let rules = dir.path().join(".dial/rules");
+        std::fs::create_dir_all(&rules).unwrap();
+        std::fs::write(rules.join("guard.md"), rule).unwrap();
+        crate::config::paths::Layout::with_user_dir(dir.path(), dir.path().join("home")).unwrap()
+    });
     let workspace = Workspace::new(dir.path())
         .unwrap()
-        .with_edit_settings(config.edit.clone())
-        .with_edit_mode(crate::config::types::EditMode::Sloppy);
+        .with_edit_settings(config.edit.clone());
     let harness = Harness {
         tools: enabled.iter().map(|tool| (*tool).to_owned()).collect(),
         ..Harness::default()
@@ -946,7 +1009,7 @@ fn scripted_worker_with_history(
         config: &config,
         workspace: &workspace,
         ext: &ext,
-        layout: None,
+        layout: layout.as_ref(),
         harness: &harness,
         interrupt: &interrupt,
         usage: None,
@@ -957,7 +1020,6 @@ fn scripted_worker_with_history(
     };
     let mut parsed = subagents::parse(&json!({"agent":"worker","task":"Inspect source","solution_space":"fixtures","max_steps":max_steps}), &config).unwrap();
     parsed.jobs[0].resume_messages = resume;
-    let children = ChildBackends::new(env, None).unwrap();
     let mut backend = Backend::new(
         llm::provider::ProviderKind::Endpoint {
             base_url: format!("{}/v1", server.url),
@@ -968,25 +1030,26 @@ fn scripted_worker_with_history(
         5,
     )
     .with_steering(&config);
-    backend
-        .bind_session(&config, &mut children.journal.borrow_mut().session)
-        .unwrap();
     let mut observer = Observer::default();
-    let result = run_inner(
-        env,
-        &parsed.jobs[0],
-        &mut backend,
-        None,
-        &mut observer,
-        &mut crate::agent::safety::rules::State::default(),
-        &children,
+    let result = run(env, &parsed.jobs[0], &mut backend, None, &mut observer);
+    // The fake server waits a minute for a request that a refused start never sends.
+    assert!(
+        result.steps > 0,
+        "worker sent no request: {}",
+        result.status.text
     );
-    inspect(&children.journal.borrow().session.messages());
-    let requests = server
-        .requests()
-        .iter()
-        .map(|raw| llm::fake::body(raw))
-        .collect();
+    inspect(
+        result
+            .conversation
+            .as_ref()
+            .map_or(&[][..], |conversation| &conversation.messages),
+    );
+    let requests = chat_requests(&server);
+    // The owner tracks running tools by call id: whatever starts also finishes, exactly once.
+    let (mut opened, mut closed) = (observer.1, observer.2);
+    opened.sort();
+    closed.sort();
+    assert_eq!(opened, closed, "one completion per started tool call");
     (result, requests, count.load(Ordering::SeqCst), observer.0)
 }
 
@@ -1011,7 +1074,12 @@ fn reserved_summary_step_never_dispatches_even_with_protocol_schemas() {
         let expected = usize::from(has_history);
         let (outcome, requests, calls, started) =
             scripted_worker(scripts, 1 + expected as u32, vec![]);
-        assert_eq!(outcome.status.phase, crate::runtime::Phase::Incomplete);
+        assert_eq!(
+            outcome.status.phase,
+            crate::runtime::Phase::Incomplete,
+            "{}",
+            outcome.status.text
+        );
         assert!(
             outcome.status.text.contains("were not executed"),
             "{}",
@@ -1029,20 +1097,6 @@ fn reserved_summary_step_never_dispatches_even_with_protocol_schemas() {
             has_history
         );
     }
-}
-
-#[test]
-fn reserved_summary_step_does_not_recover_inline_edits() {
-    let inline = "*** Edit File: target.txt\n*** Find\nold\n*** Replace\nnew";
-    assert!(tools::inline_edit_payload(inline).is_some());
-    let (outcome, requests, calls, started) =
-        scripted_worker(vec![scripted_reply(inline, None)], 1, vec![]);
-    assert_eq!(outcome.status.phase, crate::runtime::Phase::Incomplete);
-    assert!(outcome.status.text.contains("were not executed"));
-    assert!(outcome.status.text.contains("target.txt"));
-    assert_eq!(requests.len(), 1);
-    assert_eq!(calls, 0);
-    assert!(started.is_empty());
 }
 
 #[test]
@@ -1075,6 +1129,8 @@ fn child_delivers_recovery_once_then_keeps_evidence_not_stale_advice() {
         outcome.status.text
     );
     assert_eq!(calls, 2);
+    let evidence = outcome.child_evidence.expect("settled child evidence");
+    assert_eq!(evidence["verification_coverage"], "not_observed");
     assert_eq!(requests.len(), 3);
     let first = requests[0]["messages"].to_string();
     assert!(first.contains("request-only recovery") && first.contains("request-only narration"));
@@ -1100,7 +1156,10 @@ fn cancelled_child_exits_while_workspace_serial_lock_is_still_held() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = Workspace::new(dir.path()).unwrap();
     let config = Config::default();
-    let harness = Harness::default();
+    let harness = Harness {
+        tools: vec!["serial_fixture".into()],
+        ..Harness::default()
+    };
     let mut ext = Registry::new();
     ext.register(Arc::new(Fake {
         name: "serial_fixture",
@@ -1112,7 +1171,6 @@ fn cancelled_child_exits_while_workspace_serial_lock_is_still_held() {
         &config,
     )
     .unwrap();
-    let schema = ext.get("serial_fixture").unwrap().schema();
     let call = llm::ToolCall {
         id: "waiting".into(),
         name: "serial_fixture".into(),
@@ -1137,19 +1195,7 @@ fn cancelled_child_exits_while_workspace_serial_lock_is_still_held() {
                 plan_mode: false,
                 agents_messages: &[],
             };
-            let result = call_tool(
-                env,
-                &request.jobs[0],
-                ToolSurface {
-                    schemas: &[schema],
-                    names: &["serial_fixture".into()],
-                    provenance: approval::CallProvenance::Structured,
-                },
-                &call,
-                &mut Approved(approved_tx),
-                None,
-                None,
-            );
+            let result = dispatch(env, &request.jobs[0], &call, &mut Approved(approved_tx));
             done_tx.send(result).unwrap();
         });
         let approved = approved_rx.recv_timeout(std::time::Duration::from_secs(2));
@@ -1295,13 +1341,15 @@ fn coordinated_worker(boundary: CoordinationBoundary) {
             scripted_reply("Updated answer", None),
         ]
     };
-    let server = llm::fake::serve(scripts);
+    let server = llm::fake::serve_chat_with_optional_probes(scripts);
     let dir = tempfile::tempdir().unwrap();
     // A unique local slot route isolates parallel tests without touching a provider.
     let mut config = Config {
         model: format!("coordination-{}", dir.path().display()),
         ..Config::default()
     };
+    // The fixture server stops accepting after its last reply, so a repair probe would hang.
+    config.assistance.constrained_repair = false;
     config.compaction.enabled = false;
     config.codebase.enabled = false;
     config.memory.autolearn = false;
@@ -1331,7 +1379,6 @@ fn coordinated_worker(boundary: CoordinationBoundary) {
         plan_mode: false,
     };
     let parsed = subagents::parse(&json!({"agent":"worker","task":"Inspect source","solution_space":"fixtures","max_steps":if streaming { 1 } else { 2 }}), &config).unwrap();
-    let children = ChildBackends::new(env, None).unwrap();
     let mut backend = Backend::new(
         llm::provider::ProviderKind::Endpoint {
             base_url: format!("{}/v1", server.url),
@@ -1341,10 +1388,6 @@ fn coordinated_worker(boundary: CoordinationBoundary) {
         std::path::PathBuf::new(),
         5,
     );
-    backend
-        .bind_session(&config, &mut children.journal.borrow_mut().session)
-        .unwrap();
-    backend.set_usage_scope(Some(usage.worker()));
     let mut observer = Observer {
         slot: queued
             .then(|| crate::agent::model::provider_slots::acquire(&config, &interrupt).unwrap()),
@@ -1368,15 +1411,7 @@ fn coordinated_worker(boundary: CoordinationBoundary) {
         }
     });
     let started = std::time::Instant::now();
-    let outcome = run_inner(
-        env,
-        &parsed.jobs[0],
-        &mut backend,
-        None,
-        &mut observer,
-        &mut crate::agent::safety::rules::State::default(),
-        &children,
-    );
+    let outcome = run(env, &parsed.jobs[0], &mut backend, None, &mut observer);
     let _ = settled_tx.send(());
     watchdog.join().unwrap();
     // Fake::requests joins the deliberately stalled responder, so measure before it.
@@ -1405,11 +1440,7 @@ fn coordinated_worker(boundary: CoordinationBoundary) {
         observer.started
     );
     assert!(!interrupt.load(Ordering::SeqCst));
-    let requests: Vec<_> = server
-        .requests()
-        .iter()
-        .map(|raw| llm::fake::body(raw))
-        .collect();
+    let requests = chat_requests(&server);
     assert_eq!(requests.len(), if streaming { 2 } else { 1 });
     let final_messages = requests.last().unwrap()["messages"].as_array().unwrap();
     assert!(final_messages.iter().any(|message| {
@@ -1531,6 +1562,7 @@ fn a_worker_native_write_refusal_skips_dependent_actions_but_allows_diagnostics_
         |config| {
             config.edit.enforce_seen_lines = true;
         },
+        None,
         |messages| history.extend_from_slice(messages),
     );
     assert_eq!(
@@ -1616,11 +1648,11 @@ fn a_worker_native_write_refusal_skips_dependent_actions_but_allows_diagnostics_
 #[test]
 fn unlimited_worker_mixed_empty_replies_and_failed_tools_share_the_recovery_limit() {
     let mut scripts = Vec::new();
-    for _ in 0..8 {
+    for index in 0..8 {
         scripts.push(scripted_reply("", None));
         scripts.push(scripted_reply(
             "",
-            Some(("read", json!({"path":"missing.txt"}))),
+            Some(("read", json!({"path":format!("missing-{index}.txt")}))),
         ));
     }
     let (outcome, requests, _, started) = scripted_worker(scripts, 0, vec![]);
@@ -1631,11 +1663,43 @@ fn unlimited_worker_mixed_empty_replies_and_failed_tools_share_the_recovery_limi
         "{}",
         outcome.status.text
     );
-    assert_eq!(
-        started,
-        ["read"],
-        "unchanged failed reads must stay behind the retry barrier"
+    assert_eq!(started, ["read"; 8], "each different failed read runs once");
+}
+
+/// Asking again would repeat the refusal, and a call sent alongside one is not authorized work.
+#[test]
+fn a_refused_worker_reply_stops_without_a_retry_or_a_tool_call() {
+    let event = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"refused","type":"function","function":{"name":"fixture_lookup","arguments":"{}"}}]},"finish_reason":"content_filter"}]});
+    let refused = llm::fake::Script::Sse(format!("data: {event}\n\ndata: [DONE]\n\n"));
+    let (outcome, requests, calls, started) = scripted_worker(vec![refused], 0, vec![]);
+    assert_ne!(outcome.status.phase, crate::runtime::Phase::Completed);
+    assert!(
+        outcome.status.text.contains("declined this request"),
+        "{}",
+        outcome.status.text
     );
+    assert_eq!((requests.len(), calls), (1, 0));
+    assert!(started.is_empty(), "{started:?}");
+}
+
+/// Matches the foreground loop: a long answer sent in pieces is work, not failed recovery.
+#[test]
+fn a_worker_answer_that_keeps_advancing_past_the_output_limit_is_not_charged_as_recovery() {
+    let mut scripts: Vec<_> = (0..20)
+        .map(|part| {
+            let event = json!({"choices":[{"delta":{"content":format!("Section {part}: finding {part} in source-{part}.txt. ")},"finish_reason":"length"}]});
+            llm::fake::Script::Sse(format!("data: {event}\n\ndata: [DONE]\n\n"))
+        })
+        .collect();
+    scripts.push(scripted_reply("Section 20: that is the full report.", None));
+    let (outcome, requests, _, _) = scripted_worker(scripts, 0, vec![]);
+    assert_eq!(
+        outcome.status.phase,
+        crate::runtime::Phase::Completed,
+        "{}",
+        outcome.status.text
+    );
+    assert_eq!(requests.len(), 21);
 }
 
 #[test]
@@ -1823,7 +1887,7 @@ fn queued_settings_switch_only_the_next_worker_request() {
             scripted_reply("", Some(("fixture_lookup", json!({})))),
             scripted_reply("done", None),
         ]);
-        let server = llm::fake::serve(scripts);
+        let server = llm::fake::serve_chat_with_optional_probes(scripts);
         let dir = tempfile::tempdir().unwrap();
         let base_url = format!("{}/v1", server.url);
         let mut config = Config {
@@ -1862,7 +1926,7 @@ fn queued_settings_switch_only_the_next_worker_request() {
             harness: &harness,
             interrupt: &interrupt,
             usage: None,
-            context_cap: None,
+            context_cap: Some(32_768),
             memory: None,
             agents_messages: &[],
             plan_mode: false,
@@ -1877,7 +1941,6 @@ fn queued_settings_switch_only_the_next_worker_request() {
             &config,
         )
         .unwrap();
-        let children = ChildBackends::new(env, None).unwrap();
         let mut backend = Backend::new(
             llm::provider::ProviderKind::Endpoint {
                 base_url,
@@ -1887,24 +1950,17 @@ fn queued_settings_switch_only_the_next_worker_request() {
             std::path::PathBuf::new(),
             5,
         );
-        backend
-            .bind_session(&config, &mut children.journal.borrow_mut().session)
-            .unwrap();
         let mut approver = Queued::default();
-        let outcome = run_inner(
-            env,
-            &parsed.jobs[0],
-            &mut backend,
-            None,
-            &mut approver,
-            &mut crate::agent::safety::rules::State::default(),
-            &children,
-        );
+        let outcome = run(env, &parsed.jobs[0], &mut backend, None, &mut approver);
 
-        assert_eq!(outcome.status.phase, crate::runtime::Phase::Completed);
-        let requests = server.requests();
-        for (index, raw) in requests.iter().enumerate() {
-            let body = llm::fake::body(raw);
+        assert_eq!(
+            outcome.status.phase,
+            crate::runtime::Phase::Completed,
+            "{}",
+            outcome.status.text
+        );
+        let requests = chat_requests(&server);
+        for (index, body) in requests.iter().enumerate() {
             if pinned {
                 assert_eq!(body["temperature"], json!(0.2));
                 assert_eq!(body["max_tokens"], json!(256));
@@ -1919,22 +1975,14 @@ fn queued_settings_switch_only_the_next_worker_request() {
                         "recovery must keep its finite output allowance: {body}"
                     );
                 } else {
-                    assert!(
-                        body.get("max_tokens").is_none(),
-                        "worker must inherit host output limit: {body}"
-                    );
+                    assert_eq!(body["max_tokens"], json!(8192), "local worker: {body}");
                     assert!(body.get("max_completion_tokens").is_none());
                 }
             }
         }
         let models: Vec<String> = requests
             .iter()
-            .map(|raw| {
-                llm::fake::body(raw)["model"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()
-            })
+            .map(|body| body["model"].as_str().unwrap_or_default().to_owned())
             .collect();
         let expected_models: &[&str] = if recovering {
             &["default-model", "default-model", "second-model"]

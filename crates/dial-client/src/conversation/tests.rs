@@ -605,7 +605,7 @@ fn replay_keeps_tool_paths_and_effects_from_execution_metadata() {
             {"id":"c2","function":{"name":"write","arguments":"{}"}}
         ]}),
         json!({"role":"tool","tool_call_id":"c1","content":"edited",
-            "dial_execution":{"effects":"known","changed_paths":["/w/a.rs"]},
+            "dial_execution":{"effects":"known","changed_paths":["/w/a.rs"],"observed_paths":["/w/b.rs"]},
             "dial_line_counts":counts,"dial_evidence":{"outcome":{"ran":true}}}),
         json!({"role":"tool","tool_call_id":"c2","content":"written","dial_line_counts":counts}),
     ]);
@@ -614,6 +614,7 @@ fn replay_keeps_tool_paths_and_effects_from_execution_metadata() {
     };
     let result = tool.result.as_ref().expect("settled");
     assert_eq!(result.changed_paths, ["/w/a.rs"]);
+    assert_eq!(result.observed_paths, ["/w/b.rs"]);
     assert_eq!(result.effects.as_deref(), Some("known"));
     assert_eq!(result.data, Some(json!({"ran":true,"line_counts":counts})));
     assert_eq!(
@@ -1515,4 +1516,50 @@ fn a_stop_announced_as_a_notice_shows_once_as_the_reply() {
     assert!(
         matches!(&view.entries()[1], Entry::Notice(n) if n.message == "compacting and retrying")
     );
+}
+
+#[test]
+fn event_operation_exposes_structured_lifecycle_view_when_present() {
+    let Message::Event(waiting) = event(json!({
+        "event": "approval",
+        "approval_id": "a1",
+        "tool": "bash",
+        "summary": "run tests",
+        "operation": {
+            "state": "waiting",
+            "reason": "approval_required",
+            "available_actions": ["approve_once", "deny", "cancel"]
+        }
+    })) else {
+        panic!("expected Event");
+    };
+    let op = waiting.operation().expect("operation view present");
+    assert_eq!(op.state, dial_protocol::OperationState::Waiting);
+    assert_eq!(
+        op.reason,
+        Some(dial_protocol::WaitingReason::ApprovalRequired)
+    );
+    assert_eq!(
+        op.available_actions,
+        vec![
+            dial_protocol::OperationAction::ApproveOnce,
+            dial_protocol::OperationAction::Deny,
+            dial_protocol::OperationAction::Cancel,
+        ]
+    );
+
+    let Message::Event(legacy) =
+        event(json!({"event": "tool_result", "name": "read", "text": "ok"}))
+    else {
+        panic!("expected Event");
+    };
+    assert_eq!(legacy.operation(), None);
+
+    let Message::Event(malformed) = event(json!({
+        "event": "approval",
+        "operation": {"state": "waiting", "extra": true}
+    })) else {
+        panic!("expected Event");
+    };
+    assert_eq!(malformed.operation(), None);
 }

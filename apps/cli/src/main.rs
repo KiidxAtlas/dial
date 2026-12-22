@@ -21,6 +21,25 @@ fn exit_with(code: i32) -> Result<()> {
 fn main() {
     dial::install_tls_provider();
     dial::install_build_identity();
+    // Re-exec target for the built-in shell (`shell.backend = "embedded"`); never reaches the CLI parser.
+    #[cfg(feature = "embedded-shell")]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args
+            .next()
+            .is_some_and(|a| a == dial::embedded_shell::HOST_ARG)
+        {
+            let script = args
+                .next()
+                .map(std::path::PathBuf::from)
+                .unwrap_or_default();
+            let state = args.next().map(std::path::PathBuf::from);
+            std::process::exit(dial::embedded_shell::run_host_with_state(
+                &script,
+                state.as_deref(),
+            ));
+        }
+    }
     #[cfg(target_os = "linux")]
     if std::env::args_os()
         .nth(1)
@@ -66,25 +85,6 @@ fn main() {
         .is_some_and(|a| a == dial::tools::exec::eval::EMBEDDED_JS_WORKER_ARG)
     {
         std::process::exit(dial::tools::exec::eval::embedded_js_worker_main());
-    }
-    // Re-exec target for the built-in shell (`shell.backend = "embedded"`); never reaches the CLI parser.
-    #[cfg(feature = "embedded-shell")]
-    {
-        let mut args = std::env::args_os().skip(1);
-        if args
-            .next()
-            .is_some_and(|a| a == dial::embedded_shell::HOST_ARG)
-        {
-            let script = args
-                .next()
-                .map(std::path::PathBuf::from)
-                .unwrap_or_default();
-            let state = args.next().map(std::path::PathBuf::from);
-            std::process::exit(dial::embedded_shell::run_host_with_state(
-                &script,
-                state.as_deref(),
-            ));
-        }
     }
     // Release probes bypass configuration/onboarding and never need model credentials.
     if std::env::args_os()

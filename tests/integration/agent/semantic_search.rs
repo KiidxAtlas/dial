@@ -239,6 +239,6 @@ fn delegated_semantic_find_reuses_the_child_backend_and_request_budget() {
             .any(|m| m["content"]
                 .as_str()
                 .unwrap()
-                .contains("@f1(cache.rs):1-4 semantic_rank=1"))
+                .contains("cache.rs:1-4 semantic_rank=1"))
     );
 }

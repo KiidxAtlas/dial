@@ -315,7 +315,18 @@ pub(in crate::agent) fn host_default_sampling(
     })
 }
 
-/// An external endpoint chooses its own output limit unless the operator requested one.
+/// Fit an automatic ceiling to a particular prompt. A full window must still fail the
+/// caller's prompt-budget check, not become a zero (unlimited) protocol request.
+pub(in crate::agent) fn fit_output(ceiling: u32, window: u32, prompt: u64) -> u32 {
+    let remaining = u64::from(window).saturating_sub(prompt);
+    if remaining == 0 {
+        ceiling
+    } else {
+        ceiling.min(remaining as u32)
+    }
+}
+
+/// Only remote endpoints inherit the host limit. Local endpoints receive Dial's finite budget.
 /// Callers retain explicit budgets for recovery and other bounded work.
 pub(in crate::agent) fn host_default_output_limit(
     auth_config: &crate::config::types::Config,
@@ -323,7 +334,10 @@ pub(in crate::agent) fn host_default_output_limit(
     profile: &mut Option<ModelProfile>,
     harness_max_tokens: u32,
 ) {
-    let inherit = !hermetic && auth_config.endpoint.is_some() && harness_max_tokens == 0;
+    let inherit = !hermetic
+        && auth_config.endpoint.is_some()
+        && !auth_config.local_main_model()
+        && harness_max_tokens == 0;
     if !inherit {
         if let Some(profile) = profile {
             profile.inherit_output_limit = false;
@@ -451,8 +465,7 @@ impl Agent<'_> {
         )
     }
 
-    /// A default/unlimited operator limit leaves the external host's own output setting intact.
-    /// Keep Dial's finite planning budget separate from what is explicitly sent on the wire.
+    /// Leave an unpinned output limit to the host only for remote endpoints.
     pub(in crate::agent) fn apply_local_output_limit(
         &self,
         profile: &mut Option<ModelProfile>,

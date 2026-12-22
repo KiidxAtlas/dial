@@ -3,26 +3,33 @@
 //! Entry point: [`generate`]. It takes the staged diff, stat, and numstat plus repository
 //! context, and returns a validated conventional commit.
 
-pub(crate) mod agentic;
-pub mod ai_stage;
-pub mod backend;
-pub(crate) mod cache;
+/// Test-path rule at the module path `agent::verify::repair_cycle::repro_first` imports.
+pub(crate) mod agentic {
+    pub(crate) mod validation {
+        /// Whether a lowercase path looks like a test file.
+        pub(crate) fn is_test_path(file: &str) -> bool {
+            let in_test_dir = file
+                .split('/')
+                .any(|segment| matches!(segment, "test" | "tests" | "__tests__"));
+            in_test_dir
+                || file.contains("_test.")
+                || file.contains(".test.")
+                || file.contains(".spec.")
+        }
+    }
+}
 pub(crate) mod changelog;
 pub mod cli;
 mod commit_types;
-mod config;
-pub mod diff;
-mod execute;
-mod inference;
-mod map_reduce;
-mod markdown;
-mod model_selection;
-mod normalization;
+mod pipeline;
+pub use pipeline::{ai_stage, backend, repo_context, run};
+use pipeline::{execute, inference, stage};
 mod prompts;
-pub mod repo_context;
-pub mod run;
 mod scope;
-mod stage;
+mod support;
+pub(crate) use support::cache;
+pub use support::diff;
+use support::{config, markdown, model_selection, normalization};
 #[cfg(test)]
 mod testkit;
 mod text;

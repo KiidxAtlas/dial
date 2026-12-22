@@ -273,6 +273,65 @@ impl EditStore {
         }
         result
     }
+    /// Like [`Self::check_version_ranges`], but when a snapshot already matches the current
+    /// content and revision, displays up to `MISMATCH_MAX_ROWS` complete missing lines and records
+    /// them as seen so a retry needs no extra `read` turn. Never auto-witnesses unread or stale
+    /// files.
+    pub(crate) fn check_or_show_ranges(
+        &mut self,
+        path: &Path,
+        rel: &str,
+        lf: &str,
+        revision: Option<[u8; 32]>,
+        ranges: &[(usize, usize)],
+    ) -> Result<(), String> {
+        let missing = {
+            let Some(snapshot) = self.files.get(path).and_then(|snaps| {
+                snaps
+                    .iter()
+                    .rev()
+                    .find(|snap| snap.text.as_ref() == lf && snap.raw_revision == revision)
+            }) else {
+                return self.check_version_ranges(path, lf, revision, ranges);
+            };
+            let missing = Seen::from_ranges(
+                &ranges
+                    .iter()
+                    .flat_map(|&(a, b)| snapshot.seen.unseen_ranges(a, b))
+                    .collect::<Vec<_>>(),
+            )
+            .0;
+            if missing.is_empty() {
+                return Ok(());
+            }
+            missing
+        };
+        crate::runtime::execution::native_edit_retry(Self::retry_requirement(
+            path, lf, revision, ranges,
+        ));
+        let lines: Vec<String> = split_lines(lf).into_iter().map(str::to_owned).collect();
+        let (rows, shown) = preview_rows(&lines, &missing, 0, MISMATCH_MAX_ROWS);
+        let tag = self.record_version(path, lf, revision, &shown);
+        let spans = read_selector(&missing);
+        let displayed = Seen::from_ranges(&shown);
+        let remaining: Vec<_> = missing
+            .iter()
+            .flat_map(|&(a, b)| displayed.unseen_ranges(a, b))
+            .collect();
+        let next = if remaining.is_empty() {
+            format!(
+                "{UNSEEN_LINES_NOW_READ}; check them, then retry the edit against [{rel}#{tag}]."
+            )
+        } else {
+            let selector = read_selector(&remaining);
+            format!(
+                "Only complete lines shown below now count as read. Before retrying, read the remaining affected ranges: `{rel}:{selector}` (ranges use snapshot numbering)."
+            )
+        };
+        Err(format!(
+            "{rel}#{tag}: lines {spans} have not been shown by a read, so nothing was written. {next}\n[{rel}#{tag}]\n{rows}"
+        ))
+    }
     fn validate_version_ranges(
         &self,
         path: &Path,
@@ -1362,54 +1421,103 @@ pub(crate) fn edit_output_with(
         ));
     }
 
-    // No-op handling.
-    let noops: Vec<&Prepared> = prepared
+    // No-op handling: exact witnessed desired-state replacements are safe to skip in single- or
+    // multi-file batches; stale, unseen or non-exact no-ops still reject the whole batch.
+    let noop_indices: Vec<usize> = prepared
         .iter()
-        .filter(|p| !p.changed && p.mv.is_none())
+        .enumerate()
+        .filter(|(_, p)| !p.changed && p.mv.is_none())
+        .map(|(i, _)| i)
         .collect();
-    if !noops.is_empty() {
-        execution.mark_no_change();
-    }
-    if multi && !noops.is_empty() {
-        return Err(format!(
-            "{} would not change anything; a no-change section rejects the whole batch (nothing was written)",
-            noops
+    let is_exact_witnessed_noop = |job_idx: usize| -> bool {
+        let job = &jobs[job_idx];
+        let mut has_ops = false;
+        !job.stale
+            && job.enforce_seen
+            && section_jobs
                 .iter()
-                .map(|p| p.rel.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    }
-    if !multi && !noops.is_empty() {
-        let exact = section_jobs.iter().all(|&(ji, section)| {
-            let job = &jobs[ji];
-            !job.stale
-                && job.enforce_seen
-                && !section.ops.is_empty()
-                && section.ops.iter().all(|op| match &op.kind {
-                    OpKind::Put {
-                        anchor: Anchor::Range(a, b),
-                        src: Src::Body(body),
-                    } => job.base.get(a - 1..*b) == Some(body.as_slice()),
-                    _ => false,
+                .filter(|&&(ji, _)| ji == job_idx)
+                .all(|&(_, section)| {
+                    if section.ops.is_empty() {
+                        return false;
+                    }
+                    has_ops = true;
+                    section.ops.iter().all(|op| match &op.kind {
+                        OpKind::Put {
+                            anchor: Anchor::Range(a, b),
+                            src: Src::Body(body),
+                        } => job.base.get(a - 1..*b) == Some(body.as_slice()),
+                        _ => false,
+                    })
                 })
-        });
-        if !exact {
-            return Err("unchanged edit is not an exact witnessed desired-state replacement; nothing was written".into());
+            && has_ops
+    };
+    if !noop_indices.is_empty() {
+        let invalid: Vec<&str> = noop_indices
+            .iter()
+            .copied()
+            .filter(|&i| !is_exact_witnessed_noop(i))
+            .map(|i| prepared[i].rel.as_str())
+            .collect();
+        if !invalid.is_empty() {
+            execution.mark_no_change();
+            if multi {
+                return Err(format!(
+                    "{} would not change anything and is not an exact witnessed desired-state replacement; nothing was written",
+                    invalid.join(", ")
+                ));
+            }
+            return Err(
+                "unchanged edit is not an exact witnessed desired-state replacement; nothing was written"
+                    .into(),
+            );
         }
-        let satisfied = super::edit_transaction::Change::existing(
-            noops[0].abs.clone(),
-            noops[0].original.clone(),
-            None,
-        );
-        drop(store);
-        return super::editing::finish_prepared(
-            ws,
-            super::editing::PreparedEdit::AlreadyApplied(Box::new(satisfied)),
-            commit,
-            execution,
-        )
-        .or_else(super::editing::prepare_error_output);
+        if noop_indices.len() == prepared.len() {
+            execution.mark_no_change();
+            if !multi {
+                let satisfied = super::edit_transaction::Change::existing(
+                    prepared[0].abs.clone(),
+                    prepared[0].original.clone(),
+                    None,
+                );
+                drop(store);
+                return super::editing::finish_prepared(
+                    ws,
+                    super::editing::PreparedEdit::AlreadyApplied(Box::new(satisfied)),
+                    commit,
+                    execution,
+                )
+                .or_else(super::editing::prepare_error_output);
+            }
+            let targets: Vec<PathBuf> = prepared.iter().map(|p| p.abs.clone()).collect();
+            let rels: Vec<String> = prepared.iter().map(|p| p.rel.clone()).collect();
+            let originals: Vec<(PathBuf, String, String)> = prepared
+                .iter()
+                .map(|p| (p.abs.clone(), p.rel.clone(), p.original.text.clone()))
+                .collect();
+            drop(store);
+            let _lease = super::document_transaction::Lease::acquire(targets)?;
+            for (abs, rel, before) in &originals {
+                execution.check_cancel()?;
+                let current = super::edit_transaction::read(ws, abs)?;
+                if current.as_ref().map(|source| source.text.as_str()) != Some(before.as_str()) {
+                    return Err(format!(
+                        "{rel} changed while validating the satisfied edit; nothing was written"
+                    ));
+                }
+                super::editing::generated_guard(ws, abs, Some(before.as_str()))?;
+            }
+            execution.check_cancel()?;
+            let message = format!(
+                "{}Already applied: {} have the witnessed requested content. Nothing was written.",
+                if commit { "" } else { "Preview only; " },
+                rels.join(", "),
+            );
+            return Ok(super::editing::with_outcome(
+                crate::tools::ToolOutput::ok(message),
+                super::editing::EditOutcome::AlreadyApplied,
+            ));
+        }
     }
 
     // Destination / size checks before any mutation.
@@ -1443,6 +1551,9 @@ pub(crate) fn edit_output_with(
     let mut changes = Vec::new();
     let mut coach = super::syntax::Coach::new(execution.repair);
     for p in &mut prepared {
+        if !p.changed && p.mv.is_none() {
+            continue;
+        }
         execution.check_cancel()?;
         let target =
             p.mv.as_ref()
@@ -1534,6 +1645,9 @@ pub(crate) fn edit_output_with(
         warnings.extend(super::edit_transaction::commit(ws, &changes)?);
         let mut store = ws.store();
         for p in &prepared {
+            if !p.changed && p.mv.is_none() {
+                continue;
+            }
             if p.rem {
                 store.forget(&p.abs);
             } else {
@@ -1586,7 +1700,10 @@ pub(crate) fn edit_output_with(
     for p in &prepared {
         warnings.extend(p.warnings.iter().map(|w| format!("{}: {w}", p.rel)));
     }
-    let append_current_hint = commit && prepared.iter().any(|p| !p.rem && !p.carrier_changed);
+    let append_current_hint = commit
+        && prepared
+            .iter()
+            .any(|p| (p.changed || p.mv.is_some()) && !p.rem && !p.carrier_changed);
     for text in [&mut out, &mut model] {
         if !commit {
             text.insert_str(0, "Preview only; no files modified.\n");
@@ -1629,6 +1746,13 @@ pub(crate) fn edit_output_with(
 fn describe(p: &Prepared, include_diff: bool) -> String {
     if p.rem {
         return format!("deleted {}{}", p.rel, p.diff);
+    }
+    if !p.changed && p.mv.is_none() {
+        return format!(
+            "[{}#{}]\nunchanged (already matched desired state; nothing written)\n",
+            p.rel,
+            tag_of(&p.new_lf)
+        );
     }
     let target_rel = p.mv.as_ref().map_or(p.rel.as_str(), |(_, r)| r.as_str());
     let mut out = if p.carrier_changed {
@@ -2206,7 +2330,7 @@ pub fn rehydrate<'a>(
         requested.sort();
         requested.dedup();
         let mut current = None;
-        let multiple = matches!(tool, "find" | "glob" | "grep")
+        let multiple = crate::tools::surface::families::is_file_search(tool)
             || (tool == "read" && args["paths"].is_array());
         if tool == "read"
             && !multiple

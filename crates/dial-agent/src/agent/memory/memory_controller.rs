@@ -108,7 +108,7 @@ impl Runner<'_, '_> {
         );
         Ok(())
     }
-    fn permit(&self, op: &Operation, fallback: &str, writes: bool) -> Result<()> {
+    fn permit(&mut self, op: &Operation, fallback: &str, writes: bool) -> Result<()> {
         self.check(op)?;
         let automatic = memory_call(fallback, json!({}));
         let call = self.origin.unwrap_or(&automatic);
@@ -122,6 +122,30 @@ impl Runner<'_, '_> {
                     && self.agent.approval() != crate::config::types::Approval::Readonly,
                 "memory mutation denied by read-only execution policy"
             );
+        }
+        if let Some(grant) = &self.agent.grant {
+            let cancel = &self.agent.interrupt;
+            let owner = self
+                .ui
+                .owner()
+                .context("worker memory requires its owner")?
+                .0;
+            if writes {
+                ensure!(
+                    grant.job.spec.mutates,
+                    "read-only worker cannot change selected memory"
+                );
+                ensure!(
+                    owner
+                        .memory_capture_allowed(cancel)
+                        .map_err(anyhow::Error::msg)?,
+                    "memory mutation denied by the owner's plan/read-only policy"
+                );
+            }
+            owner
+                .authorize_with_cancel(call, "Worker memory request", writes, cancel)
+                .map_err(|denial| anyhow::anyhow!("{}", denial.message()))?;
+            self.check(op)?;
         }
         Ok(())
     }
@@ -430,6 +454,26 @@ impl MemoryModelRunner for Runner<'_, '_> {
             .layout
             .as_ref()
             .context("managed memory requires owning layout")?;
+        if self.agent.grant.is_some() {
+            let root = memory_backend::managed_root(layout);
+            let directory = memory_backend::managed_directory(layout);
+            ensure!(
+                targets
+                    .iter()
+                    .all(|path| path == &root || path.starts_with(&directory)),
+                "worker memory write escaped its project's managed directory"
+            );
+            let call = self
+                .origin
+                .context("automatic recall cannot publish managed skills")?;
+            self.ui
+                .owner()
+                .context("worker memory requires its owner")?
+                .0
+                .authorize_managed_memory(call, targets, &self.agent.interrupt)
+                .map_err(anyhow::Error::msg)?;
+            return self.check(op);
+        }
         let automatic = memory_call("learn", json!({}));
         let call = self.origin.unwrap_or(&automatic);
         approval::authorize_managed_memory_paths(&self.agent.always, layout, false, call, targets)

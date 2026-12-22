@@ -1,5 +1,9 @@
 use super::*;
 
+fn completion_blocker(state: &Value) -> Option<String> {
+    super::completion_blocker(state, &open_deliverables(state).collect::<Vec<_>>())
+}
+
 fn deliverables(count: usize) -> Vec<Value> {
     (0..count)
         .map(|index| json!({"id":format!("d{index}"),"description":"x","status":"open"}))
@@ -184,12 +188,33 @@ fn only_satisfied_or_confirmed_cancelled_deliverables_clear_completion() {
             blocker.contains("ship") && blocker.contains(status),
             "{blocker}"
         );
-        assert_eq!(open_deliverables(&state).len(), 1);
+        assert_eq!(open_deliverables(&state).count(), 1);
     }
     let evidenced = with_deliverables(vec![
         json!({"id":"ship","description":"x","status":"satisfied","evidence_refs":["artifact://test-log"]}),
     ]);
     assert!(completion_blocker(&evidenced).is_none());
+}
+
+#[test]
+fn completion_preserves_open_order_but_invalid_claims_take_precedence() {
+    let mut state = with_deliverables(vec![
+        deliverable("first", "blocked"),
+        json!({"id":"done","description":"x","status":"satisfied","evidence_refs":["test:ok"]}),
+        deliverable("last", "open"),
+    ]);
+    // Legacy state could contain a cancellation without its user receipt.
+    state["deliverables"][2]["status"] = json!("cancelled");
+    let reason = completion_blocker(&state).unwrap();
+    assert!(reason.contains("first (blocked), last (cancelled without user confirmation)"));
+    state["deliverables"][1]["evidence_refs"] = json!([]);
+    let reason = completion_blocker(&state).unwrap();
+    assert!(
+        reason.contains("satisfied deliverable done must cite"),
+        "{reason}"
+    );
+    let items = &state["deliverables"];
+    assert!(open_deliverables(&state).eq([&items[0], &items[2]]));
 }
 
 #[test]
@@ -202,7 +227,7 @@ fn cancellation_needs_confirmation_and_then_clears_completion() {
     let confirmed = change(&state, args, &[confirm("ship", Action::Cancel)]);
     assert!(!confirmed.needs_confirmation());
     assert!(completion_blocker(&confirmed.next).is_none());
-    assert!(open_deliverables(&confirmed.next).is_empty());
+    assert!(open_deliverables(&confirmed.next).next().is_none());
     assert_eq!(
         confirmed.next["deliverables"][0]["receipt"],
         json!({"action":"cancel","question_id":"q-1"})
@@ -225,13 +250,13 @@ fn legacy_or_unconfirmed_cancellation_blocks_completion() {
                 .expect("unconfirmed cancellation must block")
                 .contains("cancelled without user confirmation")
         );
-        assert_eq!(open_deliverables(&state).len(), 1);
+        assert_eq!(open_deliverables(&state).count(), 1);
     }
     let state = json!({"deliverables":[
         {"id":"d","description":"x","status":"cancelled","receipt":{"action":"cancel","question_id":"q"}}
     ]});
     assert!(completion_blocker(&state).is_none());
-    assert!(open_deliverables(&state).is_empty());
+    assert!(open_deliverables(&state).next().is_none());
 }
 
 #[test]
@@ -409,7 +434,7 @@ fn apply_refuses_pending_scope_changes_without_persisting() {
 fn absent_or_null_deliverables_keep_legacy_meaning() {
     for state in [json!({"goal":"x"}), json!({"goal":"x","deliverables":null})] {
         assert!(completion_blocker(&state).is_none());
-        assert!(open_deliverables(&state).is_empty());
+        assert!(open_deliverables(&state).next().is_none());
         assert!(check_references(&state).is_empty());
     }
     let legacy = apply(
@@ -431,7 +456,7 @@ fn malformed_stored_deliverables_block_without_panicking() {
         json!({"deliverables":[{"id":"a","description":"x","status":"satisfied","evidence_refs":[7]}]}),
     ] {
         assert!(completion_blocker(&stored).is_some(), "{stored}");
-        let _ = open_deliverables(&stored);
+        let _ = open_deliverables(&stored).count();
         assert!(check_references(&stored).is_empty(), "{stored}");
     }
 }
@@ -444,10 +469,7 @@ fn only_satisfied_check_prefixed_refs_are_check_links() {
     ]});
     assert_eq!(
         check_references(&state),
-        vec![
-            ("build".to_owned(), "build".to_owned()),
-            ("build".to_owned(), "lint".to_owned())
-        ]
+        vec![("build", "build"), ("build", "lint")]
     );
 }
 

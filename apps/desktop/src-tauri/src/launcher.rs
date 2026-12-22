@@ -394,13 +394,8 @@ pub fn engine_version(program: &Path) -> Result<String, String> {
     Ok(line.to_owned())
 }
 
-/// An explicit override wins, then the user's Desktop install, then PATH and the usual folders.
-pub fn find_dial(explicit: Option<OsString>, path: Option<&OsStr>, home: Option<&Path>) -> PathBuf {
-    locate_dial(explicit, None, None, path, home).0
-}
-
-/// [`find_dial`], telling a `--dial` `flag` from `$DIAL_BIN` (`env`), honouring the Settings
-/// `choice` below both, and saying which rule won.
+/// An explicit override (`--dial` `flag`, then `$DIAL_BIN` `env`) wins, then the Settings `choice`,
+/// then the user's Desktop install, then PATH and the usual folders. Also says which rule won.
 pub fn locate_dial(
     flag: Option<OsString>,
     env: Option<OsString>,
@@ -664,10 +659,7 @@ impl Recents {
         if changed {
             let list: Vec<_> = self.paths.iter().map(|p| p.to_string_lossy()).collect();
             if let Ok(json) = serde_json::to_vec_pretty(&list) {
-                let tmp = file.with_extension("tmp");
-                if std::fs::write(&tmp, json).is_ok() {
-                    let _ = std::fs::rename(&tmp, &file);
-                }
+                let _ = dial_core::platform::atomic::write_replacing(&file, &json);
             }
         }
         changed

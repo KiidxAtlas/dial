@@ -59,7 +59,10 @@ fn listings_are_bounded_and_point_at_the_raw_trace() {
 
 #[test]
 fn quoting_survives_single_quotes() {
-    assert_eq!(quote("echo 'hi'"), r"'echo '\''hi'\'''");
+    assert_eq!(
+        crate::tools::exec::kernel::shell_quote("echo 'hi'"),
+        r"'echo '\''hi'\'''"
+    );
 }
 
 #[test]

@@ -82,6 +82,7 @@ fn top_folder_is_removed_and_traversal_is_refused() {
     );
     assert!(inside_top(Path::new("node-v1/../etc/passwd"), true).is_err());
     assert!(inside_top(Path::new("/etc/passwd"), true).is_err());
+    assert!(inside_top(Path::new("top/../x"), true).is_err());
 }
 
 #[test]
@@ -181,11 +182,6 @@ fn tar_extraction_strips_the_top_folder_and_keeps_modes() {
     fs::create_dir_all(&dest).unwrap();
     extract_tar_gz(&archive, &dest).unwrap();
     assert!(dest.join("bin/tool").is_file());
-}
-
-#[test]
-fn zip_names_with_parent_directories_are_refused() {
-    assert!(inside_top(Path::new("top/../x"), true).is_err());
 }
 
 #[test]

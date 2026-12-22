@@ -46,11 +46,7 @@ pub struct Parsed {
     pub prompt: Option<String>,
 }
 
-impl Parsed {
-    pub fn has_condition(&self) -> bool {
-        self.condition.is_some()
-    }
-}
+impl Parsed {}
 
 /// Parses `/loop` arguments: an optional leading limit, optional `--while`/`--until`, then the prompt.
 pub fn parse_args(args: &str) -> Result<Parsed, String> {
@@ -541,12 +537,6 @@ pub enum Due {
     Paused(String),
 }
 
-/// The shared client schedules repeats, but only its authority can evaluate a condition.
-pub enum SharedDue {
-    Evaluate(String),
-    Iteration(Due),
-}
-
 /// In-memory `/loop` state. Not persisted: a resumed session starts with the loop off.
 #[derive(Debug, Default)]
 pub struct LoopMode {
@@ -560,8 +550,6 @@ pub struct LoopMode {
     submitting: bool,
     /// A running `--while` / `--until` condition, if any. Dropping it cancels the condition.
     gate: Option<Gate>,
-    awaiting_shared_gate: bool,
-    shared_verdict: Option<Verdict>,
 }
 
 impl LoopMode {
@@ -629,8 +617,6 @@ impl LoopMode {
 
     fn clear_gates(&mut self) {
         self.gate = None;
-        self.awaiting_shared_gate = false;
-        self.shared_verdict = None;
     }
 
     /// Called when a turn starts. A loop-submitted turn is already accounted for. A manual
@@ -682,42 +668,6 @@ impl LoopMode {
             return Due::Idle;
         }
         self.admit(now, Verdict::Continue)
-    }
-
-    /// Poll only after queued input and drafts have been given priority.
-    pub fn take_due_shared(&mut self, now: Instant) -> SharedDue {
-        if self.awaiting_shared_gate {
-            return SharedDue::Iteration(Due::Idle);
-        }
-        if let Some(verdict) = self.shared_verdict.take() {
-            return SharedDue::Iteration(self.admit(now, verdict));
-        }
-        if let Err(due) = self.ready_for_iteration(now) {
-            return SharedDue::Iteration(due);
-        }
-        if let Some(condition) = &self.condition {
-            self.awaiting_shared_gate = true;
-            SharedDue::Evaluate(condition.command.clone())
-        } else {
-            SharedDue::Iteration(self.admit(now, Verdict::Continue))
-        }
-    }
-
-    /// A stale or cancelled result cannot re-arm an abandoned loop. An absent exit status is
-    /// not a false condition: denial, timeout, and other failures never cause another send.
-    pub fn settle_shared_gate(&mut self, exit_code: Option<i32>) {
-        if !std::mem::take(&mut self.awaiting_shared_gate) {
-            return;
-        }
-        if let Some(condition) = &self.condition {
-            self.shared_verdict = Some(match exit_code {
-                Some(code) => condition_verdict(condition, Some(code), ""),
-                None => Verdict::Stop(
-                    "The service did not confirm a loop condition result. Loop mode disabled."
-                        .into(),
-                ),
-            });
-        }
     }
 
     fn ready_for_iteration(&mut self, now: Instant) -> Result<(), Due> {

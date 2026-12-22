@@ -119,17 +119,6 @@ pub fn line_patch(
     Some(out)
 }
 
-/// Split one file's `git diff` text into its header (everything before the first hunk, verbatim) and
-/// each hunk's text verbatim, header line through last body line. Returns `None` when there is no hunk.
-pub fn file_header_and_hunks(file_patch: &str) -> Option<(String, Vec<String>)> {
-    let (header, hunks) = parse(file_patch)?;
-    let texts: Vec<String> = hunks
-        .iter()
-        .map(|hunk| file_patch[hunk.start..hunk.end].to_owned())
-        .collect();
-    Some((header.to_owned(), texts))
-}
-
 /// Parse a single file's patch into its header and hunks. Hunks end at the first line that is not part of
 /// a hunk body (for example a following `diff --git` line). `None` when the text is malformed or has no hunk.
 fn parse(file_patch: &str) -> Option<(&str, Vec<Hunk<'_>>)> {

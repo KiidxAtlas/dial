@@ -45,12 +45,13 @@ pub use run::coordination::{BoardPeer, CoordinationCarry, PeerBoard, PeerMessage
 pub use run::scheduling_replay::{SchedulingReplay, replay_scheduling};
 pub use safety::approval;
 pub use ui::surface::{Decision, NullUi, RequestPhase, Ui};
+#[cfg(any(test, feature = "test-support"))]
+pub use verify::repair_evidence::Tracker as RepairTracker;
 pub use workflow::todo;
 
 use base::helpers::*;
 use memory::selfplay::*;
 use model::backend::*;
-use model::roles::*;
 use run::call_summary::*;
 use run::dispatch::*;
 use run::steering::*;
@@ -189,19 +190,100 @@ pub struct WaitMetrics {
     pub parked_ms: u64,
 }
 
+/// Reviews and hints that may each fire once per user turn. They steer wording and one-time
+/// deferrals only; none is evidence that a check ran or passed.
+#[derive(Default)]
+struct OncePerTurn {
+    /// Early tool guidance must not spend the one corrective completion review.
+    unattended_check_hint_sent: bool,
+    /// Completion already asked for current evidence this turn.
+    unattended_check_noted: bool,
+    /// The check-never-read-the-named-input deferral already fired this turn.
+    unread_input_noted: bool,
+    /// `shell.undo_snapshot` already said this turn that no pre-image could be taken.
+    shell_undo_unavailable_noted: bool,
+    /// `experimental.repro_first` already advised or refused once this turn.
+    repro_first_fired: bool,
+}
+
+/// Effects of this turn that checkpoints cannot observe, and how much of them the last check
+/// covered or the last report disclosed.
+#[derive(Default)]
+struct OutsideEffects {
+    /// At least one tool settled with uncertain effects; never inferred from diagnostic prose.
+    effects_unknown: bool,
+    /// Non-read-only shell attempts outside checkpoint observation.
+    uncheckpointed_shell_commands: u64,
+    disclosed_shell_commands: u64,
+    /// Approval-requiring extension attempts that may have effects outside checkpoint observation.
+    uncheckpointed_extension_calls: u64,
+    disclosed_extension_calls: u64,
+    /// Side-effect epochs covered by the last focused verification pass.
+    checked_shell_commands: u64,
+    checked_extension_calls: u64,
+    uncheckpointed_extension_tools: std::collections::BTreeSet<String>,
+    /// Potentially mutating reproduction attempts. They stale evidence like any shell effect,
+    /// but cannot themselves count as the intervening change that fixes a reproduction.
+    repro_shell_commands: u64,
+}
+
+/// Session `bg` job completions, and which running jobs a completion wait already handled.
+struct BackgroundWaits {
+    /// `bash` job completions not yet delivered to the model; sent once as a transient message
+    /// in the next request (see `pump_subagents`, `run_loop`).
+    notices: Vec<String>,
+    /// Session `bg` jobs an unattended run was already told end with it, so the notice is not repeated.
+    exit_bound_noticed: std::collections::BTreeSet<String>,
+    /// Running `bash` jobs an unattended run already waited on for its bound. No user can steer
+    /// that run, so later completion waits skip them instead of parking until the run deadline.
+    unattended_wait_noticed: std::collections::BTreeSet<String>,
+    /// Attended jobs already handed back for inspection; still block verified completion.
+    attended_wait_noticed: std::collections::BTreeSet<String>,
+    /// Maximum automatic park before asking the model to inspect a running job.
+    max_wait: std::time::Duration,
+    /// Last active background jobs/watches snapshot announced to the model; reset on compaction.
+    last_notice: Option<String>,
+}
+
+impl Default for BackgroundWaits {
+    fn default() -> Self {
+        Self {
+            notices: Vec::new(),
+            exit_bound_noticed: Default::default(),
+            unattended_wait_noticed: Default::default(),
+            attended_wait_noticed: Default::default(),
+            max_wait: run::waiting::BACKGROUND_JOB_WAIT,
+            last_notice: None,
+        }
+    }
+}
+
+/// User direction received while a turn runs, by how far it has been processed.
+#[derive(Default)]
+struct SteeringQueues {
+    /// Live steering the server accepted for the reply in flight; journaled after that reply.
+    accepted_live: Vec<(Value, String)>,
+    pending_tool: Vec<String>,
+    /// Steering prepared while the turn optimizer is on, waiting for the drafter: the main stream
+    /// holds the backend, so it is drafted and journaled at the next step boundary.
+    undrafted: Vec<(Value, String)>,
+}
+
 /// Per-turn bookkeeping for what `todo done` checks at step boundaries.
 #[derive(Default)]
 struct StepChecks {
+    once: OncePerTurn,
+    effects: OutsideEffects,
     /// Last explicit wait in an uninterrupted series of waits.
     last_wait_target: Option<(String, String)>,
     /// Give each ready set one chance to redirect a wait, never a retry loop.
     suggested_work: Vec<String>,
     /// Actual non-bookkeeping tool attempts in this user turn, including failed investigations.
     observations: u64,
-    /// At least one tool settled with uncertain effects; never inferred from diagnostic prose.
-    effects_unknown: bool,
     /// An interrupt between calls closed the batch with explicit results for every pending call.
     interrupted_batch_settled: bool,
+    /// A transient provider failure paused a settled turn. Keep the cause for the terminal receipt.
+    provider_pause: Option<(String, &'static str)>,
     /// Peer/monitor callbacks carry observations from their existing task, not a fresh work request.
     autonomous_continuation: bool,
     /// Slow check commands and the last observed native-edit count; hints never authorize reuse.
@@ -220,19 +302,6 @@ struct StepChecks {
     checked: u64,
     /// Number of checkpointed edits whose bounded diff has been surfaced for review.
     diff_surfaced: u64,
-    /// Non-read-only shell attempts outside checkpoint observation.
-    uncheckpointed_shell_commands: u64,
-    disclosed_shell_commands: u64,
-    /// Approval-requiring extension attempts that may have effects outside checkpoint observation.
-    uncheckpointed_extension_calls: u64,
-    disclosed_extension_calls: u64,
-    /// Side-effect epochs covered by the last focused verification pass.
-    checked_shell_commands: u64,
-    checked_extension_calls: u64,
-    uncheckpointed_extension_tools: std::collections::BTreeSet<String>,
-    /// Potentially mutating reproduction attempts. They stale evidence like any shell effect,
-    /// but cannot themselves count as the intervening change that fixes a reproduction.
-    repro_shell_commands: u64,
     /// Exact configured checks whose most recent run failed; retain them across new edits.
     failed_checks: Vec<verify::verification::FocusedCheck>,
     failed: bool,
@@ -245,53 +314,26 @@ struct StepChecks {
     /// for it. Its process group was stopped when the call returned; an unattended completion is
     /// deferred once so a service the task needs can be restarted under `bg`.
     stopped_shell_job: Option<String>,
-    /// Distinctive numbers and short standalone values printed by `bash` and `eval`, to
-    /// recognize a check that only expects values this turn's own run printed.
-    printed_values: std::collections::BTreeSet<String>,
     /// Failing test names seen in this turn's `bash`, `eval` and `verify` output, so a later check
     /// that excludes one of them is not counted as passing.
     failed_tests: std::collections::BTreeSet<String>,
-    /// The caller-interface deferral already fired this turn.
-    caller_interface_noted: bool,
-    /// The text-picture hint already fired this turn.
-    text_picture_noted: bool,
-    /// The latest `bash` command that wrote to a service or repository through its client
-    /// (`git push`, an HTTP write, a database write). An unattended completion is deferred once
-    /// so test data a check left there can be removed.
-    service_write: Option<String>,
-    /// The service-write deferral already fired this turn.
-    service_write_noted: bool,
-    /// The latest passing shell check whose expected values all came from this turn's own
-    /// output: its revision and those values. An unattended completion is deferred once for it.
-    self_confirming_check: Option<(verify::evidence::Revision, Vec<String>)>,
-    /// Revision where the self-confirming-check deferral last fired, and total deferrals this turn
-    /// (capped so finishing again on the same revision is accepted and loops cannot occur).
-    self_confirming_noted_at: Option<verify::evidence::Revision>,
-    self_confirming_nudges: u8,
-    /// Early tool guidance must not spend the one corrective completion review.
-    unattended_check_hint_sent: bool,
-    /// Mid-turn `check_pending` advisory was already delivered this turn.
-    check_pending_noted: bool,
-    /// Completion already asked for current evidence this turn.
-    unattended_check_noted: bool,
-    /// The request-asks-for-speed deferral already fired this turn.
-    performance_noted: bool,
-    /// The request-asks-for-speed hint was considered for a tool result this turn.
-    speed_hint_noted: bool,
-    /// The request-names-a-reference-tool deferral already fired this turn.
-    reference_tool_noted: bool,
+    /// Failing test names in each focused check's latest output, keyed by command.
+    check_failures: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// Background check results that differ from the previous run, sent with the next request.
+    background_changes: Vec<String>,
     /// Named inputs present before dispatch, with an optional pre-existing record to sample.
     requested_inputs: BTreeMap<String, Option<(PathBuf, std::time::SystemTime, u64)>>,
     /// Named inputs observed through shell or Eval, not caller-file read receipts.
     inspected_inputs: std::collections::BTreeSet<String>,
-    /// The check-never-read-the-named-input deferral already fired this turn.
-    unread_input_noted: bool,
-    /// The original request's explicit constraints have already prompted a final review.
-    request_review_noted: bool,
+    /// Suppress further permission reminders after a prompt or refusal.
+    permission_prompt_closed: bool,
     /// At most one local advisory awaiting a reply; never consulted by verification gates.
     repair_brief: Option<verify::checks::RepairBrief>,
     /// Revision of the latest successful foreground shell check explicitly declared or configured.
     shell_check_passed: Option<verify::evidence::Revision>,
+    /// Declared `check_paths` of that pass and the content of every file it covers. `None` is
+    /// unknown, never unchanged.
+    shell_check_covers: Option<(Vec<String>, verify::inputs::Snapshot)>,
     /// Reason the latest passing foreground `bash check:true` call on a revision did not earn credit.
     shell_check_rejected: Option<(verify::evidence::Revision, &'static str)>,
     /// A foreground validation attempt exited 127. Never itself evidence of a code defect.
@@ -305,6 +347,16 @@ struct StepChecks {
     /// `bash` calls marked `check` that ran to an exit this turn, as `(command, passed, revision)`,
     /// so the turn report lists them beside focused checks.
     shell_check_runs: Vec<(String, bool, verify::evidence::Revision)>,
+    /// The fresh-context review of this turn's computed result.
+    result_review: verify::result_review::ResultReview,
+    /// Passed `bash` checks `verify` can rerun by name. Unlike acceptance helpers they are never
+    /// selected by the completion gate on their own.
+    saved_checks: Vec<verify::verification::FocusedCheck>,
+    /// Check command to its text plus the saved script it ran, as of its latest run. Only commands
+    /// that ran a saved script are listed.
+    checked_scripts: std::collections::BTreeMap<String, String>,
+    /// Absolute paths of inline scripts saved this turn.
+    saved_scripts: Vec<PathBuf>,
     /// Model-authored acceptance helpers, distinct from operator/task-provided checks.
     registered_acceptance: Vec<verify::verification::FocusedCheck>,
     /// Resolved path each attached `write`/`edit` acceptance helper targeted, keyed by command.
@@ -324,21 +376,17 @@ struct StepChecks {
     targets: verify::targets::Targets,
     /// A bash test command failed or a `check` result was `code_failed` this turn.
     reproduced: bool,
-    /// `experimental.repro_first` already advised or refused once this turn.
-    repro_first_fired: bool,
     /// `experimental.outcome_gradient_rounds` error-count history for this turn.
     outcome_gradient: run::outcome_gradient::Gradient,
     /// `experimental.fault_witness` and `experimental.edit_bisection_runs` results this turn.
     counterfactual: verify::counterfactual::State,
-    /// `shell.undo_snapshot` already said this turn that no pre-image could be taken.
-    shell_undo_unavailable_noted: bool,
 }
 impl StepChecks {
     fn revision(&self) -> verify::evidence::Revision {
         [
             self.mutations,
-            self.uncheckpointed_shell_commands,
-            self.uncheckpointed_extension_calls,
+            self.effects.uncheckpointed_shell_commands,
+            self.effects.uncheckpointed_extension_calls,
         ]
     }
     /// Monotonic count of every effect generation in `revision`: a checkpointed edit, an opaque
@@ -348,37 +396,40 @@ impl StepChecks {
     }
     fn fix_revision(&self) -> verify::evidence::Revision {
         let mut revision = self.revision();
-        revision[1] -= self.repro_shell_commands;
+        revision[1] -= self.effects.repro_shell_commands;
         revision
     }
     /// A model-written reproduction may have effects a checkpoint does not observe.
     fn note_repro_run(&mut self) {
-        self.repro_shell_commands += 1;
-        self.uncheckpointed_shell_commands += 1;
-        self.disclosed_shell_commands += 1;
+        self.effects.repro_shell_commands += 1;
+        self.effects.uncheckpointed_shell_commands += 1;
+        self.effects.disclosed_shell_commands += 1;
     }
     fn clean(&self) -> bool {
         self.checks_current() && !self.uncheckpointed_pending()
     }
     fn checks_current(&self) -> bool {
-        (self.checked > 0 || self.checked_shell_commands > 0 || self.checked_extension_calls > 0)
+        (self.checked > 0
+            || self.effects.checked_shell_commands > 0
+            || self.effects.checked_extension_calls > 0)
             && self.checked == self.mutations
             && !self.failed
             && self.failed_checks.is_empty()
-            && self.checked_shell_commands == self.uncheckpointed_shell_commands
-            && self.checked_extension_calls == self.uncheckpointed_extension_calls
+            && self.effects.checked_shell_commands == self.effects.uncheckpointed_shell_commands
+            && self.effects.checked_extension_calls == self.effects.uncheckpointed_extension_calls
     }
     fn record_checked(&mut self) {
         self.checked = self.mutations;
-        self.checked_shell_commands = self.uncheckpointed_shell_commands;
-        self.checked_extension_calls = self.uncheckpointed_extension_calls;
+        self.effects.checked_shell_commands = self.effects.uncheckpointed_shell_commands;
+        self.effects.checked_extension_calls = self.effects.uncheckpointed_extension_calls;
     }
     fn uncheckpointed_pending(&self) -> bool {
-        self.uncheckpointed_shell_commands > self.disclosed_shell_commands
-            || self.uncheckpointed_extension_calls > self.disclosed_extension_calls
+        self.effects.uncheckpointed_shell_commands > self.effects.disclosed_shell_commands
+            || self.effects.uncheckpointed_extension_calls > self.effects.disclosed_extension_calls
     }
     fn has_uncheckpointed_operations(&self) -> bool {
-        self.uncheckpointed_shell_commands > 0 || self.uncheckpointed_extension_calls > 0
+        self.effects.uncheckpointed_shell_commands > 0
+            || self.effects.uncheckpointed_extension_calls > 0
     }
     fn include_failed_checks(
         &mut self,
@@ -415,11 +466,11 @@ impl StepChecks {
             "mutations":self.mutations,
             "checked_mutations":self.checked,
             "diff_surfaced_mutations":self.diff_surfaced,
-            "uncheckpointed_shell_commands":self.uncheckpointed_shell_commands,
-            "disclosed_shell_commands":self.disclosed_shell_commands,
-            "uncheckpointed_extension_calls":self.uncheckpointed_extension_calls,
-            "disclosed_extension_calls":self.disclosed_extension_calls,
-            "uncheckpointed_extension_tools":self.uncheckpointed_extension_tools,
+            "uncheckpointed_shell_commands":self.effects.uncheckpointed_shell_commands,
+            "disclosed_shell_commands":self.effects.disclosed_shell_commands,
+            "uncheckpointed_extension_calls":self.effects.uncheckpointed_extension_calls,
+            "disclosed_extension_calls":self.effects.disclosed_extension_calls,
+            "uncheckpointed_extension_tools":self.effects.uncheckpointed_extension_tools,
             "failed_checks":self.failed_checks.iter().map(|check| &check.name).collect::<Vec<_>>()
         })
     }
@@ -458,18 +509,8 @@ pub struct Agent<'a> {
     workspace: Workspace,
     /// Pluggable tools (web, MCP, LSP, …); empty for hermetic agents.
     ext: Registry,
-    /// `bash` job completions not yet delivered to the model; sent once as a transient message
-    /// in the next request (see `pump_subagents`, `run_loop`).
-    background_notices: Vec<String>,
-    /// Session `bg` jobs an unattended run was already told end with it, so the notice is not repeated.
-    exit_bound_jobs_noticed: std::collections::BTreeSet<String>,
-    /// Running `bash` jobs an unattended run already waited on for its bound. No user can steer
-    /// that run, so later completion waits skip them instead of parking until the run deadline.
-    unattended_wait_noticed: std::collections::BTreeSet<String>,
-    /// Attended jobs already handed back for inspection; still block verified completion.
-    attended_wait_noticed: std::collections::BTreeSet<String>,
-    /// Maximum automatic park before asking the model to inspect a running job.
-    background_job_wait: std::time::Duration,
+    background: BackgroundWaits,
+    steering: SteeringQueues,
     /// Bounded `additional_context` notes from lifecycle hooks, delivered once as transient
     /// notes in the next request (see `queue_hook_context`).
     hook_context: Vec<String>,
@@ -519,6 +560,8 @@ pub struct Agent<'a> {
     /// User-triggered mid-thought steering: cancels active reasoning and retries at minimal effort.
     wrap_up_thinking: Arc<AtomicBool>,
     hermetic: bool,
+    /// Set when this agent is a worker: its assignment, fixed tools and instructions.
+    grant: Option<workers::child::Grant<'a>>,
     /// Overrides the trajectory domain (self-play records as `selfplay:<family>`).
     domain_override: Option<String>,
     trajectory: Option<(i64, String, String)>,
@@ -567,7 +610,7 @@ pub struct Agent<'a> {
     /// Warn-threshold crossing for session spend, armed lazily from the first observed total.
     session_cost_warn: Option<run::turn::cost_warn::Crossing>,
     last_auto_thinking: Option<String>,
-    workflow_metrics: std::cell::RefCell<crate::learn::workflow::Metrics>,
+    workflow_metrics: std::cell::RefCell<crate::learn::measure::Metrics>,
     efficiency_metrics: workflow::efficiency::Metrics,
     session_review: behavior::session_review::Review,
     /// Session-wide count of prompt-prefix resets by cause; see [`Agent::prefix_resets`].
@@ -599,18 +642,10 @@ pub struct Agent<'a> {
     last_vcs_notice: Option<String>,
     /// Local date string embedded in the cached system prompt; checked at turn start for midnight rollover.
     session_date: String,
-    /// Last active background jobs/watches snapshot announced to the model; reset on compaction.
-    last_jobs_notice: Option<String>,
     /// Last active route/runtime-limits snapshot announced to the model; reset on compaction.
     last_route_notice: Option<String>,
     /// Cached capability of the active backend while `self.backend` is borrowed by the turn loop.
     image_input_supported: bool,
-    /// Live steering the server accepted for the reply in flight; journaled after that reply.
-    accepted_live_steering: Vec<(Value, String)>,
-    pending_tool_steering: Vec<String>,
-    /// Steering prepared while the turn optimizer is on, waiting for the drafter: the main stream
-    /// holds the backend, so it is drafted and journaled at the next step boundary.
-    undrafted_steering: Vec<(Value, String)>,
     request_prefix: window::request_prefix::Tracker,
     /// The workspace files as the last turn left them. The next turn's scan reads only the
     /// files that changed since.

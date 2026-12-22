@@ -34,6 +34,43 @@ const OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_STRIKETHROUGH)
     .union(Options::ENABLE_TASKLISTS);
 
+/// Keep a leading-pipe header and its separator together, then admit whole table rows. Even a
+/// single new cell can resize every column. Ask the renderer's parser about candidate lines so
+/// that e.g. shell pipelines inside a code fence keep streaming normally.
+pub(crate) fn streaming_prefix(source: &str) -> &str {
+    let mut lines = source.rsplitn(3, '\n');
+    let last = lines.next().unwrap_or_default();
+    let prev = lines.next().unwrap_or_default();
+    if !last.trim_start().starts_with('|') && !prev.contains('|') {
+        return source;
+    }
+    let line = source.len() - last.len();
+    let before = line.saturating_sub(prev.len() + 1);
+    let separator = prev.trim_start().starts_with('|')
+        && last
+            .trim()
+            .bytes()
+            .all(|c| matches!(c, b'|' | b'-' | b':' | b' ' | b'\t'));
+    let header = if separator { before } else { line };
+    let leading_pipe = source[header..].trim_start().starts_with('|');
+    for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
+        match event {
+            // A lone `|` begins a separate paragraph until the first cell arrives.
+            Event::Start(Tag::Table(_)) if range.end >= line => {
+                // The separator can parse as valid before the final alignment marker arrives.
+                return &source[..if range.start >= before { header } else { line }];
+            }
+            Event::Start(Tag::Paragraph | Tag::Heading { .. })
+                if leading_pipe && range.contains(&header) =>
+            {
+                return &source[..header];
+            }
+            _ => {}
+        }
+    }
+    source
+}
+
 /// Render already-sanitized markdown (`text::sanitize` output) and report the latest *stable cut*
 /// `(offset, rows)`: `clean[..offset]` ends a complete top-level block, renders to exactly the first
 /// `rows` rows, and no amount of appended text can change those rows any more. A cut is only taken

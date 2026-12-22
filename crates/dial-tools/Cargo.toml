@@ -78,6 +78,7 @@ arrow-cast = { workspace = true, optional = true }
 calamine.workspace = true
 plist.workspace = true
 mail-parser.workspace = true
+nnnoiseless.workspace = true
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 cpal = { workspace = true, optional = true }

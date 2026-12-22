@@ -28,18 +28,8 @@ use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver
 use ureq::unversioned::transport::NextTimeout;
 
 mod actions;
-mod attach;
-#[cfg(target_os = "linux")]
-mod bwrap;
-mod capture;
-mod cmux;
-mod discover;
-mod emulation;
-mod external;
-mod init_scripts;
-mod network;
-mod observe;
-mod orphans;
+mod page;
+use page::{capture, emulation, init_scripts, network, observe, orphans};
 mod profile;
 mod requests;
 mod routes;
@@ -49,6 +39,10 @@ pub(crate) use runtime::{
     Update as RuntimeUpdate, UpdateState as RuntimeUpdateState,
     update_state as runtime_update_state,
 };
+mod session;
+#[cfg(target_os = "linux")]
+use session::bwrap;
+use session::{attach, cmux, discover, external};
 mod state;
 mod stealth;
 mod webmcp;

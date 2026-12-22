@@ -1684,14 +1684,14 @@ fn grep_numbered_excerpt_is_small_and_requires_an_unambiguous_default_result() {
     let path = dir.path().join("calc.py");
     let source = format!(
         "def calc():\n{}    return needle()\n",
-        "    n = 1\n".repeat(24)
+        "    n = 1\n".repeat(44)
     );
     fs::write(&path, &source).unwrap();
     let args = json!({"pattern":"needle"});
     let shown = grep(&ws, args.clone());
-    assert!(shown.contains("\n23:    n = 1\n"), "{shown}");
-    assert!(shown.contains("\n26:    return needle()\n"), "{shown}");
-    assert!(!shown.contains("\n22:    n = 1"), "{shown}");
+    assert!(shown.contains("\n43:    n = 1\n"), "{shown}");
+    assert!(shown.contains("\n46:    return needle()\n"), "{shown}");
+    assert!(!shown.contains("\n42:    n = 1"), "{shown}");
 
     fs::write(dir.path().join("single.py"), "x = 1\n").unwrap();
     for options in [
@@ -1716,7 +1716,7 @@ fn grep_numbered_excerpt_is_small_and_requires_an_unambiguous_default_result() {
     assert!(multi.contains("results=2"), "{multi}");
     // Two nearby matches in one file share one merged excerpt.
     assert!(multi.contains("Source excerpts"), "{multi}");
-    assert!(multi.contains("\n28:needle()\n"), "{multi}");
+    assert!(multi.contains("\n48:needle()\n"), "{multi}");
     assert_eq!(grep_source_targets(&ws, &args, &multi), vec!["calc.py"]);
     // Four matching files exceed the small-page excerpt limit.
     for name in ["b.py", "c.py", "d.py"] {
@@ -2295,5 +2295,47 @@ fn grep_auto_context_does_not_replay_skipped_matches_on_numeric_cursor() {
         !res.text.contains("needle_one"),
         "numeric cursor skip must not be replayed by auto-context: {}",
         res.text
+    );
+}
+
+#[test]
+fn grep_unique_file_returns_enclosing_declaration_with_edit_witness() {
+    let (dir, ws) = workspace();
+    let mut body = String::from("fn calculate_backoff(attempt: u32) -> u64 {\n");
+    for i in 1..=10 {
+        body.push_str(&format!("    let step_{i} = attempt as u64 + {i};\n"));
+    }
+    body.push_str("    let needle_backoff = step_10 * 2;\n");
+    for i in 11..=20 {
+        body.push_str(&format!("    let step_{i} = step_10 + {i};\n"));
+    }
+    body.push_str("    needle_backoff + step_20\n}\n");
+    fs::write(dir.path().join("retry.rs"), &body).unwrap();
+
+    let shown = grep(&ws, json!({"pattern": "needle_backoff"}));
+    assert!(
+        shown.contains("1:fn calculate_backoff(attempt: u32) -> u64 {"),
+        "unique-file grep should enclose a 24-line declaration: {shown}"
+    );
+    assert!(
+        shown.contains("23:    needle_backoff + step_20"),
+        "unique-file grep should include the closing body of the declaration: {shown}"
+    );
+    let tag = crate::tools::edit::hashline::tag_of(&body);
+    let edited = crate::tools::edit::hashline::edit(
+        &ws,
+        &format!("[retry.rs#{tag}]\nPUT 23.=23:\n+    step_20.min(30_000)\n"),
+    );
+    assert!(
+        edited.is_ok(),
+        "enclosing declaration excerpt must carry valid edit authority: {edited:?}"
+    );
+
+    // Multi-file matches keep the tighter window rather than expanding every file's declaration.
+    fs::write(dir.path().join("retry_alt.rs"), &body).unwrap();
+    let multi = grep(&ws, json!({"pattern": "needle_backoff"}));
+    assert!(
+        !multi.contains("1:fn calculate_backoff(attempt: u32) -> u64 {"),
+        "multi-file grep should stay on the tighter window: {multi}"
     );
 }

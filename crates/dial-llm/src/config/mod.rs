@@ -1,47 +1,29 @@
 //! Configuration loading, layering and validation; the shared data types live in [`types`].
 
-pub mod adaptive;
-pub mod agent_defs;
-pub mod ask;
-pub mod cache;
-pub mod checkpoint;
-pub mod collab;
-pub mod compaction;
-pub mod coordination;
-pub mod embeddings;
-pub mod hooks;
-pub mod image;
-pub mod isolation;
+mod model_sections;
+pub use model_sections::{
+    adaptive, embeddings, image, preparation, selection, session_models, thinking, vision, voice,
+    weights,
+};
+mod runtime_sections;
+pub use runtime_sections::{
+    cache, checkpoint, compaction, hooks, isolation, memory_backend, reliability, secrets,
+    snapcompact, telemetry, tools, working_modes,
+};
+mod workflow_sections;
+pub use workflow_sections::{
+    agent_defs, ask, collab, coordination, message_routing, share, solve, stats, steering,
+    subagents, task,
+};
 pub mod laya;
-pub mod memory_backend;
-pub mod message_routing;
 pub mod omni;
 pub mod paths;
-pub mod preparation;
-pub mod reliability;
 pub mod replay;
 pub mod schema;
-pub mod secrets;
-pub mod selection;
-pub mod session_models;
 pub mod settings;
 pub mod settings_store;
-pub mod share;
-pub mod snapcompact;
-pub mod solve;
-pub mod stats;
-pub mod steering;
-pub mod subagents;
-pub mod task;
-pub mod telemetry;
-pub mod thinking;
-pub mod tools;
 pub mod types;
 mod validate;
-pub mod vision;
-pub mod voice;
-pub mod weights;
-pub mod working_modes;
 
 use crate::config::paths::Layout;
 use anyhow::{Context, Result, ensure};
@@ -274,7 +256,7 @@ pub fn migrate_edit_configuration(table: &mut toml::Table) -> bool {
 /// skill install scripts, the browser relay, the automatic reliability check, the runtime
 /// extension plugins (`[extensions]`), the reasoning guard (`[reasoning_guard]` plus
 /// `assistance.local.reasoning_share`/`time_budget`), the retired `[laya]` table and preset keys,
-/// the unused `[mcp_settings]` table, unused DAP `launch_defaults`/`attach_defaults`, and unused
+/// `verification.explicit_checks_only` (now the only behavior), the unused `[mcp_settings]` table, unused DAP `launch_defaults`/`attach_defaults`, and unused
 /// `bash_interceptor.patterns[].allowSubcommands`. The retired `mnemopi` backend is translated to `semantic`,
 /// its successor, rather than dropped. Settings for the removed Google Antigravity and Google
 /// Gemini CLI providers are dropped too (see [`drop_removed_providers`]). Unrelated values are
@@ -304,6 +286,9 @@ pub fn migrate_removed_settings(table: &mut toml::Table) -> bool {
     changed |= table.remove("extensions").is_some();
     changed |= table.remove("mcp_settings").is_some();
     changed |= table.remove("laya").is_some();
+    if let Some(verification) = table_mut(table, "verification") {
+        changed |= verification.remove("explicit_checks_only").is_some();
+    }
     if let Some(dap) = table_mut(table, "dap") {
         for (_, adapter) in dap.iter_mut() {
             if let Some(adapter) = adapter.as_table_mut() {
@@ -357,6 +342,10 @@ pub fn migrate_removed_settings(table: &mut toml::Table) -> bool {
     }
     if let Some(reliability) = table_mut(table, "reliability") {
         changed |= reliability.remove("auto_check").is_some();
+    }
+    if let Some(edit) = table_mut(table, "edit") {
+        // Recovered only the removed `sloppy` grammar.
+        changed |= edit.remove("recover_inline_edits").is_some();
     }
     // The reasoning guard and the local settings that only fed it were removed.
     changed |= table.remove("reasoning_guard").is_some();
@@ -2094,34 +2083,45 @@ pub(crate) fn spec_serves(
 }
 
 #[cfg(test)]
+#[path = "tests/harness_pin_tests.rs"]
 mod harness_pin_tests;
 
 #[cfg(test)]
+#[path = "tests/teach_tests.rs"]
 mod teach_tests;
 
 #[cfg(test)]
+#[path = "tests/chatgpt_tests.rs"]
 mod chatgpt_tests;
 
 #[cfg(test)]
+#[path = "tests/memory_migration_tests.rs"]
 mod memory_migration_tests;
 
 #[cfg(test)]
+#[path = "tests/kernel_integration_tests.rs"]
 mod kernel_integration_tests;
 
 #[cfg(test)]
+#[path = "tests/tier_precedence_tests.rs"]
 mod tier_precedence_tests;
 
 #[cfg(test)]
+#[path = "tests/hook_layer_tests.rs"]
 mod hook_layer_tests;
 
 #[cfg(test)]
+#[path = "tests/model_role_tests.rs"]
 mod model_role_tests;
 
 #[cfg(test)]
+#[path = "tests/requirement_tests.rs"]
 mod requirement_tests;
 
 #[cfg(test)]
+#[path = "tests/budget_revert_tests.rs"]
 mod budget_revert_tests;
 
 #[cfg(test)]
+#[path = "tests/timeout_tests.rs"]
 mod timeout_tests;

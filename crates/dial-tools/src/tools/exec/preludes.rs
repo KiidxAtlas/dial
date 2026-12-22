@@ -210,6 +210,9 @@ pub(crate) fn bridge_reply(
                     }
                 }
             }
+            if let Some(detail) = super::eval::check_observation(request) {
+                check["observation"] = detail;
+            }
             display.checks.lock().push(check);
             Some(Ok(json!({"text":name,"data":null,"is_error":!passed})))
         }

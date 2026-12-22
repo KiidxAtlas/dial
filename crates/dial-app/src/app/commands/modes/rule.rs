@@ -2,7 +2,7 @@
 //! and save it to the project or user rules directory.
 
 use crate::agent::Agent;
-use crate::agent::modes::rule_author::{Candidate, Evaluation, MAX_ATTEMPTS, build_prompt};
+use crate::agent::modes::rule_author::Evaluation;
 use crate::app::{App, Shell, Step};
 use crate::ui::input::read;
 use crate::ui::{text, theme::Tok};
@@ -25,91 +25,32 @@ pub(super) fn run(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, args: &st
         return Ok(Step::Done);
     }
 
-    let mut feedback = String::new();
-    let mut previous: Option<Candidate> = None;
-    'request: loop {
-        let mut matched: Option<Candidate> = None;
-        let mut unmatched: Option<Candidate> = None;
-        for attempt in 1..=MAX_ATTEMPTS {
-            let previous_json = previous.as_ref().map(|c| c.json.as_str());
-            let prompt = build_prompt(complaint, &feedback, previous_json);
-            let reply = match agent.rule_generate(&prompt) {
-                Ok(reply) => reply,
-                Err(error) => {
-                    shell.note(TITLE, format!("{error:#}"));
-                    return Ok(Step::Done);
-                }
-            };
-            match agent.rule_evaluate(&reply) {
-                Evaluation::Invalid(reason) => {
-                    feedback.push_str(&format!(
-                        "Attempt {attempt} failed: invalid rule ({reason})\n"
-                    ));
-                }
-                Evaluation::Unmatched(candidate) => {
-                    feedback.push_str(&format!(
-                        "Attempt {attempt} failed validation: the candidate did not match any assistant output in this conversation.\nFailed candidate:\n{}\n",
-                        candidate.json
-                    ));
-                    unmatched = Some(candidate);
-                }
-                Evaluation::Matched(candidate) => {
-                    matched = Some(candidate);
-                    break;
-                }
+    let mut amendment = None;
+    loop {
+        let (candidate, matched) = match agent.rule_draft(complaint, amendment) {
+            Ok(Evaluation::Matched(candidate)) => (candidate, true),
+            Ok(Evaluation::Unmatched(candidate)) => (candidate, false),
+            Ok(Evaluation::Invalid(reason)) => {
+                shell.note(TITLE, reason);
+                return Ok(Step::Done);
             }
-        }
-
-        let candidate = match (matched, unmatched) {
-            (Some(candidate), _) => candidate,
-            (None, Some(candidate)) => {
-                match shell.ask(
-                    "Validation",
-                    "Couldn't confirm this rule matches the conversation. Save anyway?",
-                    &[("Save anyway", 'y'), ("Amend", 'a'), ("Cancel", 'c')],
-                ) {
-                    Some(0) => candidate,
-                    Some(1) => {
-                        let Some(amendment) = read_amendment(shell, "Amend stream rule") else {
-                            return Ok(Step::Done);
-                        };
-                        feedback =
-                            format!("User requested this amendment before saving:\n{amendment}\n");
-                        previous = Some(candidate);
-                        continue 'request;
-                    }
-                    _ => return Ok(Step::Done),
-                }
-            }
-            (None, None) => {
-                shell.note(TITLE, "The model did not return a valid stream rule.");
+            Err(error) => {
+                shell.note(TITLE, format!("{error:#}"));
                 return Ok(Step::Done);
             }
         };
-
-        let (global, amendment) = match shell.ask(
-            "Save stream rule where?",
-            &candidate.name,
-            &[
-                ("This project (.dial/rules)", 'p'),
-                ("Global — all projects", 'g'),
-                ("Amend stream rule", 'a'),
-                ("Cancel", 'c'),
-            ],
-        ) {
-            Some(CHOICE_PROJECT) => (false, None),
-            Some(CHOICE_GLOBAL) => (true, None),
-            Some(CHOICE_AMEND) => match read_amendment(shell, "Amend stream rule") {
-                Some(text) => (false, Some(text)),
-                None => return Ok(Step::Done),
-            },
+        let global = match save_choice(shell, &candidate.name, matched) {
+            Some(CHOICE_PROJECT) => false,
+            Some(CHOICE_GLOBAL) => true,
+            Some(CHOICE_AMEND) => {
+                let Some(text) = read_amendment(shell, "Amend stream rule") else {
+                    return Ok(Step::Done);
+                };
+                amendment = Some((candidate, text));
+                continue;
+            }
             _ => return Ok(Step::Done),
         };
-        if let Some(amendment) = amendment {
-            feedback = format!("User requested this amendment before saving:\n{amendment}\n");
-            previous = Some(candidate);
-            continue 'request;
-        }
 
         let target = agent.rule_target(&candidate.name, global)?;
         let overwrite = if target.exists() {
@@ -145,6 +86,30 @@ pub(super) fn run(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, args: &st
         }
         return Ok(Step::Done);
     }
+}
+
+fn save_choice(shell: &mut Shell, name: &str, matched: bool) -> Option<usize> {
+    if !matched {
+        match shell.ask(
+            "Validation",
+            "Couldn't confirm this rule matches the conversation. Save anyway?",
+            &[("Save anyway", 'y'), ("Amend", 'a'), ("Cancel", 'c')],
+        ) {
+            Some(0) => {}
+            Some(1) => return Some(CHOICE_AMEND),
+            _ => return None,
+        }
+    }
+    shell.ask(
+        "Save stream rule where?",
+        name,
+        &[
+            ("This project (.dial/rules)", 'p'),
+            ("Global — all projects", 'g'),
+            ("Amend stream rule", 'a'),
+            ("Cancel", 'c'),
+        ],
+    )
 }
 
 /// Single-line editor for amendment text. Enter submits, Esc or Ctrl-C cancels.

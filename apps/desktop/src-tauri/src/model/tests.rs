@@ -334,6 +334,36 @@ fn request_progress_clears_on_inference_boundaries() {
 }
 
 #[test]
+fn usage_keeps_phase_rates_separate_across_completion_and_attempt_boundaries() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    requested(&mut model, prompt("hello", 0), 9);
+    let progress = |p: Value| event(json!({"event":"model_progress","request_id":9,"progress":p}));
+    model.apply(progress(
+        json!({"phase":"processing","tokens_per_second":400,"cached_tokens":30}),
+    ));
+    model.apply(progress(json!({"phase":"generating","output_tokens":1})));
+    assert_eq!(model.last_inference.unwrap().tokens_per_second, None);
+    model.apply(event(json!({"event":"inference_done","request_id":9})));
+    model.apply(event(json!({
+        "event":"usage", "request_id":9, "output_tokens":20, "seconds":2.0,
+        "first_output_ms":500, "load_secs":0.1, "prefill_tokens_per_second":350,
+        "decode_tokens_per_second":25, "request_tokens_per_second":10
+    })));
+    let last = serde_json::to_value(model.last_inference).unwrap();
+    assert_eq!(last["rateSource"], "native");
+    assert_eq!(last["tokensPerSecond"], 25.0);
+    assert_eq!(last["requestTokensPerSecond"], 10.0);
+    assert_eq!(last["prefillTokensPerSecond"], 350.0);
+    assert_eq!(last["cachedTokens"], 30);
+    assert_eq!(last["firstOutputMs"], 500);
+    assert_eq!(last["requestSecs"], 2.0);
+    assert_eq!(last["loadSecs"], 0.1);
+    model.apply(progress(Value::Null));
+    assert!(model.last_inference.is_none());
+}
+
+#[test]
 fn cloud_usage_and_cached_usage_populate_last_inference_for_cache_badge() {
     let mut model = Model::starting();
     model.apply(Update::Connected(Box::new(ready("s1"))));
@@ -352,6 +382,7 @@ fn cloud_usage_and_cached_usage_populate_last_inference_for_cache_badge() {
     assert_eq!(last["cachedTokens"], 8500);
     assert_eq!(last["outputTokens"], 200);
     assert_eq!(last["tokensPerSecond"], 50.0);
+    assert_eq!(last["rateSource"], "request");
 }
 
 #[test]
@@ -1577,16 +1608,26 @@ fn approval_scope_follows_the_pending_request_across_live_events_and_recovery() 
     let mut model = Model::starting();
     model.apply(Update::Connected(Box::new(ready("s1"))));
     let mut frame = json!({"event":"approval", "approval_id":"a1", "tool":"bash", "summary":"git push", "seq":2,
-        "approval_preview":{"session":null,"project":null,"unavailableReason":"One-time only"}});
+        "approval_preview":{"session":null,"project":null,"unavailableReason":"One-time only"},
+        "operation":{"state":"waiting","reason":"approval_required","available_actions":["approve_once","deny","cancel"]}});
     model.apply(event(frame.clone()));
     assert_eq!(
         model.approval_previews["a1"].unavailable_reason.as_deref(),
         Some("One-time only")
     );
+    assert_eq!(
+        model.approval_operations["a1"].state,
+        dial_core::runtime::operation::OperationState::Waiting
+    );
+    assert_eq!(
+        model.approval_operations["a1"].reason,
+        Some(dial_core::runtime::operation::WaitingReason::ApprovalRequired)
+    );
     model.apply(event(
         json!({"event":"approval_resolved", "approval_id":"a1", "seq":3}),
     ));
     assert!(model.approval_previews.is_empty());
+    assert!(model.approval_operations.is_empty());
 
     frame["approval_id"] = json!("a2");
     frame["summary"] = json!("cargo test");
@@ -1606,6 +1647,28 @@ fn approval_scope_follows_the_pending_request_across_live_events_and_recovery() 
         model.approval_previews["a2"].project.as_deref(),
         Some("Project scope")
     );
+    assert_eq!(
+        model.approval_operations["a2"].available_actions,
+        vec![
+            dial_core::runtime::operation::OperationAction::ApproveOnce,
+            dial_core::runtime::operation::OperationAction::Deny,
+            dial_core::runtime::operation::OperationAction::Cancel,
+        ]
+    );
+    model.apply(event(json!({
+        "event": "question",
+        "seq": 5,
+        "request": {"question_id": "q1", "questions": [{"id": "a", "question": "Proceed?"}]},
+        "operation": {"state": "waiting", "reason": "user_input_required", "available_actions": ["reply", "cancel"]}
+    })));
+    assert_eq!(
+        model.question_operation.as_ref().and_then(|op| op.reason),
+        Some(dial_core::runtime::operation::WaitingReason::UserInputRequired)
+    );
+    model.apply(event(
+        json!({"event": "question_closed", "question_id": "q1", "seq": 6}),
+    ));
+    assert_eq!(model.question_operation, None);
     assert_eq!(
         model.conversation.pending_approvals()[0]
             .request

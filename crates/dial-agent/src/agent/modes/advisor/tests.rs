@@ -47,11 +47,6 @@ fn evidence_is_bounded_and_keeps_recent_results() {
 }
 
 #[test]
-fn advisor_flag_is_launch_scoped_and_off_by_default() {
-    assert!(!crate::agent::modes::cli::Launch::default().advisor);
-}
-
-#[test]
 fn selective_review_matches_thresholds_and_path_components() {
     use crate::config::types::IndependentReviewConfig;
     let mut config = IndependentReviewConfig::default();
@@ -211,11 +206,6 @@ fn round_evidence_is_bounded_and_consumed_per_review() {
 }
 
 #[test]
-fn completion_only_launch_is_off_by_default() {
-    assert!(!crate::agent::modes::cli::Launch::default().advisor_completion_only);
-}
-
-#[test]
 fn content_free_coach_notes_neither_block_nor_reach_the_model() {
     let mut state = CoachTurn::default();
     for filler in ["Stop.", "  LOOKS good! ", "No issues; continue.", "..."] {
@@ -308,7 +298,7 @@ fn completion_review_receives_reconciliation_without_promoting_claims() {
 #[test]
 fn default_completion_review_never_starts_an_independent_self_review() {
     with_agent("", |agent| {
-        agent.step_checks.uncheckpointed_shell_commands = 1;
+        agent.step_checks.effects.uncheckpointed_shell_commands = 1;
         agent.step_checks.evidence.observe(
             "validate-artifact",
             "observed-check",

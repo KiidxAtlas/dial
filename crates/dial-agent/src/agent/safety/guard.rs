@@ -551,95 +551,6 @@ impl RecurringCall {
 #[cfg(test)]
 mod repeated_tool_call_tests;
 
-/// Repeated narration can disguise a loop even when the model varies its calls.
-/// This is feedback, not a stop condition: repeated wording alone does not prove
-/// the tools failed to make progress. Result/failure guards enforce those stops.
-#[derive(Default)]
-pub(in crate::agent) struct NarrationGuard {
-    seen: std::collections::VecDeque<(u64, u32)>,
-    promises: std::collections::HashMap<&'static str, u32>,
-}
-
-impl NarrationGuard {
-    pub fn observe(&mut self, reply: &Reply) -> Option<String> {
-        let lower = reply
-            .text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_ascii_lowercase();
-        let promise = ["i'll", "i will", "next", "now", "going to"]
-            .iter()
-            .any(|marker| {
-                lower.starts_with(&format!("{marker} ")) || lower.contains(&format!(" {marker} "))
-            });
-        if promise && !reply.tool_calls.is_empty() {
-            let words: Vec<_> = lower.split(|c: char| !c.is_alphabetic()).collect();
-            let category = if ["verify", "verification", "check", "test"]
-                .iter()
-                .any(|word| words.contains(word))
-            {
-                Some("verification")
-            } else if ["inspect", "read", "search"]
-                .iter()
-                .any(|word| words.contains(word))
-            {
-                Some("inspection")
-            } else {
-                None
-            };
-            if let Some(category) = category
-                && !promise_fulfilled_by_calls(category, &reply.tool_calls)
-            {
-                let count = self.promises.entry(category).or_default();
-                *count = count.saturating_add(1);
-                if *count >= 3 && (*count).is_multiple_of(3) {
-                    return Some(format!(
-                        "<dial-notice kind=\"repeated_promise\">\nAnnounced {category} {count} times without doing it. Make that call or name the blocker.\n</dial-notice>"
-                    ));
-                }
-            }
-        }
-        use std::hash::{Hash, Hasher};
-        let text = reply.text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if reply.tool_calls.is_empty() || text.len() < 64 {
-            return None;
-        }
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        text.hash(&mut hash);
-        let key = hash.finish();
-        if let Some((_, count)) = self.seen.iter_mut().find(|(seen, _)| *seen == key) {
-            *count = count.saturating_add(1);
-            return (*count >= 3 && (*count).is_multiple_of(3)).then(|| format!("<dial-notice kind=\"repeated_explanation\">\nSame explanation {count} times. Use prior evidence, take a different step or name the blocker. If repeating a call, say what changed or what it tests.\n</dial-notice>"));
-        }
-        if self.seen.len() == 32 {
-            self.seen.pop_front();
-        }
-        self.seen.push_back((key, 1));
-        None
-    }
-
-    pub fn progress(&mut self) {
-        self.seen.clear();
-        self.promises.clear();
-    }
-}
-
-/// Whether the reply's own tool calls match the action it just announced, so announcing an
-/// inspection while reading files or announcing verification while running checks does not count
-/// as an unfulfilled promise.
-fn promise_fulfilled_by_calls(category: &str, calls: &[ToolCall]) -> bool {
-    match category {
-        "verification" => calls
-            .iter()
-            .any(|call| matches!(call.name.as_str(), "verify" | "bash" | "eval")),
-        "inspection" => calls
-            .iter()
-            .any(crate::agent::behavior::research::is_observation),
-        _ => false,
-    }
-}
-
 /// A tool call that failed this many times with identical arguments earns a warning.
 const REPEAT_LIMIT: u32 = 3;
 const FAILURE_LIMIT: u32 = 4;
@@ -1262,8 +1173,6 @@ fn only_sets_shell_state(head: &str) -> bool {
 /// Successful edits to one file, with no passing check in between, before the model is asked to
 /// reconsider its approach. The note repeats at each further multiple.
 const EDIT_CHURN_WARN: u32 = 3;
-/// One advisory after two redundant observations of the same discrepancy.
-const PROBE_WARN: u8 = 3;
 const LARGE_REWRITE_BYTES: usize = 4096;
 
 /// Many small variations of one fix to the same file (a "doom loop"). Each edit is a novel

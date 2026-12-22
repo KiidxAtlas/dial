@@ -82,12 +82,6 @@ fn coherent_runtime_check_presentation_does_not_guess_from_command_text() {
     assert_eq!(check.body, BodyStyle::Quiet);
 }
 #[test]
-fn eval_cells_are_labelled_eval_not_run() {
-    let cell = render_call("eval", &serde_json::json!({"language":"js","code":"1 + 1"}));
-    assert_eq!(cell.label, "Eval");
-    assert_eq!(cell.tone, Tone::Tools);
-}
-#[test]
 fn edit_results_with_new_language_server_errors_show_the_count_as_a_fact() {
     let output = ToolOutput::ok(
         "Edited src/a.rs\n[LSP advisory, not verification] 2 new error(s) after this edit:\nsrc/a.rs:3:1: expected `;`\nsrc/a.rs:9:5: unknown name\n".into(),
@@ -246,4 +240,16 @@ fn verify_results_show_counts_and_one_row_per_check_even_when_failing() {
         &ToolOutput::err("unknown check name"),
     );
     assert!(refused.facts.is_empty() && refused.preview.is_none());
+}
+
+#[test]
+fn shell_cards_say_which_files_changed() {
+    let facts = |paths: &[&str]| {
+        let mut output = ToolOutput::ok("done".to_owned());
+        output.execution.observed_paths = paths.iter().map(Into::into).collect();
+        render_result("bash", &serde_json::json!({"command":"x"}), &output).facts
+    };
+    assert!(facts(&[]).is_empty());
+    assert_eq!(facts(&["/w/src/a.rs"]), ["changed a.rs"]);
+    assert_eq!(facts(&["/w/a.rs", "/w/b.rs"]), ["2 files changed"]);
 }

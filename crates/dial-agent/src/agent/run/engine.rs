@@ -78,6 +78,7 @@ pub(in crate::agent) struct Settlement<'a> {
     pub check_failed: bool,
     pub task_changed: bool,
     pub disable_probe_advice: bool,
+    pub eval_language: crate::config::tools::eval::EvalLanguage,
     /// The controller refused the call against the offered contract before executing it.
     pub contract_failed: bool,
     pub tool: Option<&'a dyn crate::tools::integrations::ext::Tool>,
@@ -91,6 +92,7 @@ pub(in crate::agent) struct Engine {
     barriers: retry_barriers::RetryBarriers,
     repeats: guard::RepeatGuard,
     investigation: investigation::InvestigationGuard,
+    installs: crate::agent::behavior::failure_guidance::InstallAttempts,
     probes: guard::ProbeGuard,
     returned_reads: investigation::ReturnedReads,
     research: crate::agent::behavior::research::Research,
@@ -113,7 +115,6 @@ pub(in crate::agent) struct Engine {
     convergence_notice: Option<String>,
     authored_paths: std::collections::BTreeSet<std::path::PathBuf>,
     observed_verdict: Option<String>,
-    pub narration: guard::NarrationGuard,
     pub recovery: turn_recovery::Recovery,
     uncertain: bool,
     /// Committed-content history and refused loop calls; deliberately not cleared by successful
@@ -156,7 +157,6 @@ pub(in crate::agent) enum RoundProgress {
 #[serde(rename_all = "snake_case")]
 pub(in crate::agent) enum RecoveryTransition {
     Steering,
-    Coordination,
     AutomaticContinue,
     DirectedContinue,
 }
@@ -472,12 +472,11 @@ impl Engine {
     pub fn transition(&mut self, reason: RecoveryTransition) {
         self.probes.clear();
         match reason {
-            RecoveryTransition::Steering | RecoveryTransition::Coordination => {
+            RecoveryTransition::Steering => {
                 self.reset_execution_guards_preserving_uncertainty();
             }
             RecoveryTransition::AutomaticContinue | RecoveryTransition::DirectedContinue => {
                 // A retry changes the approach, not the evidence or committed-content history.
-                self.narration = Default::default();
                 self.recovery.reset();
             }
         }
@@ -573,6 +572,7 @@ impl Engine {
             check_failed,
             task_changed,
             disable_probe_advice,
+            eval_language,
             contract_failed,
             tool,
         } = settlement;
@@ -684,9 +684,6 @@ impl Engine {
                 Some("done" | "block")
             );
         self.research.observe(call, output, mutated || resolved);
-        if mutated || resolved {
-            self.narration.progress();
-        }
         self.checkpoint.progress(
             call,
             !output.is_error && !check_failed,
@@ -731,7 +728,10 @@ impl Engine {
             let eval = (call.name == "eval"
                 && matches!(call.arguments["action"].as_str(), None | Some("eval")))
             .then(|| {
-                let namespace = match call.arguments["language"].as_str().unwrap_or("js") {
+                let namespace = match call.arguments["language"]
+                    .as_str()
+                    .unwrap_or(eval_language.tag())
+                {
                     "js" => Some(crate::runtime::execution::EvalNamespace::JavaScript),
                     "py" => Some(crate::runtime::execution::EvalNamespace::Python),
                     _ => None,
@@ -807,9 +807,9 @@ impl Engine {
         // An identical re-read is answered with a pointer as its replacement body. The output keeps
         // the real result, so artifacts and evidence still describe what the tool returned, and the
         // pointer is never recorded as an observation of its own.
-        let pointer =
-            self.returned_reads
-                .pointer(call, &output.text, output.is_error, holds_result);
+        let pointer = self
+            .returned_reads
+            .settle_output(call, output, holds_result);
         let duplicate = pointer.or(duplicate);
         let shell_check = crate::agent::memory::selfplay::is_check_call(call);
         let successful = status == crate::runtime::execution::ToolStatus::Ok
@@ -930,7 +930,7 @@ impl Engine {
             self.evidence_this_round = true;
         }
         // Advisory only, after progress accounting: never replace results, withhold calls,
-        // manufacture progress or change the retry budget based on a probe heuristic.
+        // manufacture progress or change the retry budget based on this notice.
         let advice = if disable_probe_advice
             || resolved
             || captured
@@ -947,6 +947,9 @@ impl Engine {
             && repeat.is_none()
         {
             output.text.push_str(advice);
+        }
+        if !contract_failed && let Some(hint) = self.installs.observe(call, output) {
+            output.text.push_str(&hint);
         }
         // Keep duplicate accounting and retry barriers even when coaching would be larger
         // than a successful read's model-visible source, including compact file handles.
@@ -1003,8 +1006,8 @@ fn inaccessible_read_targets(workspace: &Workspace, call: &ToolCall, text: &str)
         let mut candidate = path;
         loop {
             if let Err(error) = workspace.resolve(candidate)
-                && (error.contains("outside the workspace; call `ask` action=directory")
-                    || error.contains("enters protected Dial storage"))
+                && (error.contains(Workspace::OUTSIDE_WORKSPACE_ASK_HINT)
+                    || error.contains(Workspace::PROTECTED_STORAGE_REFUSAL))
                 && text.contains(&error)
             {
                 targets.push(candidate.to_owned());

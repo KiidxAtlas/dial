@@ -482,12 +482,5 @@ fn decode_entities(text: &str) -> String {
 }
 
 fn clip_utf8(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
+    dial_core::text::truncate_bytes(text, max).to_owned()
 }

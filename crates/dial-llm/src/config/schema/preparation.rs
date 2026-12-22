@@ -2,7 +2,22 @@
 use super::*;
 pub(super) static DECLARATIONS: &[SettingDef] = &[
     field!(
-        "preparation.local_prefix",
+        preparation.local_preload,
+        EX,
+        "Preparation",
+        "Preload local model",
+        "Before the first turn, start the installed Dial-managed model while idle. No model downloads or project text. Local prefix warming supersedes this setting.",
+        Kind::Bool,
+    ),
+    field!(
+        preparation.local_idle_secs,
+        EX,
+        "Preparation",
+        "Local model idle seconds",
+        "Unload idle Dial-managed model servers after this many seconds. Zero disables timed eviction, not handoff to queued work.",
+        numeric!(Int, 0..=86400, step = 1),
+    ),
+    field!(
         preparation.local_prefix,
         EX,
         "Preparation",
@@ -11,7 +26,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "preparation.lsp_paths",
         preparation.lsp_paths,
         EX,
         "Preparation",
@@ -20,7 +34,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::StringList,
     ),
     field!(
-        "preparation.cargo_check",
         preparation.cargo_check,
         EX,
         "Preparation",
@@ -29,16 +42,11 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "preparation.timeout_secs",
         preparation.timeout_secs,
         EX,
         "Preparation",
         "Preparation deadline",
         "Maximum seconds per startup preparation action. New foreground input cancels preparation.",
-        Kind::Int {
-            min: 1,
-            max: 300,
-            step: 1
-        },
+        numeric!(Int, 1..=300, step = 1),
     ),
 ];

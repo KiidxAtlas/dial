@@ -682,7 +682,6 @@ pub(crate) fn remaining_timeout(end: Option<Instant>) -> Result<Duration, String
         }
     }
 }
-#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }

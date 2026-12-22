@@ -5,23 +5,17 @@ impl Agent<'_> {
     pub(super) fn admit_tool_round(
         &mut self,
         context: &mut StepContext<'_, '_>,
-        received: ReceivedReply,
+        engine: &mut crate::agent::run::engine::Engine,
+        mut reply: llm::Reply,
+        mut sent: SentRequest,
     ) -> Result<Phase<Round>> {
         let StepContext {
-            turn,
-            engine,
-            backend,
-            ui,
-            ..
+            turn, backend, ui, ..
         } = context;
         let turn = &mut **turn;
-        let engine = &mut **engine;
         let backend = &mut **backend;
         let ui = &mut **ui;
-        let ReceivedReply {
-            mut reply,
-            mut sent,
-        } = received;
+        turn.stall_continues = 0;
         // A provider can emit calls even when the request carried no schemas.
         if self.turn_no_tools {
             return self
@@ -30,6 +24,33 @@ impl Agent<'_> {
                     "The model requested tools, but tools are disabled for this turn.".into(),
                     sent.step + 1,
                 )
+                .map(crate::agent::run::engine::Tick::Finished)
+                .map(ControlFlow::Break);
+        }
+        // Checked before repair and guidance, which would spend another request on calls that cannot run.
+        if turn.final_step {
+            // The wrap-up step answers; tools it still asks for would outlive the step limit.
+            self.record(
+                sent.step,
+                "final_step_tools_withheld",
+                json!({"calls":reply.tool_calls.len()}),
+            )?;
+            let mut text = reply.text.trim().to_owned();
+            if text.is_empty()
+                && let Some(findings) = self.worker_findings()
+            {
+                text = findings;
+            }
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&format!(
+                "The {} tool call(s) requested on the final step were not executed.\n\n{}",
+                reply.tool_calls.len(),
+                super::super::step_limit_reason(turn.budget.limit())
+            ));
+            return self
+                .stop_turn(ui, text, sent.step + 1)
                 .map(crate::agent::run::engine::Tick::Finished)
                 .map(ControlFlow::Break);
         }
@@ -203,6 +224,20 @@ impl Agent<'_> {
                     );
                     continue;
                 }
+                if self.grant.is_some()
+                    && matches!(call.name.as_str(), "edit" | "write")
+                    && let Some(option) = crate::agent::verify::verify_tool::check_option(call)
+                {
+                    argument_errors.insert(
+                        index,
+                        format!(
+                            "{} {option} requires the foreground controller's test runner; no mutation was executed. Workers can run their scoped tests through bash.",
+                            call.name
+                        )
+                        .into(),
+                    );
+                    continue;
+                }
                 if let Err(error) =
                     crate::agent::window::file_handles::expand(&self.workspace, call)
                 {
@@ -267,27 +302,6 @@ impl Agent<'_> {
         }
         if let (Some(warm), Some(sent)) = (&self.cache_warm, &sent.warm_request) {
             warm.settled(sent, &reply, &self.usage_scope);
-        }
-        if turn.final_step {
-            // The wrap-up step answers; tools it still asks for would outlive the step limit.
-            self.record(
-                sent.step,
-                "final_step_tools_withheld",
-                json!({"calls":reply.tool_calls.len()}),
-            )?;
-            let mut text = reply.text.trim().to_owned();
-            if !text.is_empty() {
-                text.push_str("\n\n");
-            }
-            text.push_str(&format!(
-                "The {} tool call(s) requested on the final step were not run.\n\n{}",
-                reply.tool_calls.len(),
-                super::super::step_limit_reason(turn.budget.limit())
-            ));
-            return self
-                .stop_turn(ui, text, sent.step + 1)
-                .map(crate::agent::run::engine::Tick::Finished)
-                .map(ControlFlow::Break);
         }
         if turn
             .rule_catalog

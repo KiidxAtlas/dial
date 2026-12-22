@@ -72,6 +72,7 @@ export const RPC_METHODS = {
   "live_speak": { capability: "live_voice", effect: "mutating" },
   "live_listen": { capability: "live_voice", effect: "mutating" },
   "live_images": { capability: "live_voice", effect: "mutating" },
+  "mic_test": { capability: "live_voice", effect: "mutating" },
   "live_screen_change": { capability: "live_voice", effect: "mutating" },
   "live_identity": { capability: "live_voice", effect: "mutating" },
   "shutdown": { capability: "shutdown", effect: "mutating" },

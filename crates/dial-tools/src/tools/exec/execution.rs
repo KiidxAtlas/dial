@@ -1,14 +1,36 @@
 //! The native execution boundary shared by foreground, worker and parallel controllers.
 //! Admission, hooks and role-owned capabilities stay with the controller. Once admitted, native
 //! dispatch, pre-start cancellation, panic containment and effect certainty have one implementation.
+use crate::runtime::execution::{Capture, Diagnostic, DiagnosticCode};
 use crate::tools::{
     ToolOutput, ToolStatus,
     integrations::ext::{Registry, ToolContext, ToolEvent},
     surface::outcome::Effects,
 };
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{cell::RefCell, path::PathBuf};
+
+/// A process instance follows a command across controllers. It is distinct from each tool
+/// invocation observing it, and is never an authorization token or a replay handle.
+pub(super) fn next_instance() -> u64 {
+    static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
+    NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Preserve the cursor's process epoch so neither saved cursors nor execution IDs alias after restart.
+pub(super) fn execution_id(instance: u64) -> String {
+    static EPOCH: std::sync::LazyLock<u64> = std::sync::LazyLock::new(rand::random);
+    format!("{:016x}:{instance}", *EPOCH)
+}
+
+pub(super) fn with_instance(mut output: ToolOutput, instance: u64) -> ToolOutput {
+    let data = output.data.get_or_insert_with(|| serde_json::json!({}));
+    if let Some(data) = data.as_object_mut() {
+        data.insert("execution_id".into(), Value::String(execution_id(instance)));
+    }
+    output
+}
 
 thread_local! { static MUTATION: RefCell<Option<crate::runtime::cancellation::MutationCancellation>> = const { RefCell::new(None) }; }
 
@@ -49,12 +71,34 @@ pub(crate) fn committed(paths: impl IntoIterator<Item = PathBuf>) {
 pub(crate) fn unsettled() {
     crate::runtime::execution::unsettled();
 }
-use crate::runtime::execution::Capture;
+
+/// Keep a more specific diagnostic from a nested producer. Effects depend on whether
+/// anything ran and how it stopped, not on the diagnostic alone.
+pub(super) fn stopped(output: ToolOutput, source: &str, status: ToolStatus) -> ToolOutput {
+    let output = output.with_status(status);
+    if output.execution.diagnostic.is_some() {
+        return output;
+    }
+    let code = match status {
+        ToolStatus::Aborted => DiagnosticCode::Cancelled,
+        ToolStatus::Timeout => DiagnosticCode::Timeout,
+        ToolStatus::Blocked => DiagnosticCode::PermissionDenied,
+        _ => return output,
+    };
+    let diagnostic = Diagnostic::new(code, &output.text).with_source(source);
+    output.with_diagnostic(diagnostic)
+}
+
+pub(super) fn cancelled(source: &str, message: impl Into<String>) -> ToolOutput {
+    stopped(ToolOutput::err(message), source, ToolStatus::Aborted).with_effects(Effects::None)
+}
+
+pub(super) fn denied(source: &str, message: impl Into<String>) -> ToolOutput {
+    stopped(ToolOutput::err(message), source, ToolStatus::Blocked).with_effects(Effects::None)
+}
 
 pub fn before_start() -> ToolOutput {
-    ToolOutput::err("interrupted by the user before this ran")
-        .with_status(ToolStatus::Aborted)
-        .with_effects(Effects::None)
+    cancelled("execution", "interrupted by the user before this ran")
 }
 
 /// Whether the managed `bg` owner is registered and has room for another job right now.
@@ -144,6 +188,32 @@ pub fn run(cancel: &AtomicBool, action: impl FnOnce() -> ToolOutput) -> ToolOutp
     contained(cancel, Effects::Unknown, action)
 }
 
+/// Build the canonical ordered [`OperationEvent`](crate::runtime::operation::OperationEvent)
+/// stream for a settled tool execution using the shared Phase 1 contract.
+pub fn lifecycle_events(
+    label: &str,
+    cancelled: bool,
+    output: &ToolOutput,
+) -> Vec<crate::runtime::operation::OperationEvent> {
+    let invocation = output.execution.invocation;
+    let operation_id = invocation.map_or(0, |inv| inv.id);
+    let parent_id = invocation.and_then(|inv| inv.parent);
+    let initial = if output.is_error {
+        crate::runtime::Phase::Failed
+    } else {
+        crate::runtime::Phase::Completed
+    };
+    let phase = crate::tools::surface::outcome::normalize(initial, output);
+    crate::runtime::operation::settle_events(
+        operation_id,
+        parent_id,
+        label,
+        cancelled,
+        phase,
+        &output.execution,
+    )
+}
+
 fn contained(
     cancel: &AtomicBool,
     panic_effects: Effects,
@@ -175,8 +245,7 @@ fn contained(
         .filter(|status| matches!(status, ToolStatus::Aborted | ToolStatus::Timeout))
         && (status == ToolStatus::Aborted || output.execution.status != Some(ToolStatus::Aborted))
     {
-        output = output.with_status(status);
-        output.is_error = true;
+        output = stopped(output, "execution", status);
     }
     output.execution.changed_paths.extend(facts.changed_paths);
     if facts.native_edit_retry.is_some() {
@@ -230,9 +299,10 @@ pub fn native_read(
     // `native_read` has no approval callback. Do not launch an opaque shell here even if
     // a controller queued it using stale scheduling metadata.
     if name == "bash" && context.workspace.shell_policy() != super::shell::ShellPolicy::Bash {
-        return Some(ToolOutput::err("This shell cannot run in a read-only execution path; submit the call for approval.")
-            .with_status(ToolStatus::Blocked)
-            .with_effects(Effects::None));
+        return Some(denied(
+            "execution",
+            "This shell cannot run in a read-only execution path; submit the call for approval.",
+        ));
     }
     let panic_effects = if name == "bash" {
         Effects::Unknown

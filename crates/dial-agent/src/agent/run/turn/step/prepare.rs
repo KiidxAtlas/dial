@@ -1,45 +1,20 @@
 //! Build the exact request and enforce context headroom before any inference.
 use super::*;
 
-fn artifact_method(schemas: &[Value]) -> Option<&'static str> {
-    let offers = |name: &str, field: &str| {
-        schemas.iter().any(|schema| {
-            let tool = &schema["function"];
-            tool["name"] == name && !tool["parameters"]["properties"][field].is_null()
-        })
-    };
-    if offers("write", "acceptance") {
-        if offers("bash", "check") {
-            Some(
-                "attach acceptance {name, command} to write; if using shell, set check:true on the foreground command that saves and asserts the result",
-            )
-        } else {
-            Some("attach acceptance {name, command} to write")
-        }
-    } else if offers("eval", "code") {
-        Some("in one Eval cell write, reread and dial.check against the read receipt")
-    } else if offers("bash", "check") {
-        Some("use foreground shell check:true to write, reread and fail on mismatch")
-    } else {
-        None
-    }
-}
-
 impl Agent<'_> {
     pub(super) fn prepare_step_request(
         &mut self,
         context: &mut StepContext<'_, '_>,
+        engine: &mut crate::agent::run::engine::Engine,
         step: u32,
     ) -> Result<Phase<PreparedRequest>> {
         let StepContext {
             turn,
-            engine,
             backend,
             schemas,
             ui,
         } = context;
         let turn = &mut **turn;
-        let engine = &mut **engine;
         let backend = &mut **backend;
         let schemas = &mut **schemas;
         let ui = &mut **ui;
@@ -102,7 +77,13 @@ impl Agent<'_> {
         self.task_packet = packet_cache;
         // Hold new projection memos until compaction decides not to start a new epoch, so
         // live-prefix handoff snapshots the previously sent prefix rather than unsent prunings.
-        let research_capped = self.lean_recovery_route();
+        let research_capped = match &self.grant {
+            Some(grant) => crate::agent::behavior::research::worker_is_capped(
+                &self.auth_config,
+                !grant.job.spec.mutates || self.plan_mode,
+            ),
+            None => self.lean_recovery_route(),
+        };
         // Harness notes for this request start here; they are coalesced into one message below.
         let notes_start = messages.len();
         let repair_note = self
@@ -136,18 +117,6 @@ impl Agent<'_> {
         }
         turn.names = contract.names.clone();
         if step == 0
-            && self
-                .step_checks
-                .requested_inputs
-                .values()
-                .any(Option::is_some)
-        {
-            messages.push(crate::agent::run::guidance::note(
-                crate::agent::run::guidance::Priority::Review,
-                crate::agent::prompts::system::RECORD_GROUNDING,
-            ));
-        }
-        if step == 0
             && !self.hermetic
             && let Some(request) = request_control["current_instruction"].as_str()
         {
@@ -165,43 +134,26 @@ impl Agent<'_> {
                 }
             }
         }
-        let mut artifact_guidance = None;
-        if step == 0
-            && let Some(request) = request_control["current_instruction"].as_str()
+        let artifact_note = if step == 0
+            && backend.local_inference()
+            && self.adaptive_artifact_checks()
+            && turn
+                .names
+                .iter()
+                .any(|name| matches!(name.as_str(), "bash" | "eval" | "verify"))
+            && let Some(plan) = request_control["current_instruction"]
+                .as_str()
+                .and_then(crate::agent::verify::requirements::artifact_plan)
         {
-            let method = (self.modes.launch.unattended
-                && !self.hermetic
-                && !self.plan_mode
-                && self.config.verification.enabled)
-                .then(|| artifact_method(&contract.schemas))
-                .flatten();
-            let adaptive = backend.local_inference()
-                && self.adaptive_artifact_checks()
-                && turn
-                    .names
-                    .iter()
-                    .any(|name| matches!(name.as_str(), "bash" | "eval" | "verify"));
-            if (adaptive || method.is_some())
-                && let Some(plan) =
-                    crate::agent::verify::requirements::artifact_plan(request, method)
-            {
-                artifact_guidance = Some(("artifact_plan", plan));
-            }
-        }
-        if std::mem::take(&mut turn.artifact_decision_due)
-            && !turn.final_step
-            && let Some(request) = request_control["current_instruction"].as_str()
-        {
-            artifact_guidance = self.artifact_decision(request);
-        }
-        let artifact_note = artifact_guidance.map(|(id, text)| {
             let note = crate::agent::run::guidance::note(
                 crate::agent::run::guidance::Priority::Review,
-                text,
+                plan,
             );
             messages.push(note.clone());
-            (id, note)
-        });
+            Some(note)
+        } else {
+            None
+        };
         // Restate the tool contract only when running single-call recovery or after the model
         // just broke the contract; render from the projected public surface so names and examples
         // match the wire tools sent to the provider.
@@ -226,10 +178,14 @@ impl Agent<'_> {
         turn.todo_recovery.apply(&mut messages);
         self.collect_live_job_failures();
         turn.notices.extend(
-            std::mem::take(&mut self.background_notices)
+            std::mem::take(&mut self.background.notices)
                 .into_iter()
                 .map(|text| json!({"role":"user","content":text,"dial_transient":true})),
         );
+        self.drain_background_check(ui, false);
+        if let Some(note) = self.take_background_changes() {
+            turn.notices.push_protocol(note);
+        }
         // Progress is data for an already-admitted request, never a readiness predicate.
         if let Some(note) = self.live_tasks.take_parent_progress_notice() {
             turn.notices.push_protocol(note);
@@ -350,6 +306,16 @@ impl Agent<'_> {
             messages.extend(note);
         }
         let mut request_tools = contract.schemas;
+        // A worker's report needs no tools. Providers reject tool history without declarations, so
+        // they stay when the history has any; the reply still cannot run them.
+        if turn.final_step
+            && self.grant.is_some()
+            && !messages
+                .iter()
+                .any(|m| m["role"] == "tool" || !m["tool_calls"].is_null())
+        {
+            request_tools.clear();
+        }
         // Hard tool withholding: after repeated identical calls hit the loop threshold, drop the
         // looped tool from the next turn's schema (when alternatives exist and thinking is not
         // prefix-pinned) so the model must switch strategy instead of hammering the same tool.
@@ -452,11 +418,9 @@ impl Agent<'_> {
             crate::agent::window::context_meter::overhead(&request, &accounting);
         request_overhead.draft_projection = draft_projection;
         request_overhead.guidance_priority = turn.notices.guidance_priority();
-        request_overhead.artifact_guidance =
-            artifact_note.and_then(|(id, note)| (!dropped.contains(&note)).then_some(id));
-        if request_overhead.artifact_guidance == Some("check_pending") {
-            self.step_checks.check_pending_noted = true;
-        }
+        request_overhead.artifact_guidance = artifact_note
+            .filter(|note| !dropped.contains(note))
+            .map(|_| "artifact_plan");
         self.context_meter
             .record_breakdown(std::mem::take(&mut request_overhead.breakdown));
         let request_context = self
@@ -492,10 +456,11 @@ impl Agent<'_> {
             // Unlimited output resolves to a model ceiling, not an allocation that must fit
             // beside every prompt. Bound that automatic ceiling by this request's remaining
             // context; the policy reserve below still cannot be consumed by the prompt.
-            let remaining = u64::from(self.context_window()).saturating_sub(request_context);
-            if remaining > 0 {
-                request.max_tokens = request.max_tokens.min(remaining as u32);
-            }
+            request.max_tokens = crate::agent::model::local_profile::fit_output(
+                request.max_tokens,
+                self.context_window(),
+                request_context,
+            );
         }
         let reason = if step == 0 {
             crate::config::compaction::CompactionReason::Threshold

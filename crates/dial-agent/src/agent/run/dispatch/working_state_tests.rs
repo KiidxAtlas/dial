@@ -228,48 +228,28 @@ fn declared_obligations_persist_with_user_fields_and_exact_runtime_provenance() 
 }
 
 #[test]
-fn notes_only_patch_keeps_obligations_and_asks_nothing() {
-    with_turn(|agent, backend| {
-        declare_pair(agent, backend);
-        let before = working(agent);
-        let mut human = Human::replying(QuestionOutcome::Unsupported("must not be asked".into()));
-        let out = call(
-            agent,
-            backend,
-            &mut human,
-            json!({"action":"patch","expected_revision":1,"decisions":["stage the rollout"]}),
-        );
-        assert!(!out.is_error, "{}", out.text);
-        assert!(human.asked.is_empty(), "notes must not ask for scope");
-        let after = working(agent);
-        assert_eq!(after["deliverables"], before["deliverables"]);
-        assert_eq!(after["decisions"], json!(["stage the rollout"]));
-        assert_eq!(after["revision"], 2);
-    });
-}
-
-#[test]
-fn notes_only_update_keeps_obligations_and_asks_nothing() {
-    with_turn(|agent, backend| {
-        declare_pair(agent, backend);
-        let before = working(agent);
-        let mut human = Human::replying(QuestionOutcome::Unsupported("must not be asked".into()));
-        let out = call(
-            agent,
-            backend,
-            &mut human,
-            json!({"action":"update","decisions":["stage the rollout"]}),
-        );
-        assert!(!out.is_error, "{}", out.text);
-        assert!(
-            human.asked.is_empty(),
-            "a full update without deliverables must not ask"
-        );
-        let after = working(agent);
-        assert_eq!(after["deliverables"], before["deliverables"]);
-        assert_eq!(after["decisions"], json!(["stage the rollout"]));
-        assert_eq!(after["revision"], 2);
-    });
+fn notes_only_changes_keep_obligations_and_ask_nothing() {
+    for args in [
+        json!({"action":"patch","expected_revision":1,"decisions":["stage the rollout"]}),
+        json!({"action":"update","decisions":["stage the rollout"]}),
+    ] {
+        with_turn(|agent, backend| {
+            declare_pair(agent, backend);
+            let before = working(agent);
+            let mut human =
+                Human::replying(QuestionOutcome::Unsupported("must not be asked".into()));
+            let out = call(agent, backend, &mut human, args.clone());
+            assert!(!out.is_error, "{args}: {}", out.text);
+            assert!(
+                human.asked.is_empty(),
+                "{args}: notes must not ask for scope"
+            );
+            let after = working(agent);
+            assert_eq!(after["deliverables"], before["deliverables"], "{args}");
+            assert_eq!(after["decisions"], json!(["stage the rollout"]), "{args}");
+            assert_eq!(after["revision"], 2, "{args}");
+        });
+    }
 }
 
 #[test]

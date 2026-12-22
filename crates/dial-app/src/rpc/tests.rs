@@ -184,6 +184,42 @@ fn state_reply_reads_only_the_state_projection() {
     assert!(state_reply(&QueryProjection::default(), false).is_err());
     assert_eq!(QueryProjection::default().messages, json!([]));
 }
+
+#[test]
+fn approval_changes_follow_turns_but_never_modify_a_switching_session() {
+    use crate::config::types::{Approval, LiveApproval};
+
+    for (case, busy, queued, turn_running, expected) in [
+        ("switching", true, false, false, Approval::Ask),
+        ("idle", false, false, false, Approval::Readonly),
+        ("queued", true, true, false, Approval::Readonly),
+        ("running", true, false, true, Approval::Readonly),
+    ] {
+        let approval = LiveApproval::new(Approval::Ask);
+        let cache = Mutex::new(QueryProjection {
+            approval: Some(approval.clone()),
+            turn_running,
+            ..Default::default()
+        });
+        let result = live_approval_change(
+            &cache,
+            &AtomicBool::new(busy),
+            &AtomicBool::new(queued),
+            &json!({"mode":"readonly"}),
+        );
+        assert_eq!(approval.get(), expected, "{case}");
+        if expected == Approval::Ask {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<RequestError>().unwrap().code,
+                ErrorCode::Busy
+            );
+        } else {
+            assert_eq!(result.unwrap()["approval"], "readonly", "{case}");
+        }
+    }
+}
+
 #[test]
 fn history_pages_preserve_boundaries_and_reject_invalid_cursors() {
     let messages: Vec<_> = (0..600).map(|n| json!({"content":n})).collect();
@@ -320,6 +356,71 @@ fn retry_boundary_and_call_correlated_tool_events_have_wire_shape() {
 }
 
 #[test]
+fn rpc_events_project_canonical_operation_views() {
+    use dial_core::runtime::execution::{Diagnostic, DiagnosticCode};
+    use dial_core::runtime::operation::{OperationAction, OperationState, WaitingReason};
+
+    let running = super::ui::running_operation("read");
+    assert_eq!(running.state, OperationState::Running);
+    assert_eq!(running.reason, None);
+    assert_eq!(running.available_actions, vec![OperationAction::Cancel]);
+
+    let approval = super::ui::waiting_operation(
+        "bash",
+        WaitingReason::ApprovalRequired,
+        vec![
+            OperationAction::ApproveOnce,
+            OperationAction::Deny,
+            OperationAction::Cancel,
+        ],
+    );
+    assert_eq!(approval.state, OperationState::Waiting);
+    assert_eq!(approval.reason, Some(WaitingReason::ApprovalRequired));
+    assert_eq!(
+        approval.available_actions,
+        vec![
+            OperationAction::ApproveOnce,
+            OperationAction::Deny,
+            OperationAction::Cancel,
+        ]
+    );
+
+    let question = super::ui::waiting_operation(
+        "question",
+        WaitingReason::UserInputRequired,
+        vec![OperationAction::Reply, OperationAction::Cancel],
+    );
+    assert_eq!(question.state, OperationState::Waiting);
+    assert_eq!(question.reason, Some(WaitingReason::UserInputRequired));
+    assert_eq!(
+        question.available_actions,
+        vec![OperationAction::Reply, OperationAction::Cancel]
+    );
+
+    let ok = tool_result_event(Some("c1"), "read", &ToolOutput::ok("ok".to_owned()));
+    assert_eq!(ok["operation"]["state"], "completed");
+    assert_eq!(ok["operation"]["available_actions"], json!(["inspect"]));
+
+    let mut retryable = ToolOutput::err("429");
+    retryable.execution.diagnostic = Some(Diagnostic::new(DiagnosticCode::RateLimited, "429"));
+    let retried = tool_result_event(Some("c2"), "web_fetch", &retryable);
+    assert_eq!(retried["operation"]["state"], "failed");
+    assert_eq!(
+        retried["operation"]["available_actions"],
+        json!(["retry", "inspect"])
+    );
+
+    let mut cancelled = ToolOutput::err("cancelled");
+    cancelled.execution.status = Some(crate::tools::ToolStatus::Aborted);
+    let aborted = tool_result_event(Some("c3"), "bash", &cancelled);
+    assert_eq!(aborted["operation"]["state"], "cancelled");
+    assert_eq!(
+        aborted["operation"]["available_actions"],
+        json!(["inspect"])
+    );
+}
+
+#[test]
 fn node_metadata_ignores_text_growth_and_tracks_every_other_field() {
     use crate::runtime::{Node, Phase, ResultBody};
     let mut node = Node {
@@ -433,7 +534,7 @@ fn dispatched_methods() -> std::collections::BTreeSet<String> {
         include_str!("actor.rs"),
         include_str!("actor/session.rs"),
         // Only the registry method dispatcher, not its payload decoders.
-        include_str!("jobs.rs")
+        include_str!("host/jobs.rs")
             .split_once("\nfn list(")
             .expect("jobs dispatcher boundary")
             .0,
@@ -476,6 +577,12 @@ fn dispatched_methods() -> std::collections::BTreeSet<String> {
 fn emitted_events() -> std::collections::BTreeSet<String> {
     // Typed emitters have no literal JSON event field for the source scan below.
     let frames = actor::tests::typed_ui_events();
+    let usage = frames.iter().find(|f| f["event"] == "usage").unwrap();
+    assert_eq!(usage["first_output_ms"], 200);
+    assert_eq!(usage["load_secs"], 0.1);
+    assert_eq!(usage["prefill_tokens_per_second"], 500.0);
+    assert_eq!(usage["decode_tokens_per_second"], 40.0);
+    assert_eq!(usage["request_tokens_per_second"], 24.0);
     let mut found = names(
         frames
             .iter()
@@ -496,13 +603,13 @@ fn emitted_events() -> std::collections::BTreeSet<String> {
         include_str!("ui.rs"),
         include_str!("actor.rs"),
         include_str!("actor/session.rs"),
-        include_str!("host_tools.rs"),
-        include_str!("host_uris.rs"),
+        include_str!("host/host_tools.rs"),
+        include_str!("host/host_uris.rs"),
         include_str!("identity_context.rs"),
-        include_str!("auth.rs"),
-        include_str!("extensions.rs"),
-        include_str!("integrations.rs"),
-        include_str!("side_control.rs"),
+        include_str!("admin/auth.rs"),
+        include_str!("host/extensions.rs"),
+        include_str!("host/integrations.rs"),
+        include_str!("session/side_control.rs"),
         include_str!("actor/voice_stream.rs"),
     ] {
         for field in source.split("\"event\"").skip(1) {

@@ -99,6 +99,7 @@ pub const METHODS: &[Method] = &[
     write("live_speak", "live_voice"),
     write("live_listen", "live_voice"),
     write("live_images", "live_voice"),
+    write("mic_test", "live_voice"),
     // Do not replay transient screen data across reconnects.
     write("live_screen_change", "live_voice"),
     write("live_identity", "live_voice"),

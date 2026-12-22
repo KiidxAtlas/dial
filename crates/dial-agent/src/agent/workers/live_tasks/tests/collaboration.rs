@@ -20,6 +20,17 @@ fn start(
     inputs: &[&str],
     role: &str,
 ) -> Value {
+    let mut args = json!({"action":"start","agent":role,"task":assignment,
+        "solution_space":"fixture","inputs":inputs});
+    launch(tasks, workspace, endpoint, &mut args)[0].clone()
+}
+
+fn launch(
+    tasks: &mut LiveTasks,
+    workspace: &Workspace,
+    endpoint: &fake::Fake,
+    args: &mut Value,
+) -> Value {
     let mut config = Config {
         project_root: workspace.root().to_owned(),
         ..Config::default()
@@ -32,9 +43,7 @@ fn start(
         Some(serde_json::from_value(json!({"base_url":format!("{}/v1", endpoint.url)})).unwrap());
     config.compaction.enabled = false;
     config.codebase.enabled = false;
-    let mut args = json!({"action":"start","agent":role,"task":assignment,
-        "solution_space":"fixture","inputs":inputs});
-    if role == "worker" {
+    if args["agent"] == "worker" {
         use crate::config::types::{VerificationCommand, VerificationInputs};
         config.verification.commands.push(VerificationCommand {
             name: "fixture".into(),
@@ -52,7 +61,7 @@ fn start(
         args["acceptance_checks"] = json!(["fixture"]);
         args["isolation"] = json!("copy");
     }
-    let reply = tasks
+    tasks
         .start(
             StartContext {
                 config: &config,
@@ -68,10 +77,9 @@ fn start(
                 agents_messages: &[],
                 handoff: subagents::Handoff::capture(&json!({}), &[]),
             },
-            &args,
+            args,
         )
-        .expect("collaboration task start");
-    reply[0].clone()
+        .expect("collaboration task start")
 }
 
 fn pump_until(
@@ -109,9 +117,10 @@ fn pump_until(
     }
 }
 
+const FINISH: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"finished\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+
 #[test]
 fn publication_starts_the_dependent_without_parent_relay_and_supersedes_its_pin() {
-    const FINISH: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"finished\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
     let project = tempfile::tempdir().unwrap();
     let workspace = Workspace::new(project.path()).unwrap();
     std::fs::write(workspace.root().join("fixture.txt"), "fixture data").unwrap();
@@ -120,12 +129,12 @@ fn publication_starts_the_dependent_without_parent_relay_and_supersedes_its_pin(
     let (first, first_response) = mpsc::channel();
     let (second, second_response) = mpsc::channel();
     let (finish, finish_response) = mpsc::channel();
-    let producer = fake::serve(vec![
+    let producer = fake::serve_chat_with_optional_probes(vec![
         Script::SseControlled(first_response),
         Script::SseControlled(second_response),
         Script::SseControlled(finish_response),
     ]);
-    let consumer = fake::serve(vec![
+    let consumer = fake::serve_chat_with_optional_probes(vec![
         Script::Sse(message_reply(
             "consume-repro",
             json!({"consume":"task-1/repro"}),
@@ -136,7 +145,7 @@ fn publication_starts_the_dependent_without_parent_relay_and_supersedes_its_pin(
         )),
         Script::Sse(FINISH.into()),
     ]);
-    let reviewer = fake::serve(vec![
+    let reviewer = fake::serve_chat_with_optional_probes(vec![
         Script::Sse(message_reply(
             "consume-candidate",
             json!({"consume":"task-3/candidate"}),
@@ -237,7 +246,13 @@ fn publication_starts_the_dependent_without_parent_relay_and_supersedes_its_pin(
     assert!(tasks.take_parent_messages().is_empty());
 
     let requests = consumer.requests();
-    let request = fake::body(&requests[1]);
+    // Optional capability probes are recorded too; the second chat request carries the reply.
+    let request = requests
+        .iter()
+        .filter(|raw| raw.starts_with(b"POST /v1/chat/completions "))
+        .map(|raw| fake::body(raw))
+        .nth(1)
+        .expect("the consumer sent a second chat request");
     let reply = request["messages"]
         .as_array()
         .unwrap()
@@ -330,4 +345,59 @@ fn publication_starts_the_dependent_without_parent_relay_and_supersedes_its_pin(
     assert_eq!(live["collaboration"]["queued"], false);
     let _ = reviewer.requests();
     let _ = producer.requests();
+}
+
+#[test]
+fn after_releases_only_successful_steps_and_reports_named_pins() {
+    let project = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(project.path()).unwrap();
+    let mut tasks = LiveTasks::default();
+    let endpoint = fake::serve_chat_with_optional_probes(vec![
+        Script::Sse(FINISH.into()),
+        Script::Sse(FINISH.into()),
+    ]);
+    let started = launch(
+        &mut tasks,
+        &workspace,
+        &endpoint,
+        &mut json!({
+            "action":"start", "tasks":[
+                {"name":"inspect", "task":"inspect"},
+                {"name":"review", "task":"review"},
+                {"name":"cancel", "task":"cancel before launch"},
+                {"name":"combine", "task":"combine"}
+            ], "after":{"1":[0],"3":[1,2]}
+        }),
+    );
+    assert_eq!(started[1]["step"]["requires"], json!(["task-1/result"]));
+    assert!(
+        tasks
+            .outputs
+            .call("task-1", &json!({"publish":"result","data":"premature"}))
+            .is_err()
+    );
+    assert!(matches!(
+        tasks.outputs.readiness("task-2"),
+        Readiness::Waiting(_)
+    ));
+    tasks.cancel("task-3").unwrap();
+    let review = pump_until(&mut tasks, &workspace, "task-2", |s| {
+        s["status"] != "running"
+    });
+    assert_eq!(review["status"], "done", "{review}");
+    assert_eq!(review["step"]["name"], "review");
+    assert_eq!(
+        review["step"]["output"],
+        json!({"ref":"task-2/result@1","inputs":["task-1/result@1"]})
+    );
+    let blocked = pump_until(&mut tasks, &workspace, "task-4", |s| {
+        s["status"] != "running"
+    });
+    assert_eq!(blocked["status"], "incomplete", "{blocked}");
+    assert_eq!(blocked["step"]["name"], "combine");
+    assert_eq!(blocked["steps"], 0);
+    assert_eq!(
+        blocked["collaboration"]["blocked"],
+        json!(["task-3/result"])
+    );
 }

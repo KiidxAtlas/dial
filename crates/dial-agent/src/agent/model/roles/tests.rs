@@ -154,6 +154,25 @@ fn semantic_index_budget_is_bounded_without_raising_configured_caps() {
 }
 
 #[test]
+fn empty_semantic_find_skips_model_admission() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    let request = retrieval_request(
+        &workspace,
+        "find",
+        &json!({"query":"absent", "ranking":"semantic"}),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap()
+    .unwrap();
+    let output = request
+        .rank(32, |_| panic!("unexpected model call"))
+        .unwrap();
+    assert!(!output.is_error);
+    assert!(output.text.contains("semantic model was not invoked"));
+}
+
+#[test]
 fn retained_evidence_ranking_uses_index_only_chat_and_no_lsp_supplement() {
     use crate::runtime::evidence::{
         Evidence, EvidenceContext, EvidenceKind, Location, Method, Representation,
@@ -192,12 +211,19 @@ fn retained_evidence_ranking_uses_index_only_chat_and_no_lsp_supplement() {
     .unwrap();
     assert!(request.has_candidates());
     assert!(request.supplementary(&args).unwrap().is_none());
-    let chat = request.chat(32);
-    assert_eq!(chat.max_tokens, 32);
-    assert!(chat.tools.is_empty());
-    assert!(request.render_response("{\"indices\":[9999]}").is_err());
-    let response = request.render_response("{\"indices\":[0]}").unwrap();
-    assert!(response.contains("five seconds"), "{response}");
+    assert!(
+        request
+            .rank(32, |_| Ok(r#"{"indices":[9999]}"#.into()))
+            .is_err()
+    );
+    let output = request
+        .rank(32, |chat| {
+            assert_eq!(chat.max_tokens, 32);
+            assert!(chat.tools.is_empty());
+            Ok(r#"{"indices":[0]}"#.into())
+        })
+        .unwrap();
+    assert!(output.text.contains("five seconds"), "{}", output.text);
     assert!(
         retrieval_request(
             &workspace,

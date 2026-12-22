@@ -33,45 +33,6 @@ impl LaunchCapabilities {
     pub(in crate::agent) fn terminal_available(&self) -> bool {
         self.launches_allowed && !self.no_pty && self.bg.usable()
     }
-
-    /// Children have a fixed, already-filtered tool surface; there is no implicit loader.
-    pub(in crate::agent) fn child(
-        names: &[String],
-        config: &crate::config::types::Config,
-        registry: &crate::tools::integrations::ext::Registry,
-    ) -> Self {
-        let state = |name: &str| {
-            Self::child_tool(name, names, config, registry).unwrap_or(Capability::Unavailable)
-        };
-        Self {
-            bash: state("bash"),
-            bg: state("bg"),
-            no_pty: config.shell.no_pty,
-            launches_allowed: true,
-        }
-    }
-
-    pub(in crate::agent) fn child_tool(
-        name: &str,
-        names: &[String],
-        config: &crate::config::types::Config,
-        registry: &crate::tools::integrations::ext::Registry,
-    ) -> Option<Capability> {
-        let offered = names.iter().any(|tool| tool == name);
-        let known = offered
-            || crate::config::tools::BUILTIN.contains(&name)
-            || registry.contains(name)
-            || config.tools.contains_key(name);
-        known.then(|| {
-            capability(
-                true,
-                offered,
-                offered,
-                false,
-                &catalog::readiness(name, config, registry),
-            )
-        })
-    }
 }
 
 fn capability(

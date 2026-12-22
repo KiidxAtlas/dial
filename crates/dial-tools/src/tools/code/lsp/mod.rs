@@ -556,7 +556,7 @@ requests are refused. Stale versions/files, invalid UTF-16 ranges, overlaps and 
 fail before writing. `status` lists existing sessions without starting servers; `capabilities` \
 shows a selected live session's real initialize/dynamic capabilities; approved `reload` stops and \
 restarts the selected session. `request` sends one raw LSP method named by `query` to a session that advertises it; `payload` is a JSON object of params, with `textDocument` and `position` defaulted from `path` and `line`; a WorkspaceEdit result is validated and previewed, never applied. First startup and reload run project code outside the sandbox. \
-`format` applies the server's whole-document formatting as one approved, checkpointed transaction (`apply:false` previews it). `completion` and `signature_help` report what the server offers at the position, read-only. `call_hierarchy` lists callers (`direction` incoming, the default) or callees (`outgoing`). `symbol_neighborhood` shows both for the same prepared symbol in one query. Each needs the server to advertise the matching capability; none is sent otherwise. \
+`format` applies the server's whole-document formatting as one approved, checkpointed transaction (`apply:false` previews it). `completion` and `signature_help` report what the server offers at the position, read-only. `call_hierarchy` lists callers (`direction` incoming, the default) or callees (`outgoing`). `symbol_neighborhood` answers for one symbol in one query: definition, callers, test callers, callees and type definition. Each needs the server to advertise the matching capability; none is sent otherwise. \
 Examples: {\"action\":\"references\",\"path\":\"src/lib.rs\",\"line\":12,\"symbol\":\"parse\"}; {\"action\":\"rename_preview\",\"path\":\"src/lib.rs\",\"line\":12,\"symbol\":\"parse\",\"new_name\":\"parse_all\"}.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1777,7 +1777,8 @@ fn require_capability(client: &Client, pointer: &str, method: &str) -> Result<()
     }
 }
 
-/// Prepare the first item once; `None` requests both directions for that same item.
+/// Prepare the first item once. `None` answers for the whole neighborhood of that same item: its
+/// definition, callers split into tests and other code, callees, and its type when advertised.
 fn call_hierarchy(
     client: &Client,
     lines: &mut Lines<'_>,
@@ -1786,12 +1787,12 @@ fn call_hierarchy(
     cancel: &AtomicBool,
 ) -> Result<String, String> {
     let prepared = client
-        .request("textDocument/prepareCallHierarchy", at)
+        .request("textDocument/prepareCallHierarchy", at.clone())
         .map_err(|error| format!("{error:#}"))?;
     let Some(item) = prepared.as_array().and_then(|items| items.first()) else {
         return Ok("no call hierarchy item at this position".to_owned());
     };
-    let mut calls_in_direction = |incoming| {
+    let calls_in_direction = |incoming| {
         check_cancel(cancel)?;
         let method = if incoming {
             "callHierarchy/incomingCalls"
@@ -1801,14 +1802,46 @@ fn call_hierarchy(
         let calls = client
             .request(method, json!({"item": item}))
             .map_err(|error| format!("{error:#}"))?;
-        Ok::<_, String>(format::call_hierarchy(lines, item, &calls, incoming))
+        Ok::<_, String>(match calls {
+            Value::Array(calls) => calls,
+            _ => Vec::new(),
+        })
     };
     if let Some(incoming) = incoming {
-        return calls_in_direction(incoming);
+        let calls = calls_in_direction(incoming)?;
+        let noun = if incoming { "caller" } else { "callee" };
+        return Ok(format::call_hierarchy(lines, item, &calls, noun, incoming));
     }
-    let callers = calls_in_direction(true)?;
+    let (tests, callers): (Vec<_>, Vec<_>) = calls_in_direction(true)?
+        .into_iter()
+        .partition(|call| format::called_from_test(lines, call));
     let callees = calls_in_direction(false)?;
-    Ok(format!("{callers}\n\n{callees}"))
+    let mut sections: Vec<_> = format::declaration(lines, item).into_iter().collect();
+    sections.push(format::call_hierarchy(
+        lines, item, &callers, "caller", true,
+    ));
+    if !tests.is_empty() {
+        sections.push(format::call_hierarchy(
+            lines,
+            item,
+            &tests,
+            "test caller",
+            true,
+        ));
+    }
+    sections.push(format::call_hierarchy(
+        lines, item, &callees, "callee", false,
+    ));
+    if client.supports("/typeDefinitionProvider", "textDocument/typeDefinition") {
+        check_cancel(cancel)?;
+        // The type is an extra: many symbols have none, and some servers answer with an error.
+        if let Ok(found) = client.request("textDocument/typeDefinition", at)
+            && !format::no_locations(&found)
+        {
+            sections.push(format::locations(lines, &found, "type definition"));
+        }
+    }
+    Ok(sections.join("\n\n"))
 }
 
 /// Successful disk commits stay successful if a dead server cannot receive didChange. Report
@@ -2278,7 +2311,7 @@ const LSP_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] =
         action: "symbol_neighborhood",
         required: &["path", "line"],
         optional: &["column", "symbol"],
-        note: "Direct callers and callees of the same symbol.",
+        note: "Definition, direct callers, test callers, callees and type of one symbol.",
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "document_symbols",

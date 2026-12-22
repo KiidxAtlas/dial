@@ -454,7 +454,7 @@ fn a_pinned_edit_mode_needs_no_local_edit_mode_notice() {
 /// Writes a saved record for this agent's exact binding, as `dial reliability check` would.
 fn write_record(agent: &Agent<'_>, record: serde_json::Value) {
     crate::platform::atomic::private_dir(&agent.config.state_dir).unwrap();
-    let mut data = json!({"version":1,"measured_at":crate::learn::improve::now(),"binding":crate::reliability::binding(agent.config)});
+    let mut data = json!({"version":1,"measured_at":crate::learn::control::now(),"binding":crate::reliability::binding(agent.config)});
     data.as_object_mut()
         .unwrap()
         .extend(record.as_object().unwrap().clone());
@@ -852,10 +852,8 @@ fn hermetic_run_never_applies_a_local_step_at_a_boundary() {
 /// Local endpoint used by the host-default cases; port 9 is never listened on.
 const LOCAL_HOST: &str = "[endpoint]\nbase_url='http://127.0.0.1:9/v1'";
 
-/// A local external host with no operator pins serves its own temperature and output limit:
-/// Dial omits `temperature` and leaves `num_predict` unset unless the profile sets one.
 #[test]
-fn external_host_defaults_inherit_temperature_and_output_limit() {
+fn local_host_defaults_inherit_temperature_but_send_the_planned_budget() {
     with_agent(LOCAL_HOST, |agent| {
         let mut profile = None;
         assert_eq!(
@@ -865,7 +863,7 @@ fn external_host_defaults_inherit_temperature_and_output_limit() {
         assert!(!profile.as_ref().unwrap().capabilities.temperature);
         agent.apply_local_output_limit(&mut profile, 0);
         let profile = profile.unwrap();
-        assert!(profile.inherit_output_limit);
+        assert!(!profile.inherit_output_limit);
         assert_eq!(profile.max_tokens, None);
     });
 }
@@ -970,7 +968,7 @@ fn hosted_defaults_apply_independently_of_the_local_profile() {
                 Some("local server defaults")
             );
             agent.apply_local_output_limit(&mut profile, 0);
-            assert!(profile.unwrap().inherit_output_limit);
+            assert!(!profile.unwrap().inherit_output_limit);
         },
     );
 }
