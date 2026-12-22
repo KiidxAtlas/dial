@@ -1,0 +1,49 @@
+name: Announce release on Discord
+
+# Posts a release that is already published to the community Discord's #change-logs channel,
+# for example one released before the webhook existed or whose automatic post failed.
+# New releases are announced automatically by release-publish.yml.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable release tag to announce, for example v0.4.12
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: announce-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  announce:
+    name: Announce ${{ inputs.tag }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Require a published stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          python scripts/release-policy.py notes "$RELEASE_TAG" CHANGELOG.md > /dev/null
+          state=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease \
+            --jq 'if .isDraft then "draft" elif .isPrerelease then "prerelease" else "published" end')
+          if [ "$state" != published ]; then
+            echo "::error::$RELEASE_TAG is a $state release; only published stable releases are announced."
+            exit 1
+          fi
+      - name: Post release notes to #change-logs
+        env:
+          DISCORD_RELEASE_WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: python scripts/announce-release.py "$RELEASE_TAG"

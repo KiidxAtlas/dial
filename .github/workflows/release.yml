@@ -414,3 +414,5 @@ jobs:
       RELEASE_PACKAGING_TOKEN: ${{ secrets.RELEASE_PACKAGING_TOKEN }}
       # Optional: refreshes dial.rootatlas.dev/release.json immediately after publishing.
       DIAL_WEB_REFRESH_TOKEN: ${{ secrets.DIAL_WEB_REFRESH_TOKEN }}
+      # Optional: announces the newest stable release in the Discord #change-logs channel.
+      DISCORD_RELEASE_WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}

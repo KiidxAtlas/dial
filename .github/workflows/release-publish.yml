@@ -14,6 +14,11 @@ on:
           Bearer token matching NUXT_RELEASE_REFRESH_TOKEN on dial-web, used to refresh
           dial.rootatlas.dev/release.json immediately after publishing a new latest release.
         required: false
+      DISCORD_RELEASE_WEBHOOK:
+        description: >-
+          Discord webhook URL for the community server's #change-logs channel. When set, each
+          newest stable release is announced there with its CHANGELOG notes. Optional.
+        required: false
 
 permissions:
   contents: read
@@ -272,3 +277,31 @@ jobs:
           cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release-publish.yml@$GITHUB_REF" \
             "$image"
+
+  discord:
+    name: Announce release on Discord
+    needs: publish
+    if: needs.publish.outputs.latest == 'true'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Post release notes to #change-logs
+        # Announcing is best effort: a missing webhook or Discord outage never fails a release.
+        # To announce an already published release, run the "Announce release on Discord" workflow.
+        env:
+          DISCORD_RELEASE_WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$DISCORD_RELEASE_WEBHOOK" ]; then
+            echo "DISCORD_RELEASE_WEBHOOK is not configured; skipping the Discord announcement."
+            exit 0
+          fi
+          python scripts/announce-release.py "$RELEASE_TAG" \
+            || echo "::warning::Discord release announcement failed; run the Announce release on Discord workflow."
