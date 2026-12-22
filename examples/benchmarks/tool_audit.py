@@ -68,13 +68,13 @@ def roster(root):
     to enumerate tools dynamically supplied by MCP, plugins or debug adapters.
     Fail closed when their declaration format changes.
     """
-    text = local(root, "crates/dial-llm/src/config/tools.rs").read_text()
+    text = local(root, "crates/dial-llm/src/config/runtime_sections/tools.rs").read_text()
     names = []
     for constant in ("BUILTIN", "EXTRA_TOOLS"):
         block = re.search(r"pub const " + constant + r": &\[&str\] = &\[(.*?)\];", text, re.S)
         require(block is not None, f"cannot discover {constant}; update roster reader")
         names.extend(declarations(block[1], r'"([a-z_]+)"'))
-    text = local(root, "crates/dial-llm/src/config/tools/integrations.rs").read_text()
+    text = local(root, "crates/dial-llm/src/config/runtime_sections/tools/integrations.rs").read_text()
     block = re.search(r"\nintegrations!\s*\{(.*?)\n\}", text, re.S)
     require(block is not None, "cannot discover integrations; update roster reader")
     integrations = declarations(block[1], r'\(\s*"([a-z_]+)"\s*,\s*(?:true|false)\s*,\s*(?:true|false)\s*\)')
@@ -156,7 +156,7 @@ def validate(root, manifest):
             report = local(root, check["report"])
             require(isinstance(check.get("limits", {}), dict) and set(check.get("limits", {})) <= EFFICIENCY_LIMITS.keys(), "unknown efficiency limit")
             require(all(type(v) in (int, float) and 0 < v < float("inf") for v in check.get("limits", {}).values()), "invalid efficiency limit")
-            require(report.is_relative_to(root / "benchmarks"), "behavior report must live under benchmarks/")
+            require(report.is_relative_to(root.resolve() / "benchmarks"), "behavior report must live under benchmarks/")
         require(type(check.get("minimum_tests")) is int and check["minimum_tests"] > 0, f"invalid minimum_tests: {key}")
         require(type(check.get("timeout")) is int and 1 <= check["timeout"] <= 7200, f"invalid timeout: {key}")
         require(isinstance(check.get("argv"), list) and check["argv"]

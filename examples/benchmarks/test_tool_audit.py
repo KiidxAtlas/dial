@@ -19,8 +19,8 @@ class AuditTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.put("crates/dial-llm/src/config/tools.rs", 'pub const BUILTIN: &[&str] = &["read"];\npub const EXTRA_TOOLS: &[&str] = &["verify"];')
-        self.put("crates/dial-llm/src/config/tools/integrations.rs", '\nintegrations! {\n    ("eval", true, true),\n}\n')
+        self.put("crates/dial-llm/src/config/runtime_sections/tools.rs", 'pub const BUILTIN: &[&str] = &["read"];\npub const EXTRA_TOOLS: &[&str] = &["verify"];')
+        self.put("crates/dial-llm/src/config/runtime_sections/tools/integrations.rs", '\nintegrations! {\n    ("eval", true, true),\n}\n')
         self.put("src/owner.rs", "// owner\n")
         self.put("tests/test_owner.py", "# regression\n")
         self.check = {"tier": "offline", "adapter": "unittest", "minimum_tests": 1,
@@ -71,7 +71,7 @@ class AuditTests(unittest.TestCase):
                     audit.validate(self.root, value)
 
     def test_source_declaration_change_fails_closed(self):
-        self.put("crates/dial-llm/src/config/tools.rs", "// declarations moved")
+        self.put("crates/dial-llm/src/config/runtime_sections/tools.rs", "// declarations moved")
         with self.assertRaisesRegex(ValueError, "cannot discover"):
             audit.roster(self.root)
 
@@ -422,7 +422,7 @@ class BehaviorAuditTests(AuditTests):
         self.assertFalse((self.root / "out").exists())
 
     def test_inventory_rejects_unparsed_partial_new_declaration(self):
-        self.put("crates/dial-llm/src/config/tools/integrations.rs",
+        self.put("crates/dial-llm/src/config/runtime_sections/tools/integrations.rs",
                  '\nintegrations! {\n ("eval", true, true),\n ("future-tool", true, true),\n}\n')
         with self.assertRaisesRegex(ValueError, "unparsed"):
             audit.roster(self.root)

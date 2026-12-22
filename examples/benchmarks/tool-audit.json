@@ -648,10 +648,10 @@
       "tools": [
         "archive"
       ],
-      "owner": "crates/dial-tools/src/tools/fs/archive.rs",
+      "owner": "crates/dial-tools/src/tools/fs/ops/archive.rs",
       "sources": [
-        "crates/dial-tools/src/tools/fs/archive.rs",
-        "crates/dial-tools/src/tools/fs/archive/tests.rs"
+        "crates/dial-tools/src/tools/fs/ops/archive.rs",
+        "crates/dial-tools/src/tools/fs/ops/archive/tests.rs"
       ],
       "coverage": {
         "contract": {
@@ -1282,16 +1282,16 @@
         "-p",
         "dial-tools",
         "--lib",
-        "tools::fs::archive::",
+        "tools::fs::ops::archive::",
         "--",
         "--nocapture"
       ],
       "sources": [
-        "crates/dial-tools/src/tools/fs/archive/tests.rs",
+        "crates/dial-tools/src/tools/fs/ops/archive/tests.rs",
         "scripts/embedded-host.py"
       ],
       "inputs": [
-        "crates/dial-tools/src/tools/fs/archive.rs"
+        "crates/dial-tools/src/tools/fs/ops/archive.rs"
       ]
     },
     "ida-contracts": {
@@ -1437,7 +1437,7 @@
       "inputs": [
         "crates/dial-tools/src/tools/exec/shell.rs",
         "crates/dial-tools/src/tools/exec/signals.rs",
-        "crates/dial-core/src/platform/wake.rs"
+        "crates/dial-core/src/platform/proc/wake.rs"
       ]
     },
     "shell-cancel-hard-outranks": {
@@ -3140,16 +3140,16 @@
         "-p",
         "dial-tools",
         "--lib",
-        "tools::fs::data_io::tests::binary_publication_is_lossless_exclusive_and_cancelled_before_commit",
+        "tools::fs::ops::data_io::tests::binary_publication_is_lossless_exclusive_and_cancelled_before_commit",
         "--",
         "--exact",
         "--nocapture"
       ],
       "sources": [
-        "crates/dial-tools/src/tools/fs/data_io/tests.rs"
+        "crates/dial-tools/src/tools/fs/ops/data_io/tests.rs"
       ],
       "inputs": [
-        "crates/dial-tools/src/tools/fs/data_io.rs"
+        "crates/dial-tools/src/tools/fs/ops/data_io.rs"
       ]
     },
     "integrations-permissions-visual-ocr": {
@@ -3167,16 +3167,16 @@
         "-p",
         "dial-tools",
         "--lib",
-        "tools::fs::visual::tests::external_execution_requires_both_approval_boundaries_and_cancellation_is_early",
+        "tools::fs::media_tools::visual::tests::external_execution_requires_both_approval_boundaries_and_cancellation_is_early",
         "--",
         "--exact",
         "--nocapture"
       ],
       "sources": [
-        "crates/dial-tools/src/tools/fs/visual/tests.rs"
+        "crates/dial-tools/src/tools/fs/media_tools/visual/tests.rs"
       ],
       "inputs": [
-        "crates/dial-tools/src/tools/fs/visual.rs"
+        "crates/dial-tools/src/tools/fs/media_tools/visual.rs"
       ]
     },
     "integrations-permissions-audio-media": {
@@ -3194,16 +3194,16 @@
         "-p",
         "dial-tools",
         "--lib",
-        "tools::fs::audio::tests::external_media_requires_both_confirmation_and_controller",
+        "tools::fs::media_tools::audio::tests::external_media_requires_both_confirmation_and_controller",
         "--",
         "--exact",
         "--nocapture"
       ],
       "sources": [
-        "crates/dial-tools/src/tools/fs/audio/tests.rs"
+        "crates/dial-tools/src/tools/fs/media_tools/audio/tests.rs"
       ],
       "inputs": [
-        "crates/dial-tools/src/tools/fs/audio.rs"
+        "crates/dial-tools/src/tools/fs/media_tools/audio.rs"
       ]
     },
     "archive-permissions-project-scope": {
@@ -3221,16 +3221,16 @@
         "-p",
         "dial-tools",
         "--lib",
-        "tools::fs::archive::tests::current_project_reads_need_no_approval_but_other_projects_do",
+        "tools::fs::ops::archive::tests::current_project_reads_need_no_approval_but_other_projects_do",
         "--",
         "--exact",
         "--nocapture"
       ],
       "sources": [
-        "crates/dial-tools/src/tools/fs/archive/tests.rs"
+        "crates/dial-tools/src/tools/fs/ops/archive/tests.rs"
       ],
       "inputs": [
-        "crates/dial-tools/src/tools/fs/archive.rs"
+        "crates/dial-tools/src/tools/fs/ops/archive.rs"
       ]
     },
     "archive-presentation-recovery-text": {
@@ -3248,16 +3248,16 @@
         "-p",
         "dial-tools",
         "--lib",
-        "tools::fs::archive::tests::errors_name_the_recovery",
+        "tools::fs::ops::archive::tests::errors_name_the_recovery",
         "--",
         "--exact",
         "--nocapture"
       ],
       "sources": [
-        "crates/dial-tools/src/tools/fs/archive/tests.rs"
+        "crates/dial-tools/src/tools/fs/ops/archive/tests.rs"
       ],
       "inputs": [
-        "crates/dial-tools/src/tools/fs/archive.rs"
+        "crates/dial-tools/src/tools/fs/ops/archive.rs"
       ]
     },
     "shell-permissions-no-sandbox": {
@@ -4006,7 +4006,6 @@
       ],
       "inputs": [
         "crates/dial-tools/src/tools/exec/shell.rs",
-        "crates/dial-tools/src/tools/exec/shell/inprocess.rs",
         "crates/dial-tools/src/tools/exec/shell/drain_tests.rs"
       ]
     }
