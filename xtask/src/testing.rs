@@ -43,7 +43,7 @@ fn node_bin() -> String {
     env::var("NODE").unwrap_or_else(|_| "node".to_owned())
 }
 
-fn detect_python() -> String {
+pub(crate) fn detect_python() -> String {
     if let Ok(explicit) = env::var("DIAL_PYTHON")
         && !explicit.trim().is_empty()
     {

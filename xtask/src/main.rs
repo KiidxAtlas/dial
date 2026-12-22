@@ -54,17 +54,19 @@ fn cmd_clean(root: &Path, args: &[String]) -> Result<()> {
 }
 
 fn cmd_preflight(root: &Path, args: &[String]) -> Result<()> {
-    let quick = args.iter().any(|a| a == "--quick");
-    if quick {
+    if args == ["--quick"] {
         testing::run_logic(root, &["--only".into(), "contracts".into()])?;
         cmd_check_arch(root)?;
         let mut cmd = Command::new(cargo_bin());
         cmd.current_dir(root).args(["check", "--workspace"]);
         return run(&mut cmd, "cargo check --workspace");
     }
-    testing::run_logic(root, &[])?;
-    testing::run_behavior(root, &[])?;
-    testing::run_builds(root, &["--mode".into(), "native".into()])
+    let mut cmd = Command::new(testing::detect_python());
+    cmd.current_dir(root)
+        .arg("scripts/preflight.py")
+        .arg(env::current_exe()?)
+        .args(args);
+    run(&mut cmd, "preflight")
 }
 
 fn print_usage() {
@@ -81,7 +83,7 @@ fn print_usage() {
          check-arch             Run Rust architecture boundary & hygiene tests\n  \
          release-sync [--check] Verify/sync release keys across Tauri and installers\n  \
          clean [--apply]        Preview or apply local build cleanup\n  \
-         preflight [--quick]    Run the 3-pillar pre-release suite (or --quick contract+check gate)"
+         preflight [--quick|--fresh|--affected]    Local checks with resumable stage receipts"
     );
 }
 

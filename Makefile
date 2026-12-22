@@ -42,6 +42,7 @@ HOST_RUN = $(PYTHON) scripts/embedded-host.py --cargo "$(CARGO)"
 .PHONY: cli gui
 .PHONY: help update install build check test test-logic test-behavior test-builds test-lib test-integration test-module test-nextest lint test-drivers test-python test-bench-offline bench-headline bench-suite benchmark-local benchmark-sonnet benchmark-compare test-smoke preflight preflight-quick hooks
 .PHONY: test-install test-packaging test-release-policy
+.PHONY: check-affected preflight-fresh
 .PHONY: release-check lint-deps clean
 .PHONY: test-tool-audit audit-tools
 
@@ -57,7 +58,9 @@ help:
 		'make test-logic    Pillar 1: unified logic, contracts, frontend, SDK and Python tests' \
 		'make test-behavior Pillar 2: native cross-platform CLI and Desktop behavior verification' \
 		'make test-builds   Pillar 3: Linux, Windows and macOS build/cross-compile verification' \
-		'make preflight     Run all 3 pre-release test pillars locally' \
+		'make check-affected   Check local changes vs HEAD (BASE=<ref> to include commits)' \
+		'make preflight     Run or reuse matching local pre-release checks' \
+		'make preflight-fresh  Rerun all stages without reusing receipts' \
 		'make preflight-quick  Fast contracts, architecture and workspace compile gate' \
 		'make test          Run the Rust workspace tests' \
 		'make test-lib      Run every workspace crate'"'"'s library unit tests' \
@@ -254,6 +257,12 @@ test-smoke:
 
 preflight:
 	$(CARGO) xtask preflight
+
+preflight-fresh:
+	$(CARGO) xtask preflight --fresh
+
+check-affected:
+	$(CARGO) xtask preflight --affected --base "$(or $(BASE),HEAD)"
 
 preflight-quick:
 	$(CARGO) xtask preflight --quick
