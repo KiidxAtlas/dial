@@ -18,6 +18,18 @@ const turns = ref<Turn[]>([]), selected = ref(''), error = ref(''), pending = re
 const loadError = ref('');
 const panel = ref<HTMLDetailsElement>();
 const turn = computed(() => turns.value.find(t => t.id === selected.value));
+const receipt = computed(() => {
+  const highlights: string[] = [], details: string[] = [];
+  for (const line of turn.value?.details ?? []) {
+    if (/^(Blocked|Outstanding|Effects|Outside \/undo|Checks|Open tasks):/.test(line)) highlights.push(line);
+    else details.push(line);
+  }
+  return { highlights, details };
+});
+const paths = computed(() => (turn.value?.files ?? []).map(path => {
+  const start = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1;
+  return { path, name: path.slice(start), directory: path.slice(0, start) };
+}));
 const reviewPath = ref('');
 const choices = computed(() => reviewPath.value ? checkpointsFor(turns.value, reviewPath.value) : turns.value);
 const diff = ref<Diff | null>(null);
@@ -43,7 +55,7 @@ function reset() { resetPreview(); files.value = []; }
  *  unavailable, keep recorded receipts accessible here instead. */
 const asked = ref(false);
 const unusual = computed(() => !!turns.value[0] && (turns.value[0].step_limit || !/^(complete|completed)$/i.test(turns.value[0].outcome)));
-const shown = computed(() => asked.value || unusual.value || !!loadError.value || (props.running && turns.value.length > 0));
+const shown = computed(() => asked.value || unusual.value || (props.running && turns.value.length > 0));
 // Present the engine's bounded handoff, not the live plan (which may belong to another turn).
 // The labels select excerpts only; never turn recorded text into instructions.
 const recovery = computed(() => {
@@ -235,13 +247,25 @@ async function restoreHunk(hunkIndex: number) {
     <select v-else-if="choices.length" v-model="selected" :disabled="pending" aria-label="Recorded turns (newest first)" @change="selectTurn"><option v-if="reviewPath" disabled value="">Choose a turn…</option><option v-for="t in choices" :key="t.id" :value="t.id">{{ t.label }} · {{ t.outcome.replaceAll('_', ' ') }}</option></select>
     <template v-if="turn">
       <p><b v-if="choices.length === 1">{{ turn.outcome.replaceAll('_', ' ') }} · </b>{{ turn.step_limit ? 'Step limit reached · ' : '' }}At turn end · not rechecked</p>
-      <div v-if="turn.details?.length" :key="turn.id" class="details" tabindex="0" role="region" aria-label="Recorded details">
-        <p v-for="(line, index) in turn.details" :key="index">{{ line }}</p>
+      <div v-if="receipt.highlights.length" class="highlights">
+        <p v-for="(line, index) in receipt.highlights" :key="index" :class="{ blocker: line.startsWith('Blocked:') }">{{ line }}</p>
       </div>
-      <div v-if="turn.turn && turn.files.length" class="checkpoint"><b>Checkpoint review</b>
+      <details v-if="receipt.details.length" :key="turn.id" class="receipt">
+        <summary><Icon class="chevron" name="chevronRight" :size="12" />Recorded details</summary>
+        <div class="details" tabindex="0" role="region" aria-label="Recorded details">
+          <p v-for="(line, index) in receipt.details" :key="index">{{ line }}</p>
+        </div>
+      </details>
+      <div v-if="turn.turn && paths.length" class="checkpoint"><b>Checkpoint review</b> · {{ paths.length }} {{ paths.length === 1 ? 'file' : 'files' }}
         <p v-if="running">Wait for the current turn to finish before reviewing checkpoint files.</p>
         <p v-else>Before this turn → now, including later edits.</p>
-        <button v-for="path in turn.files" :key="path" class="btn btn-secondary" :disabled="running || pending" :aria-pressed="diff?.path === path" @click="review(path)">{{ path }}</button>
+        <div :key="turn.id" class="paths">
+          <button v-for="{ path, name, directory } in paths" :key="path" :title="path" :aria-label="path"
+            :disabled="running || pending" :aria-pressed="diff?.path === path" @click="review(path)">
+            <Icon name="file" :size="14" /><span class="truncate">{{ name }}</span>
+            <span class="directory truncate">{{ directory }}</span><Icon name="chevronRight" :size="12" />
+          </button>
+        </div>
         <div v-if="files.length">
           <p role="status">Selected for restore: {{ files.map(f => f.path).join(', ') }}</p>
           <button class="btn btn-secondary" :disabled="pending || !diff" @click="restore">Restore selected files ({{ files.length }})…</button>
@@ -304,10 +328,16 @@ async function restoreHunk(hunkIndex: number) {
   </section>
 </template>
 <style scoped>
-.recorded { margin: var(--space-xs) 0; padding: 0 var(--space-md); font-size: var(--text-sm); color: var(--text-muted); overflow-wrap: anywhere; }
-.recorded[open] { padding-bottom: var(--space-sm); background: var(--glass-soft); border-radius: var(--radius-md); }
-.recorded:not([open]) summary { color: var(--text-muted); }
-summary { display: flex; align-items: center; gap: var(--space-xxs); margin: 0 -12px; padding: 7px 12px; border-radius: var(--radius-md); cursor: pointer; list-style: none; color: var(--text); }
+.recorded { margin: var(--space-xs) 0; padding: 0; font-size: var(--text-xs); color: var(--text-faint); overflow-wrap: anywhere; }
+.recorded[open] { padding: var(--space-xs) var(--space-md-lg) var(--space-md); background: var(--glass); border: 1px solid var(--border); border-radius: var(--radius-lg); color: var(--text-muted); }
+.recorded > summary { font-weight: 550; font-size: var(--text-sm); }
+.recorded[open] > summary { margin-bottom: var(--space-sm); }
+.highlights { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-md); margin-block: var(--space-sm); user-select: text; }
+.highlights p { margin: 0; }
+.blocker { order: -1; flex-basis: 100%; padding-inline-start: var(--space-sm); border-inline-start: 2px solid var(--warning); color: var(--text); font-size: var(--text-sm); }
+.receipt > summary { width: fit-content; }
+.receipt[open] > summary > .chevron { transform: rotate(90deg); }
+summary { display: flex; align-items: center; gap: var(--space-xs); margin: 0 -8px; padding: 5px 8px; border-radius: var(--radius-sm); cursor: pointer; list-style: none; color: var(--text-muted); transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease); }
 summary::-webkit-details-marker { display: none; }
 summary:hover { background: var(--hover); color: var(--text-strong); }
 select {
@@ -327,10 +357,23 @@ p { margin: var(--space-xs-sm) 0; }
 .btn { margin: 3px; max-width: calc(100% - 6px); overflow-wrap: anywhere; white-space: normal; height: auto; min-height: 28px; }
 .chevron { flex: none; margin-right: var(--space-xs-sm); color: var(--text-faint); transition: transform var(--dur-base) var(--ease); } .recorded[open] > summary > .chevron { transform: rotate(90deg); }
 .status { margin-inline-start: auto; color: var(--text-muted); font-size: var(--text-xs); }
-.unusual .status, .load-error { color: var(--warning); }
+.unusual .status { color: var(--warning); }
+.load-error { color: var(--text-faint); }
+.recorded:hover .load-error, .recorded[open] .load-error { color: var(--warning); }
 .checkpoint { margin-top: var(--space-sm); padding-top: var(--space-sm); border-top: 1px solid var(--border); }
 .checkpoint b, .recorded[open] summary { color: var(--text); }
-.recorded .btn[aria-pressed="true"] { color: var(--text); box-shadow: inset 0 0 0 1px var(--focus-border); }
+.paths { overflow: auto; max-height: min(32vh, 14rem); scrollbar-width: thin; }
+.paths button {
+  display: grid; width: 100%; align-items: center; text-align: left;
+  grid-template-columns: auto minmax(0, max-content) minmax(20%, 1fr) auto;
+  gap: var(--space-sm); padding: 7px var(--space-sm); border-radius: var(--radius-sm);
+  color: var(--text); font-size: var(--text-sm);
+}
+.paths svg, .directory { color: var(--text-muted); font-size: var(--text-xs); }
+.paths button:hover:not(:disabled) { background: var(--hover); }
+.paths button[aria-pressed="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.paths button:focus-visible { outline: 2px solid var(--focus-border); outline-offset: -2px; }
+.paths button:disabled { opacity: .65; }
 .recorded [role="alert"] { color: var(--danger); }
 .hunk-list { max-height: min(45vh, 24rem); overflow: auto; margin-block: var(--space-sm); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .hunk-list:focus-visible { outline: 1px solid var(--focus-border); }

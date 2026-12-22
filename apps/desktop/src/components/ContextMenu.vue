@@ -69,9 +69,11 @@ async function place() {
   const menu = ui.menu;
   if (!el || !menu) return;
   const { width, height } = el.getBoundingClientRect();
+  // Flipped up, a menu clears its button instead of covering it.
+  const above = menu.anchor ? menu.anchor.getBoundingClientRect().top - 4 : menu.y;
   position.value = {
     left: Math.max(8, Math.min(menu.x, window.innerWidth - width - 8)),
-    top: menu.y + height > window.innerHeight - 8 ? Math.max(8, menu.y - height) : menu.y,
+    top: menu.y + height > window.innerHeight - 8 ? Math.max(8, above - height) : menu.y,
   };
   if (prompt.value) {
     const input = el.querySelector('input');

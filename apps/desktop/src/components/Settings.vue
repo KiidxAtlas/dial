@@ -443,8 +443,8 @@ async function restartEngine() {
               @click="go(p.id)"
             >
               <Icon :name="icon(p)" :size="15" />
-              <span class="truncate" :class="{ 'full-name': p.shortLabel }">{{ p.label }}</span>
-              <span v-if="p.shortLabel" class="short-name truncate">{{ p.shortLabel }}</span>
+              <span class="truncate" :class="{ 'full-name': p.shortLabel && !p.hub }">{{ p.label }}</span>
+              <span v-if="p.shortLabel && !p.hub" class="short-name truncate">{{ p.shortLabel }}</span>
               <!-- Hidden from the button's name, so "Appearance" stays "Appearance"; described instead. -->
               <i v-if="entryChanged(p)" class="mark" aria-hidden="true" :title="`${entryChanged(p)} changed from the default`">{{ entryChanged(p) }}</i>
             </button>
@@ -762,7 +762,6 @@ async function restartEngine() {
             <SSegmented v-model="scope" :options="scopeOptions" label="Save changes for" :title="scopeHelp" />
           </div>
           <p class="scope-note" :title="scopeHelp">Edits save for {{ scopeDestination }}. Project values override Everywhere.</p>
-          <VoiceInputHealth v-if="current === 'voice' && project" :key="`${project.engineId}:${project.sessionId}`" :voice="project.voice" />
           <div v-if="groups.length > 2" class="jump" aria-label="Sections">
             <button v-for="g in orderedGroups" :key="g.id" @click="jump(g.id)">{{ g.title }}</button>
           </div>
@@ -783,6 +782,8 @@ async function restartEngine() {
                 <PiperVoiceSetup v-if="project && s.key === 'voice.tts.backend' && piperSelected" :snap="project" />
               </template>
             </SGroup>
+            <VoiceInputHealth v-if="project && current === 'voice' && g.items.some((s) => s.key === 'voice.stt.input_device')"
+              :key="`${project.engineId}:${project.sessionId}`" :voice="project.voice" />
           </template>
           <CompanionWakeSetting v-if="current === 'voice'" />
           <p v-if="!groups.length && !rawTables.length && current !== 'voice'" class="nothing">This page has no settings.</p>
@@ -858,10 +859,14 @@ h1 {
   container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   padding: 0 var(--space-sm-md) var(--space-xl);
   overflow-y: auto;
+  /* overflow-y alone makes x auto too; WebKit then scrolls the right padding sideways once a
+     classic scrollbar narrows the box. No entry is wider than the nav. */
+  overflow-x: hidden;
   scroll-padding-top: 88px;
+  background: color-mix(in srgb, var(--sidebar) 70%, var(--bg));
   border-right: 1px solid var(--border);
 }
 .entries { display: contents; }
@@ -877,21 +882,24 @@ h1 {
   flex-direction: column;
   gap: var(--space-sm);
   padding: var(--space-md) 0 var(--space-xs);
-  background: var(--bg);
+  background: color-mix(in srgb, var(--sidebar) 70%, var(--bg));
 }
 .find {
   display: flex;
   align-items: center;
   gap: 7px;
-  height: var(--control-height);
+  height: 32px;
   padding: 0 var(--space-sm) 0 var(--space-sm-md);
-  border-radius: var(--radius-sm);
-  background: var(--active);
+  border-radius: var(--radius-md);
+  background: var(--hover);
+  border: 1px solid var(--border);
   color: var(--text-faint);
   cursor: text;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 .find:focus-within {
-  box-shadow: 0 0 0 1px var(--accent);
+  background: var(--surface);
+  border-color: var(--focus-border);
 }
 .find input {
   flex: 1;
@@ -987,7 +995,12 @@ h1 {
   flex: 1;
 }
 .short-name { display: none; }
-@container (max-width: 205px) {
+/* Short names below about 1027px, where the nav (clamp(164px, 22vw, 236px), border-box with 10px
+   padding a side and a 1px border) has a content box under 205px; 1022px is used. A viewport query,
+   not a container query: a classic scrollbar (WebKit, Windows) also takes 10px from the content
+   box, which shortened labels in a full-size window. With that scrollbar, full names get 194-204px
+   between 1023px and 1072px; ui-audit-visual checks that no label is cut at 1023px. */
+@media (max-width: 1022px) {
   .full-name { display: none; }
   .short-name { display: block; }
   .item, .nav-label { padding-inline: var(--space-xs); gap: var(--space-xs-sm); }
@@ -1045,9 +1058,10 @@ h1 {
 /* Page */
 .body {
   container: settings-body / inline-size;
+  /* Reserve the scrollbar before WebKit sizes container-query children. */
+  overflow-y: scroll;
   flex: 1;
   min-width: 0;
-  overflow-y: auto;
 }
 .own {
   padding-top: 26px;
@@ -1089,7 +1103,7 @@ h1 {
   background: transparent;
 }
 .subtab:hover { background: var(--hover); color: var(--text); }
-.subtab.active { color: var(--text); background: var(--active); font-weight: 600; box-shadow: inset 0 -2px var(--accent); }
+.subtab.active { color: var(--text); background: var(--active); font-weight: 600; }
 .schedule-link { color: var(--accent); text-decoration: underline; }
 @container settings-body (max-width: 620px) {
   .body > :deep(.s-page), .subtabs, .body > .restart-wrap { padding-inline: var(--space-lg); }

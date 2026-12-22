@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // A small fill bar shows usage when reported (a bar, so it never reads as a loading spinner);
 // editing the budget does not require a first turn.
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import type { ContextView, OpenSnapshot } from "../types";
 import { settings, settingsPage } from "../bridge";
 import { PERCENT_KEY, TOKENS_KEY } from "../compactionSettings";
@@ -40,6 +40,11 @@ function close() {
   open.value = false;
   trigger.value?.focus();
 }
+function show() {
+  open.value = true;
+  void nextTick(() => trigger.value?.focus());
+}
+defineExpose({ show });
 function escape(event: KeyboardEvent) {
   if (!open.value) return;
   event.stopPropagation();

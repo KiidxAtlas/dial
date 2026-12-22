@@ -37,7 +37,7 @@ const current = computed(() => props.plan.find(t => t.status === 'in_progress') 
 <style scoped>
 .plan-card {
   margin-top: var(--space-md-lg);
-  padding: 0 var(--space-sm);
+  padding: 0 var(--space-xxs);
   font-size: var(--text-sm);
   color: var(--text-muted);
   animation: card-in 320ms var(--ease) both;

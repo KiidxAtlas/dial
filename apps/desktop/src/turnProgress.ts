@@ -12,9 +12,19 @@ interface Progress { label: string; detail?: string; meta?: string; fraction?: n
 
 const CACHE_BADGE_MIN_PROMPT_TOKENS = 2048;
 
-function formatTps(tps: number | null | undefined): string {
+export function formatTps(tps: number | null | undefined): string {
   if (tps == null || !Number.isFinite(tps) || tps <= 0) return '';
   return `${tps >= 10 ? Math.round(tps) : tps.toFixed(1)} tok/s`;
+}
+
+function phaseRate(p: ModelProgress): string {
+  const rate = formatTps(p.tokensPerSecond);
+  if (!rate || p.phase === 'loading') return '';
+  if (p.rateSource === 'request') return `${rate} end-to-end`;
+  const phase = p.phase === 'processing' ? 'prefill' : 'decode';
+  const source = p.rateSource ?? (p.estimated ? 'estimated' : undefined);
+  // Legacy progress has no source. Don't claim an engine measurement.
+  return [rate, source === 'unknown' ? undefined : source, phase].filter(Boolean).join(' ');
 }
 
 export function cacheHitState(cached: number | null | undefined, prompt: number | null | undefined): CacheState | undefined {
@@ -47,11 +57,29 @@ export function formatElapsed(seconds?: number): string {
   return m ? `${m}m ${s % 60}s` : `${s}s`;
 }
 
-/** Compact summary of the most recent inference step (speed and KV cache reuse) for local models. */
+/** Preserve the compact footer while explaining its measurement on demand. */
+export function inferenceHint(p: ModelProgress | null | undefined): string {
+  const label = 'Last request · Total includes prompt and output tokens';
+  if (p?.phase !== 'generating') return label;
+  const timing = (name: string, ms?: number | null) => ms != null && Number.isFinite(ms) && ms >= 0
+    ? `${name} ${ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)}s`}` : '';
+  const prefill = formatTps(p.prefillTokensPerSecond);
+  const request = formatTps(p.requestTokensPerSecond);
+  return [label, phaseRate(p), formatCache(p.cachedTokens, p.promptTokens),
+    timing('first output', p.firstOutputMs), p.loadSecs != null && timing('load', p.loadSecs * 1000),
+    prefill && `${prefill} native prefill`, p.rateSource !== 'request' && request && `${request} end-to-end`,
+    p.requestSecs != null && timing('request', p.requestSecs * 1000)].filter(Boolean).join(' · ');
+}
+
+/** The final request, not cumulative usage across tool calls. */
 export function formatLastInference(p: ModelProgress | null | undefined): string {
-  if (!p) return '';
-  const parts = [formatTps(p.tokensPerSecond), formatCache(p.cachedTokens, p.promptTokens)].filter(Boolean);
-  return parts.join(' · ');
+  if (p?.phase !== 'generating') return '';
+  const { promptTokens, outputTokens } = p;
+  const total = promptTokens != null && outputTokens != null && promptTokens >= 0 && outputTokens >= 0
+    ? promptTokens + outputTokens : null;
+  const count = total != null && Number.isSafeInteger(total)
+    ? `${total.toLocaleString()} ${total === 1 ? 'token' : 'tokens'}` : '';
+  return [formatTps(p.tokensPerSecond), count].filter(Boolean).join(' · ');
 }
 
 /** Present the latest evidence, without assuming a slow first token means the model is loading. */
@@ -84,7 +112,7 @@ function primaryProgress(snap: Turn, elapsedSecs?: number): Progress | null {
   if (p?.phase === 'generating' || reply?.text || reply?.reasoning) {
     const n = p?.outputTokens;
     const detail = n == null ? undefined : `${p?.estimated ? '≈' : ''}${n.toLocaleString()} ${n === 1 ? 'token' : 'tokens'}`;
-    const meta = [formatTps(p?.tokensPerSecond), formatCache(p?.cachedTokens, p?.promptTokens)].filter(Boolean).join(' · ') || undefined;
+    const meta = [p?.phase === 'generating' && phaseRate(p), formatCache(p?.cachedTokens, p?.promptTokens)].filter(Boolean).join(' · ') || undefined;
     const thinking = Boolean(reply?.reasoning && !reply.text);
     const cacheState = cacheHitState(p?.cachedTokens, p?.promptTokens);
     return { label: thinking ? 'Thinking…' : 'Generating response…', detail, meta, thinking, cacheState };
@@ -98,7 +126,7 @@ function primaryProgress(snap: Turn, elapsedSecs?: number): Progress | null {
       ? Math.min(1, Math.max(0, p.processedTokens / p.promptTokens))
       : undefined;
     const showElapsed = p.processedTokens == null;
-    const meta = [showElapsed && elapsed, formatCache(p.cachedTokens, p.promptTokens), formatTps(p.tokensPerSecond), formatEta(p.etaSecs)].filter(Boolean).join(' · ') || undefined;
+    const meta = [showElapsed && elapsed, formatCache(p.cachedTokens, p.promptTokens), phaseRate(p), formatEta(p.etaSecs)].filter(Boolean).join(' · ') || undefined;
     const cacheState = cacheHitState(p.cachedTokens, p.promptTokens);
     return { label: 'Processing prompt…', detail, meta, fraction, cacheState, showElapsed };
   }

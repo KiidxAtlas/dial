@@ -440,7 +440,7 @@ function more(event: MouseEvent) {
       <div v-else-if="fileError" class="empty"><strong>Cannot show the current file</strong><span class="mono detail">{{ fileError.detail }}</span></div>
       <div v-else class="empty" role="status">Opening current file…</div>
     </template>
-    <div v-else-if="view" ref="diffLines" class="lines mono">
+    <div v-else-if="view" ref="diffLines" class="lines diff-lines mono">
       <template v-if="hunks.length">
         <section v-for="(hunk, i) in hunks" :key="i" @focusin="selectedHunk = i"
           :aria-current="hunks.length > 1 && i === selectedHunk ? 'true' : undefined">
@@ -495,6 +495,8 @@ function more(event: MouseEvent) {
 </template>
 
 <style scoped>
+/* The pane already frames the file; its code block needs no second outline. */
+.file-preview :deep(.code-block) { margin: 0; border: 0; border-radius: 0; background: transparent; }
 .diff {
   container-type: inline-size;
   display: flex;
@@ -575,59 +577,83 @@ function more(event: MouseEvent) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 200px;
 }
-.line {
+/* One shared column as wide as the longest line (at least the pane), so every row's tint
+ * reaches the same edge when scrolled sideways. `cqi` is the visible pane width, which the
+ * hunk header uses to stay put while the code scrolls under it. */
+.diff-lines {
+  container-type: inline-size;
   display: grid;
-  grid-template-columns: 6ch 6ch auto;
+  /* At least the longest line, else the whole pane (a percentage minimum would cap the
+   * column at the pane, because a grid only grows tracks into free space). */
+  grid-template-columns: minmax(max-content, 1fr);
+  align-content: start;
+}
+.line {
+  --row: transparent;
+  display: grid;
+  grid-template-columns: 5.5ch 5.5ch auto;
   white-space: pre;
   padding-right: var(--space-sm-md);
-  min-width: max-content;
+  background: var(--row);
 }
+/* The gutter stays pinned on the left; it repaints the row tint over an opaque base so code
+ * scrolling underneath never shows through. */
 .line-no {
+  position: sticky;
+  left: 0;
+  z-index: 1;
   text-align: right;
   padding-right: 1ch;
-  color: var(--text-muted);
-  border-right: 1px solid var(--border);
+  color: var(--text-faint);
+  background: linear-gradient(var(--row), var(--row)), var(--bg);
   user-select: none;
   -webkit-user-select: none;
 }
-.line > :last-child { padding-left: 1ch; }
+.line-no + .line-no { left: 5.5ch; box-shadow: inset -1px 0 var(--border); }
+.line > :last-child { padding-left: 1.5ch; }
 .line.add, .line.del { color: var(--text); }
+.line.add { --row: color-mix(in srgb, var(--success) 11%, transparent); }
+.line.del { --row: color-mix(in srgb, var(--danger) 11%, transparent); }
 .line.add .line-no:not(:empty) { color: var(--success); }
 .line.del .line-no:not(:empty) { color: var(--danger); }
-.line:hover {
-  background: var(--hover);
-}
-.line.add {
-  background: color-mix(in srgb, var(--success) 14%, transparent);
-  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--success) 70%, transparent);
-}
-.line.del {
-  background: color-mix(in srgb, var(--danger) 14%, transparent);
-  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--danger) 70%, transparent);
-}
-.line.add:hover {
-  background: color-mix(in srgb, var(--success) 22%, transparent);
-}
-.line.del:hover {
-  background: color-mix(in srgb, var(--danger) 22%, transparent);
-}
+.line.add > .line-no:first-child { box-shadow: inset 2px 0 color-mix(in srgb, var(--success) 75%, transparent); }
+.line.del > .line-no:first-child { box-shadow: inset 2px 0 color-mix(in srgb, var(--danger) 75%, transparent); }
+.line:hover { --row: var(--hover); }
+.line.add:hover { --row: color-mix(in srgb, var(--success) 18%, transparent); }
+.line.del:hover { --row: color-mix(in srgb, var(--danger) 18%, transparent); }
 .hunk {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  box-sizing: border-box;
+  width: 100cqi;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-xs-sm);
-  padding: var(--space-xs) var(--space-sm);
-  position: sticky;
-  left: 0;
-  color: var(--info);
-  background: color-mix(in srgb, var(--info) 9%, var(--bg));
-  border-block: 1px solid color-mix(in srgb, var(--info) 18%, transparent);
+  gap: var(--space-xs) var(--space-sm);
+  padding: 5px var(--space-xs) 5px var(--space-sm-md);
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  background: color-mix(in srgb, var(--text) 3%, var(--bg));
+  border-block: 1px solid var(--border);
 }
-section[aria-current] .hunk { box-shadow: inset 3px 0 var(--info); }
+.lines > section:first-child > .hunk { border-top: 0; }
+section[aria-current] .hunk { box-shadow: inset 2px 0 var(--accent); color: var(--text-muted); }
 .hunk > .truncate { flex: 1 1 20ch; }
-.hunk-actions { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
-.hunk-actions .btn { font-family: var(--font-ui); }
+.hunk-actions { display: flex; flex-wrap: wrap; gap: 2px; }
+/* Hunk actions are quiet text buttons until pointed at, so the code stays the subject. */
+.hunk-actions .btn {
+  height: 24px;
+  padding: 0 var(--space-sm);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+}
+.hunk-actions .btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.hunk-actions .btn:focus-visible { box-shadow: inset 0 0 0 1px var(--focus-border); }
 .scope-bar {
   display: flex;
   align-items: center;

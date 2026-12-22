@@ -33,15 +33,35 @@ export function isProjectRelativePath(path: string): boolean {
     path.split('/').every(part => part !== '' && part !== '.' && part !== '..');
 }
 
-/** Decode a file citation, not a URL or a fragment. This formats its display path; the backend
- * still resolves it inside the project. A malformed percent escape throws URIError. */
+/** Decode a local `file:` URL (`file:///…` or `file://localhost/…`) to a native path; `null` for
+ * remote hosts or malformed URLs. Does not check workspace containment. */
+function localFileUrlPath(href: string): string | null {
+  const match = /^file:\/\/(?:localhost)?(\/[^?#]*)/i.exec(href);
+  if (!match) return null;
+  const decoded = decodeURIComponent(match[1]);
+  // `file:///C:/work/a.ts` uses a leading slash before the Windows drive letter.
+  return /^\/[a-z]:[\\/]/i.test(decoded) ? decoded.slice(1) : decoded;
+}
+
+/** Decode a file citation, not a URL or a fragment. Local `file:` URLs are accepted only when they
+ * fall inside `root`. This formats its display path; the backend still resolves it inside the
+ * project. A malformed percent escape throws URIError. */
 export function projectFileLink(root: string, href: string) {
   if (!href || href.startsWith("#")) return null;
-  const decoded = decodeURIComponent(href.replace(/[?#].*$/, ""));
-  // Markdown percent-encodes Windows backslashes. A single drive separator is not a URL scheme.
-  if (/^[a-z][a-z\d+.-]*:/i.test(href) &&
-      !(separatorOf(root) === "\\" && /^[a-z]:[\\/](?![\\/])/i.test(decoded))) return null;
-  const path = relativeTo(root, decoded).replace(/^\.\//, "");
+  let path: string;
+  if (/^file:/i.test(href)) {
+    const local = localFileUrlPath(href);
+    if (!local) return null;
+    const rel = relativeTo(root, local);
+    if (rel === local) return null;
+    path = rel.replace(/^\.\//, "");
+  } else {
+    const decoded = decodeURIComponent(href.replace(/[?#].*$/, ""));
+    // Markdown percent-encodes Windows backslashes. A single drive separator is not a URL scheme.
+    if (/^[a-z][a-z\d+.-]*:/i.test(href) &&
+        !(separatorOf(root) === "\\" && /^[a-z]:[\\/](?![\\/])/i.test(decoded))) return null;
+    path = relativeTo(root, decoded).replace(/^\.\//, "");
+  }
   if (!path) return null;
   const match = /#L([1-9]\d*)(?:-L([1-9]\d*))?$/.exec(href);
   const start = Number(match?.[1]), end = Number(match?.[2] ?? start);

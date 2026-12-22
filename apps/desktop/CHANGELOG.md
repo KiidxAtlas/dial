@@ -8,6 +8,10 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+- **Activity → Background jobs** shows live session job progress and timing when available. Expand a job for recent output, or confirm Stop for that exact process.
+
+- **Settings → Voice → Microphone** has input volume, input sensitivity and noise suppression. **Test microphone** shows your level against the speech threshold without recording anything.
+
 ## [0.4.11] - 2026-12-17
 
 - **Live** in the main chat and Companion: share a picker preview or an App guest, choose Guide, Act or Collaborate, and stop sharing from either place. Suggested targets are pointed out without moving the mouse.

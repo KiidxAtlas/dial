@@ -1,4 +1,4 @@
-import type { ModelOption } from "./types";
+import type { ModelInfo, ModelOption, Setting } from "./types";
 import type { ListedRoleModel, Selection } from "./roles";
 
 export const DEFAULT_INLINE_LIMIT = 12;
@@ -9,6 +9,23 @@ export type PickerSort = "grouped" | "newest";
 
 export function modelKey(m: Pick<ModelOption, "provider" | "modelId">): string {
   return `${m.provider}/${m.modelId}`;
+}
+
+/** Never infer a saved layer from equality: a project can pin the global value. */
+export function modelDefault(setting?: Setting) {
+  if (!setting || setting.redacted || typeof setting.value !== "string") return null;
+  return {
+    route: setting.value || null,
+    source: setting.source === "project" ? "Project" : setting.source === "global" ? "Global" : null,
+  };
+}
+
+export function sessionReasoning(model?: ModelInfo | null) {
+  if (!model?.thinkingSettable) return null;
+  // An explicit level can equal the default but won't follow changes to it.
+  if (model.thinking) return { label: model.thinking, source: "Conversation override" };
+  if (model.local) return { label: "Auto", source: "Adaptive local effort" };
+  return { label: model.defaultThinking ?? "Default", source: "Model default" };
 }
 
 /** A declared blank choice is the empty option, not an alias for the factory value. */

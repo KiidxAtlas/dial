@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from "vue";
 import { formatElapsed, type CacheState } from "../turnProgress";
+import Icon from './Icon.vue';
 
 // `waiting`: the turn is paused on the user (an approval or a question), so it reads as a prompt
 // to act rather than as work in progress, and Esc-to-stop is not offered as the next step.
@@ -34,6 +35,10 @@ watch(() => props.label, () => {
 const measured = computed(() => !props.waiting && props.fraction !== undefined);
 
 const elapsedLabel = computed(() => formatElapsed(props.elapsed));
+// Measured waits and low cache warnings are useful at a glance. Keep continuously
+// changing throughput and token counts out of the main reading path.
+const metrics = computed(() => Boolean(props.detail && !measured.value && props.cacheState !== 'low'));
+const showMetrics = ref(false);
 </script>
 
 <template>
@@ -42,7 +47,7 @@ const elapsedLabel = computed(() => formatElapsed(props.elapsed));
       :role="measured ? 'progressbar' : undefined" :aria-hidden="!measured"
       :aria-valuenow="measured ? Math.round((fraction ?? 0) * 100) : undefined"
       :aria-label="measured ? label : undefined">
-      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
         <circle v-if="waiting || measured" cx="10" cy="10" r="8" opacity=".24" />
         <path v-if="waiting" d="M8 7v6m4-6v6" stroke-linecap="round" />
         <circle v-else-if="fraction !== undefined" class="prefill-fill" cx="10" cy="10" r="8" transform="rotate(-90 10 10)"
@@ -55,9 +60,15 @@ const elapsedLabel = computed(() => formatElapsed(props.elapsed));
       </svg>
     </span>
     <span ref="statusText" class="label" role="status">{{ label }}</span>
-    <span v-if="detail" class="metric">{{ detail }}</span>
+    <span v-if="elapsedLabel" class="elapsed">{{ elapsedLabel }}</span>
+    <button v-if="metrics" type="button" class="show-metrics" :aria-expanded="showMetrics"
+      :title="showMetrics ? 'Hide model metrics' : 'Show model metrics'"
+      aria-label="Model metrics" @click="showMetrics = !showMetrics">
+      <Icon name="chevronRight" :size="13" />
+    </button>
+    <span v-if="detail && (!metrics || showMetrics)" class="metric">{{ detail }}</span>
     <span
-      v-if="meta"
+      v-if="meta && (!metrics || showMetrics)"
       class="meta"
       :class="cacheState ? `cache-${cacheState}` : undefined"
       :title="cacheState === 'low' ? 'Low KV cache hit — prompt prefix was rebuilt for this step' : cacheState === 'high' ? 'High KV cache reuse — prompt prefix stayed warm' : undefined"
@@ -70,7 +81,7 @@ const elapsedLabel = computed(() => formatElapsed(props.elapsed));
       title="Stop deliberating and act immediately using what’s been reasoned so far"
       @click="emit('wrapUp')"
     >{{ wrappingUp ? "Wrapping up…" : "Wrap up & act" }}</button>
-    <span class="hint"><template v-if="elapsedLabel">{{ elapsedLabel }} · </template>{{ waiting ? 'answer below' : 'Esc to stop' }}</span>
+    <span v-if="waiting" class="hint">answer below</span>
   </div>
 </template>
 
@@ -79,24 +90,40 @@ const elapsedLabel = computed(() => formatElapsed(props.elapsed));
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--space-sm);
-  margin-top: 18px;
-  font-size: var(--text-md);
+  gap: 8px;
+  min-height: 28px;
+  margin-top: var(--space-sm);
+  font-size: var(--text-sm);
 }
 .glyph {
   display: flex;
   flex: none;
   color: var(--accent);
 }
+.show-metrics {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+}
+.show-metrics:is(:hover, :focus-visible) { background: var(--hover); color: var(--text); }
+.show-metrics[aria-expanded=true] svg { transform: rotate(90deg); }
+.elapsed {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}
 .label {
-  color: var(--text);
-  font-weight: 500;
+  color: var(--text-muted);
+  font-weight: 450;
 }
 @keyframes pulse-dot {
-  0%, 60%, 100% { opacity: .35; }
-  30% { opacity: 1; }
+  0%, 65%, 100% { opacity: .32; }
+  32% { opacity: 1; }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .show-metrics svg { transition: transform var(--dur-base) var(--ease); }
   .dots circle { animation: pulse-dot 1.5s ease-in-out infinite; }
   .dots circle:nth-child(2) { animation-delay: -1.3s; }
   .dots circle:nth-child(3) { animation-delay: -1.1s; }
@@ -109,11 +136,12 @@ const elapsedLabel = computed(() => formatElapsed(props.elapsed));
 }
 .hint {
   font-variant-numeric: tabular-nums;
-  font-size: var(--text-base);
+  font-size: var(--text-xs);
   color: var(--text-faint);
+  opacity: 0.75;
 }
 .metric {
-  font-size: var(--text-base);
+  font-size: var(--text-sm);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }

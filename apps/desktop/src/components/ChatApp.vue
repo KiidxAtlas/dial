@@ -30,7 +30,7 @@ const meta = ref('');
 
 <template>
   <section class="mini-app" :class="`kind-${app.kind}`" :aria-label="app.title">
-    <header>
+    <header v-if="app.kind !== 'demo'">
       <div class="meta">
         <span class="kind"><span aria-hidden="true">{{ kind.mark }}</span> {{ kind.label }}</span>
         <span v-if="meta" class="state">{{ meta }}</span>

@@ -22,7 +22,11 @@ async function until(predicate, message) {
   throw new Error(`Timed out: ${message}`);
 }
 
-const button = (root, text) => [...(root?.querySelectorAll('button') ?? [])].find(el => !el.disabled && el.offsetWidth && el.textContent.trim() === text);
+// By visible text, else by accessible name (file rows show name and folder apart; the label is the path).
+const button = (root, text) => {
+  const usable = [...(root?.querySelectorAll('button') ?? [])].filter(el => !el.disabled && el.offsetWidth);
+  return usable.find(el => el.textContent.trim() === text) ?? usable.find(el => el.getAttribute('aria-label') === text);
+};
 async function click(root, text) {
   (await until(() => button(root, text), text)).click();
 }

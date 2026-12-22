@@ -18,6 +18,7 @@ import { activeRoutineCount, activityFilter, changeChatFolders, copyText, useEmp
 import { dismissType, isTypeSession } from "../savedTypes";
 import { clearRecentProjects, forgetProject, loadRecentProjects, projectItems, recentProjects as recent } from "../projects";
 import Icon from "./Icon.vue";
+import MiddleTruncate from "./MiddleTruncate.vue";
 import SidebarTypes from "./types/SidebarTypes.vue";
 import SidebarIdentities from "./identities/SidebarIdentities.vue";
 import CompanionChatControls from "../features/companion/CompanionChatControls.vue";
@@ -101,6 +102,12 @@ const searchInput = ref<HTMLInputElement | null>(null);
 const searchOpen = ref(false);
 const viewingActivity = computed(() => activityFilter(historyFilter.value));
 const showSearch = computed(() => searchOpen.value || !!ui.sessionFilter || (!!historyFilter.value && !viewingActivity.value));
+const openTray = ref<'identities' | 'types' | null>(null);
+/** A section hidden in settings cannot stay open. */
+const tray = computed(() => openTray.value && sidebarSections[openTray.value] ? openTray.value : null);
+function toggleTray(name: 'identities' | 'types') {
+  openTray.value = tray.value === name ? null : name;
+}
 function toggleActivity(filter: 'Active' | 'Needs you') {
   historyFilter.value = historyFilter.value === filter ? '' : filter;
 }
@@ -112,8 +119,8 @@ function closeIdleSearch(event: FocusEvent) {
   if (event.relatedTarget instanceof Element && event.relatedTarget.closest('.history-tools, .item.search')) return;
   if (!ui.sessionFilter) searchOpen.value = false;
 }
-// sessionGroups emits age headings only when the history spans multiple buckets.
-const quietGroups = new Set(["Recents", "New chat"]);
+// The list is newest first, so age groups run together without headings.
+const quietGroups = new Set(["Recents", "New chat", "Today", "Yesterday", "This week", "Older"]);
 watch(
   () => ui.focusSearch,
   async (request) => {
@@ -524,8 +531,93 @@ function resizeByKey(event: KeyboardEvent) {
       </button>
     </div>
 
+    <div ref="projectMenu" class="project">
+      <Transition name="pop">
+        <div v-if="menuOpen" class="menu">
+          <div class="menu-head">
+            <span class="menu-path mono truncate" :title="snap.workspace.root">{{ snap.workspace.display }}</span>
+            <button class="head-btn" title="Project actions" aria-label="Project actions" @click.stop="projectMenuFor($event, snap.workspace, true, $event.currentTarget as HTMLElement)">
+              <Icon name="more" :size="13" />
+            </button>
+          </div>
+          <template v-if="recent.length">
+            <div class="menu-label">
+              <span>Recent</span>
+              <button class="clear" title="Remove every project from this list (folders stay on disk)" @click.stop="clearRecentProjects()">Clear</button>
+            </div>
+            <div v-for="w in recent" :key="w.root" class="menu-item" @contextmenu="projectMenuFor($event, w)">
+              <button class="menu-row" :title="`${w.root}\nRight-click for more`" @click="openFolder(w.root)">
+                <Icon name="folder" :size="14" />
+                <MiddleTruncate :text="w.name" />
+              </button>
+              <button class="forget" :aria-label="`Remove ${w.name} from recent projects`" :title="`Remove from this list (the folder stays on disk)`" @click.stop="forgetProject(w.root)">
+                <Icon name="cross" :size="12" />
+              </button>
+            </div>
+          </template>
+          <div class="menu-divider" />
+          <button class="menu-row" @click="openFolder(null)">
+            <Icon name="plus" :size="14" /> <span>Open folder…</span>
+          </button>
+          <button class="menu-row" @click="menuOpen = false; folders.choose(true)">
+            <Icon name="external" :size="14" /> <span>Open folder in new window…</span>
+          </button>
+        </div>
+      </Transition>
+      <!-- One line: the project and its engine state as a dot; the state's words show
+           only when something needs attention. -->
+      <div class="project-row">
+        <button ref="projectButton" class="project-btn" :aria-expanded="menuOpen" :title="`${snap.workspace.root} · ${status.text}${updates.appVersion ? ` · Dial ${updates.appVersion}` : ''} · switch project`" @click="toggleMenu">
+          <span class="state" :class="status.tone" :aria-label="status.text"><i /></span>
+          <span class="project-text">
+            <MiddleTruncate class="name" :text="snap.workspace.name" />
+            <span v-if="status.tone !== 'success' && status.tone !== 'violet'" class="truncate state" :class="status.tone">{{ status.text }}</span>
+          </span>
+          <span v-if="updates.appVersion" class="project-version">v{{ updates.appVersion }}</span>
+          <Icon class="project-chevron" name="chevronDown" :size="13" />
+        </button>
+        <button v-if="updates.app || engineUpdateAvailable()" class="update-btn" title="Update available" aria-label="Update available" @click="toggleSettings('updates')">
+          <Icon name="download" :size="16" />
+        </button>
+      </div>
+      <!-- With the conversation showing, its banner carries the engine error and its buttons;
+           here they are only offered while settings cover that banner. -->
+      <template v-if="ui.settingsOpen">
+        <span v-if="snap.connection.state === 'failed' && updates.engineProgress" role="status">{{ updates.engineProgress }}</span>
+        <button
+          v-if="snap.connection.state === 'failed' && needsEngineInstall(snap.connection.problem)"
+          class="btn btn-primary retry"
+          :disabled="!!updates.engineBusy || updates.appPhase !== 'idle'"
+          @click="installEngine()"
+        >
+          <Icon name="download" :size="13" /> {{ updates.engineBusy ? "Installing…" : "Install Dial engine" }}
+        </button>
+        <button
+          v-else-if="snap.connection.state === 'failed' && snap.connection.problem === 'incompatible'"
+          class="btn btn-primary retry"
+          :disabled="!!updates.engineBusy || updates.appPhase !== 'idle'"
+          @click="updateEngine()"
+        >
+          <Icon name="download" :size="13" /> {{ updates.engineBusy ? "Updating…" : "Update Dial engine" }}
+        </button>
+        <button v-if="snap.connection.state === 'failed' && snap.connection.problem === 'other'" class="btn btn-secondary retry" @click="copyText(snap.connection.state === 'failed' ? snap.connection.error : '', 'Error copied')">
+          <Icon name="copy" :size="13" /> Copy error
+        </button>
+        <button v-if="status.retry" class="btn btn-secondary retry" @click="engine.reconnect()">
+          <Icon name="refresh" :size="13" /> Reconnect
+        </button>
+      </template>
+      <button
+        v-if="snap.connection.state === 'live' && !(snap.model?.modelId || snap.connection.model)"
+        class="btn btn-secondary retry"
+        @click="ui.settingsTab = 'providers'; ui.settingsOpen = true"
+      >Set up a provider</button>
+    </div>
+    <button type="button" class="new-chat" :disabled="!live" :title="`New chat (${mod}N)`" aria-label="New chat" @click="newSession">
+      <Icon name="plus" :size="16" /><span>New chat</span><kbd aria-hidden="true">{{ mod }}N</kbd>
+    </button>
+
     <div class="sidebar-content">
-    <!-- Companion and chats lead, followed by Identities and Types. -->
     <CompanionChatControls v-if="sidebarSections.companion && snap.collabChats"
       :key="snap.workspace.root" class="collab-row" :chats="snap.collabChats" :opening="!live"
       :change="change => changeMainCompanionChat(snap.workspace.root, change)"
@@ -574,8 +666,8 @@ function resizeByKey(event: KeyboardEvent) {
         <button class="head-act" title="New chat folder" aria-label="New chat folder" @click="newChatFolder">
           <Icon name="folder" :size="14" />
         </button>
-        <button type="button" class="head-act new-chat" :disabled="!live" :title="`New chat (${mod}N)`" @click="newSession">
-          <Icon name="plus" :size="14" /> New chat
+        <button class="head-act" :disabled="!live" :title="`New chat (${mod}N)`" aria-label="New chat" @click="newSession">
+          <Icon name="plus" :size="14" />
         </button>
       </div>
       <span v-if="dragGhost?.item.kind === 'chat' && dragGhost.item.canUnfile" class="unfile-drop"
@@ -732,10 +824,9 @@ function resizeByKey(event: KeyboardEvent) {
       <p v-else-if="query" class="empty">Message search needs the Dial engine running.</p>
     </nav>
     <div class="rail-spacer" data-unfile-drop />
-    <div v-if="sidebarSections.types || sidebarSections.identities" class="rail-tray">
-      <SidebarIdentities v-if="sidebarSections.identities" />
-      <hr v-if="sidebarSections.types && sidebarSections.identities" class="tray-rule" />
-      <SidebarTypes v-if="sidebarSections.types" />
+    <div v-if="tray" id="sidebar-tray" class="rail-tray">
+      <SidebarIdentities v-if="tray === 'identities'" />
+      <SidebarTypes v-else />
     </div>
     </div>
 
@@ -751,89 +842,13 @@ function resizeByKey(event: KeyboardEvent) {
 
     <RecentlyDeleted :root="snap.workspace.root" />
 
-    <div ref="projectMenu" class="project">
-      <Transition name="pop">
-        <div v-if="menuOpen" class="menu">
-          <div class="menu-head">
-            <span class="menu-path mono truncate" :title="snap.workspace.root">{{ snap.workspace.display }}</span>
-            <button class="head-btn" title="Project actions" aria-label="Project actions" @click.stop="projectMenuFor($event, snap.workspace, true, $event.currentTarget as HTMLElement)">
-              <Icon name="more" :size="13" />
-            </button>
-          </div>
-          <template v-if="recent.length">
-            <div class="menu-label">
-              <span>Recent</span>
-              <button class="clear" title="Remove every project from this list (folders stay on disk)" @click.stop="clearRecentProjects()">Clear</button>
-            </div>
-            <div v-for="w in recent" :key="w.root" class="menu-item" @contextmenu="projectMenuFor($event, w)">
-              <button class="menu-row" :title="`${w.root}\nRight-click for more`" @click="openFolder(w.root)">
-                <Icon name="folder" :size="14" />
-                <span class="truncate">{{ w.name }}</span>
-              </button>
-              <button class="forget" :aria-label="`Remove ${w.name} from recent projects`" :title="`Remove from this list (the folder stays on disk)`" @click.stop="forgetProject(w.root)">
-                <Icon name="cross" :size="12" />
-              </button>
-            </div>
-          </template>
-          <div class="menu-divider" />
-          <button class="menu-row" @click="openFolder(null)">
-            <Icon name="plus" :size="14" /> <span>Open folder…</span>
-          </button>
-          <button class="menu-row" @click="menuOpen = false; folders.choose(true)">
-            <Icon name="external" :size="14" /> <span>Open folder in new window…</span>
-          </button>
-        </div>
-      </Transition>
-      <!-- One line: the project and its engine state as a dot; the state's words show
-           only when something needs attention. Settings sits beside it. -->
-      <div class="project-row">
-        <button ref="projectButton" class="project-btn" :aria-expanded="menuOpen" :title="`${snap.workspace.root} · ${status.text}${updates.appVersion ? ` · Dial ${updates.appVersion}` : ''} · switch project`" @click="toggleMenu">
-          <span class="state" :class="status.tone" :aria-label="status.text"><i /></span>
-          <span class="project-text">
-            <span class="truncate name">{{ snap.workspace.name }}</span>
-            <span v-if="status.tone !== 'success' && status.tone !== 'violet'" class="truncate state" :class="status.tone">{{ status.text }}</span>
-          </span>
-          <Icon class="project-chevron" name="chevronDown" :size="13" />
-        </button>
-        <button v-if="updates.app || engineUpdateAvailable()" class="update-btn" title="Update available" aria-label="Update available" @click="toggleSettings('updates')">
-          <Icon name="download" :size="16" />
-        </button>
-        <button class="settings-btn" :class="{ on: ui.settingsOpen }" :title="`Settings (${mod},)`" aria-label="Settings" :aria-pressed="ui.settingsOpen" @click="toggleSettings()">
-          <Icon name="gear" :size="16" />
-        </button>
-      </div>
-      <!-- With the conversation showing, its banner carries the engine error and its buttons;
-           here they are only offered while settings cover that banner. -->
-      <template v-if="ui.settingsOpen">
-        <span v-if="snap.connection.state === 'failed' && updates.engineProgress" role="status">{{ updates.engineProgress }}</span>
-        <button
-          v-if="snap.connection.state === 'failed' && needsEngineInstall(snap.connection.problem)"
-          class="btn btn-primary retry"
-          :disabled="!!updates.engineBusy || updates.appPhase !== 'idle'"
-          @click="installEngine()"
-        >
-          <Icon name="download" :size="13" /> {{ updates.engineBusy ? "Installing…" : "Install Dial engine" }}
-        </button>
-        <button
-          v-else-if="snap.connection.state === 'failed' && snap.connection.problem === 'incompatible'"
-          class="btn btn-primary retry"
-          :disabled="!!updates.engineBusy || updates.appPhase !== 'idle'"
-          @click="updateEngine()"
-        >
-          <Icon name="download" :size="13" /> {{ updates.engineBusy ? "Updating…" : "Update Dial engine" }}
-        </button>
-        <button v-if="snap.connection.state === 'failed' && snap.connection.problem === 'other'" class="btn btn-secondary retry" @click="copyText(snap.connection.state === 'failed' ? snap.connection.error : '', 'Error copied')">
-          <Icon name="copy" :size="13" /> Copy error
-        </button>
-        <button v-if="status.retry" class="btn btn-secondary retry" @click="engine.reconnect()">
-          <Icon name="refresh" :size="13" /> Reconnect
-        </button>
-      </template>
-      <button
-        v-if="snap.connection.state === 'live' && !(snap.model?.modelId || snap.connection.model)"
-        class="btn btn-secondary retry"
-        @click="ui.settingsTab = 'providers'; ui.settingsOpen = true"
-      >Set up a provider</button>
+    <!-- Identities and Types open above this row on demand, one at a time. -->
+    <div class="rail-foot">
+      <button v-if="sidebarSections.identities" type="button" class="foot-btn" :aria-expanded="tray === 'identities'" aria-controls="sidebar-tray" @click="toggleTray('identities')">Identities</button>
+      <button v-if="sidebarSections.types" type="button" class="foot-btn" :aria-expanded="tray === 'types'" aria-controls="sidebar-tray" @click="toggleTray('types')">Types</button>
+      <button class="settings-btn" :class="{ on: ui.settingsOpen }" :title="`Settings (${mod},)`" aria-label="Settings" :aria-pressed="ui.settingsOpen" @click="toggleSettings()">
+        <Icon name="gear" :size="16" />
+      </button>
     </div>
     <div class="sidebar-resize" :class="{ active: resizeDrag }"
       role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize sidebar"
@@ -920,7 +935,6 @@ function resizeByKey(event: KeyboardEvent) {
   background: var(--hover);
   color: var(--text);
 }
-/* Settings, square beside the project line, same height and outline weight. */
 .project-row { display: flex; align-items: stretch; gap: var(--space-xs-sm); container-type: inline-size; }
 .project-row .project-btn { flex: 1; min-width: 0; }
 @container (max-width: 210px) {
@@ -930,13 +944,16 @@ function resizeByKey(event: KeyboardEvent) {
   flex: none;
   display: grid;
   place-items: center;
-  width: 40px;
-  border: 1px solid var(--border);
+  width: 30px;
+  min-height: 30px;
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
+  background: transparent;
   color: var(--text-muted);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.update-btn { width: 30px; color: var(--accent); }
+.settings-btn { margin-inline-start: auto; }
+.update-btn { color: var(--accent); }
 .settings-btn:hover, .update-btn:hover { background: var(--hover); color: var(--text); }
 .settings-btn.on {
   background: var(--active);
@@ -997,7 +1014,7 @@ function resizeByKey(event: KeyboardEvent) {
 .history-tools select { flex: 1; min-width: 0; color: var(--text); background: var(--hover); border: none; border-radius: var(--radius-sm); font: inherit; padding: 4px; }
 /* Date groups and folders inside Chats: quieter than the section names. */
 .label {
-  padding: 0 var(--space-sm-md) var(--space-xs-sm);
+  padding: 0 var(--space-sm-md) var(--space-xxs);
   font: var(--text-xs) / 1.4 var(--font-label);
   color: var(--text-faint);
 }
@@ -1009,23 +1026,27 @@ function resizeByKey(event: KeyboardEvent) {
   flex: none;
   min-height: 24px;
   row-gap: var(--space-xs);
-  padding: 0 var(--space-xs) 0 var(--space-sm-md);
-  margin: var(--space-xs) 0 var(--space-xs-sm);
+  container: chats-head / inline-size;
+  border-top: 1px solid var(--border-strong);
+  padding: var(--space-sm) var(--space-xs) 0 var(--space-sm-md);
+  margin: var(--space-sm) 0 var(--space-xs-sm);
 }
 .collab-row ~ .chats-head {
-  border-top: 1px solid var(--border-strong);
-  margin-top: var(--space-xs-sm);
-  padding-top: var(--space-sm);
+  margin-top: var(--space-md);
 }
-.sidebar-content :deep(.rail-head) { color: var(--text); }
+.sidebar-content :deep(.rail-head) { color: var(--text-faint); }
+.sidebar-content .chats-head .rail-head { color: var(--text); font-weight: 650; }
 .list .label:not(.folder-header) {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
   color: var(--text-muted);
+  font-weight: 600;
+  letter-spacing: .06em;
+  text-transform: uppercase;
 }
 .list .label:not(.folder-header)::after {
-  content: "";
+  content: '';
   flex: 1;
   height: 1px;
   background: var(--border);
@@ -1070,25 +1091,36 @@ function resizeByKey(event: KeyboardEvent) {
   gap: var(--space-xs);
   width: auto;
   padding: 0 var(--space-sm);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
   font-size: var(--text-xs);
   color: var(--text-muted);
 }
 .chat-activity .head-act[aria-pressed="true"] { background: var(--hover); color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
-.head-act.new-chat {
-  display: inline-flex;
+.new-chat {
+  display: flex;
   align-items: center;
   flex: none;
-  gap: var(--space-xs);
-  width: auto;
-  padding: 0 var(--space-sm);
-  background: var(--accent);
-  color: var(--on-accent);
-  font: 600 var(--text-xs) / 1 var(--font-label);
-  white-space: nowrap;
+  gap: var(--space-sm-md);
+  height: 34px;
+  margin: var(--space-xxs) 0 var(--space-sm);
+  padding: 0 var(--space-sm-md);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: var(--text-ui);
+  font-weight: 500;
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease);
 }
-.head-act.new-chat:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, var(--text));
-}
+.new-chat span { flex: 1; }
+.new-chat kbd { font: var(--text-xs) / 1 var(--font-ui); color: var(--text-faint); opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.new-chat:is(:hover, :focus-visible) kbd { opacity: 1; }
+.new-chat:hover:not(:disabled) { background: var(--hover); }
+.new-chat:disabled { opacity: 0.45; }
+.rail-foot { display: flex; flex: none; align-items: center; gap: var(--space-xxs); padding-top: var(--space-sm); }
+.foot-btn { height: 30px; padding: 0 var(--space-sm-md); border-radius: var(--radius-sm); font-size: var(--text-sm); color: var(--text-muted); transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
+.foot-btn:hover, .foot-btn[aria-expanded="true"] { background: var(--hover); color: var(--text); }
 .list .label {
   padding-top: var(--space-xs);
 }
@@ -1101,7 +1133,9 @@ function resizeByKey(event: KeyboardEvent) {
   padding-top: var(--group-gap, 0px);
 }
 .session-group + .session-group { --group-gap: var(--space-sm); }
-.session-group[data-quiet] + .session-group[data-quiet] { --group-gap: 0px; }
+.session-group[data-quiet] + .session-group[data-quiet] { --group-gap: 0px; border-top: none; }
+/* Folders and the return to unfiled chats have no section caption. */
+.session-group + .session-group:is([data-chat-folder], [data-quiet]) { border-top: 1px solid var(--border); }
 .folder-header { display: flex; align-items: center; gap: var(--space-xs); padding: 0 var(--space-xs); user-select: none; }
 .drop-folder::after,
 .drop-before::after,
@@ -1219,8 +1253,8 @@ function resizeByKey(event: KeyboardEvent) {
   align-items: center;
   gap: var(--space-sm-md);
   flex: none;
-  min-height: 38px;
-  padding: 7px var(--space-sm-md);
+  min-height: 34px;
+  padding: var(--space-xs-sm) var(--space-sm-md);
   border-radius: var(--radius-md);
   font-size: var(--text-ui);
   color: var(--text-muted);
@@ -1236,6 +1270,14 @@ function resizeByKey(event: KeyboardEvent) {
 .session.busy {
   min-height: 50px;
 }
+.list .session.busy + .session.busy::after {
+  content: '';
+  position: absolute;
+  inset: -2px var(--space-sm-md) auto;
+  height: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
 .chat-ico { flex: none; color: var(--text-faint); }
 .session .name { font-size: inherit; gap: 3px; color: inherit; }
 .session:hover .chat-ico { color: var(--text-muted); }
@@ -1246,15 +1288,11 @@ function resizeByKey(event: KeyboardEvent) {
   flex-direction: column;
   min-width: 0;
 }
-/* Let long names wrap even when activity adds a separate status line. */
+/* One line each; the row's tooltip has the whole name. */
 .chat-title {
   overflow: hidden;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   line-height: 1.35;
 }
 .session .doing {
@@ -1262,7 +1300,7 @@ function resizeByKey(event: KeyboardEvent) {
   align-items: center;
   gap: var(--space-xs-sm);
   font-size: var(--text-xs);
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 .session .doing:empty { display: none; }
 .session.waiting .doing {
@@ -1277,22 +1315,22 @@ function resizeByKey(event: KeyboardEvent) {
   outline-offset: -2px;
 }
 .session.selected {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--text);
+  background: color-mix(in srgb, var(--active) 80%, var(--accent) 5%);
+  color: var(--text-strong);
 }
 .session.selected:not(.picked, :disabled):is(:hover, :focus-within) {
-  background: color-mix(in srgb, var(--accent) 19%, transparent);
+  background: color-mix(in srgb, var(--active) 90%, var(--text) 6%);
 }
-.session.selected .chat-title { font-weight: 600; }
+.session.selected .chat-title { font-weight: 550; }
 .session.selected:not(.picked, .opening)::before {
-  content: "";
+  content: '';
   position: absolute;
-  left: 0;
+  inset-inline-start: 0;
+  top: 24%;
+  height: 52%;
   width: 3px;
-  height: 62%;
   border-radius: 2px;
   background: var(--accent);
-  animation: select-row var(--dur-base) var(--ease);
 }
 @keyframes select-row {
   from { opacity: 0; transform: scaleY(0.3); }
@@ -1350,18 +1388,18 @@ function resizeByKey(event: KeyboardEvent) {
 .rail-spacer { flex: 1 1 0; min-height: 8px; }
 .collab-row, .routines-row {
   flex: none;
-  min-height: 38px;
-  margin-bottom: var(--space-xs-sm);
-  border: 1px solid var(--border);
+  min-height: 36px;
+  margin-bottom: var(--space-xxs);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--surface) 35%, transparent);
+  background: transparent;
 }
 .collab-row { padding-inline-end: var(--space-xs); container-type: inline-size; }
 @container (max-width: 205px) {
   .collab-session .chat-ico { display: none; }
   .session.collab-session { padding-inline-end: 0; }
 }
-.collab-row:is(:hover, :focus-within) { border-color: var(--border-strong); }
+.collab-row:is(:hover, :focus-within) { background: var(--hover); }
 .routine-count {
   flex: none;
   min-width: 22px;
@@ -1404,13 +1442,6 @@ function resizeByKey(event: KeyboardEvent) {
   gap: var(--space-xs);
   min-height: 0;
   padding: var(--space-sm) 0;
-  border-top: 1px solid var(--border-strong);
-}
-.tray-rule {
-  flex: none;
-  height: 0;
-  margin: var(--space-xs) 0;
-  border: 0;
   border-top: 1px solid var(--border);
 }
 .jump-hint {
@@ -1440,7 +1471,6 @@ function resizeByKey(event: KeyboardEvent) {
 .activity.waiting {
   background: var(--warning);
 }
-/* Keep an action gutter instead of masking titles and status when the menu appears. */
 .row-btn {
   flex: none;
   display: grid;
@@ -1457,6 +1487,10 @@ function resizeByKey(event: KeyboardEvent) {
   opacity: 1;
   pointer-events: auto;
 }
+/* Out of the flow until shown, so titles get the whole row; still in tab order. */
+@media (hover: hover) {
+  .session:not(:hover, :focus-within) .row-btn { position: absolute; inset-inline-end: var(--space-xs); }
+}
 @media (hover: none) {
   .session .row-btn { opacity: 1; pointer-events: auto; }
 }
@@ -1468,36 +1502,41 @@ function resizeByKey(event: KeyboardEvent) {
   position: relative;
   display: flex;
   flex-direction: column;
+  flex: none;
   gap: var(--space-xs-sm);
-  padding-top: var(--space-sm);
-  border-top: 1px solid var(--border-strong);
 }
 .project-btn {
   display: flex;
   align-items: center;
   gap: 9px;
   width: 100%;
-  padding: 9px 12px;
-  border: 1px solid var(--border);
+  padding: var(--space-sm-md);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
+  background: var(--surface);
   text-align: left;
   color: var(--text-muted);
   transition: background var(--dur-fast) var(--ease);
 }
-.project-btn:hover {
+.project-btn:is(:hover, [aria-expanded="true"]) {
   background: var(--hover);
 }
-/* The menu opens above the button: point there, and back down while it is open. */
 .project-chevron {
   flex: none;
-  transform: rotate(180deg);
   transition: transform var(--dur-base) var(--ease);
 }
 .project-btn[aria-expanded="true"] .project-chevron {
-  transform: none;
+  transform: rotate(180deg);
 }
-.project-btn .name { font-weight: 400; color: var(--text-muted); }
-.project-btn:hover .name { color: var(--text); }
+.project-btn .name { font-size: var(--text-lg); font-weight: 650; color: var(--text-strong); }
+.project-version {
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
 .project-text {
   flex: 1;
   min-width: 0;
@@ -1566,7 +1605,7 @@ function resizeByKey(event: KeyboardEvent) {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: calc(100% + var(--pop-gap));
+  top: calc(100% + var(--pop-gap));
   z-index: var(--z-popover);
   padding: var(--space-xs-sm);
   border-radius: var(--radius-md);
@@ -1671,7 +1710,7 @@ function resizeByKey(event: KeyboardEvent) {
     transform var(--dur-base) var(--ease);
 }
 .pop-leave-active { pointer-events: none; transition-duration: var(--dur-fast); }
-.menu { transform-origin: bottom left; }
+.menu { transform-origin: top left; }
 .pop-enter-from,
 .pop-leave-to {
   opacity: 0;

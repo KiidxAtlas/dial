@@ -274,6 +274,7 @@ export async function startPreview() {
   if (params.has('companion-routes')) globalSettings.set('model_roles.companion', { model: 'shared-chat' });
   let settingsRevision = 0;
   let capturePaused = false;
+  let micTesting = false;
   const previewSchedules = [{ id: 'briefing', prompt: 'Read my email and tell me the important ones, then the top news for today.', at: ['08:00'], days: ['mon', 'tue', 'wed', 'thu', 'fri'], approval: 'readonly', allow: [] }];
   let routinesRunning = true;
   function projectLayer() {
@@ -362,8 +363,13 @@ export async function startPreview() {
         ] }),
         row('voice.tts.volume', 'Speech volume', 'Voice', 'Read-aloud', 100, 100,
           { type: 'number', auto: false, min: 0, max: 100, step: 5, integer: true, unit: '%' }),
-        row('voice.stt.input_device', 'Microphone', 'Voice', 'Dictation', '', '',
+        row('voice.stt.input_device', 'Microphone', 'Voice', 'Microphone', '', '',
           { type: 'text', hint: 'microphone', suggestions: [] }),
+        row('voice.stt.input_volume', 'Input volume (%)', 'Voice', 'Microphone', 100, 100,
+          { type: 'number', auto: false, min: 10, max: 200, step: 10, integer: true, unit: '%' }),
+        row('voice.stt.input_sensitivity', 'Input sensitivity (%)', 'Voice', 'Microphone', 50, 50,
+          { type: 'number', auto: false, min: 0, max: 100, step: 5, integer: true, unit: '%' }),
+        row('voice.stt.noise_suppression', 'Noise suppression', 'Voice', 'Microphone', false, false),
         row('experimental.workers', 'Background workers', 'Experimental', 'Experimental', true, false),
         row('runtime.threads', 'Runtime threads', 'Advanced', 'Runtime', 'auto', 'auto', pick('auto', '4', '8')),
       ],
@@ -382,6 +388,7 @@ export async function startPreview() {
       throw { code: 'scope_changed', message: 'The active session changed' };
     }
   }
+  let typeSaveIn = 'app';
   window.__dialDevInternals = {
     metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
     transformCallback(callback) { const id = nextCallback++; callbacks.set(id, callback); return id; },
@@ -389,6 +396,11 @@ export async function startPreview() {
     convertFileSrc(path) { return path; },
     async invoke(cmd, args) {
       window.__preview.calls.push(cmd);
+      // Where new Types are saved (TypeSettings); the native app answers with the saved location.
+      if (cmd === 'types_location' || cmd === 'types_set_location') {
+        if (cmd === 'types_set_location') typeSaveIn = args.saveIn;
+        return { saveIn: typeSaveIn, project: snap.workspace?.root ?? null };
+      }
       if (['scheduler_status', 'scheduler_start', 'scheduler_stop'].includes(cmd)) {
         if (cmd !== 'scheduler_status') routinesRunning = cmd === 'scheduler_start';
         return { root: args.workspaceRoot, phase: routinesRunning ? 'running' : 'stopped', background: routinesRunning,
@@ -625,6 +637,12 @@ export async function startPreview() {
       }
       if (cmd === 'engine_call') {
         if (args.expectSession) checkDestination(args);
+        if (args.method === 'mic_test') {
+          // Synthetic levels only: the preview never opens a microphone.
+          micTesting = args.params.action === 'start' || (micTesting && args.params.action === 'read');
+          return { listening: micTesting, source: micTesting ? 'Preview microphone' : null, level: micTesting ? 0.05 : null,
+            threshold: micTesting ? 0.008 : null, speech: micTesting, problem: null };
+        }
         if (args.method === 'replay_status') {
           // Synthetic status only: the preview never has access to the screen or microphone.
           const project = projectLayer();

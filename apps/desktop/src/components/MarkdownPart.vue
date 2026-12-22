@@ -37,8 +37,53 @@ watch([() => props.html, () => props.workspaceRoot, () => props.cardScope], ([ht
   displayed.value = html;
 });
 
-// v-html replaces the scrolling element when a fence closes or highlighting arrives.
-// Remember only active readers in this fragment, not every streamed code sample.
+// Preserve the actual scroller and selected prefix while a simple surface grows.
+// Compare parsed nodes, not source offsets: Markdown can revise earlier rows via
+// reference definitions. Cards and media still need a complete mount cycle.
+function extendSurface(el: HTMLElement, html: string) {
+  const current = el.firstElementChild;
+  if (!current || el.childElementCount !== 1) return false;
+  const code = current.matches('.code-block') && html.startsWith('<div class="code-block">');
+  const table = current.matches('table') && html.startsWith('<table>');
+  if (!code && !table) return false;
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const next = template.content.firstElementChild;
+  if (!next || template.content.childElementCount !== 1) return false;
+  if (code) {
+    const before = current.querySelector('pre.plain > code');
+    const after = next.querySelector('pre.plain > code');
+    if (!before || !after || !current.firstElementChild?.isEqualNode(next.firstElementChild)) return false;
+    const prefix = before.textContent ?? '';
+    const source = after.textContent ?? '';
+    if (!source.startsWith(prefix)) return false;
+    if (before.lastChild instanceof Text) before.lastChild.appendData(source.slice(prefix.length));
+    else before.append(source);
+    return true;
+  }
+  const media = '[data-workspace-image], [data-workspace-media]';
+  if (current.querySelector(media) || next.querySelector(media) ||
+      !current.querySelector('thead')?.isEqualNode(next.querySelector('thead'))) return false;
+  const body = current.querySelector('tbody');
+  const updated = next.querySelector('tbody');
+  if (!updated) return false;
+  if (!body) {
+    current.append(updated, '\n');
+    return true;
+  }
+  if (updated.rows.length < body.rows.length) return false;
+  let shared = 0;
+  while (shared < body.rows.length && body.rows[shared].isEqualNode(updated.rows[shared])) shared++;
+  if (shared < body.rows.length - 1) return false;
+  // Replace only an unfinished row and append any new rows with the renderer's
+  // separators, so copy/find see the same text as a complete render.
+  // `rows` is live: after each move the next new row occupies the same index.
+  if (shared < body.rows.length) body.rows[shared].replaceWith(updated.rows[shared]);
+  while (updated.rows.length > shared) body.append(updated.rows[shared], '\n');
+  return true;
+}
+
+// When a fence closes or highlighting arrives, remember active readers across replacement.
 const surfaces = 'table, .code-block pre';
 const positions = new Map<number, { tag: string; text: string; left: number; focused: boolean }>();
 watch(displayed, () => {
@@ -53,9 +98,12 @@ watch(displayed, () => {
 // Preserve in-flight reads while a reply streams, but drop images removed from the message.
 let cacheRoot = "";
 let previews = new Map<string, Promise<ImageFile>>();
-watch([displayed, prose, () => props.workspaceRoot], ([, el, root], _, cleanup) => {
+watch([displayed, prose, () => props.workspaceRoot], ([html, el, root], [, oldEl, oldRoot], cleanup) => {
   if (!el) return;
-  if (root !== cacheRoot) positions.clear();
+  const sameSurface = root === oldRoot && el === oldEl;
+  if (!sameSurface) positions.clear();
+  // Both paths consume the same renderer-produced HTML (raw Markdown HTML is disabled).
+  if (!sameSurface || !extendSurface(el, html)) el.innerHTML = html;
   const previous = root === cacheRoot ? previews : new Map<string, Promise<ImageFile>>();
   previews = new Map();
   cacheRoot = root;
@@ -133,7 +181,14 @@ watch([displayed, prose, () => props.workspaceRoot], ([, el, root], _, cleanup) 
 async function displayDiagram(figure: HTMLElement, current: () => boolean, stops: (() => void)[]) {
   const details = figure.querySelector('details');
   const source = details?.querySelector('code')?.textContent;
-  if (!source || !details) return;
+  if (!details) return; // The streaming placeholder has no source until the fence closes.
+  const caption = figure.querySelector('figcaption')!;
+  if (!source) {
+    caption.textContent = 'Diagram preview unavailable';
+    figure.removeAttribute('aria-busy');
+    details.open = true;
+    return;
+  }
   const name = diagramName(source);
   try {
     // Transparent, so the diagram sits on the conversation itself rather than on a panel.
@@ -148,14 +203,40 @@ async function displayDiagram(figure: HTMLElement, current: () => boolean, stops
     button.onclick = () => viewAttachment({ name, url: diagram.opaqueURL(shownTheme(diagram.images)) });
     button.append(...diagram.images);
     details.before(button);
+    if (diagram.data) {
+      const { title, columns, rows } = diagram.data;
+      const data = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = 'View data';
+      const table = document.createElement('table');
+      table.setAttribute('aria-label', title || name);
+      const header = table.createTHead().insertRow();
+      for (const column of columns) {
+        const th = document.createElement('th');
+        th.textContent = column;
+        header.append(th);
+      }
+      const body = table.createTBody();
+      for (const values of rows) {
+        const row = body.insertRow();
+        for (const value of values) row.insertCell().textContent = value;
+      }
+      data.append(summary, table);
+      details.before(data);
+    }
     stops.push(trackOverflow(button, wide => figure.classList.toggle('wide', wide)));
-    details.open = false;
+    caption.textContent = name;
   } catch {
-    if (current()) figure.querySelector('figcaption')!.textContent = `${name} preview unavailable`;
+    if (current()) {
+      caption.textContent = `${name} preview unavailable`;
+      details.open = true;
+    }
+  } finally {
+    if (current()) figure.removeAttribute('aria-busy');
   }
 }
 </script>
 
 <template>
-  <div :key="cardScope" ref="prose" class="markdown-part" v-html="displayed" />
+  <div :key="cardScope" ref="prose" class="markdown-part" />
 </template>

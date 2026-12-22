@@ -27,6 +27,7 @@ import { useDocumentVisible } from "../documentVisible";
 import { trackReadableOverflow } from '../scrollFade';
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { formatTps } from "../turnProgress";
 import { installPercent } from "../modelDownloadProgress";
 import { ask } from "../confirmation";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -1075,9 +1076,9 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="models.length" ref="modelUsage" class="scroll-x usage-table" role="region" aria-label="Model usage">
           <table class="table">
-            <thead><tr><th>Model</th><th>Requests</th><th>Input</th><th>Output</th><th>Speed</th></tr></thead>
+            <thead><tr><th>Model</th><th>Requests</th><th>Input</th><th>Output</th><th>End-to-end speed</th></tr></thead>
             <tbody>
-              <tr v-for="m in models" :key="m.key"><td class="mono">{{ m.label }}</td><td>{{ count(m.requests) }}</td><td>{{ count(m.input) }}</td><td>{{ count(m.output) }}</td><td>{{ Math.round(m.tokens_per_second ?? 0) }} tok/s</td></tr>
+              <tr v-for="m in models" :key="m.key"><td class="mono">{{ m.label }}</td><td>{{ count(m.requests) }}</td><td>{{ count(m.input) }}</td><td>{{ count(m.output) }}</td><td>{{ formatTps(m.tokens_per_second) || '—' }}</td></tr>
             </tbody>
           </table>
           </div>

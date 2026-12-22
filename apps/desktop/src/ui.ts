@@ -138,6 +138,11 @@ export const ui = reactive({
   jumpHints: false,
 });
 
+/** Settings hides the inspector without changing the user's layout. */
+export function inspectorShown(): boolean {
+  return ui.inspectorOpen && !ui.settingsOpen;
+}
+
 export function currentLayout(): Layout {
   return { sidebarOpen: ui.sidebarOpen, inspectorOpen: ui.inspectorOpen || ui.inspectorParked, inspectorTab: ui.inspectorTab, dockedPanel: ui.dockedPanel };
 }

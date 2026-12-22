@@ -89,15 +89,22 @@ const interactive = (html: string) => /(?:<table\b|class="(?:code-block|reply-ap
   border-radius: var(--radius-sm);
 }
 .section-toggle:is(:hover, :focus-visible, [aria-expanded="false"]) { color: var(--accent); background: var(--hover); }
-.prose :deep(.code-head > span) { letter-spacing: 0.025em; }
-.prose :deep(.code-block pre) { scrollbar-width: thin; }
+.prose :deep(.code-head > span) {
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prose :deep(.code-block pre), .prose :deep(table) { scrollbar-width: thin; }
+.prose :deep(.code-block pre) { font-variant-ligatures: none; line-height: 1.55; }
+.prose :deep(:is(th, td)) { max-width: 32ch; line-height: 1.48; }
 @media (prefers-reduced-motion: no-preference) {
   .prose :deep(.stream-reveal) {
     animation: stream-reveal var(--stream-duration) var(--ease) both;
   }
 }
 @keyframes stream-reveal {
-  from { opacity: 0.42; }
+  from { opacity: 0.55; }
   to { opacity: 1; }
 }
 </style>

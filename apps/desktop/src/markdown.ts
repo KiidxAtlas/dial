@@ -138,6 +138,11 @@ export function codeBlock(code: string, lang: string, label = lang.trim() || "te
 }
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
+const defaultValidateLink = md.validateLink;
+// Allow local `file://` links so markdown-it keeps them as links instead of dropping the path and
+// letting `IMAGE_TEXT` turn the bare label (e.g. `[empty.png](file:///.../empty.png)`) into a
+// broken project-root image link. `main.ts` intercepts clicks and enforces project containment.
+md.validateLink = (url) => defaultValidateLink(url) || /^file:\/\/(?:localhost)?\//i.test(url.trim());
 const renderImage = md.renderer.rules.image!;
 md.renderer.rules.image = (tokens, idx, options, env: RenderEnv, renderer) => {
   const token = tokens[idx];
@@ -188,9 +193,10 @@ md.renderer.rules.fence = (tokens, idx, _options, env: RenderEnv | undefined) =>
   if (lang.toLowerCase() === 'dial-app' && env?.cards && !growing && token.content.length <= 24000) {
     return `<div class="reply-app"><details open><summary>Interactive example source</summary>${source(token.content.trimEnd(), 'json')}</details></div>`;
   }
-  if (lang.toLowerCase() === 'mermaid' && env?.diagrams && !growing && token.content.length <= 12000) {
+  if (lang.toLowerCase() === 'mermaid' && env?.diagrams && token.content.length <= 12000) {
     const name = diagramName(token.content);
-    return `<figure class="reply-diagram"><figcaption>${name}</figcaption><details open><summary>${name} source</summary>${source(token.content.trimEnd(), 'mermaid')}</details></figure>`;
+    const details = growing ? '' : `<details><summary>${name} source</summary>${source(token.content.trimEnd(), 'mermaid')}</details>`;
+    return `<figure class="reply-diagram" aria-busy="true"><figcaption>Drawing diagram…</figcaption>${details}</figure>`;
   }
   return source(token.content.replace(/\n$/, ""), lang);
 };

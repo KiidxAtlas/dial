@@ -104,7 +104,7 @@ const numeric = computed(() => {
   return Number.isFinite(d) && s.value.default !== "auto" ? d : c.value.type === "number" ? (c.value.min ?? 0) : 0;
 });
 /** Settings drawn as a slider: a level you set by ear rather than a count you type. */
-const SLIDERS = new Set(["voice.tts.volume"]);
+const SLIDERS = new Set(["voice.tts.volume", "voice.stt.input_volume", "voice.stt.input_sensitivity"]);
 const slider = computed(() => c.value.type === "number" && !c.value.auto && SLIDERS.has(s.value.key));
 const sliding = ref<number | null>(null);
 function slide(event: Event, commit: boolean) {
@@ -255,7 +255,7 @@ const folderList = computed(() => /(write|paths|dirs|folders|roots)$/.test(s.val
     :label="s.label"
     :description="description"
     :modified="!s.redacted && s.modified"
-    :comparison="s.redacted ? undefined : !s.modified ? 'Default' : defaultHint && defaultHint.length <= 24 ? `Changed · Default: ${defaultHint}` : 'Changed'"
+    :comparison="s.redacted || !s.modified ? undefined : defaultHint && defaultHint.length <= 24 ? `Default: ${defaultHint}` : 'Modified'"
     :restart="s.restart"
     :stacked="stacked"
     :hint="keyHint"

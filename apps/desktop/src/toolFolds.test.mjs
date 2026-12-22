@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bookkeeping, compactCommand, conversationEntries, keepRuns, liveActivity, namesFile, phaseOf, progressCounts, progressCountsLabel, progressFraction, routineGroups, rowOutcome, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, toolRuns, toolTarget } from "./toolFolds.ts";
+import { bookkeeping, compactCommand, conversationEntries, keepRuns, liveActivity, liveHeadline, namesFile, phaseOf, progressCounts, progressCountsLabel, progressFraction, routineGroups, rowOutcome, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, toolRuns, toolTarget } from "./toolFolds.ts";
 import { findOccurrences, transcriptCandidates } from "./chatFind.ts";
 
 const tool = (key, activity, state = "succeeded", extra = {}) =>
@@ -126,7 +126,10 @@ test("a live row keeps its identity, shows the newest active call, and retains f
   const run = toolRuns([first, second, failed, unknown]).get(0);
   assert.equal(run.key, singleton.key);
   assert.deepEqual(runActivity(run), { current: second, running: true, failed: 1, unknown: 1 });
-  first.state = second.state = "succeeded";
+  assert.equal(liveHeadline(run, second), 'Searching · b… · 1 more running');
+  first.state = 'succeeded';
+  assert.equal(liveHeadline(run, second), 'Searching · b…');
+  second.state = 'succeeded';
   assert.deepEqual(runActivity(run), { current: unknown, running: false, failed: 1, unknown: 1 });
 });
 
@@ -237,6 +240,8 @@ test('live activities name the work without showing argument payloads or changin
     ['read', '{"paths":["a","b"]}', '2 paths', 'Reading · 2 paths…'],
     ['search', 'search {"pattern":"test","path":"src"}', 'test', 'Searching · test…'],
     ['verify', '{"command":"cargo test"}', 'cargo test', 'Verifying · cargo test…'],
+    ['run', 'cat <<EOF\nbody\nEOF', 'cat <<EOF\nbody\nEOF', 'Running commands…'],
+    ['verify', 'a'.repeat(73), 'a'.repeat(73), 'Verifying…'],
     ['edit', '{"input":"clipped…', '', 'Editing…'],
     ['search', '[abc]', '[abc]', 'Searching · [abc]…'],
     ['verify', '[1/5] lint', '[1/5] lint', 'Verifying · [1/5] lint…'],

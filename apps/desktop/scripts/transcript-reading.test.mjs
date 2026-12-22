@@ -33,7 +33,8 @@ test(`${browserName}: selecting the live reply survives streaming, completion an
   }));
   const jump = view.getByRole('button', { name: 'Return to live' });
   await jump.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
-  assert.ok(await jump.evaluate(el => el.getBoundingClientRect().top >= el.closest('.scroller').getBoundingClientRect().bottom));
+  // The composer floats over the transcript; the jump controls float just above it, never over it.
+  assert.ok(await jump.evaluate(el => el.getBoundingClientRect().bottom <= document.querySelector('.composer').getBoundingClientRect().top));
   await page.evaluate(() => window.__preview.patch({ entriesFrom: 80, entriesTail: [
     { kind: 'assistant', text: '**Reading** now', reasoning: '', streaming: true },
   ], plan: [{ text: 'Streaming plan update', status: 'in_progress' }] }));
@@ -121,6 +122,24 @@ test(`${browserName}: wide tables expose keyboard scrolling only while clipped`,
   assert.ok(await table.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
 });
 
+test(`${browserName}: growing tables keep the focused scroller and completed rows`, async t => {
+  const page = await openPreview(t, { viewport: { width: 360, height: 720 } });
+  const update = tail => page.evaluate(tail => window.__preview.patch({ turnRunning: true, entries: [
+    { kind: 'user', text: 'Compare releases', images: 0 },
+    { kind: 'assistant', streaming: true, reasoning: '', text:
+      '| Target | Duration | Status | Version |\n|---|---|---|---|\n| staging | 18 seconds | complete | 2.3.4 |\n' + tail },
+  ] }), tail);
+  await update('| prod | 1');
+  const table = page.locator('.prose table');
+  const first = await table.locator('tbody tr').first().elementHandle();
+  await table.focus();
+  await table.evaluate(el => { el.scrollLeft = 80; });
+  await update('| prod | 12 seconds | ready | 2.3.4 |\n| dev | 5 seconds | testing | 2.3.5 |');
+  await table.getByText('testing').waitFor();
+  assert.deepEqual(await table.locator('tbody tr td:first-child').allTextContents(), ['staging', 'prod', 'dev']);
+  assert.ok(await table.evaluate((el, row) => el === document.activeElement && el.scrollLeft === 80 && el.contains(row), first));
+});
+
 test(`${browserName}: completing a code fence preserves horizontal position, focus and copied source`, async t => {
   const page = await openPreview(t, { viewport: { width: 360, height: 720 } });
   const code = 'const message = "' + 'a < b && c > d; '.repeat(8) + '";\n  log(message);';
@@ -130,10 +149,13 @@ test(`${browserName}: completing a code fence preserves horizontal position, foc
       { kind: 'assistant', text: '```ts\n' + source + (streaming ? '' : '\n```'), reasoning: '', streaming },
     ],
   }), { source, streaming });
-  await update(code, true);
+  await update(code.split('\n')[0], true);
   const pre = page.locator('.prose pre');
   await pre.focus();
   assert.equal(await pre.evaluate(el => { el.scrollLeft = 170; return el.scrollLeft; }), 170);
+  await update(code, true);
+  await pre.getByText(/log\(message\)/).waitFor();
+  assert.ok(await pre.evaluate(el => el.scrollLeft === 170 && el === document.activeElement));
   await update(code, false);
   await page.locator('.prose pre.shiki').waitFor();
   assert.equal(await pre.evaluate(el => el.scrollLeft), 170);

@@ -156,29 +156,32 @@ img {
 .compact {
   display: flex;
   flex-direction: column;
-  gap: var(--space-xs);
-  width: 64px;
+  gap: 5px;
+  width: 68px;
 }
 .compact .frame {
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--border-strong), 0 2px 8px rgb(0 0 0 / 18%);
   transition: transform var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }
 .compact .frame:hover {
   transform: translateY(-1px);
-  box-shadow: inset 0 0 0 1px var(--border-strong), 0 6px 18px rgb(0 0 0 / 22%);
+  box-shadow: inset 0 0 0 1px var(--focus-border), 0 6px 18px rgb(0 0 0 / 26%);
 }
 .compact img {
-  width: 64px;
-  height: 48px;
+  width: 68px;
+  height: 50px;
   object-fit: cover;
 }
 .compact .loading,
 .compact .missing {
-  width: 64px;
-  height: 48px;
+  width: 68px;
+  height: 50px;
 }
 .chip-name {
-  font-size: var(--text-xs);
-  color: var(--text-muted);
+  font-size: 10.5px;
+  color: var(--text-faint);
+  text-align: center;
 }
 .compact .missing {
   display: grid;

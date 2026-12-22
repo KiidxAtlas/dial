@@ -56,20 +56,34 @@ export function toolTarget(tool: ToolEntry): string {
   return tool.changedPaths.join(', ');
 }
 
+function verboseCommand(target: string): boolean {
+  return target.length > 72 || /[\r\n]/.test(target);
+}
+
 /** Keep short commands identifiable. Scripts and argument dumps belong in the receipt,
  * but never replace a failure, pending outcome or evidence of changed files. */
 export function compactCommand(tool: ToolEntry): boolean {
   if (tool.activity !== "run" && tool.activity !== "verify") return false;
   if (tool.state !== "succeeded" || tool.images.length || tool.changedPaths.length) return false;
   if (tool.outcome && tool.outcome !== "commandSucceeded" && tool.outcome !== "checkPassed") return false;
-  return tool.target.length > 72 || /[\r\n]/.test(tool.target) || structuredSummary(tool.target);
+  return verboseCommand(tool.target) || structuredSummary(tool.target);
 }
 
 export function liveActivity(tool: ToolEntry): string {
   const phase = tool.activity === 'other' ? `Using ${tool.label}` : phaseOf(tool);
-  const target = toolTarget(tool).replace(/\s+/g, ' ');
+  const subject = toolTarget(tool);
+  // A running script can contain entire file bodies. Keep the command in its receipt.
+  if ((tool.activity === 'run' || tool.activity === 'verify') && verboseCommand(subject)) return `${phase}…`;
+  const target = subject.replace(/\s+/g, ' ');
   if (!target || target === tool.label) return `${phase}…`;
   return `${phase} · ${target.slice(0, 80)}…`;
+}
+
+/** The newest live call owns the progress meter. Count only its still-active peers. */
+export function liveHeadline(run: ToolRun, current: ToolEntry): string {
+  const label = current.editPreview ? 'Drafting changes…' : liveActivity(current);
+  const others = run.tools.reduce((n, tool) => n + Number(tool.state === 'running' && tool !== current), 0);
+  return others ? `${label} · ${others} more running` : label;
 }
 
 /** Calls that operate on a file can offer a link when the target is a single project path. */
@@ -585,8 +599,9 @@ export function turnSummary(review: Review): TurnSummary {
       if (run.recovered.has(tool.key)) continue;
       if (tool.outcome === "checkPassed" || tool.outcome === "commandSucceeded") passed++;
       else if (tool.outcome === "checkFailed" || tool.outcome === "commandFailed") failed++;
-      else if (tool.outcome || tool.state === "running" || tool.state === "unknown") unknown++;
-      else if (tool.state === "succeeded") passed++;
+      // A call that finished without a recorded result (older transcripts) proved nothing either
+      // way; ToolRow labels it "Finished, result not recorded", so it must not count as passed.
+      else if (tool.outcome || tool.state === "running" || tool.state === "unknown" || tool.state === "succeeded") unknown++;
       else failed++;
     }
   }

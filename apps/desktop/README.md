@@ -404,8 +404,17 @@ continues. Local builds without the release config do not contact Azure.
   Images an answer cannot load (remote addresses, unsupported formats) show as a link or label.
   Replies can mix headings, bullet lists, comparison tables, images, and diagrams. Choose **Explain
   with a diagram** in a new chat and add a topic, or ask for a flowchart in a `mermaid` code block.
-  When the reply finishes, click the diagram to enlarge it or expand **Diagram source** to copy the text.
+  While Dial draws a diagram, its code stays hidden. Click the diagram to enlarge it or expand
+  its source to copy the text. If the preview fails, the source opens automatically.
   Mermaid `xychart-beta` blocks render as bar and line charts in the same colours.
+  Three more Mermaid formats include **View data** for a keyboard-accessible table:
+  `timeline` (one `period : event` per line, no sections), `mindmap` (one root with
+  space-indented plain labels, up to six levels below it), and `pie` (up to eight
+  unique `"label" : value` lines, nonnegative numbers with a positive total).
+  Keep timelines and maps to 40 entries. Unsupported input can be read as source.
+  For schedules (`gantt`), branches (`gitGraph`), two-axis comparisons (`quadrantChart`),
+  weighted flows (`sankey-beta`) and nested sizes (`treemap-beta`), Desktop loads Mermaid
+  on demand. Use plain diagram syntax (up to 150 lines, no directives, links or markup).
   Choose **Make it interactive** for an inline card. A `dial-app` code block holds JSON with a
   `title`, an optional `kind`, and optional `followUps` (`[{"label":"Go deeper","ask":"…"}]`).
   Text fields are Markdown, so cards can include code, tables, and diagrams. Kinds:

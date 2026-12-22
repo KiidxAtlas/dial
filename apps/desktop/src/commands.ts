@@ -266,7 +266,7 @@ export function commands(snap: OpenSnapshot, sessionLimit = Infinity): Command[]
   add({ id: "permissions", group: "Project", label: "Permissions", icon: "gear", keywords: "permission rules allow deny approval always never /permissions", run: page("permissions") }, live);
   // Workflows the engine serves in its own terminal UI; they open in the Terminal panel.
   const inTerminal = (command: string) => () => runInTerminal(command);
-  add({ id: "ai-commit", group: "Git", label: "Write a commit message with AI", icon: "diff", keywords: "commit message generate git dry run /commit", run: () => { ui.settingsOpen = false; ui.inspectorOpen = true; showPanel("changes"); showToast("Stage files, then choose Write with AI above the message box"); } }, live);
+  add({ id: "ai-commit", group: "Git", label: "Write a commit message with AI", icon: "diff", keywords: "commit message generate git dry run /commit", run: () => { showPanel("changes"); showToast("Stage files, then choose Write with AI above the message box"); } }, live);
   add({ id: "ai-commit-push", group: "Git", label: "Commit and push with AI", icon: "diff", keywords: "commit push automatic git /commit --push", run: inTerminal("/commit --push") }, live);
   add({ id: "ai-review-base", group: "Git", label: "Review changes since a branch…", icon: "diff", keywords: "review base branch pull request diff /review", run: () => { ui.settingsOpen = false; addToPrompt("/review base "); } }, live);
   add({ id: "ai-review", group: "Git", label: "Review uncommitted changes with AI", icon: "diff", keywords: "review code diff git /review", run: () => void aiReviewView() }, live);

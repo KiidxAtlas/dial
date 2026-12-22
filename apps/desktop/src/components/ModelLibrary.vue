@@ -1307,6 +1307,8 @@ small {
   line-height: 1.5;
   margin: var(--space-xs) 0;
 }
+/* Not the browser's `smaller`, which lands between steps of the type scale. */
+small { font-size: var(--text-sm); }
 .filters,
 article {
   display: flex;

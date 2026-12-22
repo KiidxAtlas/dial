@@ -2,7 +2,7 @@ import type { ObjectDirective } from 'vue';
 import { revealGroups } from './streamPace';
 import { motionReduced } from './autoplay';
 
-const duration = 220;
+const duration = 180;
 const maxFragment = 12_000;
 type Reveal = { from: number; to: number; started: number };
 type Fragment = { html: string; streaming?: boolean };
@@ -35,7 +35,7 @@ function reveal(el: HTMLElement, { value, oldValue }: { value: Fragment; oldValu
   const reveals = appended ? (previous?.reveals ?? []).filter(chunk => now - chunk.started < duration) : [];
   // An existing block may become the tail again after a rewrite. Establish its
   // baseline without replaying the text that was already on screen.
-  if (previous || !oldValue) reveals.push(...revealGroups(before, text, now));
+  if (previous || !oldValue) reveals.push(...revealGroups(before, text, now, reveals.at(-1)?.started));
   fragments.set(el, { text, reveals });
   if (!reveals.length) return;
 

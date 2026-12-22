@@ -6,7 +6,9 @@ import {
   defaultModelOptions,
   textChoices,
   chatRoleLabel,
+  modelDefault,
   modelDefaultHint,
+  sessionReasoning,
   modelKey,
   pickerProviders,
   recordRecentModel,
@@ -303,4 +305,27 @@ test("toggleFavoriteSelection preserves unrelated metadata and recordRecentModel
     recents = recordRecentModel(recents, k, 5);
   }
   assert.deepEqual(recents, ["b/2", "f/6", "e/5", "d/4", "c/3"]);
+});
+
+
+test('new session default keeps saved scope distinct from unknown or absent settings', () => {
+  for (const source of ['project', 'global', undefined]) {
+    const value = 'provider/model';
+    assert.deepEqual(modelDefault({ value, default: value, source }), {
+      route: value, source: source === 'project' ? 'Project' : source === 'global' ? 'Global' : null,
+    });
+  }
+  assert.deepEqual(modelDefault({ value: '' }), { route: null, source: null });
+  assert.equal(modelDefault(), null);
+  assert.equal(modelDefault({ value: 'private', redacted: true }), null);
+});
+
+test('reasoning distinguishes inherited, adaptive and explicit levels even when equal', () => {
+  const model = { thinkingSettable: true, defaultThinking: 'medium', thinking: null };
+  assert.deepEqual(sessionReasoning(model), { label: 'medium', source: 'Model default' });
+  assert.deepEqual(sessionReasoning({ ...model, local: true }), { label: 'Auto', source: 'Adaptive local effort' });
+  for (const local of [true, false]) {
+    assert.deepEqual(sessionReasoning({ ...model, local, thinking: 'medium' }), { label: 'medium', source: 'Conversation override' });
+  }
+  assert.equal(sessionReasoning({ ...model, thinkingSettable: false }), null);
 });

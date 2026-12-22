@@ -336,12 +336,54 @@ export function canCompact(snap: OpenSnapshot) {
   return snap.connection.state === "live" && !snap.turnRunning && snap.entries.length > 0;
 }
 
+/** Wait for a reactive condition, releasing the watcher even if the operation times out. */
+function waitUntil(ready: () => boolean, ms: number): Promise<boolean> {
+  if (ready()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const stop = watch(ready, () => {
+      clearTimeout(timer);
+      resolve(true);
+    }, { once: true });
+    const timer = setTimeout(() => { stop(); resolve(false); }, ms);
+  });
+}
+
+function snapshotSettles(test: (snap: typeof snapshot.value) => boolean, ms = 3000): Promise<boolean> {
+  return waitUntil(() => test(snapshot.value), ms);
+}
+
+/** Drafts with an Edit or Regenerate click already waiting for them to load. */
+const waitingForDraft = new WeakSet<object>();
+
+/**
+ * The loaded, idle draft of `snap` once it is safe to replace with `entry`'s prompt, or null after
+ * a toast (still loading or preparing) or silently (an earlier click is already waiting, or the
+ * chat or its last turn changed during the wait).
+ */
+async function draftForLastPrompt(snap: OpenSnapshot, entry: NonNullable<ReturnType<typeof lastPrompt>>) {
+  const draft = draftFor(snap);
+  let loaded = true;
+  if (draft.loading) {
+    if (waitingForDraft.has(draft)) return null;
+    waitingForDraft.add(draft);
+    // Let storage reveal any unsent text before deciding whether the draft can be replaced.
+    try { loaded = await waitUntil(() => !draft.loading, 2000); } finally { waitingForDraft.delete(draft); }
+  }
+  const now = snapshot.value;
+  if (!sameSessionWorker(now, snap) || lastPrompt(now) !== entry) return null;
+  if (!loaded || !draftReady(draft)) {
+    showToast('Wait for your draft and attachments to finish preparing or sending');
+    return null;
+  }
+  return draft;
+}
+
 /** Undo the last turn (after confirming) and put its prompt back in the composer to edit. */
 export async function editLastPrompt(snap: OpenSnapshot) {
   const entry = lastPrompt(snap);
   if (!entry) return;
-  const draft = draftFor(snap);
-  if (!draftReady(draft)) return showToast('Wait for your draft and attachments to finish preparing or sending');
+  const draft = await draftForLastPrompt(snap, entry);
+  if (!draft) return;
   if (draft.text || draft.attachments.length) {
     showToast("Send or clear your current draft before editing the last prompt");
     return;
@@ -359,21 +401,6 @@ export async function editLastPrompt(snap: OpenSnapshot) {
   // Preserve any typing that arrived while the native undo request was in flight.
   restoreInput(draft, original ?? { text: entry.text, attachments: [] });
   if (sameSessionWorker(snapshot.value, snap)) focusComposer();
-}
-
-/** Resolves once `test` holds for the snapshot (true), or after `ms` (false). */
-function snapshotSettles(test: (snap: typeof snapshot.value) => boolean, ms = 3000): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (test(snapshot.value)) return resolve(true);
-    let stop = () => {};
-    const timer = setTimeout(() => { stop(); resolve(false); }, ms);
-    stop = watch(snapshot, (now) => {
-      if (!test(now)) return;
-      clearTimeout(timer);
-      stop();
-      resolve(true);
-    });
-  });
 }
 
 /** Why the last answer cannot be regenerated, or `""` when it can (see {@link regenerateLast}). */
@@ -396,8 +423,8 @@ export async function regenerateLast(snap: OpenSnapshot) {
   if (blocker) return showToast(blocker);
   const entry = lastPrompt(snap)!;
   const original = lastSubmission.forRow(entry);
-  const draft = draftFor(snap);
-  if (!draftReady(draft)) return showToast('Wait for your draft and attachments to finish preparing or sending');
+  const draft = await draftForLastPrompt(snap, entry);
+  if (!draft) return;
   const content = original ?? { text: entry.text, attachments: [] };
   const previous = lastPrompt({ entries: snap.entries.slice(0, snap.entries.lastIndexOf(entry)) });
   const here = (s: typeof snapshot.value) => sameSessionWorker(s, snap);

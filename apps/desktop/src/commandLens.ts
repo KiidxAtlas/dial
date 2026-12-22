@@ -5,6 +5,8 @@ import type { ToolEntry } from './types';
 export interface Highlight {
   kind: 'Errors' | 'Warnings' | 'Failed tests' | 'Tests' | 'Matches';
   text: string;
+  /** Diagnostic without its location when rendered beside a source link. */
+  message?: string;
   file?: { path: string; line: number };
 }
 
@@ -49,10 +51,11 @@ export function commandLens(tool: ToolEntry, root: string) {
       continue;
     }
     // TypeScript (both formats), GCC/Clang and Rust short diagnostics.
-    const diagnostic = /^((?:[a-z]:[\\/])?[^:]+?)(?:\((\d+),\d+\)|:(\d+)(?::\d+)?):?\s*(?:-\s*)?(?:fatal )?(error|warning)\b/i.exec(text);
+    const diagnostic = /^((?:[a-z]:[\\/])?[^:]+?)(?:\((\d+),\d+\)|:(\d+)(?::\d+)?):?\s*(?:-\s*)?((?:fatal )?(error|warning)\b.*)/i.exec(text);
     if (diagnostic) {
-      retain({ kind: diagnostic[4].toLowerCase() === 'error' ? 'Errors' : 'Warnings', text,
-        file: location(root, diagnostic[1], diagnostic[2] ?? diagnostic[3]) });
+      const file = location(root, diagnostic[1], diagnostic[2] ?? diagnostic[3]);
+      retain({ kind: diagnostic[5].toLowerCase() === 'error' ? 'Errors' : 'Warnings', text, file,
+        message: file ? diagnostic[4] : undefined });
       continue;
     }
     // Rust's normal format gives the primary span on the next line.

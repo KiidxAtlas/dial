@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cacheHitState, formatElapsed, formatLastInference, turnProgress } from './turnProgress.ts';
+import { cacheHitState, formatElapsed, formatLastInference, inferenceHint, turnProgress } from './turnProgress.ts';
 
 const active = { turnRunning: true, entries: [], approvals: [], question: null, stats: { running: 0 } };
 
@@ -95,17 +95,17 @@ test('user input, tool execution and turn settlement supersede request telemetry
 test('surfaces prefill progress fraction, cache hit rate, tok/s and ETA telemetry', () => {
   const prefill = turnProgress({
     ...active,
-    modelProgress: { phase: 'processing', processedTokens: 6000, promptTokens: 12000, cachedTokens: 9000, tokensPerSecond: 420, etaSecs: 14.2 },
+    modelProgress: { phase: 'processing', processedTokens: 6000, promptTokens: 12000, cachedTokens: 9000, tokensPerSecond: 420, rateSource: 'observed', etaSecs: 14.2 },
   });
   assert.equal(prefill.fraction, 0.5);
-  assert.equal(prefill.meta, '75% cached · 420 tok/s · ~15s left');
+  assert.equal(prefill.meta, '75% cached · 420 tok/s observed prefill · ~15s left');
 
   const gen = turnProgress({
     ...active,
-    modelProgress: { phase: 'generating', outputTokens: 84, tokensPerSecond: 34.7, cachedTokens: 8000, promptTokens: 10000 },
+    modelProgress: { phase: 'generating', outputTokens: 84, tokensPerSecond: 34.7, rateSource: 'estimated', cachedTokens: 8000, promptTokens: 10000 },
   });
-  assert.equal(gen.meta, '35 tok/s · 80% cached');
-  assert.equal(formatLastInference({ phase: 'generating', tokensPerSecond: 8.4, cachedTokens: 5000, promptTokens: 10000 }), '8.4 tok/s · 50% cached');
+  assert.equal(gen.meta, '35 tok/s estimated decode · 80% cached');
+  assert.equal(formatLastInference({ phase: 'generating', tokensPerSecond: 8.4, cachedTokens: 5000, promptTokens: 10000 }), '8.4 tok/s');
   assert.equal(formatLastInference(null), '');
 });
 
@@ -121,7 +121,7 @@ test('classifies KV cache hit bands and marks active thinking steps for wrap-up 
     modelProgress: { phase: 'processing', processedTokens: 1024, promptTokens: 8192, cachedTokens: 0, tokensPerSecond: 300 },
   });
   assert.equal(cold.cacheState, 'low');
-  assert.equal(cold.meta, '0% cached · 300 tok/s');
+  assert.equal(cold.meta, '0% cached · 300 tok/s prefill');
 
   const thinking = turnProgress({
     ...active,
@@ -135,4 +135,21 @@ test('classifies KV cache hit bands and marks active thinking steps for wrap-up 
     entries: [{ kind: 'assistant', streaming: true, text: 'Here is the fix.', reasoning: 'Done.' }],
   });
   assert.equal(answering.thinking, false);
+});
+
+
+test('last answer shows one speed and the full prompt plus output count when available', () => {
+  const generation = { phase: 'generating', tokensPerSecond: 50, rateSource: 'native', promptTokens: 800, outputTokens: 40, cachedTokens: 500,
+    firstOutputMs: 250, loadSecs: 0.1, prefillTokensPerSecond: 400, requestTokensPerSecond: 20, requestSecs: 2 };
+  assert.equal(formatLastInference(generation), '50 tok/s · 840 tokens');
+  assert.equal(inferenceHint(generation), 'Last request · Total includes prompt and output tokens · 50 tok/s native decode · 63% cached · first output 250 ms · load 100 ms · 400 tok/s native prefill · 20 tok/s end-to-end · request 2.0s');
+  assert.equal(formatLastInference({ ...generation, tokensPerSecond: null }), '840 tokens');
+  assert.equal(formatLastInference({ ...generation, promptTokens: null }), '50 tok/s');
+  assert.equal(formatLastInference({ ...generation, phase: 'processing' }), '');
+  assert.equal(formatLastInference({phase: 'generating', tokensPerSecond: 20, rateSource: 'request', requestTokensPerSecond: 20}),
+    '20 tok/s');
+  assert.equal(formatLastInference({phase: 'generating', tokensPerSecond: 0, firstOutputMs: -1, loadSecs: NaN}), '');
+  const stale = turnProgress({ ...active, modelProgress: { phase: 'processing', tokensPerSecond: 400 },
+    entries: [{kind: 'assistant', streaming: true, text: 'Hi'}] });
+  assert.equal(stale.meta, undefined);
 });

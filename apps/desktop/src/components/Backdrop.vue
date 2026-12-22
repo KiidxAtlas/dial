@@ -16,6 +16,7 @@ const props = defineProps<{
   snap?: SignalSource | null;
 }>();
 
+const blur = computed(() => props.dimmed ? background.blur : 0);
 const canvas = ref<HTMLCanvasElement | null>(null);
 let stop = () => {};
 
@@ -51,7 +52,7 @@ onBeforeUnmount(() => stop());
 </script>
 <template>
   <div class="backdrop" aria-hidden="true" :class="{ reading: dimmed }" :style="{ '--dim': background.dim }">
-    <div class="artwork" :style="{ filter: dimmed && background.blur ? `blur(${background.blur}px)` : 'none' }">
+    <div class="artwork" :class="{ softened: blur > 0 }" :style="{ '--scene-blur': `${blur}px` }">
       <slot>
         <canvas v-if="preset" ref="canvas" />
         <CafeArtwork v-else-if="background.id === CAFE.id" :animated="background.motion && !paused" />
@@ -75,6 +76,15 @@ onBeforeUnmount(() => stop());
 .artwork {
   position: absolute;
   inset: 0;
+}
+/* Composite the actual painting rather than filtering a tiled, pane-sized wrapper.
+   Keep the blur's transparent fringe outside the clipped conversation bounds. */
+.softened > :deep(*) {
+  filter: blur(var(--scene-blur));
+  transform: translateZ(0);
+}
+.artwork.softened {
+  inset: calc(-3 * var(--scene-blur));
 }
 canvas,
 img {

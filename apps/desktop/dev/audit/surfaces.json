@@ -15,7 +15,7 @@
     "13": "TurnSummary FileChips",
     "14": "WorkingIndicator LiveTimeline PlanCard GoalPill ActivityWatch JobDiscovery",
     "15": "ReceivedRow",
-    "16": "Timeline SelectionActions FindText",
+    "16": "Timeline SelectionActions FindText WorkNotice",
     "17": "Composer ContextMeter ModelPicker ApprovalMenu ModesMenu CommandPanel ModelReadiness",
     "19": "Sidebar RecentlyDeleted SessionBranches SessionReview ProjectTools ProjectUnderstanding",
     "20": "TopBar",
@@ -25,7 +25,7 @@
     "24": "Settings AppearanceSettings AvailableModels BackgroundSettings BackgroundThumb HealthSettings ImageSettings IntegrationsSettings LoraTraining MaintenanceSettings ModelLibrary NotificationSettings ProviderSettings RolesPresets RuntimeUpdates SettingRow SettingValue SettingsTransfer UpdatesSettings settings/CompactionTrigger settings/CompanionWakeSetting settings/IdentitySettings settings/SChips settings/SCombo settings/SContextWindow settings/SDefaultThinking settings/SGroup settings/SNumber settings/SPage settings/SPath settings/SRow settings/SSegmented settings/SSwitch settings/SidebarSectionSetting",
     "25": "HearingGuidance PiperVoiceSetup VoiceInputHealth VoicePanel VoiceSetupPrompt WakePreview",
     "26": "RoutinesDialog RoutinesPanel TypeSettings identities/IdentityActions identities/IdentityAgents identities/IdentityDocs identities/IdentityEditor identities/IdentityFiles identities/IdentityLinks identities/IdentityPicker identities/SidebarIdentities types/AppFrame types/BuildProgress types/SidebarTypes types/TypeHistory types/TypePreview types/TypeTools types/TypeView",
-    "27": "Icon Logo Backdrop"
+    "27": "Icon Logo Backdrop MiddleTruncate"
   },
   "companion": "CafeArtwork ChatLive CompanionChatControls CompanionMemoryPanel CompanionResearchPanel CompanionResearchResults CompanionSwitch CompanionTabs CompanionWorkPanel GuestClick LivePreview LiveProgressOptions VoiceIsland Widget",
   "windows": {"20": "index", "25": "companion island"},
@@ -34,13 +34,28 @@
     "24": "components/LoraTraining.vue components/SettingsTransfer.vue components/UpdatesSettings.vue components/settings/SChips.vue components/settings/SPath.vue"
   },
   "native": {
-    "2": "app/window identities/commands",
-    "20": "app",
-    "23": "app_disk app_disk/macos app_runner/host browser",
-    "24": "model_library/atomic model_library/runtime model_library/setup",
-    "25": "app/collab/web"
+    "app.rs": [20, "window"],
+    "app/collab/web.rs": [25, "window"],
+    "app/window.rs": [2, "dialog menu"],
+    "app_disk.rs": [23, "dialog"],
+    "app_disk/macos.rs": [23, "dialog"],
+    "app_runner/host.rs": [23, "dialog"],
+    "browser.rs": [23, "dialog webview"],
+    "identities/commands.rs": [2, "dialog"],
+    "model_library/atomic.rs": [24, "dialog"],
+    "model_library/runtime.rs": [24, "dialog"],
+    "model_library/setup.rs": [24, "dialog"],
+    "notifications.rs": [28, "macNotification windowsToast notificationBuilder"]
+  },
+  "dynamic": {
+    "teleport": ["components/SelectionActions.vue", "components/Overlay.vue", "components/Sidebar.vue", "components/types/TypeTools.vue", "components/types/TypeHistory.vue"],
+    "iframe": ["components/chat-app/Demo.vue", "components/types/AppFrame.vue"],
+    "html": ["components/CodeBlock.vue", "components/Markdown.vue", "components/MarkdownPart.vue", "features/companion/Widget.vue"],
+    "component": ["components/ChatApp.vue"]
   },
   "sources": {
+    "menu": "imageActions.ts projects.ts savedTypes.ts sessionActions.ts components/Composer.vue components/ContextMenu.vue components/GoalPill.vue components/Inspector.vue components/Sidebar.vue components/TopBar.vue components/Welcome.vue components/identities/SidebarIdentities.vue components/types/SidebarTypes.vue components/workspace/AppPane.vue components/workspace/BrowserPane.vue components/workspace/DiffPane.vue components/workspace/FilesPane.vue features/companion/CompanionChatControls.vue",
+    "event": "abort beforeinput blur change click ended error focus focusin fullscreenchange input keydown keyup load message mousedown pagehide paste pointerdown pointermove pointerup resize scroll selectionchange storage visibilitychange",
     "listen": "voice-island app_runner_import app_runner app_runner_reveal app_runner_host collab-widget-closed snapshot capture-privacy toast attach-session workspace-changed notification-open browser agent-browser identity-preferences-changed identity-delete-request identities-changed type-generation types-changed type-open agent-board scheduler board-job board-serial",
     "devicePreference": "dial.appearance dial.recentModels dial.boards.preferences dial.vm.preferences dial.sidebar-sections dial.terminal dial.types-model dial.layout dial.workspace",
     "command": "new collab-open collab-reset voice voice-end rename pin fork export export-html copy edit undo retry compact stop find focus-composer next-session prev-session search-sessions recipe-* model sidebar inspector browser boards files quick-open terminal changes activity workers peers auto-previews theme-* palette-* zoom-in zoom-out zoom-reset settings roles library providers images appearance usage memory skills extensions checks folders schedules permissions ai-commit ai-commit-push ai-review-base ai-review worktrees git-log import-claude import-codex session-tree share-link anonymize shake fresh ssh-hosts hooks relay-status relay-start relay-stop profile security plan-review computer-status computer-on computer-off learn lora-training learn-status understanding understanding-build experience autoresearch learn-candidates workers-list worker-start benchmark-open benchmark-status benchmark-stop health maintenance updates shortcuts project-window folder reconnect reveal-project copy-project-path project-* session-*"

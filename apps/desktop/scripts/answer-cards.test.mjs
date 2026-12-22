@@ -83,6 +83,78 @@ test(`${browserName}: unavailable cards and diagrams keep their source reachable
   }
 });
 
+test(`${browserName}: Mermaid source stays hidden through streaming and image decoding`, async t => {
+  const page = await preview(t, { viewport: { width: 390, height: 760 } });
+  const body = 'flowchart TD\n A[Build] --> B[Test]';
+  const stream = end => page.evaluate(entriesTail => window.__preview.patch({ sessionId: 'stream-chart', entriesFrom: 0, entriesTail }),
+    [prompt('Show the process'), { ...answer(), streaming: true, text: '```mermaid\n' + body + '\n' + end }]);
+  await stream('');
+  await page.getByText('Show the process', { exact: true }).first().waitFor();
+  assert.equal(await page.locator('.k-assistant pre:visible').count(), 0);
+  await page.locator('.reply-diagram[aria-busy=true]').waitFor();
+  await page.evaluate(() => {
+    const ready = new Promise(resolve => { window.releaseDiagram = resolve; });
+    const decode = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = async function () {
+      if (this.classList.contains('diagram-light')) await ready;
+      return decode.call(this);
+    };
+  });
+  await stream('```');
+  const figure = page.locator('.reply-diagram');
+  await figure.locator('summary').waitFor();
+  assert.equal(await figure.locator('pre').isVisible(), false);
+  await page.evaluate(() => window.releaseDiagram());
+  await figure.getByRole('button', { name: 'Enlarge flowchart' }).waitFor();
+  assert.equal(await figure.locator('pre').isVisible(), false);
+  await figure.locator('summary').press('Enter');
+  assert.equal(await figure.locator('pre').innerText(), body);
+});
+
+test(`${browserName}: extended Mermaid diagrams render both palettes and recover after rejected input`, async t => {
+  const page = await preview(t, { viewport: { width: 390, height: 820 } });
+  const diagrams = [
+    ['Gantt chart', 'gantt\n dateFormat YYYY-MM-DD\n Build :2026-01-01, 3d\n Test :2026-01-04, 2d'],
+    ['Git graph', 'gitGraph\n commit\n branch feature\n commit\n checkout main\n merge feature'],
+    ['Quadrant chart', 'quadrantChart\n Build: [0.25, 0.75]\n Test: [0.8, 0.2]'],
+    ['Sankey diagram', 'sankey-beta\nBudget,Build,75\nBudget,Test,25'],
+    ['Treemap', 'treemap-beta\n  "Work"\n    "Build": 75\n    "Test": 25'],
+  ];
+  const reply = answer();
+  reply.text = ['gantt\n%%{init: {}}%%\nBad :2026-01-01, 1d', 'gitGraph\n nonsense', ...diagrams.map(d => d[1])]
+    .map(s => '```mermaid\n' + s + '\n```').join('\n\n');
+  await page.evaluate(entriesTail => window.__preview.patch({ sessionId: 'extended', entriesFrom: 0, entriesTail }), [prompt('Charts'), reply]);
+  const figures = page.locator('.reply-diagram');
+  await page.waitForFunction(() => document.querySelectorAll('.reply-diagram button.scroll-x').length +
+    [...document.querySelectorAll('.reply-diagram figcaption')].filter(el => el.textContent.includes('unavailable')).length === 7);
+  assert.deepEqual(await figures.locator('figcaption').allTextContents(),
+    ['Gantt chart preview unavailable', 'Git graph preview unavailable', ...diagrams.map(d => d[0])]);
+  assert.equal(await figures.locator('details[open]').count(), 2);
+  assert.equal(await figures.locator('button.scroll-x img').count(), 10);
+  assert.ok(await figures.locator('button.scroll-x img').evaluateAll(images => images.every(img => img.naturalWidth > 50 && img.naturalHeight > 30)));
+  assert.equal(await page.locator('svg[id^=dialDiagram]').count(), 0);
+});
+
+test(`${browserName}: visual answers expose exact data and reject incomplete charts`, async t => {
+  const page = await preview(t, { viewport: { width: 360, height: 760 } });
+  const reply = answer();
+  reply.text = ['pie title Work\n"Build": 3\n"Test": 1', 'timeline\n2024 : Draft\n : Ship & <check>',
+    'mindmap\n  root((App))\n    UI\n      Chat\n    Engine', 'pie\n"A": 3\n"B": -1',
+    'timeline\n2024 : Draft\nbroken', 'mindmap\nApp\nOther'].map(s => '```mermaid\n' + s + '\n```').join('\n\n');
+  await page.evaluate(entriesTail => window.__preview.patch({ sessionId: 'charts', entriesFrom: 0, entriesTail }), [prompt('Charts'), reply]);
+  const figures = page.locator('.reply-diagram');
+  const expected = [['Build', '3', '75%', 'Test', '1', '25%'], ['2024', 'Draft', '2024', 'Ship & <check>'],
+    ['—', 'App', 'App', 'UI', 'UI', 'Chat', 'App', 'Engine']];
+  for (const [i, cells] of expected.entries()) {
+    const figure = figures.nth(i);
+    await figure.getByText('View data', { exact: true }).press('Enter');
+    assert.deepEqual(await figure.getByRole('cell').allTextContents(), cells);
+    assert.equal(await figure.locator('button.scroll-x img').count(), 2);
+    await figures.nth(i + 3).getByText(/preview unavailable/).waitFor();
+    assert.ok(await figures.nth(i + 3).locator('details[open] pre').isVisible());
+  }
+});
+
 test(`${browserName}: a dropped flowchart connection never becomes a partial preview or walkthrough`, async t => {
   const page = await preview(t, { viewport: { width: 360, height: 760 } });
   const broken = 'flowchart LR\n A --> B --> [';

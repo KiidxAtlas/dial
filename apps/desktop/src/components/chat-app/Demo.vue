@@ -27,7 +27,14 @@ const REPORT_ERRORS = `<script>addEventListener('error',e=>{`
   + `let p=document.getElementById('dial-demo-errors');`
   + `if(!p){p=document.createElement('pre');p.id='dial-demo-errors';p.style.cssText='position:fixed;inset:auto 0 0;z-index:2147483647;max-height:50%;overflow:auto;margin:0;padding:6px 8px;background:#fde8e6;color:#8a1c12;font:12px ui-monospace,monospace;white-space:pre-wrap';`
   + `(document.body||document.documentElement).append(p)}p.textContent+=(p.textContent?'\\n':'')+'Demo error: '+(e.message||'script failed')})<\/script>`;
-const page = computed(() => REPORT_ERRORS + props.app.html);
+// WebKit can prefer the OS scheme inside sandboxed frames. Capture Dial's scheme on
+// launch; changing the iframe URL mid-demo would reset the reader's interaction.
+const page = computed(() => {
+  if (!running.value) return '';
+  const scheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  const defaults = `<style>:where(html){color-scheme:${scheme};background:Canvas;color:CanvasText}:where(body){font:14px/1.5 system-ui,sans-serif}</style>`;
+  return defaults + REPORT_ERRORS + props.app.html;
+});
 const source = computed(() => {
   if (!running.value || !isTauri() || !supported.value) return undefined;
   const bytes = new TextEncoder().encode(page.value);
@@ -44,9 +51,14 @@ const srcdoc = computed(() => running.value && !isTauri()
 
 <template>
   <div ref="root" class="demo">
+    <header>
+      <strong>{{ app.title }}</strong>
+      <button v-if="supported" type="button" @click="choice = running ? 'stop' : 'run'">
+        <span aria-hidden="true" :class="{ playing: running }"></span>{{ running ? 'Stop demo' : 'Run demo' }}
+      </button>
+    </header>
     <p v-if="!supported">Interactive HTML demos are unavailable in this desktop webview.</p>
     <p v-else-if="!running && (motionReduced || choice === 'stop')">This agent-generated demo runs separately from your chat and project.</p>
-    <button v-if="supported" type="button" class="btn btn-secondary" @click="choice = running ? 'stop' : 'run'">{{ running ? 'Stop demo' : 'Run demo' }}</button>
     <iframe v-if="running && supported" :title="app.title" :src="source" :srcdoc="srcdoc" sandbox="allow-scripts"
       referrerpolicy="no-referrer" allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'" />
     <!-- Reserve autoplay space before intersection so starting the frame cannot push earlier cards off screen. -->
@@ -55,9 +67,15 @@ const srcdoc = computed(() => running.value && !isTauri()
 </template>
 
 <style scoped>
-.demo { padding: var(--space-sm) var(--space-lg) var(--space-md-lg); }
+.demo { padding: 0 var(--space-md) var(--space-md); }
+header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); padding: var(--space-sm-md) var(--space-xs); }
+strong { font-size: var(--text-base); color: var(--text-strong); overflow-wrap: anywhere; }
+button { flex: none; display: flex; align-items: center; gap: var(--space-xs-sm); padding: 6px 9px; border-radius: var(--radius-sm); font-size: var(--text-xs); color: var(--text-muted); }
+button:hover { background: var(--hover); color: var(--text); }
+button span { border: 5px solid transparent; border-left: 8px solid var(--accent); border-right: none; }
+button .playing { border: none; width: 8px; height: 8px; background: currentColor; border-radius: 2px; }
 p { color: var(--text-muted); font-size: var(--text-sm); }
-iframe, .placeholder { display: block; width: 100%; height: min(360px, 60vh); margin-top: var(--space-sm-md); border: 1px solid var(--border); border-radius: var(--radius-md); }
-iframe { background: white; color-scheme: light; }
+iframe, .placeholder { display: block; width: 100%; height: min(440px, 60vh); border: 1px solid var(--border); border-radius: var(--radius-md); }
+iframe { background: var(--bg); color-scheme: inherit; }
 .placeholder { background: var(--hover); }
 </style>

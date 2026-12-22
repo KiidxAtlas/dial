@@ -5,7 +5,7 @@ import { entryOf, navGroups, pageInfo, pageOfSetting, PAGES, resolvePage } from 
 // The engine's tabs and the sections each holds (schema.rs `LAYOUT` after `settings_group`).
 const ENGINE = {
   Common: ["Common"],
-  Appearance: ["Theme", "Symbols", "Composer", "Status Line", "Display", "Notifications", "Read-aloud", "Dictation", "Live voice"],
+  Appearance: ["Theme", "Symbols", "Composer", "Status Line", "Display", "Notifications", "Read-aloud", "Microphone", "Dictation", "Live voice"],
   Keys: ["Input", "Terminal"],
   Model: ["Context", "Requests", "Roles & Sampling", "Project understanding", "Cache warming"],
   Compaction: ["When to compact"],

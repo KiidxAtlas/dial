@@ -82,6 +82,8 @@ export interface ToolEntry {
   input: Block | null;
   output: Block | null;
   changedPaths: string[];
+  /** The paths were seen to change while a command ran, not reported by the tool itself. */
+  pathsObserved?: boolean;
   /** Lines each changed file gained and lost, as the call reported them (workspace-relative). */
   lineCounts?: { path: string; added: number; removed: number }[];
   /** Absolute paths of images the call wrote or viewed (an `image_gen`, a written image, a `read`); shown in the row. */
@@ -101,11 +103,20 @@ export type Entry =
   | { kind: "notice"; message: string; lane: string | null; noticeKind: string | null; speechQueued?: boolean }
   | { kind: "error"; message: string };
 
+export type {
+  OperationAction,
+  OperationState,
+  OperationView,
+  WaitingReason,
+} from "@kiidxatlas/dial-protocol";
+import type { OperationView } from "@kiidxatlas/dial-protocol";
+
 export interface Approval {
   approvalId: string;
   tool: string;
   summary: string;
   preview?: { session: string | null; project: string | null; unavailableReason: string | null } | null;
+  operation?: OperationView | null;
 }
 
 export interface QuestionOption {
@@ -129,6 +140,7 @@ export interface QuestionItem {
 export interface Question {
   id: string;
   items: QuestionItem[];
+  operation?: OperationView | null;
 }
 
 /** The user's answer to one `QuestionItem`. */
@@ -260,6 +272,12 @@ export interface ModelProgress {
   promptTokens?: number | null;
   outputTokens?: number | null;
   tokensPerSecond?: number | null;
+  rateSource?: "native" | "observed" | "estimated" | "request" | "unknown" | null;
+  firstOutputMs?: number | null;
+  loadSecs?: number | null;
+  requestSecs?: number | null;
+  prefillTokensPerSecond?: number | null;
+  requestTokensPerSecond?: number | null;
   cachedTokens?: number | null;
   etaSecs?: number | null;
   estimated?: boolean;

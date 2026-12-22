@@ -40,7 +40,7 @@ function snippet(text: string) {
   gap: var(--space-sm);
   box-sizing: border-box;
   max-width: 100%;
-  min-height: 27px;
+  min-height: 26px;
   margin-inline-start: -7px;
   padding: 3px 9px 3px 7px;
   border: 1px solid transparent;
@@ -54,16 +54,14 @@ function snippet(text: string) {
 .thinking.is-thinking { background: var(--glass-soft); border-color: color-mix(in srgb, var(--accent) 38%, var(--border)); }
 .thinking[aria-expanded="true"] { background: var(--hover); }
 .thinking:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 2px; }
-.thought-label { flex: none; font-weight: 500; }
+.thought-label { flex: none; font-weight: 450; }
 .is-thinking .thought-label { color: var(--text); }
 .thought-count { flex: none; color: var(--text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .thought-chevron { flex: none; transition: transform var(--dur-base) var(--ease); }
 .thinking[aria-expanded="true"] .thought-chevron { transform: rotate(90deg); }
 .thought-preview {
   min-width: 0;
-  max-width: 44ch;
-  padding-inline-start: var(--space-sm);
-  border-inline-start: 1px solid var(--border-strong);
+  max-width: 56ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

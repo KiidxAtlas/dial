@@ -1,7 +1,7 @@
 // Favorite model persistence (backed by the engine's `model_favorites` setting) and local
 // recent-model history so switching between favorite and recent models takes one click.
-import { reactive, ref } from "vue";
-import { engine, showToast } from "./bridge";
+import { reactive, ref, watch } from "vue";
+import { engine, models, showToast } from "./bridge";
 import { devicePreference } from "./devicePreference";
 import { engineCall, readable } from "./engineTools";
 import {
@@ -34,9 +34,25 @@ export function rememberRecentModel(model: Pick<ModelOption, "provider" | "model
   recentsPreference.write(next);
 }
 
-/** Optimistic favorite overrides keyed by `provider/modelId` while an engine write is in flight. */
+/**
+ * Optimistic favorite overrides keyed by `provider/modelId`. An override stays after its write is
+ * saved until the model list reports the same value: `refreshModels` only queues a rescan, so
+ * clearing on save would show the old star until that scan lands.
+ */
 const favoriteOverrides = reactive(new Map<string, boolean>());
+/** Keys whose latest write was saved and now only wait for the model list to catch up. */
+const savedFavorites = new Set<string>();
 let favoriteQueue: Promise<void> = Promise.resolve();
+
+watch(models, (list) => {
+  for (const m of list) {
+    const key = modelKey(m);
+    if (savedFavorites.has(key) && favoriteOverrides.get(key) === !!m.favorite) {
+      favoriteOverrides.delete(key);
+      savedFavorites.delete(key);
+    }
+  }
+});
 
 export function isFavoriteModel(model: Pick<ModelOption, "provider" | "modelId" | "favorite">): boolean {
   const key = modelKey(model);
@@ -67,6 +83,7 @@ export function toggleFavoriteModel(
   const key = modelKey(model);
   const nextState = !isFavoriteModel(model);
   favoriteOverrides.set(key, nextState);
+  savedFavorites.delete(key);
   const root = snap.workspace.root;
 
   const run = favoriteQueue.then(async () => {
@@ -85,9 +102,11 @@ export function toggleFavoriteModel(
         root,
       );
       await engine.refreshModels(snap);
-      // Clear the override only if no newer toggle superseded this one.
+      // Keep the override until the rescanned model list agrees (see `favoriteOverrides`), unless
+      // a newer toggle superseded this one.
       if (favoriteOverrides.get(key) === nextState) {
-        favoriteOverrides.delete(key);
+        if (models.value.some((m) => modelKey(m) === key && !!m.favorite === nextState)) favoriteOverrides.delete(key);
+        else savedFavorites.add(key);
       }
       return true;
     } catch (error) {

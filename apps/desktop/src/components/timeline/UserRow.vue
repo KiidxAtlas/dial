@@ -75,11 +75,11 @@ function fork() {
 </script>
 
 <template>
-  <div class="user">
+  <div class="user" aria-label="You">
     <div class="prompt-head">
-      <div class="actions" :class="{ shown: last && !running }">
-        <button v-if="session && !running && live" class="act secondary" title="Fork conversation before this prompt (files unchanged)" aria-label="Fork conversation before this prompt" @click="fork()"><Icon name="duplicate" :size="14" /></button>
-        <button v-if="session && !running && live" class="act secondary" title="Browse and compare conversation paths (files unchanged)" aria-label="Browse conversation paths" @click="sessionTreeView(entry.text)"><Icon name="list" :size="14" /></button>
+      <div class="actions">
+        <button v-if="session && !running && live" class="act" title="Fork conversation before this prompt (files unchanged)" aria-label="Fork conversation before this prompt" @click="fork()"><Icon name="duplicate" :size="14" /></button>
+        <button v-if="session && !running && live" class="act" title="Browse and compare conversation paths (files unchanged)" aria-label="Browse conversation paths" @click="sessionTreeView(entry.text)"><Icon name="list" :size="14" /></button>
         <button v-if="caption" class="act" title="Copy" aria-label="Copy prompt" @click="copyText(caption)">
           <Icon name="copy" :size="14" />
         </button>
@@ -101,7 +101,7 @@ function fork() {
           <Icon name="pencil" :size="14" />
         </button>
       </div>
-      <div class="speaker">You<span v-if="entry.voice" class="voice-badge"><Icon name="mic" :size="12" />Voice</span></div>
+      <div v-if="entry.voice" class="voice-badge"><Icon name="mic" :size="12" />Voice</div>
     </div>
     <div class="bubble">
       <div v-if="caption" ref="promptText" class="user-text" :class="{ clamped: foldable && !expanded }"><FindText v-if="match && match.end <= caption.length" :text="caption" :match="match" /><template v-else>{{ caption }}</template></div>
@@ -156,7 +156,6 @@ function fork() {
 }
 .prompt-head { justify-content: flex-end; max-width: 100%; margin-bottom: var(--space-xxs); }
 .prompt-head .actions { margin: 0; flex-wrap: wrap; justify-content: flex-end; }
-.prompt-head .speaker { margin: 0; padding-inline-end: var(--space-xs); color: var(--text-muted); }
 .voice-badge { font-size: var(--text-xs); color: var(--accent); gap: 3px; }
 .attachments, .sent-video, .video-input { margin-top: var(--space-xs-sm); }
 .attachments:first-child, .sent-video:first-child { margin-top: 0; }

@@ -7,7 +7,7 @@ import { reportedAnswer } from '../../timelineEntries';
 import type { TurnMark, TurnSource } from "../../identityTurns";
 import { pendingSave, saveMenu } from "../../savedTypes";
 import { copyText, moveChatToProject, regenerateBlocker, regenerateLast } from "../../sessionActions";
-import { cacheHitState, formatLastInference } from "../../turnProgress";
+import { formatLastInference, inferenceHint } from "../../turnProgress";
 import type { Entry, OpenSnapshot, Session } from "../../types";
 import FindText from "../FindText.vue";
 import Icon from "../Icon.vue";
@@ -28,10 +28,9 @@ const props = defineProps<{
   mark?: TurnMark;
   /** Speaker above the first message of the turn. */
   name?: string;
-  /** The last answer with text in its turn. Notes between tool calls are not; their actions wait
-   *  for the pointer or the keyboard. */
+  /** The last answer with text in its turn, unlike notes between tool calls. */
   closing: boolean;
-  /** The latest finished answer, whose actions stay in view. */
+  /** The latest finished answer, eligible for inference stats. */
   last: boolean;
   reasoningOpen: boolean;
   /** A move of a chat to another project that this answer proposes. */
@@ -62,9 +61,6 @@ const voiceLabel = computed(() => props.reading ? 'Reading aloud' : props.entry.
 const regenerateNote = computed(() => regenerateBlocker(props.snapshot()));
 const lastInferenceLabel = computed(() =>
   formatLastInference(props.inference),
-);
-const lastInferenceCacheState = computed(() =>
-  cacheHitState(props.inference?.cachedTokens, props.inference?.promptTokens),
 );
 </script>
 
@@ -113,7 +109,7 @@ const lastInferenceCacheState = computed(() =>
     <span v-if="voiceLabel" class="voice-state" aria-hidden="true" :class="{ active: reading || entry.voiceState === 'speaking', warning: entry.voiceState === 'unavailable' && !reading, done: !reading && entry.voiceState === 'spoken' }">
       {{ voiceLabel }}
     </span>
-    <div class="actions" :class="{ shown: last || reading, mid: !closing }">
+    <div class="actions" :class="{ reading, mid: !closing }">
       <button
         class="act save"
         title="Save to a type…" aria-label="Save"
@@ -140,43 +136,38 @@ const lastInferenceCacheState = computed(() =>
       </button>
       <button
         v-if="live && entry.voiceState !== 'speaking'"
-        class="act" :class="{ secondary: !reading }"
+        class="act"
         :title="reading ? 'Stop reading' : 'Read aloud'"
         :aria-label="reading ? 'Stop reading' : 'Read aloud'"
         @click="emit('read')"
       >
         <Icon :name="reading ? 'volumeOff' : 'volume'" :size="14" />
       </button>
-      <details v-if="last && lastInferenceLabel" class="inference">
-        <summary>Stats</summary>
-        <span
-          class="inference-stat"
-          :class="lastInferenceCacheState ? `cache-${lastInferenceCacheState}` : undefined"
-          :title="lastInferenceCacheState === 'low' ? 'Low KV cache hit — prompt prefix was rebuilt on this turn' : 'Last turn speed and prompt cache reuse'"
-        >{{ lastInferenceLabel }}</span>
-      </details>
     </div>
+    <span v-if="last && lastInferenceLabel" class="inference" :title="inferenceHint(inference)" tabindex="0" :aria-description="inferenceHint(inference)">{{ lastInferenceLabel }}</span>
   </div>
 </template>
 
 <style scoped src="./rowParts.css"></style>
 <style scoped>
-.answer-mark > span { width: 9px; height: 9px; background: var(--accent); border-radius: 3px; transform: rotate(45deg); }
+.answer-mark > span { width: 6px; height: 6px; background: var(--accent); border-radius: 50%; }
 .message-footer { display: flex; align-items: center; gap: var(--space-xs-sm); flex-wrap: wrap; }
-.message-footer .actions { flex: 1; margin-left: -6px; align-items: center; flex-wrap: wrap; }
-.message-footer .actions:not(.shown) { margin-top: 0; }
-.message-footer .actions:not(.shown) .act { height: 24px; }
+.message-footer .actions { margin-left: -6px; align-items: center; flex-wrap: wrap; }
+.message-footer:has(.inference) .actions { opacity: 1; }
+.message-footer .actions.mid { margin-top: 0; }
+.message-footer .actions.mid .act { height: 24px; }
 .message-body.voiced { position: relative; padding-inline-start: 20px; }
 .voice-marker { position: absolute; inset-inline-start: 0; top: 0.3em; display: flex; color: var(--text-muted); }
 /* Distinguish working notes without changing the reading size or reflowing a live reply. */
 .narration :deep(.prose) { color: var(--text-muted); }
 .voice-state { font-size: var(--text-xs); color: var(--text-muted); }
-/* The speaker marker already names completed speech. Keep failures and live speech explicit. */
+/* The speaker marker already names completed speech. Keep failures quiet until hovered/focused;
+   live speech stays explicit. */
 @media (hover: hover) and (pointer: fine) {
-  .row:not(:hover, :focus-within) .voice-state.done { opacity: 0; }
+  .row:not(:hover, :focus-within) .voice-state:is(.done, .warning) { opacity: 0; }
 }
 .voice-state.active { color: var(--accent); }
-.voice-state.warning { color: var(--warning); }
+.voice-state.warning { color: var(--text-faint); transition: opacity var(--dur-fast) var(--ease); }
 .earlier-copy summary { cursor: pointer; color: var(--text-muted); }
 .report-warning { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--warning); border-left: 2px solid currentColor; margin: 0 0 var(--space-md); padding-left: var(--space-md); font-size: var(--text-sm); }
 .aside {
@@ -185,20 +176,11 @@ const lastInferenceCacheState = computed(() =>
   color: var(--text-faint);
 }
 .inference {
-  margin-left: auto;
+  margin-top: var(--space-xs);
   font-size: var(--text-xs);
-  color: var(--text-faint);
-  text-align: right;
-}
-.inference summary { cursor: pointer; }
-.inference summary:hover { color: var(--text); }
-.inference-stat {
-  display: block;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
-}
-.inference-stat.cache-low {
-  color: var(--warning);
+  text-wrap: balance;
 }
 .abandoned {
   color: var(--text-faint);

@@ -1,5 +1,5 @@
-// Mermaid diagrams and charts in answers, drawn by beautiful-mermaid in Dial's palette. The SVG is
-// always shown as an image, never inserted as markup, so generated content stays inert.
+// Keep generated SVG inert: show as images, never insert as markup.
+import { answerChart, type ChartData } from './answerCharts.ts';
 
 export type DiagramTheme = 'light' | 'dark';
 
@@ -8,7 +8,7 @@ export type DiagramTheme = 'light' | 'dark';
  * Nodes are translucent, so they read as glass over the conversation or background art. */
 const THEMES = {
   dark: { bg: '#161616', fg: '#ececec', line: 'rgb(235 235 235 / 0.34)', accent: '#e3b341', muted: '#bdbdbd', surface: 'rgb(38 38 38 / 0.72)', border: 'rgb(235 235 235 / 0.18)' },
-  light: { bg: '#f3f3f1', fg: '#161616', line: 'rgb(22 22 22 / 0.3)', accent: '#7b5400', muted: '#4a4a4a', surface: 'rgb(251 251 250 / 0.82)', border: 'rgb(22 22 22 / 0.16)' },
+  light: { bg: '#f6f6f4', fg: '#161616', line: 'rgb(22 22 22 / 0.3)', accent: '#7b5400', muted: '#4a4a4a', surface: 'rgb(251 251 250 / 0.82)', border: 'rgb(22 22 22 / 0.16)' },
 } as const;
 const LAYOUT = { padding: 14, nodeSpacing: 34, layerSpacing: 52, font: 'system-ui, -apple-system, sans-serif' };
 /** A wide diagram may shrink this much to fit; past that it keeps its size and scrolls sideways,
@@ -44,6 +44,14 @@ function style(svg: string) {
 
 const url = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(style(svg))}`;
 
+const EXTENDED: [RegExp, string][] = [
+  [/^gantt\b/, 'Gantt chart'],
+  [/^quadrantChart\b/, 'Quadrant chart'],
+  [/^gitGraph\b/, 'Git graph'],
+  [/^sankey(-beta)?\b/, 'Sankey diagram'],
+  [/^treemap(-beta)?\b/, 'Treemap'],
+];
+
 const DIAGRAM_NAMES: [RegExp, string][] = [
   [/^xychart(-beta)?\b/, 'Chart'],
   [/^(flowchart|graph)\b/, 'Flowchart'],
@@ -52,6 +60,9 @@ const DIAGRAM_NAMES: [RegExp, string][] = [
   [/^classDiagram\b/, 'Class diagram'],
   [/^erDiagram\b/, 'Entity diagram'],
   [/^timeline\b/, 'Timeline'],
+  [/^pie\b/, 'Pie chart'],
+  [/^mindmap\b/, 'Mind map'],
+  ...EXTENDED,
 ];
 /** What a Mermaid source draws, for its caption: "Flowchart", "Chart"…, or "Diagram" for the rest. */
 export function diagramName(source: string) {
@@ -60,6 +71,7 @@ export function diagramName(source: string) {
 }
 
 export interface RenderedDiagram {
+  data?: ChartData;
   /** Transparent light and dark renderings, decoded, classed `diagram-light`/`diagram-dark`. */
   images: HTMLImageElement[];
   /** The raw (dark) SVG, for reading node positions. */
@@ -122,13 +134,67 @@ function prepareDiagram(source: string) {
   return { spaced, minEdges };
 }
 
+// Mermaid configuration is global. Serialize the entire two-palette job so
+// concurrent replies cannot change another render's theme during lazy imports.
+let pending = Promise.resolve();
+let nextDiagram = 0;
+function extendedDiagram(source: string) {
+  const job = pending.then(async () => {
+    // Only plain diagram syntax: no configuration, markup, links or actions.
+    if (source.length > 12000 || source.split('\n').length > 150 || /%%\s*\{|^\s*---|[<>]|\b(?:click|href|call)\s|url\s*\(|:\/\//im.test(source)) {
+      throw new Error('Unsupported diagram syntax');
+    }
+    const { default: mermaid } = await import('mermaid');
+    const result = { light: '', dark: '' };
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:-10000px;top:0;width:800px;visibility:hidden;pointer-events:none';
+    host.setAttribute('aria-hidden', 'true');
+    document.body.append(host);
+    try {
+      for (const theme of ['light', 'dark'] as const) {
+        mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', htmlLabels: false,
+          suppressErrorRendering: true, theme: theme === 'dark' ? 'dark' : 'default',
+          gantt: { axisFormat: '%b %d' }, sankey: { prefix: ' · ' },
+          fontFamily: LAYOUT.font, maxEdges: 150 });
+        const { svg } = await mermaid.render(`dialDiagram${++nextDiagram}`, source, host);
+        // Responsive SVGs need intrinsic dimensions when used as standalone images.
+        const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
+        const [, , width, height] = (root.getAttribute('viewBox') ?? '').split(/[ ,]+/).map(Number);
+        if (root.localName !== 'svg' || !(width > 0 && height > 0 && width <= 8192 && height <= 8192)) {
+          throw new Error('Invalid diagram size');
+        }
+        root.setAttribute('width', String(Math.ceil(width)));
+        root.setAttribute('height', String(Math.ceil(height)));
+        // Multiply makes Sankey flows nearly black on dark backgrounds.
+        for (const link of root.querySelectorAll<SVGElement>('.links .link')) {
+          link.style.setProperty('mix-blend-mode', 'normal', 'important');
+        }
+        result[theme] = new XMLSerializer().serializeToString(root);
+      }
+      return result;
+    } finally {
+      host.remove();
+    }
+  });
+  pending = job.then(() => {}, () => {});
+  return job;
+}
+
 /** Render `source` in both palettes. Throws when Mermaid cannot parse it. */
 export async function renderDiagram(source: string, alt = diagramName(source)): Promise<RenderedDiagram> {
-  const { renderMermaidSVG } = await import('beautiful-mermaid');
+  const chart = answerChart(source);
+  const extended = EXTENDED.some(([kind]) => kind.test(source.trimStart())) ? await extendedDiagram(source) : null;
+  const renderer = chart || extended ? null : await import('beautiful-mermaid');
   const { spaced, minEdges } = prepareDiagram(source);
+  const draw = (theme: DiagramTheme, opaque = false) => {
+    if (chart) return chart.draw(THEMES[theme], opaque);
+    if (extended) return opaque ? extended[theme].replace(/<svg\b[^>]*>/, tag =>
+      `${tag}<style>svg{background-color:${THEMES[theme].bg}}</style>`) : extended[theme];
+    return renderer!.renderMermaidSVG(spaced, { ...THEMES[theme], ...LAYOUT, ...(opaque ? { padding: 32 } : { transparent: true }) });
+  };
   const svgs = { light: '', dark: '' };
   const images = await Promise.all((['light', 'dark'] as const).map(async theme => {
-    svgs[theme] = renderMermaidSVG(spaced, { ...THEMES[theme], ...LAYOUT, transparent: true });
+    svgs[theme] = draw(theme);
     // The renderer can silently stop at an incomplete connection and return a plausible SVG.
     if (minEdges && (svgs[theme].match(/<polyline class="edge"/g)?.length ?? 0) < minEdges) {
       throw new Error('Incomplete flowchart preview');
@@ -145,7 +211,8 @@ export async function renderDiagram(source: string, alt = diagramName(source)): 
   return {
     images,
     svg: svgs.dark,
-    opaqueURL: theme => url(renderMermaidSVG(spaced, { ...THEMES[theme], ...LAYOUT, padding: 32 })),
+    data: chart?.data,
+    opaqueURL: theme => url(draw(theme, true)),
   };
 }
 

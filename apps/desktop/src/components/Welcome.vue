@@ -7,6 +7,7 @@ import { openMenu, ui } from "../ui";
 import { clearRecentProjects, forgetProject, loadRecentProjects, projectItems, recentProjects as recent } from "../projects";
 import { welcomeSteps } from "../setupState";
 import Icon from "./Icon.vue";
+import MiddleTruncate from "./MiddleTruncate.vue";
 import Logo from "./Logo.vue";
 
 onMounted(loadRecentProjects);
@@ -71,7 +72,7 @@ const showSteps = computed(() => !recent.value.length || steps.value[0].state !=
         <div v-for="w in recent" :key="w.root" class="item" @contextmenu="openMenu($event, projectItems(w))">
           <button class="row" :title="w.root" @click="folders.open(w.root)">
             <Icon name="folder" :size="15" />
-            <span class="name truncate">{{ w.name }}</span>
+            <MiddleTruncate class="name" :text="w.name" />
             <span class="path truncate">{{ w.display }}</span>
           </button>
           <button class="forget" :aria-label="`Remove ${w.name} from recent projects`" title="Remove from this list (the folder stays on disk)" @click="forgetProject(w.root)">

@@ -66,27 +66,34 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
 </template>
 
 <style scoped>
-.files { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); min-width: 0; }
+.files { display: flex; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
 .file {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-xs-sm);
+  gap: 5px;
   max-width: min(260px, 100%);
   height: 24px;
-  padding: 0 9px 0 7px;
+  padding: 0 8px 0 6px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
-  background: var(--glass-soft, transparent);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
   box-shadow: inset 0 0 0 1px var(--border);
-  transition: background var(--dur-base) var(--ease), color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
-.detailed { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-.detailed .file { max-width: 100%; justify-self: start; }
-.files:not(.detailed) .file:not(:hover, :focus-visible, .active) { background: transparent; box-shadow: none; }
+.detailed { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 6px; }
+.detailed .file {
+  max-width: 100%;
+  justify-self: start;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-shadow: none;
+}
+.files:not(.detailed) .file:not(:hover, :focus-visible, .active) { background: color-mix(in srgb, var(--hover) 45%, transparent); box-shadow: none; }
 .files:not(.detailed) .file { border-radius: var(--radius-sm); }
 .files:not(.detailed) .file[aria-expanded] { color: var(--accent); flex-wrap: wrap; height: auto; min-height: 24px; }
-.file:hover, .file.active { background: var(--hover); color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
+.file:hover, .file.active { background: var(--hover); color: var(--text); }
+.files:not(.detailed) .file:hover, .files:not(.detailed) .file.active { box-shadow: inset 0 0 0 1px var(--border-strong); }
 .file:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
 .file.settled { opacity: 0.6; }
 .file .mono { min-width: 0; font-size: 11.5px; }

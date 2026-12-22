@@ -3,6 +3,11 @@ import { test } from 'node:test';
 import { browserName, preview } from './transcript-preview.mjs';
 
 const privacy = page => page.getByRole('button', { name: 'Capture privacy' });
+/** With nothing capturing, privacy opens from the composer's + menu. */
+async function openPrivacy(page) {
+  await page.getByRole('button', { name: 'Add files and more' }).press('Enter');
+  await page.getByRole('menuitem', { name: 'Capture privacy…' }).press('Enter');
+}
 const panel = page => page.getByRole('region', { name: 'Capture privacy' });
 
 test(`${browserName}: narrow privacy controls stay reachable while voice changes chats`, async t => {
@@ -37,7 +42,8 @@ test(`${browserName}: narrow privacy controls stay reachable while voice changes
     const { snap, patch } = window.__preview;
     patch({ voice: { ...snap.voice, listening: false, wakeActive: false } });
   });
-  await trigger.press('Enter');
+  await trigger.waitFor({ state: 'hidden' });
+  await openPrivacy(page);
   await panel(page).getByText('Not listening').waitFor();
   await panel(page).getByText('Not armed').waitFor();
 });
@@ -53,7 +59,8 @@ test(`${browserName}: a delayed initial status cannot undo a confirmed pause`, a
       return result;
     };
   });
-  await privacy(page).click();
+  assert.equal(await privacy(page).count(), 0, 'nothing is capturing');
+  await openPrivacy(page);
   await page.waitForFunction(() => !!window.releaseStatus);
   await panel(page).getByRole('button', { name: 'Pause all capture' }).click();
   const resume = panel(page).getByRole('button', { name: 'Resume capture' });
@@ -68,7 +75,8 @@ test(`${browserName}: a delayed initial status cannot undo a confirmed pause`, a
 
 test(`${browserName}: a late resume acknowledgement cannot undo a newer pause event`, async t => {
   const page = await preview(t, { viewport: { width: 360, height: 480 } });
-  await privacy(page).click();
+  assert.equal(await privacy(page).count(), 0, 'nothing is capturing');
+  await openPrivacy(page);
   await panel(page).getByRole('button', { name: 'Pause all capture' }).click();
   const resume = panel(page).getByRole('button', { name: 'Resume capture' });
   await resume.waitFor();

@@ -39,11 +39,12 @@ async function toggle() {
     if (request === scope) pending.value = false;
   }
 }
+defineExpose({ enabled, toggle });
 </script>
 
 <template>
   <button
-    v-if="enabled !== null"
+    v-if="enabled"
     class="collab-switch"
     role="switch"
     :aria-checked="enabled"

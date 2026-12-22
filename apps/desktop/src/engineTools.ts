@@ -174,16 +174,21 @@ export async function goalAction(params: Record<string, unknown>) {
 
 // ── Jobs ──────────────────────────────────────────────────────────────────────
 
-export interface Job { name: string; command: string; status: string; running: boolean; stop_requested: boolean; terminal: boolean }
+export interface Job {
+  name: string; instance?: string; command: string; status: string;
+  running: boolean; stop_requested: boolean; terminal: boolean;
+  elapsed_secs?: number; activity?: string; typical_secs?: number; output?: string[];
+}
 
 export interface JobList {
   jobs: Job[];
   persistent_jobs?: { name: string; status: string; lifetime_secs: number | null }[];
   persistent_error?: string;
 }
-export async function listJobs(root: string, scope: SessionScope): Promise<JobList> {
+export async function listJobs(root: string, scope: SessionScope, { output = false, persistent = true } = {}): Promise<JobList> {
   // An attached controller may browse its registry even when persistent discovery is refused.
-  const jobs = await engineCall<JobList>("list_jobs", {}, root, scope);
+  const jobs = await engineCall<JobList>("list_jobs", output ? { output } : {}, root, scope);
+  if (!persistent) return jobs;
   try {
     const { persistent_jobs, persistent_error } = await engineCall<JobList>("list_jobs", { include_persistent: true }, root, scope);
     return { ...jobs, persistent_jobs, persistent_error };

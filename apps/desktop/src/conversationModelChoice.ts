@@ -77,6 +77,7 @@ export function useConversationModelChoice(active: () => OpenSnapshot | null) {
     const sameSession = (snap: OpenSnapshot | null): snap is OpenSnapshot => !!snap &&
       snap.workspace.root === initial.workspace.root && snap.sessionId === initial.sessionId &&
       snap.engineId === initial.engineId && snap.connection.state === initial.connection.state;
+    let holdingGuard = true;
     changingEngine.value = true;
     try {
       const pin = m.local ? m.localEngine : null;
@@ -92,15 +93,21 @@ export function useConversationModelChoice(active: () => OpenSnapshot | null) {
       if (!sameSession(snap)) return false;
       const apply = snap.turnRunning || !isCurrentConversationModel(m, snap.model) || m.local || m.provider === 'mlx';
       const pending = apply ? engine.setModel(snap, m.provider, m.modelId, m.roleReadiness !== undefined) : Promise.resolve(true);
+      // A busy tab defers confirmation until the turn ends. Allow another pick to
+      // replace its queued edit, but never unlock a later runtime setup on reply.
+      if (snap.turnRunning) {
+        holdingGuard = false;
+        changingEngine.value = false;
+      }
       afterDispatch?.();
-      const ok = await pending; // Keep the guard until the original worker confirms or rejects the choice.
+      const ok = await pending;
       if (ok) rememberRecentModel(m);
       return ok;
     } catch (error) {
       showToast(String(error));
       return false;
     } finally {
-      changingEngine.value = false;
+      if (holdingGuard) changingEngine.value = false;
     }
   }
   return { choose, changingEngine, settingUpEngineLabel, ensureRuntimeInstalled };

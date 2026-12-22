@@ -21,7 +21,7 @@ import { beginSubmission, submissionKey } from './submissions';
 import { displayChatTitle } from './features/companion/liveInstructions';
 import { canRestore, confirmReplayWrite, restartDone, settingOwner, trackSettingChange, type SettingChange } from './settingsFeedback';
 import { applySettingsChange, settingsApplyNote } from './engineTools';
-import { ui } from './ui';
+import { inspectorShown, ui } from './ui';
 import type { UndoReply } from './undoReport';
 import { activeIdentityId, recordIdentityTurn, settleIdentitySelection } from "./identities";
 import { createVoiceReadiness, isPiperModelChoice, useVoiceSetup, type VoiceProgress, type VoiceTarget, type VoiceSetupReport } from './voiceSetup';
@@ -462,7 +462,7 @@ function activeFileSelection(panel: 'files' | 'changes'): string | null {
 }
 
 function currentUiFocus() {
-  const panel = ui.inspectorOpen && !ui.settingsOpen ? ui.inspectorTab : null;
+  const panel = inspectorShown() ? ui.inspectorTab : null;
   const selection = panel === 'files' || panel === 'changes' ? activeFileSelection(panel) : null;
   const activeFile = panel === 'changes' && ui.diffPath
     ? { path: ui.diffPath, dirty: true, ...(selection ? { selection } : {}) }

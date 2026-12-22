@@ -4,7 +4,7 @@
 import { nextTick, reactive, shallowRef, watch } from "vue";
 import type { Entry, OpenSnapshot } from "./types";
 import type { Review } from "./turnReview";
-import { currentLayout, focusComposer, parseLayout, ui, type InspectorTab, type Layout, type LineRange } from "./ui";
+import { currentLayout, focusComposer, inspectorShown, parseLayout, ui, type InspectorTab, type Layout, type LineRange } from "./ui";
 import { isProjectRelativePath } from './paths';
 import { appRevealRequest, appRunnerApi } from "./appRunner";
 import { listen } from "@tauri-apps/api/event";
@@ -40,8 +40,8 @@ export const workspace = reactive({
 });
 
 /** Whether the Browser panel is on screen. */
-export function browserShown(): boolean {
-  return ui.inspectorOpen && !ui.settingsOpen && (ui.inspectorTab === "browser" || ui.dockedPanel === "browser");
+function browserShown(): boolean {
+  return inspectorShown() && (ui.inspectorTab === "browser" || ui.dockedPanel === "browser");
 }
 watch(browserShown, (shown) => { if (shown) workspace.agentBrowserUnseen = false; });
 
@@ -88,7 +88,7 @@ export function setProjectPref(name: string, root: string, value: unknown) {
 }
 
 /** Either visible panel can need the wide inspector. */
-export function isWide(): boolean {
+function isWide(): boolean {
   return (
     WIDE.includes(ui.inspectorTab) ||
     (ui.dockedPanel !== null && WIDE.includes(ui.dockedPanel)) ||
@@ -117,20 +117,20 @@ watch([() => viewport.width < SIDEBAR_DOCK_MIN, () => ui.sidebarOpen, () => ui.i
 export function sidebarShown(): boolean {
   if (viewport.width < SIDEBAR_DOCK_MIN) return compactSidebar.value;
   return ui.sidebarOpen
-    && sidebarFits(viewport.width, ui.inspectorOpen && !ui.settingsOpen, isWide());
+    && sidebarFits(viewport.width, inspectorShown(), isWide());
 }
 
 /** Whether the open inspector floats over the conversation as a drawer (the `max-width: 799px`
  *  rule in styles.css) rather than sitting beside it. */
 export function inspectorFloats(): boolean {
-  return ui.inspectorOpen && !ui.settingsOpen && viewport.width < 800;
+  return inspectorShown() && viewport.width < 800;
 }
 
 /** Show the sidebar; in a window too narrow for it and the inspector, the inspector closes. */
 export function showSidebar() {
   // A shortcut can arrive after a resize but before the browser's resize event.
   if (typeof window !== 'undefined') viewport.width = window.innerWidth;
-  if (!sidebarFits(viewport.width, ui.inspectorOpen && !ui.settingsOpen, isWide())) ui.inspectorOpen = false;
+  if (!sidebarFits(viewport.width, inspectorShown(), isWide())) ui.inspectorOpen = false;
   if (viewport.width < SIDEBAR_DOCK_MIN) compactSidebar.value = true;
   else ui.sidebarOpen = true;
 }
@@ -142,7 +142,7 @@ export function toggleSidebar() {
 }
 
 export function sidebarWidthLimit(): number {
-  return maxSidebarWidth(viewport.width, ui.inspectorOpen && !ui.settingsOpen, isWide());
+  return maxSidebarWidth(viewport.width, inspectorShown(), isWide());
 }
 
 function preferredInspectorWidth(): number {
@@ -150,7 +150,7 @@ function preferredInspectorWidth(): number {
 }
 
 export function sidebarWidth(): number {
-  const panel = ui.inspectorOpen && !ui.settingsOpen ? preferredInspectorWidth() : 0;
+  const panel = inspectorShown() ? preferredInspectorWidth() : 0;
   return clampSidebarWidth(workspace.sidebarWidth ?? defaultSidebarWidth(viewport.width, panel), sidebarWidthLimit());
 }
 
