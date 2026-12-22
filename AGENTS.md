@@ -43,18 +43,20 @@ review convention backed by owning deserialization/validation tests, not a unive
 cargo fmt --check
 cargo build --locked --workspace --all-targets
 make lint                      # clippy with the CI gate
-make test-module MOD=llm::retry  # fast loop for one module (searches every crate; CRATE=dial-llm builds only that crate)
+make test-module MOD=llm::resilience::retry  # fast loop for one module (searches every crate; CRATE=dial-llm builds only that crate)
 make test-integration          # integration test binary
 make test                      # Rust workspace
 make test-logic                # contracts, Rust, web and Python
 make test-behavior             # platform behavior contracts
 make test-nextest              # same suite under cargo-nextest, if installed (.config/nextest.toml)
-make preflight-quick           # fmt + clippy (host and Linux) + musl/Windows/slim compile checks
-make preflight                 # every CI check on a clean snapshot of HEAD; run before pushing
+make check-affected            # development checks for local changes vs HEAD (or BASE=<ref>)
+make preflight-quick           # contracts, architecture and workspace check
+make preflight                 # local logic, behavior and native builds; reuse matching stages
+make preflight-fresh           # ignore prior stage successes
 ```
 
-`make preflight` checks the committed tree, not the working tree, so commit first; it skips trees
-that already passed. With `make hooks` it runs on every `git push`. See
+`make preflight` checks current files, so use a clean checkout to validate a commit.
+With `make hooks`, branch pushes run the quick check by default. See
 [`docs/release-and-install.md`](docs/release-and-install.md#checking-a-commit-locally-before-pushing).
 
 Report the commands you actually ran. Tests that need a model, a display, a device or network are

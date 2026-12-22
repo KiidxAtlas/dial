@@ -10,9 +10,10 @@ anything you haven't allowed. Use it with your own models or anyone else's.
 [![CI](https://github.com/KiidxAtlas/dial/actions/workflows/ci.yml/badge.svg)](https://github.com/KiidxAtlas/dial/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/KiidxAtlas/dial?sort=semver)](https://github.com/KiidxAtlas/dial/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Discord](https://img.shields.io/badge/Discord-join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/HQGzquqX8G)
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/kiidxatlas)
 
-[Install](#install) · [Quickstart](docs/quickstart.md) · [Docs](docs/README.md) · [Dial Desktop](#dial-desktop) · [Contributing](#contributing)
+[Install](#install) · [Quickstart](docs/quickstart.md) · [Docs](docs/README.md) · [Dial Desktop](#dial-desktop) · [Discord](https://discord.gg/HQGzquqX8G) · [Contributing](#contributing)
 
 <br>
 
@@ -166,6 +167,10 @@ See [Windows setup](docs/windows.md#run-an-unreleased-checkout) or the
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Questions, bug reports and things you built with Dial are welcome on the
+[Dial Discord](https://discord.gg/HQGzquqX8G): chat in general, report problems in errors-and-issues,
+share projects in showcase and follow releases in change-logs.
 
 If Dial saves you time, you can [buy me a coffee](https://buymeacoffee.com/kiidxatlas).
 

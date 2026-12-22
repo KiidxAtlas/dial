@@ -26,8 +26,11 @@ this feature does not claim every edit previously needed approval.
 
 ## Focused checks after edits
 
-With `experimental.background_checks` and `verification.automatic_checks` enabled, a committed
-parent edit can start one configured focused command without waiting for another model request.
+With `experimental.background_checks` and `verification.automatic_checks` enabled, a batch of tool
+calls that committed edits can start one configured focused command after its last call, without
+waiting for another model request. The next request after the check settles reports only a changed
+result: tests that newly fail or no longer fail, a check that now passes, or a run that gave no
+usable result. A first pass and a repeated failure add nothing.
 The command must have an existing complete `verification.inputs` contract. Commands without a
 complete, capturable input contract continue through synchronous final verification. By default
 one check is started at a time; `experimental.background_check_slots` (1–4) starts up to that many

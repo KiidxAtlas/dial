@@ -35,6 +35,14 @@ override, the global assignment stays intact.
   pull a suggested Ollama model during a running turn. The saved default is applied to the open
   chat between turns rather than interrupting its work.
 
+On Apple Silicon, memory and code search can share one managed MLX text embedding worker
+across Dial processes using the same executable, user directory, Python path and model snapshot.
+Requests are serialized over a private local socket. Only the process that launched the worker
+stops it. When that process releases its last local consumer, the next sufficiently long request
+can start another worker. Short recalls do not start cold models. If the private socket directory
+cannot be prepared or its path is too long, Dial retains process-local inference. This does not
+change user-managed endpoints, image embeddings or model assignments.
+
 The setup uses the Ollama endpoint that `ollama` resolves to in config: the default local server, or a
 configured `providers.ollama` base URL with its headers and key (a trailing `/v1` is dropped). It starts
 Ollama if the program is installed but not running, and installs it only for the local default. If

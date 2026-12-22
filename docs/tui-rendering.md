@@ -55,22 +55,21 @@ Focused worker transcripts have independent editors. Escape returns to the hub w
 
 Until the first message, a live home sits in the viewport above the composer (`crates/dial-ui/src/ui/welcome.rs`): a block wordmark over a `┈` axis and its reflection, borderless model, project, approval and sandbox facts, and recent sessions or starters, side by side from 110 columns and in one compact column below 24 rows. Shorter terminals shed the reflection, then the large wordmark, then contextual facts before the selected action, and window the list around that action. Down from an empty draft selects a row, Enter resumes the session or loads the starter into the draft for editing, and Esc returns to the draft. When the conversation gets its first user message, the home is committed to scrollback as one summary line.
 
-The default look (the `dial-dark` and `dial` themes) leaves the terminal background unshaded: user messages carry an accent bar (`▎`) down the icon gutter, and the composer is a rounded box with the status line in its top border (`ui.composer_shape = "box"`). Themes that set `userBg` draw user messages as full-width shaded bands with a `›` prompt instead, and `ui.composer_shape = "band"` gives a shaded composer card with the status line inside it (`line` draws plain rules). Transcript rows share a three-cell icon gutter (`tool_cards::GUTTER`): the answer starts at a `●`, tool calls show a dim `·` once settled, `✗` on failure and `⊘` when interrupted, with a bold verb, a muted target and result bodies hanging off `└`. Panels and menus are inset surfaces on the optional `panelBg` token (`chrome::framed_lines`, `chrome::panel_block`) with a bold title row and a right-aligned italic hint; the selected row is filled with `selectedBg` and drawn in one bold body color (`chrome::select_spans`), with search matches underlined. Other built-in themes keep their colors and take the same layout.
+The default look (the `dial-dark` and `dial` themes) leaves the terminal background unshaded: user messages carry an accent bar (`▎`) down the icon gutter. Chat uses a borderless prompt with status beneath it (`ui.composer_shape = "line"`). Choose `box` for a rounded frame or `band` for a shaded composer with status inside. Themes that set `userBg` draw user messages as full-width shaded bands with a `›` prompt instead.
 
-MCP calls have a service-specific frame: a connected-service-colored outline and
-`panelBg` surface identify the service boundary, with an `MCP · server` title and the service-local
-action inside. Status glyphs, errors, progress and Ctrl+O evidence expansion keep the same behavior
-as native calls. ASCII themes use `+`, `-` and `|` borders; monochrome themes retain the label and
-outline even when fills are disabled. Schema discovery keeps its quiet context rows.
+Transcript rows share a three-cell icon gutter (`tool_cards::GUTTER`): the answer starts at a `●`, tool calls show a dim `·` once settled, `✗` on failure and `⊘` when interrupted, with a bold verb, a muted target and result bodies hanging off `└`. Panels and menus are inset surfaces on the optional `panelBg` token (`chrome::framed_lines`, `chrome::panel_block_titled`) with a bold title row and a right-aligned italic hint; the selected row is filled with `selectedBg` and drawn in one bold body color (`chrome::select_spans`), with search matches underlined. Other built-in themes keep their colors and take the same layout.
+
+MCP calls read like native calls: the `MCP` verb marks the service boundary and the target opens with
+`server · action`. Status glyphs, errors, progress and Ctrl+O evidence expansion keep the same
+behavior. ASCII themes draw the rail as `|`. Schema discovery keeps its quiet context rows.
 
 Native calls are told apart by kind (`tool_cards.rs`):
 
-- **Framed cards.** Shell commands and background jobs, code cells and code intelligence (`eval`,
-  `lsp`, debuggers), file changes, and network calls draw a frame once they have a body
-  (`tool_cards/frame.rs`). The top edge carries the status glyph and the call, `$ cmd` for shell. The
-  bottom edge carries facts (`exit 101 · 2.40s`, `+3 −1`, `new · 4 lines`). Each family has its own
-  border color, and a failed call's border is red. Below `frame::MIN_W` cells, or with no body, the
-  call stays on the gutter row.
+- **Open cards.** Shell commands and background jobs, code cells and code intelligence (`eval`,
+  `lsp`, debuggers), file changes, and network calls hang their body off a thin rail in the
+  icon gutter (`tool_cards/frame.rs`). The call's row carries the status glyph, verb and target, with
+  facts at its right edge (`exit 101 · 2.40s`, `+3 −1`, `new · 4 lines`); facts that do not fit close
+  the body. A failed call's rail is red. There are no boxes, so copied output has no right border.
 - **Lookup trees.** Consecutive settled reads, searches and finds of one kind in a turn fold into
   `Read (3)` / `Search (2)` with one `├─`/`└─` branch per target and its facts
   (`tool_cards::lookup_tree`). A finished lookup is held out of scrollback while the run can still
@@ -94,7 +93,7 @@ Panel motion comprises the start-up power-up of the launch mark (`fx::TURN`, 1.2
 
 On a fresh interactive home screen, shell toolchain version probes run off the UI thread. The composer can accept typing and the dial can advance while those probes and configured MCP connections finish.
 
-`ui.smooth_reveal = true` optionally reveals streaming assistant text in grapheme-safe increments, independently of panel motion. It defaults to false. The reveal is time-based: each frame shows the graphemes earned since the previous one at an eased pace that trails the stream by about a quarter second, so network bursts and throttled paints do not show as jumps (30 to 4000 graphemes per second). A newest grapheme is held until its successor is known; tool, turn-end and interruption boundaries flush the complete retained text.
+`ui.smooth_reveal` defaults to true and reveals streaming assistant text in grapheme-safe increments, independently of panel motion. The reveal is time-based: each frame shows the graphemes earned since the previous one at an eased pace that trails the stream by about a quarter second (30 to 4000 graphemes per second). A newest grapheme is held until its successor is known. Streaming Markdown tables wait for complete rows rather than resizing columns with every character. Tool, turn-end and interruption boundaries flush the complete retained text.
 
 Optional capabilities are configured through `/setup` on demand; fresh launches do not interrupt chat with an optional setup dialog. A task card settles when the task call returns; workers still running then read *continuing in background*. Text-only interfaces retain worker start/end notices, while the TUI uses the shared card. Native images reserve a separator cell so tighter transcript spacing does not drop their graphics payload.
 

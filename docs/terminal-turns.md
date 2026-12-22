@@ -223,7 +223,8 @@ A task card settles when the task call returns; workers still running then read 
 Toggle the block in `/settings` → Appearance → Display. The command palette (`Alt+K` or `F1`) and the empty slash menu start with everyday
 actions; advanced controls remain searchable. `/workers`, `/processes` and `/compute` group work
 controls. The evidence-expansion shortcut (Ctrl+O by default; rebind it in `/hotkeys`) expands
-earlier reads, searches, checks and worker reports. Card hints show the current binding.
+earlier reads, searches, checks and worker reports. It also reveals message times, routine
+strategy and runtime notices, and details behind successful turn summaries. Card hints show the current binding.
 Reasoning starts collapsed and per-turn statistics start hidden. Cache accounting and routine
 decision advice stay out of the transcript. Viewed images use compact inline previews when supported
 by the terminal; optional capabilities remain available through `/setup` without a startup dialog.
@@ -240,9 +241,9 @@ key shows the full text or the ordinary tool card.
 - **Compactions, context resets and investigation rewinds** are dividers that show the token
   shrink (`172k → 31k`) when it is known.
 - **Checks** that did not pass name their status in the failure color.
-- **Provider errors** name a recognised cause on the card's top edge (rate limited, not signed in,
-  context too long, model not found, provider busy, network problem) and the usual fix on its
-  bottom edge. An unrecognised error keeps the plain card with no guessed hint.
+- **Provider errors** name a recognised cause on the card's title row (rate limited, not signed in,
+  context too long, model not found, provider busy, network problem) and the usual fix as its
+  last row. An unrecognised error keeps the plain card with no guessed hint.
 - **A call you approved at the prompt** keeps an `approved` fact once it runs. Calls allowed by a
   standing rule do not.
 - **A completed `git commit` or `git push`** reads as one row each: the short hash, message and

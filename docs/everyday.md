@@ -17,11 +17,18 @@ request dismisses it permanently. Its marker is kept in Dial's private user stat
 
 ## Reading conversations in Desktop
 
-Open **Workspace layout** in the title bar. **Chat** keeps your chat list, **Development** also shows the tools panel, and **Focus** puts the conversation first with larger text and both side panels tucked away. Choose **Restore previous layout** to go back. Layout choices do not start recording. Adjust transcript size in Appearance and soften artwork with the background blur control.
+The outlined button at the top of the sidebar shows the selected project folder and, on the right, the Dial Desktop version when available. Select it to switch projects.
+
+Your prompts appear on the right. Replies use the full reading column and default to 16 px unless you’ve saved a different size. On touch screens, message controls stay visible.
+
+Expand a work group to inspect individual calls. During generation, **Model metrics** reveals token counts and speed when available. A low cache warning or measured prompt progress stays visible. After a turn, select a file to inspect changes or open the check details to see the evidence. **Unknown** means Dial couldn’t confirm the result, not that a check passed.
+
+Open **View options** (⋯) in the title bar and choose **Layout**. **Chat** keeps your chat list, **Development** also shows the tools panel, and **Focus** puts the conversation first with larger text and both side panels tucked away. Choose **Restore previous layout** to go back. Layout choices do not start recording. Adjust transcript size in Appearance and soften artwork with the background blur control.
 
 In **Appearance**, **Dim behind conversations** fades the artwork evenly across the chat, including when you scroll back.
+**Background blur** softens the whole scene behind messages independently of dimming. Set it to **0 px** to keep the artwork sharp.
 
-Use **Find in conversation** for the request outline. Jump to a request, step back or forward, or mark the selected request with the bookmark button. Stars are local to this workspace and chat. Scrolling up pauses automatic following; use the down arrow to return to the latest reply. In long finished answers, use the chevrons to collapse individual sections. Find still searches the original message.
+Use **Find in conversation** (⌘F or Ctrl+F, also under **View options**) for the request outline. Jump to a request, step back or forward, or mark the selected request with the bookmark button. Stars are local to this workspace and chat. Scrolling up pauses automatic following; use the down arrow to return to the latest reply. In long finished answers, use the chevrons to collapse individual sections. Find still searches the original message.
 
 Hover over a message or tab to its actions. Expand an attachment for its staging details or a command receipt for its output. A past check receipt isn't a fresh verification. During [voice mode](voice.md), the input history shows recent levels, not a recording. Draft words can change before sending. The microphone and end controls stay in the dock.
 
@@ -65,9 +72,14 @@ Use `/review uncommitted` for an AI review or `/review files` to inspect checkpo
 yourself. Read failures and stale-check notices before treating work as done. A current check is
 not necessarily a passing check; inspect the expanded report for the recorded results.
 
+In Desktop, expand a changed-file count or deferred completion in the chat to read the
+original notice. Chat search reveals matching text even when the notice is collapsed.
+
 In Desktop, expand **Turn results** while a reply is running to read earlier results in
 the same chat. These are recorded outcomes, not fresh checks. Wait for the reply to
-finish before comparing or restoring checkpoint files.
+finish before comparing or restoring checkpoint files. **Recorded details** expands the
+full receipt behind the highlights. In **Checkpoint review**, choose a filename to see
+its changes; each row shows the folder beside the name and the full path on hover.
 
 ## Undo
 

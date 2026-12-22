@@ -6,6 +6,19 @@ uses installed weights only. If the configured checkpoint has moved or is incomp
 stays connected and reports the problem so you can pick a model in the same session. Download missing
 weights explicitly with `dial setup`, role preparation in `/models`, or Get models.
 
+## Keeping installed chat models ready
+
+For a new interactive chat, set `preparation.local_preload = true` to start the selected
+Dial-managed model at the first idle opportunity. This is off by default. The server runs its
+usual readiness check, not a conversation turn. No project text or conversation history is sent.
+If you also enable `preparation.local_prefix`, the [prefix request](session-preparation.md)
+takes precedence and **does** include project context. Neither setting downloads weights.
+
+Terminal and RPC sessions unload each idle Dial-managed server after `preparation.local_idle_secs`
+(default `120`, range `0`–`86400`). Set it to `0` to disable timed eviction. Active child jobs
+defer eviction. Queued work can still request the compute lease, and the next request reloads
+weights on demand. This policy does not stop external servers such as Ollama.
+
 ## Explicit downloads
 
 - `dial setup -m <repo-id>` (or `--model`): validates the requested candidate, prepares and verifies

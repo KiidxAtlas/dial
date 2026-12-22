@@ -197,6 +197,10 @@ Existing explicit settings are preserved; changing defaults does not rewrite sav
 Dial uses provider-advertised output capacity or a context-derived estimate for planning. Ordinary
 hosted main and worker requests omit an optional output cap rather than sending that estimate;
 model profiles, required API fields and the provider's own output/context limits still apply.
+Local main and worker requests send a finite allowance. Without a stated model limit or an
+explicit setting, Dial starts at a quarter of context (1,024–32,768 tokens), reduced to fit
+beside the prompt. For example, a 32K window starts at 8K when space permits. Truncation
+recovery can request more within the model and context limits.
 Context-window settings remain `auto`, rather than pretending a model has infinite context. Training parameters,
 approvals, sandboxing, host restrictions, protocol frame protections and loop-safety rules are unchanged.
 Unlimited calls can wait indefinitely or consume substantial memory and money; Esc/Ctrl-C still cancels
@@ -426,7 +430,7 @@ focus it to see whether screen history, system audio, and microphone audio are a
 the button to attach the replay through the `replay_save` RPC when recording is available.
 `replay_status` applies the saved setting immediately and reports the buffer.
 
-When replay has audio, open **Capture privacy** in the composer to try “What was that sound?”
+When replay has audio, open **Capture privacy** from the composer’s **+** menu to try “What was that sound?”
 or “Did someone just say something?” With frames available you can also ask “What happened on
 my screen when that error sound played?” Choosing a question adds text to the draft without
 attaching a recording or sending anything. The **Hearing** section shows which model would
@@ -565,7 +569,8 @@ status = "default"                 # default | minimal | compact | full | nerd |
 status_left = ["spinner", "model", "path", "git"]
 status_right = ["context"]
 status_separator = "powerline-thin"
-composer_shape = "box"             # box | band | line
+composer_shape = "line"            # line (default) | box | band
+smooth_reveal = true               # false shows incoming text without pacing
 symbols = "auto"                   # auto | unicode | nerd | ascii (auto: ascii on TERM=dumb/linux or a non-UTF-8 locale)
 show_tools = true
 history_limit = 0
@@ -624,7 +629,7 @@ extra_write = ["~/.cargo", "~/.npm"]
 # network_deny = ["pastebin.com"]
 # serial_ports = true     # let sandboxed commands open USB serial boards (Arduino, ESP32)
 [shell]
-backend = "auto"         # auto | system | embedded | inprocess (sandbox.mode = "off" only) | powershell
+backend = "auto"         # auto | system | embedded | powershell
 [endpoint]                # optional: OpenAI-compatible server instead of local MLX
 base_url = "http://127.0.0.1:1234/v1"
 api_key_env = "LMSTUDIO_KEY"
@@ -746,12 +751,18 @@ unlisted filesystem metadata are not tracked; do not opt in checks whose results
 Setting it to `false` retains legacy automatic discovery/routing. Lean local count limits remain.
 
 `retry.max_elapsed_secs` defaults to 150 (0 disables this limit, maximum 3600). The clock starts
-with the first attempt. The default leaves room for a retry after the default 60-second remote
-idle timeout and backoff. If you raise `remote_model_idle_timeout_secs`, allow time for both
-attempts and the wait if you want the retry to have a full idle window. Retry waits are bounded
+when the first attempt fails, so a long reply that drops partway still gets its retries. Waiting
+for a shared rate-limit cooldown before the first attempt also counts against the limit. The
+default leaves room for backoff and further attempts with the default 60-second remote idle
+timeout. If you raise `remote_model_idle_timeout_secs`, allow time for the wait and the next
+attempt if you want the retry to have a full idle window. Retry waits are bounded
 by the remaining allowance; a pending manual retry can skip the wait while time remains, and
 retry transport timeouts use the remaining allowance. It does not cancel an otherwise healthy
 first stream or replace the task deadline, silence watchdog or attempt limit.
+
+When retries and fallbacks run out on a temporary failure after the turn has already received a
+reply, the turn pauses with its tool results saved; say "continue" to resume. A failure on the
+turn's first request is reported as an error, and so is one that leaves earlier effects unknown.
 
 `training.retain_session_requests` defaults to `false`. Enable it before a session whose exact
 requests you intend to approve later for teaching. This does not approve training or enable event

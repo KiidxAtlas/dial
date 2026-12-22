@@ -308,7 +308,32 @@ all **85 requests, 106 tool completions and 15 errors** match the retained aggre
 The two formerly unexplained calls were automatic focused checks, not lost model-issued calls.
 The historical supplemental result remains **2/3**; the repaired replay is not pooled into it.
 
+## Harder Harbor tasks
+
+`examples/benchmarks/harbor-hard/` holds ten generated tasks: five on data with misleading fields or
+documented rules, and five on code (a pattern, a database migration, a requirement that changes
+during a discussion, and two multi-file fixes).
+
+```sh
+python3 examples/benchmarks/harbor-hard/build_tasks.py                 # check every grader
+python3 examples/benchmarks/harbor-hard/build_tasks.py --out DIR       # also write the dataset and images
+```
+
+Each grader must reject the untouched files and a plausible wrong solution, and accept the reference
+solution. Nothing is written otherwise. Writing the dataset needs Docker.
+
 ## Four-way Harbor comparison
+
+Build a Linux candidate with `examples/benchmarks/build-harbor-dial.sh aarch64-unknown-linux-musl`
+(or `x86_64-unknown-linux-musl`) from a configured Rust build host with Docker and the target
+toolchain. Cross builds also need the target C compiler, archiver and linker. Set `HARBOR_SMOKE_IMAGE`
+to a local task image instead of Alpine. For a bare glibc image set `HARBOR_MUSL_IMAGE=alpine:3.22`
+to mount its loader read-only for the smoke test. Dial is static but its musl CPython needs that loader.
+The script stages release-pinned CPython and runs `__installed-smoke --require-bundled-python`
+with no network or shell PATH. Only after success, copy the printed `harbor/<target>/dial` into a
+fresh adapter's `bin/dial` and record the revision. In Debian/Ubuntu adapter setup include `musl`
+alongside `bubblewrap` and repeat the smoke test as the benchmark user before model calls.
+Do not reuse a plain Cargo binary or overwrite a prior trial.
 
 The local Harbor runner's `fourway` agent set runs the current Dial build against OMP 18.13.2,
 Claude Code 2.1.311 and Hermes Agent 0.20.5. Every agent is a frozen, hashed artifact on native
@@ -816,7 +841,7 @@ model call. A seeded generator derives mutation cases from the committed corpus 
 replace a statement, insert after an anchor, delete a block, change a function body, edit one of several
 duplicate lines, and `stale_read` (the same kinds after one to three lines were inserted above the edit
 since the file was read). Every case is rendered as the correct call in each grammar (`hashline`,
-`replace`, `apply_patch`, `patch`, `sloppy`, and `ast_edit` for whole-word renames, which is `n/a`
+`replace`, `apply_patch`, `patch`, and `ast_edit` for whole-word renames, which is `n/a`
 for other kinds) and applied through the real `read`/`edit`/`ast_edit` entry points in a temporary workspace.
 
 ```sh
@@ -1006,6 +1031,10 @@ from `dial`:
 - `ablate-initial_tool_limit`, `ablate-tool_grammar`, `ablate-edit_mode`, `ablate-reliability_gate`,
   `ablate-lean_local` and `ablate-local_profile` turn off or change features that ship on.
   `ablate-local_profile` sets `assistance.local.enabled = false`; see the local profile in `agent-loop.md`.
+  Compare `dial` (hashline), `ablate-edit_mode` (replace) and `edit-apply_patch` for editing.
+- `enable-coding_core` sets `assistance.coding_core`: with stable discovery available,
+  offer the coding loop first and defer helpers to discovery. A shell with only the run
+  action accepts an omitted selector. Tool permissions still apply.
 - `enable-strict_requirements` and `enable-independent_review` turn on the shipped-default-off
   outcome/review policies; their baseline settings and effective values are recorded as above.
 - `ablate-structured_tools` pins `harness.tools` to the bash-only roster (`bash`, `todo`, `verify`, `finish`),
@@ -1015,6 +1044,16 @@ from `dial`:
 - `enable-shake_before_summary` moves `shake` ahead of `soft` in `compaction.method_order`, so recoverable
   tool evidence is elided before a summary request is spent. It changes behavior only when a window is
   tight enough to trigger compaction; pair it with the context-window sweep below.
+
+Run `dial benchmark --ablate-assistance suite.toml -m MODEL --report matrix.json`, then
+`python3 examples/benchmarks/local_conversation_scorecard.py matrix.json`. Compare each
+profile against `dial` on the same cases. Check independent grades, false completion and
+unfinished runs before comparing first tool, file change and pass times. `first_pass_ms`
+is time from first dispatch to the first observed `check_passed` event, not a grader
+verdict. `check_passed_events` counts those events; `verify_tool_calls` includes plans.
+`edit_error_results` includes all edit errors, not just conflicts. `duplicate_read_calls`
+counts repeated identical read arguments, not paths; incomplete traces give lower bounds.
+Missing measurements are not zero. Repeat across models before changing defaults.
 
 A context-window sweep uses the existing machine profiles: one `[[configurations]]` entry per window with
 the same model, plus the lever under test in `[configurations.efficiency]`:
@@ -1063,7 +1102,8 @@ The matrix does not gate on correctness, so a negative delta is measurement rath
 
 `tool_grammar` is also a user-level setting, `assistance.tool_grammar` (default `true`). It enables the
 MLX tool-call grammar only for tokenizers whose parser is one of the formats listed under *Schema-constrained tool calls* in [improvement.md](improvement.md#fast-weight-candidates-without-long-training-runs); disabling it sets `DIAL_TOOL_GRAMMAR=0`
-for the spawned server. `assistance.repair_hints` (default `false`) gates verified repair hints and verified
+for the spawned server. It also controls automatic strict tool requests for local Chat Completions
+servers that explicitly advertise support. `assistance.repair_hints` (default `false`) gates verified repair hints and verified
 examples from prior successful repairs. `assistance.compact_tools` ships `true`; disabling it measures legacy automatic discovery/routing.
 
 `assistance.constrained_repair` (default `true`) allows one constrained retry for local endpoints after a
@@ -1638,7 +1678,8 @@ observations, and a filtered result ledger. Read the following diagnostics separ
 - `efficiency.projection_bytes` distinguishes `completion_nudges` (deferred completion attempts)
   from `mode_acknowledgments` (acknowledging the run mode instead of reporting results). Use the
   result outcome for actual delivery. Prepared requests show phase, selected guidance priority,
-  `artifact_guidance` when present (`artifact_plan`, `check_pending` or `check_passed`),
+  `artifact_guidance` when present (`artifact_plan` for adaptive local runs; older reports
+  can also include hosted plans, `check_pending` and `check_passed`),
   component bytes and token estimates, and superseded draft projections and net bytes saved. These
   are request preparation measurements, not provider billing or proof that a retry was avoidable.
 

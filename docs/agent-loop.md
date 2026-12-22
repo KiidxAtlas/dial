@@ -143,8 +143,7 @@ assistance and verification are enabled. It does not require adaptive reasoning
 or phase thinking. On the first tool-enabled request, Dial points to likely data output and
 constraint lines and asks the model for one executable consumer check against the
 saved file. These line references are hints, not a complete interpretation of the
-task. After a committed edit Dial checks explicit literal line requirements on
-small named files. A local repair brief distinguishes a current code failure from
+task. A local repair brief distinguishes a current code failure from
 one observed before a subsequent edit. A superseding pass ends that repair advice.
 Model-written checks still use ordinary tool approvals and cannot replace required
 checks. No extra model call is scheduled for planning or grading.
@@ -241,7 +240,6 @@ controller-owned permission/interruption boundaries still decide whether continu
 Recovery notices refer to the original result rather than copying its output when a tool-call loop
 repeats. An unexecuted duplicate is not fresh evidence. A filtered command's exit status may hide
 upstream failures; inspect unfiltered output and upstream status before crediting a check.
-Todo-only coaching is omitted if the current offer cannot batch a todo update with real work.
 
 Tool-loading receipts describe effective next-request availability, not just requested pins.
 Loading and unloading the same tool in one request is refused before mutation; removing a pin
@@ -314,15 +312,15 @@ The built-in prompt puts the requested outcome and its success condition before 
 
 Dial is guided to group known work, including independent checks, up to the point where a result could change the next action. Each check must still expose its outcome. This is a scheduling decision within the offered call limit, not a reason to skip verification or launch speculative work.
 
-Request-efficient execution is guided at the shared policy owner. For a new generated artifact
-with known inputs and a clear output contract, Dial is guided to read, compute, write, and check
-the written artifact in one run. Separate inspection is useful when it could change the approach;
-there is no need to transcribe the result into `write` or reread an artifact already checked in that
-run. Required external checks, source/config edit contracts, and permission boundaries still apply.
-When using `write`, the built-in prompt pairs it with a reusable check of the saved file: `verify`
-acceptance when offered, otherwise foreground `bash` with `check:true` and `check_paths`. Batch
-routes can send both calls in one response; single-call routes wait for write success. A failed
-write blocks dependent checks even when the shell command itself is read-only. An expected/actual
+The shared tool policy guides reading before editing, using `edit` for existing files and `write`
+for new files or full replacements, without pushing edits into shell scripts or forbidding them.
+For standalone artifacts the built-in prompt asks for acceptance attached to `write` when
+`verify` is offered or loadable, as in unattended runs, otherwise foreground `bash` with `check:true` and `check_paths`. Batch
+routes can send both calls in one response; single-call routes wait for write success. When
+generating by shell, chain generation and a saved-file assertion with `&&` in one declared
+check. Even without checkpoints, the first such command can check a newly created requested
+file. Redirecting to that file alone does not count as examining it. A failed write blocks
+dependent checks even when the shell command itself is read-only. An expected/actual
 mismatch should identify the failing input, so the next request can repair and rerun the same check.
 The runtime inventory resolves executable names on the shell's configured path, excluding hidden
 paths. If neither Python name resolves, it advises choosing an available helper before drafting one;
@@ -374,12 +372,43 @@ changes worker permissions/concurrency, or bypasses configured completion checks
 lean prompt variants use the preference; custom replacement prompts remain operator-owned.
 No live-model quality, latency or cost improvement is implied by this prompt-policy change.
 
+When provider retries and fallback are exhausted after settled tool effects, a retryable
+failure (including rate limiting or a dropped stream) can pause a foreground turn as
+incomplete. Say `continue` in that session to use the recorded results. Dial does not
+dispatch partial calls from the failed stream or automatically repeat completed tools.
+Inspect current files and external effects before retrying; this is not a rollback or
+a guarantee of recovery from process loss. Unknown effects still require investigation.
+
+Within a turn, Dial compares successful investigation results with evidence still visible
+to the model. An entirely redundant observation can return just a notice pointing to the
+earlier call. Searches run again before comparison so new matches are visible. Changed
+content, partial failures, explicit fresh reads and verification checks are not discarded.
+After a failed Eval cell, three consecutive cells (including the failure) without a
+passing check can prompt a single reminder to reuse the checker and batch cases. This
+is advice, not a duplicate verdict: distinct diagnostics and results remain visible.
+After a repair to an artifact with a failed attached acceptance check, Dial can suggest
+the original `verify` target. The suggestion neither runs the command nor grants credit.
+
+Workspace access is standing context, not a new task. Recovered instructions follow the
+mode notice. When a check is missing, Dial can show how to bind an assertion to the saved
+file or request a foreground shell check that fails on mismatch. Printing isn't a check.
+
+Final reports reconcile common standalone success statements with the controller outcome
+and check coverage. A rejected summary cannot assert “Task complete. Final state verified.”
+An accepted edit without current check evidence can still be delivered, but a blanket
+verification claim is qualified. This does not validate arbitrary prose or rewrite raw
+streamed drafts, quoted examples or scoped test results.
+
 Full and compact built-in parent prompts share the same testing-decision policy. Agents are
 asked to inspect owning coverage first and reuse it when it catches the regression: a code
 change alone does not require a new test. New tests address a specific uncovered behavior,
 invariant or failure boundary, at the lowest sufficient layer, without duplicating input
 matrices. Worker/test-runner role guidance and the example test-runner skill follow the same
 decision rule. Reports briefly identify reused coverage or the gap requiring new tests.
+For fixes the built-in policy asks for a behavioral invariant, the original case and
+meaningful variations such as boundaries, repetition and ordering. The portable eval
+[`dial.regression` helper](execution-and-web.md) can generate and replay a focused test.
+The model selects the invariant and generator; the prompt alone is not evidence of coverage.
 Checks are optional unless required by configured/user gates; when warranted they start focused
 once relevant edits settle, not after each edit. While work runs, advance independent steps
 without changing its inputs. When blocked, wait directly for the dependency that unblocks you;
@@ -399,9 +428,17 @@ requests one independent check for unchecked edits or work flagged for unread in
 on the write result counts; input-specific advice replaces the generic check request. Without
 current evidence after that prompt, delivery is `incomplete`, not another retry. If Dial observed
 inspection of the final output or a missing validation runner, it discloses the gap instead.
+For a missing runner, Dial checks the launch diagnostic against the command. A complete
+capture's own artifact link is not another diagnostic. Ambiguous or incomplete output does
+not establish a missing runner, and an unavailable runner never earns a passing receipt.
 Read-only answers, opaque commands alone and genuine stops for input or permission are exempt.
 On Unix, a read-only inspection ending in `2>/dev/null` preserves current evidence, including
-in a read-only pipeline. It does not itself count as a passing check or bypass approval.
+in a read-only pipeline. Blank lines between read-only inspections, on every platform, also
+preserve it. An inspection does not itself count as a passing check or bypass approval.
+`openssl x509` and `openssl rsa` with `-noout` and only printing options are inspections too.
+After any other finished shell command, a passed shell check stays current only if it declared
+`check_paths` and those files, plus every output of the turn, keep the same content and mode. A new
+output, a missing file, a background process or an undeclared check expires it.
 When a round whose only work call was a successful `edit` or
 `write` is followed by a round whose only work call is another edit or a `bash`/`verify` call, and
 that happens twice without a multi-call round between, the turn adds advice to send the next edit
@@ -582,10 +619,7 @@ does Dial's automatic parse or compile check of a changed file (`python AST:`, `
 nor a build, lint or type-check run, which shows the code loads but not that it does what was
 asked. Pure lookups owe no post-edit check; diagnostic wording does not waive the gate after an
 effect. A passing shell check or current Eval evidence covering the changed files can resolve an
-earlier validation launch gap (exit 127). For recognized explicit requests such as “Test with
-Python”, a different Eval backend cannot substitute. Shell credit for that consumer requires a
-direct, unambiguous interpreter (Python, Node, QuickJS, Bun or Deno). Mixed-runtime chains may
-skip a branch; run the consumer check separately. Dial does not inspect arbitrary wrapper scripts.
+earlier validation launch gap (exit 127).
 
 Missing evidence with no failing check does not by itself end a turn `incomplete`. After the one
 verification reminder, or at a stop boundary where no reminder can follow, the completion is
@@ -604,22 +638,26 @@ Failing checks still block completion while `verification.enabled` is on.
 revision. It contributes to `verification_coverage` without inflating ledger counts or proving
 named requirements. File-bound Eval receipts remain separate under `artifact_local_checks`.
 
+Default unattended runs offer `eval` on the first request when `eval.auto_offer` is enabled,
+containment is available and a configured runtime resolves. The tool asks the model to inspect
+real records before computing, distinguish field values from incidental mentions with a near
+miss, and check saved results independently of the original parser. These are instructions,
+not a new verification gate. `find` and `verify` remain available on demand.
+
+The compact shell description for local and unattended runs tells the model to set
+`check:true` for tests and exit nonzero on mismatch. This does not change which checks count.
+
 In an unattended run, the first successful `bash`, `eval`, `edit` or `write` result after which
 verification is owed carries a one-time `[Dial]` line saying that finishing is accepted only
 after a check passes on the final state (a foreground `bash` check:true without an unchecked
 pipe). The model can mark its own verification run as that check, instead of trying to finish,
 being deferred, and spending a request on a separate check.
-For a named data output, the first unattended request can point to the relevant instruction
-**line. It suggests inspecting unknown inputs first, then combining setup, creation and a
-**check of the saved result when safe, stopping on failure. Dial prefers an attached
-`acceptance` on `write` and also explains `check:true` when a foreground shell check is
-available alongside it. Without attached acceptance, it suggests Eval or a shell assertion.
-After the tool batch settles, Dial ties its pre-answer reminder to a changed file named on
-the output line, not an unrelated intermediate write. It suggests checking settled outputs
-against source data or explicit rules, or delivering if current checks and requirements are met.
+Only local models with adaptive artifact checks get a first-request plan for a named
+data output. Hosted runs rely on the tool result and the completion review rather than
+separate messages to plan verification or announce a pending or passing check.
 When source records and a check are both missing, the corrective prompt asks for a comparison
 with the saved result rather than just reading the input.
-This request-only advice yields to higher-priority notices and never grants verification credit.
+Advice never grants verification credit.
 Unattended delivery rules live in the system context, not a repeated user message.
 If the model only acknowledges the run after making changes, Dial asks once for the result or
 a concrete blocker. If an earlier deferred answer was only a single-file receipt, Dial can
@@ -630,17 +668,11 @@ With the stricter completion gate off, a standalone write of a named data output
 output can prompt for verification immediately, before the first delivery attempt.
 This early hint does not spend the single corrective request at completion. If a saved
 file still lacks a qualifying check, Dial can ask once to test the saved file rather than
-an in-memory draft. Ignoring that request does not earn verification credit. A missing
-runner or an examined result can still qualify for disclosure instead of another retry.
-
-In an unattended run, a passing shell check whose expected values (the numbers after `=`, `==`,
-`<`, `>` or `-eq`) were all printed earlier in the turn by the run's own commands, and none of
-which the request states, shows only that the output is reproducible. When it is the only current
-evidence, completion is deferred once and the model is asked to compare those values with
-independent evidence (the input, the task's examples or tests, a worked case or a second method);
-the model can finish after addressing that concern. This advice shares the current completion
-round with other known gaps and still applies to a new self-confirming check written after an
-earlier nudge.
+an in-memory draft. Ignoring that request does not earn verification credit. With the stricter
+gate off, the run then finishes with its own outcome and the gap is recorded in
+`disclosed_gaps`. The answer also says so when the saved result was not inspected, or when a check
+passed but Dial did not see the requested input being read. A latest check that failed with no later
+pass still ends the turn `Incomplete`, as do open work and failed required checks.
 
 After a turn with effects, Dial checks up to 16 explicit `First line:`, `Last line:`,
 `Header:`, `Footer:`, `Required line:` or `Exit:` constraints against small named workspace
@@ -650,27 +682,6 @@ tests. Unattended runs also get that review for explicit requirements, constrain
 criteria or acceptance criteria headings. This is advice, not a proof of coverage or a hard
 gate: ambiguous file associations and free-form instructions still need independent checks.
 
-In an unattended run with effects, when the request names a function (`function named "ars"`,
-a `` `parse()` `` function, a method called `` `run` ``), Dial asks once for the call a reader of
-the request would make (the primary input as the first positional argument, then each input the request
-names as one argument in the request's terms) and to run exactly that call once in a fresh process,
-outside its own test helpers. A harness the model wrote calls the function its own way, so it
-cannot show the interface a caller reading the request will use.
-In an unattended run with effects, when the request asks for speed (`as efficient as possible`,
-`optimize`, `faster`, `speed up`), completion is deferred once: the model is asked to time the
-delivered version on the request's own input in a fresh process, to make a check:true fail unless
-it is clearly faster than the original (if there is one) or within a stated limit, and to run a
-slow original only once, saving its output and time to files that later versions are compared
-against. When the request asks for the fastest result, the model is also asked to time at least
-one alternative formulation and keep the fastest, since beating the original is not the bar. A
-matching-output check, the usual self-check, does not show speed. Because that
-deferral comes only after a slow original may have been rerun, the first successful `bash` or
-`eval` result of such a run also carries a one-time `[Dial]` line with the same advice.
-In an unattended run with effects, when the request names a tool as the ground truth or source of
-truth (`primer3's oligotm tool should be considered the ground truth`) and no passing check ran
-that tool, completion is deferred once: the model is asked to run the tool itself on its final
-result with the request's options, in a check:true that fails outside the request's limits, since
-a value computed another way can differ from the tool's.
 In an unattended run with effects, when the request names an existing input (a directory or a
 data file such as `.csv`, `.json`, `.log` or `.txt`) and no
 passing `check:true` command on the delivered state mentions it, completion is deferred once: the
@@ -688,20 +699,6 @@ New deliverables are not source inputs. A transformation can still refer to an e
 in place; its replacement is not a sample of the original. The preview never reads outside the
 workspace. For transformations the built-in guidance asks for field identification before
 computation and an independent recomputation of a saved value, not just a format check.
-In an unattended run, when a `bash` command wrote to a service or repository through its client
-(`git push`, `curl`/`wget` sending data or a write method, or a database client running
-`INSERT`, `UPDATE`, `DELETE` or `DROP TABLE`, or `redis-cli` running a write such as `SET`), completion is
-deferred once: the model is asked to remove test data its own checks left there (test commits or
-branches, posted records, inserted rows) and restore the state the request describes, unless the
-request asks for that data, then to rerun a check with check:true, since the cleanup commands make
-an earlier check stale. A caller starts from the state the run leaves, and test data can conflict
-with theirs. A shell `set -o pipefail` is not a Redis `SET`.
-
-When a `bash` or `eval` result draws a picture with text characters (eight or more rows of only
-drawing characters such as `#`, `@`, `*` and block elements) and the model accepts image input,
-the result gets a `[hint]`, at most once per turn: `read` shows an image file as a picture, so
-drawing it to a PNG and reading that file shows detail that text art loses.
-
 Some zero exits are not counted as a passing check, and the result says why:
 
 - a command that only displays or lists files (`cat`, `head`, `tail`, `ls`, `wc`, `echo` ...),
@@ -733,13 +730,11 @@ the instruction's first edit, shell effect or extension effect becomes that chec
 when `automatic_checks` is off.
 
 On lean local routes, a fresh workspace work request with no observed tool attempt gets at most
-one investigation reminder. For a direct request such as “Diagnose the failure in this project,”
-repeating a progress update or calling `finish` without investigating ends `Incomplete`; it does
-not deliver a diagnosis. An explicit blocker can stop immediately. For ambiguous requests the
-reminder stays advisory, so a self-contained explanation need not manufacture a tool call.
+one investigation reminder. The reminder is advisory: if the model repeats a tool-free answer,
+Dial accepts it unless its closing line says work is unfinished.
 Hosted and full-tier local routes skip this reminder. Peer and monitor callbacks carry an existing
 task rather than creating a new obligation. Investigation, missing work and post-edit evidence share
-one model reminder per instruction. The round reports binding gaps before any applicable advice;
+one initial model reminder per instruction. The round reports binding gaps before any applicable advice;
 known advisory gaps share that round rather than taking successive requests. A newly observed
 quality gap can still earn its original bounded reminder. Spending the binding reminder on
 unfinished work does not skip the final check:
@@ -762,13 +757,13 @@ candidate. Neither system changes the rules for tool admission or approvals.
 
 | Gate | Trigger | Extra model rounds | Routes |
 |---|---|---|---|
-| Completion nudge | Open deliverables, unverified edits, failed checks or other binding blockers on a `completed` or `answered` candidate | 1 by default per instruction; observed progress on remaining work or checks can earn more, up to 8 total. A binding gap without another permitted round ends `Incomplete` or `Blocked`. | All |
+| Completion nudge | Open deliverables, unverified edits, failed checks or other binding gaps | One initial reminder per instruction. Progress on work or checks can earn a second. Further reminders require fewer unblocked items and no increase in total outstanding work. A binding gap without another permitted round ends `Incomplete` or `Blocked`. | All |
 | Unstarted named run | A success claim before any non-bookkeeping tool attempt, with a launch tool available and no higher-priority blocker | Shares the completion nudge; a second claim without the run ends `Incomplete` | All routes tracking requested targets |
 | Hard completion blocker | A blocker with no open steps or deliverables to work on (for example a failure introduced this turn after the nudge) | 0, ends `Incomplete` | All |
 | Disclosed gaps | Environment, permission, timeout, unchanged pre-existing or asked-to-diagnose failures | 0, accepted with a notice. Unavailable or denied checks are also reported in the final answer. | All |
 | Open execution steps | `kind=step` todos open for the active instruction | Shares the completion nudge; accepted text never closes steps | All |
 | Plain clarification | A genuine decision or information request for the user | No protocol retry; `finish` is optional | All |
-| Investigation nudge | Fresh workspace work request with no observed tool attempt | Shares the completion nudge; a direct workspace investigation with no subsequent observation ends `Incomplete` | Lean local only |
+| Investigation nudge | Fresh workspace work request with no observed tool attempt | Shares the completion nudge; advisory, so a repeated tool-free answer is accepted | Lean local only |
 | Capability-search reminder | An otherwise deliverable plain answer denies a capability, with an eligible unoffered tool and no search since the budget was last reset | 1 per instruction or resumed round | Non-hermetic lean local and locally escalated routes, before a stop boundary |
 | Unverified-edit check run | Current edits with no passing applicable check (`automatic_checks` off) | 0, the controller runs the checks itself | All |
 | Missing validation runner | A directly invoked runner is observed missing, with no other binding completion blocker | Uses the existing completion nudge to try recovery. If still unavailable, accept the finished work and report that tests did not run; record no pass. | Routes with completion evidence enabled |
@@ -780,7 +775,10 @@ Planning distinguishes three records: user-required durable deliverables belong 
 state (`todo` `state_*` ops); execution steps are `todo` items with `kind=step` (also the default for omitted
 kinds and older snapshots); optional experiments and future checks use `kind=follow_up`.
 Pending follow-ups are not automatically started, and blocked follow-ups do not gate completion.
-Earlier steps and optional follow-ups remain recorded in UI state rather than silently closed.
+Reports list all open tasks in plan order, including earlier steps and optional follow-ups.
+Only execution steps tied to the active instruction count toward its next action and completion
+gate. Resume restores these ties separately from the public task records; a replacement plan
+does not inherit them by position. Required deliverables are assessed independently of step scope.
 Required deliverables must not be relabeled as optional todos to bypass completion safeguards.
 
 Full and compact prompts prioritize the active request, hard boundaries, investigation before
@@ -831,7 +829,7 @@ foreground check, asserting eval cell or fresh passing `verify` run clears the c
 loading a checker, a skipped check or a successful status observation does not. Custom shell
 checks declare `check: true` and must preserve nonzero failure statuses.
 
-With reliability enabled, three consecutive completed Eval or shell probes showing the same discrepancy get one advisory per streak, even if the tool succeeded. Dial compares bounded fingerprints of inputs and results, ignoring some presentation changes. Changed observations, edits and other intervening tools break the streak. Opposite results on the same named assertion and saved bytes in adjacent Eval backends prompt a comparison of harnesses and runtime semantics, not a diagnosis. Neither signal blocks execution or earns verification credit.
+With reliability enabled, opposite results on the same named assertion and saved bytes in adjacent Eval backends prompt a comparison of harnesses and runtime semantics, not a diagnosis. The notice neither blocks execution nor earns verification credit.
 
 Three failed `edit` or `write` calls to one file that commit nothing also raise the rewrite-pressure signal for the experimental adaptive output-effort setting (`experimental.adaptive_output_effort`, Anthropic reasoning models only); they add no checkpoint and withhold no write.
 
@@ -843,8 +841,8 @@ check names (bounded by the tool's target limit). Repair the cause before rerunn
 additional failures may remain. A differently named passing check does not discharge the
 failure, and recovery guidance does not change approvals or weaken acceptance requirements.
 
-Both the foreground turn and child workers decide how to recover from a reply in
-`agent/run/reply_triage.rs`. A reply cut off at the output limit with no text or tool call uses the
+The foreground turn and child workers run one loop, `agent/run/turn/step.rs`, which decides how
+to recover from a reply. A reply cut off at the output limit with no text or tool call uses the
 single per-turn reasoning-gate recovery (a second hit stops). Otherwise the limit is raised, the
 partial answer is kept with a continuation request, or recovery stops as incomplete. A raised limit
 doubles each time, up to the model's stated output maximum (operator profile, live metadata or
@@ -852,7 +850,7 @@ bundled catalog; 32,768 tokens when none is stated) and what the context window 
 call that still does not fit is not run; the next request states the limit and whether the model
 or the context window bounds it, without prescribing how to restructure the call. A dropped tool
 call with invalid JSON, or a tool call written as plain text, is a form failure. It is never run,
-and it gets one shared correction. Each loop keeps its own UI, journaling and message placement.
+and it gets one shared correction. Each role keeps its own UI, journaling and message placement.
 Each request's tail is assembled once by `run::guidance::assemble`: advisory notes are curated to
 one by priority, then plain harness notes merge into one message. Marked context stays separate.
 
@@ -1041,6 +1039,10 @@ for the next request. Dial does not reinterpret or execute the shell arguments a
 install a similarly named program, or release the unchanged-call retry barrier. Missing programs
 not in Dial's catalog, incomplete processes, compound commands, and policy denials retain their
 ordinary diagnostics; this coaching never grants filesystem, network or execution permission.
+
+For repeated grep calls, Dial can replace identical rows at matching positions with a count and
+a pointer to the full result. Large additions do not cancel a delta that already saves 512 bytes.
+Changed file tags keep their fresh rows, and losing the original result restores the full page.
 
 Duplicate recovery withholds only the exact repeated call, including reads. Different ranges and files remain available, changed source identities clear the affected restriction, and new user steering resets the turn's recovery state. A withheld call is reported explicitly as unexecuted; its cached observation still contributes to the shared repetition bound rather than being misclassified as a new execution failure.
 
@@ -1295,7 +1297,7 @@ Four verification aids are always on (not experimental):
 
 ## Shared execution ownership
 
-`agent/engine.rs` owns the lifecycle driver used by parent and worker adapters, result settlement, output-length recovery, repetition checkpoints, unchanged-read reuse, narration progress, reply recovery, committed-content edit-loop steering, and the uncertain-effect stop boundary. `tools/execution.rs` owns native dispatch, pre-start cancellation, panic containment, and callback effect propagation. A callback tool cannot hide an uncertain nested result by catching its error or returning success; subsequent callbacks are refused.
+`agent/engine.rs` owns the lifecycle driver used by parent and worker adapters, result settlement, output-length recovery, repetition checkpoints, unchanged-read reuse, reply recovery, committed-content edit-loop steering, and the uncertain-effect stop boundary. `tools/execution.rs` owns native dispatch, pre-start cancellation, panic containment, and callback effect propagation. A callback tool cannot hide an uncertain nested result by catching its error or returning success; subsequent callbacks are refused.
 
 Mutation settlement consumes controller-native invocation receipts, not provider call IDs or
 attached verification JSON. Receipt deduplication lasts for the assistant batch; a returned
@@ -1386,9 +1388,7 @@ preserves evidence; it never grants approval” explains a boundary that a futur
 break. Keep comments current as code changes, preserving attribution, licenses and compatibility
 notes. Reviews flag comment issues only when they pose a concrete risk, not as style preferences.
 
-For unattended tasks with a permitted sample of a named record input, the first request asks
-the model to inspect representative records before parsing and independently check a saved
-result. The reminder itself is not evidence. When shell Python is missing, recovery guidance
+When shell Python is missing, recovery guidance
 encourages reuse of existing Python Eval state for equivalent checks, not a substitute for a
 required shell command.
 
@@ -1467,8 +1467,11 @@ the recovery source, not an inferred or model-rewritten task contract. Saved leg
 instructions have unknown provenance (they may be coordination text) and stay separate from
 admitted user messages. Oversized legacy context is explicitly omitted with its journal reference.
 
-Goal continuations carry this provenance beside the stored objective, deduplicating unchanged
-notes against visible history and reattaching them after compaction removes them. Guidance distinguishes
+Goal continuations reuse unchanged provenance already visible beside the stored objective.
+After compaction or resume, Dial skips the duplicate trail only when the exact carry's visible
+content matches its structured record and the complete request still matches session control.
+A changed earlier constraint, new steering entry or missing carry restores the trail if it isn't
+already visible in a continuation. Guidance distinguishes
 refinements from replacements, cancellations and separate tasks; compatible constraints remain,
 but a historical objective cannot override an explicit newer request. Material ambiguity calls
 for focused clarification, not an interview for every ordinary request. No semantic classifier
@@ -1601,9 +1604,11 @@ declared inputs before and after the earlier run and compares them with the
 current state; reuse also requires that no shell or extension effect epoch changed since that
 result. Reproductions (`verify` `repro`) are never reused. Any missing, unreadable, oversized or
 changed input disables reuse for that check and the real check runs; a failed snapshot never
-suppresses a check. A reused result is explicitly labeled reused with `ran: false`, keeps the
-original observation revision, and makes no extra model call. A manual `verify` naming `targets` always
-executes; the default `verify` and the completion gate may reuse. Toolchains and external resources
+suppresses a check. A reused result names the check without echoing its command. The structured
+receipt retains the command, `ran: false` and the original observation revision. During background
+selection, identical declarations share one snapshot; post-run checks still capture fresh inputs.
+A manual `verify` naming `targets` always executes; the default `verify` and the completion gate
+may reuse. Toolchains and external resources
 must be stable: do not declare checks that depend on network, time, randomness or other inputs you
 cannot list. This covers verification only; other subsystems do not yet use it.
 
@@ -1653,23 +1658,33 @@ Approval-denied writes are not treated as successful verification. `todo` is opt
 
 No separate tool-activity, citation or text-delivery gate applies. Final prose never closes execution steps on any route; open steps refuse completion until `todo` closes or blocks them. Explicit blockers and running workers remain completion prerequisites. Failed checks remain failures independently of todo state.
 
-Todo-only updates receive a one-time batching reminder only when the active request allows
-multiple calls. The small local tier's one-call contract, and any later one-call reliability
-recovery, permit a standalone todo update without contradictory advice to pair it with real work.
-This does not force a plan or change which tools are eligible.
-
 For generated files, the built-in guidance favors one `eval` cell that reads the inputs, computes the result, writes it and checks the saved bytes. Use `shell` for external programs.
 
 On multi-call routes, Dial can send several `eval` calls in one model response. Each has its own approval and result. Use foreground cells for ordered work in a shared language namespace; wait for a result before composing a cell whose source depends on it.
 
 Plain final replies and `finish` use the shared state gate and final configured verification/repair
-pipeline. An instruction gets one corrective nudge by default. If required work shrinks or the set
-of outstanding post-edit checks shrinks, Dial can continue in the same turn, up to eight completion
-nudges per instruction. Repeating a finish attempt without progress remains incomplete with its
-candidate and diagnostic. A blocked finish does not end the turn while the plan still records both
-a blocked prerequisite and independently actionable work. Empty/malformed replies and invalid todo
+pipeline. A smaller set of outstanding checks or fewer required items can earn a second reminder.
+After that, each reminder requires a strict decrease in open items not explicitly blocked, without
+growing the overall queue. Marking a prerequisite blocked counts toward that decrease; waiting
+dependants still count as outstanding but are not suggested as next steps.
+
+When a blocked finish leaves ready work alongside a recorded blocker or multiple unblocked items,
+Dial asks the model to record missing prerequisites and continue independent permitted work.
+Empty/malformed replies and invalid todo
 arguments keep their separate recovery limits. An inner-loop rebuild does not renew completion
 recovery, and interruption and uncertain effects never grant extra continuation.
+When continuing a reply cut short by the output limit, Dial resends one-shot notices with the
+continuation request. Saving a fragment does not acknowledge the notices.
+
+In interactive turns, a reply such as “I need permission to upload the report” can trigger one
+reminder to request the specific permission instead of stopping. This applies to plain replies
+and explicit blocked outcomes. The reminder grants no access. Normal tool and directory approvals
+still apply; a chat answer cannot replace them. Unattended and read-only runs skip this reminder.
+
+Final answers default to one or two sentences for simple edits and two to four for fixes.
+These are writing guidelines, not output limits. Requested detail, risks, verification gaps and
+next decisions take priority. Desktop keeps file and check receipts available separately, so
+the answer need not repeat the activity log. This does not reduce execution or verification.
 
 Default guidance starts with focused source inspection and moves to implementation once the path is known. It does not force a plan after an arbitrary number of reads. The optional reasoning-recovery plan gate still applies when explicitly enabled. Progress lists help substantial multi-step work; concise investigations and informational answers need no checklist.
 
@@ -1702,7 +1717,7 @@ capture counts only after its pixels are delivered to a subsequent model request
 observation, not proof that the surface is correct.
 
 Recovery transitions have explicit lifetimes. Automatic and directed continuations reset transient
-reply/narration recovery but retain evidence restrictions and committed-content edit-cycle history;
+reply recovery but retain evidence restrictions and committed-content edit-cycle history;
 they cannot retry an unchanged refused edit by resetting the engine. New steering or worker
 coordination can release obsolete call restrictions, but no transition releases an uncertain-effect
 barrier. Inspection and a fresh turn are required after uncertain execution; completed effects are
@@ -1799,10 +1814,10 @@ limits, reasoning budgets, approvals or verification requirements:
     `harness` opts into Dial's harness temperature. This host-default policy also applies when the
     local assistance profile is disabled. Dial's own runtime (no endpoint) still uses shipped
     `generation_config.json` / GGUF sampling metadata when available.
-  - Output allowance: an unlimited/unset harness `max_tokens` (0), with no model-profile limit,
-    omits `max_tokens` / `max_completion_tokens` (OpenAI-compatible hosts) or `num_predict`
-    (Ollama), letting the host choose. Explicit Dial limits and bounded recovery requests remain
-    explicit. Dial's internal planning allowance is not a host configuration change.
+  - Output allowance: with `max_tokens = 0`, local requests use the model's stated output
+    limit or start at one quarter of context (1,024–32,768 tokens), reduced to fit beside
+    the estimated prompt. This applies to external local hosts too, including Ollama's
+    `num_predict`. Explicit limits and bounded recovery requests remain explicit.
     Independent workers use the same policy at each request boundary, including after a worker
     model switch; finite role/task/recovery output budgets remain explicit.
   - Escalation: `escalate_after` failing rounds (malformed tool calls, or failed `edit`
@@ -1931,8 +1946,9 @@ limits, reasoning budgets, approvals or verification requirements:
   pruning, superseded reads, dropped observations and repeated-notice placeholders all rewrite sent
   turns, which those models reject once a thinking block is replayed, so the projection only appends
   there whatever the two settings say. Placeholders written before switching to such a model stay
-  as they were. Both pressure and tail protection use the effective capped
-  planning window. Once projected, placeholders stay stable; archived evidence is never mutated.
+  as they were. Tail protection uses a fifth of the effective pressure threshold (at least
+  4,000 tokens), not the entire advertised window. Once projected, placeholders stay stable;
+  archived evidence is never mutated.
   Exact successful read-only duplicates (same call arguments and text, with retained originals)
   consolidate under pressure even below the pruning batch size; the newest copy remains in full.
   Short observation text and harness notices stay verbatim when a pointer would be larger.
@@ -1985,7 +2001,7 @@ history_token_cap = 262144      # planning window for larger models; 0 = the mod
 
 ## Loop feedback and experimental workflows
 
-Loop feedback recurs while narration continues without actual progress. Main and child recovery
+Main and child recovery
 release a withheld read when its supporting file changes externally, without invalidating unrelated
 call feedback. Retrieval includes `source_sha256` so findings can be tied to the source version;
 hashes and storage history are identity/freshness information, not proof that a finding is correct.
@@ -2180,12 +2196,20 @@ Retaining raw recent groups and exact critical carry does not depend on the mode
 lossy-summary preference. A live-prefix summary is only cheaper where the route caches prompt
 prefixes and the live request was recently sent; no cache-hit rate is claimed.
 
-After compaction, Dial re-reads this turn’s attempted edit targets, newest first. Small text files
-are carried whole. For a larger file, Dial carries current lines around an edit it can locate,
-with the path and line range. If it cannot locate the edit reliably, it lists the path instead of
-spending the budget on the first lines of the file. The file-text limits remain eight files,
-12 KiB per file, 32 KiB total, and about 5% of the window. Binary, missing and out-of-workspace
-paths are skipped. A newer carry replaces the older one; it does not confer edit authority.
+After compaction, Dial re-reads this turn’s attempted edit targets, newest first, then the files
+named in the summary’s next steps and in unfinished todos. Small text files are carried whole. For a
+larger file, Dial carries current lines around an edit it can locate or a line the next steps name
+(`src/a.rs:120` or `src/a.rs:120-140`), with the path and line range. A larger edited file it cannot
+locate an edit in is listed by path; a larger file named without a line is skipped. The file-text
+limits remain eight files, 12 KiB per file, 32 KiB total, and about 5% of the window. Files named in
+next steps are dropped if they would keep the compaction from fitting. Binary, missing and
+out-of-workspace paths are skipped, as are paths that read rules, the sandbox or secret screening
+would refuse. Next-step files also need the `read` tool to be available with no tool hook on it.
+
+With hashline editing, carried rows are numbered and each file has its current `[path#TAG]` header.
+Once the compaction is committed, the complete rows it showed can back an edit, exactly as a read
+would. A file that changed in between is not recorded, so an edit with that tag is refused. This does
+not change which edits need approval. A newer carry replaces the older one.
 
 On models with preserved thinking (catalog fact `preserved-thinking`: Claude Fable 5.1, Mythos 5.1,
 Opus 5.5, Sonnet 5.5 and Haiku 5.5), each signed thinking block is checked against the exact history

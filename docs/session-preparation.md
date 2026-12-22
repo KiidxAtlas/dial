@@ -5,6 +5,7 @@ The independent controls are declared in the normal settings schema:
 
 | Setting | Default | Work when explicitly enabled |
 | --- | --- | --- |
+| `preparation.local_preload` | `false` | [Start an installed managed model](model-downloads.md#keeping-installed-chat-models-ready) without project text; skipped when local prefix warming is enabled |
 | `preparation.local_prefix` | `false` | One local, one-output-token prefix warming request |
 | `preparation.lsp_paths` | `[]` | Ordinary LSP document-symbol requests for up to eight workspace-relative source files |
 | `preparation.cargo_check` | `false` | `cargo check --locked --offline --workspace` |
@@ -50,3 +51,19 @@ must establish evidence for their own current inputs.
 New foreground input cancels idle preparation through the existing maintenance cancellation owner.
 Tool execution that has already entered ordinary background ownership follows that owner's normal
 cancellation and teardown rules. Preparation failures do not prevent a subsequent user turn.
+
+## Measuring saved-session restoration
+
+Reopening an existing conversation is separate from opt-in preparation. To measure the storage
+portion without a model or personal chat history, run:
+
+```sh
+cargo test --locked -p dial-storage --lib --release benchmark_cold_session_open -- --ignored --nocapture
+```
+
+Each sample opens a fresh `Session` from a temporary journal of 1,000 or 10,000 alternating
+user and assistant messages with about 2 KiB of text each. The timer includes writer acquisition,
+journal parsing, active-branch reconstruction and runtime recovery. It excludes fixture creation,
+transcript projection and rendering. The test reports seven samples and their median; compare
+the same build profile and machine. This is cold application state, **not** a flushed OS disk
+cache. It does not measure a stream-heavy recovery or time to first visible message.

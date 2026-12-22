@@ -123,13 +123,14 @@ compaction as the source of a foreground provider rejection.
 
 ## Hosted generation defaults
 
-Ordinary interactive main and worker requests leave temperature and the output limit to the
+Ordinary hosted main and worker requests leave temperature and the output limit to the
 provider unless you set them. Dial still reserves output space when planning context; that
 estimate is not an optional wire cap. Explicit supported settings, bounded side requests and
 recovery budgets still apply. Anthropic Messages requires `max_tokens`, and budget-mode Bedrock
 thinking needs a paired allowance. A provider can still stop generation at its own limit.
-Known Claude models marked `no-sampling` do not receive temperature or top-p through a gateway
-even when a profile requests them.
+Models recorded as `no-sampling`, and Claude models without a `sampling` record, do not receive
+temperature or top-p through a gateway even when a profile requests them
+([model request facts](provider-catalog.md#model-request-facts)).
 
 ## Local server request fields
 
@@ -212,9 +213,11 @@ None of these fields has been measured against a live server by Dial's tests; th
 request bodies built for each server.
 
 For ordinary local-host agent requests, unset generation controls inherit the serving API's defaults
-by omission, not by copying guessed values. This includes temperature, output allowance, thinking,
+by omission, not by copying guessed values. This includes temperature, thinking,
 residency and cache/penalty overrides. Explicit Dial settings still win; internal bounded requests
 can retain their own limits. A host's API defaults need not be identical to every GUI chat preset.
+Output is the exception: local main and worker requests send a finite allowance based on the
+model's stated limit or [available context](configuration.md), not the server's default.
 For a field Dial omits, the status bar (`temp … · out …`) and the `/policy` local request settings
 show the value the server reports applying to it, marked `(provider)`: llama.cpp's `/props`
 `default_generation_settings` and Ollama's `/api/show` Modelfile `parameters` (temperature, top-p,
@@ -224,6 +227,14 @@ line reports none, so those fields show only `provider`; Dial does not substitut
 undocumented built-in value.
 
 ## Tool calls on local servers
+
+For loopback and private Chat Completions endpoints without a pinned profile, Dial checks the
+cached model listing for explicit `strict_tools` support (for example, `capabilities.strict_tools:
+true`). Generic tools, JSON output support and model names are not enough. With
+`assistance.tool_grammar` enabled, compatible functions get `strict: true`; prose stays free.
+If the server rejects the strict field (HTTP 400/422), Dial can retry within the request budget
+with the original schemas and remembers the refusal for that backend. Explicit profile settings
+are never downgraded. Runtime validation, approvals and constrained repair remain separate.
 
 - llama.cpp `llama-server`: Dial sends native `tools` on every request and leaves `tool_choice`
   unset (auto), with no `response_format`, `json_schema` or `grammar` on the first attempt. With
@@ -343,6 +354,44 @@ New image-bearing history owns verified pixels before inference. Persistent sess
 `Backend::wire_observation()` reports hashes and byte counts after provider transformations and image encoding, at HTTP serialization or the outgoing WebSocket request. Signed requests are measured without reserialization. Parent journals retain `provider_wire` observations. Fingerprints retain no prompt text, media, credentials or URLs; common prompt bytes are not token counts or proof of provider cache hits. Actual provider usage remains the authority for cache accounting. HTTP retries are transport attempts. A WebSocket continuation (`chained`) hashes the transmitted delta for `payload_*` but compares the full logical prompt, so an append still reads as `invalidation = none`; a prompt that held across an HTTP/WebSocket switch reads as `transport_changed`. Each accepted request's `transport`, `invalidation`, `common_prompt_bytes` and `prompt_bytes` are also stored in the stats ledger's `requests` table. A low `cache_read` with `invalidation` `none` or `transport_changed` is a provider-side miss (routing or eviction); `prompt_changed` means dial changed the prompt, and `changed_part` names the request section where it first differed (`system`, `tools`, `messages`, or the provider's equivalent such as `instructions` or `input`). A change in `system` or `tools` invalidates the whole cached prefix; a change in `messages` keeps the part before it.
 
 The same rows also record `first_output_ms` and `effort`. `first_output_ms` is the wall time from the final attempt's dispatch to its first streamed text, reasoning or tool-argument output; retries and backoff before it are excluded. It is NULL for replies that were not streamed. `effort` is the reasoning effort the request asked for (`off` when thinking was disabled). It is NULL when no profile set one and the provider default applied. It records what was requested, not what the provider spent; `reasoning` holds reported thinking tokens when a provider reports them.
+
+## Reading inference speed and timing
+
+The terminal’s expanded activity row and Desktop’s live progress distinguish **prefill**
+(prompt processing) from **decode** (generation, including streamed reasoning and tool arguments).
+The plain-RPC `model_progress.progress.tokens_per_second` rate belongs to the current `phase`.
+`rate_source` identifies the measurement:
+
+- `native`: reported by the inference engine, preferred over samples from the same phase.
+- `observed`: change in reported token counts divided by elapsed time since the first sample.
+- `estimated`: the same calculation using a byte-based token estimate. Estimates are for display
+  only. An exact count replaces an estimate and starts a new sampling window.
+
+A phase change or retry resets sampling. `estimated` on the progress object describes the **count**,
+not the rate. A single sample without an engine rate cannot establish a speed.
+
+Desktop’s speed tooltip on the latest answer and the terminal’s turn stats (as space allows) show
+measurements for the last request, not the entire sequence of tool calls. Plain-RPC `usage`
+includes `seconds` and optional diagnostics:
+
+- `first_output_ms`: final attempt dispatch to the first streamed output, which can be reasoning
+  or tool arguments. This is not necessarily time to the first visible answer or pure prefill time.
+- `load_secs`, `prefill_tokens_per_second`, `decode_tokens_per_second`: engine measurements when
+  available, independent of client-side observations.
+- `request_tokens_per_second`: output tokens divided by the full request `seconds`, including
+  prompt processing and retries. **End-to-end** (`e2e`) speeds in aggregate usage reports likewise
+  divide total output by total model request time. Neither measures decode speed alone.
+
+### Codex transport diagnostics
+
+Request stats distinguish `websocket_new`, `websocket_reused` and `websocket_new_replay`.
+The `_chained` suffix means Dial sent only a delta referencing the previous response;
+socket reuse alone does not imply a delta. HTTP fallback labels distinguish initial setup
+(`http_fallback_setup`), a failed reconnect (`http_fallback_reconnect`), a remembered
+HTTP-only route (`http_fallback_pinned`) and a stream watchdog stall (`http_fallback_stall`).
+The optional wire `route` describes the final attempt alongside `transport` and `chained`.
+These labels contain no prompt, response ID, socket ID or provider error text. They do not
+measure server-side cache hits.
 
 ## Runtime usage attribution
 
@@ -541,8 +590,8 @@ tool the request does not offer is refused before schema validation, approval or
 loading still grants no permission.
 
 - **Anthropic Messages on `api.anthropic.com`** (API key or subscription), with no proxy body hook,
-  for a model the tool search documentation lists (Fable 5/5.1, Mythos 5/5.1/Preview, Opus 4.5-5.5,
-  Sonnet 4.5-5.5, Haiku 4.5 and 5.5): the stable core is sent loaded; every other eligible catalog
+  for Claude 4.5 or later. New releases need no Dial update; only the older generations are
+  excluded by name: the stable core is sent loaded; every other eligible catalog
   tool is sent with `defer_loading: true`. A successful `tool_load` (or `tool_search` with `load`)
   whose every name became callable returns `tool_reference` blocks as its `tool_result` content,
   which the API expands inline, so the `tools` array stays byte-identical and the tools, system and

@@ -1,5 +1,10 @@
 # Model routing
 
+For recognized Claude model IDs, Dial sends sampling controls such as `temperature` and
+`top_p` only when the first-party catalog entry confirms support and the request mode
+permits them. Newly discovered versions without that evidence use the provider's defaults,
+even when a profile pins sampling values. This does not change non-Claude model defaults.
+
 `[model_roles]` assigns provider/model selections to the shared role registry. `task` handles implementation workers; `coach` handles planning and stronger advice; `decision` handles typed judgments via a chat model, TypeSafe or local Omni. The former `planner` and `plan` assignments migrate to `coach`, and `judge` migrates to `decision`; explicit current assignments win. Grounding and image-embedding models remain available as feature settings under `[vision.grounding]` and `[vision.image_embedding]`, with old role selections migrated intact. Legacy Laya decision routes migrate to Omni, without inheriting endpoints or credentials. Other legacy aliases (`smol`, `tiny`, `commit`, `compaction`, `architecture` → `small`; `subagent` → `task`; `slow`, `stronger`, `advisor`, `feedback`, `feedback-helper`, `experience` → `coach`) retain their migrations. Legacy `default` fills unassigned helper roles, and retired `vision` is dropped.
 
 In the TUI, `/roles` opens role assignments. Select a role with Enter, then search or
@@ -92,6 +97,10 @@ Model capabilities and supported reasoning levels come from the bundled catalog 
 
 ## Model roles in the picker
 
+In Dial Desktop, picking a model in the composer while a turn is running queues it for
+the next turn. Reopen the picker to replace that choice, including by choosing the
+current model again. The running turn keeps its original model.
+
 The model picker (`/roles`) assigns the shared chat/helper roles; `/improve models` also exposes learning controls. Each row shows its assigned model or fallback identity, not proof that a consumer is enabled or has run. Unassigned roles use main except `decision` (small, then main), `memory` (required for model-backed memory), and `embedding` (lexical recall when unset). Vision tool models are feature settings, not role rows. Clearing a role removes its explicit assignment.
 Missing memory model assignments do not prevent Dial from opening: the selected memory backend stays inactive with a setup error. Assign its required roles in /roles; the terminal reopens memory when the saved roles take effect, without a restart (a running `dial rpc` keeps its launch configuration until it is restarted). No backend or chat-model fallback is silently selected.
 
@@ -182,7 +191,7 @@ The old Python service is retired. Legacy [laya] settings do not launch a servic
 
 Each advice request uses a cooperative 1–2 second budget (managed Omni startup is separate). Empty inputs, inputs of 4,000 or more characters, hermetic runs and interrupted requests skip live advice. Strategy and triage answers reuse the seven-day judgment cache. When trajectory recording is active, `decision_advice` events include elapsed time, choice, cache status and cost when reported.
 
-With local Omni running on port 8080, run `cargo test --locked -p dial-agent --lib decision_strategy_benchmark -- --ignored --nocapture` to compare initial and repeat latency and label accuracy on six synthetic requests. This measures classifier behavior, not downstream task success or token savings.
+With local Omni running on port 8080, run `cargo test --locked -p dial-agent --lib decision_strategy_benchmark -- --ignored --nocapture` to compare initial and repeat latency and label accuracy against constant and keyword baselines. It reports the original 18 synthetic requests separately from eight held out while refining the strategy prompt: four that require tracing past changes and four that use similar terminology without needing history. This measures classifier behavior, not downstream task success or token savings. See the [local inference baseline](measurements/local-inference.md) for results and the companion memory retrieval benchmark.
 
 The desktop model picker's local **Auto** is a separate adaptive-effort mode; desktop `/effort auto` selects **Default**.
 

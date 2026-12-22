@@ -544,6 +544,8 @@ Every plain-RPC event (not replies, not ACP frames) carries `seq`, `session_id` 
 
 Tool cards: after `tool_call`, the engine emits `tool_card` (`call_id`, `label`, `target`, `tone`, `body`, `facts`, optional `preview`), the same card the terminal renders. It can be sent again for the same `call_id` as the call progresses; the latest card replaces the earlier one. `tool_result` adds `status` (`ok`, `error`, `blocked`, `skipped`, `timeout`, `aborted`), `effects` (`none`, `known`, `unknown`) and `changed_paths` (absolute paths). Render these fields instead of parsing `summary` or `text`.
 
+A shell command's `tool_result` can also carry `observed_paths`: absolute paths of project files that differed after the command from just before it. They come from comparing the project, not from the command, so another process may have written them. The field is omitted when empty, and `changed_paths` keeps only what a tool reported itself.
+
 Native `edit_preview` (`index`, `id`, `text`) replaces the provisional draft for a streaming
 edit call. Empty text clears it. Drop drafts on retry, execution, cancellation or disconnect;
 never append them to tool output or persist them as evidence. A call may have no draft.

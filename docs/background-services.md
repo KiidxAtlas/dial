@@ -10,9 +10,11 @@ When `bg` is offered on a model request, Dial includes a short preview of new ou
 
 Do independent work first. Dial delivers session job exit notices and available artifact references on the next model request, including when another job was being observed. A first failure line from a running pipe job is a diagnostic, not an exit verdict. Neither a notice nor a wait proves that a check still applies to the current files. Don't change a running check's inputs; recheck after changes.
 
-When blocked, use a plain `jobs wait`. In the agent, an ordinary session wait can yield for another job's completion, an actionable failure, a worker message or a worker result. A yield leaves the target running and doesn't satisfy the wait. Quiet noninteractive agent waits default to 60 seconds, not repeated three-second progress checks. Direct native calls and jobs with piped input retain the three-second inspection window. PTY and readiness waits default to five seconds. Streaming waits still report elapsed time and output size to the UI each second. Timeouts leave the job running; check for prompts or redirected logs before waiting again. Set `timeout: 0` for an unlimited session wait. User input still ends the wait.
+When blocked, use a plain `jobs wait`. In the agent, an ordinary session wait can yield for another job's completion, an actionable failure, a worker or peer message, a worker result or a plan step that became ready. A yield leaves the target running and doesn't satisfy the wait. With several jobs running, an agent wait may omit `name`: it follows the first running job without a terminal or open stdin and yields when any other job needs attention. Direct native calls must still name the job.
 
-When a foreground command moves to the background automatically, Dial also limits automatic parking to three seconds before handing the job back for inspection. This is a one-time check, not periodic model polling. Continue independent work first. The job still needs a terminal result for verified completion. `bg wait`, `output` and `list` can run beside workspace reads and edits; `kill` still requires normal approval.
+An agent wait on a command that moved to the background by itself has no periodic timeout in interactive sessions, because the command will end and every actionable event already ends the wait. Waits on jobs you started or explicitly backgrounded, and all unattended waits, default to 60 seconds. Direct native calls and jobs with piped input retain the three-second inspection window. PTY and readiness waits default to five seconds. Streaming waits still report elapsed time and output size to the UI. Timeouts leave the job running; check for prompts or redirected logs before waiting again. Set `timeout: 0` for an unlimited session wait. User input still ends the wait.
+
+When a foreground command moves to the background automatically, Dial can also wait for it before asking the model again: up to 60 seconds in interactive sessions and three seconds unattended. The same actionable events end that wait early. This is a one-time wait, not periodic model polling. Continue independent work first. The job still needs a terminal result for verified completion. `bg wait`, `output` and `list` can run beside workspace reads and edits; `kill` still requires normal approval.
 
 Only when a specific terminal receipt is required and other events can wait, use `jobs` action `wait` with
 `until_exit: true` (native `bg` accepts the same option). For non-PTY jobs this defaults to unlimited in interactive sessions and 60 seconds unattended; set a timeout to bound it. It ignores early failure-line matches
@@ -30,6 +32,16 @@ explicitly, and output remains bounded. PTY, durable, and structured tool jobs c
 their ordinary observation paths.
 
 A `bg start` whose work matches a job that is still running (the same script, however it is launched or piped, or the same command text) succeeds and adds `Already running the same work: NAME (command)`, since two copies compete for CPU and write the same outputs. A foreground `bash` call that detaches a process with `setsid` or `disown` gets a `detached_job` notice that the process is untracked by Dial and should be checked before the work is started again; a `&` job beside a fixed `sleep` of 20 seconds or more gets an `async_sleep` notice that the sleep waits its full length even after the job finished or failed.
+
+### Shared build directories
+
+Within one session, including its local workers, Dial starts one build at a time per Cargo target directory and one bare install per `node_modules`. This covers a command that is only `cargo build`, `check`, `clippy`, `doc` or `rustc`, or a plain `npm`/`pnpm`/`yarn`/`bun` `install` or `ci`. Test runs, compound commands, pipelines, interactive jobs, named shell sessions and commands that choose their own target directory are never queued.
+
+A queued `bg start` holds a job slot, reports `queued` instead of a PID and starts when the earlier build exits. Killing it before then means it never runs. A foreground command waits at most until the point where it would have moved to the background (60 seconds at most), then runs anyway; one sent to the background explicitly starts at once. Ordering is the only effect: an earlier build's result never skips, approves or verifies a later one. Other sessions and processes outside Dial aren't coordinated; Cargo's own lock still applies to them.
+
+### Progress and typical duration
+
+Waits, `list` and the Desktop Activity panel show a phase such as compiling or testing when Dial recognizes Cargo, Node or pytest output. After three successful runs of the same command in a session, they also show its typical duration. A job that has run for more than three times that long and has been quiet for at least a minute is described as a possible stall. Dial never stops a job for this, and none of it is evidence of a result.
 
 The PTY viewer preserves the emulator's indexed/RGB foreground and background colours, bold,
 italic, underline and inverse attributes, styled blanks, wide characters and cursor visibility.

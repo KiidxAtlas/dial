@@ -1,0 +1,4245 @@
+{
+  "rows": [
+    {
+      "group": "apps/cli",
+      "lang": "rs",
+      "category": "prod",
+      "files": 29,
+      "raw": 8706,
+      "code": 7776,
+      "comment": 656,
+      "blank": 274
+    },
+    {
+      "group": "apps/cli",
+      "lang": "rs",
+      "category": "test",
+      "files": 17,
+      "raw": 3618,
+      "code": 3374,
+      "comment": 75,
+      "blank": 169
+    },
+    {
+      "group": "apps/desktop/src",
+      "lang": "web",
+      "category": "generated",
+      "files": 1,
+      "raw": 400,
+      "code": 394,
+      "comment": 1,
+      "blank": 5
+    },
+    {
+      "group": "apps/desktop/src",
+      "lang": "web",
+      "category": "prod",
+      "files": 329,
+      "raw": 66679,
+      "code": 59785,
+      "comment": 3508,
+      "blank": 3386
+    },
+    {
+      "group": "apps/desktop/src",
+      "lang": "web",
+      "category": "test",
+      "files": 102,
+      "raw": 9039,
+      "code": 8273,
+      "comment": 146,
+      "blank": 620
+    },
+    {
+      "group": "apps/desktop/src-tauri",
+      "lang": "rs",
+      "category": "prod",
+      "files": 131,
+      "raw": 69629,
+      "code": 61861,
+      "comment": 4139,
+      "blank": 3629
+    },
+    {
+      "group": "apps/desktop/src-tauri",
+      "lang": "rs",
+      "category": "test",
+      "files": 84,
+      "raw": 30251,
+      "code": 28357,
+      "comment": 439,
+      "blank": 1455
+    },
+    {
+      "group": "crates/dial-agent",
+      "lang": "rs",
+      "category": "prod",
+      "files": 383,
+      "raw": 170809,
+      "code": 152696,
+      "comment": 11229,
+      "blank": 6884
+    },
+    {
+      "group": "crates/dial-agent",
+      "lang": "rs",
+      "category": "test",
+      "files": 339,
+      "raw": 121698,
+      "code": 115046,
+      "comment": 1925,
+      "blank": 4727
+    },
+    {
+      "group": "crates/dial-app",
+      "lang": "rs",
+      "category": "prod",
+      "files": 225,
+      "raw": 82556,
+      "code": 74055,
+      "comment": 4934,
+      "blank": 3567
+    },
+    {
+      "group": "crates/dial-app",
+      "lang": "rs",
+      "category": "test",
+      "files": 163,
+      "raw": 42746,
+      "code": 40301,
+      "comment": 587,
+      "blank": 1858
+    },
+    {
+      "group": "crates/dial-build-info",
+      "lang": "rs",
+      "category": "prod",
+      "files": 3,
+      "raw": 192,
+      "code": 161,
+      "comment": 23,
+      "blank": 8
+    },
+    {
+      "group": "crates/dial-client",
+      "lang": "rs",
+      "category": "prod",
+      "files": 12,
+      "raw": 4513,
+      "code": 3514,
+      "comment": 710,
+      "blank": 289
+    },
+    {
+      "group": "crates/dial-client",
+      "lang": "rs",
+      "category": "test",
+      "files": 10,
+      "raw": 2976,
+      "code": 2788,
+      "comment": 51,
+      "blank": 137
+    },
+    {
+      "group": "crates/dial-commands",
+      "lang": "rs",
+      "category": "prod",
+      "files": 2,
+      "raw": 2186,
+      "code": 2121,
+      "comment": 30,
+      "blank": 35
+    },
+    {
+      "group": "crates/dial-commands",
+      "lang": "rs",
+      "category": "test",
+      "files": 2,
+      "raw": 115,
+      "code": 109,
+      "comment": 0,
+      "blank": 6
+    },
+    {
+      "group": "crates/dial-computer",
+      "lang": "rs",
+      "category": "prod",
+      "files": 69,
+      "raw": 34236,
+      "code": 30121,
+      "comment": 2174,
+      "blank": 1941
+    },
+    {
+      "group": "crates/dial-computer",
+      "lang": "rs",
+      "category": "test",
+      "files": 54,
+      "raw": 8120,
+      "code": 7565,
+      "comment": 103,
+      "blank": 452
+    },
+    {
+      "group": "crates/dial-config",
+      "lang": "rs",
+      "category": "prod",
+      "files": 3,
+      "raw": 103,
+      "code": 74,
+      "comment": 15,
+      "blank": 14
+    },
+    {
+      "group": "crates/dial-config",
+      "lang": "rs",
+      "category": "test",
+      "files": 1,
+      "raw": 30,
+      "code": 27,
+      "comment": 0,
+      "blank": 3
+    },
+    {
+      "group": "crates/dial-core",
+      "lang": "rs",
+      "category": "prod",
+      "files": 68,
+      "raw": 17563,
+      "code": 14821,
+      "comment": 1778,
+      "blank": 964
+    },
+    {
+      "group": "crates/dial-core",
+      "lang": "rs",
+      "category": "test",
+      "files": 45,
+      "raw": 6067,
+      "code": 5619,
+      "comment": 139,
+      "blank": 309
+    },
+    {
+      "group": "crates/dial-daemon",
+      "lang": "rs",
+      "category": "prod",
+      "files": 5,
+      "raw": 887,
+      "code": 755,
+      "comment": 53,
+      "blank": 79
+    },
+    {
+      "group": "crates/dial-daemon",
+      "lang": "rs",
+      "category": "test",
+      "files": 1,
+      "raw": 234,
+      "code": 201,
+      "comment": 5,
+      "blank": 28
+    },
+    {
+      "group": "crates/dial-desktop-companion",
+      "lang": "rs",
+      "category": "prod",
+      "files": 3,
+      "raw": 2606,
+      "code": 2314,
+      "comment": 151,
+      "blank": 141
+    },
+    {
+      "group": "crates/dial-desktop-companion",
+      "lang": "rs",
+      "category": "test",
+      "files": 2,
+      "raw": 1347,
+      "code": 1279,
+      "comment": 13,
+      "blank": 55
+    },
+    {
+      "group": "crates/dial-git-panel",
+      "lang": "rs",
+      "category": "prod",
+      "files": 7,
+      "raw": 1645,
+      "code": 1437,
+      "comment": 96,
+      "blank": 112
+    },
+    {
+      "group": "crates/dial-git-panel",
+      "lang": "rs",
+      "category": "test",
+      "files": 5,
+      "raw": 330,
+      "code": 301,
+      "comment": 6,
+      "blank": 23
+    },
+    {
+      "group": "crates/dial-hashline",
+      "lang": "rs",
+      "category": "prod",
+      "files": 8,
+      "raw": 2037,
+      "code": 1738,
+      "comment": 195,
+      "blank": 104
+    },
+    {
+      "group": "crates/dial-hashline",
+      "lang": "rs",
+      "category": "test",
+      "files": 2,
+      "raw": 639,
+      "code": 601,
+      "comment": 6,
+      "blank": 32
+    },
+    {
+      "group": "crates/dial-json-repair",
+      "lang": "rs",
+      "category": "prod",
+      "files": 1,
+      "raw": 267,
+      "code": 216,
+      "comment": 32,
+      "blank": 19
+    },
+    {
+      "group": "crates/dial-json-repair",
+      "lang": "rs",
+      "category": "test",
+      "files": 1,
+      "raw": 96,
+      "code": 85,
+      "comment": 1,
+      "blank": 10
+    },
+    {
+      "group": "crates/dial-llm",
+      "lang": "rs",
+      "category": "prod",
+      "files": 232,
+      "raw": 83431,
+      "code": 73589,
+      "comment": 6308,
+      "blank": 3534
+    },
+    {
+      "group": "crates/dial-llm",
+      "lang": "rs",
+      "category": "test",
+      "files": 167,
+      "raw": 47454,
+      "code": 44745,
+      "comment": 662,
+      "blank": 2047
+    },
+    {
+      "group": "crates/dial-local-ipc",
+      "lang": "rs",
+      "category": "prod",
+      "files": 4,
+      "raw": 772,
+      "code": 664,
+      "comment": 65,
+      "blank": 43
+    },
+    {
+      "group": "crates/dial-protocol",
+      "lang": "rs",
+      "category": "prod",
+      "files": 11,
+      "raw": 1221,
+      "code": 1023,
+      "comment": 119,
+      "blank": 79
+    },
+    {
+      "group": "crates/dial-protocol",
+      "lang": "rs",
+      "category": "test",
+      "files": 2,
+      "raw": 223,
+      "code": 206,
+      "comment": 1,
+      "blank": 16
+    },
+    {
+      "group": "crates/dial-redact",
+      "lang": "rs",
+      "category": "prod",
+      "files": 3,
+      "raw": 380,
+      "code": 299,
+      "comment": 60,
+      "blank": 21
+    },
+    {
+      "group": "crates/dial-redact",
+      "lang": "rs",
+      "category": "test",
+      "files": 2,
+      "raw": 118,
+      "code": 106,
+      "comment": 1,
+      "blank": 11
+    },
+    {
+      "group": "crates/dial-storage",
+      "lang": "rs",
+      "category": "prod",
+      "files": 86,
+      "raw": 34773,
+      "code": 30945,
+      "comment": 2219,
+      "blank": 1609
+    },
+    {
+      "group": "crates/dial-storage",
+      "lang": "rs",
+      "category": "test",
+      "files": 63,
+      "raw": 18425,
+      "code": 17182,
+      "comment": 305,
+      "blank": 938
+    },
+    {
+      "group": "crates/dial-tool-calls",
+      "lang": "rs",
+      "category": "prod",
+      "files": 9,
+      "raw": 3153,
+      "code": 2585,
+      "comment": 387,
+      "blank": 181
+    },
+    {
+      "group": "crates/dial-tool-calls",
+      "lang": "rs",
+      "category": "test",
+      "files": 7,
+      "raw": 2023,
+      "code": 1883,
+      "comment": 19,
+      "blank": 121
+    },
+    {
+      "group": "crates/dial-tools",
+      "lang": "rs",
+      "category": "prod",
+      "files": 428,
+      "raw": 183487,
+      "code": 164405,
+      "comment": 10870,
+      "blank": 8212
+    },
+    {
+      "group": "crates/dial-tools",
+      "lang": "rs",
+      "category": "test",
+      "files": 336,
+      "raw": 96714,
+      "code": 90738,
+      "comment": 1345,
+      "blank": 4631
+    },
+    {
+      "group": "crates/dial-ui",
+      "lang": "rs",
+      "category": "prod",
+      "files": 104,
+      "raw": 69641,
+      "code": 61778,
+      "comment": 4777,
+      "blank": 3086
+    },
+    {
+      "group": "crates/dial-ui",
+      "lang": "rs",
+      "category": "test",
+      "files": 91,
+      "raw": 45969,
+      "code": 43249,
+      "comment": 632,
+      "blank": 2088
+    },
+    {
+      "group": "examples/benchmarks",
+      "lang": "py",
+      "category": "prod",
+      "files": 120,
+      "raw": 14814,
+      "code": 12960,
+      "comment": 313,
+      "blank": 1541
+    },
+    {
+      "group": "examples/benchmarks",
+      "lang": "py",
+      "category": "test",
+      "files": 41,
+      "raw": 7549,
+      "code": 6618,
+      "comment": 61,
+      "blank": 870
+    },
+    {
+      "group": "examples/benchmarks",
+      "lang": "web",
+      "category": "prod",
+      "files": 5,
+      "raw": 56,
+      "code": 50,
+      "comment": 0,
+      "blank": 6
+    },
+    {
+      "group": "packages",
+      "lang": "py",
+      "category": "prod",
+      "files": 2,
+      "raw": 621,
+      "code": 509,
+      "comment": 10,
+      "blank": 102
+    },
+    {
+      "group": "packages",
+      "lang": "py",
+      "category": "test",
+      "files": 2,
+      "raw": 231,
+      "code": 192,
+      "comment": 0,
+      "blank": 39
+    },
+    {
+      "group": "packages",
+      "lang": "web",
+      "category": "generated",
+      "files": 3,
+      "raw": 2524,
+      "code": 2498,
+      "comment": 3,
+      "blank": 23
+    },
+    {
+      "group": "packages",
+      "lang": "web",
+      "category": "prod",
+      "files": 20,
+      "raw": 3886,
+      "code": 3384,
+      "comment": 248,
+      "blank": 254
+    },
+    {
+      "group": "packages",
+      "lang": "web",
+      "category": "test",
+      "files": 1,
+      "raw": 179,
+      "code": 176,
+      "comment": 3,
+      "blank": 0
+    },
+    {
+      "group": "runtimes",
+      "lang": "py",
+      "category": "prod",
+      "files": 7,
+      "raw": 9588,
+      "code": 8382,
+      "comment": 125,
+      "blank": 1081
+    },
+    {
+      "group": "runtimes",
+      "lang": "py",
+      "category": "test",
+      "files": 11,
+      "raw": 4268,
+      "code": 3755,
+      "comment": 42,
+      "blank": 471
+    },
+    {
+      "group": "runtimes",
+      "lang": "web",
+      "category": "prod",
+      "files": 3,
+      "raw": 415,
+      "code": 356,
+      "comment": 25,
+      "blank": 34
+    },
+    {
+      "group": "scripts",
+      "lang": "py",
+      "category": "prod",
+      "files": 33,
+      "raw": 6229,
+      "code": 5338,
+      "comment": 117,
+      "blank": 774
+    },
+    {
+      "group": "scripts",
+      "lang": "py",
+      "category": "test",
+      "files": 1,
+      "raw": 69,
+      "code": 58,
+      "comment": 0,
+      "blank": 11
+    },
+    {
+      "group": "tests",
+      "lang": "rs",
+      "category": "test",
+      "files": 68,
+      "raw": 25625,
+      "code": 24218,
+      "comment": 640,
+      "blank": 767
+    },
+    {
+      "group": "vendor",
+      "lang": "rs",
+      "category": "vendor",
+      "files": 133,
+      "raw": 36072,
+      "code": 26341,
+      "comment": 5508,
+      "blank": 4223
+    },
+    {
+      "group": "xtask",
+      "lang": "rs",
+      "category": "prod",
+      "files": 6,
+      "raw": 1803,
+      "code": 1645,
+      "comment": 32,
+      "blank": 126
+    },
+    {
+      "group": "xtask",
+      "lang": "rs",
+      "category": "test",
+      "files": 2,
+      "raw": 183,
+      "code": 174,
+      "comment": 2,
+      "blank": 7
+    }
+  ],
+  "totals": [
+    {
+      "lang": "py",
+      "category": "prod",
+      "files": 162,
+      "raw": 31252,
+      "code": 27189,
+      "comment": 565,
+      "blank": 3498
+    },
+    {
+      "lang": "py",
+      "category": "test",
+      "files": 55,
+      "raw": 12117,
+      "code": 10623,
+      "comment": 103,
+      "blank": 1391
+    },
+    {
+      "lang": "rs",
+      "category": "prod",
+      "files": 1832,
+      "raw": 776596,
+      "code": 690593,
+      "comment": 51052,
+      "blank": 34951
+    },
+    {
+      "lang": "rs",
+      "category": "test",
+      "files": 1464,
+      "raw": 455001,
+      "code": 428154,
+      "comment": 6957,
+      "blank": 19890
+    },
+    {
+      "lang": "rs",
+      "category": "vendor",
+      "files": 133,
+      "raw": 36072,
+      "code": 26341,
+      "comment": 5508,
+      "blank": 4223
+    },
+    {
+      "lang": "web",
+      "category": "generated",
+      "files": 4,
+      "raw": 2924,
+      "code": 2892,
+      "comment": 4,
+      "blank": 28
+    },
+    {
+      "lang": "web",
+      "category": "prod",
+      "files": 357,
+      "raw": 71036,
+      "code": 63575,
+      "comment": 3781,
+      "blank": 3680
+    },
+    {
+      "lang": "web",
+      "category": "test",
+      "files": 103,
+      "raw": 9218,
+      "code": 8449,
+      "comment": 149,
+      "blank": 620
+    }
+  ],
+  "large_rust_prod_files_ge_800": [
+    {
+      "file": "apps/desktop/src-tauri/src/app/collab.rs",
+      "raw": 6066,
+      "code": 5631
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app.rs",
+      "raw": 5664,
+      "code": 5192
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/checks.rs",
+      "raw": 4831,
+      "code": 4379
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/models.rs",
+      "raw": 4421,
+      "code": 4065
+    },
+    {
+      "file": "crates/dial-llm/src/llm/provider.rs",
+      "raw": 3760,
+      "code": 3378
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/dispatch.rs",
+      "raw": 3460,
+      "code": 3254
+    },
+    {
+      "file": "crates/dial-agent/src/learn/training/curriculum.rs",
+      "raw": 3120,
+      "code": 2921
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/live_tasks.rs",
+      "raw": 3028,
+      "code": 2854
+    },
+    {
+      "file": "crates/dial-app/src/rpc.rs",
+      "raw": 3020,
+      "code": 2820
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child/turn.rs",
+      "raw": 2965,
+      "code": 2886
+    },
+    {
+      "file": "crates/dial-ui/src/ui/transcript.rs",
+      "raw": 2934,
+      "code": 2468
+    },
+    {
+      "file": "crates/dial-app/src/rpc/actor.rs",
+      "raw": 2933,
+      "code": 2794
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/sloppy/apply.rs",
+      "raw": 2918,
+      "code": 2801
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/shell.rs",
+      "raw": 2883,
+      "code": 2525
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/search.rs",
+      "raw": 2882,
+      "code": 2642
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/model.rs",
+      "raw": 2822,
+      "code": 2519
+    },
+    {
+      "file": "crates/dial-agent/src/learn/training/improve.rs",
+      "raw": 2720,
+      "code": 2475
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/hashline.rs",
+      "raw": 2678,
+      "code": 2465
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child.rs",
+      "raw": 2659,
+      "code": 2509
+    },
+    {
+      "file": "crates/dial-app/src/schedule.rs",
+      "raw": 2568,
+      "code": 2308
+    },
+    {
+      "file": "crates/dial-tools/src/tools/code/dap.rs",
+      "raw": 2492,
+      "code": 2375
+    },
+    {
+      "file": "crates/dial-tools/src/tools/mod.rs",
+      "raw": 2473,
+      "code": 2086
+    },
+    {
+      "file": "crates/dial-tools/src/tools/code/lsp/mod.rs",
+      "raw": 2373,
+      "code": 2162
+    },
+    {
+      "file": "crates/dial-desktop-companion/src/mind.rs",
+      "raw": 2326,
+      "code": 2068
+    },
+    {
+      "file": "crates/dial-app/src/benchmark.rs",
+      "raw": 2289,
+      "code": 2008
+    },
+    {
+      "file": "crates/dial-tools/src/setup/deps/updates.rs",
+      "raw": 2260,
+      "code": 2159
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/tool_exposure.rs",
+      "raw": 2251,
+      "code": 1884
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/sloppy/parse.rs",
+      "raw": 2245,
+      "code": 2132
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/model_download.rs",
+      "raw": 2234,
+      "code": 1954
+    },
+    {
+      "file": "crates/dial-agent/src/agent/safety/approval.rs",
+      "raw": 2205,
+      "code": 1951
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/mod.rs",
+      "raw": 2160,
+      "code": 1982
+    },
+    {
+      "file": "crates/dial-llm/src/config/mod.rs",
+      "raw": 2127,
+      "code": 1894
+    },
+    {
+      "file": "crates/dial-app/src/rpc/actor/voice_stream.rs",
+      "raw": 2103,
+      "code": 1876
+    },
+    {
+      "file": "crates/dial-tools/src/tools/knowledge/codebase.rs",
+      "raw": 2090,
+      "code": 1966
+    },
+    {
+      "file": "crates/dial-llm/src/llm/responses.rs",
+      "raw": 2086,
+      "code": 1911
+    },
+    {
+      "file": "crates/dial-storage/src/storage/memory_backend/semantic.rs",
+      "raw": 2086,
+      "code": 1834
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/background/mod.rs",
+      "raw": 2059,
+      "code": 1862
+    },
+    {
+      "file": "crates/dial-llm/src/llm/mod.rs",
+      "raw": 2047,
+      "code": 1703
+    },
+    {
+      "file": "crates/dial-tools/src/tools/code/navigation.rs",
+      "raw": 1989,
+      "code": 1854
+    },
+    {
+      "file": "crates/dial-agent/src/agent/safety/rules.rs",
+      "raw": 1983,
+      "code": 1874
+    },
+    {
+      "file": "crates/dial-tools/src/tools/vcs/git.rs",
+      "raw": 1982,
+      "code": 1784
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/providers.rs",
+      "raw": 1951,
+      "code": 1840
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/types.rs",
+      "raw": 1939,
+      "code": 1735
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/engine.rs",
+      "raw": 1932,
+      "code": 1702
+    },
+    {
+      "file": "crates/dial-commands/src/commands.rs",
+      "raw": 1931,
+      "code": 1905
+    },
+    {
+      "file": "crates/dial-tools/src/tools/surface/contracts.rs",
+      "raw": 1929,
+      "code": 1770
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/subagents.rs",
+      "raw": 1923,
+      "code": 1747
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app_runner.rs",
+      "raw": 1906,
+      "code": 1637
+    },
+    {
+      "file": "crates/dial-tools/src/tools/net/browser.rs",
+      "raw": 1860,
+      "code": 1770
+    },
+    {
+      "file": "crates/dial-agent/src/agent/compact/compaction_runtime.rs",
+      "raw": 1853,
+      "code": 1730
+    },
+    {
+      "file": "crates/dial-storage/src/storage/memory_backend/mod.rs",
+      "raw": 1843,
+      "code": 1757
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/editing.rs",
+      "raw": 1841,
+      "code": 1771
+    },
+    {
+      "file": "crates/dial-client/src/lib.rs",
+      "raw": 1835,
+      "code": 1300
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/system/screen.rs",
+      "raw": 1835,
+      "code": 1619
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/fuzzy.rs",
+      "raw": 1832,
+      "code": 1674
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/background/table.rs",
+      "raw": 1822,
+      "code": 1620
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/verification.rs",
+      "raw": 1812,
+      "code": 1625
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/macos/input.rs",
+      "raw": 1788,
+      "code": 1541
+    },
+    {
+      "file": "crates/dial-storage/src/storage/archive.rs",
+      "raw": 1772,
+      "code": 1559
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/settings.rs",
+      "raw": 1767,
+      "code": 1542
+    },
+    {
+      "file": "crates/dial-ui/examples/ux_gallery.rs",
+      "raw": 1763,
+      "code": 1744
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/view.rs",
+      "raw": 1763,
+      "code": 1560
+    },
+    {
+      "file": "crates/dial-llm/src/llm/server.rs",
+      "raw": 1748,
+      "code": 1534
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/tabs.rs",
+      "raw": 1746,
+      "code": 1551
+    },
+    {
+      "file": "crates/dial-agent/src/weights.rs",
+      "raw": 1740,
+      "code": 1615
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/files.rs",
+      "raw": 1729,
+      "code": 1585
+    },
+    {
+      "file": "crates/dial-ui/src/ui/tool_cards.rs",
+      "raw": 1700,
+      "code": 1464
+    },
+    {
+      "file": "crates/dial-ui/src/ui/theme.rs",
+      "raw": 1685,
+      "code": 1524
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/win32/input.rs",
+      "raw": 1681,
+      "code": 1486
+    },
+    {
+      "file": "crates/dial-agent/src/stats/mod.rs",
+      "raw": 1678,
+      "code": 1476
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/palette.rs",
+      "raw": 1669,
+      "code": 1483
+    },
+    {
+      "file": "crates/dial-app/src/cli/watch/pane.rs",
+      "raw": 1653,
+      "code": 1534
+    },
+    {
+      "file": "crates/dial-agent/src/telemetry.rs",
+      "raw": 1641,
+      "code": 1481
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app/collab/web.rs",
+      "raw": 1629,
+      "code": 1505
+    },
+    {
+      "file": "crates/dial-ui/src/ui/term.rs",
+      "raw": 1623,
+      "code": 1330
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/files.rs",
+      "raw": 1617,
+      "code": 1404
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child/call.rs",
+      "raw": 1575,
+      "code": 1527
+    },
+    {
+      "file": "crates/dial-core/src/runtime/template.rs",
+      "raw": 1564,
+      "code": 1381
+    },
+    {
+      "file": "crates/dial-tools/src/tools/vcs/gh_run_watch.rs",
+      "raw": 1534,
+      "code": 1356
+    },
+    {
+      "file": "crates/dial-tools/src/tools/net/image_gen.rs",
+      "raw": 1532,
+      "code": 1342
+    },
+    {
+      "file": "crates/dial-tools/src/tools/integrations/mcp/catalog.rs",
+      "raw": 1524,
+      "code": 1375
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/agent_browser.rs",
+      "raw": 1521,
+      "code": 1387
+    },
+    {
+      "file": "crates/dial-ui/src/ui/markdown.rs",
+      "raw": 1517,
+      "code": 1384
+    },
+    {
+      "file": "crates/dial-llm/src/llm/chatgpt.rs",
+      "raw": 1500,
+      "code": 1406
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/sandbox.rs",
+      "raw": 1465,
+      "code": 1186
+    },
+    {
+      "file": "crates/dial-tools/src/tools/knowledge/codebase/architecture.rs",
+      "raw": 1462,
+      "code": 1354
+    },
+    {
+      "file": "crates/dial-llm/src/config/schema.rs",
+      "raw": 1459,
+      "code": 1366
+    },
+    {
+      "file": "crates/dial-agent/src/agent/safety/guard.rs",
+      "raw": 1448,
+      "code": 1168
+    },
+    {
+      "file": "crates/dial-agent/src/commit/agentic/tools.rs",
+      "raw": 1435,
+      "code": 1321
+    },
+    {
+      "file": "apps/cli/src/args.rs",
+      "raw": 1433,
+      "code": 1057
+    },
+    {
+      "file": "crates/dial-tools/src/tools/surface/facade.rs",
+      "raw": 1426,
+      "code": 1318
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/identities.rs",
+      "raw": 1426,
+      "code": 1316
+    },
+    {
+      "file": "crates/dial-agent/src/agent/window/context.rs",
+      "raw": 1424,
+      "code": 1248
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workflow/investigation.rs",
+      "raw": 1417,
+      "code": 1276
+    },
+    {
+      "file": "crates/dial-computer/src/computer/supervisor.rs",
+      "raw": 1415,
+      "code": 1288
+    },
+    {
+      "file": "crates/dial-computer/src/computer/verified.rs",
+      "raw": 1398,
+      "code": 1262
+    },
+    {
+      "file": "crates/dial-tools/src/voice/listener.rs",
+      "raw": 1384,
+      "code": 1198
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/kernel.rs",
+      "raw": 1382,
+      "code": 1214
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/patch.rs",
+      "raw": 1373,
+      "code": 1332
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/command.rs",
+      "raw": 1367,
+      "code": 1299
+    },
+    {
+      "file": "crates/dial-tools/src/tools/code/lsp/client.rs",
+      "raw": 1366,
+      "code": 1189
+    },
+    {
+      "file": "crates/dial-app/src/app/bridge_ui.rs",
+      "raw": 1364,
+      "code": 1230
+    },
+    {
+      "file": "crates/dial-ui/src/ui/subagent_model.rs",
+      "raw": 1361,
+      "code": 1157
+    },
+    {
+      "file": "crates/dial-agent/src/learn/training/worker.rs",
+      "raw": 1344,
+      "code": 1241
+    },
+    {
+      "file": "crates/dial-ui/src/ui/statusline.rs",
+      "raw": 1344,
+      "code": 1212
+    },
+    {
+      "file": "crates/dial-app/src/app/commands/extensions_browser.rs",
+      "raw": 1342,
+      "code": 1222
+    },
+    {
+      "file": "crates/dial-agent/src/agent/compact/compaction.rs",
+      "raw": 1339,
+      "code": 1226
+    },
+    {
+      "file": "apps/cli/src/cmd/benchmark/mod.rs",
+      "raw": 1330,
+      "code": 1248
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/model_settings.rs",
+      "raw": 1329,
+      "code": 1231
+    },
+    {
+      "file": "crates/dial-client/src/conversation.rs",
+      "raw": 1322,
+      "code": 1071
+    },
+    {
+      "file": "crates/dial-llm/src/llm/devin.rs",
+      "raw": 1316,
+      "code": 1199
+    },
+    {
+      "file": "crates/dial-core/src/platform/windows/fs.rs",
+      "raw": 1315,
+      "code": 1149
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/subagent_viewer.rs",
+      "raw": 1314,
+      "code": 1175
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/public_tools.rs",
+      "raw": 1312,
+      "code": 1208
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workflow/todo.rs",
+      "raw": 1295,
+      "code": 1163
+    },
+    {
+      "file": "crates/dial-app/src/rpc/models.rs",
+      "raw": 1293,
+      "code": 1170
+    },
+    {
+      "file": "crates/dial-agent/src/agent/compact/compaction/summary.rs",
+      "raw": 1288,
+      "code": 1155
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/macos/ax.rs",
+      "raw": 1276,
+      "code": 1016
+    },
+    {
+      "file": "crates/dial-agent/src/agent/compact/snapcompact/renderer.rs",
+      "raw": 1268,
+      "code": 1073
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/linux/x11/input.rs",
+      "raw": 1265,
+      "code": 1142
+    },
+    {
+      "file": "crates/dial-tools/src/tools/integrations/mcp/client.rs",
+      "raw": 1264,
+      "code": 1116
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn/round/settle.rs",
+      "raw": 1263,
+      "code": 1192
+    },
+    {
+      "file": "crates/dial-agent/src/agent/base/accessors.rs",
+      "raw": 1255,
+      "code": 1097
+    },
+    {
+      "file": "crates/dial-agent/src/learn/training/harvest.rs",
+      "raw": 1253,
+      "code": 1118
+    },
+    {
+      "file": "crates/dial-agent/src/agent/model/local_profile.rs",
+      "raw": 1248,
+      "code": 1004
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/verify_tool.rs",
+      "raw": 1247,
+      "code": 1114
+    },
+    {
+      "file": "crates/dial-agent/src/agent/compact/compaction_ops.rs",
+      "raw": 1242,
+      "code": 1155
+    },
+    {
+      "file": "crates/dial-tools/src/tools/knowledge/deps.rs",
+      "raw": 1237,
+      "code": 1128
+    },
+    {
+      "file": "crates/dial-ui/src/ui/keys.rs",
+      "raw": 1235,
+      "code": 1085
+    },
+    {
+      "file": "crates/dial-app/src/cli/gc.rs",
+      "raw": 1232,
+      "code": 1072
+    },
+    {
+      "file": "crates/dial-llm/src/config/validate.rs",
+      "raw": 1229,
+      "code": 1183
+    },
+    {
+      "file": "crates/dial-ui/src/ui/session_picker.rs",
+      "raw": 1211,
+      "code": 1095
+    },
+    {
+      "file": "crates/dial-tools/src/embedded_shell/builtins/text.rs",
+      "raw": 1202,
+      "code": 1045
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/model_library.rs",
+      "raw": 1201,
+      "code": 1098
+    },
+    {
+      "file": "crates/dial-tools/src/tools/integrations/mcp/smithery.rs",
+      "raw": 1199,
+      "code": 1044
+    },
+    {
+      "file": "crates/dial-agent/src/agent/memory/memory_controller.rs",
+      "raw": 1198,
+      "code": 1157
+    },
+    {
+      "file": "crates/dial-agent/src/agent/modes/cleanse/checkers.rs",
+      "raw": 1191,
+      "code": 1092
+    },
+    {
+      "file": "crates/dial-llm/src/config/schema/improvement.rs",
+      "raw": 1189,
+      "code": 1186
+    },
+    {
+      "file": "crates/dial-storage/src/storage/store.rs",
+      "raw": 1182,
+      "code": 1061
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app/collab/session.rs",
+      "raw": 1181,
+      "code": 1060
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/background/durable/owner.rs",
+      "raw": 1173,
+      "code": 1085
+    },
+    {
+      "file": "crates/dial-storage/src/storage/checkpoint.rs",
+      "raw": 1167,
+      "code": 985
+    },
+    {
+      "file": "crates/dial-tools/src/tools/integrations/mcp/mod.rs",
+      "raw": 1163,
+      "code": 950
+    },
+    {
+      "file": "crates/dial-tools/src/setup/deps/mod.rs",
+      "raw": 1152,
+      "code": 1029
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/subagents.rs",
+      "raw": 1149,
+      "code": 1011
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/engine_cli.rs",
+      "raw": 1149,
+      "code": 985
+    },
+    {
+      "file": "crates/dial-agent/src/agent/ui/chat.rs",
+      "raw": 1142,
+      "code": 1056
+    },
+    {
+      "file": "crates/dial-agent/src/agent/window/prompt.rs",
+      "raw": 1139,
+      "code": 987
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/targets.rs",
+      "raw": 1134,
+      "code": 987
+    },
+    {
+      "file": "crates/dial-agent/src/weights/edits.rs",
+      "raw": 1128,
+      "code": 997
+    },
+    {
+      "file": "crates/dial-app/src/acp.rs",
+      "raw": 1128,
+      "code": 1064
+    },
+    {
+      "file": "crates/dial-ui/src/ui/composer/render.rs",
+      "raw": 1128,
+      "code": 1009
+    },
+    {
+      "file": "crates/dial-llm/src/llm/bedrock.rs",
+      "raw": 1127,
+      "code": 1079
+    },
+    {
+      "file": "crates/dial-tools/src/tools/integrations/ext.rs",
+      "raw": 1127,
+      "code": 873
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/engine.rs",
+      "raw": 1118,
+      "code": 952
+    },
+    {
+      "file": "crates/dial-storage/src/storage/skills.rs",
+      "raw": 1118,
+      "code": 985
+    },
+    {
+      "file": "crates/dial-tools/src/browser_relay/bridge.rs",
+      "raw": 1116,
+      "code": 993
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/linux/x11/mpx.rs",
+      "raw": 1114,
+      "code": 945
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/tool_exposure/task_routing.rs",
+      "raw": 1097,
+      "code": 993
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/linux/wayland/libei.rs",
+      "raw": 1093,
+      "code": 1023
+    },
+    {
+      "file": "crates/dial-ui/src/ui/questions.rs",
+      "raw": 1089,
+      "code": 1012
+    },
+    {
+      "file": "crates/dial-storage/src/storage/session/pack.rs",
+      "raw": 1088,
+      "code": 974
+    },
+    {
+      "file": "crates/dial-llm/src/llm/cursor.rs",
+      "raw": 1084,
+      "code": 983
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/overlays.rs",
+      "raw": 1082,
+      "code": 1037
+    },
+    {
+      "file": "crates/dial-agent/src/agent/base/lifecycle.rs",
+      "raw": 1081,
+      "code": 979
+    },
+    {
+      "file": "crates/dial-llm/src/llm/gemini.rs",
+      "raw": 1076,
+      "code": 1023
+    },
+    {
+      "file": "crates/dial-app/src/rpc/models/inventory.rs",
+      "raw": 1075,
+      "code": 1015
+    },
+    {
+      "file": "crates/dial-llm/src/llm/provider/compaction.rs",
+      "raw": 1061,
+      "code": 1016
+    },
+    {
+      "file": "crates/dial-tools/src/tools/integrations/mcp/tool.rs",
+      "raw": 1056,
+      "code": 943
+    },
+    {
+      "file": "crates/dial-tools/src/setup/deps/run.rs",
+      "raw": 1054,
+      "code": 960
+    },
+    {
+      "file": "crates/dial-llm/src/config/settings_store.rs",
+      "raw": 1050,
+      "code": 922
+    },
+    {
+      "file": "crates/dial-tools/src/tools/vcs/gh_pr.rs",
+      "raw": 1032,
+      "code": 918
+    },
+    {
+      "file": "crates/dial-ui/src/ui/composer.rs",
+      "raw": 1029,
+      "code": 824
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app_runner/host.rs",
+      "raw": 1023,
+      "code": 911
+    },
+    {
+      "file": "xtask/src/testing.rs",
+      "raw": 1021,
+      "code": 935
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/tool_runner.rs",
+      "raw": 1012,
+      "code": 966
+    },
+    {
+      "file": "crates/dial-storage/src/storage/memory_backend/semantic_store.rs",
+      "raw": 1011,
+      "code": 893
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/settings/render.rs",
+      "raw": 1006,
+      "code": 965
+    },
+    {
+      "file": "crates/dial-storage/src/storage/session/journal.rs",
+      "raw": 1004,
+      "code": 895
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/git/render.rs",
+      "raw": 1003,
+      "code": 930
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workflow/evidence.rs",
+      "raw": 995,
+      "code": 865
+    },
+    {
+      "file": "crates/dial-llm/src/llm/usage_report/claude.rs",
+      "raw": 991,
+      "code": 913
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/bash_interceptor.rs",
+      "raw": 980,
+      "code": 815
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/settings/value_editors.rs",
+      "raw": 972,
+      "code": 890
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/media.rs",
+      "raw": 969,
+      "code": 900
+    },
+    {
+      "file": "crates/dial-storage/src/storage/session.rs",
+      "raw": 967,
+      "code": 820
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/minimizer.rs",
+      "raw": 963,
+      "code": 810
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/isolation.rs",
+      "raw": 962,
+      "code": 854
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/linux/applications.rs",
+      "raw": 955,
+      "code": 888
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/input_recovery.rs",
+      "raw": 954,
+      "code": 822
+    },
+    {
+      "file": "crates/dial-core/src/runtime/schema.rs",
+      "raw": 951,
+      "code": 859
+    },
+    {
+      "file": "crates/dial-llm/src/llm/profiles.rs",
+      "raw": 951,
+      "code": 822
+    },
+    {
+      "file": "crates/dial-llm/src/llm/catalog/local_models.rs",
+      "raw": 950,
+      "code": 864
+    },
+    {
+      "file": "crates/dial-llm/src/llm/model_config.rs",
+      "raw": 945,
+      "code": 800
+    },
+    {
+      "file": "crates/dial-app/src/app/commands/maintenance.rs",
+      "raw": 944,
+      "code": 853
+    },
+    {
+      "file": "crates/dial-agent/src/agent/modes/cleanse/parsers.rs",
+      "raw": 941,
+      "code": 861
+    },
+    {
+      "file": "crates/dial-storage/src/storage/snapcompact.rs",
+      "raw": 941,
+      "code": 855
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/syntax.rs",
+      "raw": 941,
+      "code": 861
+    },
+    {
+      "file": "crates/dial-llm/src/llm/local_format.rs",
+      "raw": 939,
+      "code": 782
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child_transcript.rs",
+      "raw": 937,
+      "code": 789
+    },
+    {
+      "file": "crates/dial-tools/src/tools/integrations/ssh/connection.rs",
+      "raw": 929,
+      "code": 808
+    },
+    {
+      "file": "crates/dial-tools/src/tools/vcs/gh_search.rs",
+      "raw": 928,
+      "code": 822
+    },
+    {
+      "file": "crates/dial-llm/src/llm/stream.rs",
+      "raw": 926,
+      "code": 808
+    },
+    {
+      "file": "crates/dial-llm/src/llm/ollama.rs",
+      "raw": 926,
+      "code": 875
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/extensions/mod.rs",
+      "raw": 925,
+      "code": 832
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workflow/solve.rs",
+      "raw": 924,
+      "code": 854
+    },
+    {
+      "file": "crates/dial-app/src/app/commands/session.rs",
+      "raw": 916,
+      "code": 829
+    },
+    {
+      "file": "crates/dial-tools/src/tools/integrations/mcp/http.rs",
+      "raw": 913,
+      "code": 797
+    },
+    {
+      "file": "crates/dial-agent/src/agent/model/assistance.rs",
+      "raw": 911,
+      "code": 874
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/macos/skylight.rs",
+      "raw": 911,
+      "code": 724
+    },
+    {
+      "file": "crates/dial-tools/src/tools/knowledge/provenance.rs",
+      "raw": 910,
+      "code": 862
+    },
+    {
+      "file": "crates/dial-ui/src/ui/welcome.rs",
+      "raw": 907,
+      "code": 773
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/browser.rs",
+      "raw": 907,
+      "code": 727
+    },
+    {
+      "file": "crates/dial-agent/src/learn/training/gate.rs",
+      "raw": 905,
+      "code": 775
+    },
+    {
+      "file": "crates/dial-llm/src/config/schema/memory.rs",
+      "raw": 904,
+      "code": 894
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/boards.rs",
+      "raw": 885,
+      "code": 789
+    },
+    {
+      "file": "crates/dial-llm/src/llm/codex_ws.rs",
+      "raw": 882,
+      "code": 788
+    },
+    {
+      "file": "crates/dial-app/src/collab/socket.rs",
+      "raw": 880,
+      "code": 780
+    },
+    {
+      "file": "apps/cli/src/cmd/benchmark/rpc.rs",
+      "raw": 879,
+      "code": 795
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/verification/test_targets.rs",
+      "raw": 873,
+      "code": 814
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/widgets.rs",
+      "raw": 873,
+      "code": 758
+    },
+    {
+      "file": "crates/dial-agent/src/agent/safety/hooks.rs",
+      "raw": 872,
+      "code": 739
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/json_carrier.rs",
+      "raw": 861,
+      "code": 805
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workflow/efficiency.rs",
+      "raw": 853,
+      "code": 763
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/git_guard.rs",
+      "raw": 849,
+      "code": 755
+    },
+    {
+      "file": "crates/dial-llm/src/llm/catalog/bundled.rs",
+      "raw": 844,
+      "code": 696
+    },
+    {
+      "file": "crates/dial-computer/src/computer/mod.rs",
+      "raw": 843,
+      "code": 753
+    },
+    {
+      "file": "crates/dial-tool-calls/src/text_tool_calls.rs",
+      "raw": 843,
+      "code": 703
+    },
+    {
+      "file": "crates/dial-agent/src/agent/model/roles.rs",
+      "raw": 842,
+      "code": 786
+    },
+    {
+      "file": "crates/dial-app/src/app/commands/config_cmds.rs",
+      "raw": 842,
+      "code": 790
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/dependency_dispatch.rs",
+      "raw": 841,
+      "code": 729
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/win32/applications.rs",
+      "raw": 841,
+      "code": 732
+    },
+    {
+      "file": "crates/dial-llm/src/llm/oauth/mod.rs",
+      "raw": 841,
+      "code": 685
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/jobs.rs",
+      "raw": 837,
+      "code": 781
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/ax.rs",
+      "raw": 824,
+      "code": 734
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/binary.rs",
+      "raw": 823,
+      "code": 735
+    },
+    {
+      "file": "crates/dial-tools/src/setup/voice.rs",
+      "raw": 820,
+      "code": 774
+    },
+    {
+      "file": "crates/dial-tools/src/embedded_shell/builtins/files.rs",
+      "raw": 819,
+      "code": 732
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn/step/generate.rs",
+      "raw": 816,
+      "code": 766
+    },
+    {
+      "file": "crates/dial-llm/src/llm/oauth/util.rs",
+      "raw": 813,
+      "code": 708
+    },
+    {
+      "file": "crates/dial-llm/src/llm/catalog/probe.rs",
+      "raw": 813,
+      "code": 793
+    },
+    {
+      "file": "crates/dial-tools/src/setup/deps/prebuilt.rs",
+      "raw": 813,
+      "code": 709
+    },
+    {
+      "file": "crates/dial-storage/src/storage/artifact.rs",
+      "raw": 812,
+      "code": 752
+    },
+    {
+      "file": "crates/dial-llm/src/llm/download.rs",
+      "raw": 809,
+      "code": 684
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/sandbox/low_integrity.rs",
+      "raw": 809,
+      "code": 671
+    },
+    {
+      "file": "crates/dial-app/src/cli/session_import.rs",
+      "raw": 808,
+      "code": 697
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/linux/ax.rs",
+      "raw": 808,
+      "code": 761
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/eval.rs",
+      "raw": 806,
+      "code": 720
+    },
+    {
+      "file": "crates/dial-app/src/app/overlay/apply.rs",
+      "raw": 805,
+      "code": 782
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/git/mod.rs",
+      "raw": 803,
+      "code": 733
+    },
+    {
+      "file": "crates/dial-ui/src/ui/composer/menu.rs",
+      "raw": 802,
+      "code": 721
+    },
+    {
+      "file": "crates/dial-computer/src/computer/rpc.rs",
+      "raw": 800,
+      "code": 724
+    }
+  ],
+  "large_rust_prod_fns_ge_150": [
+    {
+      "file": "crates/dial-app/src/rpc.rs",
+      "fn": "run_control",
+      "start_line": 1275,
+      "lines": 1743
+    },
+    {
+      "file": "crates/dial-ui/examples/ux_gallery.rs",
+      "fn": "main",
+      "start_line": 156,
+      "lines": 1608
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/dispatch.rs",
+      "fn": "dispatch_inner",
+      "start_line": 1693,
+      "lines": 1166
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn/round/settle.rs",
+      "fn": "settle_call",
+      "start_line": 8,
+      "lines": 1107
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/model.rs",
+      "fn": "message",
+      "start_line": 1586,
+      "lines": 1018
+    },
+    {
+      "file": "crates/dial-app/src/rpc/actor.rs",
+      "fn": "handle_request",
+      "start_line": 1004,
+      "lines": 1006
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/live_tasks.rs",
+      "fn": "start_inner_with_promotion",
+      "start_line": 1310,
+      "lines": 820
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child/turn.rs",
+      "fn": "dispatch_round",
+      "start_line": 1961,
+      "lines": 770
+    },
+    {
+      "file": "crates/dial-llm/src/llm/provider.rs",
+      "fn": "chat_with_control_events_inner",
+      "start_line": 1687,
+      "lines": 768
+    },
+    {
+      "file": "crates/dial-agent/src/agent/ui/chat.rs",
+      "fn": "chat_attempt_with_ui",
+      "start_line": 384,
+      "lines": 750
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn/step/generate.rs",
+      "fn": "generate_step",
+      "start_line": 5,
+      "lines": 720
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn/step/prepare.rs",
+      "fn": "prepare_step_request",
+      "start_line": 29,
+      "lines": 713
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/tool_runner.rs",
+      "fn": "run_tools_off_thread",
+      "start_line": 333,
+      "lines": 676
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn/round/dispatch.rs",
+      "fn": "dispatch_one",
+      "start_line": 5,
+      "lines": 649
+    },
+    {
+      "file": "crates/dial-app/src/app/overlay/apply.rs",
+      "fn": "apply",
+      "start_line": 182,
+      "lines": 623
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn/step/reply.rs",
+      "fn": "process_reply_or_finish",
+      "start_line": 55,
+      "lines": 614
+    },
+    {
+      "file": "crates/dial-agent/src/agent/compact/compaction.rs",
+      "fn": "compact_history_with_execution",
+      "start_line": 580,
+      "lines": 607
+    },
+    {
+      "file": "crates/dial-tools/src/tools/code/navigation.rs",
+      "fn": "retrieve",
+      "start_line": 742,
+      "lines": 605
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn/settle.rs",
+      "fn": "settle_round",
+      "start_line": 6,
+      "lines": 602
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/settings/render.rs",
+      "fn": "compose_controls",
+      "start_line": 24,
+      "lines": 573
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app.rs",
+      "fn": "run_app",
+      "start_line": 5091,
+      "lines": 569
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/shell.rs",
+      "fn": "run_bash",
+      "start_line": 1673,
+      "lines": 562
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/hashline.rs",
+      "fn": "edit_output_with",
+      "start_line": 1093,
+      "lines": 535
+    },
+    {
+      "file": "crates/dial-tools/src/voice/listener.rs",
+      "fn": "run",
+      "start_line": 756,
+      "lines": 520
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child/call.rs",
+      "fn": "execute_child_call",
+      "start_line": 963,
+      "lines": 507
+    },
+    {
+      "file": "crates/dial-llm/src/llm/server.rs",
+      "fn": "launch",
+      "start_line": 1087,
+      "lines": 500
+    },
+    {
+      "file": "crates/dial-agent/src/weights.rs",
+      "fn": "render",
+      "start_line": 1110,
+      "lines": 487
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn/step/recover.rs",
+      "fn": "recover_generation",
+      "start_line": 5,
+      "lines": 483
+    },
+    {
+      "file": "crates/dial-app/src/rpc/git_panel.rs",
+      "fn": "handle",
+      "start_line": 248,
+      "lines": 480
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/sloppy/apply.rs",
+      "fn": "apply_operations",
+      "start_line": 2431,
+      "lines": 466
+    },
+    {
+      "file": "apps/cli/src/dispatch.rs",
+      "fn": "real_main",
+      "start_line": 192,
+      "lines": 458
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/run.rs",
+      "fn": "run",
+      "start_line": 22,
+      "lines": 455
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/mod.rs",
+      "fn": "process",
+      "start_line": 779,
+      "lines": 455
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/palette.rs",
+      "fn": "compose",
+      "start_line": 1161,
+      "lines": 446
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/notebook.rs",
+      "fn": "run",
+      "start_line": 245,
+      "lines": 437
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app/collab.rs",
+      "fn": "drive_delegations",
+      "start_line": 1462,
+      "lines": 434
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/overlays.rs",
+      "fn": "make_overlay",
+      "start_line": 277,
+      "lines": 433
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn/round/publish.rs",
+      "fn": "publish_call_result",
+      "start_line": 47,
+      "lines": 423
+    },
+    {
+      "file": "crates/dial-ui/src/ui/composer/render.rs",
+      "fn": "view_parts",
+      "start_line": 507,
+      "lines": 412
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/engine.rs",
+      "fn": "settle",
+      "start_line": 566,
+      "lines": 410
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/models.rs",
+      "fn": "compose",
+      "start_line": 2760,
+      "lines": 408
+    },
+    {
+      "file": "crates/dial-tools/src/tools/code/lsp/mod.rs",
+      "fn": "run",
+      "start_line": 1195,
+      "lines": 405
+    },
+    {
+      "file": "crates/dial-agent/src/learn/training/improve.rs",
+      "fn": "run_cycle",
+      "start_line": 2049,
+      "lines": 404
+    },
+    {
+      "file": "crates/dial-llm/src/config/mod.rs",
+      "fn": "from_table_with_policy",
+      "start_line": 837,
+      "lines": 400
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/background/mod.rs",
+      "fn": "wait",
+      "start_line": 596,
+      "lines": 398
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/compute.rs",
+      "fn": "draw",
+      "start_line": 361,
+      "lines": 392
+    },
+    {
+      "file": "crates/dial-llm/src/llm/catalog.rs",
+      "fn": "discover",
+      "start_line": 362,
+      "lines": 387
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/models.rs",
+      "fn": "key",
+      "start_line": 2060,
+      "lines": 382
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn_loop.rs",
+      "fn": "turn_with_submission",
+      "start_line": 185,
+      "lines": 380
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/editing.rs",
+      "fn": "finish_impl",
+      "start_line": 1417,
+      "lines": 379
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/search.rs",
+      "fn": "grep_with_workers",
+      "start_line": 2387,
+      "lines": 378
+    },
+    {
+      "file": "crates/dial-ui/src/ui/statusline.rs",
+      "fn": "build",
+      "start_line": 558,
+      "lines": 376
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/patch.rs",
+      "fn": "compute_replacements",
+      "start_line": 930,
+      "lines": 373
+    },
+    {
+      "file": "crates/dial-ui/src/ui/session_picker.rs",
+      "fn": "rows",
+      "start_line": 514,
+      "lines": 373
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workflow/investigation.rs",
+      "fn": "execute_paths",
+      "start_line": 996,
+      "lines": 367
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/command.rs",
+      "fn": "command",
+      "start_line": 190,
+      "lines": 363
+    },
+    {
+      "file": "crates/dial-app/src/rpc/actor.rs",
+      "fn": "run",
+      "start_line": 146,
+      "lines": 362
+    },
+    {
+      "file": "crates/dial-tools/src/tools/net/browser.rs",
+      "fn": "run_action",
+      "start_line": 607,
+      "lines": 360
+    },
+    {
+      "file": "crates/dial-llm/src/llm/responses.rs",
+      "fn": "compact",
+      "start_line": 1707,
+      "lines": 359
+    },
+    {
+      "file": "crates/dial-tools/src/tools/vcs/git.rs",
+      "fn": "dispatch",
+      "start_line": 1354,
+      "lines": 358
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app/collab.rs",
+      "fn": "observe_with_catalog",
+      "start_line": 3977,
+      "lines": 355
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child/turn.rs",
+      "fn": "request_reply",
+      "start_line": 845,
+      "lines": 347
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/hashline.rs",
+      "fn": "read_impl",
+      "start_line": 1784,
+      "lines": 342
+    },
+    {
+      "file": "crates/dial-llm/src/llm/gemini.rs",
+      "fn": "request",
+      "start_line": 157,
+      "lines": 339
+    },
+    {
+      "file": "crates/dial-llm/src/llm/catalog/probe.rs",
+      "fn": "probe_models_inner",
+      "start_line": 359,
+      "lines": 332
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/tool_exposure/task_routing.rs",
+      "fn": "source_tools",
+      "start_line": 133,
+      "lines": 331
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/verify_tool.rs",
+      "fn": "run_verify_selection",
+      "start_line": 557,
+      "lines": 328
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child/turn.rs",
+      "fn": "accept_reply",
+      "start_line": 1470,
+      "lines": 323
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn/step/admit.rs",
+      "fn": "admit_tool_round",
+      "start_line": 5,
+      "lines": 321
+    },
+    {
+      "file": "crates/dial-agent/src/learn/training/harvest.rs",
+      "fn": "harvest",
+      "start_line": 91,
+      "lines": 321
+    },
+    {
+      "file": "crates/dial-agent/src/agent/compact/compaction_ops.rs",
+      "fn": "commit_compaction",
+      "start_line": 494,
+      "lines": 319
+    },
+    {
+      "file": "crates/dial-app/src/rpc/actor/voice_stream.rs",
+      "fn": "heard",
+      "start_line": 893,
+      "lines": 315
+    },
+    {
+      "file": "crates/dial-tools/src/tools/knowledge/codebase.rs",
+      "fn": "context_inner",
+      "start_line": 1159,
+      "lines": 315
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/shell/worker.rs",
+      "fn": "run",
+      "start_line": 110,
+      "lines": 315
+    },
+    {
+      "file": "crates/dial-tools/src/tools/code/navigation/related.rs",
+      "fn": "render",
+      "start_line": 337,
+      "lines": 312
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/files.rs",
+      "fn": "read_target",
+      "start_line": 538,
+      "lines": 309
+    },
+    {
+      "file": "crates/dial-llm/src/llm/provider/recovery.rs",
+      "fn": "recover_remote_attempt",
+      "start_line": 169,
+      "lines": 308
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/engine.rs",
+      "fn": "run",
+      "start_line": 1452,
+      "lines": 303
+    },
+    {
+      "file": "crates/dial-llm/src/llm/provider.rs",
+      "fn": "anthropic_exchange_shaped",
+      "start_line": 2495,
+      "lines": 300
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/engine.rs",
+      "fn": "request",
+      "start_line": 450,
+      "lines": 300
+    },
+    {
+      "file": "crates/dial-app/src/schedule.rs",
+      "fn": "run_with_lease",
+      "start_line": 2268,
+      "lines": 295
+    },
+    {
+      "file": "crates/dial-tools/src/tools/surface/contracts.rs",
+      "fn": "project_history",
+      "start_line": 1476,
+      "lines": 295
+    },
+    {
+      "file": "crates/dial-app/src/acp.rs",
+      "fn": "emit",
+      "start_line": 835,
+      "lines": 290
+    },
+    {
+      "file": "crates/dial-llm/src/llm/provider.rs",
+      "fn": "anthropic_request_variant",
+      "start_line": 2863,
+      "lines": 290
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child/turn.rs",
+      "fn": "prepare",
+      "start_line": 100,
+      "lines": 289
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/checks.rs",
+      "fn": "run_checks",
+      "start_line": 1870,
+      "lines": 287
+    },
+    {
+      "file": "crates/dial-llm/src/llm/ollama.rs",
+      "fn": "request",
+      "start_line": 134,
+      "lines": 287
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/tabs.rs",
+      "fn": "apply",
+      "start_line": 673,
+      "lines": 287
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/sloppy/apply.rs",
+      "fn": "collect_candidates",
+      "start_line": 639,
+      "lines": 281
+    },
+    {
+      "file": "crates/dial-ui/src/ui/welcome/landing.rs",
+      "fn": "frame",
+      "start_line": 165,
+      "lines": 281
+    },
+    {
+      "file": "crates/dial-client/src/conversation.rs",
+      "fn": "apply_event",
+      "start_line": 538,
+      "lines": 280
+    },
+    {
+      "file": "crates/dial-tools/src/tools/code/dap.rs",
+      "fn": "start",
+      "start_line": 1379,
+      "lines": 280
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/dispatch.rs",
+      "fn": "parallel_tools_inner",
+      "start_line": 699,
+      "lines": 278
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child/turn.rs",
+      "fn": "recover_reply",
+      "start_line": 1192,
+      "lines": 278
+    },
+    {
+      "file": "crates/dial-llm/src/llm/profiles.rs",
+      "fn": "validate",
+      "start_line": 508,
+      "lines": 278
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/sloppy/apply.rs",
+      "fn": "parse_pattern",
+      "start_line": 76,
+      "lines": 275
+    },
+    {
+      "file": "crates/dial-app/src/schedule.rs",
+      "fn": "run_entry",
+      "start_line": 1705,
+      "lines": 274
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/background/durable/owner.rs",
+      "fn": "start_with_owner",
+      "start_line": 713,
+      "lines": 273
+    },
+    {
+      "file": "crates/dial-llm/src/llm/stream.rs",
+      "fn": "feed_with_events",
+      "start_line": 496,
+      "lines": 272
+    },
+    {
+      "file": "apps/cli/src/cmd/benchmark/rpc.rs",
+      "fn": "run_configured",
+      "start_line": 561,
+      "lines": 272
+    },
+    {
+      "file": "crates/dial-llm/src/llm/gemini.rs",
+      "fn": "feed",
+      "start_line": 514,
+      "lines": 271
+    },
+    {
+      "file": "crates/dial-computer/src/computer/verified.rs",
+      "fn": "verified_save_export",
+      "start_line": 1128,
+      "lines": 268
+    },
+    {
+      "file": "crates/dial-agent/src/weights.rs",
+      "fn": "arguments",
+      "start_line": 240,
+      "lines": 265
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/tool_exposure.rs",
+      "fn": "offered_with_eval_readiness",
+      "start_line": 954,
+      "lines": 265
+    },
+    {
+      "file": "crates/dial-tools/src/tools/net/browser.rs",
+      "fn": "start",
+      "start_line": 1131,
+      "lines": 265
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/paint.rs",
+      "fn": "paint",
+      "start_line": 215,
+      "lines": 263
+    },
+    {
+      "file": "crates/dial-llm/src/llm/ollama.rs",
+      "fn": "feed",
+      "start_line": 438,
+      "lines": 263
+    },
+    {
+      "file": "apps/cli/src/cmd/weights.rs",
+      "fn": "run",
+      "start_line": 12,
+      "lines": 262
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn/round.rs",
+      "fn": "dispatch_calls",
+      "start_line": 226,
+      "lines": 260
+    },
+    {
+      "file": "crates/dial-llm/src/llm/codex_ws.rs",
+      "fn": "exchange",
+      "start_line": 271,
+      "lines": 258
+    },
+    {
+      "file": "crates/dial-llm/src/llm/provider/compaction.rs",
+      "fn": "compact_native_inner",
+      "start_line": 447,
+      "lines": 256
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/shell.rs",
+      "fn": "shell_command_with_state",
+      "start_line": 2610,
+      "lines": 256
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/sloppy/parse.rs",
+      "fn": "parse_section",
+      "start_line": 1883,
+      "lines": 256
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/checks.rs",
+      "fn": "note_verification_verdict",
+      "start_line": 558,
+      "lines": 255
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/search.rs",
+      "fn": "glob_tool",
+      "start_line": 953,
+      "lines": 254
+    },
+    {
+      "file": "crates/dial-agent/src/agent/outcome/completion.rs",
+      "fn": "completion_decision",
+      "start_line": 199,
+      "lines": 252
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/turn.rs",
+      "fn": "run_turn_input",
+      "start_line": 156,
+      "lines": 252
+    },
+    {
+      "file": "crates/dial-core/src/runtime/process.rs",
+      "fn": "run_with_control",
+      "start_line": 370,
+      "lines": 252
+    },
+    {
+      "file": "crates/dial-agent/src/agent/compact/snapcompact.rs",
+      "fn": "archive_with_billing",
+      "start_line": 114,
+      "lines": 251
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn/begin.rs",
+      "fn": "begin_step",
+      "start_line": 8,
+      "lines": 251
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/model.rs",
+      "fn": "apply",
+      "start_line": 1256,
+      "lines": 251
+    },
+    {
+      "file": "crates/dial-agent/src/agent/base/lifecycle.rs",
+      "fn": "rebuild_system",
+      "start_line": 664,
+      "lines": 249
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/shortcuts.rs",
+      "fn": "compose",
+      "start_line": 242,
+      "lines": 249
+    },
+    {
+      "file": "crates/dial-agent/src/agent/compact/compaction/summary.rs",
+      "fn": "summarize_prefix_with_worker",
+      "start_line": 795,
+      "lines": 248
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app_runner/actions.rs",
+      "fn": "plan",
+      "start_line": 146,
+      "lines": 247
+    },
+    {
+      "file": "crates/dial-agent/src/agent/safety/rules.rs",
+      "fn": "discover_with",
+      "start_line": 429,
+      "lines": 245
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child.rs",
+      "fn": "capture_child_memory",
+      "start_line": 2047,
+      "lines": 245
+    },
+    {
+      "file": "crates/dial-llm/src/llm/anthropic.rs",
+      "fn": "feed",
+      "start_line": 371,
+      "lines": 244
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/extensions/mod.rs",
+      "fn": "draw",
+      "start_line": 426,
+      "lines": 243
+    },
+    {
+      "file": "apps/cli/src/cmd/benchmark/mod.rs",
+      "fn": "run",
+      "start_line": 53,
+      "lines": 242
+    },
+    {
+      "file": "crates/dial-tools/src/embedded_shell/worker.rs",
+      "fn": "run_worker",
+      "start_line": 115,
+      "lines": 241
+    },
+    {
+      "file": "crates/dial-ui/src/ui/questions.rs",
+      "fn": "rows_with_roles",
+      "start_line": 565,
+      "lines": 240
+    },
+    {
+      "file": "xtask/src/testing.rs",
+      "fn": "run_logic",
+      "start_line": 214,
+      "lines": 240
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/sessions.rs",
+      "fn": "pick_session",
+      "start_line": 68,
+      "lines": 239
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/patch.rs",
+      "fn": "adjust_lines_indentation",
+      "start_line": 78,
+      "lines": 239
+    },
+    {
+      "file": "crates/dial-agent/src/telemetry.rs",
+      "fn": "observe",
+      "start_line": 1149,
+      "lines": 238
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/linux/wayland/libei.rs",
+      "fn": "pointer",
+      "start_line": 519,
+      "lines": 236
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/agent_browser.rs",
+      "fn": "call",
+      "start_line": 1124,
+      "lines": 236
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/subagents/parse.rs",
+      "fn": "parse_job",
+      "start_line": 128,
+      "lines": 234
+    },
+    {
+      "file": "crates/dial-llm/src/llm/bedrock.rs",
+      "fn": "request",
+      "start_line": 319,
+      "lines": 234
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/boards/agent.rs",
+      "fn": "call",
+      "start_line": 275,
+      "lines": 234
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child/turn.rs",
+      "fn": "prepare_request",
+      "start_line": 612,
+      "lines": 233
+    },
+    {
+      "file": "crates/dial-tools/src/tools/surface/contracts.rs",
+      "fn": "controller_compatible",
+      "start_line": 1112,
+      "lines": 232
+    },
+    {
+      "file": "crates/dial-agent/src/agent/model/backend.rs",
+      "fn": "make_backend",
+      "start_line": 65,
+      "lines": 231
+    },
+    {
+      "file": "crates/dial-llm/src/llm/bedrock.rs",
+      "fn": "feed",
+      "start_line": 674,
+      "lines": 230
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app/collab.rs",
+      "fn": "companion_answers_wait_for_presentation_during_restart_and_never_retarget",
+      "start_line": 4692,
+      "lines": 230
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/prompts.rs",
+      "fn": "ask_loop",
+      "start_line": 368,
+      "lines": 229
+    },
+    {
+      "file": "crates/dial-tools/src/setup/voice.rs",
+      "fn": "desktop_setup_with",
+      "start_line": 41,
+      "lines": 228
+    },
+    {
+      "file": "crates/dial-ui/src/ui/term.rs",
+      "fn": "paint",
+      "start_line": 578,
+      "lines": 228
+    },
+    {
+      "file": "crates/dial-ui/src/ui/composer/menu.rs",
+      "fn": "menu_rows",
+      "start_line": 540,
+      "lines": 228
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/types.rs",
+      "fn": "agent_call",
+      "start_line": 1557,
+      "lines": 227
+    },
+    {
+      "file": "crates/dial-core/src/platform/windows/pty.rs",
+      "fn": "spawn_conpty",
+      "start_line": 216,
+      "lines": 226
+    },
+    {
+      "file": "crates/dial-tools/src/tools/integrations/mcp/client.rs",
+      "fn": "request_with_limit",
+      "start_line": 598,
+      "lines": 226
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/subagents.rs",
+      "fn": "inspector_lines",
+      "start_line": 1305,
+      "lines": 226
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/jobs.rs",
+      "fn": "compose",
+      "start_line": 436,
+      "lines": 225
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/public_tools.rs",
+      "fn": "decode_inner",
+      "start_line": 950,
+      "lines": 224
+    },
+    {
+      "file": "crates/dial-tools/src/tools/code/dap.rs",
+      "fn": "perform",
+      "start_line": 2097,
+      "lines": 224
+    },
+    {
+      "file": "crates/dial-agent/src/reliability.rs",
+      "fn": "check",
+      "start_line": 518,
+      "lines": 223
+    },
+    {
+      "file": "crates/dial-agent/src/agent/base/lifecycle.rs",
+      "fn": "interactive",
+      "start_line": 222,
+      "lines": 223
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/verify_tool/plan.rs",
+      "fn": "verification_plan",
+      "start_line": 8,
+      "lines": 223
+    },
+    {
+      "file": "crates/dial-tools/src/tools/knowledge/codebase/architecture.rs",
+      "fn": "architecture_synthesis",
+      "start_line": 684,
+      "lines": 223
+    },
+    {
+      "file": "crates/dial-ui/src/ui/welcome.rs",
+      "fn": "layout",
+      "start_line": 444,
+      "lines": 223
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/tool_compat.rs",
+      "fn": "normalize_in_place",
+      "start_line": 291,
+      "lines": 221
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/models.rs",
+      "fn": "footer",
+      "start_line": 4106,
+      "lines": 221
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/background/monitor.rs",
+      "fn": "start",
+      "start_line": 143,
+      "lines": 220
+    },
+    {
+      "file": "crates/dial-tools/src/tools/code/lsp/mod.rs",
+      "fn": "rename_file",
+      "start_line": 924,
+      "lines": 220
+    },
+    {
+      "file": "crates/dial-agent/src/agent/compact/compaction_runtime.rs",
+      "fn": "start_with_execution",
+      "start_line": 1081,
+      "lines": 219
+    },
+    {
+      "file": "crates/dial-app/src/app/command_registry/hubs.rs",
+      "fn": "picker",
+      "start_line": 36,
+      "lines": 219
+    },
+    {
+      "file": "crates/dial-computer/src/computer/rpc.rs",
+      "fn": "dispatch",
+      "start_line": 580,
+      "lines": 218
+    },
+    {
+      "file": "crates/dial-app/src/benchmark.rs",
+      "fn": "run_observed",
+      "start_line": 1636,
+      "lines": 217
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_transaction/unix.rs",
+      "fn": "commit",
+      "start_line": 380,
+      "lines": 216
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/search.rs",
+      "fn": "finish",
+      "start_line": 2070,
+      "lines": 214
+    },
+    {
+      "file": "crates/dial-desktop-companion/src/mind.rs",
+      "fn": "briefing",
+      "start_line": 1983,
+      "lines": 213
+    },
+    {
+      "file": "crates/dial-tools/src/tools/knowledge/evidence.rs",
+      "fn": "run",
+      "start_line": 481,
+      "lines": 213
+    },
+    {
+      "file": "crates/dial-hashline/src/patch.rs",
+      "fn": "parse_patch",
+      "start_line": 286,
+      "lines": 212
+    },
+    {
+      "file": "crates/dial-agent/src/agent/compact/compaction_ops.rs",
+      "fn": "compact_foreground",
+      "start_line": 280,
+      "lines": 211
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child/turn.rs",
+      "fn": "prepare_step",
+      "start_line": 401,
+      "lines": 211
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/diff_string.rs",
+      "fn": "parse_one_hunk",
+      "start_line": 238,
+      "lines": 211
+    },
+    {
+      "file": "crates/dial-agent/src/agent/memory/memory_capture.rs",
+      "fn": "run_pending_memory_capture",
+      "start_line": 135,
+      "lines": 210
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workflow/todo.rs",
+      "fn": "apply",
+      "start_line": 911,
+      "lines": 210
+    },
+    {
+      "file": "crates/dial-tools/src/tools/knowledge/timeline.rs",
+      "fn": "run",
+      "start_line": 132,
+      "lines": 209
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/background/table.rs",
+      "fn": "spawn",
+      "start_line": 720,
+      "lines": 208
+    },
+    {
+      "file": "crates/dial-app/src/rpc.rs",
+      "fn": "handle",
+      "start_line": 635,
+      "lines": 207
+    },
+    {
+      "file": "crates/dial-storage/src/storage/session/journal.rs",
+      "fn": "load_bounded_snapshot",
+      "start_line": 797,
+      "lines": 207
+    },
+    {
+      "file": "crates/dial-app/src/acp.rs",
+      "fn": "prepare",
+      "start_line": 369,
+      "lines": 206
+    },
+    {
+      "file": "crates/dial-tools/src/security/codex.rs",
+      "fn": "import_bundle",
+      "start_line": 164,
+      "lines": 205
+    },
+    {
+      "file": "crates/dial-app/src/collab/server.rs",
+      "fn": "peer",
+      "start_line": 254,
+      "lines": 204
+    },
+    {
+      "file": "crates/dial-tools/src/setup/deps/updates.rs",
+      "fn": "brew",
+      "start_line": 1493,
+      "lines": 204
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/isolation.rs",
+      "fn": "merge_changes",
+      "start_line": 727,
+      "lines": 203
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/live_tasks.rs",
+      "fn": "pump",
+      "start_line": 2130,
+      "lines": 203
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child/turn.rs",
+      "fn": "settle_round",
+      "start_line": 2731,
+      "lines": 203
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/files.rs",
+      "fn": "read_plain_impl",
+      "start_line": 1296,
+      "lines": 202
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/editing.rs",
+      "fn": "replace_plan",
+      "start_line": 671,
+      "lines": 201
+    },
+    {
+      "file": "crates/dial-ui/src/ui/questions.rs",
+      "fn": "key",
+      "start_line": 362,
+      "lines": 201
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn_loop/context.rs",
+      "fn": "admit_turn_message",
+      "start_line": 7,
+      "lines": 199
+    },
+    {
+      "file": "crates/dial-agent/src/commit/agentic/tools.rs",
+      "fn": "split_commit",
+      "start_line": 1109,
+      "lines": 199
+    },
+    {
+      "file": "crates/dial-agent/src/learn/training/gate.rs",
+      "fn": "judge_with",
+      "start_line": 652,
+      "lines": 198
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/tool_exposure.rs",
+      "fn": "full_schemas_with",
+      "start_line": 1553,
+      "lines": 195
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child/call.rs",
+      "fn": "prepare_child_call",
+      "start_line": 433,
+      "lines": 195
+    },
+    {
+      "file": "crates/dial-ui/src/ui/composer/menu.rs",
+      "fn": "hint_items",
+      "start_line": 338,
+      "lines": 195
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/models.rs",
+      "fn": "detail_lines",
+      "start_line": 3820,
+      "lines": 195
+    },
+    {
+      "file": "crates/dial-agent/src/agent/model/assistance.rs",
+      "fn": "experience_tool",
+      "start_line": 698,
+      "lines": 194
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/tool_exposure/task_routing.rs",
+      "fn": "native",
+      "start_line": 467,
+      "lines": 193
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/tool_exposure/task_routing.rs",
+      "fn": "select",
+      "start_line": 705,
+      "lines": 193
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/extensions/mod.rs",
+      "fn": "handle",
+      "start_line": 179,
+      "lines": 193
+    },
+    {
+      "file": "crates/dial-agent/src/agent/compact/compaction_ops.rs",
+      "fn": "compaction_snapshot",
+      "start_line": 66,
+      "lines": 192
+    },
+    {
+      "file": "crates/dial-agent/src/agent/memory/knowledge.rs",
+      "fn": "synthesize_architecture",
+      "start_line": 426,
+      "lines": 191
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/reviewworkflow.rs",
+      "fn": "review_target",
+      "start_line": 407,
+      "lines": 191
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/files.rs",
+      "fn": "list_dir_paged",
+      "start_line": 204,
+      "lines": 191
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/shell/inprocess.rs",
+      "fn": "run",
+      "start_line": 57,
+      "lines": 191
+    },
+    {
+      "file": "apps/desktop/src-tauri/examples/review_smoke.rs",
+      "fn": "main",
+      "start_line": 56,
+      "lines": 191
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/identities/agent.rs",
+      "fn": "call",
+      "start_line": 163,
+      "lines": 191
+    },
+    {
+      "file": "crates/dial-agent/src/agent/window/projection.rs",
+      "fn": "project_history_scoped",
+      "start_line": 50,
+      "lines": 190
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/subagents/schema.rs",
+      "fn": "schema",
+      "start_line": 8,
+      "lines": 190
+    },
+    {
+      "file": "crates/dial-llm/src/llm/provider/compaction.rs",
+      "fn": "anthropic_compact",
+      "start_line": 828,
+      "lines": 190
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/providers.rs",
+      "fn": "open_menu",
+      "start_line": 611,
+      "lines": 190
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/improve.rs",
+      "fn": "improve_action",
+      "start_line": 134,
+      "lines": 189
+    },
+    {
+      "file": "crates/dial-app/src/rpc/models/inventory.rs",
+      "fn": "candidates",
+      "start_line": 61,
+      "lines": 188
+    },
+    {
+      "file": "crates/dial-ui/src/ui/transcript/recap.rs",
+      "fn": "card",
+      "start_line": 431,
+      "lines": 188
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/delegation.rs",
+      "fn": "run_task",
+      "start_line": 306,
+      "lines": 187
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child.rs",
+      "fn": "compact_child",
+      "start_line": 1606,
+      "lines": 187
+    },
+    {
+      "file": "crates/dial-app/src/rpc/training.rs",
+      "fn": "action",
+      "start_line": 215,
+      "lines": 187
+    },
+    {
+      "file": "crates/dial-tools/src/tools/knowledge/codebase.rs",
+      "fn": "call",
+      "start_line": 1819,
+      "lines": 187
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/view.rs",
+      "fn": "building",
+      "start_line": 1134,
+      "lines": 187
+    },
+    {
+      "file": "crates/dial-tools/src/voice/dictation.rs",
+      "fn": "capture_until_end",
+      "start_line": 236,
+      "lines": 186
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workflow/exploration.rs",
+      "fn": "settle_exploration",
+      "start_line": 321,
+      "lines": 185
+    },
+    {
+      "file": "crates/dial-storage/src/storage/session/repack/mod.rs",
+      "fn": "repack",
+      "start_line": 34,
+      "lines": 185
+    },
+    {
+      "file": "crates/dial-agent/src/agent/compact/compaction_runtime.rs",
+      "fn": "portable_summary_completion",
+      "start_line": 39,
+      "lines": 184
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/public_tools.rs",
+      "fn": "project_with",
+      "start_line": 501,
+      "lines": 184
+    },
+    {
+      "file": "crates/dial-app/src/rpc/actor.rs",
+      "fn": "send",
+      "start_line": 2151,
+      "lines": 184
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workflow/solve.rs",
+      "fn": "search",
+      "start_line": 258,
+      "lines": 183
+    },
+    {
+      "file": "crates/dial-agent/src/learn/training/improve.rs",
+      "fn": "lora_candidate",
+      "start_line": 1120,
+      "lines": 182
+    },
+    {
+      "file": "crates/dial-agent/src/learn/training/worker.rs",
+      "fn": "run_command_handoff",
+      "start_line": 209,
+      "lines": 181
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/hashline.rs",
+      "fn": "rehydrate",
+      "start_line": 2130,
+      "lines": 181
+    },
+    {
+      "file": "crates/dial-agent/src/agent/compact/snapcompact/overlay.rs",
+      "fn": "archive",
+      "start_line": 250,
+      "lines": 180
+    },
+    {
+      "file": "crates/dial-app/src/rpc/rule_author.rs",
+      "fn": "run",
+      "start_line": 66,
+      "lines": 180
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/controls.rs",
+      "fn": "controls_picker",
+      "start_line": 8,
+      "lines": 180
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/sloppy/apply.rs",
+      "fn": "locate",
+      "start_line": 1154,
+      "lines": 180
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/sloppy/parse.rs",
+      "fn": "finish_pattern",
+      "start_line": 1659,
+      "lines": 180
+    },
+    {
+      "file": "apps/cli/src/cmd/improve.rs",
+      "fn": "run",
+      "start_line": 121,
+      "lines": 180
+    },
+    {
+      "file": "crates/dial-agent/src/adaptive.rs",
+      "fn": "select",
+      "start_line": 266,
+      "lines": 177
+    },
+    {
+      "file": "crates/dial-agent/src/agent/model/roles.rs",
+      "fn": "role_chat_scoped",
+      "start_line": 554,
+      "lines": 177
+    },
+    {
+      "file": "crates/dial-tools/src/tools/net/browser.rs",
+      "fn": "bridge",
+      "start_line": 1681,
+      "lines": 177
+    },
+    {
+      "file": "crates/dial-llm/src/llm/codex_ws.rs",
+      "fn": "stream_bound",
+      "start_line": 651,
+      "lines": 176
+    },
+    {
+      "file": "crates/dial-tools/src/tools/knowledge/data/query.rs",
+      "fn": "calculate",
+      "start_line": 157,
+      "lines": 176
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/subagents.rs",
+      "fn": "roster_card",
+      "start_line": 1128,
+      "lines": 176
+    },
+    {
+      "file": "crates/dial-agent/src/agent/window/prompt.rs",
+      "fn": "environment_prompt",
+      "start_line": 454,
+      "lines": 175
+    },
+    {
+      "file": "crates/dial-tools/src/setup/deps/updates.rs",
+      "fn": "python_venv",
+      "start_line": 1130,
+      "lines": 175
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/documents/mod.rs",
+      "fn": "read_streaming_impl",
+      "start_line": 180,
+      "lines": 175
+    },
+    {
+      "file": "crates/dial-storage/src/storage/snapcompact.rs",
+      "fn": "view",
+      "start_line": 715,
+      "lines": 174
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/subagent_viewer.rs",
+      "fn": "inspector_rows",
+      "start_line": 913,
+      "lines": 174
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/settings/render.rs",
+      "fn": "row_line",
+      "start_line": 668,
+      "lines": 174
+    },
+    {
+      "file": "crates/dial-tools/src/tools/vcs/gh_pr.rs",
+      "fn": "pr_create",
+      "start_line": 281,
+      "lines": 173
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/system/screen.rs",
+      "fn": "sound_view",
+      "start_line": 1599,
+      "lines": 173
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_native/fuzzy.rs",
+      "fn": "replace_text",
+      "start_line": 1660,
+      "lines": 173
+    },
+    {
+      "file": "crates/dial-llm/src/llm/responses.rs",
+      "fn": "stream_body_inner",
+      "start_line": 1508,
+      "lines": 171
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/headers.rs",
+      "fn": "lines",
+      "start_line": 169,
+      "lines": 171
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/providers.rs",
+      "fn": "compose",
+      "start_line": 1311,
+      "lines": 171
+    },
+    {
+      "file": "crates/dial-app/src/rpc/actor.rs",
+      "fn": "turn_prompt",
+      "start_line": 2381,
+      "lines": 170
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/help.rs",
+      "fn": "help_text",
+      "start_line": 172,
+      "lines": 170
+    },
+    {
+      "file": "crates/dial-llm/src/llm/responses.rs",
+      "fn": "feed_event",
+      "start_line": 1010,
+      "lines": 170
+    },
+    {
+      "file": "crates/dial-storage/src/storage/session/relocate.rs",
+      "fn": "relocate_with_record",
+      "start_line": 287,
+      "lines": 170
+    },
+    {
+      "file": "crates/dial-ui/src/ui/tool_cards.rs",
+      "fn": "diff_rows",
+      "start_line": 1274,
+      "lines": 170
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workflow/evidence.rs",
+      "fn": "summarize_locations",
+      "start_line": 766,
+      "lines": 169
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/dispatch.rs",
+      "fn": "authorize_call_from",
+      "start_line": 991,
+      "lines": 169
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/models.rs",
+      "fn": "left_column",
+      "start_line": 3352,
+      "lines": 169
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/model_settings.rs",
+      "fn": "compose",
+      "start_line": 1131,
+      "lines": 169
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/agent_browser.rs",
+      "fn": "tools",
+      "start_line": 150,
+      "lines": 169
+    },
+    {
+      "file": "crates/dial-agent/src/agent/memory/memory_controller.rs",
+      "fn": "memory_maintenance_tick",
+      "start_line": 990,
+      "lines": 168
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn_loop/admission.rs",
+      "fn": "admit_turn",
+      "start_line": 152,
+      "lines": 168
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child/turn.rs",
+      "fn": "prepare_round",
+      "start_line": 1793,
+      "lines": 168
+    },
+    {
+      "file": "crates/dial-app/src/app/overlay/run.rs",
+      "fn": "refresh_overlay",
+      "start_line": 44,
+      "lines": 168
+    },
+    {
+      "file": "crates/dial-tools/src/embedded_shell/builtins/text.rs",
+      "fn": "grep",
+      "start_line": 224,
+      "lines": 168
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app.rs",
+      "fn": "drain_project",
+      "start_line": 981,
+      "lines": 168
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app/collab.rs",
+      "fn": "route_locked",
+      "start_line": 3718,
+      "lines": 168
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/checks.rs",
+      "fn": "start_background_check",
+      "start_line": 1268,
+      "lines": 167
+    },
+    {
+      "file": "crates/dial-app/src/rpc/actor.rs",
+      "fn": "run_shell",
+      "start_line": 2668,
+      "lines": 167
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/git_guard.rs",
+      "fn": "lex",
+      "start_line": 95,
+      "lines": 167
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn_loop/continuation.rs",
+      "fn": "verify_turn_candidate",
+      "start_line": 133,
+      "lines": 166
+    },
+    {
+      "file": "crates/dial-tools/src/tools/integrations/mcp/oauth.rs",
+      "fn": "login",
+      "start_line": 205,
+      "lines": 166
+    },
+    {
+      "file": "crates/dial-ui/src/ui/theme.rs",
+      "fn": "symbol",
+      "start_line": 1517,
+      "lines": 166
+    },
+    {
+      "file": "xtask/src/testing.rs",
+      "fn": "run_builds",
+      "start_line": 856,
+      "lines": 166
+    },
+    {
+      "file": "crates/dial-agent/src/agent/modes/advisor.rs",
+      "fn": "coach_completion",
+      "start_line": 499,
+      "lines": 165
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/waiting.rs",
+      "fn": "wait_for_background_event",
+      "start_line": 85,
+      "lines": 165
+    },
+    {
+      "file": "crates/dial-agent/src/learn/training/improve.rs",
+      "fn": "screen_weights",
+      "start_line": 1533,
+      "lines": 165
+    },
+    {
+      "file": "crates/dial-app/src/app/improve_view.rs",
+      "fn": "improve_summary",
+      "start_line": 197,
+      "lines": 165
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/turn_report.rs",
+      "fn": "outcome",
+      "start_line": 47,
+      "lines": 165
+    },
+    {
+      "file": "crates/dial-llm/src/llm/mod.rs",
+      "fn": "http_error",
+      "start_line": 1664,
+      "lines": 165
+    },
+    {
+      "file": "crates/dial-llm/src/config/tools/bash_interceptor.rs",
+      "fn": "default_rules",
+      "start_line": 56,
+      "lines": 165
+    },
+    {
+      "file": "crates/dial-app/src/app/drive.rs",
+      "fn": "drive",
+      "start_line": 23,
+      "lines": 164
+    },
+    {
+      "file": "crates/dial-tools/src/setup/deps/updates.rs",
+      "fn": "python_tool",
+      "start_line": 963,
+      "lines": 164
+    },
+    {
+      "file": "crates/dial-ui/src/ui/composer/render.rs",
+      "fn": "choice_rows",
+      "start_line": 949,
+      "lines": 164
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/dependency_dispatch.rs",
+      "fn": "read_options",
+      "start_line": 78,
+      "lines": 163
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/subagents/launch.rs",
+      "fn": "run",
+      "start_line": 39,
+      "lines": 163
+    },
+    {
+      "file": "crates/dial-agent/src/agent/behavior/failure_guidance/launch.rs",
+      "fn": "shell_launch_recovery",
+      "start_line": 238,
+      "lines": 163
+    },
+    {
+      "file": "crates/dial-agent/src/learn/training/worker.rs",
+      "fn": "train",
+      "start_line": 708,
+      "lines": 163
+    },
+    {
+      "file": "crates/dial-core/src/runtime/schema.rs",
+      "fn": "check_at",
+      "start_line": 86,
+      "lines": 163
+    },
+    {
+      "file": "crates/dial-ui/src/ui/markdown.rs",
+      "fn": "highlight",
+      "start_line": 157,
+      "lines": 163
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/settings/render.rs",
+      "fn": "footer",
+      "start_line": 843,
+      "lines": 163
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/git/mod.rs",
+      "fn": "key",
+      "start_line": 412,
+      "lines": 163
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/changeset.rs",
+      "fn": "build_turn_changeset",
+      "start_line": 247,
+      "lines": 162
+    },
+    {
+      "file": "crates/dial-app/src/rpc/models.rs",
+      "fn": "set_role_model_for_scan",
+      "start_line": 581,
+      "lines": 162
+    },
+    {
+      "file": "crates/dial-ui/src/ui/theme.rs",
+      "fn": "parse_theme",
+      "start_line": 1066,
+      "lines": 162
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app/collab.rs",
+      "fn": "reconcile_delegation_journals",
+      "start_line": 1899,
+      "lines": 162
+    },
+    {
+      "file": "crates/dial-agent/src/agent/memory/memory_controller.rs",
+      "fn": "selected_memory_command",
+      "start_line": 702,
+      "lines": 161
+    },
+    {
+      "file": "crates/dial-llm/src/config/selection.rs",
+      "fn": "changes",
+      "start_line": 42,
+      "lines": 161
+    },
+    {
+      "file": "crates/dial-agent/src/stats/mod.rs",
+      "fn": "render_text",
+      "start_line": 1495,
+      "lines": 160
+    },
+    {
+      "file": "crates/dial-agent/src/agent/modes/cleanse/checkers.rs",
+      "fn": "javascript",
+      "start_line": 704,
+      "lines": 160
+    },
+    {
+      "file": "crates/dial-llm/src/llm/bedrock.rs",
+      "fn": "exchange",
+      "start_line": 965,
+      "lines": 160
+    },
+    {
+      "file": "crates/dial-llm/src/llm/mod.rs",
+      "fn": "chat_stream_at_controlled",
+      "start_line": 933,
+      "lines": 160
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/palette.rs",
+      "fn": "handle",
+      "start_line": 755,
+      "lines": 160
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app/collab.rs",
+      "fn": "reset",
+      "start_line": 2968,
+      "lines": 160
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app/collab.rs",
+      "fn": "observe_reply",
+      "start_line": 4383,
+      "lines": 160
+    },
+    {
+      "file": "crates/dial-agent/src/agent/safety/rules.rs",
+      "fn": "parse_rule",
+      "start_line": 1698,
+      "lines": 158
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/subagents.rs",
+      "fn": "run_job",
+      "start_line": 367,
+      "lines": 158
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child.rs",
+      "fn": "settle_child_exploration",
+      "start_line": 1447,
+      "lines": 158
+    },
+    {
+      "file": "crates/dial-agent/src/agent/base/accessors.rs",
+      "fn": "catalog_owners",
+      "start_line": 877,
+      "lines": 158
+    },
+    {
+      "file": "crates/dial-tools/src/tools/code/navigation.rs",
+      "fn": "find_result",
+      "start_line": 1405,
+      "lines": 158
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/system/screen.rs",
+      "fn": "format_timeline",
+      "start_line": 783,
+      "lines": 158
+    },
+    {
+      "file": "crates/dial-agent/src/steering.rs",
+      "fn": "automatic_with",
+      "start_line": 154,
+      "lines": 157
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/subagents.rs",
+      "fn": "render",
+      "start_line": 987,
+      "lines": 157
+    },
+    {
+      "file": "crates/dial-computer/src/computer/desktop/win32/input.rs",
+      "fn": "pointer",
+      "start_line": 485,
+      "lines": 157
+    },
+    {
+      "file": "crates/dial-tools/src/tools/code/lsp/mod.rs",
+      "fn": "run_cached",
+      "start_line": 1601,
+      "lines": 157
+    },
+    {
+      "file": "crates/dial-agent/src/commit/agentic/tools.rs",
+      "fn": "tool_schemas",
+      "start_line": 99,
+      "lines": 156
+    },
+    {
+      "file": "crates/dial-agent/src/commit/agentic/mod.rs",
+      "fn": "run_with",
+      "start_line": 158,
+      "lines": 156
+    },
+    {
+      "file": "crates/dial-app/src/app/panel.rs",
+      "fn": "panel_rows_window",
+      "start_line": 40,
+      "lines": 156
+    },
+    {
+      "file": "crates/dial-app/src/rpc/models.rs",
+      "fn": "chat_rows",
+      "start_line": 187,
+      "lines": 156
+    },
+    {
+      "file": "crates/dial-git-panel/src/git_panel/ai.rs",
+      "fn": "ai_stage_in",
+      "start_line": 74,
+      "lines": 156
+    },
+    {
+      "file": "crates/dial-ui/src/ui/questions.rs",
+      "fn": "framed_with_roles",
+      "start_line": 903,
+      "lines": 156
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/checks.rs",
+      "fn": "non_run_completion_blockers",
+      "start_line": 2201,
+      "lines": 155
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/lifecycle.rs",
+      "fn": "with_terminal",
+      "start_line": 40,
+      "lines": 155
+    },
+    {
+      "file": "crates/dial-tools/src/tools/integrations/ssh/url.rs",
+      "fn": "parse",
+      "start_line": 61,
+      "lines": 155
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/providers.rs",
+      "fn": "menu_key",
+      "start_line": 844,
+      "lines": 155
+    },
+    {
+      "file": "crates/dial-tools/src/setup/deps/source_build.rs",
+      "fn": "plan",
+      "start_line": 159,
+      "lines": 154
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/image_weights.rs",
+      "fn": "execute",
+      "start_line": 166,
+      "lines": 154
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/types.rs",
+      "fn": "tools",
+      "start_line": 1786,
+      "lines": 154
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/checks/masking.rs",
+      "fn": "walk",
+      "start_line": 342,
+      "lines": 153
+    },
+    {
+      "file": "crates/dial-app/src/app/shell/busy.rs",
+      "fn": "live_command",
+      "start_line": 185,
+      "lines": 153
+    },
+    {
+      "file": "crates/dial-storage/src/storage/memory_backend/mod.rs",
+      "fn": "execute_tool",
+      "start_line": 1212,
+      "lines": 153
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/child.rs",
+      "fn": "rollover_child",
+      "start_line": 1294,
+      "lines": 152
+    },
+    {
+      "file": "crates/dial-tools/src/tools/net/image_gen.rs",
+      "fn": "generate",
+      "start_line": 1094,
+      "lines": 152
+    },
+    {
+      "file": "crates/dial-tools/src/tools/edit/edit_transaction/windows.rs",
+      "fn": "commit",
+      "start_line": 314,
+      "lines": 152
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/subagent_viewer.rs",
+      "fn": "key",
+      "start_line": 650,
+      "lines": 152
+    },
+    {
+      "file": "crates/dial-ui/src/ui/overlay/improve.rs",
+      "fn": "body",
+      "start_line": 293,
+      "lines": 152
+    },
+    {
+      "file": "crates/dial-agent/src/agent/verify/reviewworkflow.rs",
+      "fn": "snapshot",
+      "start_line": 204,
+      "lines": 151
+    },
+    {
+      "file": "crates/dial-agent/src/agent/window/identity.rs",
+      "fn": "format_identity_context",
+      "start_line": 68,
+      "lines": 151
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workflow/investigation.rs",
+      "fn": "execute",
+      "start_line": 768,
+      "lines": 151
+    },
+    {
+      "file": "crates/dial-agent/src/learn/training/improve.rs",
+      "fn": "evaluate_candidate",
+      "start_line": 362,
+      "lines": 151
+    },
+    {
+      "file": "crates/dial-tools/src/tools/knowledge/codebase.rs",
+      "fn": "render_architecture",
+      "start_line": 289,
+      "lines": 151
+    },
+    {
+      "file": "crates/dial-tools/src/tools/fs/binary.rs",
+      "fn": "identify",
+      "start_line": 46,
+      "lines": 151
+    },
+    {
+      "file": "crates/dial-tools/src/tools/exec/sandbox/linux.rs",
+      "fn": "new",
+      "start_line": 34,
+      "lines": 151
+    },
+    {
+      "file": "crates/dial-tools/src/tools/knowledge/codebase/architecture.rs",
+      "fn": "save_architecture",
+      "start_line": 921,
+      "lines": 151
+    },
+    {
+      "file": "crates/dial-tools/src/tools/net/image_gen/selected.rs",
+      "fn": "resolve_current",
+      "start_line": 109,
+      "lines": 151
+    },
+    {
+      "file": "apps/cli/src/print_client.rs",
+      "fn": "run",
+      "start_line": 24,
+      "lines": 151
+    },
+    {
+      "file": "apps/desktop/src-tauri/src/app_runner/installed/ssh_setup.rs",
+      "fn": "ssh_setup",
+      "start_line": 579,
+      "lines": 151
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workflow/evidence.rs",
+      "fn": "project_request",
+      "start_line": 88,
+      "lines": 150
+    },
+    {
+      "file": "crates/dial-agent/src/agent/workers/live_tasks.rs",
+      "fn": "model_summary_view",
+      "start_line": 2655,
+      "lines": 150
+    },
+    {
+      "file": "crates/dial-agent/src/agent/run/turn/round/prepare.rs",
+      "fn": "prepare_batch",
+      "start_line": 5,
+      "lines": 150
+    },
+    {
+      "file": "crates/dial-tools/src/voice/capture.rs",
+      "fn": "start",
+      "start_line": 519,
+      "lines": 150
+    }
+  ],
+  "crate_deps": {
+    "crates/dial-agent": [
+      "dial-computer",
+      "dial-core",
+      "dial-llm",
+      "dial-storage",
+      "dial-tools"
+    ],
+    "crates/dial-app": [
+      "dial-agent",
+      "dial-build-info",
+      "dial-computer",
+      "dial-core",
+      "dial-llm",
+      "dial-protocol",
+      "dial-storage",
+      "dial-tools",
+      "dial-ui"
+    ],
+    "crates/dial-build-info": [],
+    "crates/dial-client": [
+      "dial-protocol"
+    ],
+    "crates/dial-commands": [
+      "dial-protocol"
+    ],
+    "crates/dial-computer": [
+      "dial-core",
+      "dial-llm",
+      "dial-tools"
+    ],
+    "crates/dial-config": [],
+    "crates/dial-core": [
+      "dial-local-ipc",
+      "dial-protocol",
+      "dial-redact"
+    ],
+    "crates/dial-daemon": [
+      "dial-config",
+      "dial-protocol"
+    ],
+    "crates/dial-desktop-companion": [
+      "dial-protocol"
+    ],
+    "crates/dial-git-panel": [
+      "dial-agent",
+      "dial-core",
+      "dial-llm",
+      "dial-tools"
+    ],
+    "crates/dial-hashline": [],
+    "crates/dial-json-repair": [],
+    "crates/dial-llm": [
+      "dial-core",
+      "dial-json-repair",
+      "dial-tool-calls"
+    ],
+    "crates/dial-local-ipc": [],
+    "crates/dial-protocol": [],
+    "crates/dial-redact": [],
+    "crates/dial-storage": [
+      "dial-core",
+      "dial-llm",
+      "dial-redact"
+    ],
+    "crates/dial-tool-calls": [
+      "dial-json-repair"
+    ],
+    "crates/dial-tools": [
+      "dial-core",
+      "dial-hashline",
+      "dial-llm",
+      "dial-storage"
+    ],
+    "crates/dial-ui": [
+      "dial-agent",
+      "dial-commands",
+      "dial-core",
+      "dial-git-panel",
+      "dial-llm",
+      "dial-protocol",
+      "dial-storage",
+      "dial-tools"
+    ],
+    "apps/cli": [
+      "dial-agent",
+      "dial-app",
+      "dial-build-info",
+      "dial-client",
+      "dial-computer",
+      "dial-config",
+      "dial-core",
+      "dial-daemon",
+      "dial-llm",
+      "dial-protocol",
+      "dial-storage",
+      "dial-tools",
+      "dial-ui"
+    ],
+    "apps/desktop/src-tauri": [
+      "dial-client",
+      "dial-core",
+      "dial-desktop-companion"
+    ],
+    "xtask": [
+      "dial-commands",
+      "dial-protocol"
+    ]
+  }
+}

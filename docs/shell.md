@@ -17,11 +17,22 @@ By default, commands run with stdin at EOF and stdout/stderr captured, without a
 
 Commands are placed in a dedicated process group. The tool combines stdout and stderr, streams output while running, and bounds retained output while preserving diagnostic lines. The configured timeout defaults to 300 seconds; a positive `timeout` argument requests a shorter duration, capped by the configured limit. A timeout of zero in configuration disables the deadline. Long-lived services should be started with the managed background tool rather than detached from foreground Bash.
 
+Stopping a command and cleaning up after it are reported separately: if Dial cannot establish that external processes stopped, it reports uncertain effects rather than assuming nothing ran.
+
+With default settings and managed jobs available, a `check:true` shell call that omits both
+`timeout` and `background` can move to a managed job after 30 seconds. That handoff isn't
+a passing check. A configured positive `shell.auto_background_secs` takes precedence.
+
 If the volume is full when opening an output artifact, the shell can still start with bounded
 in-memory capture (foreground head/tail or background ring). Dial flags the artifact failure,
 reports retained and omitted bytes on output reads, and preserves the process status separately.
 An output delivery error does **not** mean the command did not run. Other artifact open errors
 still prevent launch. This fallback cannot help if scratch files or job state cannot be created.
+
+Foreground output links say `partial` if capture stopped before EOF or the artifact omitted
+bytes. `complete` describes the output, not whether the command succeeded. For successful
+exit-zero commands whose full output is shown inline, Dial can omit the generated link while
+keeping the artifact reference in the structured result. Failed commands keep their links.
 
 For downloads, set a deadline in the transfer itself (for example, `curl --max-time 120`),
 especially for background jobs: timing out a job wait does not stop the transfer. Check the partial
@@ -38,6 +49,30 @@ instead of hard-coding `/tmp`. A failed foreground command that reports a recogn
 read-only write error at `/tmp` may get this suggestion. It does not identify the cause of the
 denial or change sandbox access, exit status, or the captured output. Do not retry a denied command
 unchanged; adapt it to the sandbox or explain the limitation.
+
+### Following a command
+
+Use `data.execution_id` to connect a shell launch to its receipts across foreground-to-job
+handoff, output reads and waits. Reusing a job name starts a different execution. The ID is
+not a control handle. Keep using the job name and the returned `next_cursor` for incremental reads.
+
+For recognized diagnostics, completed pipe receipts can include `data.output_index`. It counts
+signals and samples the first six one-based **raw** line numbers per kind. Use them with the
+complete output artifact, not the folded preview. `partial` marks interrupted capture, skipped
+binary or overlong lines, or output beyond 100,000 lines. These hints and parsed test totals
+never determine exit status. A failed command can also suggest checking the project's test
+wrapper, package scripts or Python environment. Dial doesn't run those suggestions automatically.
+
+A plain job wait can return early on a possible Cargo lock or input prompt without consuming
+output. Inspect the job before responding. Use `until_exit: true` to skip these early returns.
+Desktop keeps the first recognized error visible on a collapsed failed command; open the
+source link to jump to its line or expand the command for the receipt.
+
+Coordinated sessions and workers can share simple, identical foreground checks on the same
+Git source snapshot and working directory. A shared result is labeled and never counts as local
+verification. Repeat the command to launch locally. Explicit `check: true`, pipelines, custom
+launch options and unrecognized invocations aren't shared. A source match does not guarantee
+identical environments or ignored files.
 
 ## Exit status and inspection results
 
@@ -86,7 +121,7 @@ System Bash enriches missing-command diagnostics for known Python, pip and Node 
 builtin lookup in the failing command's current PATH/cwd; it never runs a candidate to probe it.
 Availability is not compatibility. Existing operator missing-command handlers and ERR traps are
 preserved. Bash 3 uses a conservative simple-command fallback, so conditional failures and complex
-syntax can omit the hint. Embedded, in-process and PowerShell backends do not invent host-PATH
+syntax can omit the hint. Embedded and PowerShell backends do not invent host-PATH
 evidence for their results. Recovery guidance uses supplied availability instead of probing again;
 when no evidence is present, alternatives should be checked together once after correcting the cause.
 
@@ -95,6 +130,28 @@ rather than guessing secrets from variable names. Unknown inherited variables an
 bearing URL values are excluded. MCP operator-configured `env` entries are applied separately
 as explicit grants; do not place credentials there unless the server is trusted to receive them.
 This environment filtering does not turn an approved unsandboxed command into a sandbox.
+
+## Changed files and long scripts
+
+A finished foreground command lists what it added or changed in its working directory: the size of
+each new file, the number of entries in each new directory, and the directory's own files whose
+content was rewritten. Up to two small text files also show their first three lines as one quoted
+string (at most 160 characters), so a separate `cat` is often unnecessary. Dial never previews files
+that look private by name, are readable only by their owner, contain a recognized credential, or are
+binary, linked or larger than 64 KiB. A check lists only new files, without previews, so repeated
+results stay comparable.
+None of this counts as a check.
+
+For a single interpreter reading a quoted heredoc of 1,000–65,536 bytes (`python3 - <<'EOF'`),
+Dial can save the script under `.tmp/scripts/` and show the command that runs the file. A small
+fix then needs an edit, not the whole script again. Python reruns preserve `-u` and `-B` flags.
+An edited copy is never overwritten, and the newest 32 are kept. For a failed foreground Python
+heredoc, even a short one, Dial can show the missing source line for the innermost `<stdin>`
+traceback frame. Scripts with recognized credentials are neither saved nor used for that hint.
+
+A passed `check:true` command of 200 bytes or more is saved for the turn as `saved-check-N` when
+`verify` is available, unless it used its own `cwd` or `session`. Rerun it with
+`verify {"targets":["saved-check-N"]}`. It is never run automatically.
 
 ## Interactive programs
 
@@ -117,7 +174,6 @@ Set `shell.backend` in Settings (Tools tab) or in `config.toml`:
 - `auto` (default): Dial's built-in shell on every OS, regardless of installed system shells. Without the `embedded-shell` build feature, it falls back to system Bash, then PowerShell on Windows. System Bash discovery uses `/bin/bash` on Unix; on Windows, Git for Windows' `bash.exe` from `%ProgramFiles%\Git\bin`, `%ProgramFiles(x86)%\Git\bin`, `%LOCALAPPDATA%\Programs\Git\bin`, or PATH. A Git installation is recognized by its `cmd\git.exe` beside `bin\bash.exe`, so WSL's `bash.exe` launcher is never used.
 - `system`: bash only. On Windows this means Git Bash; it fails with an actionable message when no bash is found.
 - `embedded`: Dial's built-in shell. It needs no system bash, so it works on minimal systems and containers.
-- `inprocess`: the same built-in shell, run on a thread inside the Dial process instead of a child process. It is allowed **only when `sandbox.mode = "off"`**: with `dev` or `strict` (or any other mode) the `bash` tool refuses with an error and runs nothing; it never falls back to another shell. A build without `embedded-shell` reports a clear error. See "In-process shell" below.
 - `powershell`: Windows only. Runs commands in Windows PowerShell. Elsewhere it fails with a clear message.
 
 The active shell is shown in the start-up banner (the `shell` row), for example `bash (C:\Program Files\Git\bin\bash.exe)`, `built-in shell`, or `PowerShell`.
@@ -161,16 +217,6 @@ Commands Dial runs (`bash`, the built-in shell and background shell jobs) set `C
 - A `--target-dir` flag on a Cargo command still wins, because Cargo applies it after the environment.
 - Copied workers (`isolation = "copy"`) run in their own root, so they get their own directory under that copy.
 - The setting applies only to commands Dial starts. It does not change your global environment or shell profile.
-
-## In-process shell
-
-`shell.backend = "inprocess"` runs foreground `bash` commands without a host child process, so there is no isolation between the shell's builtins and Dial. That is why it needs `sandbox.mode = "off"` and fails closed otherwise. Working directory, the secret-scrubbed environment (`is_secret_env`), `TMPDIR`, output capture limits, artifacts, the `timeout` argument and cancellation behave as in the other backends. The banner shows `in-process shell (sandbox off only)`.
-
-Differences and limits:
-
-- Timeout and interrupt abort the script at its next `await` (every external command, pipe or `sleep`) and attempt to kill the external commands the run started, found by a per-run `DIAL_INPROCESS_RUN` marker in the command environment. Unix kills the marked process groups (found with `ps`); Windows terminates every process started during the run whose environment block holds the marker (read through a Toolhelp snapshot and the process parameters), which also reaches descendants that inherited it. Discovery and cleanup share a 500 ms deadline and 1 MiB output budget, in addition to bounded executor kill/reap overhead and the shell's separate 500 ms shutdown grace. A command that calls `setsid` or clears its environment escapes the kill. Discovery/cleanup failure is reported as uncertain effects rather than proof that all processes stopped; repeated termination and Drop reuse the settled cleanup result.
-- A builtin loop that never yields (for example `while :; do :; done`) cannot be interrupted from outside its thread. Dial reports the timeout, abandons the thread and notes it in the output with unknown effects; the thread keeps using CPU until Dial exits. Shell-thread completion and external-process cleanup are independent facts. Use `system` or `embedded` when a hard kill matters.
-- In-process execution has no automatic background handoff. Explicit `async`/`background` requests use the child-process built-in shell instead, where the automatic-background threshold applies regardless of `timeout` (a shorter timeout still kills the command). Named `session`s also use the child-process shell, subject to their restrictions below.
 
 ## Named embedded sessions
 
@@ -246,6 +292,9 @@ the copy, in which case `/undo` leaves files that `bash` changed as they are:
   added to the turn's checkpoint with their earlier content: changed and deleted files are restored
   by `/undo`, created files are removed. They appear in the turn's changed files and in
   `/review files`, attributed to `shell`.
+- The command's own step shows what changed while it ran: the terminal names a single file or
+  counts several, and Dial Desktop lists each one. Desktop's Changes panel is updated right away
+  instead of when the turn ends.
 - The copy is discarded when the next turn starts.
 
 Not covered: files matched by `.gitignore`, dependency and build directories (`target`,

@@ -387,12 +387,36 @@ the text was never stored.
 
 #### Launch-time dependencies
 
-A `tasks[]` start can order its entries with `after`, a map from a 0-based entry index to up to
-eight earlier indexes: `{"tasks":[…scout…,…fix…,…review…],"after":{"1":[0],"2":[0,1]}}`. Every
-entry in such a batch is a collaborating worker. Each one publishes its final result as
-`task-N/result` when it finishes as `done`; a dependent entry waits for those drafts, receives them
-in its first request, and is cancelled as `incomplete` if a prerequisite fails. Entries without
-dependencies start at once. `after` is not available for pools, `inputs`, resume or contracts.
+Use `agent` with `action:"start"` and `after` to run a bounded pipeline without polling
+or relaying results between workers. `after` maps a zero-based `tasks[]` index to up to eight
+distinct earlier indexes. Here the two scouts run as capacity permits, then the reviewer
+receives both results in its first request:
+
+```json
+{
+  "action": "start",
+  "tasks": [
+    {"name":"parser", "agent":"scout", "task":"Find the parser entry points."},
+    {"name":"coverage", "agent":"scout", "task":"Find parser test fixtures."},
+    {"name":"review", "agent":"reviewer", "task":"Identify gaps using both reports."}
+  ],
+  "after": {"2":[0,1]}
+}
+```
+
+Every entry is a collaborating worker. At most 32 collaboration tasks can be queued at once;
+waiting entries don't occupy execution slots. `after` is not available for pools, `inputs`,
+resume or contracts. Normal validation, approvals and isolation apply. Only use
+`acceptance_checks` on steps that run those checks in isolation. A configured step requires
+controller acceptance at completion; an unchecked advisory report is never verification.
+
+Live status includes `step.index`, `step.name` and `step.requires` (such as `task-1/result`).
+One of each step's eight output names, `result`, is reserved for the controller. Only a
+successful completion releases dependents. `step.output` records the final `ref` and pinned
+`inputs` (such as `task-1/result@1`); oversized results use a truncated preview and an artifact
+reference when available. A failed, cancelled or incomplete prerequisite leaves dependents
+`incomplete` without launching them. Unrelated branches can still finish. The receipts describe
+that run, not a guarantee that the workspace is still unchanged.
 
 ### Team board
 

@@ -551,6 +551,6 @@ Portable rules may declare `astCondition` (one pattern or a bounded list) and an
 `astLanguage`. Structural matching inspects finalized source-bearing tool arguments before effects,
 including native editor replacement and insertion fragments. It does not parse incomplete streamed
 JSON or claim to lint the complete prospective file. File scopes use the editor's native target
-parser, including sloppy-editor paths and rename destinations. On a judged `question` rule,
+parser, including rename destinations. On a judged `question` rule,
 `astCondition` only prefilters which tool calls are judged. Invalid grammar and matching-budget
 failures stop the proposed execution. See [Stream rules](stream-rules.md) for the full rule format.

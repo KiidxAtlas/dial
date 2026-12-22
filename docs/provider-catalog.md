@@ -2,21 +2,50 @@
 
 In Desktop, **Settings → Providers & accounts → Connected providers** lists signed-in accounts and saved catalog API keys. **Manage** selects the matching provider without changing credentials. Use **Test connection** in an open project to check access. CLI providers and custom endpoints have separate sections.
 
-Dial bundles the provider registry and model pricing/capability cards in `crates/dial-llm/src/llm/catalog/` (`providers.json` and `models.json`). This is Dial's own data, maintained in place: edit the JSON files directly and keep them valid. Each file's `source` header identifies the bundle. Third-party attribution for the catalog data is in `THIRD_PARTY_NOTICES` at the repository root.
+Dial bundles the provider registry and model pricing/capability cards in `crates/dial-llm/src/llm/auth_state/catalog/` (`providers.json` and `models.json`). Each file's `source` header identifies the bundle. Third-party attribution for the catalog data is in `THIRD_PARTY_NOTICES` at the repository root.
 
 `catalog::provider_endpoint` resolves known provider IDs to base URL, credential environment variable, and wire protocol. Selecting a bundled provider (for example `together` or `fireworks`) therefore needs only its own API key in the environment, without a local `[providers.*]` endpoint stanza. Credentials remain bound to the provider's configured origin; Dial does not forward a provider key to a different host.
 
 The bundled model catalog exposes `known_context_window` and `model_capabilities` for inference budgeting and thinking configuration. Runtime discovery/provider metadata takes precedence over the bundled card. List prices are estimates, not invoices; missing usage or unpriced cards remain unknown. A provider-reported cost takes precedence over calculated list pricing where available, and subscriptions are not reported as API invoices.
 
 A Claude model released after the build you run does not need a `models.json` edit to get thinking
-and effort controls. When `/models` (or any discovery) lists Anthropic models, Dial saves what each
-row declares under `capabilities.thinking.types` (adaptive or budget thinking) and
-`capabilities.effort` (the supported levels). For a model the bundle does not describe, Dial uses
-that saved declaration to turn thinking on by default, to offer `/effort`, `--effort` and role
-thinking levels, and to
-show the level in the status line. Only capabilities reported as `{"supported": true}` count.
-Request rules that only the bundle records, such as sampling restrictions, still need a bundle
-update.
+and effort controls. Dial saves supported thinking types and effort levels from Anthropic
+discovery for the exact route. A nonempty reported level list supersedes catalog levels;
+an incompatible mode never inherits the card's default effort or wire names. Explicit
+profiles still lead. The model list uses the same limit and media resolver as request
+preparation. An internal fallback budget is not advertised as a known model limit.
+
+## Updating model cards without replacing Dial
+
+An operator can distribute **signed local snapshots** independently of the application.
+Set `DIAL_MODEL_CARDS` to an absolute regular file path and `DIAL_MODEL_CARDS_PUBLIC_KEY`
+to standard base64 of a dedicated, trusted 32-byte raw Ed25519 public key in the engine's
+launch environment. Pin the key separately, not from the update itself. Restart the engine
+after replacing the file. Provider refresh only refreshes live listings, not this snapshot.
+No network fetch or default signing authority is configured.
+
+The file is the 64-byte detached Ed25519 signature followed by the exact UTF-8 JSON bytes
+it signs (4 MiB total maximum). Example payload, with `expires` in Unix seconds:
+
+```json
+{"schema":"dial-model-cards-v1","expires":1893456000,"models":{"openai":[{"id":"example-new-model","c":128000,"o":8192,"r":1,"t":"effort","e":["low","high"],"f":["no-sampling"]}]}}
+```
+
+To publish locally with OpenSSL 3 and an existing dedicated signing key outside the
+workspace, write the payload to `cards.json` and run in a private staging directory:
+
+```sh
+openssl pkeyutl -sign -rawin -inkey "$SIGNING_KEY_PATH" -in cards.json -out cards.sig &&
+cat cards.sig cards.json > cards.signed
+```
+
+Distribute only `cards.signed`. Use short expirations: expiration is checked on first
+catalog use in each process; an older still-valid snapshot can be replayed. Each row is
+a **complete replacement** or addition by exact ID under an existing catalog provider,
+using `models.json` fields except `w`. Keep any required sampling facts and prices when
+replacing a row. Cards cannot configure endpoints, credentials, headers or protocols.
+The bundled catalog remains available if verification, expiry or validation fails;
+discovery reports the rejection. Unset `DIAL_MODEL_CARDS` and restart to revert.
 
 ## Model purpose and selection
 
@@ -264,6 +293,8 @@ In Desktop, open **Settings → Local models → Inference engines**. Search by 
 
 **Download in Desktop:** Open **Settings → Local models → Language models**, leave the format filter on **All**, search for `Glimmer` or `Muse Inference`, and click **Download**. Dial asks separately before installing the runtime (0.1.0rc5 with managed Python 3.12) and pulling Glimmer 1.5 text weights (16–18 GB). Already-installed components are skipped. The pull changes the Muse CLI’s default model, not the current Dial conversation.
 
+If an older Dial reports `Revision Not Found` for Glimmer 1.5, update Dial and retry **Download**. Dial supplies a corrected snapshot to Muse for this pull only. Existing complete exports remain usable without downloading them again.
+
 Choose Glimmer in the on-device picker. Leave the engine on **Automatic** or select **Muse Inference** for this model. Dial starts the selected export on loopback when needed. Muse is not a loader for GGUF or MLX. Managed downloads support Apple silicon on macOS 26.2+ and Linux x86_64 with NVIDIA CUDA. You can point `DIAL_MUSE_INFERENCE` at an existing executable.
 
 **External server:** For other platforms, including Windows clients or AMD Linux servers, use a supported host and follow [Meta’s installation instructions](https://github.com/meta-models/muse-inference#quickstart), including the ROCm steps for AMD.
@@ -368,10 +399,10 @@ stop and cancellation controls remain active; data-integrity locks are not disab
 The [Omni decision server](model-routing.md#unified-decision-role) runs separately: start
 `llama-server` in the foreground with idle sleep enabled. Dial does not manage its lifetime.
 
-Idle chats keep resident main and role models loaded between turns, so the next turn starts
-without reloading the weights. Once the turn and its child agents finish, they unload them only
-when training, verification or other queued work requests compute; the next turn then reloads the
-model. Browsing Models, Model Roles or Compute does not unload resident models. `/model restart`
+Idle chats keep Dial-managed main and role models loaded for short follow-ups. Once the turn
+and its child agents finish, [timed eviction](model-downloads.md#keeping-installed-chat-models-ready)
+(default 120 seconds per server) or queued work requesting compute can release them.
+The next request reloads its model. Browsing Models, Model Roles or Compute does not unload resident models. `/model restart`
 and explicit compute actions can release a model; verification and evaluation also yield for coding requests.
 If training does not acknowledge a pause within two seconds, Dial terminates its subprocess and
 resumes from its last committed step later. A checkpoint is committed at every step, so only an
@@ -581,12 +612,14 @@ Use any OpenAI-compatible server instead of the local MLX model (LM Studio, Olla
 ## Model request facts
 
 A row's optional `f` list records request rules the provider documents for that exact model.
-Dial applies them only to the matching record (Anthropic Messages rows today); a missing fact keeps
-the generic request.
+Dial applies them only to the matching record; a missing fact keeps the generic request. Sampling is
+the exception for Claude: a Claude model with no record, or without `sampling`, gets no sampling
+controls, because newer Claude models reject them and can be discovered before their record ships.
 
 | Fact | Meaning |
 |---|---|
-| `no-sampling` | `temperature`, `top_p` and `top_k` are rejected, so they are never sent. |
+| `sampling` | Sampling controls are accepted when the thinking mode permits them. Claude models need this fact. |
+| `no-sampling` | `temperature`, `top_p` and `top_k` are rejected, so they are never sent. Applies to any provider's record. |
 | `thinking-always-on` | `thinking: {type: "disabled"}` is rejected; thinking off omits `thinking` and uses `low` effort unless an effort is set. |
 | `thinking-off-between-tools` | Disabled thinking is rejected; thinking off sends `{type: "between_tools"}` and caps effort at `high`. |
 | `thinking-off-up-to-high` | Disabled thinking is accepted only at effort `high` or below, so thinking off caps effort at `high`. |
@@ -604,7 +637,7 @@ When no live row is cached, Dial resolves bundled metadata by the selected endpo
 Some upstream cards publish a maximum output (`o`) greater than their reported context (`c`). To list every affected provider and exact model ID, with both values, run this from the repository root:
 
 ```sh
-jq -r '.models | to_entries[] | .key as $provider | .value[] | select(.c > 0 and .o > .c) | [$provider, .id, .c, .o] | @tsv' crates/dial-llm/src/llm/catalog/models.json
+jq -r '.models | to_entries[] | .key as $provider | .value[] | select(.c > 0 and .o > .c) | [$provider, .id, .c, .o] | @tsv' crates/dial-llm/src/llm/auth_state/catalog/models.json
 ```
 
 Treat these rows as review candidates, not automatic corrections: check whether the provider reports an input-only limit or a combined window before changing either value.

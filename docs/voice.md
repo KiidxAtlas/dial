@@ -19,6 +19,7 @@ Use **Read aloud** on a message to synthesize it again, or **Stop reading** duri
 
 - In `/settings` → **Voice** → **Spoken replies**, turn on `voice.tts.auto_speak` to hear each final agent answer. It is off by default and independent of microphone input. Answers longer than `voice.tts.auto_speak_max_chars` are cut short.
 - Press the speech key, Esc, or send a new prompt to stop a read-out in progress. Starting microphone capture stops playback so it is not transcribed as your speech.
+- In a connected Desktop chat, use the microphone beside Send to start or end voice mode. The adjacent speaker turns spoken replies on or off for this chat without starting the microphone. Both controls stay visible when off.
 - In Desktop chat, the TTS speaker icon appears to the left of an agent message when it is queued to be read aloud. Silent replies do not get the icon.
 - **Read aloud** on a Desktop reply and automatic playback skip the controller’s failed-check diagnostic when it accompanies a copy of the reply. The diagnostic stays visible in chat.
 - In Desktop, go to **Settings → Health & setup → Local voice** and click **Download and use** to select Kokoro-82M. Dial downloads and verifies about 130 MB, then tests synthesis before switching speech output. No Python, terminal, or API key is needed. This English voice runs offline after setup; microphone recognition is separate. An already-open hands-free session keeps its original voice settings until restarted.
@@ -30,6 +31,7 @@ Use **Read aloud** on a message to synthesize it again, or **Stop reading** duri
 - Automatic Piper installation supports macOS on Apple Silicon and Intel, glibc Linux on arm64 and x64, and Windows on x64. Where Dial cannot install Piper automatically, you can use an existing compatible Piper program or choose another speech program.
   Windows uses its built-in WAV player. On Linux, playback needs an existing system audio player such as `paplay`, `aplay`, `pw-play`, or `ffplay`.
 - `voice.tts.backend` picks the program: `auto` (first installed), `say` (built into macOS), `piper`, `kokoro`, `espeak` (espeak-ng), or `openai`. To switch away from Kokoro, choose a different **Speech program** in `/settings` → **Voice**.
+- Dial plays 250 ms of silence before the first clip after playback has been idle for a second, so Bluetooth outputs don't cut off the first words. Set `voice.tts.lead_in_ms` to change it (up to 1000), or to `0` to turn it off. Custom players receive the silence as a separate WAV file first.
 - The `tts` tool uses the same backend.
 - A missing program is reported as an error; nothing is claimed as spoken when it was not.
 
@@ -43,6 +45,11 @@ Kokoro uses the Apache-2.0 [hexgrad Kokoro-82M](https://huggingface.co/hexgrad/K
 - On macOS, terminals that send `√` instead of an Alt key event are supported too: Dial treats that key as Option+V while `Alt+V` is bound to speech input. This reserves typed `√` for the shortcut (even when speech recognition is off); bracketed paste still inserts it literally. Remapping away from `Alt+V` disables this fallback. Other layouts can use `F9` or remap in `/hotkeys`.
 - `voice.stt.backend` picks the recognition program: `auto`, `openai`, `whisper-cpp` (whisper-cli), or `mlx-whisper`.
 - `voice.stt.input_device` (**Microphone**) records from a named microphone, matched exactly or by a unique part of the name System Settings → Sound → Input shows; empty uses the system default. An unknown name fails with the list of available microphones.
+- `voice.stt.input_volume` (**Input volume**, 10–200%, default 100) scales what the microphone delivers before anything else hears it. It does not change the system input level.
+- `voice.stt.input_sensitivity` (**Input sensitivity**, 0–100%, default 50) sets how loud sound must be to count as speech. 0 needs four times the usual level and 100 a quarter of it. It never makes Dial more likely to mistake its own playback for you.
+- `voice.stt.noise_suppression` (**Noise suppression**, off by default) removes steady background noise on this computer (RNNoise) before speech detection and transcription, adding about 11 ms. It runs after playback echo is removed, and does not apply to wake-phrase standby.
+- These three also apply to dictation. An open voice session uses changes the next time its microphone opens. Screen replay's own microphone recording uses only the input volume.
+- Desktop **Settings → Voice → Test microphone** shows the level, the current speech threshold as a line, and whether speech is detected, using the settings above. It records and sends nothing, and closes when you stop it, leave the page or after two minutes.
 - The detector measures background sound during the first 300 ms and uses it to set a speech threshold. Both dictation and live voice ignore broadband noise such as hiss when deciding whether speech has started or ended. Short sounds below `voice.stt.min_speech_ms` are not sent for recognition.
 - Live microphone capture accepts quieter speech when the neural detector confirms it. This does not lower the threshold for talking over playback.
 - For live microphone previews and recognition, Dial boosts speech that passes the neural check by up to 4× toward a 10% peak. This does not change system gain or the input meter.
@@ -141,8 +148,8 @@ Use **+** next to the sidebar’s Companion row or the Companion header picker t
 
 ### Dial Live in main chat
 
-In an idle Desktop chat with a vision model, an empty queue and the mic off, click
-**Live** next to Attach files in the composer toolbar. Select a mode, then **Choose source** (where supported)
+In an idle Desktop chat with a vision model, an empty queue and the mic off, open
+the composer's **+** menu and choose **Share a screen…**. Select a mode, then **Choose source** (where supported)
 or **Share main display** (macOS snapshots). Click the compact Live status bar or its thumbnail to expand or shrink the preview. **Stop Live** stays beside the sharing status. A typed
 send attaches a fresh screenshot alongside your draft attachments. Suggested targets
 appear inside the preview, not on the desktop. The picker’s optional local Omni
@@ -524,6 +531,7 @@ Protocol clients (not the TUI) run hands-free sessions over the RPC control chan
   a preview into a prompt: only the final transcript goes through wake routing.
 - `live_identity` replaces `identity_context` for subsequent turns from the session microphone, including queued utterances that have not started a turn. Pass `{"identity_context":null}` to clear it. It does not restart capture or change a turn already admitted. Clients can check `ready.methods` for support.
 - `live_mute` takes `muted`, `microphone`, or both. `muted` silences spoken replies and stops one being read; the microphone keeps listening. In a Desktop chat or Companion conversation, `muted` changes the session's speaker switch even without an active microphone session. `microphone: false` closes the session microphone (already queued turns remain; trailing speech still needs completion); `microphone: true` reopens it. The response reports `muted` and `listening`.
+- `mic_test` (`action`: `start`, `read` or `stop`) checks the configured microphone without a session. Each reply has `listening`, `source`, `level` and `threshold` (RMS, 0 to 1), `speech` and `problem`. Poll `read` a few times a second: the microphone closes 3 seconds after the last read, after 2 minutes, or when voice input takes it. Refused while voice mode holds the microphone or capture is paused; not available over ACP.
 - `live_stop` ends the session: it closes the microphone, discards speech not yet sent, and stops queued or playing audio. It does not abort a turn that has already started or stop any delegated sessions. `abort` stops the running turn and its audio but leaves the session microphone open.
 - `live_speak` (`text`) reads `text` aloud, with the session's voice when one is active or the configured `voice.tts` voice otherwise, replacing any reply being read; it works outside a live session and while replies are muted, because the user asked for it. Without `text` it stops reading. Playback is bracketed by `live_speech` events like a spoken reply, and the session microphone stays open while it plays.
 - `live_listen` records one complete thought (needs `voice.stt.enabled` and local turn detection), returns the `transcript`, and runs it as a turn. `abort` cancels the recording. It is for clients that start sessions without `listen`.
@@ -562,7 +570,8 @@ An empty transcript or a recognition failure for one utterance starts nothing an
 Paste or capture an image in Companion, or attach one in the main composer, then speak instead of pressing Send. The image stays visible while listening and leaves the tray only when Dial accepts it with a spoken prompt. Stopping before acceptance or getting no transcript leaves it attached. If the engine is too old, Dial keeps the images and asks you to update the engine.
 
 The model can use `speech` with `action: "speak"` (internally `tts`) only in a user-facing
-Desktop chat or the Companion conversation with the speaker icon to the right of the mic on.
+Desktop chat or the Companion conversation with spoken replies on (**Read replies aloud** in the chat composer’s **+** menu,
+or the speaker icon in Companion).
 This applies to typed and spoken turns, whether the mic is open or closed. With the speaker off,
 the tool is not offered. Delegated Companion jobs, subagents and background sessions never get it.
 Each update queues without waiting for playback, is limited to 200 characters, and is accepted at

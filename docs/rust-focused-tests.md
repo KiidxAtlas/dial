@@ -45,6 +45,18 @@ generated tests, and ambiguous lib/bin ownership can produce incomplete or zero-
 Zero-test execution is classified as unverified. Run the broader package/workspace suite to close
 these coverage limits; focused green checks do not establish full feature correctness.
 
+## Which tests to run when
+
+- While working: the changed module (`make test-module CRATE=dial-llm MOD=llm::resilience::retry`)
+  or `make check-affected`. Incremental builds are on by default.
+- Before a release or a wide refactor: `make test-nextest` for the whole workspace. It leaves four
+  cores free and does not retry a flaky test.
+
+Delete a test when another one fails for the same defect, or when it only restates a default or
+exact wording that no program reads. Before deleting it, break the code it covers and check that a
+remaining test fails. Keep tests for permissions, sandboxing, data loss, old sessions, cancellation,
+wire formats and past regressions.
+
 ## Migrating a suite without losing regressions
 
 Keep cases beside their owner so the filters above still select them. Use one table per
@@ -60,7 +72,7 @@ semantics or platform gates differ. Never merge away a name used by a behavior m
 - **Scenarios:** use the existing integration fixtures. For denied writes check approval
   events, the filesystem and the model's follow-up, not just the final answer.
 
-Run `make test-module CRATE=dial-llm MOD=llm::catalog` or the affected native test file
+Run `make test-module CRATE=dial-llm MOD=llm::auth_state::catalog` or the affected native test file
 first. `cargo xtask test-logic --only rust` broadens to the Rust workspace; `web`, `python`
 and `contracts` select the other sections. Use `make test-logic` for all four, then
 `make test-behavior` for platform scenarios and `make test-builds` for build checks.

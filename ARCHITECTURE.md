@@ -5,32 +5,41 @@ worker for MLX inference and LoRA training, plus optional operator-installed Pyt
 
 ## Workspace layout
 
-The repository is one Cargo workspace. The root package `dial` holds only the binary, a facade
-library (`src/lib.rs`) and the integration tests (`tests/`). The binary separates process startup
-(`src/main.rs`), argument declarations (`src/args.rs`), configuration overlays (`src/overlay.rs`),
-launch routing (`src/dispatch.rs`), chat launch (`src/chat.rs`) and command handlers (`src/cmd/`).
-Every other member lives under `crates/`. The facade re-exports each crate's modules under their historical
-paths (`pub use dial_agent::{agent, …}`), so `dial::<module>` keeps resolving for the binary, tests
-and external callers.
+The repository is one Cargo workspace. The main CLI package lives at `apps/cli` (package `dial`),
+holding the binary, a facade library (`src/lib.rs`) and the integration tests (`tests/`). The binary
+separates process startup (`src/main.rs`), argument declarations (`src/args.rs`), configuration
+overlays (`src/overlay.rs`), launch routing (`src/dispatch.rs`), chat launch (`src/chat.rs`) and
+command handlers (`src/cmd/`). Desktop lives at `apps/desktop` (`apps/desktop/src-tauri` for the
+Tauri Rust host and `apps/desktop/src` for the Vue frontend), and workspace automation/codegen lives
+in `xtask/`. Every library crate lives under `crates/`. The facade re-exports engine modules under
+their historical paths (`pub use dial_agent::{agent, …}`), so `dial::<module>` keeps resolving for
+the binary, tests and external callers.
 
-Crates are listed lowest layer first. A crate may depend only on earlier, lower-numbered layers
-in this table (see Dependency boundaries).
+Crates are listed lowest layer first, matching `CRATE_LAYERS` in
+`tests/integration/architecture.rs`. A crate may depend only on earlier, lower-numbered layers in
+this table (see Dependency boundaries).
 
 | Layer | Crate | Modules and contents |
 |---|---|---|
 | — | `dial-json-repair`, `dial-redact`, `dial-tool-calls`, `dial-hashline` | Standalone libraries published to crates.io (JSON repair, secret redaction, text tool-call parsing and dialects, hashline reads and patches). They depend on no engine crate (`dial-tool-calls` uses `dial-json-repair`); engine crates consume them and keep their historical module paths as re-exports |
-| 0 | `dial-protocol` | Plain-data wire vocabulary shared by engine and clients; depends on no other workspace crate |
-| 1 | `dial-local-ipc` | Native local IPC and trusted-path primitives; `dial-core` uses its Unix and Windows filesystem helpers |
-| 2 | `dial-build-info` | `build_info`: revision, dirty state and build epoch (`build.rs` emits them) |
-| 3 | `dial-core` | `platform`, `runtime` (shared result bodies, execution facts, cancellation, stream journal, schemas, arguments), `output`, `workspace_copy`; root helpers `hex`, `install_tls_provider`, `flush_stdout_on_exit` |
-| 4 | `dial-llm` | `config` (types, defaults, settings declarations, layered views, validation, paths), `llm` (provider clients, acquisition, streaming, tool-call repair), `url`; `build.rs` builds the Apple Foundation Models helper |
-| 5 | `dial-storage` | `storage`: sessions, checkpoints, memory, project understanding, skills, settings outside the workspace |
-| 6 | `dial-tools` | `tools` (model-callable tools, grouped below), `setup`, `security`, `voice`, `embedded_shell`, `browser_relay` |
-| 7 | `dial-computer` | `computer`: desktop capture and input; `build.rs` sets the desktop cfg and builds the macOS capture helper |
-| 8 | `dial-agent` | `agent` (agent loop, grouped below), `learn`, `judgment`, `adaptive`, `steering`, `weights`, `reliability`, `telemetry`, `stats`, `extensions`, `commit`, `pack` |
-| 9 | `dial-ui` | `ui` (terminal interface: composer, transcript, overlays, themes), `git_panel`; bundled palettes live in `crates/dial-ui/themes/` |
-| 10 | `dial-app` | `app` (application wiring, with private slash-command handlers in `app/commands/`), `cli` (subcommands, flags, plain-text tables), `benchmark`, `repl`, `rpc`, `acp`, `schedule`, `changelog`, `collab` |
-| 11 | `dial-client` | Rust stdio client for `dial rpc` (launch, negotiation, correlation, disconnect accounting); its only workspace dependency is `dial-protocol` |
+| 0 | `dial-protocol` | Plain-data wire vocabulary shared by engine and clients (`methods`, `events`, `errors`, `capabilities`, `commands`, `transcript`, `version`); depends on no other workspace crate |
+| 1 | `dial-commands` | Headless command registry and discovery metadata shared by TUI, RPC, `dial-client` and `@kiidxatlas/dial-protocol` codegen; depends only on `dial-protocol` |
+| 2 | `dial-local-ipc` | Native local IPC and trusted-path primitives; `dial-core` uses its Unix and Windows filesystem helpers |
+| 3 | `dial-build-info` | `build_info`: revision, dirty state and build epoch (`build.rs` emits them) |
+| 4 | `dial-core` | `platform`, `runtime` (shared result bodies, execution facts, evidence envelope, cancellation, stream journal, schemas, arguments), `output`, `workspace_copy`, `text`, `units`, `credentials`, `prose`, `build_identity` |
+| 5 | `dial-config` | Core Dial configuration types with zero HTTP/AWS/LLM runtime dependencies (`daemon`, `plugins`) |
+| 6 | `dial-daemon` | Headless local daemon (`diald` / `dial serve`) coordination primitives (`hub`, `lifecycle`, `pools`, `server`) |
+| 7 | `dial-llm` | `config` (settings types, defaults, schema declarations, layered views, validation, paths), `llm` (provider clients, acquisition, streaming, tool-call repair, identity), `url`, `page_policy`; `build.rs` builds the Apple Foundation Models helper |
+| 8 | `dial-storage` | `storage`: sessions, checkpoints, artifacts, memory, project understanding, skills, settings outside the workspace |
+| 9 | `dial-tools` | `tools` (model-callable tools, grouped below), `setup`, `security`, `voice`, `embedded_shell`, `browser_relay` |
+| 10 | `dial-computer` | `computer`: desktop capture and input; `build.rs` sets the desktop cfg and builds the macOS capture helper |
+| 11 | `dial-agent` | `agent` (agent loop, grouped below), `learn` (runtime parts only: compute leases, Python worker, adapter profiles, verified records), `judgment`, `adaptive`, `steering`, `weights`, `reliability`, `telemetry`, `stats`, `extensions`, `commit`, `pack` |
+| 12 | `dial-training` | Self-training: curriculum, dataset harvesting, evaluation gate, harness and adapter candidates, background improvement cycle. It depends on `dial-agent`; the agent never depends on it |
+| 13 | `dial-git-panel` | Headless Git status, diff, hunk staging, revert and commit service shared by TUI, RPC and Desktop |
+| 14 | `dial-ui` | `ui` (terminal interface: composer, transcript, overlays, themes); bundled palettes live in `crates/dial-ui/themes/` |
+| 15 | `dial-app` | `app` (application wiring, with private slash-command handlers in `app/commands/`), `cli` (subcommands, flags, plain-text tables), `benchmark`, `repl`, `rpc`, `acp`, `schedule`, `changelog`, `checks`, `peer_board`, `policy_history`, `release`, `rewind`, `side` |
+| 16 | `dial-client` | Rust stdio client for `dial rpc` (launch, negotiation, correlation, disconnect accounting); its only workspace dependency is `dial-protocol` |
+| 17 | `dial-desktop-companion` | Companion's persistent working state and cross-platform screenshot capture (`mind`, `capture`); depends only on `dial-protocol` |
 
 The root `build.rs` only declares rerun inputs; per-crate build scripts own their own outputs.
 
@@ -46,7 +55,7 @@ The root `build.rs` only declares rerun inputs; per-crate build scripts own thei
   portable facade. Edit transaction backends similarly live in
   `dial-tools/src/tools/edit/edit_transaction/{unix,windows}.rs`.
 - Slash-command handlers belong to the interactive application in `dial-app/src/app/commands/`.
-  Binary-only subcommands remain in root `src/cmd/`; reusable CLI helpers remain in `dial-app/src/cli/`.
+  Binary-only subcommands remain in `apps/cli/src/cmd/`; reusable CLI helpers remain in `dial-app/src/cli/`.
 - Use ordinary `mod` declarations. Reserve `#[path]` for deliberate platform selection where
   the on-disk platform grouping is clearer than duplicating the API hierarchy; do not use it to
   conceal unfinished moves. Tests stay with the logical owner and move with it.
@@ -111,12 +120,13 @@ Enforced by `tests/integration/architecture.rs`.
 
 - **Crate layers.** `CRATE_LAYERS` lists the workspace crates lowest first (the standalone
   `dial-json-repair`, `dial-redact`, `dial-tool-calls` and `dial-hashline`, then `dial-protocol`,
-  `dial-local-ipc`, `dial-build-info`, `dial-core`, `dial-llm`, `dial-storage`, `dial-tools`,
-  `dial-computer`, `dial-agent`, `dial-ui`, `dial-app`, `dial-client`). `crates_depend_only_on_lower_layers`
+  `dial-commands`, `dial-local-ipc`, `dial-build-info`, `dial-core`, `dial-config`, `dial-daemon`,
+  `dial-llm`, `dial-storage`, `dial-tools`, `dial-computer`, `dial-agent`, `dial-training`, `dial-git-panel`,
+  `dial-ui`, `dial-app`, `dial-client`, `dial-desktop-companion`). `crates_depend_only_on_lower_layers`
   requires every workspace-crate dependency of a crate, including dev-dependencies, to appear
   earlier in that list. An unlisted crate is a violation, so a new crate is placed in the order
-  deliberately. `dial-client` sits last so no engine crate can depend on it; it shares only
-  the `dial-protocol` wire vocabulary with the engine.
+  deliberately. `dial-client` and `dial-desktop-companion` sit after `dial-app` so no engine crate
+  can depend on them; each shares only the `dial-protocol` wire vocabulary with the engine.
   `crate_manifests_are_checked_against_the_layer_order` tests that check against fixture manifests.
   `workspace_crates_and_layer_registry_agree` additionally rejects missing, duplicate or unregistered
   crates and crates not selected by `workspace.members`.
@@ -240,7 +250,7 @@ connection) are part of the protocol contract; `dial-client` reports them rather
   with each controller. Native preparation can overlap; transactional commits retain the shared
   workspace lock. Recorded-call analysis invokes that planner without executing tools.
 - Tool execution always passes through schemas, approvals, workspace confinement and the
-  checkpoint observer: schema validation (`crates/dial-agent/src/agent/verify/repair.rs`, `call_form_error`) precedes approval
+  checkpoint observer: schema validation (`crates/dial-agent/src/agent/verify/repair_cycle/repair.rs`, `call_form_error`) precedes approval
   (`crates/dial-agent/src/agent/run/dispatch.rs`, `dispatch_inner` → `crates/dial-agent/src/agent/safety/approval.rs`), and confinement and checkpointing
   run in `crates/dial-tools/src/tools/mod.rs` and `crates/dial-tools/src/tools/exec/sandbox.rs`.
 - Shell confinement is platform-owned: macOS retains `sandbox-exec`; Linux/WSL2 uses
@@ -254,18 +264,18 @@ connection) are part of the protocol contract; `dial-client` reports them rather
   fallback, and approvals never grant one; the only unsandboxed mode is an explicit operator
   opt-out (`Workspace::without_sandbox`), a separate trust mode rather than an approval. MLX remains
   macOS/Apple Silicon only; Linux/WSL2 uses hosted or OpenAI-compatible providers.
-- Every completed live edit turn, including text-only completion, surfaces a bounded checkpoint diff; shell and approval-requiring extension calls are tracked as uncheckpointed and require staged/unstaged Git review (`crates/dial-agent/src/agent/mod.rs`, `crates/dial-storage/src/storage/checkpoint.rs`).
+- Every completed live edit turn, including text-only completion, surfaces a bounded checkpoint diff; shell and approval-requiring extension calls are tracked as uncheckpointed and require staged/unstaged Git review (`crates/dial-agent/src/agent/mod.rs`, `crates/dial-storage/src/storage/lifecycle/checkpoint.rs`).
 - Failed focused checks remain named repair obligations and are re-run alongside checks selected from new changed files; project-aware mappings use Python, Rust, Go and JavaScript test metadata (`crates/dial-agent/src/agent/verify/verification.rs`, `crates/dial-agent/src/agent/mod.rs`).
 - Finalization is reentered after stop-hook continuations, so later edits cannot bypass focused verification. Repairs and hooks share the original turn budget and retain separate bounded retry counts. Rejected completion reports keep a clearly labeled candidate work summary alongside the actual failure, blocker or interruption.
 - A learned adapter is used only after it passes the evaluation gate; admission and rollback
-  invalidate task routes (`crates/dial-agent/src/learn/gate.rs`, `crates/dial-agent/src/learn/profiles.rs`).
+  invalidate task routes (`crates/dial-training/src/gate.rs`, `crates/dial-agent/src/learn/runtime/profiles.rs`).
 - Weight candidates are likelihood-screened on validation targets before rollout evaluation;
   screening can reject, never admit. Exact rank-concatenated adapter mixtures and closed-form
   steering adapters use the same admission, integrity checks and warm-start path as trained LoRA.
 - Reasoning is retained only on the final harvested assistant target; training and scoring use
   one template renderer and target mask. Verified live-task examples are advisory user-message
   context, excluded from hermetic evaluation and stripped of historical argument values.
-- Training yields compute to foreground coding at a step boundary (`crates/dial-agent/src/learn/compute.rs`).
+- Training yields compute to foreground coding at a step boundary (`crates/dial-agent/src/learn/runtime/compute.rs`).
 - Dial-owned MLX-LM decoding is constrained only inside tool-call spans of the supported
   parser formats (`json_tools`, `gemma4`, `function_gemma`, `glm47`, `mistral`; see
   `runtimes/python/dial_tool_grammar.py`); it never alters free text or thinking, falls back to
@@ -306,25 +316,25 @@ Lib tests report timings with `RUSTC_BOOTSTRAP=1 target/debug/deps/<crate>-<hash
 
 ## Runtime ownership
 
-- `crates/dial-agent/src/agent/run/engine.rs` drives foreground and worker iterations. Role adapters own preparation, permissions and persistence; shared execution/recovery policy has one owner.
+- `crates/dial-agent/src/agent/run/turn/step.rs` is the one agent loop. It owns phase order and every decision about a refused, truncated, malformed or empty reply. A worker is an `Agent` with a `Grant` (`workers/child/run.rs`) that runs the same turn: the grant limits its tools, and its owner answers approvals through the worker's `Ui`. `run/engine.rs` holds the recovery and execution-guard state it drives.
 - `crates/dial-agent/src/agent/modes/lifecycle.rs` records dispatched tool evidence for the parent's goal mode; workers keep their assignment policy in the worker adapter.
 - `crates/dial-core/src/runtime/execution.rs` defines terminal status, effect certainty and committed paths. Tool payload and display text never authorize or reconstruct those facts. The shared tool boundary retains uncertainty through nested error handling, including a transaction whose rollback could not settle every path.
 - `crates/dial-core/src/runtime/evidence.rs` owns bounded versioned evidence, source snapshots, coverage and explicit uncertain clock metadata. `dial-storage::storage::artifact` retains authenticated manifests/representations under the existing lifecycle; pack, relocation and GC expand bounded manifest dependencies. `dial-tools::tools::knowledge::evidence` owns authorized capture/freshness and retained inspection/comparison/refinement. Media readers and approved monitor matches retain citations. These payloads never change execution authority, approvals, wake eligibility or verification credit.
 - `crates/dial-core/src/runtime/cancellation.rs` separates session termination, turn interruption, inference/read/background scopes and mutation commitment. Atomic commits settle before interruption is reported; uncertain effects never imply rollback.
 - `crates/dial-core/src/runtime/stream_journal.rs` appends incremental runtime observations before publication. A body updates its observable state only after the journal accepts the change; write failure stops both callback publication and polling-visible changes. Session recovery overlays newer frames only on their active branch, marks open bodies interrupted, and never projects partial tool arguments as executable calls. Final snapshots live in the main journal. Session relocation, deletion and archiving handle both files.
 - `crates/dial-agent/src/agent/run/dispatch.rs` publishes shared-call completion and timing by call ID as each worker finishes; role adapters retain original-order provider conversation settlement.
-- `crates/dial-ui/src/ui/input/pump.rs` owns terminal reads. `crates/dial-ui/src/ui/term/output.rs` owns bounded FIFO output and control-sequence ordering. Frame admission is nonblocking; terminal diff/history state commits only on acceptance, and handoffs drain before ownership changes.
-- `crates/dial-app/src/app/shell/frame_pacing.rs` owns adaptive repaint cadence and bounded stall diagnostics. `crates/dial-ui/src/ui/transcript.rs` owns budgeted retirement, released render caches, replay and grapheme-safe reveal; presentation never dispatches partial tool arguments.
-- `crates/dial-app/src/app/side.rs` owns tools-free side requests over immutable turn context. `crates/dial-storage/src/storage/side_thread.rs` owns private thread history and live-prefix checkpoints; recovering a pending answer marks it interrupted, never reissues inference. Explicit promotion forks saved ancestry into a full sibling without changing the main branch.
+- `crates/dial-ui/src/ui/widgets/input/pump.rs` owns terminal reads. `crates/dial-ui/src/ui/terminal/term/output.rs` owns bounded FIFO output and control-sequence ordering. Frame admission is nonblocking; terminal diff/history state commits only on acceptance, and handoffs drain before ownership changes.
+- `crates/dial-app/src/app/shell/views/frame_pacing.rs` owns adaptive repaint cadence and bounded stall diagnostics. `crates/dial-ui/src/ui/views/transcript.rs` owns budgeted retirement, released render caches, replay and grapheme-safe reveal; presentation never dispatches partial tool arguments.
+- `crates/dial-app/src/app/side.rs` owns tools-free side requests over immutable turn context. `crates/dial-storage/src/storage/content/side_thread.rs` owns private thread history and live-prefix checkpoints; recovering a pending answer marks it interrupted, never reissues inference. Explicit promotion forks saved ancestry into a full sibling without changing the main branch.
 - `crates/dial-agent/src/agent/workers/live_tasks/pool.rs` owns in-memory bounded pool queues and retained logical slots. Each item keeps its own launch context; incompatible configuration invalidates reuse. Worker settings in `live_tasks/control.rs` are revisioned per worker and applied only at request boundaries.
 - `crates/dial-app/src/app/restore.rs` restores the parent conversation before eligible interrupted workers through the ordinary validated resume path. Startup acquires the live control handle before a foreground turn; worker projection correlates job IDs with their current runtime-node incarnation.
-- `crates/dial-llm/src/llm/identity.rs` owns scoped declarative identity selectors. Loop detection, Devin payload selection and Cloud Code Claude labeling retain their distinct prior matching semantics; a family fact for one axis is not authority for another.
+- `crates/dial-llm/src/llm/model_meta/identity.rs` owns scoped declarative identity selectors. Loop detection, Devin payload selection and Cloud Code Claude labeling retain their distinct prior matching semantics; a family fact for one axis is not authority for another.
 - `crates/dial-llm/src/config/schema.rs` owns shared settings metadata. Defaults come from `Config::default`; model-dependent output bounds use the selected profile. UI and CLI consume the same declaration. Cross-field and provider constraints remain in configuration validation.
 - `dial-storage::storage::snapcompact` owns bounded, versioned layer sources and linked retrieval. `agent::compact::snapcompact` owns native rasterization and colored compositing; its `views` module applies route billing and request-only retirement. The public `memory` session action routes to the internal `session_search` owner in parent and child dispatch. Overlay-only workers do not gain raw journal access. Exact recovery uses retained sources, never inversion of blended pixels; canonical journal messages are not retired.
-- `crates/dial-llm/src/config/selection.rs` owns model-selection setting changes shared by setup and interactive controllers. Preparation validates the explicit candidate before selection is published; presentation never reconstructs configuration precedence.
+- `crates/dial-llm/src/config/model_sections/selection.rs` owns model-selection setting changes shared by setup and interactive controllers. Preparation validates the explicit candidate before selection is published; presentation never reconstructs configuration precedence.
 - Embedding setup uses the same model-selection writer as other role pickers. Switching to a
   local role clears stale remote endpoint/auth fields without clearing explicit embedding overrides.
-- `crates/dial-llm/src/llm/download.rs` owns inference acquisition and quantization planning. The `crates/dial-agent/src/learn/download.rs` re-export preserves the earlier Rust import path, not learning ownership. Callers supply cancellation and progress; cached discovery does not fetch weights.
+- `crates/dial-llm/src/llm/model_meta/download.rs` owns inference acquisition and quantization planning. Callers supply cancellation and progress; cached discovery does not fetch weights.
 - `crates/dial-core/src/platform/atomic.rs` owns publication mechanics with distinct private-state, workspace-replacement and mode-preserving policies. Ownership/link checks and platform durability constraints are not interchangeable.
 - Configuration owns its own types, defaults and persistence (`crates/dial-llm/src/config/settings_store.rs`, `crates/dial-llm/src/config/paths.rs`, and the per-domain modules under `crates/dial-llm/src/config/`). Feature modules consume configuration; configuration never imports agent, tools, storage or app code.
   The schema also owns paired-setting relationships. Named domain groups assemble the registry;
