@@ -649,6 +649,8 @@ pub struct Model {
     /// Merged telemetry from the latest turn/step (decode tok/s, prompt cache hits), retained
     /// briefly after `model_progress` clears so local users can see speed and cache efficiency.
     pub last_inference: Option<ModelProgress>,
+    /// Output tokens reported since the latest prompt, across every model call that answered it.
+    pub turn_output_tokens: Option<u64>,
     /// Hands-free voice mode.
     pub voice: Voice,
     /// Whether the engine reads saved sessions without opening them (`session_messages`).
@@ -1321,6 +1323,7 @@ impl Model {
                     self.compacting = false;
                     self.background_compacting = false;
                     self.last_inference = None;
+                    self.turn_output_tokens = None;
                 }
                 match &command {
                     Command::Steer { text, .. } => {
@@ -2328,6 +2331,10 @@ impl Model {
                 "usage" if self.reports_running_turn(event) => {
                     let prompt_tokens = event.body["prompt_tokens"].as_u64();
                     let output_tokens = event.body["output_tokens"].as_u64();
+                    if let Some(output) = output_tokens {
+                        let total = self.turn_output_tokens.unwrap_or(0);
+                        self.turn_output_tokens = Some(total.saturating_add(output));
+                    }
                     let seconds = event.body["seconds"].as_f64();
                     let rate = |key: &str| {
                         event.body[key]
@@ -2433,6 +2440,7 @@ impl Model {
                     self.current_model = None;
                     self.model_progress = None;
                     self.last_inference = None;
+                    self.turn_output_tokens = None;
                     self.reset_history_pages();
                     if self.spoken_replies_supported {
                         follow.push(Command::LiveMute(!self.spoken_replies()));

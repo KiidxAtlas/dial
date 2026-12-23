@@ -76,6 +76,10 @@ test(`${browserName}: failed turns offer Retry, never Regenerate or Stats on dis
   const final = transcript.locator('.k-assistant').filter({ hasText: 'Complete answer' });
   await final.getByRole('button', { name: 'Regenerate answer' }).waitFor();
   assert.equal(await transcript.getByRole('button', { name: /Retry/ }).count(), 0);
+  await page.evaluate(() => window.__preview.patch({ turnOutputTokens: 1840,
+    lastInference: { phase: 'generating', tokensPerSecond: 42, rateSource: 'request' } }));
+  await final.getByText('42 tok/s · 1,840 output tokens', { exact: true }).waitFor();
+  assert.equal(await transcript.locator('.inference').count(), 1);
   const guards = await page.evaluate(async () => {
     const { snapshot, engine } = await import('/src/bridge.ts');
     const { regenerateBlocker, regenerateLast } = await import('/src/sessionActions.ts');

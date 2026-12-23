@@ -17,6 +17,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- Desktop: the latest answer shows its speed and the output tokens for the whole request again,
+  including replies started by finished background work.
 - Desktop: notifications always appear in the top middle of the window.
 - Desktop: scrolling up shows one round arrow button, centred above the prompt box, and animated
   backgrounds keep moving while you read.

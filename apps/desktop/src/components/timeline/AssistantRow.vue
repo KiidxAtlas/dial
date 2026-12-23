@@ -20,6 +20,7 @@ const props = defineProps<{
   root: string;
   preview: boolean;
   inference?: OpenSnapshot['lastInference'];
+  outputTokens?: number | null;
   entry: Extract<Entry, { kind: "assistant" }>;
   earlierCopy: boolean;
   /** The find occurrence in this row, if the current one is here. */
@@ -60,7 +61,7 @@ const voiceLabel = computed(() => props.reading ? 'Reading aloud' : props.entry.
 /** "Regenerate" on the last answer: why not, or `""` when it can. */
 const regenerateNote = computed(() => regenerateBlocker(props.snapshot()));
 const lastInferenceLabel = computed(() =>
-  formatLastInference(props.inference),
+  formatLastInference(props.inference, props.outputTokens),
 );
 </script>
 

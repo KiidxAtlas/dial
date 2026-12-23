@@ -409,6 +409,8 @@ export interface Snapshot {
   extensionProgress?: { revision: number; phase: string } | null;
   runtimeProgress?: { id: number; phase: string } | null;
   lastInference?: ModelProgress | null;
+  /** Output tokens reported since the latest prompt, across all of its model calls. */
+  turnOutputTokens?: number | null;
   canSend: boolean;
   sessions: Session[];
   entries: Entry[];

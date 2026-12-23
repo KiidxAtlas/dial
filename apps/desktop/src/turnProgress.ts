@@ -59,7 +59,7 @@ export function formatElapsed(seconds?: number): string {
 
 /** Preserve the compact footer while explaining its measurement on demand. */
 export function inferenceHint(p: ModelProgress | null | undefined): string {
-  const label = 'Last request · Total includes prompt and output tokens';
+  const label = 'Speed of the last model call · Output tokens for the whole request';
   if (p?.phase !== 'generating') return label;
   const timing = (name: string, ms?: number | null) => ms != null && Number.isFinite(ms) && ms >= 0
     ? `${name} ${ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)}s`}` : '';
@@ -71,15 +71,11 @@ export function inferenceHint(p: ModelProgress | null | undefined): string {
     p.requestSecs != null && timing('request', p.requestSecs * 1000)].filter(Boolean).join(' · ');
 }
 
-/** The final request, not cumulative usage across tool calls. */
-export function formatLastInference(p: ModelProgress | null | undefined): string {
-  if (p?.phase !== 'generating') return '';
-  const { promptTokens, outputTokens } = p;
-  const total = promptTokens != null && outputTokens != null && promptTokens >= 0 && outputTokens >= 0
-    ? promptTokens + outputTokens : null;
-  const count = total != null && Number.isSafeInteger(total)
-    ? `${total.toLocaleString()} ${total === 1 ? 'token' : 'tokens'}` : '';
-  return [formatTps(p.tokensPerSecond), count].filter(Boolean).join(' · ');
+/** The final call's speed, then every output token since the prompt, tool calls included. */
+export function formatLastInference(p: ModelProgress | null | undefined, outputTokens?: number | null): string {
+  const count = outputTokens != null && outputTokens > 0 && Number.isSafeInteger(outputTokens)
+    ? `${outputTokens.toLocaleString()} output ${outputTokens === 1 ? 'token' : 'tokens'}` : '';
+  return [p?.phase === 'generating' && formatTps(p.tokensPerSecond), count].filter(Boolean).join(' · ');
 }
 
 /** Present the latest evidence, without assuming a slow first token means the model is loading. */

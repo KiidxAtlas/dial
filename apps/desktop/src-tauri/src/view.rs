@@ -1049,6 +1049,7 @@ pub struct Snapshot {
     pub extension_progress: Option<crate::model::ExtensionProgress>,
     pub runtime_progress: Option<crate::model::RuntimeProgress>,
     pub last_inference: Option<crate::model::ModelProgress>,
+    pub turn_output_tokens: Option<u64>,
     pub loading_local_model: Option<String>,
     pub local_load_failure: Option<crate::tabs::LocalLoadFailure>,
     pub can_send: bool,
@@ -1278,6 +1279,7 @@ impl Snapshot {
             extension_progress: model.extension_progress.clone(),
             runtime_progress: model.runtime_progress.clone(),
             last_inference: model.last_inference,
+            turn_output_tokens: model.turn_output_tokens,
             loading_local_model: None,
             local_load_failure: None,
             can_send: model.can_send(),
@@ -1619,6 +1621,7 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
         extension_progress,
         runtime_progress,
         last_inference,
+        turn_output_tokens,
         loading_local_model,
         local_load_failure,
         can_send,
@@ -1673,6 +1676,7 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
     field!(extension_progress, "extensionProgress");
     field!(runtime_progress, "runtimeProgress");
     field!(last_inference, "lastInference");
+    field!(turn_output_tokens, "turnOutputTokens");
     field!(loading_local_model, "loadingLocalModel");
     field!(local_load_failure, "localLoadFailure");
     field!(can_send, "canSend");

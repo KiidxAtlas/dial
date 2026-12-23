@@ -1014,6 +1014,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
             :card-scope="cardScope(index, entry.text)"
             :preview="snap.showThinking !== false"
             :inference="index === lastAnswer ? snap.lastInference : undefined"
+            :output-tokens="index === lastAnswer ? snap.turnOutputTokens : undefined"
             :entry="entry"
             :earlier-copy="copies.has(index) && highlighted !== index"
             :match="current?.entry === index ? current : undefined"

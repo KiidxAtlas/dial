@@ -377,12 +377,15 @@ fn cloud_usage_and_cached_usage_populate_last_inference_for_cache_badge() {
         "read_tokens":8500, "write_tokens":0
     })));
     respond(&mut model, id, "send", json!({}));
+    assert_eq!(model.turn_output_tokens, Some(200), "kept after the reply");
     let last = serde_json::to_value(model.last_inference).unwrap();
     assert_eq!(last["promptTokens"], 10000);
     assert_eq!(last["cachedTokens"], 8500);
     assert_eq!(last["outputTokens"], 200);
     assert_eq!(last["tokensPerSecond"], 50.0);
     assert_eq!(last["rateSource"], "request");
+    requested(&mut model, prompt("next", 0), 10);
+    assert_eq!(model.turn_output_tokens, None, "a new prompt starts over");
 }
 
 #[test]
@@ -405,8 +408,16 @@ fn a_turn_the_engine_started_reports_progress_and_settles_like_a_requested_one()
     assert!(model.conversation.turn_running());
     model.apply(usage(json!(41)));
     assert!(model.last_inference.is_none(), "another request's usage");
+    assert_eq!(model.turn_output_tokens, None);
     model.apply(usage(Value::Null));
     assert_eq!(model.last_inference.unwrap().output_tokens, Some(20));
+    // The total covers every model call of the request, and outlives a later attempt boundary.
+    model.apply(usage(Value::Null));
+    model.apply(event(
+        json!({"event":"model_progress","session_id":"s1","request_id":null,"progress":null}),
+    ));
+    assert!(model.last_inference.is_none());
+    assert_eq!(model.turn_output_tokens, Some(40));
 
     // Settings saved during the turn are applied once it ends.
     model.apply_pending = true;

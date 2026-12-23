@@ -138,12 +138,15 @@ test('classifies KV cache hit bands and marks active thinking steps for wrap-up 
 });
 
 
-test('last answer shows one speed and the full prompt plus output count when available', () => {
+test('last answer shows final call speed and output tokens for the whole request', () => {
   const generation = { phase: 'generating', tokensPerSecond: 50, rateSource: 'native', promptTokens: 800, outputTokens: 40, cachedTokens: 500,
     firstOutputMs: 250, loadSecs: 0.1, prefillTokensPerSecond: 400, requestTokensPerSecond: 20, requestSecs: 2 };
-  assert.equal(formatLastInference(generation), '50 tok/s · 840 tokens');
-  assert.equal(inferenceHint(generation), 'Last request · Total includes prompt and output tokens · 50 tok/s native decode · 63% cached · first output 250 ms · load 100 ms · 400 tok/s native prefill · 20 tok/s end-to-end · request 2.0s');
-  assert.equal(formatLastInference({ ...generation, tokensPerSecond: null }), '840 tokens');
+  assert.equal(formatLastInference(generation, 1840), '50 tok/s · 1,840 output tokens');
+  assert.equal(formatLastInference(generation), '50 tok/s');
+  assert.equal(formatLastInference(null, 1840), '1,840 output tokens');
+  assert.equal(formatLastInference(generation, 0), '50 tok/s');
+  assert.equal(inferenceHint(generation), 'Speed of the last model call · Output tokens for the whole request · 50 tok/s native decode · 63% cached · first output 250 ms · load 100 ms · 400 tok/s native prefill · 20 tok/s end-to-end · request 2.0s');
+  assert.equal(formatLastInference({ ...generation, tokensPerSecond: null }, 1), '1 output token');
   assert.equal(formatLastInference({ ...generation, promptTokens: null }), '50 tok/s');
   assert.equal(formatLastInference({ ...generation, phase: 'processing' }), '');
   assert.equal(formatLastInference({phase: 'generating', tokensPerSecond: 20, rateSource: 'request', requestTokensPerSecond: 20}),
