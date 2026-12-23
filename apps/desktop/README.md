@@ -62,9 +62,17 @@ fixtures as JSON and serves the real UI with a stand-in backend at
 `http://localhost:1420/` (or `/dev/ui-preview.html`). Ordinary browsers and the Browser panel
 show fixture data, not the live session; the native app window still connects to the engine.
 With Vite already running, `npm run preview:ui -- --fixtures` prepares the data without starting
-another server. The preview takes `?state=session|idle|approvals|long|offline|empty|question`,
+another server. The preview takes `?state=demo|session|idle|approvals|long|offline|empty|question`,
 `&theme=light|dark`, and `&check`, which outlines anything running past the edge of its pane
 (`__uiCheck()` in the console returns the same list). It uses port 1420, so stop `npm run dev` first.
+
+`?state=demo` (or the app's `--preview=demo`) is the catalog chat for targeted transcript changes:
+every kind of row, tool outcome, check result, notice (including decision-model `Omni` lines),
+end-of-turn review, diagram and interactive card. In the browser every disclosure starts open
+(`&expand=0` keeps the normal folding), and `&prompts` adds the approval and question docks, which
+cover much of the transcript. `&settled` drops the running turn to show what appears only once
+idle, such as the move proposal and Regenerate. It is built in `src-tauri/src/preview/demo.rs`; add an example there
+with each new kind of row, then rerun `npm run preview:ui -- --fixtures`.
 
 `npm run test:ui` includes headless workspace scenarios against those fixtures. To isolate them
 after generating fixtures, run `node --test scripts/workspace-ui.test.mjs`. Use `DIAL_UI_BROWSER=webkit`

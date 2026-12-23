@@ -17,6 +17,9 @@ const { version } = pkg;
 //   ?state=offline    the engine could not start
 //   ?state=empty      a new session
 //   ?state=question   the agent asking a question
+//   ?state=demo       every kind of row, outcome and card, all expanded (`&expand=0` to fold)
+//                     `&prompts` adds its docked approval and question, which cover the transcript
+//                     `&settled` drops the running turn, showing what appears once idle
 //   ?state=companion  the idle conversation as the Companion chat, with seeded memory, research and work
 //   &theme=light|dark  the theme (otherwise the system's)
 //   &turns=N           repeat the conversation until it has N turns, for speed work
@@ -31,12 +34,17 @@ export async function startPreview() {
   document.title = 'Dial UI preview';
   const params = new URLSearchParams(location.search);
   const state = params.get('state') || 'session';
-  const base = ['empty', 'question'].includes(state) ? state : 'session';
+  const base = ['empty', 'question', 'demo'].includes(state) ? state : 'session';
   const response = await fetch(`/.tmp/ui-preview/${base}.json`);
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
     throw new Error('No UI preview fixtures. Run npm run preview:ui -- --fixtures, then reload.');
   }
   let snap = await response.json();
+  if (state === 'demo' && !params.has('prompts')) Object.assign(snap, { approvals: [], question: null });
+  if (state === 'demo' && params.has('settled')) {
+    snap.entries = snap.entries.slice(0, snap.entries.findLastIndex((e) => e.kind === 'user'));
+    snap.turnRunning = false;
+  }
   snap.connection = { state: 'live', model: 'claude-sonnet-4-5', engineVersion: 'preview' };
   snap.engineId ??= 1;
   // Training fixtures supplement the real preview inventory on the same snapshot channel.
@@ -998,10 +1006,31 @@ export async function startPreview() {
     return found.map((f) => f.what);
   };
   // Startup awaits the fixture and app imports, so the page load event may already have fired.
-  if (params.has('check')) return () => setTimeout(() => {
+  const expand = state === 'demo' && params.get('expand') !== '0';
+  if (expand || params.has('check')) return () => setTimeout(async () => {
+    if (expand) await expandTranscript();
+    if (!params.has('check')) return;
     const problems = window.__uiCheck(true);
     console[problems.length ? 'warn' : 'info'](`UI check: ${problems.length} overflowing element(s)`, problems);
   }, 800);
+}
+
+// Open every disclosure in the conversation by using its own control, so what shows is what a
+// reader would get. Opening one can mount more, hence the passes; each control is used once.
+async function expandTranscript() {
+  const used = new WeakSet();
+  const scope = ['.scroller .row', '.scroller .turn-summary', '.scroller .transcript-footer'];
+  const closed = scope.flatMap((root) => [`${root} [aria-expanded="false"]:not([aria-haspopup]):not(:disabled)`, `${root} details:not([open]) > summary`]).join(',');
+  for (let pass = 0; pass < 8; pass++) {
+    const controls = [...document.querySelectorAll(closed)].filter((el) => !used.has(el));
+    if (!controls.length) break;
+    for (const el of controls) {
+      used.add(el);
+      el.click();
+    }
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  document.documentElement.dataset.demoExpanded = 'true';
 }
 
 // Realistic Companion board contents in every state the tabs render, so layout work sees real

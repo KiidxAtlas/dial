@@ -89,6 +89,7 @@ impl Source {
                         Preview::Empty => "--preview=empty",
                         Preview::Question => "--preview=question",
                         Preview::Session => "--preview",
+                        Preview::Demo => "--preview=demo",
                     }
                     .into(),
                 );
