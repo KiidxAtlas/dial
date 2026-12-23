@@ -2,6 +2,17 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn computer_chain_step_wraps_a_lone_options_object() {
+    let mut args = json!({"chain": [
+        {"method": "click", "args": {"x": 1, "y": 2}},
+        {"method": "press", "args": ["Enter"]},
+    ]});
+    assert!(normalize_public("computer", &json!({}), &mut args));
+    assert_eq!(args["chain"][0]["args"], json!([{"x": 1, "y": 2}]));
+    assert_eq!(args["chain"][1]["args"], json!(["Enter"]));
+}
+
+#[test]
 fn aliases_are_catalog_scoped_and_real_names_win() {
     let catalog = vec!["read".into(), "bash".into()];
     assert_eq!(canonical_name("functions.read_file", &catalog), "read");

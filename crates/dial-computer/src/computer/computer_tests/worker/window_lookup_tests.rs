@@ -131,7 +131,9 @@ fn side_by_side_window_screenshot_names_exact_target_before_click() {
         .iter()
         .filter(|m| matches!(m["method"].as_str(), Some("capture" | "click")))
         .collect();
-    assert_eq!(actions.len(), 2);
+    // The click is followed by the automatic look at its result, on the same window.
+    assert_eq!(actions.len(), 3);
+    assert_eq!(actions[2]["method"], "capture");
     assert_eq!(actions[0]["method"], "capture");
     assert_eq!(actions[1]["method"], "click");
     assert!(actions.iter().all(|m| m["args"]["target"] == "202"));

@@ -4,6 +4,7 @@ pub mod call;
 pub mod desktop;
 #[cfg(any(target_os = "linux", test))]
 mod linux_display;
+mod own_process;
 pub mod protocol;
 pub mod replay;
 pub mod rpc;
@@ -528,6 +529,7 @@ fn snapshot_value(snapshot: &ComputerSessionSnapshot) -> ComputerResult<Value> {
         env!("CARGO_PKG_VERSION"),
         source.finish()
     ));
+    value["ownPids"] = json!(own_process::dial_ancestors());
     Ok(value)
 }
 

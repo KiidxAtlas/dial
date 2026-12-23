@@ -291,6 +291,16 @@ fn apply_aliases(effective_schema: &Value, args: &mut Value, aliases: &[(&str, &
 fn normalize_in_place(name: &str, schema: &Value, args: &mut Value, public_route: bool) {
     // Recorded or habitual pre-rename parameter names map onto the current ones.
     crate::tools::surface::contracts::legacy_arguments(name, schema, args);
+    // A computer call step given one options object means a one-element argument list.
+    if name == "computer"
+        && let Some(steps) = args.get_mut("chain").and_then(Value::as_array_mut)
+    {
+        for step_args in steps.iter_mut().filter_map(|step| step.get_mut("args")) {
+            if step_args.is_object() {
+                *step_args = Value::Array(vec![step_args.take()]);
+            }
+        }
+    }
     // For `edit`, allow normalizing aliases for any supported edit grammar (Replace, Patch,
     // ApplyPatch, Hashline) even when Hashline is the default offered schema.
     let edit_alt_schema;

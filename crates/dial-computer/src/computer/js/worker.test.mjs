@@ -39,6 +39,17 @@ test("a native abort fences even caught retries without cancelling the next run"
 	assert.equal((await receive()).ok, true);
 });
 
+test("desktop.wait is the same helper as wait", { timeout: 5000 }, async t => {
+	const { receive, send, reply } = await startWorker(t);
+	send({ type: "run", id: "w", timeoutMs: 10000, session: { readOnly: false }, code: `await desktop.wait(1); return "ok"` });
+	let message = await receive();
+	while (message.type !== "result") {
+		reply(message, {});
+		message = await receive();
+	}
+	assert.equal(message.ok, true, message.error?.message);
+});
+
 test("invalid apps and pointer calls explain the signature before native dispatch", { timeout: 5000 }, async t => {
 	const { receive, send, reply } = await startWorker(t);
 	for (const [code, hint] of [
