@@ -17,6 +17,52 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- Desktop: scrolling up shows one round arrow button, centred above the prompt box, and animated
+  backgrounds keep moving while you read.
+- Agents are told when a session they were messaging has ended, and a send to it lists the live
+  sessions. With peer wake-ups on, this wakes an idle session.
+- Peer wake-ups now work in Dial Desktop and other interactive RPC clients.
+- A silent "nothing found" exit (`grep`, `lsof`, `test`, `diff`) from an agent's `bash` call is no
+  longer an error, unless the call is a check.
+- A missing background job message says that ordinary jobs do not survive a restart.
+- A full set of saved jobs now drops the oldest successful job whose result was already read.
+- A test binary that needs the embedded shell host says to use `make test-module`.
+- A browser action that failed can be repeated after a later successful call on the same browser.
+- Computer scripts accept `desktop.wait`.
+
+- Background jobs: in the terminal, Dial Desktop and interactive RPC clients, a job or worker that finishes after the turn has ended now continues the task by itself, instead of waiting for your next message. At most eight automatic turns follow each prompt, and stopping a turn turns them off. The effect on task outcomes is unmeasured. [Results after the turn ends](docs/background-services.md#results-after-the-turn-ends)
+- Background jobs: resuming a session names jobs that were lost when Dial exited, and `persist` jobs report their result once when they finish. Explicitly backgrounded, interactive and `bg start` jobs, moved eval cells and foreground commands with `expected_exit_codes` or `output` are now also reported when they look stuck; servers are not. A stalled worker is reported to the agent. [Stuck jobs](docs/background-services.md#stuck-jobs)
+- The note on a background command that redirects its output now names a quoted file such as `"$TMPDIR/x.log"`, not `2>&1`.
+- A custom tool that sits idle for about 30 seconds moves to the background, and a debugger call left unanswered for 30 seconds returns with its session still open, so the agent is told instead of waiting for the time limit. [Stuck jobs](docs/background-services.md#stuck-jobs)
+- **Changed default:** a custom tool (`[tools.<name>]`) is now stopped after 30 minutes and a debugger call after 10, instead of never. Set `timeout_secs` to change this, or `0` for no limit. An eval cell with `background: false` moves to the background when it looks stuck. [Stuck jobs](docs/background-services.md#stuck-jobs)
+- Shell: when a pipeline such as `cargo test | tail` exits 0, the result says that this is not the build or test command's own status.
+- Application watches report when they expire without a match, and the terminal sends a notification when an approval is waiting.
+- While `cargo test` runs in the foreground, the tool row now shows how many tests have passed, failed and remain.
+- Dial Desktop has a demo chat that shows every kind of transcript row, tool outcome, review, diagram and card (`--preview=demo`, or `?state=demo` in the UI preview).
+- Desktop chat: pointing at a changed file highlights the calls that changed it. Opening tool calls, call details or a turn review draws a line from the row to what it opened. The turn review shows failed, stale, not-run and passed checks separately, each in its own colour. Engine notices share one aligned column, with model fallbacks, retries and Omni outages highlighted. All of this motion respects reduced motion.
+- Desktop chat: collapsed tool summaries put edits, checks and lookups before planning, and "N more" counts calls instead of categories. Task lists show drawn checkboxes, compare cards slide between tabs, guide steps line up, demo cards can be made taller, and the jump buttons sit beside the text when there is room. Code in the light theme has more contrast.
+- Desktop chat: everything that opens now also closes smoothly (tool runs and calls, reasoning, messages, turn reviews, file lists, long prompts, answer sections, notices and sources), and the row you click stays where it is. Tool-call dots and lines share one centre.
+- Desktop chat: diagrams are redrawn with solid nodes, rounded lines, slim arrowheads, wider chart bars and a tighter frame. Timelines, Gantt, Git and quadrant charts use Dial's colours, and quadrant charts accept `Low --> High` axes.
+- Background job rows now say what they are doing: **Wait for `bg1 · cargo test`** (also Check, Stop and Send to) instead of **Bg `wait`**.
+
+- In interactive sessions, a command still running after 60 seconds now becomes a background job by default: the model carries on and gets the result when it exits. A longer `timeout` no longer holds the model or kills the job, and a finished turn waits up to 10 minutes (was 60 seconds) for it.
+
+- Desktop: each model in the model picker has a settings button that opens its per-model settings (context size, sampling, reasoning, tools and the other `/model settings` rows), saved for all projects or one. Every setting is an input, switch or menu, only choices that can be saved are offered, and settings waiting on another link to it. `/model settings` and Desktop also gain OpenRouter routing, Gemini explicit caching and model support rows. New RPC methods: `get_model_settings` and `set_model_setting`.
+- Shell: a command such as `find … -iname … | while read …`, where a bundled command hands unsupported options to the system program and a later pipeline stage reads its output, no longer hangs until killed.
+- Local models: asking why the assistant said something no longer triggers a workspace inspection and a second answer. Local models are also told to answer simple chat directly and to check their tool list before describing it.
+- Computer use: after a script sends raw pointer or keyboard input without looking again, Dial takes a screenshot itself and says the input is not verified. Typing and key presses are refused when they would go to Dial's own window. A `call` step given one object as `args` is accepted.
+- Local models: `assistance.local.thinking = "phase"` now works with LM Studio models that list reasoning options, asking for low effort on routine steps.
+- Background jobs: Dial now notices a job that is running but doing nothing, such as a deadlocked test. After two minutes without output, CPU use or process changes, a wait on it returns `possible stall` with the process names instead of blocking indefinitely. Dial never stops the job itself. [Stuck jobs](docs/background-services.md#stuck-jobs)
+- Background jobs: failures a command writes to a `>` redirect target are reported while it runs, so `cargo test > log` no longer hides them until exit. Only literal paths and a leading `$TMPDIR` are followed. In attended sessions, waiting on a command Dial moved to the background no longer returns early because of the model's `timeout`.
+- Background jobs: once a running job has reported a failure, the next `until_exit` wait returns at once with that failure instead of blocking on a result that is already decided. Repeating the wait blocks as before.
+- Background jobs: a running job now reports each new failure, not only its first, so failures can be fixed as they arrive.
+- `make preflight` no longer stops when files are edited during a run. The remaining stages still run, and the run reports at the end that it has to be repeated.
+
+### Fixed
+
+- Claude replies are no longer discarded and restarted after 60 seconds of silence while the model is thinking or writing a large tool call; those phases now allow up to 5 minutes.
+- Agents are again told when a repeated shell command returned the same result. A new run identifier in each result had hidden the repeats.
+
 ## [0.4.13] - 2026-12-22
 
 - Background jobs: builds that share a Cargo target directory, and plain package installs that share a `node_modules`, now take turns within a session and its local workers instead of competing. A queued job can be stopped before it starts. Earlier results never skip or approve a later command. [Background jobs](docs/background-services.md#shared-build-directories)
