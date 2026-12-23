@@ -2319,7 +2319,7 @@ fn escaped_writer_is_drained_bounded_and_kill_yields_one_incomplete_artifact() {
         completions.extend(
             tool.drain_notifications()
                 .into_iter()
-                .filter(|event| event.kind == "complete"),
+                .filter(|event| event.kind == "stopped"),
         );
         if !completions.is_empty() {
             break;
@@ -2330,7 +2330,7 @@ fn escaped_writer_is_drained_bounded_and_kill_yields_one_incomplete_artifact() {
     assert!(
         tool.drain_notifications()
             .iter()
-            .all(|event| event.kind != "complete"),
+            .all(|event| !matches!(event.kind.as_str(), "complete" | "stopped")),
         "completion must be delivered once"
     );
     assert_eq!(completions.len(), 1);

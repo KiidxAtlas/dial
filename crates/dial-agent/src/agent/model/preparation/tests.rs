@@ -161,20 +161,61 @@ fn configured_cargo_preparation_keeps_ordinary_shell_approval() {
 #[cfg(unix)]
 #[test]
 fn preload_requires_installed_managed_weights_and_never_sends_project_context() {
-    let root = tempfile::tempdir().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+
+    // The automatic engine differs by platform. Pin one every Unix host supports, in a test
+    // subprocess rather than by modifying global env.
+    let Some(root) = std::env::var_os("DIAL_TEST_PRELOAD_ROOT").map(std::path::PathBuf::from)
+    else {
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agent::model::preparation::tests::preload_requires_installed_managed_weights_and_never_sends_project_context",
+                "--nocapture",
+            ])
+            .env("DIAL_TEST_PRELOAD_ROOT", root.path())
+            .env("DIAL_MISTRALRS_SERVER", root.path().join("launch-server"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+    let launcher = root.join("launch-server");
+    std::fs::write(
+        &launcher,
+        r#"#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+model = args[args.index('-m') + 1]
+port = args[args.index('--port') + 1]
+python = os.path.join(os.path.dirname(__file__), 'fake-python')
+os.execv(python, ['fake-python', '--model=' + model, '--host=127.0.0.1', '--port=' + port])
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut config = Config::default();
     config.preparation.local_preload = true;
-    let mut a = agent(&config, root.path());
+    let mut a = agent(&config, &root);
     assert!(!a.preparation_local_pending(false), "not for endpoints");
-    let model = root.path().join("model");
+    let model = root.join("model");
     std::fs::create_dir(&model).unwrap();
-    a.backend = Some(Backend::new(
-        ProviderKind::Local {
-            model_dir: model.to_string_lossy().into_owned(),
-        },
-        llm::server::fixtures::fake_python(root.path()),
-        5,
-    ));
+    a.backend = Some(
+        Backend::new(
+            ProviderKind::Local {
+                model_dir: model.to_string_lossy().into_owned(),
+            },
+            llm::server::fixtures::fake_python(&root),
+            5,
+        )
+        .with_local_engine(llm::local_runtime::LocalEngine::MistralRs),
+    );
     assert!(!a.preparation_local_pending(false), "no weights");
     std::fs::write(model.join("config.json"), "{}").unwrap();
     std::fs::write(model.join("model.safetensors"), "fixture weights").unwrap();
