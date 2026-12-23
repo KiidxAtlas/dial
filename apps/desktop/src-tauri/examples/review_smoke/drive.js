@@ -29,13 +29,21 @@
   const approvalSettled = card => !card.isConnected || card.classList.contains('pop-leave-active');
   const file = 'notes 日本語.txt';
   try {
-    const toggle = await wait('Companion switch', () => find('[role="switch"]', 'Companion'));
+    const viewOptions = await wait('View options', () => find('button[aria-label="View options"]'));
     await phase('before-companion');
-    toggle.click();
-    await wait('Companion enabled', () => toggle.getAttribute('aria-checked') === 'true');
+    // The menu offers Companion only once its status has loaded, so reopen it until it does.
+    const show = await wait('Show Companion', () => {
+      const item = find('[role="menuitem"]', 'Show Companion');
+      if (!item) viewOptions.click();
+      return item;
+    });
+    show.click();
+    // The switch is in the top bar only while Companion is on.
+    const companion = () => find('[role="switch"][aria-checked="true"]', 'Companion');
+    const toggle = await wait('Companion enabled', companion);
     await phase('companion-open');
     toggle.click();
-    await wait('Companion disabled', () => toggle.getAttribute('aria-checked') === 'false');
+    await wait('Companion disabled', () => !companion());
     await send('Deny the fixture edit');
     const denied = await wait('approval for the denied edit', () => find('.approval button.deny', 'Deny'));
     const deniedCard = denied.closest('.approval');
@@ -51,9 +59,8 @@
     await wait('approved turn settled', () => contains('Approved turn finished.') && approvalSettled(allowedCard));
     await phase('after-allow');
     const summary = await wait('turn summary for one changed file', () =>
-      [...document.querySelectorAll('.turn-summary button.what .headline strong')]
-        .find(label => visible(label) && label.textContent.trim() === '1 file changed')
-        ?.closest('button'));
+      [...document.querySelectorAll('.turn-summary button.what')]
+        .find(button => visible(button) && button.getAttribute('aria-label').startsWith('1 file changed · ')));
     if (summary.getAttribute('aria-expanded') !== 'true') summary.click();
     const receipts = document.getElementById(summary.getAttribute('aria-controls'));
     const results = await wait('Recorded results & checkpoints', () => {
