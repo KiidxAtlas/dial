@@ -52,7 +52,7 @@ function resume(event: Event, id: number) {
 </script>
 
 <template>
-  <div v-show="!obscured" class="toasts" :class="{ 'avoid-panel': ui.inspectorOpen || ui.settingsOpen, settings: ui.settingsOpen }" aria-live="polite">
+  <div v-show="!obscured" class="toasts" aria-live="polite">
     <TransitionGroup name="toast" @before-leave="el => el.setAttribute('inert', '')" @leave-cancelled="el => el.removeAttribute('inert')">
       <div
         v-for="t in visible"
@@ -82,19 +82,17 @@ function resume(event: Event, id: number) {
 <style scoped>
 .toasts {
   position: fixed;
-  right: var(--space-lg);
   /* Under the title bar: its title, plan chip and Find button stay in reach while a message shows. */
   top: calc(var(--topbar) + 8px);
+  /* Always the top middle of the window, whichever panels are open. */
+  inset-inline: var(--space-lg);
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: center;
   gap: var(--space-sm);
   pointer-events: none;
   z-index: var(--z-toast);
 }
-.toasts.avoid-panel { left: var(--space-lg); right: auto; align-items: flex-start; }
-/* Settings uses the top left for search and section navigation. */
-.toasts.settings { top: auto; bottom: var(--space-lg); }
 .toast {
   --tone: var(--info);
   display: flex;

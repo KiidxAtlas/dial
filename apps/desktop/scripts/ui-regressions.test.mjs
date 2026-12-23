@@ -1956,6 +1956,36 @@ test(`${browserName}: turn summary opens the turn's work timeline with actions o
   } finally { await page.close(); }
 });
 
+test(`${browserName}: notifications stay in the top middle whichever panels are open`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 }, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.topbar').waitFor();
+    await page.evaluate(async () => {
+      const { showToast } = await import('/src/bridge.ts');
+      showToast('Follow-ups stay with their conversation.', { ms: 30000 });
+    });
+    const toast = page.locator('.toast');
+    await toast.waitFor();
+    for (const [inspectorOpen, settingsOpen] of [[false, false], [true, false], [false, true], [true, true]]) {
+      for (const width of [1200, 480]) {
+        await page.setViewportSize({ width, height: 800 });
+        const box = await page.evaluate(async open => {
+          const { ui } = await import('/src/ui.ts');
+          Object.assign(ui, open);
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const { left, right, top } = document.querySelector('.toast').getBoundingClientRect();
+          return { left, right, top };
+        }, { inspectorOpen, settingsOpen });
+        const where = JSON.stringify({ inspectorOpen, settingsOpen, width, ...box });
+        assert.ok(Math.abs((box.left + box.right) / 2 - width / 2) <= 1, where);
+        assert.ok(box.top >= 48 && box.top < 80 && box.left >= 0, where);
+      }
+    }
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: compact notifications preserve actions and confirmation defaults to cancellation`, async () => {
   const page = await browser.newPage({ viewport: { width: 720, height: 540 }, reducedMotion: 'reduce' });
   page.setDefaultTimeout(5000);

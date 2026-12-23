@@ -17,6 +17,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- Desktop: notifications always appear in the top middle of the window.
 - Desktop: scrolling up shows one round arrow button, centred above the prompt box, and animated
   backgrounds keep moving while you read.
 - Agents are told when a session they were messaging has ended, and a send to it lists the live
