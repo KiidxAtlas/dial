@@ -316,6 +316,7 @@ thread_local! {
 }
 
 /// Use short stuck thresholds on this thread.
+#[cfg(target_os = "macos")]
 pub(in crate::tools::exec) fn hasten_idle(on: bool) {
     HASTEN_IDLE.set(on);
 }

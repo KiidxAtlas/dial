@@ -65,7 +65,7 @@ fn process(pid: u32) -> Option<(u32, String)> {
 
 #[cfg(windows)]
 fn process(pid: u32) -> Option<(u32, String)> {
-    let entry = dial_core::platform::proc::processes::snapshot()
+    let entry = dial_core::platform::processes::snapshot()
         .ok()?
         .into_iter()
         .find(|entry| entry.pid == pid)?;
