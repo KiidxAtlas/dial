@@ -170,6 +170,9 @@ fn capped_wait_hint(
 
 /// How often a wait wakes by itself so a silent job's idle readings are taken.
 const IDLE_CHECK: Duration = Duration::from_secs(1);
+/// How long an `until_exit` wait gives a job that printed a failure to exit by itself, so a
+/// command that fails at once still returns its complete exit receipt.
+const FAILURE_EXIT_GRACE: Duration = Duration::from_secs(3);
 /// Observe a terminal's initial state without turning launch into an unbounded foreground run.
 const PTY_STARTUP: Duration = Duration::from_secs(1);
 
@@ -773,15 +776,17 @@ impl Background {
         } else {
             super::kernel::execution_deadline(Duration::from_secs(secs))
         };
-        // Blocking to exit cannot undo a failure the model has already seen. Say so once, so
-        // it can stop the job or work meanwhile; repeating the wait blocks as requested.
+        // Blocking to exit cannot undo a failure the model has already seen. Say so once per
+        // job, so it can stop the job or work meanwhile; repeating the wait blocks as requested.
+        let warn_on_failure = !until_exit || !lock(&initial.ring).exit_wait_warned;
         // Taken in its own statement: building the reply locks the ring again.
-        let reported = if until_exit && matches!(initial.state, State::Running) {
+        let reported = if until_exit && warn_on_failure && matches!(initial.state, State::Running) {
             lock(&initial.ring).reported_failure.take()
         } else {
             None
         };
         if let Some(line) = reported {
+            lock(&initial.ring).exit_wait_warned = true;
             return Ok(initial.with_launch(
                 ToolOutput::ok(format!(
                     "not waiting yet: {name} already reported a failure and is still running\n> {line}\n[hint] Waiting for its exit cannot undo this. If the result is decided, kill {name} and fix it now; otherwise do independent work. Repeat this wait to block until exit anyway."
@@ -795,10 +800,12 @@ impl Background {
         let mut next_probe = Instant::now();
         // Scan from the model's read cursor: an unread failure line is news, a read one is not.
         let mut failure_scan =
-            (plain && !until_exit && !tool_job && !initial.terminal).then(|| ReadinessScan {
+            (plain && warn_on_failure && !tool_job && !initial.terminal).then(|| ReadinessScan {
                 cursor: lock(&initial.ring).cursor,
                 ..ReadinessScan::default()
             });
+        // The failure an `until_exit` wait will return with unless the job exits first.
+        let mut pending_failure: Option<(Instant, String)> = None;
         // Update the wait card even for quiet jobs without consuming output or waking inference.
         let started = Instant::now();
         let mut last_progress = started;
@@ -869,13 +876,24 @@ impl Background {
                     }
                 };
             }
-            let redirected = if failure_scan.is_some() && !exited {
-                std::mem::take(&mut lock(&snap.ring).file_failures)
+            let redirected = if failure_scan.is_some() && pending_failure.is_none() && !exited {
+                let mut ring = lock(&snap.ring);
+                let mut lines = std::mem::take(&mut ring.file_failures);
+                // The controller may have collected the line for a notice during this wait.
+                if until_exit && lines.is_empty() {
+                    lines.extend(ring.reported_failure.take());
+                }
+                lines
             } else {
                 Vec::new()
             };
             if let Some(line) = redirected.last() {
                 lock(&snap.ring).reported_failure = Some(line.clone());
+                if until_exit {
+                    pending_failure = Some((Instant::now(), redirected.join("\n> ")));
+                }
+            }
+            if !until_exit && !redirected.is_empty() {
                 return Ok(snap.with_launch(
                     ToolOutput::ok(format!(
                         "failure line: {name} wrote a failure and is still running\n> {}\n[hint] Diagnose now. Kill {name} if its result is already decided, or wait again to let it finish.",
@@ -885,7 +903,8 @@ impl Background {
                     .with_process(process_outcome(&snap)),
                 ));
             }
-            if let Some(scan) = failure_scan.as_mut()
+            if pending_failure.is_none()
+                && let Some(scan) = failure_scan.as_mut()
                 && !exited
                 && scan.cursor < lock(&snap.ring).total
             {
@@ -896,6 +915,11 @@ impl Background {
                     scan,
                     ws.artifacts(),
                 ) {
+                    Ok(Some(line)) if until_exit => {
+                        // Kept on the ring too, in case the wait is interrupted before it returns.
+                        lock(&snap.ring).reported_failure = Some(line.clone());
+                        pending_failure = Some((Instant::now(), line));
+                    }
                     Ok(Some(line)) => {
                         lock(&snap.ring).reported_failure = Some(line.clone());
                         let (body, lost, integrity) = take_presented(ws, &snap, None);
@@ -914,7 +938,7 @@ impl Background {
                             .shell_launch
                             .as_ref()
                             .is_some_and(|launch| launch.stdin == ShellStdin::Pipe);
-                        if let Some(hint) = scan.wait_hint(&snap.ring, piped) {
+                        if !until_exit && let Some(hint) = scan.wait_hint(&snap.ring, piped) {
                             return Ok(snap.with_launch(
                                 ToolOutput::ok(format!("{name} is still running. {hint}"))
                                     .with_observation(ObservationKind::Wait, false)
@@ -925,6 +949,26 @@ impl Background {
                     // Detection is a convenience; an overrun only loses the early return.
                     Err(_) => failure_scan = None,
                 }
+            }
+            if !exited
+                && let Some((_, line)) =
+                    pending_failure.take_if(|(seen, _)| seen.elapsed() >= FAILURE_EXIT_GRACE)
+            {
+                {
+                    let mut ring = lock(&snap.ring);
+                    ring.exit_wait_warned = true;
+                    ring.reported_failure = None;
+                }
+                let (body, lost, integrity) = take_presented(ws, &snap, None);
+                return Ok(snap.with_launch(
+                    ToolOutput::ok(format!(
+                        "failure line: {name} reported a failure and is still running\n> {line}\n[hint] Its result may already be decided. Diagnose now, and kill {name} if so. Repeat this wait to block until exit anyway.\n{}",
+                        render_body(&snap, body, lost, None)
+                    ))
+                    .with_observation(ObservationKind::Wait, false)
+                    .with_process(process_outcome(&snap))
+                    .with_output_integrity(integrity),
+                ));
             }
             let mut port_ok = false;
             if let Some(address) = port
@@ -2113,7 +2157,7 @@ impl Tool for Background {
                 "cursor": {"type": "string", "maxLength": MAX_OUTPUT_CURSOR, "description": "output only, session pipe jobs: use \"start\" to view unread output without consuming it, then pass the returned next_cursor for only newer output from the same job. Bounded newest output may omit earlier bytes. Omit cursor for the default view."},
                 "timeout": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "wait: seconds (max 300; 0 unlimited or 300s durable). Default 60s; stdin 3s; PTY/until/ready/durable 5s; non-PTY until_exit unlimited or 60s unattended. input/close_stdin/resize: 0..3600"},
                 "until": {"type": "string", "description": "wait: regex to wait for, ^/$ per line (default: exit)"},
-                "until_exit": {"type": "boolean", "description": "session wait only: skip early failure-line returns and wait for the exit receipt (still subject to timeout and interruption). Cannot combine with until or ready."},
+                "until_exit": {"type": "boolean", "description": "session wait only: wait for the exit receipt; a failure line ends it early once per job (still subject to timeout and interruption). Cannot combine with until or ready."},
                 "all": {"type": "boolean", "description": "kill: every job"},
             }),
             &["action"],

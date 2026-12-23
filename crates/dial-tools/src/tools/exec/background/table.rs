@@ -113,6 +113,8 @@ pub(super) struct Ring {
     live_failure: Option<LiveFailure>,
     /// Failure lines from redirect targets, not yet handed to the model.
     pub(super) file_failures: Vec<String>,
+    /// An `until_exit` wait already returned early for a failure of this job; later ones block.
+    pub(super) exit_wait_warned: bool,
     /// A failure line shown to the model that no `until_exit` wait has repeated back yet.
     pub(super) reported_failure: Option<String>,
     /// The output reader has finished, including artifact finalization.
@@ -241,6 +243,7 @@ impl Ring {
             preview_cursor: 0,
             hint_cursor: 0,
             live_failure: None,
+            exit_wait_warned: false,
             file_failures: Vec::new(),
             reported_failure: None,
             closed: false,

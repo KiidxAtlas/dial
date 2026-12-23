@@ -33,7 +33,10 @@ pub(super) static FAILURE_LINE: LazyLock<Regex> = LazyLock::new(|| {
         r"|(?i:error(?:\[E[0-9]{4}\])?:|fatal(?: error)?:|panic:)",
         r"|\[(?:ERROR|FATAL)\]|ERROR[\t ]|Traceback \(most recent call last\)",
         r"|(?:Uncaught )?[A-Z][A-Za-z0-9_.]*(?:Error|Exception):|Exception in thread\b",
-        r"|npm (?:ERR!|error\b)|\u{2009}?(?:ERR_PNPM_|ELIFECYCLE\b))",
+        r"|npm (?:ERR!|error\b)|\u{2009}?(?:ERR_PNPM_|ELIFECYCLE\b)",
+        // Node's test reporters. A duration separates a failed test from ESLint's `✖ N problems`,
+        // and a trailing `# TODO` or `# SKIP` marks a TAP failure that is expected.
+        r"|✖ [^\n]*\([0-9.]+ms\)[\t ]*\r?$|not ok [0-9]+\b[^#\n]*$)",
         r"|\.\.\. FAILED\b|\b[1-9][0-9]* failed\b|\bpanicked at\b",
         r"|\*\*\* \[[^\]\n]*\] Error [0-9]+",
         r"|: (?:fatal )?error:|\berror (?:TS|CS|MSB)[0-9]+:",

@@ -19,11 +19,11 @@ An agent wait on a command that moved to the background by itself has no periodi
 When the model has finished but a command that moved automatically is still running, Dial waits for it and resumes the turn with the result: up to 10 minutes in interactive sessions, after which the model is woken once to check for a stall, and three seconds unattended. The same actionable events end that wait early. This is a one-time wait, not periodic model polling. Continue independent work first. The job still needs a terminal result for verified completion. `bg wait`, `output` and `list` can run beside workspace reads and edits; `kill` still requires normal approval.
 
 Only when a specific terminal receipt is required and other events can wait, use `jobs` action `wait` with
-`until_exit: true` (native `bg` accepts the same option). For non-PTY jobs this defaults to unlimited in interactive sessions and 60 seconds unattended; set a timeout to bound it. It ignores early failure-line matches
+`until_exit: true` (native `bg` accepts the same option). For non-PTY jobs this defaults to unlimited in interactive sessions and 60 seconds unattended; set a timeout to bound it. It waits through failure lines after the first
 and returns the terminal status and captured output together. A failed exit includes bounded
 diagnostic context and a retained log reference when available, even if earlier output was
 already read. This is process evidence, not a verification verdict. Timeout and user interruption
-still apply and do not stop the job. If the job has already reported a failure line and is still running, the first `until_exit` wait returns at once with that line instead of blocking; repeat it to wait for the exit anyway. Use ordinary waits for early diagnostics and `until` or
+still apply and do not stop the job. The first failure line, whether reported before the wait or printed during it, ends an `until_exit` wait early once per job, because the result may already be decided. A job that exits within three seconds of printing it returns its normal exit receipt instead. Repeat the wait to block until the exit anyway. Failures from Node's test runner (`✖ name (12ms)` and TAP `not ok`) count. Use ordinary waits for early diagnostics and `until` or
 `ready` for readiness; those selectors cannot be combined with `until_exit: true`.
 
 For incremental, non-consuming observation of a session pipe job, call `bg output` with

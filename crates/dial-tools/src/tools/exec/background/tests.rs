@@ -274,7 +274,7 @@ fn plain_wait_returns_on_the_first_failure_line_while_the_job_runs() {
 }
 
 #[test]
-fn until_exit_wait_ignores_early_failure_without_ignoring_timeout() {
+fn until_exit_wait_reports_one_early_failure_then_waits_for_the_exit() {
     let (_dir, ws) = open_workspace();
     let ws = ws.with_shell_backend(crate::config::types::ShellBackend::System);
     let tool = tool();
@@ -294,6 +294,19 @@ fn until_exit_wait_ignores_early_failure_without_ignoring_timeout() {
     );
     assert!(seen.execution.observation.as_ref().unwrap().satisfied);
 
+    // `until` showed the line only as a match, so the first exit wait still returns with it.
+    let warned = bg(
+        &tool,
+        &ws,
+        json!({"action":"wait", "name":"gated", "until_exit":true, "timeout":5}),
+    );
+    assert!(
+        warned.text.starts_with("failure line: gated"),
+        "{}",
+        warned.text
+    );
+    assert!(!warned.execution.observation.as_ref().unwrap().satisfied);
+
     let bounded = bg(
         &tool,
         &ws,
@@ -305,7 +318,6 @@ fn until_exit_wait_ignores_early_failure_without_ignoring_timeout() {
         bounded.text
     );
     assert!(!bounded.execution.observation.as_ref().unwrap().satisfied);
-    assert!(bounded.text.contains("gated fixture"));
     let closed = bg(&tool, &ws, json!({"action":"close_stdin", "name":"gated"}));
     assert!(!closed.is_error, "{}", closed.text);
 
@@ -317,6 +329,36 @@ fn until_exit_wait_ignores_early_failure_without_ignoring_timeout() {
     assert!(done.execution.observation.as_ref().unwrap().satisfied);
     assert_eq!(done.execution.process.as_ref().unwrap().exit_code, Some(3));
     assert!(done.text.contains("gated fixture") && done.text.contains("final summary"));
+}
+
+#[test]
+fn until_exit_returns_once_when_a_failure_appears_during_the_wait() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    let failure = "✖ chromium: pending batch (10060.5ms)";
+    for (name, target) in [("piped", ""), ("redirected", " > suite.log")] {
+        let script = format!(
+            "{{ sleep 1; echo '{failure}'; sleep 5; echo '✖ second (5ms)'; sleep 30; }}{target}"
+        );
+        assert!(!start(&tool, &ws, name, &script).is_error);
+        let began = Instant::now();
+        let wait = |timeout: u64| json!({"action":"wait", "name":name, "until_exit":true, "timeout":timeout});
+        let warned = bg(&tool, &ws, wait(20));
+        assert!(began.elapsed() < Duration::from_secs(15), "{name}");
+        assert!(
+            warned.text.starts_with("failure line:") && warned.text.contains(failure),
+            "{name}: {}",
+            warned.text
+        );
+        // The second failure lands during this wait and does not end it.
+        let blocked = bg(&tool, &ws, wait(4));
+        assert!(
+            blocked.text.starts_with("not ready: timed out"),
+            "{name}: {}",
+            blocked.text
+        );
+        assert!(!bg(&tool, &ws, json!({"action":"kill", "name":name})).is_error);
+    }
 }
 
 #[test]
@@ -606,6 +648,9 @@ fn failure_lines_cover_common_runners_without_matching_ordinary_output() {
         "bind: address already in use",
         "Segmentation fault (core dumped)",
         "1 failed, 37 passed in 2.31s",
+        "✖ chromium: pending batch replacement (10060.548334ms)",
+        "  ✖ nested test (0.4ms)",
+        "not ok 3 - handles input",
     ] {
         assert!(FAILURE_LINE.is_match(line), "{line}");
     }
@@ -620,6 +665,10 @@ fn failure_lines_cover_common_runners_without_matching_ordinary_output() {
         "test runtime::panic::expected ... ok",
         "warning: error handling is deprecated",
         "Press Enter to continue",
+        "✔ passes (1.2ms)",
+        "✖ 12 problems (0 errors, 12 warnings)",
+        "ok 3 - handles input",
+        "not ok 4 - later # TODO unfinished",
     ] {
         assert!(!FAILURE_LINE.is_match(line), "{line}");
     }
