@@ -17,6 +17,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-12-23
+
 - Desktop: the latest answer shows its speed and the output tokens for the whole request again,
   including replies started by finished background work.
 - Desktop: notifications always appear in the top middle of the window.
@@ -73,8 +75,6 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 - Claude replies are no longer discarded and restarted after 60 seconds of silence while the model is thinking or writing a large tool call; those phases now allow up to 5 minutes.
 - Agents are again told when a repeated shell command returned the same result. A new run identifier in each result had hidden the repeats.
-
-## [0.4.13] - 2026-12-22
 
 - Background jobs: builds that share a Cargo target directory, and plain package installs that share a `node_modules`, now take turns within a session and its local workers instead of competing. A queued job can be stopped before it starts. Earlier results never skip or approve a later command. [Background jobs](docs/background-services.md#shared-build-directories)
 - Background jobs: with several jobs running, the agent can wait without naming one and returns when any of them needs attention. Waits on a command that moved to the background by itself no longer time out every 60 seconds in interactive sessions, and starting a job now points out plan steps that can proceed meanwhile.
