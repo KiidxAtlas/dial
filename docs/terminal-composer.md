@@ -9,19 +9,19 @@ Write, paste and edit drafts without losing your place; understand the launch sc
   when closed. Approval prompts and settings adapt to narrow terminal widths. When the terminal's
   width changes and holds for 150 ms, Dial reprints the blocks still on screen at the new width;
   scrollback above is left as printed and never erased (Ctrl+L reprints the whole conversation).
-- User and assistant messages have muted local-time timestamp headers. Live timestamps mark submission
+- Expand with Ctrl+O to see local-time message headers. Live timestamps mark submission
   or the start of an answer; resumed messages use their recorded journal time (assistant journal
   times mark persistence). Older imported messages without a recorded time remain unstamped.
-- Finished-turn footers show measured output speed as `tok/s` when available, alongside elapsed
+- Detailed turn footers show measured output speed as `tok/s` when available, alongside elapsed
   time and token counts. Unknown or invalid rates are omitted; `ui.show_turn_stats = false` hides
   the timing (the outcome stays). Historical rates are not reconstructed from message timestamps.
 - Six or more consecutive successful reads, searches or finds of the same kind show the first
   target and the three most recent, with a count in between. Expand tools (`Ctrl+O` by default)
   to see every call. Disabling that shortcut leaves the full list visible.
-- Routine lookup-only answers with no failures, checks, handoff or follow-up actions close with
-  a single line showing the outcome and lookup count when space permits. Expanding tools restores
-  the full recap. Other turns with tools close with a **recap card** in the same rounded frame as the tool
-  cards. The top edge shows how the turn ended, how many files changed and any open tasks. The body
+- Routine successful turns close in one line when space permits. Expand tools for the full
+  report. Failures, outstanding work and uncertain effects keep their detail; changes without
+  checks and work outside `/undo` retain a warning. Detailed tool turns use a **recap card**:
+  a title row showing how the turn ended, how many files changed and any open tasks. The body
   holds chips for the verdict of the turn's last test or build (`✓ tests 18 passed`,
   `✗ build 2 errors`) and what the turn did (calls, lookups, edits, commands, web and service
   calls, workers, failures), the files its edits changed with the lines each added and removed (six
@@ -32,19 +32,20 @@ Write, paste and edit drafts without losing your place; understand the launch sc
   (`/undo`) when files changed, and **plan steps** when the answer lists three or more numbered
   steps (drafts a request to turn them into a plan; nothing runs until Enter).
   With an empty, idle composer, use `Shift+F1`…`Shift+F9` on macOS or `Alt+1`…`Alt+9` on Linux and Windows. Both sets work wherever the terminal forwards them. On a Mac keyboard you may need `Fn` for the function keys. A plain digit always types into the composer.
-  Time and tokens sit on the bottom edge. The outline follows the outcome: accent for done or
+  Time and tokens sit at the right edge of the title row, or close the card when the title needs
+  the room. The rail follows the outcome: accent for done or
   answered, amber for blocked or incomplete, red for failed. Each shortcut stays beside its action
-  as the list wraps. Below 40 columns the frame gives way to plain rows with the same shortcuts
+  as the list wraps. Below 40 columns the card gives way to plain rows with the same shortcuts
   wherever a complete key and label fit. Plain answers keep their one-line footer.
-- Other blocks that need attention are cards in the same frame, each falling back to plain rows on
+- Other blocks that need attention are cards of the same shape, each falling back to plain rows on
   narrow terminals:
-  - A failing test or build run is a red card (amber when it only warns) with the command on the
-    top edge, the failing tests or the first errors with their locations inside, and the counts,
-    time and hidden log on the bottom edge. A passing run stays one row.
-  - A workers call frames its worker tree. The bottom edge has one chip per state (done, running,
-    in background, failed, …). The outline is red when a worker failed and the accent while one runs.
-  - A plan update shows a progress bar and `n/m done` on its top edge and a blocked chip on its
-    bottom edge. The outline is green once every step closed and amber while one is blocked.
+  - A failing test or build run is a red card (amber when it only warns) with the command, counts
+    and time on its title row, then the failing tests or the first errors with their locations and
+    how much of the log is hidden. A passing run stays one row.
+  - A workers call heads its worker tree. Its row has one chip per state (done, running,
+    in background, failed, …). A failed worker's chip is red.
+  - A plan update shows a progress bar and `n/m done` on its title row, with a blocked chip at the
+    right. The rail is green once every step closed and amber while one is blocked.
   - Errors and warning or failure notices are red or amber cards. Required work an answer left
     open is an amber **Unfinished work** card; optional follow-ups alone stay a quiet
     **Follow-up** row. Other command results stay labelled rows.
@@ -54,13 +55,12 @@ Write, paste and edit drafts without losing your place; understand the launch sc
   lights the ticks, and the wordmark tunes in under a travelling glow. At rest the needle breathes
   and a glint passes now and then. The version and tagline type in under the mark when there is
   room. One line beneath the input shows the model, current directory and Git branch. Below it, the
-  context stands in rounded cards as wide as the input: setup and unsafe-mode warnings in an amber
-  **heads up** card (only when relevant), recent sessions or starter requests in a list card whose
-  edges carry its heading and key hint, and the first-launch tour in a **first steps** card.
+  context sits as plain text on the input's measure: setup and unsafe-mode warnings in an amber
+  **heads up** note (only when relevant), recent sessions or starter requests under one heading
+  with its key hint, and the first-launch tour under **first steps**.
   `Down` focuses the list and `Enter` resumes a session. Esc or sending a message dismisses the tour
   for good (the marker lives in Dial's private user state). Small windows shed artwork before
-  warnings and selected actions, and a card turns back into plain rows when its two edge rows do
-  not fit. Sending a message restores the
+  warnings and selected actions. Sending a message restores the
   normal conversation, and so does a command that prints a result (for example `/add-dir`), so
   its answer is shown rather than left in scrollback behind the launch screen. Commands that
   only open a panel keep it.
@@ -84,10 +84,11 @@ Write, paste and edit drafts without losing your place; understand the launch sc
   `/approval yolo`; Shift+Tab never enters it. Use `/permissions` to manage saved command rules.
 - **Work panel.** The plan lives above the composer, not in repeated transcript cards. Successful
   plan calls are hidden from the transcript; failures remain visible and session history retains the calls.
-  While a plan has open steps on a terminal at least 90 columns wide, one compact rounded card
+  While a plan has open steps on a terminal at least 90 columns wide, one compact card
   shows a `Plan` header with a progress bar and completed/total count. It is as tall as its content
-  and at most 100 columns wide. Its tab strip shows `plan` and `mode`, switched with `Ctrl+X` (or `Alt+W` or
-  `F12`; rebind `app.work.tab`). The plan tab lists the steps with status dots (a green check for
+  and at most 100 columns wide. It shows either the plan or the approval mode; the key that switches
+  them is at the title's right edge: `Ctrl+X` (or `Alt+W` or `F12`; rebind `app.work.tab`). The plan
+  view lists the steps with status dots (a green check for
   done, an orange dot for the step in progress, a hollow ring for pending) and the focused step's
   recorded reason or finding; when the card is short it keeps the focused step and drops reason
   lines first. Mode shows the approval mode
@@ -95,7 +96,8 @@ Write, paste and edit drafts without losing your place; understand the launch sc
   card shows the current and next step; narrower terminals keep the one-line focus summary. The panel
   only reads the plan; it never changes it.
 - The launch input is a rounded box that asks "What are we building?". It shows no status line
-  or shortcut catalog. An active tab in any panel's tab strip is drawn as a filled pill.
+  or shortcut catalog. Chat defaults to a borderless prompt with status below it. Shortcut hints
+  appear for actions such as stopping work or editing a queue. An active tab in any panel's tab strip is drawn as a filled pill.
   Launch send/action/tour-dismiss hints follow your configured shortcuts and omit unbound actions.
   Active composer layers, including history search, receive navigation and dismissal before the
   home list or first-run tour does.
@@ -127,10 +129,9 @@ Write, paste and edit drafts without losing your place; understand the launch sc
   even alongside tools, without narrating each routine call. This is a model instruction, not a
   synthetic progress message or a guarantee of prose on every reply. Reasoning is shown only when
   the provider emits it; tool-only replies do not imply that hidden reasoning was received.
-- Active work has a dedicated row above the composer: the current operation, elapsed **turn** time,
-  and a compact activity track. Reported prompt counts fill the track; unknown progress uses a
-  travelling marker, not a guessed percentage. The metadata border stays stable and the row
-  disappears when idle. Custom status layouts opt in with the `spinner` segment.
+- Active work has a dedicated row above the composer with a single working indicator and elapsed
+  turn time. Waiting and retry states remain distinct. The row disappears when idle. Custom
+  status layouts opt in with the `spinner` segment.
   Loading, prompt processing and generation all report **no progress for Ns** after 15 seconds
   without a progress event. This is a telemetry-silence warning, not proof that inference has hung;
   local first-event waits remain unlimited by default. Stopping takes precedence over old telemetry.
@@ -142,9 +143,9 @@ Write, paste and edit drafts without losing your place; understand the launch sc
   selection. Dark, light, monochrome, Gruvbox, Nord and Paper themes; custom JSON themes, symbol
   presets, band, box or line composer, styled headings/code/diffs, expandable tool results, and
   `NO_COLOR`.
-- Activity reads apart at a glance. Commands, code cells, edits and web calls are framed cards
-  with the exit code and time on the bottom edge; shell and code cards are framed from the start
-  and show a live elapsed time after one second. A failed command shows its last output lines, and
+- Activity reads apart at a glance. Commands, code cells, edits and web calls are one row
+  with the exit code and time at its right edge, and their output on a thin rail below; running
+  commands show a live elapsed time after one second. A failed command shows its last output lines, and
   hidden-line counts refer to source lines. Denied and stopped calls show a muted `⊘ denied` or
   `⊘ stopped` rather than a failure. Runs of reads and searches fold into `Read (N)` /
   `Search (N)` trees. Notes sent to other agents show as quoted `✉ IRC` lines with delivery

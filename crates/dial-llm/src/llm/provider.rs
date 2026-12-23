@@ -19,6 +19,7 @@ mod recovery;
 mod spec;
 use super::model_config::ApiProtocol;
 use super::server::{self, ModelServer};
+use super::transports::Exchange;
 use super::{self as llm, Chat, Reply, SERVER_MODEL};
 use anyhow::{Context, Result, bail, ensure};
 pub use compaction::{NativeCompactionFailure, NativeCompactionReply, NativeCompactionRequest};
@@ -100,6 +101,13 @@ pub struct RequestControls {
     failover: Option<crate::config::types::FallbackOn>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodexTransport {
+    Http,
+    WebSocket,
+    HttpAfterStall,
+}
+
 pub struct Backend {
     #[cfg(any(test, feature = "test-support"))]
     pub chatgpt_url: Option<String>,
@@ -118,6 +126,7 @@ pub struct Backend {
     adapter_monitor: AdapterMonitor,
     metadata: llm::catalog::ModelMetadata,
     profile: Option<llm::profiles::ModelProfile>,
+    local_strict_rejected: bool,
     next_profile: Option<llm::profiles::ModelProfile>,
     protocol: Option<ApiProtocol>,
     headers: llm::model_config::RequestHeaders,
@@ -146,7 +155,7 @@ pub struct Backend {
     /// A generated transport correlation ID is not a persistent conversation binding.
     /// Set only when an owner supplies a session ID or binds session state.
     session_bound: bool,
-    codex_websocket: bool,
+    codex_transport: CodexTransport,
     image_notices: llm::images::NoticeTracker,
     /// The llama.cpp tool-template notice was shown in this conversation.
     tool_template_noticed: bool,
@@ -224,6 +233,7 @@ impl Backend {
             adapter_monitor: Default::default(),
             metadata: Default::default(),
             profile: None,
+            local_strict_rejected: false,
             protocol: None,
             headers: Vec::new(),
             next_profile: None,
@@ -249,7 +259,7 @@ impl Backend {
             oauth: None,
             credential: None,
             key_pool: None,
-            codex_websocket: false,
+            codex_transport: CodexTransport::Http,
             image_notices: Default::default(),
             tool_template_noticed: false,
             wire: Default::default(),
@@ -268,13 +278,17 @@ impl Backend {
         self.agy_approval = approval;
     }
     pub fn with_codex_websocket(mut self, enabled: bool) -> Self {
-        self.codex_websocket = enabled;
+        self.codex_transport = if enabled {
+            CodexTransport::WebSocket
+        } else {
+            CodexTransport::Http
+        };
         self
     }
     /// Session key of a Codex WebSocket response that may accept live steering; `None` means
     /// steering must be journaled and replayed locally. Matches the key `exchange` registers.
     pub fn live_steering_key(&self) -> Option<String> {
-        self.codex_websocket.then(|| {
+        (self.codex_transport == CodexTransport::WebSocket).then(|| {
             self.session_id
                 .clone()
                 .unwrap_or_else(|| "codex-default".into())
@@ -638,17 +652,7 @@ impl Backend {
     /// timeout as well as the worker timeout, local routes only by the worker timeout. `0` is
     /// unlimited.
     pub fn response_timeout(&self, worker_timeout_secs: u64) -> u64 {
-        let remote = match &self.kind {
-            ProviderKind::ChatGpt { .. } | ProviderKind::AnthropicSubscription { .. } => true,
-            ProviderKind::Local { .. }
-            | ProviderKind::Apple
-            | ProviderKind::Unconfigured { .. } => false,
-            ProviderKind::Endpoint { base_url, .. }
-            | ProviderKind::AnthropicEndpoint { base_url, .. } => {
-                !llm::host_of(base_url).is_some_and(|host| llm::is_local_host(&host))
-            }
-        };
-        if remote {
+        if self.remote_inference() {
             match (worker_timeout_secs, self.remote_idle_timeout_secs) {
                 (0, remote) => remote,
                 (worker, 0) => worker,
@@ -703,8 +707,12 @@ impl Backend {
     /// Resolve the operator's unlimited output setting to a finite protocol budget.
     /// A profile's explicit output limit remains authoritative.
     pub fn output_budget(&self, requested: u32) -> u32 {
-        self.resolved_model(self.profile.as_ref())
-            .output_budget(requested)
+        let model = self.resolved_model(self.profile.as_ref());
+        if requested == 0 && model.stated_max_output_tokens.is_none() && self.local_inference() {
+            llm::policy::local_output_fallback(model.context_window)
+        } else {
+            model.output_budget(requested)
+        }
     }
 
     /// The model's stated output maximum (profile, live metadata or exact catalog record), or
@@ -786,6 +794,35 @@ impl Backend {
         self.next_model_loading = model_loading;
         self.last_local_hints = last_local_hints;
         result
+    }
+
+    /// The profile a Messages request uses when none is configured: the reasoning mechanism the
+    /// live listing declares for this exact model, so a new release needs no bundled record.
+    fn declared_anthropic_profile(&self) -> Option<llm::profiles::ModelProfile> {
+        let anthropic = self.protocol == Some(ApiProtocol::Anthropic)
+            || matches!(
+                self.kind,
+                ProviderKind::AnthropicEndpoint { .. } | ProviderKind::AnthropicSubscription { .. }
+            );
+        let declared = self.metadata.declared_reasoning.filter(|_| anthropic)?;
+        let reasoning = llm::profiles::anthropic_reasoning_api(declared.mode)?;
+        let mut scoped = llm::profiles::ModelProfile::minimal("anthropic", self.model_label());
+        scoped.capabilities.reasoning = reasoning;
+        Some(scoped)
+    }
+
+    /// Secret-free controls the next native Messages request with `profile` sends, resolved like
+    /// the request itself.
+    pub fn anthropic_request_controls(
+        &self,
+        req: &Chat,
+        profile: Option<&llm::profiles::ModelProfile>,
+    ) -> Result<serde_json::Value> {
+        let profile = profile
+            .or(self.profile.as_ref())
+            .cloned()
+            .or_else(|| self.declared_anthropic_profile());
+        anthropic_request_controls(self.model_label(), req, profile.as_ref())
     }
 
     /// Consumed once at the request boundary; transport retries keep the same profile.
@@ -945,13 +982,12 @@ impl Backend {
                 base_url: configured,
                 ..
             } if matches!(
-                self.protocol.unwrap_or(ApiProtocol::ChatCompletions),
+                self.endpoint_protocol(),
                 ApiProtocol::ChatCompletions | ApiProtocol::Ollama
             ) =>
             {
                 let base = base_url.unwrap_or(configured.as_str());
-                let local = llm::host_of(base).is_some_and(|host| llm::is_local_host(&host));
-                local.then(|| {
+                llm::is_local_url(base).then(|| {
                     llm::local_hints::LocalServer::detect(
                         provider,
                         "",
@@ -981,11 +1017,13 @@ impl Backend {
     /// WebSocket route. This backend uses HTTP streaming until rebuilt; configuration is unchanged.
     /// Never call this for ordinary user cancellation.
     pub fn recover_stalled_stream(&mut self) -> bool {
-        if !self.codex_websocket || !matches!(self.kind, ProviderKind::ChatGpt { .. }) {
+        if self.codex_transport != CodexTransport::WebSocket
+            || !matches!(self.kind, ProviderKind::ChatGpt { .. })
+        {
             return false;
         }
         self.reset_provider_stream();
-        self.codex_websocket = false;
+        self.codex_transport = CodexTransport::HttpAfterStall;
         true
     }
 
@@ -1002,11 +1040,11 @@ impl Backend {
         }
         match &self.kind {
             ProviderKind::Endpoint { .. } => matches!(
-                self.protocol.unwrap_or(ApiProtocol::ChatCompletions),
+                self.endpoint_protocol(),
                 ApiProtocol::ChatCompletions | ApiProtocol::Responses
             ),
             ProviderKind::AnthropicEndpoint { .. } => {
-                self.protocol.unwrap_or(ApiProtocol::Anthropic) == ApiProtocol::Anthropic
+                self.endpoint_protocol() == ApiProtocol::Anthropic
             }
             _ => false,
         }
@@ -1060,9 +1098,36 @@ impl Backend {
         else {
             return None;
         };
-        (self.protocol.unwrap_or(ApiProtocol::ChatCompletions) == ApiProtocol::ChatCompletions
-            && llm::host_of(base_url).is_some_and(|host| llm::is_local_host(&host)))
-        .then_some((base_url.as_str(), api_key.as_deref()))
+        (self.endpoint_protocol() == ApiProtocol::ChatCompletions && llm::is_local_url(base_url))
+            .then_some((base_url.as_str(), api_key.as_deref()))
+    }
+
+    fn auto_strict_tools(&self, req: &Chat, profile: Option<&llm::profiles::ModelProfile>) -> bool {
+        // A pinned profile owns its strict_tools setting, including false. Per-turn
+        // sampling and budget profiles, on the other hand, are just carriers.
+        self.metadata.strict_tools == Some(true)
+            && self.metadata.tools != Some(false)
+            && !self.local_strict_rejected
+            && self.profile.is_none()
+            && self.oauth.is_none()
+            && self.local_chat_completions_endpoint().is_some()
+            && llm::server::tool_grammar_enabled(self.steering_config.as_ref())
+            && profile.is_none_or(|p| {
+                !p.capabilities.strict_tools
+                    && p.capabilities.tools != Some(false)
+                    && p.tool_dialect.is_none()
+                    && !p.thinking_tool_calls
+                    && !p.tool_repair
+                    && !p.force_tool_choice_none
+            })
+            && req.tools.iter().any(|tool| {
+                let function = &tool["function"];
+                llm::reliability::strict_tool_parameters(
+                    function["name"].as_str().unwrap_or_default(),
+                    &function["parameters"],
+                )
+                .is_some()
+            })
     }
 
     /// Once per conversation, when a request offers tools to an external llama.cpp server whose
@@ -1082,42 +1147,36 @@ impl Backend {
         }
     }
 
-    pub fn reply_cost(&self, reply: &Reply) -> Option<f64> {
-        let remote = match &self.kind {
-            ProviderKind::ChatGpt { .. } | ProviderKind::AnthropicSubscription { .. } => {
-                return None;
-            }
-            ProviderKind::Local { .. }
-            | ProviderKind::Apple
-            | ProviderKind::Unconfigured { .. } => false,
-            ProviderKind::Endpoint { base_url, .. }
-            | ProviderKind::AnthropicEndpoint { base_url, .. } => {
-                !llm::host_of(base_url).is_some_and(|host| llm::is_local_host(&host))
-            }
-        };
-        if !remote
-            || self
-                .oauth
-                .as_ref()
-                .is_some_and(|binding| binding.flow().subscription)
+    fn remote_inference(&self) -> bool {
+        !matches!(self.kind, ProviderKind::Unconfigured { .. }) && !self.local_inference()
+    }
+
+    fn billing(&self) -> llm::usage::Billing {
+        use llm::usage::Billing;
+        if !self.remote_inference() {
+            Billing::Local
+        } else if matches!(
+            self.kind,
+            ProviderKind::ChatGpt { .. } | ProviderKind::AnthropicSubscription { .. }
+        ) || self
+            .oauth
+            .as_ref()
+            .is_some_and(|binding| binding.flow().subscription)
         {
+            Billing::Subscription
+        } else {
+            Billing::Api
+        }
+    }
+
+    pub fn reply_cost(&self, reply: &Reply) -> Option<f64> {
+        if self.billing() != llm::usage::Billing::Api {
             return None;
         }
         if let Some(pricing) = self.metadata.pricing {
             return pricing.reply_cost(reply);
         }
-        let model = match &self.kind {
-            ProviderKind::Endpoint { model, .. }
-            | ProviderKind::AnthropicEndpoint { model, .. }
-            | ProviderKind::ChatGpt { model, .. }
-            | ProviderKind::AnthropicSubscription { model, .. } => model,
-            ProviderKind::Local { .. }
-            | ProviderKind::Apple
-            | ProviderKind::Unconfigured { .. } => {
-                return None;
-            }
-        };
-        let bundled = llm::catalog::model_capabilities(model)?;
+        let bundled = llm::catalog::model_capabilities(self.route_model())?;
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()?
@@ -1159,7 +1218,7 @@ impl Backend {
 
     /// Only a local server can load a LoRA adapter.
     pub fn supports_adapters(&self) -> bool {
-        matches!(self.kind, ProviderKind::Local { .. })
+        self.is_managed_local()
     }
 
     /// An independent inference can be reissued with revised context. Provider-owned agents
@@ -1181,9 +1240,7 @@ impl Backend {
         match &self.kind {
             ProviderKind::Local { .. } | ProviderKind::Apple => true,
             ProviderKind::Endpoint { base_url, .. }
-            | ProviderKind::AnthropicEndpoint { base_url, .. } => {
-                llm::host_of(base_url).is_some_and(|host| llm::is_local_host(&host))
-            }
+            | ProviderKind::AnthropicEndpoint { base_url, .. } => llm::is_local_url(base_url),
             _ => false,
         }
     }
@@ -1194,37 +1251,35 @@ impl Backend {
         self.local_inference() && self.oauth.is_none()
     }
 
+    /// Resolve endpoint defaults before dispatch, including native history replay. Subscription
+    /// transports validate their fixed protocols separately.
+    fn endpoint_protocol(&self) -> ApiProtocol {
+        self.protocol.unwrap_or(match self.kind {
+            ProviderKind::AnthropicEndpoint { .. } | ProviderKind::AnthropicSubscription { .. } => {
+                ApiProtocol::Anthropic
+            }
+            _ => ApiProtocol::ChatCompletions,
+        })
+    }
+
     /// How this route carries a cache-stable tool surface ([`llm::tool_offer`]): deferred tools on
-    /// first-party Anthropic Messages (`api.anthropic.com`, API key or subscription) for a model
-    /// that documents tool search, `allowed_tools` on OpenAI Responses at `api.openai.com`, and
+    /// first-party Anthropic Messages (`api.anthropic.com`, API key or subscription) for Claude 4.5
+    /// or later, `allowed_tools` on OpenAI Responses at `api.openai.com`, and
     /// the plain callable set everywhere else. The exchange re-checks its actual URL, so a grant
     /// route or proxy never receives marks it was not chosen for.
     pub fn tool_exposure(&self) -> llm::tool_offer::Exposure {
-        use llm::model_config::ApiProtocol;
         use llm::tool_offer::Exposure;
-        let (base_url, model, default) = match &self.kind {
-            ProviderKind::AnthropicSubscription { model, .. } => (
-                llm::anthropic::BASE_URL,
-                model.as_str(),
-                ApiProtocol::Anthropic,
-            ),
-            ProviderKind::AnthropicEndpoint {
-                base_url, model, ..
-            } => (base_url.as_str(), model.as_str(), ApiProtocol::Anthropic),
-            ProviderKind::Endpoint {
-                base_url, model, ..
-            } => (
-                base_url.as_str(),
-                model.as_str(),
-                ApiProtocol::ChatCompletions,
-            ),
+        let base_url = match &self.kind {
+            ProviderKind::AnthropicSubscription { .. } => llm::anthropic::BASE_URL,
+            ProviderKind::AnthropicEndpoint { base_url, .. }
+            | ProviderKind::Endpoint { base_url, .. } => base_url,
             _ => return Exposure::Plain,
         };
-        match self.protocol.unwrap_or(default) {
-            ApiProtocol::Anthropic => llm::anthropic::tool_exposure(base_url, model, false),
-            ApiProtocol::Responses if llm::responses::first_party(base_url) => {
-                Exposure::AllowedTools
+        match self.endpoint_protocol() {
+            ApiProtocol::Anthropic => {
+                llm::anthropic::tool_exposure(base_url, self.route_model(), false)
             }
+            ApiProtocol::Responses => llm::responses::tool_exposure(base_url, None),
             _ => Exposure::Plain,
         }
     }
@@ -1234,14 +1289,10 @@ impl Backend {
     }
 
     pub fn model_label(&self) -> &str {
-        match &self.kind {
-            ProviderKind::ChatGpt { model, .. } => model,
-            ProviderKind::AnthropicSubscription { model, .. } => model,
-            ProviderKind::Local { .. } => SERVER_MODEL,
-            ProviderKind::Apple => llm::apple::MODEL,
-            ProviderKind::Unconfigured { .. } => UNCONFIGURED_MODEL,
-            ProviderKind::Endpoint { model, .. }
-            | ProviderKind::AnthropicEndpoint { model, .. } => model,
+        if self.is_managed_local() {
+            SERVER_MODEL
+        } else {
+            self.route_model()
         }
     }
     pub fn is_managed_local(&self) -> bool {
@@ -1507,10 +1558,7 @@ impl Backend {
         profile: Option<&llm::profiles::ModelProfile>,
     ) -> llm::media::MediaInput {
         let carries = matches!(
-            (
-                &self.kind,
-                self.protocol.unwrap_or(ApiProtocol::ChatCompletions)
-            ),
+            (&self.kind, self.endpoint_protocol()),
             (
                 ProviderKind::Endpoint { .. },
                 ApiProtocol::ChatCompletions | ApiProtocol::Gemini | ApiProtocol::Vertex
@@ -1542,28 +1590,7 @@ impl Backend {
         let _wire = llm::wire::Scope::enter(self.wire.clone());
         #[cfg(any(test, feature = "test-support"))]
         let _idle_limit = llm::cancel::TestIdleLimitScope::enter(self.idle_limit);
-        let billing = match &self.kind {
-            ProviderKind::Local { .. }
-            | ProviderKind::Apple
-            | ProviderKind::Unconfigured { .. } => llm::usage::Billing::Local,
-            ProviderKind::ChatGpt { .. } | ProviderKind::AnthropicSubscription { .. } => {
-                llm::usage::Billing::Subscription
-            }
-            ProviderKind::Endpoint { base_url, .. }
-            | ProviderKind::AnthropicEndpoint { base_url, .. }
-                if llm::host_of(base_url).is_some_and(|host| llm::is_local_host(&host)) =>
-            {
-                llm::usage::Billing::Local
-            }
-            _ if self
-                .oauth
-                .as_ref()
-                .is_some_and(|binding| binding.flow().subscription) =>
-            {
-                llm::usage::Billing::Subscription
-            }
-            _ => llm::usage::Billing::Api,
-        };
+        let billing = self.billing();
         let scope = self.usage_scope.clone();
         if let Some(scope) = &scope {
             scope.begin(billing)?;
@@ -1673,36 +1700,17 @@ impl Backend {
         let model_loading = std::mem::take(&mut self.next_model_loading);
         let offered = llm::tool_offer::normalize(req, self.tool_exposure());
         let req = offered.as_ref();
-        let mut profile = self.next_profile.take().or_else(|| self.profile.clone());
+        let mut profile = self
+            .next_profile
+            .take()
+            .or_else(|| self.profile.clone())
+            .or_else(|| self.declared_anthropic_profile());
         // A gateway can serve the same model over another wire. Enforce the upstream
         // sampling restriction even for bounded side requests and explicit profile pins.
         let model = self.model_label();
-        if let Some(reasoning) = self
-            .metadata
-            .declared_reasoning
-            .and_then(|d| llm::profiles::anthropic_reasoning_api(d.mode))
-            && llm::catalog::model_capabilities(model).is_none()
-            && profile.is_none()
-            && (self.protocol == Some(ApiProtocol::Anthropic)
-                || matches!(
-                    self.kind,
-                    ProviderKind::AnthropicEndpoint { .. }
-                        | ProviderKind::AnthropicSubscription { .. }
-                ))
-        {
-            let mut scoped = llm::profiles::ModelProfile::minimal("anthropic", model);
-            scoped.capabilities.reasoning = reasoning;
-            profile = Some(scoped);
-        }
-        if llm::identity::Identity::new(model)
-            .anthropic_catalog_id()
-            .is_some_and(|id| {
-                llm::catalog::bundled_model("anthropic", &id)
-                    .is_some_and(|record| record.has(llm::catalog::ModelFact::NoSampling))
-            })
-        {
-            let p = profile
-                .get_or_insert_with(|| llm::profiles::ModelProfile::minimal("anthropic", model));
+        if let Some(vendor) = llm::catalog::sampling_withheld_by(model) {
+            let p =
+                profile.get_or_insert_with(|| llm::profiles::ModelProfile::minimal(vendor, model));
             p.capabilities.temperature = false;
             p.temperature = None;
             p.top_p = None;
@@ -1749,22 +1757,7 @@ impl Backend {
         if let Some(error) = &self.session_identity_error {
             bail!("{error}");
         }
-        let chatgpt_access = match &self.kind {
-            ProviderKind::ChatGpt { user_dir, .. } => Some(llm::chatgpt::scoped_account_access(
-                user_dir,
-                self.account_id
-                    .as_deref()
-                    .context("ChatGPT backend has no pinned account")?,
-                Arc::clone(&interrupt),
-            )?),
-            _ => None,
-        };
-        let anthropic_token = match &self.kind {
-            ProviderKind::AnthropicSubscription { user_dir, .. } => Some(
-                llm::anthropic_oauth::access_token(user_dir, Arc::clone(&interrupt))?,
-            ),
-            _ => None,
-        };
+        let subscription = self.subscription_access(&interrupt)?;
         // A grant that routes by its own identifiers (a Cloudflare gateway or Snowflake account) fixes
         // the endpoint before the configured base URL is validated, so unset template placeholders do
         // not fail a route the grant already completes.
@@ -1852,13 +1845,12 @@ impl Backend {
                 let url = format!("{}/codex/responses", llm::chatgpt::BASE_URL);
                 #[cfg(any(test, feature = "test-support"))]
                 let url = self.chatgpt_url.clone().unwrap_or(url);
-                let (account_id, token) = chatgpt_access.as_ref().unwrap();
                 (
                     url,
-                    Some(token.as_str()),
+                    subscription.token(),
                     model,
                     Wire::Codex,
-                    Some(account_id.as_str()),
+                    subscription.account.as_deref(),
                 )
             }
             ProviderKind::AnthropicSubscription { model, .. } => {
@@ -1872,7 +1864,7 @@ impl Backend {
                 );
                 (
                     format!("{}/messages", llm::anthropic::BASE_URL),
-                    anthropic_token.as_ref().map(|t| t.as_str()),
+                    subscription.token(),
                     model,
                     Wire::Anthropic,
                     None,
@@ -1909,12 +1901,14 @@ impl Backend {
                             auth: None,
                             model: server.request_model(),
                         },
-                        &req,
-                        timeout_secs,
-                        &mut on_text,
-                        llm::Control {
-                            interrupt: Some(request_interrupt),
+                        Exchange {
+                            req: &req,
+                            limits: llm::Limits {
+                                timeout_secs,
+                                interrupt: request_interrupt,
+                            },
                             profile: profile.as_ref(),
+                            on_text: &mut on_text,
                             on_event,
                         },
                     )
@@ -1970,22 +1964,8 @@ impl Backend {
             }
             ProviderKind::Endpoint {
                 base_url, model, ..
-            } => {
-                ensure!(
-                    adapter.is_none(),
-                    "endpoint providers cannot load LoRA adapters"
-                );
-                let base_url = grant_route.as_deref().unwrap_or(base_url.as_str());
-                let protocol = self.protocol.unwrap_or(ApiProtocol::ChatCompletions);
-                (
-                    llm::transports::route_url(protocol, base_url, self.allow_insecure)?,
-                    None,
-                    model,
-                    Wire::of(protocol),
-                    None,
-                )
             }
-            ProviderKind::AnthropicEndpoint {
+            | ProviderKind::AnthropicEndpoint {
                 base_url, model, ..
             } => {
                 ensure!(
@@ -1993,7 +1973,7 @@ impl Backend {
                     "endpoint providers cannot load LoRA adapters"
                 );
                 let base_url = grant_route.as_deref().unwrap_or(base_url.as_str());
-                let protocol = self.protocol.unwrap_or(ApiProtocol::Anthropic);
+                let protocol = self.endpoint_protocol();
                 (
                     llm::transports::route_url(protocol, base_url, self.allow_insecure)?,
                     None,
@@ -2031,48 +2011,32 @@ impl Backend {
             return Err(llm::Interrupted.into());
         }
         let model = model.to_owned();
-        let retry_policy = llm::retry::Policy::new(
-            &self
-                .retry_override
-                .clone()
-                .or_else(|| {
-                    self.steering_config
-                        .as_ref()
-                        .map(|config| config.retry.clone())
-                })
-                .unwrap_or_default(),
-            self.retry_backoff,
-        )
-        .with_failover(failover);
+        let retry_policy = self.retry_policy().with_failover(failover);
         // An endpoint that already refused the reasoning parameter is not asked again.
-        let reasoning_scope = (url.clone(), model.to_owned());
-        let reasoning_stripped = false;
-        if llm::reasoning_memory::process_memory()
-            .remembered(&reasoning_scope.0, &reasoning_scope.1)
+        let reasoning_scope = (&url, &model);
+        if llm::reasoning_memory::process_memory().remembered(reasoning_scope.0, reasoning_scope.1)
             && let Some(current) = profile.take()
         {
             profile = Some(llm::reasoning_memory::without_reasoning(current));
         }
-        let mut state = recovery::RetryState {
-            profile,
-            reasoning_stripped,
-            oauth_retry: recovery::OAuthRetry::NotRequested,
-            active_account: self.account_id.clone(),
-            tried_accounts: self.account_id.iter().cloned().collect(),
-            chatgpt_renewed: false,
-            skip_cooldown_for: None,
-            last_failure: None,
-        };
+        let auto_strict = self.auto_strict_tools(req, profile.as_ref());
+        if auto_strict {
+            let scoped = profile.get_or_insert_with(|| {
+                llm::profiles::ModelProfile::minimal(self.local_provider(None), &model)
+            });
+            scoped.capabilities.strict_tools = true;
+        }
+        let mut state = self.retry_state(profile);
+        state.auto_strict = auto_strict;
         let request_id = if self.protocol == Some(ApiProtocol::FactoryDroid) {
             Some(llm::factory_droid::new_request_id()?)
         } else {
             None
         };
-        let request_started = Instant::now();
         for attempt in 1..=retry_policy.max_attempts {
             if attempt > 1
                 && retry_policy
-                    .remaining(request_started.elapsed())
+                    .remaining(state.budget_elapsed())
                     .is_some_and(|left| left.is_zero())
             {
                 return Err(state.elapsed_exhausted());
@@ -2109,7 +2073,7 @@ impl Backend {
                 let Some(delay) = route.remaining() else {
                     break (prepared_auth, route);
                 };
-                retry_policy.cooldown_timeout(delay, request_started.elapsed(), timeout_secs)?;
+                retry_policy.cooldown_timeout(delay, state.budget_elapsed(), timeout_secs)?;
                 waited_for_cooldown = true;
                 let pending = self.retry_control.begin_wait();
                 on_notice(&format!(
@@ -2120,7 +2084,7 @@ impl Backend {
                     return Err(llm::Interrupted.into());
                 }
                 let delay = route.remaining().unwrap_or_default();
-                retry_policy.cooldown_timeout(delay, request_started.elapsed(), timeout_secs)?;
+                retry_policy.cooldown_timeout(delay, state.budget_elapsed(), timeout_secs)?;
                 pending.wait(delay, &interrupt)?;
                 if pending.requested() {
                     state.skip_cooldown_for = Some(route);
@@ -2137,11 +2101,11 @@ impl Backend {
             let timeout_secs = if waited_for_cooldown {
                 retry_policy.cooldown_timeout(
                     Duration::ZERO,
-                    request_started.elapsed(),
+                    state.budget_elapsed(),
                     timeout_secs,
                 )?
             } else if attempt > 1 {
-                match retry_policy.remaining(request_started.elapsed()) {
+                match retry_policy.remaining(state.budget_elapsed()) {
                     Some(left) => {
                         if left.is_zero() {
                             return Err(state.elapsed_exhausted());
@@ -2192,12 +2156,26 @@ impl Backend {
             }
             // Strict local templates accept only one initial system message. Decide the layout
             // once from the resolved route, without rewriting saved history; the reply reports it.
-            let wire_form = if matches!(wire, Wire::ChatCompletions)
-                && llm::host_of(url).is_some_and(|host| llm::is_local_host(&host))
-            {
+            let wire_form = if matches!(wire, Wire::ChatCompletions) && llm::is_local_url(url) {
                 llm::messages::local_wire_form(state.profile.as_ref())
             } else {
                 llm::messages::WireForm::Canonical
+            };
+            let endpoint = llm::Endpoint {
+                headers: &headers,
+                url,
+                auth,
+                model: &model,
+            };
+            let call = Exchange {
+                req,
+                limits: llm::Limits {
+                    timeout_secs,
+                    interrupt: Arc::clone(&interrupt),
+                },
+                profile: state.profile.as_ref(),
+                on_text: &mut on_text,
+                on_event,
             };
             let result = match wire {
                 Wire::Codex => {
@@ -2214,33 +2192,33 @@ impl Backend {
                         model: &model,
                         headers: &[],
                     };
-                    let websocket = if self.codex_websocket {
+                    let websocket = if self.codex_transport == CodexTransport::WebSocket {
                         llm::codex_ws::exchange(
                             endpoint,
                             req,
                             timeout_secs,
-                            &mut on_text,
-                            Arc::clone(&interrupt),
-                            state.profile.as_ref(),
+                            call.on_text,
+                            call.limits.interrupt.clone(),
+                            call.profile,
                             self.prompt_cache_key.as_deref(),
-                            on_event,
+                            call.on_event,
                             self.session_id.as_deref().unwrap_or("codex-default"),
                         )
                     } else {
+                        if self.codex_transport == CodexTransport::HttpAfterStall {
+                            llm::wire::set_route("http_fallback_stall");
+                        }
                         Ok(None)
                     };
                     match websocket {
                         Ok(Some(reply)) => Ok(reply),
-                        Ok(None) => llm::responses::exchange_codex(
+                        Ok(None) => llm::responses::exchange_with_keys(
                             endpoint,
                             req,
-                            llm::Limits {
-                                timeout_secs,
-                                interrupt: Arc::clone(&interrupt),
-                            },
-                            &mut on_text,
-                            state.profile.as_ref(),
-                            on_event,
+                            call.limits,
+                            call.on_text,
+                            call.profile,
+                            call.on_event,
                             llm::responses::CacheKeys {
                                 prompt_cache_key: self.prompt_cache_key.as_deref(),
                                 session_key: self.session_id.as_deref(),
@@ -2249,121 +2227,41 @@ impl Backend {
                         Err(error) => Err(error),
                     }
                 }
-                Wire::Anthropic => anthropic_exchange(
-                    llm::Endpoint {
-                        headers: &headers,
-                        url,
-                        auth,
-                        model: &model,
-                    },
-                    req,
-                    timeout_secs,
-                    &mut on_text,
-                    Arc::clone(&interrupt),
-                    state.profile.as_ref(),
-                    on_event,
-                ),
-                Wire::Responses => llm::responses::exchange_api(
-                    llm::Endpoint {
-                        headers: &headers,
-                        url,
-                        auth,
-                        model: &model,
-                    },
-                    req,
-                    llm::Limits {
-                        timeout_secs,
-                        interrupt: Arc::clone(&interrupt),
-                    },
-                    &mut on_text,
-                    state.profile.as_ref(),
-                    self.prompt_cache_key.as_deref(),
-                    on_event,
-                ),
-                Wire::Gemini | Wire::Ollama => {
-                    let endpoint = llm::Endpoint {
-                        headers: &headers,
-                        url,
-                        auth,
-                        model: &model,
-                    };
-                    if wire == Wire::Gemini {
-                        llm::gemini::exchange(
-                            endpoint,
-                            req,
-                            timeout_secs,
-                            &mut on_text,
-                            Arc::clone(&interrupt),
-                            state.profile.as_ref(),
-                            on_event,
-                        )
-                    } else {
-                        llm::ollama::exchange(
-                            endpoint,
-                            req,
-                            timeout_secs,
-                            &mut on_text,
-                            Arc::clone(&interrupt),
-                            state.profile.as_ref(),
-                            self.explicit_context_cap(),
-                            on_event,
-                        )
-                    }
+                Wire::Anthropic => anthropic_exchange(endpoint, call, None),
+                Wire::Responses => {
+                    llm::responses::exchange_api(endpoint, call, self.prompt_cache_key.as_deref())
                 }
+                Wire::Gemini => llm::gemini::exchange(endpoint, call),
+                Wire::Ollama => llm::ollama::exchange(endpoint, call, self.explicit_context_cap()),
                 Wire::Apple => llm::apple::chat(
                     req,
-                    state.profile.as_ref(),
+                    call.profile,
                     timeout_secs,
                     &interrupt,
-                    &mut on_text,
-                    on_event,
+                    call.on_text,
+                    call.on_event,
                 ),
-                Wire::Transport => llm::transports::exchange(
-                    &llm::transports::Route {
-                        protocol: self.protocol.unwrap_or(ApiProtocol::ChatCompletions),
-                        base_url: url,
-                        model: &model,
-                        auth,
-                        session_id: self.session_id.as_deref(),
-                        request_id: request_id.as_deref(),
-                        headers: &headers,
-                        account_id: oauth_access
-                            .as_ref()
-                            .and_then(|access| access.account_id.as_deref()),
-                        project_id: oauth_access
-                            .as_ref()
-                            .and_then(|access| access.project_id.as_deref()),
-                        allow_insecure: self.allow_insecure,
-                        cwd: self.workspace.as_deref(),
-                    },
-                    req,
-                    timeout_secs,
-                    self.agy_approval.as_ref(),
-                    Arc::clone(&interrupt),
-                    state.profile.as_ref(),
-                    llm::transports::StreamCallbacks {
-                        on_text: &mut on_text,
-                        on_event,
-                    },
-                ),
+                Wire::Transport => call.extended(&llm::transports::Route {
+                    protocol: self.endpoint_protocol(),
+                    base_url: url,
+                    model: &model,
+                    auth,
+                    session_id: self.session_id.as_deref(),
+                    request_id: request_id.as_deref(),
+                    headers: &headers,
+                    account_id: oauth_access
+                        .as_ref()
+                        .and_then(|access| access.account_id.as_deref()),
+                    project_id: oauth_access
+                        .as_ref()
+                        .and_then(|access| access.project_id.as_deref()),
+                    allow_insecure: self.allow_insecure,
+                    cwd: self.workspace.as_deref(),
+                    approval: self.agy_approval.as_ref(),
+                }),
                 Wire::ChatCompletions => {
                     let req = wire_form.chat(req)?;
-                    exchange(
-                        llm::Endpoint {
-                            headers: &headers,
-                            url,
-                            auth,
-                            model: &model,
-                        },
-                        &req,
-                        timeout_secs,
-                        &mut on_text,
-                        llm::Control {
-                            interrupt: Some(Arc::clone(&interrupt)),
-                            profile: state.profile.as_ref(),
-                            on_event,
-                        },
-                    )
+                    exchange(endpoint, call.with_chat(&req))
                 }
             };
             let result = result.map_err(|error| resolved_headers.redact(error));
@@ -2375,7 +2273,7 @@ impl Backend {
                 Ok(mut reply) => {
                     if state.reasoning_stripped {
                         llm::reasoning_memory::process_memory()
-                            .remember(&reasoning_scope.0, &reasoning_scope.1);
+                            .remember(reasoning_scope.0, reasoning_scope.1);
                     }
                     if state
                         .profile
@@ -2401,7 +2299,6 @@ impl Backend {
                     route,
                     retry_policy: &retry_policy,
                     attempt_started,
-                    request_started,
                     interrupt: &interrupt,
                 },
                 on_notice,
@@ -2412,54 +2309,38 @@ impl Backend {
     }
 }
 
-pub(super) fn exchange(
-    endpoint: llm::Endpoint<'_>,
-    req: &Chat,
-    timeout_secs: u64,
-    on_text: &mut Option<&mut dyn FnMut(&str) -> bool>,
-    control: llm::Control<'_>,
-) -> Result<Reply> {
-    match on_text {
+pub(super) fn exchange(endpoint: llm::Endpoint<'_>, call: Exchange<'_, '_>) -> Result<Reply> {
+    let control = llm::Control {
+        interrupt: Some(call.limits.interrupt),
+        profile: call.profile,
+        on_event: call.on_event,
+    };
+    let timeout = call.limits.timeout_secs;
+    match call.on_text {
         Some(callback) => {
-            llm::chat_stream_at_controlled(endpoint, req, timeout_secs, &mut **callback, control)
+            llm::chat_stream_at_controlled(endpoint, call.req, timeout, &mut **callback, control)
         }
-        None => llm::chat_at_controlled(endpoint, req, timeout_secs, control),
+        None => llm::chat_at_controlled(endpoint, call.req, timeout, control),
     }
 }
 
-fn anthropic_exchange(
+/// Anthropic Messages with an optional body hook for Vertex.
+pub(super) fn anthropic_exchange(
     endpoint: llm::Endpoint<'_>,
-    req: &Chat,
-    timeout_secs: u64,
-    on_text: &mut Option<&mut dyn FnMut(&str) -> bool>,
-    interrupt: Arc<AtomicBool>,
-    profile: Option<&llm::profiles::ModelProfile>,
-    on_event: &mut dyn FnMut(&llm::StreamEvent) -> bool,
-) -> Result<Reply> {
-    anthropic_exchange_shaped(
-        endpoint,
-        req,
-        timeout_secs,
-        on_text,
-        interrupt,
-        profile,
-        on_event,
-        None,
-    )
-}
-
-/// Anthropic Messages with an optional body hook for proxies (Vertex, Copilot, GitLab, Factory).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn anthropic_exchange_shaped(
-    endpoint: llm::Endpoint<'_>,
-    req: &Chat,
-    timeout_secs: u64,
-    on_text: &mut Option<&mut dyn FnMut(&str) -> bool>,
-    interrupt: Arc<AtomicBool>,
-    profile: Option<&llm::profiles::ModelProfile>,
-    on_event: &mut dyn FnMut(&llm::StreamEvent) -> bool,
+    call: Exchange<'_, '_>,
     shape: Option<llm::transports::AnthropicShape<'_>>,
 ) -> Result<Reply> {
+    let Exchange {
+        req,
+        limits: llm::Limits {
+            timeout_secs,
+            interrupt,
+        },
+        profile,
+        on_text,
+        on_event,
+    } = call;
+    use llm::tool_offer::{self, Exposure};
     let llm::Endpoint {
         url,
         auth: api_key,
@@ -2484,26 +2365,16 @@ pub(super) fn anthropic_exchange_shaped(
     validate_anthropic_compaction_scope(req, &replay_scope, model)?;
     let origin = llm::host_of(url);
     let req = &*anthropic_replayable_history(req, origin.as_deref());
-    // Deferred tools only where this exact URL and model support them; otherwise the plain set.
-    // A request without deferred tools references none, so it is sent plain.
-    let mut deferring = llm::anthropic::tool_exposure(url, model, shape.is_some())
-        == llm::tool_offer::Exposure::Deferred
-        && req
-            .tools
-            .iter()
-            .any(|tool| llm::tool_offer::mark_of(tool).deferred);
-    let mut offered = llm::tool_offer::normalize(
-        req,
-        if deferring {
-            llm::tool_offer::Exposure::Deferred
-        } else {
-            llm::tool_offer::Exposure::Plain
-        },
-    );
-    deferring &= offered
-        .tools
-        .iter()
-        .any(|tool| llm::tool_offer::mark_of(tool).deferred);
+    // Without deferred tools there is nothing to reference, even on a capable host.
+    let deferred = |tool: &serde_json::Value| tool_offer::mark_of(tool).deferred;
+    let exposure = if req.tools.iter().any(deferred) {
+        llm::anthropic::tool_exposure(url, model, shape.is_some())
+    } else {
+        Exposure::Plain
+    };
+    let offered = tool_offer::normalize(req, exposure);
+    // Normalization also falls back to plain when *all* tools are deferred.
+    let mut deferring = offered.tools.iter().any(deferred);
     let streaming = on_text.is_some();
     let build_body = |req: &Chat| -> Result<serde_json::Value> {
         let mut body = anthropic_request_body(model, req, claude_code_oauth, profile)?;
@@ -2535,7 +2406,7 @@ pub(super) fn anthropic_exchange_shaped(
         claude_code_oauth && llm::host_of(url).as_deref() == Some("api.anthropic.com");
     let ttl_applies = llm::anthropic_cache::ttl_applies(profile, official_oauth);
     let mut cache_level = llm::anthropic_cache::latched(url, model);
-    let use_proxy = !llm::host_of(url).is_some_and(|host| llm::is_local_host(&host));
+    let use_proxy = !llm::is_local_url(url);
     // Native Anthropic endpoints have no managed local worker to wait for,
     // even when reached through a loopback proxy. Bound first-event silence too.
     let patience = streaming.then(|| llm::Patience::for_stream(timeout_secs, false));
@@ -2642,10 +2513,7 @@ pub(super) fn anthropic_exchange_shaped(
         if deferring && llm::anthropic::deferral_rejected(status, &bytes.data) {
             llm::anthropic::refuse_deferral(url, model);
             deferring = false;
-            offered = std::borrow::Cow::Owned(
-                llm::tool_offer::normalize(&offered, llm::tool_offer::Exposure::Plain).into_owned(),
-            );
-            body = build_body(&offered)?;
+            body = build_body(&tool_offer::normalize(req, Exposure::Plain))?;
             continue;
         }
         // The endpoint refused cache markers: latch the next narrower rung and resend once.
@@ -2683,13 +2551,18 @@ pub(super) fn anthropic_exchange_shaped(
             None => true,
         };
         let patience = patience.unwrap_or_else(|| llm::Patience::for_stream(timeout_secs, false));
+        let quiet = patience.clone();
         let mut progress = llm::anthropic::ReplyProgress::default();
         llm::stream::read_events_with_progress(
             response.body_mut().as_reader(),
             llm::MAX_STREAM_BYTES,
             llm::stream::MAX_LINE_BYTES,
             patience,
-            |data| progress.advances(data),
+            |data| {
+                let advanced = progress.advances(data);
+                quiet.expect_quiet(progress.may_go_quiet());
+                advanced
+            },
             |data| accumulator.feed(data, &mut forward, on_event),
         )
         .map_err(|error| {
@@ -3077,31 +2950,22 @@ fn anthropic_request_variant(
                 .iter()
                 .filter_map(|tool| {
                     let function = &tool["function"];
-                    function["name"].as_str().map(|name| {
-                        let name = if claude_code_oauth {
-                            format!("_{name}")
-                        } else {
-                            name.to_owned()
-                        };
-                        let mut parameters = function["parameters"].clone();
-                        rehydrate_stripped_combinators(&mut parameters);
-                        if let Some(root) = parameters.as_object_mut() {
-                            // Messages rejects combinators at the schema root. Keep the
-                            // property schema on the wire; dispatch still validates actions.
-                            for key in ["oneOf", "allOf", "anyOf"] {
-                                root.remove(key);
-                            }
-                        }
-                        let mut schema = json!({"name":name,"input_schema":parameters});
-                        if let Some(description) = function["description"].as_str() {
-                            schema["description"] = json!(description);
-                        }
-                        // Only `Exposure::Deferred` leaves marks on a Messages request.
-                        if llm::tool_offer::mark_of(tool).deferred {
-                            schema["defer_loading"] = json!(true);
-                        }
-                        schema
-                    })
+                    let name = function["name"].as_str()?;
+                    let name = if claude_code_oauth {
+                        format!("_{name}")
+                    } else {
+                        name.to_owned()
+                    };
+                    let mut schema = json!({"name":name,"input_schema":function["parameters"]});
+                    project_anthropic_parameters(&mut schema["input_schema"]);
+                    if let Some(description) = function["description"].as_str() {
+                        schema["description"] = json!(description);
+                    }
+                    // Only `Exposure::Deferred` leaves marks on a Messages request.
+                    if llm::tool_offer::mark_of(tool).deferred {
+                        schema["defer_loading"] = json!(true);
+                    }
+                    Some(schema)
                 })
                 .collect(),
         );
@@ -3109,118 +2973,45 @@ fn anthropic_request_variant(
     Ok(body)
 }
 
-/// Before stripping root `oneOf`/`anyOf`/`allOf` for Anthropic Messages, fill any factored
-/// empty-object (`{}`) property definitions in `parameters["properties"]` with a widened schema
-/// derived from the combinator branches so types, enums, and descriptions survive on the wire.
-fn rehydrate_stripped_combinators(parameters: &mut serde_json::Value) {
-    let Some(root) = parameters.as_object() else {
+/// Messages rejects root combinators. Reuse the removed branches to restore factored
+/// properties on the wire; dispatch still validates against the original schema.
+fn project_anthropic_parameters(parameters: &mut serde_json::Value) {
+    use serde_json::Value;
+    let Some(root) = parameters.as_object_mut() else {
         return;
     };
-    let branches: Vec<serde_json::Value> = ["oneOf", "anyOf", "allOf"]
+    let one = root.remove("oneOf");
+    let all = root.remove("allOf");
+    let any = root.remove("anyOf");
+    let Some(properties) = root.get_mut("properties").and_then(Value::as_object_mut) else {
+        return;
+    };
+    // Branch order determines enum and description order in the cached tool prefix.
+    let branches = [one, any, all];
+    let branches: Vec<_> = branches
         .iter()
-        .filter_map(|key| root.get(*key).and_then(serde_json::Value::as_array))
         .flatten()
-        .cloned()
+        .filter_map(Value::as_array)
+        .flatten()
         .collect();
     if branches.is_empty() {
         return;
     }
-    let Some(properties) = parameters
-        .get_mut("properties")
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return;
-    };
-    for (key, value) in properties.iter_mut() {
-        let needs_fill = value.as_object().is_some_and(|obj| {
-            obj.is_empty() || (!obj.contains_key("type") && !obj.contains_key("enum"))
-        });
-        if !needs_fill {
+    for (key, value) in properties {
+        if !value.is_object() || value.get("type").is_some() || value.get("enum").is_some() {
             continue;
         }
-        let candidates: Vec<&serde_json::Value> = branches
+        let path = format!("/properties/{key}");
+        let candidates: Vec<_> = branches
             .iter()
-            .filter_map(|branch| branch.pointer(&format!("/properties/{key}")))
+            .filter_map(|branch| branch.pointer(&path))
             .filter(|prop| prop.as_object().is_some_and(|obj| !obj.is_empty()))
             .collect();
-        if candidates.is_empty() {
-            continue;
-        }
-        let widened = widen_combinator_property(&candidates);
+        let widened = llm::tool_offer::widen_combinator_property(&candidates);
         if widened.as_object().is_some_and(|obj| !obj.is_empty()) {
             *value = widened;
         }
     }
-}
-
-fn widen_combinator_property(candidates: &[&serde_json::Value]) -> serde_json::Value {
-    let mut out = serde_json::Map::new();
-    let first_type = candidates.first().and_then(|c| c.get("type"));
-    let same_type = first_type.is_some() && candidates.iter().all(|c| c.get("type") == first_type);
-    if same_type && let Some(kind) = first_type {
-        if kind == "array" {
-            let item_candidates: Vec<&serde_json::Value> =
-                candidates.iter().filter_map(|c| c.get("items")).collect();
-            if item_candidates.len() == candidates.len() {
-                let widened_items = widen_combinator_property(&item_candidates);
-                if widened_items
-                    .as_object()
-                    .is_some_and(|obj| obj.contains_key("type") || obj.contains_key("enum"))
-                {
-                    out.insert("type".into(), kind.clone());
-                    out.insert("items".into(), widened_items);
-                }
-            }
-        } else {
-            out.insert("type".into(), kind.clone());
-        }
-    }
-    if candidates.iter().all(|c| {
-        c.get("enum")
-            .and_then(serde_json::Value::as_array)
-            .is_some()
-    }) {
-        let mut united = Vec::new();
-        for c in candidates {
-            if let Some(items) = c.get("enum").and_then(serde_json::Value::as_array) {
-                for item in items {
-                    if !united.contains(item) {
-                        united.push(item.clone());
-                    }
-                }
-            }
-        }
-        if !united.is_empty() {
-            out.insert("enum".into(), serde_json::Value::Array(united));
-        }
-    }
-    let mut descs: Vec<&str> = Vec::new();
-    for c in candidates {
-        if let Some(desc) = c
-            .get("description")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            && !descs
-                .iter()
-                .any(|existing| *existing == desc || existing.contains(desc))
-        {
-            descs.push(desc);
-        }
-    }
-    if !descs.is_empty() {
-        let mut combined = String::new();
-        for desc in descs {
-            if combined.is_empty() {
-                combined.push_str(desc);
-            } else if combined.len() + 3 + desc.len() <= 220 {
-                combined.push_str(" | ");
-                combined.push_str(desc);
-            }
-        }
-        out.insert("description".into(), serde_json::Value::String(combined));
-    }
-    serde_json::Value::Object(out)
 }
 
 fn validate_anthropic_compaction_scope(req: &Chat, scope: &str, model: &str) -> Result<()> {
@@ -3266,8 +3057,8 @@ fn fast_mode_rejected(status: u16, body: &[u8]) -> bool {
     }
 }
 
-/// Secret-free effective native Messages controls, built by the actual transport body builder.
-pub fn anthropic_request_controls(
+/// Effective native Messages controls, built by the actual transport body builder.
+fn anthropic_request_controls(
     model: &str,
     req: &Chat,
     profile: Option<&llm::profiles::ModelProfile>,
@@ -3377,22 +3168,20 @@ fn anthropic_request_body(
     Ok(body)
 }
 
-/// Rewrites controls the exact model's catalog record documents as rejected: sampling parameters
-/// where they were removed, and a disabled-thinking request where `{type: "disabled"}` is refused.
-/// Thinking off then becomes `between_tools`, or no `thinking` with low effort, per the record.
+/// Remove unsupported sampling controls. Thinking rewrites still require an exact record.
 fn apply_anthropic_model_facts(model: &str, body: &mut serde_json::Value) {
     use llm::catalog::ModelFact;
-    let Some(record) = llm::catalog::bundled_model("anthropic", model) else {
-        return;
-    };
     let Some(object) = body.as_object_mut() else {
         return;
     };
-    if record.has(ModelFact::NoSampling) {
+    if llm::catalog::sampling_withheld_by(model).is_some() {
         for key in ["temperature", "top_p", "top_k"] {
             object.remove(key);
         }
     }
+    let Some(record) = llm::catalog::bundled_model("anthropic", model) else {
+        return;
+    };
     let disabled = object
         .get("thinking")
         .is_some_and(|thinking| thinking["type"] == "disabled");

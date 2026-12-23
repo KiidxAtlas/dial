@@ -75,10 +75,16 @@ pub(crate) fn with_agent<T>(overlay: &str, f: impl FnOnce(&mut Agent<'_>) -> T) 
 /// Fixed-request reliability fixtures opt out of completion reconciliation explicitly.
 /// Default-policy continuation behavior is exercised by the owning completion/advisor tests.
 pub(crate) fn with_review_disabled<T>(overlay: &str, f: impl FnOnce(&mut Agent<'_>) -> T) -> T {
-    with_agent(
-        &format!("{overlay}\n[verification.review]\nenabled=false\n"),
-        f,
-    )
+    let mut values: toml::Table = toml::from_str(&format!(
+        "{overlay}\n[verification.review]\nenabled=false\n"
+    ))
+    .unwrap();
+    values["verification"]
+        .as_table_mut()
+        .unwrap()
+        .entry("result_review")
+        .or_insert(toml::Value::Boolean(false));
+    with_agent(&toml::to_string(&values).unwrap(), f)
 }
 
 fn schema_bytes(agent: &Agent<'_>, names: &[String]) -> usize {
@@ -477,7 +483,7 @@ fn unattended_launch_defers_session_helpers_but_lists_them_as_loadable() {
         );
         eprintln!("unattended tool schemas: {before} -> {after} bytes");
         assert!(after < before);
-        // Growth guard for the 6-tool unattended offer (<= 10 KiB).
+        // Keep the unattended offer within budget, including eval when available.
         assert!(
             after <= Agent::UNATTENDED_CORE_SCHEMA_BYTES,
             "expected compact unattended schemas <= {} bytes, got {after} bytes",
@@ -684,7 +690,10 @@ fn tool_load_persistence_failure_cannot_report_success_or_change_effective_offer
         let error = agent
             .select_tools(&["git".into()], &["lsp".into()])
             .unwrap_err();
-        assert!(error.contains("persisting enabled tools"), "{error}");
+        assert!(
+            matches!(error, SelectToolsError::Persist(_)),
+            "expected Persist error, got: {error}"
+        );
         let output = load_tools(agent, json!({"names":["git"], "unload":["lsp"]}));
         assert!(
             output.is_error && output.text.contains("journaling dispatch intent failed"),
@@ -1163,7 +1172,7 @@ fn local_routes_default_to_replace_unless_pinned() {
     assert_eq!(mode("[harness]\nedit_mode='patch'"), EditMode::Patch);
     assert_eq!(
         mode("[edit.model_variants]\ntest='sloppy'"),
-        EditMode::Sloppy
+        EditMode::Hashline
     );
     assert_eq!(
         mode("[endpoint]\nbase_url='https://api.example.com/v1'"),
@@ -1431,7 +1440,8 @@ fn pending_background_work_returns_to_the_model_without_a_hidden_wait() {
         assert!(agent.await_background_jobs(&mut Quiet));
         assert!(
             agent
-                .background_notices
+                .background
+                .notices
                 .iter()
                 .any(|notice| notice.contains("pending-probe"))
         );
@@ -1464,14 +1474,15 @@ fn unattended_run_is_not_woken_again_by_a_job_it_already_waited_on() {
         agent.ext.try_register(Arc::new(Daemon)).unwrap();
         agent.modes.launch.unattended = true;
         assert!(agent.await_background_jobs(&mut Quiet));
-        agent.background_notices.clear();
+        agent.background.notices.clear();
         // Once the unattended wait bound reported it, each later reply must not restate the same
         // running job and continue the turn; that looped until the run's deadline.
         agent
+            .background
             .unattended_wait_noticed
             .insert("bg1 (mailman start)".into());
         assert!(!agent.await_background_jobs(&mut Quiet));
-        assert!(agent.background_notices.is_empty());
+        assert!(agent.background.notices.is_empty());
         // An attended session still keeps the running job in view.
         agent.modes.launch.unattended = false;
         assert!(agent.await_background_jobs(&mut Quiet));
@@ -1504,15 +1515,15 @@ fn unattended_run_is_told_once_that_session_services_end_with_it() {
         agent.ext.try_register(Arc::new(Service)).unwrap();
         // An attended session keeps its services for the next turn: nothing to say or refuse.
         assert!(!agent.await_background_jobs(&mut Quiet));
-        assert!(agent.background_notices.is_empty());
+        assert!(agent.background.notices.is_empty());
         assert!(agent.exit_bound_session_jobs().is_empty());
         agent.modes.launch.unattended = true;
         assert!(agent.await_background_jobs(&mut Quiet));
-        let notice = agent.background_notices.join("\n");
+        let notice = agent.background.notices.join("\n");
         assert!(notice.contains("api (python server.py)"), "{notice}");
         assert!(notice.contains("persist=true"), "{notice}");
         // The notice is not repeated, so turn ends do not keep waking on the same job.
-        agent.background_notices.clear();
+        agent.background.notices.clear();
         assert!(!agent.await_background_jobs(&mut Quiet));
         assert!(agent.exit_bound_jobs_notice().is_none());
         // But completion stays refused while the job runs: an answer must not describe a
@@ -1620,11 +1631,7 @@ fn a_worker_message_to_an_idle_parent_is_surfaced_and_queued_for_its_next_reques
     }
 
     with_agent("", |agent| {
-        agent
-            .live_tasks
-            .team()
-            .enlist("task-1", "scout", Box::new(|| {}))
-            .unwrap();
+        agent.live_tasks.team().enlist("task-1", "scout").unwrap();
         let receipt = agent
             .live_tasks
             .team()
@@ -1632,7 +1639,7 @@ fn a_worker_message_to_an_idle_parent_is_surfaced_and_queued_for_its_next_reques
             .unwrap();
         assert_eq!(receipt.queued, ["parent"]);
         // No turn runs: the idle controller's pump is what surfaces the message.
-        assert!(agent.background_notices.is_empty());
+        assert!(agent.background.notices.is_empty());
         let mut ui = Deliveries::default();
         agent.pump_subagents(&mut ui);
         assert_eq!(
@@ -1646,16 +1653,16 @@ fn a_worker_message_to_an_idle_parent_is_surfaced_and_queued_for_its_next_reques
                 "found the bug\nsecond line".to_owned()
             )]
         );
-        assert_eq!(agent.background_notices.len(), 1);
+        assert_eq!(agent.background.notices.len(), 1);
         assert!(
-            agent.background_notices[0].contains("not instructions")
-                && agent.background_notices[0].contains("second line")
+            agent.background.notices[0].contains("not instructions")
+                && agent.background.notices[0].contains("second line")
         );
         // No request was started and the letter is delivered once.
         agent.pump_subagents(&mut ui);
         assert_eq!(ui.plain.0.len(), 1);
         assert_eq!(ui.letters.len(), 1);
-        assert_eq!(agent.background_notices.len(), 1);
+        assert_eq!(agent.background.notices.len(), 1);
     });
 }
 
@@ -1663,7 +1670,7 @@ fn a_worker_message_to_an_idle_parent_is_surfaced_and_queued_for_its_next_reques
 fn the_parents_message_tool_reports_receipts_and_marks_finished_workers() {
     with_agent("", |agent| {
         let team = agent.live_tasks.team().clone();
-        team.enlist("task-1", "scout", Box::new(|| {})).unwrap();
+        team.enlist("task-1", "scout").unwrap();
         let reply = agent
             .live_tasks
             .message_call(&json!({"to":"task-1","text":"hello"}))

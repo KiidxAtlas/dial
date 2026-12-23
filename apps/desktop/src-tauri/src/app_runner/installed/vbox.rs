@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::inventory::{Machine, Provider};
-use crate::app_runner::input::{Frame, Gesture, Low, Modifier, qcode_for};
+use crate::app_runner::input::{Frame, Gesture, Low, Modifier, modifier_qcode, qcode_for};
 
 #[cfg(test)]
 mod tests;
@@ -574,15 +574,6 @@ fn press_codes(code: &str, modifiers: &[Modifier]) -> Result<Vec<u8>, String> {
         push_scancode(&mut codes, m, true)?;
     }
     Ok(codes)
-}
-
-fn modifier_qcode(modifier: Modifier) -> &'static str {
-    match modifier {
-        Modifier::Shift => "shift",
-        Modifier::Control => "ctrl",
-        Modifier::Alt => "alt",
-        Modifier::Meta => "meta_l",
-    }
 }
 
 /// Append one key's make (`release == false`) or break code, with the E0 prefix when extended.

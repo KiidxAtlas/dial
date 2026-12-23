@@ -77,6 +77,12 @@ pub fn diagnosis_only(prompt: &str) -> bool {
     asks_why && !asks_repair
 }
 
+/// Whether `prompt` only asks about the assistant's own replies ("why did you say that"). The
+/// conversation answers it, so the workspace holds no evidence to inspect.
+pub fn about_conversation(prompt: &str) -> bool {
+    Kind::classify(prompt) == Kind::Investigation && outcome::about_reply(prompt)
+}
+
 /// Whether a word of `prompt` starts with "verif": verify, verifies, verified, verifying,
 /// verification. Words like "check" or "test" are not an explicit verification request.
 fn asks_for_verification(prompt: &str) -> bool {
@@ -132,6 +138,62 @@ fn mechanical(tool: &str, error: &str) -> bool {
 /// Fixed recovery guidance derived from actual failed operations, never executable error text.
 /// `None` when the error is mechanical or no specific guidance applies.
 pub fn recovery_hint(tool: &str, output: &str) -> Option<&'static str> {
+    recovery_hint_for(tool, None, output)
+}
+
+const HINT_PERMISSION: &str = "Recovery checkpoint: respect the permission or sandbox boundary. Explain the needed permission or choose an allowed operation; do not bypass it with another tool or path.";
+const HINT_TIMEOUT: &str = "Recovery checkpoint: distinguish a slow operation from a stuck process. Inspect retained output/process status; use the managed background tool for long-running services and honor cancellation. Do not start duplicate processes or rerun merely to recover output.";
+const HINT_ENVIRONMENT: &str = "Recovery checkpoint: this is an environment/runner failure. Inspect the project metadata and use its declared runner or interpreter. Do not rewrite application code to satisfy an unrelated environment; installing dependencies or using the network still needs approval.";
+const HINT_NOT_FOUND: &str = "Recovery checkpoint: verify the path or symbol with one scoped lookup; use the observed location before retrying. An empty search is evidence, not a reason to repeat it unchanged.";
+const HINT_SYNTAX: &str = "Recovery checkpoint: inspect the exact syntax diagnostic and smallest affected region, correct its structure, then rerun the same check.";
+const HINT_EDIT_RETRY: &str = "Recovery checkpoint: refresh the exact edit region once, rebuild the edit against current content, and verify the resulting diff. Do not retry an unchanged failed patch.";
+const HINT_EXEC_RETRY: &str = "Recovery checkpoint: identify what the failure disproves, choose one check that distinguishes the remaining causes, and change the attempted approach before retrying. Preserve the original acceptance criteria.";
+
+/// Typed-diagnostic-first recovery guidance. When a producer attaches a [`Diagnostic`],
+/// classification reads only `diagnostic.code` so changing human-readable error wording causes
+/// zero behavioral change. Falls back to legacy prose matching only when `diagnostic` is `None`.
+pub fn recovery_hint_for(
+    tool: &str,
+    diagnostic: Option<&crate::runtime::execution::Diagnostic>,
+    output: &str,
+) -> Option<&'static str> {
+    use crate::runtime::execution::DiagnosticCode;
+    if let Some(diagnostic) = diagnostic {
+        if matches!(tool, "todo" | "codebase_memory" | "memory") {
+            return None;
+        }
+        return match diagnostic.code {
+            DiagnosticCode::PermissionDenied | DiagnosticCode::AuthRequired => {
+                Some(HINT_PERMISSION)
+            }
+            DiagnosticCode::Timeout => Some(HINT_TIMEOUT),
+            DiagnosticCode::EnvironmentUnavailable => Some(HINT_ENVIRONMENT),
+            DiagnosticCode::NotFound => Some(HINT_NOT_FOUND),
+            DiagnosticCode::SyntaxError => Some(HINT_SYNTAX),
+            DiagnosticCode::Cancelled | DiagnosticCode::UnknownEffect => Some(
+                "Recovery checkpoint: inspect affected state or process status before taking further action; interruption does not imply rollback.",
+            ),
+            DiagnosticCode::RateLimited | DiagnosticCode::Retryable | DiagnosticCode::Busy => Some(
+                "Recovery checkpoint: transient contention or throttling occurred. Wait for backoff or inspect active work before retrying.",
+            ),
+            DiagnosticCode::Conflict => Some(
+                "Recovery checkpoint: refresh the conflicting state before building a new change. Do not replay an unchanged failed mutation.",
+            ),
+            DiagnosticCode::ContextOverflow => {
+                Some("Recovery checkpoint: narrow the request or compact context before retrying.")
+            }
+            DiagnosticCode::InvalidInput => None,
+            DiagnosticCode::InternalFault | DiagnosticCode::Other => {
+                if matches!(tool, "edit" | "ast_edit") {
+                    Some(HINT_EDIT_RETRY)
+                } else if EXECUTION_TOOLS.contains(&tool) {
+                    Some(HINT_EXEC_RETRY)
+                } else {
+                    None
+                }
+            }
+        };
+    }
     let error = output.trim_start().to_lowercase();
     if mechanical(tool, &error) {
         return None;
@@ -147,26 +209,26 @@ pub fn recovery_hint(tool: &str, output: &str) -> Option<&'static str> {
             || error.contains("python requirement")
             || error.contains("command not found"))
     {
-        "Recovery checkpoint: this is an environment/runner failure. Inspect the project metadata and use its declared runner or interpreter. Do not rewrite application code to satisfy an unrelated environment; installing dependencies or using the network still needs approval."
+        HINT_ENVIRONMENT
     } else if error.contains("permission denied")
         || error.contains("approval denied")
         || error.contains("sandbox")
         || error.contains("outside the workspace")
     {
-        "Recovery checkpoint: respect the permission or sandbox boundary. Explain the needed permission or choose an allowed operation; do not bypass it with another tool or path."
+        HINT_PERMISSION
     } else if error.contains("timed out") || error.contains("timeout") {
-        "Recovery checkpoint: distinguish a slow operation from a stuck process. Inspect retained output/process status; use the managed background tool for long-running services and honor cancellation. Do not start duplicate processes or rerun merely to recover output."
+        HINT_TIMEOUT
     } else if tool == "edit" && error.contains("expected a line number") {
         "Recovery checkpoint: fix the patch target, not the file. PUT N.=M: needs both endpoints; use PUT N.=N: for one line, PUT >N: to insert after it, or PUT >$: to append. Keep the latest read's header/tag and + body rows. Do not repeat the malformed target or reread unchanged content to fix syntax."
     } else if error.contains("not found") || error.contains("no such file") {
-        "Recovery checkpoint: verify the path or symbol with one scoped lookup; use the observed location before retrying. An empty search is evidence, not a reason to repeat it unchanged."
+        HINT_NOT_FOUND
     } else if error.contains("syntax") || error.contains("parse") || error.contains("invalid json")
     {
-        "Recovery checkpoint: inspect the exact syntax diagnostic and smallest affected region, correct its structure, then rerun the same check."
+        HINT_SYNTAX
     } else if matches!(tool, "edit" | "ast_edit") {
-        "Recovery checkpoint: refresh the exact edit region once, rebuild the edit against current content, and verify the resulting diff. Do not retry an unchanged failed patch."
+        HINT_EDIT_RETRY
     } else if EXECUTION_TOOLS.contains(&tool) {
-        "Recovery checkpoint: identify what the failure disproves, choose one check that distinguishes the remaining causes, and change the attempted approach before retrying. Preserve the original acceptance criteria."
+        HINT_EXEC_RETRY
     } else {
         return None;
     };

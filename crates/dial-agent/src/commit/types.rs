@@ -9,8 +9,6 @@ pub struct CommitCommandArgs {
     pub dry_run: bool,
     /// Skip changelog updates.
     pub no_changelog: bool,
-    /// Use the deterministic legacy pipeline instead of the agentic flow.
-    pub legacy: bool,
     /// Emit machine-readable JSON instead of human-readable text.
     pub json: bool,
     /// Additional user context for the model.

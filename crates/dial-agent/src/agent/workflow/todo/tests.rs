@@ -255,7 +255,8 @@ fn follow_ups_require_explicit_start_and_survive_legacy_snapshot_migration() {
             .call(&json!({"op":"block","reason":"Separate approval needed"}))
             .is_error
     );
-    assert!(list.blocked_steps().next().is_none());
+    assert_eq!(list.tasks()[1].kind, Kind::FollowUp);
+    assert_eq!(list.tasks()[1].status, Status::Blocked);
     let mut restored = TodoList::new();
     restored.restore(&list.snapshot()).unwrap();
     assert_eq!(restored, list);
@@ -263,7 +264,7 @@ fn follow_ups_require_explicit_start_and_survive_legacy_snapshot_migration() {
         .restore(&json!([{"content":"Legacy blocker", "status":"blocked", "note":"Missing input"}]))
         .unwrap();
     assert_eq!(restored.tasks()[0].kind, Kind::Step);
-    assert_eq!(restored.blocked_steps().count(), 1);
+    assert_eq!(restored.tasks()[0].status, Status::Blocked);
     let before = restored.snapshot();
     assert!(
         restored
@@ -1092,8 +1093,9 @@ fn dependencies_track_renumbering_replan_and_instruction_scope() {
     );
     assert!(append.text.ends_with("Runnable alongside: 6. new"));
     let mut resumed = TodoList::new();
-    resumed.restore(&list.snapshot()).unwrap();
-    resumed.restore_instruction_scope(&list.instruction_scope());
+    let mut control = json!({});
+    list.save_to_control(&mut control);
+    resumed.restore_scoped(&control["todo"], &control).unwrap();
     assert_eq!(resumed, list);
     let out = set(
         &mut resumed,

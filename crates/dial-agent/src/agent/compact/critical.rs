@@ -1,26 +1,17 @@
 //! Lossless, bounded carry alongside (never inferred from) lossy compaction prose.
 //! This is a projection of session control, not another memory authority.
+use crate::agent::compact::compaction::EditedFile;
+use crate::config::types::EditMode;
+use crate::tools::{Workspace, edit::hashline};
 use anyhow::{Result, ensure};
 use dial_core::sha256_hex;
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 const MAX_CRITICAL_BYTES: usize = 65_536;
 
 pub(super) fn message(control: &Value, todos: &Value) -> Result<Value> {
-    let mut user_intent = control["user_intent"].clone();
-    if user_intent["latest"]["text"].is_string()
-        && user_intent["latest"]["text"] == control["current_instruction"]
-        && let Some(latest) = user_intent["latest"].as_object_mut()
-    {
-        // A lossless in-contract reference avoids halving the existing request-size budget
-        // for ordinary, non-drafted messages. Distinct drafts and originals remain distinct.
-        latest.remove("text");
-        latest.insert(
-            "text_ref".into(),
-            json!("/runtime_user_request/current_instruction"),
-        );
-    }
     // Serialize in reading order, keeping the exact structured carry and its in-contract pointer.
     #[derive(Serialize)]
     struct Carry<'a> {
@@ -35,12 +26,7 @@ pub(super) fn message(control: &Value, todos: &Value) -> Result<Value> {
         version: u8,
     }
     let contract = Carry {
-        runtime_user_request: json!({
-            "current_instruction":control["current_instruction"],
-            "entry_id":control["current_instruction_entry_id"],
-            "original_goal":control["original_goal"],
-            "user_intent":user_intent
-        }),
+        runtime_user_request: crate::agent::run::intent::runtime_user_request(control),
         approved_plan: control
             .get("approved_plan")
             .filter(|value| !value.is_null()),
@@ -78,31 +64,60 @@ const EDIT_CONTEXT_LINES: usize = 3;
 /// Joins carried windows of one file; its bytes count against that file's budget.
 const WINDOW_SEPARATOR: &str = "\n...\n";
 
-/// The current text of files this turn edited, re-read from the workspace after a compaction so
-/// the next request does not have to read them again. Bounded by a byte budget scaled to the
-/// window; binary, missing, unreadable and out-of-workspace paths are skipped. Files are the
-/// attempted edit targets, newest first.
+/// Lines shown on each side of a line the next steps name, which is usually a declaration.
+const NAMED_CONTEXT_LINES: usize = 20;
+
+/// A carried file, the exact source it was read as, and the 1-based rows shown in full.
+type Witness = (PathBuf, String, Vec<(usize, usize)>);
+
+/// Re-attached files, with what the next request may edit from them once it is committed.
+pub(super) struct FileCarry {
+    pub message: Value,
+    witnesses: Vec<Witness>,
+}
+
+impl FileCarry {
+    /// Let the shown rows back an edit, as a read would. Call only after the carry is committed:
+    /// until then the model has not been shown them. A file that changed since is not recorded,
+    /// so an edit with its tag is refused and asks for a fresh read.
+    pub fn record(self, workspace: &Workspace) {
+        for (path, source, rows) in self.witnesses {
+            let _ = workspace.record_edit_witnesses(&path, &source, &rows);
+        }
+    }
+}
+
+/// The current text of files this turn edited or its next steps name, re-read from the workspace
+/// after a compaction so the next request does not have to read them again. Bounded by a byte
+/// budget scaled to the window; files that `admit` refuses and binary or unreadable ones are
+/// skipped. Edited files come first, newest first.
 ///
-/// A file that fits the budget is carried whole. A larger file carries only windows around edit
-/// text that occurs exactly once in its current content, labelled with the lines it shows. A
-/// larger file with no such location is listed by path only.
+/// A file that fits the budget is carried whole. A larger file carries only windows around its
+/// located edits and named lines, labelled with the lines it shows. A larger edited file with no
+/// such location is listed by path only. Under hashline editing, rows are numbered and the file
+/// carries its tag.
 pub(super) fn files_message(
-    workspace: &crate::tools::Workspace,
-    edited: &[crate::agent::compact::compaction::EditedFile],
+    workspace: &Workspace,
+    files: &[EditedFile],
     window_tokens: u32,
-) -> Option<Value> {
+    mut admit: impl FnMut(&str) -> Option<PathBuf>,
+) -> Option<FileCarry> {
     let mut remaining =
         MAX_FILE_CARRY_BYTES.min(window_tokens as usize * 4 * FILE_CARRY_WINDOW_PERCENT / 100);
     let mut body = String::new();
-    let mut carried = 0;
-    for file in edited {
-        if carried == MAX_CARRIED_FILES || remaining == 0 {
+    let mut witnesses: Vec<Witness> = Vec::new();
+    let mut seen = Vec::new();
+    for file in files {
+        if seen.len() == MAX_CARRIED_FILES || remaining == 0 {
             break;
         }
-        let Ok(absolute) = workspace.resolve(&file.path) else {
+        let Some(absolute) = admit(&file.path) else {
             continue;
         };
-        if !absolute.is_file() {
+        if seen.contains(&absolute)
+            || !std::fs::metadata(&absolute)
+                .is_ok_and(|meta| meta.is_file() && meta.len() <= hashline::MAX_FILE)
+        {
             continue;
         }
         let Ok(Ok(text)) = std::fs::read(&absolute).map(String::from_utf8) else {
@@ -112,31 +127,47 @@ pub(super) fn files_message(
             continue;
         }
         let path = workspace.rel(&absolute);
-        // Only the newest successful edit's receipt can confirm the current bytes.
-        let confirmed = file
-            .receipt_sha
-            .as_deref()
-            .is_some_and(|sha| sha256_hex(&text).eq_ignore_ascii_case(sha));
-        match shown_text(&text, file, confirmed, MAX_FILE_BYTES.min(remaining)) {
-            Some((attributes, shown)) => {
-                remaining = remaining.saturating_sub(shown.len());
+        // Notebook edits address a projection of the cells, not these lines.
+        let source_rows = !path.to_ascii_lowercase().ends_with(".ipynb");
+        let numbered = source_rows && workspace.edit_mode() == EditMode::Hashline;
+        match shown_text(&text, file, numbered, MAX_FILE_BYTES.min(remaining)) {
+            Some(shown) => {
+                remaining = remaining.saturating_sub(shown.text.len());
+                let header = if numbered {
+                    let tag = hashline::tag_of(&hashline::normalize(&text));
+                    format!("[{path}#{tag}]\n")
+                } else {
+                    String::new()
+                };
                 body.push_str(&format!(
-                    "\n<file path=\"{path}\"{attributes}>\n{shown}\n</file>"
+                    "\n<file path=\"{path}\"{}>\n{header}{}\n</file>",
+                    shown.attributes, shown.text
                 ));
+                if source_rows {
+                    witnesses.push((absolute.clone(), text, shown.complete));
+                }
             }
+            // An edited file is worth naming; the next steps already name the others.
+            None if file.only_named => continue,
             None => body.push_str(&format!(
                 "\n<file path=\"{path}\" omitted=\"larger than the carry budget with no current edit location; read the file\"/>"
             )),
         }
-        carried += 1;
+        seen.push(absolute);
     }
-    (carried > 0).then(|| {
-        json!({"role":"user","dial_compaction_files":true,
-        "content":format!("Current content of files edited this turn, re-read from the workspace after compaction (not summary-derived). Use it instead of re-reading them; re-read only a truncated or omitted file or one changed since.{body}")})
+    let rows = if workspace.edit_mode() == EditMode::Hashline {
+        " Rows are LINE:TEXT and [path#TAG] headers are current, so complete rows can be edited directly."
+    } else {
+        ""
+    };
+    (!seen.is_empty()).then(|| FileCarry {
+        message: json!({"role":"user","dial_compaction_files":true,
+        "content":format!("Current content of files edited this turn or named in the next steps, re-read from the workspace after compaction (not summary-derived). Use it instead of re-reading them; re-read only a truncated or omitted file or one changed since.{rows}{body}")}),
+        witnesses,
     })
 }
 
-/// A located edit: `first..=last` including context lines, with `core` the edit's own lines.
+/// A located edit or named range: `first..=last` including context lines, with `core` its own lines.
 #[derive(Clone, Copy)]
 struct Span {
     first: usize,
@@ -144,34 +175,56 @@ struct Span {
     core: (usize, usize),
 }
 
-/// The carried text of one file and its `lines` attributes, within `budget` bytes with separators
-/// included. `None` when the file is larger than the budget and no edit text is located uniquely
-/// in it. A window that does not fit keeps its edit lines, dropping context first, so long context
-/// lines never clip the edit away.
-fn shown_text(
-    text: &str,
-    file: &crate::agent::compact::compaction::EditedFile,
-    confirmed: bool,
-    budget: usize,
-) -> Option<(String, String)> {
-    if text.len() <= budget {
-        return Some((String::new(), text.to_owned()));
-    }
-    let crlf = text.contains("\r\n");
-    let mut lines: Vec<&str> = text
-        .split('\n')
-        .map(|line| {
-            if crlf {
-                line.strip_suffix('\r').unwrap_or(line)
+/// The carried part of one file.
+struct Shown {
+    attributes: String,
+    text: String,
+    /// 1-based ranges of rows shown in full.
+    complete: Vec<(usize, usize)>,
+}
+
+/// The part of one file to carry, within `budget` bytes with separators included. `None` when the
+/// file is larger than the budget and has neither a uniquely located edit nor a named line. A
+/// window that does not fit keeps its core lines, dropping context first, so long context lines
+/// never clip the edit away.
+fn shown_text(text: &str, file: &EditedFile, numbered: bool, budget: usize) -> Option<Shown> {
+    let lf = hashline::normalize(text);
+    let lines = hashline::split_lines(&lf);
+    let render = |first: usize, last: usize| {
+        let rows = lines[first..=last].iter().enumerate();
+        rows.map(|(offset, line)| {
+            if numbered {
+                format!("{}:{line}", first + offset + 1)
             } else {
-                line
+                (*line).to_owned()
             }
         })
-        .collect();
-    if text.ends_with('\n') {
-        lines.pop();
+        .collect::<Vec<_>>()
+        .join("\n")
+    };
+    if text.len() <= budget {
+        let whole = if numbered && !lines.is_empty() {
+            render(0, lines.len() - 1)
+        } else {
+            text.to_owned()
+        };
+        if whole.len() <= budget {
+            return Some(Shown {
+                attributes: String::new(),
+                text: whole,
+                complete: (!lines.is_empty())
+                    .then_some((1, lines.len()))
+                    .into_iter()
+                    .collect(),
+            });
+        }
     }
-    let last_line = lines.len().saturating_sub(1);
+    let last_line = lines.len().checked_sub(1)?;
+    // Only the newest successful edit's receipt can confirm the current bytes.
+    let confirmed = file
+        .receipt_sha
+        .as_deref()
+        .is_some_and(|sha| sha256_hex(text).eq_ignore_ascii_case(sha));
     let mut spans: Vec<Span> = Vec::new();
     // Use physical positions only for the newest matching revision, and only if the actual
     // post-edit row agrees. Duplicate lines are safe on this path.
@@ -198,20 +251,15 @@ fn shown_text(
         &[]
     };
     for fragment in fragments.iter().filter(|s| !s.is_empty()) {
-        let needle = if crlf {
-            fragment.replace('\n', "\r\n")
-        } else {
-            fragment.clone()
-        };
-        let Some(at) = text.find(&needle) else {
+        let Some(at) = lf.find(fragment.as_str()) else {
             continue;
         };
-        if text.rfind(&needle) != Some(at) {
+        if lf.rfind(fragment.as_str()) != Some(at) {
             continue;
         }
         // A fragment ending in a newline reaches the line after the file's last: clamp it.
-        let first = text[..at].matches('\n').count().min(last_line);
-        let last = (first + needle.matches('\n').count()).min(last_line);
+        let first = lf[..at].matches('\n').count().min(last_line);
+        let last = (first + fragment.matches('\n').count()).min(last_line);
         add_span(
             &mut spans,
             Span {
@@ -221,30 +269,42 @@ fn shown_text(
             },
         );
     }
+    let edited = !spans.is_empty();
+    // Named lines are added last and shown first when space runs short: they are the next work.
+    for &(first, last) in file.named.iter().filter(|(first, _)| *first <= lines.len()) {
+        let core = (first - 1, (last - 1).min(last_line));
+        add_span(
+            &mut spans,
+            Span {
+                first: core.0.saturating_sub(NAMED_CONTEXT_LINES),
+                last: core.1.saturating_add(NAMED_CONTEXT_LINES).min(last_line),
+                core,
+            },
+        );
+    }
     // Separators are reserved up front, so the joined text never exceeds `budget`.
     let mut left = budget.saturating_sub(WINDOW_SEPARATOR.len() * spans.len());
-    let mut chosen: Vec<(usize, usize, String)> = Vec::new();
+    // First and last line, how many of those lines are complete, and the text.
+    let mut chosen: Vec<(usize, usize, usize, String)> = Vec::new();
     for span in spans.iter().rev() {
-        let full = lines[span.first..=span.last].join("\n");
+        let full = render(span.first, span.last);
         if full.len() <= left {
             left -= full.len();
-            chosen.push((span.first, span.last, full));
+            chosen.push((span.first, span.last, span.last - span.first + 1, full));
             continue;
         }
-        let core = lines[span.core.0..=span.core.1].join("\n");
+        let (first, last) = span.core;
+        let core = render(first, last);
         if core.len() <= left {
             left -= core.len();
-            chosen.push((span.core.0, span.core.1, core));
+            chosen.push((first, last, last - first + 1, core));
             continue;
         }
-        // Even the edit lines alone exceed what is left: keep their start, then stop.
+        // Even the core lines alone exceed what is left: keep their start, then stop.
         let shown = crate::agent::base::helpers::byte_prefix(&core, left);
         if !shown.is_empty() {
-            chosen.push((
-                span.core.0,
-                span.core.0 + shown.matches('\n').count(),
-                shown.to_owned(),
-            ));
+            let complete = shown.matches('\n').count();
+            chosen.push((first, first + complete, complete, shown.to_owned()));
         }
         break;
     }
@@ -254,26 +314,30 @@ fn shown_text(
     chosen.sort_by_key(|(first, ..)| *first);
     let ranges = chosen
         .iter()
-        .map(|(first, last, _)| format!("{}-{}", first + 1, last + 1))
+        .map(|(first, last, ..)| format!("{}-{}", first + 1, last + 1))
         .collect::<Vec<_>>()
         .join(" ");
-    let shown = chosen
-        .iter()
-        .map(|(_, _, text)| text.as_str())
-        .collect::<Vec<_>>()
-        .join(WINDOW_SEPARATOR);
-    let location = if confirmed {
-        "edit receipt matches current bytes"
-    } else {
-        "content match only; no current receipt"
+    let location = match (edited, confirmed) {
+        (false, _) => "lines named in the next steps",
+        (true, true) => "edit receipt matches current bytes",
+        (true, false) => "content match only; no current receipt",
     };
-    Some((
-        format!(
-            " lines=\"{ranges}\" total_lines=\"{}\" location=\"{location}\" truncated=\"only located edit lines are shown; read the file for the rest\"",
+    Some(Shown {
+        attributes: format!(
+            " lines=\"{ranges}\" total_lines=\"{}\" location=\"{location}\" truncated=\"only located lines are shown; read the file for the rest\"",
             lines.len()
         ),
-        shown,
-    ))
+        complete: chosen
+            .iter()
+            .filter(|(_, _, complete, _)| *complete > 0)
+            .map(|(first, _, complete, _)| (first + 1, first + complete))
+            .collect(),
+        text: chosen
+            .iter()
+            .map(|(.., text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join(WINDOW_SEPARATOR),
+    })
 }
 
 /// Merge a located span into `spans`, joining any window it overlaps or touches.

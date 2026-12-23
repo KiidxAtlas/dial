@@ -293,8 +293,9 @@ fn edit_actions_retain_native_grammar_and_mutation_approval() {
     project(&mut schemas);
     let parameters = &schemas[0]["function"]["parameters"];
     let description = schemas[0]["function"]["description"].as_str().unwrap();
-    assert!(!description.contains("Also accepts"));
-    assert!(!description.contains("old_string"));
+    // Hashline names the other accepted forms in prose; the offered fields stay its own.
+    assert!(description.contains("Also accepts"));
+    assert!(parameters["properties"].get("old_string").is_none());
     assert!(parameters["properties"].get("input").is_some());
     assert!(parameters["properties"].get("old_string").is_none());
     assert!(parameters["properties"].get("new_string").is_none());
@@ -318,10 +319,6 @@ fn edit_actions_retain_native_grammar_and_mutation_approval() {
             EditMode::ApplyPatch,
         ),
         (
-            json!({"input":"*** Edit File: a.rs\n*** Find\nold\n*** Replace\nnew\n"}),
-            EditMode::Sloppy,
-        ),
-        (
             json!({"input":"[a.rs#TAG]\nPUT 1.=1:\n+new"}),
             EditMode::Hashline,
         ),
@@ -329,10 +326,7 @@ fn edit_actions_retain_native_grammar_and_mutation_approval() {
         let mut routed = call("edit", native);
         encode(&mut routed);
         assert_eq!(routed.arguments["action"], "modify");
-        if matches!(
-            mode,
-            EditMode::Hashline | EditMode::ApplyPatch | EditMode::Sloppy
-        ) {
+        if matches!(mode, EditMode::Hashline | EditMode::ApplyPatch) {
             validate(parameters, &routed.arguments).unwrap();
         } else {
             assert!(validate(parameters, &routed.arguments).is_err());
@@ -594,10 +588,6 @@ fn public_edit_offers_only_selected_mode_while_accepting_every_edit_method() {
             EditMode::ApplyPatch,
             json!({"action":"modify","input":"*** Begin Patch\n*** Update File: a.rs\n@@\n-old\n+new\n*** End Patch\n"}),
         ),
-        (
-            EditMode::Sloppy,
-            json!({"action":"modify","input":"*** Edit File: a.rs\n*** Find\nold\n*** Replace\nnew\n"}),
-        ),
     ];
 
     for offered_mode in [
@@ -605,7 +595,6 @@ fn public_edit_offers_only_selected_mode_while_accepting_every_edit_method() {
         EditMode::Replace,
         EditMode::Patch,
         EditMode::ApplyPatch,
-        EditMode::Sloppy,
     ] {
         let mut schemas = vec![editing::schema(offered_mode)];
         project(&mut schemas);
@@ -613,9 +602,13 @@ fn public_edit_offers_only_selected_mode_while_accepting_every_edit_method() {
             .as_object()
             .unwrap();
         let description = schemas[0]["function"]["description"].as_str().unwrap();
-        assert!(!description.contains("Also accepts"), "{offered_mode:?}");
+        assert_eq!(
+            description.contains("Also accepts"),
+            offered_mode == EditMode::Hashline,
+            "{offered_mode:?}"
+        );
         match offered_mode {
-            EditMode::Hashline | EditMode::ApplyPatch | EditMode::Sloppy => {
+            EditMode::Hashline | EditMode::ApplyPatch => {
                 assert!(props.contains_key("input"), "{offered_mode:?}");
                 assert!(!props.contains_key("old_string"), "{offered_mode:?}");
                 assert!(!props.contains_key("edits"), "{offered_mode:?}");

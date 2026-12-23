@@ -224,12 +224,6 @@ impl Session {
         Self::open(path)
     }
 
-    /// Claim a runnable session for the shared authority. Refuse untrusted run history or a
-    /// changed identity on the locked journal before any writer-side repair or app initialization.
-    pub fn open_exact_for_run(layout: &Layout, path: &Path, expected_id: &str) -> Result<Session> {
-        Self::claim_exact(layout, path, expected_id, None)
-    }
-
     /// Claim the exact saved journal for a title append, without waiting on another writer or
     /// initializing runtime state. The locked snapshot's identity and transfer ledger are checked
     /// before any append-side repair is permitted.
@@ -242,57 +236,15 @@ impl Session {
             path.parent() == Some(layout.sessions_dir().as_path()),
             "session journal is not in the project store"
         );
-        Self::claim_exact_with(layout, path, expected_id, journal::ClaimMode::Rename, None)
+        Self::claim_for_rename(layout, path, expected_id)
     }
 
-    /// Claim the reviewed inode for relocation only: refuse contention or replacement and do
-    /// not run append-side repairs on the original. The destination adopts its own runtime.
-    pub fn open_exact_for_relocation(
-        layout: &Layout,
-        path: &Path,
-        expected_id: &str,
-        identity: crate::platform::FileIdentity,
-    ) -> Result<Session> {
-        ensure!(
-            path.parent() == Some(layout.sessions_dir().as_path()),
-            "source journal is not in the project store"
-        );
-        Self::claim_exact(layout, path, expected_id, Some(identity))
-    }
-
-    fn claim_exact(
-        layout: &Layout,
-        path: &Path,
-        expected_id: &str,
-        identity: Option<crate::platform::FileIdentity>,
-    ) -> Result<Session> {
-        Self::ensure_not_moved(layout, path)?;
-        let mode = if identity.is_some() {
-            journal::ClaimMode::Relocate
-        } else {
-            journal::ClaimMode::Run
-        };
-        Self::claim_exact_with(layout, path, expected_id, mode, identity)
-    }
-
-    fn claim_exact_with(
-        layout: &Layout,
-        path: &Path,
-        expected_id: &str,
-        mode: journal::ClaimMode,
-        identity: Option<crate::platform::FileIdentity>,
-    ) -> Result<Session> {
-        match Self::claim_open_with(path, mode, |snapshot, file| {
+    fn claim_for_rename(layout: &Layout, path: &Path, expected_id: &str) -> Result<Session> {
+        match Self::claim_open_with(path, journal::ClaimMode::Rename, |snapshot, _| {
             ensure!(
                 snapshot.id() == expected_id,
                 "exact session identity changed during open"
             );
-            if let Some(expected) = identity {
-                ensure!(
-                    platform_fs::identity(file)? == expected,
-                    "source journal changed after move review"
-                );
-            }
             // Another writer may have moved this exact journal and left its source copy behind.
             // Check the ledger under the claim against the loaded identity, not a second open.
             ensure!(
@@ -301,9 +253,6 @@ impl Session {
                     .any(|entry| entry.session_id == snapshot.id()),
                 "session moved away from this project; resume it at its destination"
             );
-            if !matches!(mode, journal::ClaimMode::Rename) {
-                snapshot.check_run_history()?;
-            }
             Ok(())
         })? {
             Claimed::Owned(session) => Ok(*session),

@@ -68,11 +68,13 @@ impl EditRepairRequest {
             let start = prefix + lines[..range.start].iter().map(|s| s.len()).sum::<usize>();
             start..start + lines[range].iter().map(|s| s.len()).sum::<usize>()
         };
+        let before_lines: Vec<&str> = diff.iter_old_slices().collect();
+        let proposed_lines: Vec<&str> = diff.iter_new_slices().collect();
         let mut found = None;
         let mut remaining_bytes = 4 * 1024 * 1024usize;
         for op in changes {
-            let before = byte_range(diff.old_slices(), op.old_range());
-            let proposed = byte_range(diff.new_slices(), op.new_range());
+            let before = byte_range(&before_lines, op.old_range());
+            let proposed = byte_range(&proposed_lines, op.new_range());
             let trial_len = self.proposed.len() - proposed.len() + before.len();
             remaining_bytes = remaining_bytes
                 .checked_sub(trial_len)

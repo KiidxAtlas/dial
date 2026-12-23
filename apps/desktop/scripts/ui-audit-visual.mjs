@@ -19,9 +19,16 @@ const scenarios = [
   { name: 'settings', state: 'idle' },
   { name: 'workspace', state: 'idle' },
 ];
+// The same core scenes in the dark theme, for the per-criterion review in both themes.
+for (const base of ['idle', 'question', 'approvals', 'empty', 'offline', 'settings', 'workspace']) {
+  const light = scenarios.find(s => s.name === base);
+  scenarios.push({ ...light, name: `${base}-dark`, base, state: light.state ?? base, theme: 'dark' });
+}
 
-for (const { name, state = name, theme = 'light', width = 1280, height = 800, ready } of scenarios) {
-  test(`${browserName}: ${name} ${width}×${height}`, async t => {
+for (const { name: file, base = file, state = base, theme = 'light', width = 1280, height = 800, ready } of scenarios) {
+  // `name` is the scene kind the checks below branch on; `file` names the capture.
+  const name = base;
+  test(`${browserName}: ${file} ${width}×${height}`, async t => {
     const page = await preview(t, { state: `${state}&theme=${theme}`, viewport: { width, height }, ready });
     const button = name => page.getByRole('button', { name, exact: true });
     const targets = [];
@@ -43,7 +50,8 @@ for (const { name, state = name, theme = 'light', width = 1280, height = 800, re
       }
       if (name === 'approvals') targets.push(button('Allow all 3 once'));
       if (name === 'offline') targets.push(button('Reconnect'), button('Copy error'));
-      if (name === 'long') targets.push(page.getByText(/^a-really-long-project-name/).first());
+      // Shortened names keep their end in view, so projects sharing a long prefix stay distinct.
+      if (name === 'long') targets.push(page.locator('.project-btn .middle-truncate .tail').filter({ hasText: /^-testing$/ }));
       if (name === 'empty') targets.push(page.locator(ready));
     }
     for (const target of targets) await target.waitFor();
@@ -51,9 +59,14 @@ for (const { name, state = name, theme = 'light', width = 1280, height = 800, re
       await document.fonts.ready;
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
-    await page.screenshot({ path: `.tmp/ui-audit/${browserName}/${name}.png`, animations: 'disabled', caret: 'hide' });
+    await page.screenshot({ path: `.tmp/ui-audit/${browserName}/${file}.png`, animations: 'disabled', caret: 'hide' });
     assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'page overflows horizontally');
+    // `html` and `body` clip overflow, so measure the content boxes, not the document.
+    assert.ok(await page.evaluate(() => Math.max(document.body.scrollWidth, document.getElementById('app')?.scrollWidth ?? 0) <= innerWidth), 'page overflows horizontally');
+    if (name === 'question') {
+      assert.ok(await page.locator('.topbar .session-name').evaluate(el => el.clientWidth >= 32), 'retain a readable title prefix');
+      targets.push(page.getByText('Needs you', { exact: true }).filter({ visible: true }));
+    }
     for (const target of targets) {
       const box = await target.boundingBox();
       assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height,
@@ -62,6 +75,13 @@ for (const { name, state = name, theme = 'light', width = 1280, height = 800, re
         const rect = el.getBoundingClientRect();
         return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
       }), `${target} obscured at center`);
+    }
+    if (name === 'workspace') {
+      // A command whose own result was not recorded must not look like a pass.
+      const run = page.locator('.tool').filter({ has: page.getByText('cargo test -p server limiter', { exact: true }) }).first();
+      assert.equal(await run.locator('.status').getAttribute('aria-label'), 'Finished, result not recorded');
+      assert.ok(await run.evaluate(el => !el.querySelector('.status svg') &&
+        getComputedStyle(el).getPropertyValue('--tone').trim() !== getComputedStyle(document.documentElement).getPropertyValue('--success').trim()));
     }
   });
 }
@@ -115,6 +135,9 @@ for (const theme of ['light', 'dark']) {
     await page.locator('table.more-start:focus-visible').waitFor();
     await table.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
     assert.ok(await table.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle === 'solid'));
+    // The overflow fade is a mask on the same element: it must not hide the ring or the edge cell.
+    const mask = el => getComputedStyle(el).maskImage || getComputedStyle(el).webkitMaskImage || '';
+    assert.equal(await table.evaluate(mask), 'none');
     const contrast = await table.evaluate(el => {
       const style = getComputedStyle(el);
       const ctx = document.createElement('canvas').getContext('2d');
@@ -136,5 +159,36 @@ for (const theme of ['light', 'dark']) {
     await writeFile(`${path}.txt`, await page.locator('body').ariaSnapshot());
     t.diagnostic(`${theme} focus outline contrast ${contrast.toFixed(2)}:1`);
     assert.ok(contrast >= 3, `${theme} focus outline contrast ${contrast.toFixed(2)}:1`);
+    await table.evaluate(el => el.blur());
+    const fade = await table.evaluate(mask);
+    assert.ok(fade && fade !== 'none', `fade returns without focus (mask: ${JSON.stringify(fade)})`);
+  });
+}
+
+// 1023px is the narrowest full-name width: with WebKit's scrollbar the nav's content box is 194px there.
+for (const [width, short] of [[1280, false], [1023, false], [1022, true]]) {
+  test(`${browserName}: Settings page names are ${short ? 'short' : 'full'} at ${width}px, whatever the scrollbar`, async t => {
+    const page = await preview(t, { state: 'idle&theme=light', viewport: { width, height: 800 } });
+    await page.evaluate(async () => { const { ui } = await import('/src/ui.ts'); ui.settingsOpen = true; });
+    const nav = page.getByRole('navigation', { name: 'Settings pages' });
+    await nav.waitFor();
+    // The app's 10px classic scrollbar (styles.css) narrows the nav's content box, not the window;
+    // a container query on the nav shortened names in a full-size window. WebKit draws that
+    // scrollbar and reproduces it; headless Chromium hides scrollbars, so there it checks layout only.
+    const gutter = await nav.evaluate(el => el.offsetWidth - el.clientWidth);
+    t.diagnostic(`scrollbar gutter ${gutter}px`);
+    const item = nav.getByRole('button', { name: 'Providers & accounts', exact: true });
+    const shown = await item.evaluate(el => {
+      const full = el.querySelector('.full-name'), brief = el.querySelector('.short-name');
+      return { full: getComputedStyle(full).display !== 'none', short: getComputedStyle(brief).display !== 'none',
+        fullClipped: full.scrollWidth > full.clientWidth };
+    });
+    assert.deepEqual(shown, short ? { full: false, short: true, fullClipped: false } : { full: true, short: false, fullClipped: false });
+    // No visible page label is cut short, at any width.
+    const cut = await nav.evaluate(el => [...el.querySelectorAll('.item *')]
+      .filter(node => node.getClientRects().length && [...node.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())
+        && node.scrollWidth > node.clientWidth + 0.5 && getComputedStyle(node).overflow !== 'visible')
+      .map(node => node.textContent.trim()));
+    assert.deepEqual(cut, []);
   });
 }

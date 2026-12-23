@@ -48,12 +48,8 @@ fn gemini_body_requests_text_and_image_with_aspect_ratio() {
     );
     assert_eq!(body["contents"][0]["parts"][0]["text"], "a red fox");
     assert_eq!(body["contents"][0]["parts"].as_array().unwrap().len(), 1);
-}
-
-#[test]
-fn gemini_body_omits_aspect_ratio_for_auto() {
-    let body = gemini_body(&req("auto", "out.png"));
-    assert!(body["generationConfig"].get("imageConfig").is_none());
+    let auto = gemini_body(&req("auto", "out.png"));
+    assert!(auto["generationConfig"].get("imageConfig").is_none());
 }
 
 #[test]

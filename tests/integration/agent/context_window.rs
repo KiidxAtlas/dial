@@ -57,12 +57,12 @@ fn automatic_output_ceiling_fits_the_request_window() {
     let requests = server.requests.lock();
     assert_eq!(requests.len(), 1);
     let request = &requests[0];
-    // A local host with an unset operator limit chooses its own output allowance; Dial's
-    // automatic ceiling stays an internal planning budget and is not sent on the wire.
-    assert!(
-        request.get("max_completion_tokens").is_none() && request.get("max_tokens").is_none(),
-        "{request}"
-    );
+    // Even a much larger advertised output maximum must leave room for the prompt.
+    let output = request
+        .get("max_completion_tokens")
+        .or_else(|| request.get("max_tokens"))
+        .and_then(Value::as_u64);
+    assert!(output.is_some_and(|n| (1..32768).contains(&n)), "{request}");
     assert_eq!(
         e.config.harness.max_tokens, 0,
         "operator configuration remains unchanged"

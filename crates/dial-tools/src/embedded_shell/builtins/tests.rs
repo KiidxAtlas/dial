@@ -52,7 +52,6 @@ pub(super) fn run(f: RunFn, cwd: &Path, args: &[&str], stdin: &str) -> (i32, Str
             stdout: &mut out,
             stderr: &mut err,
             declined: None,
-            in_process: false,
         },
         &args,
     );
@@ -122,6 +121,29 @@ sed -i s/a/b/ nofile 2>/dev/null; [ $? -eq 2 ] || exit 15"#;
     assert_eq!(run_script(dir.path(), script), 0);
 }
 
+/// A declined builtin in an earlier pipeline stage starts a program while a later stage blocks
+/// in `read`. The shell must still reap it and close the pipe. Runs the real host entry point,
+/// because the hang depends on its runtime.
+#[cfg(unix)]
+#[test]
+fn declined_program_feeding_a_read_loop_does_not_hang() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("script.sh");
+    std::fs::write(
+        &script,
+        "find /dev/null -iname zzz | while read -r f; do :; done\n",
+    )
+    .unwrap();
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        done.send(crate::embedded_shell::run_host_with_state(&script, None))
+    });
+    assert_eq!(
+        result.recv_timeout(std::time::Duration::from_secs(30)),
+        Ok(0)
+    );
+}
+
 /// Common options that the agent's own checks use: `grep -x/-w/-s`, `cp -f`, `mv -f`, `rm -R`,
 /// `tail -n +N`.
 #[test]
@@ -170,90 +192,4 @@ fn windows_drive_paths_normalize_msys_and_wsl_prefixes() {
             "input: {input}"
         );
     }
-}
-
-#[test]
-fn posix_lock_sensitive_detects_sqlite_and_lock_files() {
-    for sensitive in [
-        "sessions.sqlite3",
-        "sessions.sqlite3-wal",
-        "sessions.sqlite3-shm",
-        "sessions.sqlite3-journal",
-        "state.sqlite",
-        "agent.db",
-        "agent.db-wal",
-        "compute.lock",
-        "CACHE.SQLITE3-WAL",
-    ] {
-        assert!(
-            is_posix_lock_sensitive(Path::new(sensitive)),
-            "expected sensitive: {sensitive}"
-        );
-    }
-    for ordinary in [
-        "main.rs",
-        "notes.md",
-        "sqlite.rs",
-        "lockfile.txt",
-        "Cargo.lock.bak",
-    ] {
-        assert!(
-            !is_posix_lock_sensitive(Path::new(ordinary)),
-            "expected ordinary: {ordinary}"
-        );
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn in_process_grep_skips_lock_sensitive_files_and_declines_direct_reads() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("notes.txt"), "needle\n").unwrap();
-    std::fs::write(dir.path().join("sessions.sqlite3"), "needle\n").unwrap();
-    std::fs::write(dir.path().join("sessions.sqlite3-wal"), "needle\n").unwrap();
-    std::fs::write(dir.path().join("compute.lock"), "needle\n").unwrap();
-
-    // Direct read in-process declines so the dispatcher delegates to a child PATH process.
-    let args = vec!["needle".to_owned(), "sessions.sqlite3".to_owned()];
-    let mut input = &b""[..];
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let mut io = Io {
-        name: "grep",
-        cwd: dir.path(),
-        env: &[],
-        synopsis: "",
-        stdin: &mut input,
-        stdout: &mut out,
-        stderr: &mut err,
-        declined: None,
-        in_process: true,
-    };
-    let code = text::grep(&mut io, &args);
-    assert_eq!(code, 2);
-    assert!(io.declined.is_some());
-    assert!(out.is_empty());
-
-    // Recursive grep in-process skips lock-sensitive files and still matches regular files.
-    let args = vec!["-r".to_owned(), "needle".to_owned(), ".".to_owned()];
-    let mut input = &b""[..];
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let mut io = Io {
-        name: "grep",
-        cwd: dir.path(),
-        env: &[],
-        synopsis: "",
-        stdin: &mut input,
-        stdout: &mut out,
-        stderr: &mut err,
-        declined: None,
-        in_process: true,
-    };
-    let code = text::grep(&mut io, &args);
-    assert_eq!(code, 0);
-    let stdout = String::from_utf8(out).unwrap();
-    assert!(stdout.contains("notes.txt"), "stdout: {stdout}");
-    assert!(!stdout.contains("sqlite3"), "stdout: {stdout}");
-    assert!(!stdout.contains("compute.lock"), "stdout: {stdout}");
 }

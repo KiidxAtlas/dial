@@ -1,6 +1,12 @@
 //! Bounded, turn-local detection of successful observations that add no new evidence.
 //! Execute first: a source may have changed externally, and a reread can be legitimate.
-use crate::llm::ToolCall;
+use crate::{
+    llm::ToolCall,
+    runtime::{
+        execution::{Completeness, ToolStatus},
+        tool_output::ToolOutput,
+    },
+};
 use std::{
     collections::VecDeque,
     hash::{Hash, Hasher},
@@ -12,42 +18,40 @@ pub(in crate::agent) struct InvestigationGuard {
     unchanged: usize,
 }
 
+/// Partial success (especially a batched read) can carry failures alongside known rows.
+/// Neither duplicate detector may replace that result, even when its preview is identical.
+fn reusable_output(output: &ToolOutput) -> bool {
+    !output.is_error
+        && ToolStatus::from_output(output) == ToolStatus::Ok
+        && output.execution.captures.is_empty()
+        && output.data.as_ref().is_none_or(|data| {
+            data["complete"] != false && data["read_coverage"]["status"] != "partial"
+        })
+        && output.execution.output.as_ref().is_none_or(|integrity| {
+            integrity.capture != Completeness::Partial
+                && integrity.presentation != Completeness::Partial
+        })
+}
+
 impl InvestigationGuard {
-    pub fn observe_output(
-        &mut self,
-        call: &ToolCall,
-        output: &crate::runtime::tool_output::ToolOutput,
-    ) -> Option<String> {
+    pub fn observe_output(&mut self, call: &ToolCall, output: &ToolOutput) -> Option<String> {
         if !output.execution.changed_paths.is_empty() {
-            self.observations.clear();
-            self.unchanged = 0;
+            self.forget();
+            return None;
         }
-        self.observe(call, &output.text, output.is_error)
-    }
-    pub fn observe(&mut self, call: &ToolCall, text: &str, is_error: bool) -> Option<String> {
-        // A failed check is not progress and must not erase earlier duplicate evidence.
-        if is_error {
+        if !reusable_output(output) {
             return None;
         }
         match call.name.as_str() {
-            // Successful edits allow fresh verification. Commands alone do not prove
-            // a change; observations are executed again and compared with their result.
-            "write" | "edit" | "ast_edit" => {
-                return None;
-            }
-            // Reading an archived artifact:// recovers earlier output; it is not a new observation.
-            "read"
-                if call.arguments["path"]
-                    .as_str()
-                    .is_some_and(|path| path.starts_with("artifact://")) =>
-            {
-                return None;
-            }
-            "read" | "grep" | "glob" | "find" | "ast_search" | "bash" => {}
-            // Polls, artifact recovery and control calls are not duplicate observations.
+            "read" if !read_requires_render(&call.arguments) => {}
+            "bash"
+                if !crate::agent::memory::selfplay::is_check_call(call)
+                    && call.arguments["background"] != true
+                    && call.arguments["pty"] != true => {}
+            "grep" | "glob" | "find" | "ast_search" => {}
             _ => return None,
         }
-        let key = observation_key(call, text);
+        let key = result_key(call, output);
         if let Some(advice) = self.repeat_known(key) {
             return Some(advice);
         }
@@ -89,7 +93,7 @@ impl InvestigationGuard {
         *repeats += 1;
         self.unchanged = *repeats;
         Some(format!(
-            "[Investigation check from dial] This observation is unchanged from tool call {first}. Reuse that evidence; do not reread it for reassurance. If the answer supports a change and its check, implement and verify now, or deliver the requested finding. If unresolved, choose one narrower check that distinguishes the remaining possibilities. Reread only for changed sources, missing context or a specific verification need."
+            "[Investigation check from dial] This observation is unchanged from tool call {first}. Reuse it or test a different possibility."
         ))
     }
 
@@ -102,6 +106,24 @@ impl InvestigationGuard {
             self.unchanged
         ))
     }
+}
+
+/// Completion progress may ignore metadata, but suppressing a result requires the same
+/// structured evidence too (for example, a search cursor or coverage receipt).
+pub(in crate::agent) fn result_key(call: &ToolCall, output: &ToolOutput) -> u64 {
+    let key = observation_key(call, &output.text);
+    let Some(data) = &output.data else { return key };
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hash);
+    // Each run gets a new `execution_id`; it names the run, not what was observed.
+    match data.as_object() {
+        Some(fields) => fields
+            .iter()
+            .filter(|(name, _)| *name != "execution_id")
+            .for_each(|field| field.hash(&mut hash)),
+        None => data.hash(&mut hash),
+    }
+    hash.finish()
 }
 
 /// Shared result identity for duplicate detection and completion progress.
@@ -264,200 +286,6 @@ pub(in crate::agent) fn large_read_hint(
     ))
 }
 
-/// Rows of mostly drawing characters that make an output read as a picture in text.
-const TEXT_PICTURE_ROWS: usize = 8;
-
-/// A one-line `[hint]` for command output that draws a picture with text characters (an ASCII
-/// rendering of a plot, toolpath or image), for a model that accepts image input: text art is
-/// lossy, and `read` shows an image file as a picture.
-pub(in crate::agent) fn text_picture_hint(text: &str) -> Option<&'static str> {
-    let rows = text
-        .lines()
-        .filter(|line| {
-            let ink = line.chars().filter(|c| !c.is_whitespace()).count();
-            ink >= 4
-                && line.trim().chars().count() >= 16
-                // Separator rules (`-----`, `=====`) have no gaps; drawings do.
-                && line.trim().contains(char::is_whitespace)
-                && line.chars().all(|c| {
-                    c.is_whitespace()
-                        || matches!(
-                            c,
-                            '#' | '@' | '*' | '.' | ':' | '+' | '=' | '-' | '%' | 'o' | 'O'
-                        )
-                        || ('\u{2580}'..='\u{259f}').contains(&c)
-                })
-        })
-        .count();
-    (rows >= TEXT_PICTURE_ROWS).then_some(
-        "[hint] This output draws a picture with text characters, which loses detail. `read` shows an image file to you as a picture: draw it to a PNG (for example with matplotlib or Pillow, installing one if needed), `read` the PNG, and crop or zoom into parts you cannot make out.",
-    )
-}
-
-fn unquote_shell_word(text: &str) -> String {
-    let trimmed = text.trim();
-    if trimmed.len() >= 2
-        && ((trimmed.starts_with('\'') && trimmed.ends_with('\''))
-            || (trimmed.starts_with('"') && trimmed.ends_with('"')))
-    {
-        trimmed[1..trimmed.len() - 1].to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
-fn is_git_push(args: &[String]) -> bool {
-    let mut index = 0;
-    while let Some(arg) = args.get(index) {
-        if matches!(
-            arg.as_str(),
-            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
-        ) {
-            index += 2;
-            continue;
-        }
-        if arg.starts_with('-') {
-            index += 1;
-            continue;
-        }
-        return arg.eq_ignore_ascii_case("push");
-    }
-    false
-}
-
-fn sql_client_writes(
-    command_node: &ast_grep_core::Node<
-        '_,
-        ast_grep_core::tree_sitter::StrDoc<ast_grep_language::SupportLang>,
-    >,
-    args: &[String],
-) -> bool {
-    let contains_write = |text: &str| {
-        let lower = text.to_ascii_lowercase();
-        ["insert into", "update ", "delete from", "drop table"]
-            .iter()
-            .any(|statement| lower.contains(statement))
-    };
-    if args.iter().any(|arg| contains_write(arg))
-        || command_node
-            .children()
-            .any(|child| child.kind() == "herestring_redirect" && contains_write(&child.text()))
-    {
-        return true;
-    }
-    // Check heredoc/herestring bodies only when attached to this SQL client statement, never
-    // across unrelated heredocs such as `python3 << 'EOF'`.
-    let mut current = command_node.parent();
-    while let Some(parent) = current {
-        match parent.kind().as_ref() {
-            "redirected_statement" => {
-                if parent.children().any(|child| match child.kind().as_ref() {
-                    "heredoc_redirect" => child
-                        .children()
-                        .any(|n| n.kind() == "heredoc_body" && contains_write(&n.text())),
-                    "herestring_redirect" => contains_write(&child.text()),
-                    _ => false,
-                }) {
-                    return true;
-                }
-                current = parent.parent();
-            }
-            "pipeline" | "list" | "compound_statement" | "program" | "command_substitution" => {
-                break;
-            }
-            _ => current = parent.parent(),
-        }
-    }
-    false
-}
-
-/// Whether a shell command writes to a service or repository through its client: `git push`,
-/// `curl`/`wget` sending data or a write method, or a database client running a write statement.
-/// A check that does this leaves its test data in the state a later caller starts from.
-pub(in crate::agent) fn writes_service_state(command: &str) -> bool {
-    use ast_grep_language::{LanguageExt, SupportLang};
-
-    let ast = SupportLang::Bash.ast_grep(command);
-    let write_method = |w: &str| matches!(w, "post" | "put" | "patch" | "delete");
-    for node in ast.root().dfs() {
-        if node.kind() != "command" {
-            continue;
-        }
-        let Some(name_node) = node.field("name") else {
-            continue;
-        };
-        let raw_program = unquote_shell_word(&name_node.text());
-        let program = raw_program
-            .rsplit('/')
-            .next()
-            .unwrap_or(&raw_program)
-            .to_ascii_lowercase();
-        let args: Vec<String> = node
-            .field_children("argument")
-            .map(|arg| unquote_shell_word(&arg.text()))
-            .collect();
-        match program.as_str() {
-            "git" if is_git_push(&args) => return true,
-            "curl" | "wget" => {
-                let http_write = args.iter().any(|w| {
-                    matches!(
-                        w.as_str(),
-                        "-d" | "--data"
-                            | "--data-raw"
-                            | "--data-binary"
-                            | "--data-urlencode"
-                            | "--json"
-                            | "-F"
-                            | "--form"
-                            | "-T"
-                            | "--upload-file"
-                            | "--post-data"
-                            | "--post-file"
-                    ) || w.starts_with("--data=")
-                        || w.starts_with("--post-data=")
-                        || w.strip_prefix("-X")
-                            .is_some_and(|m| write_method(&m.to_ascii_lowercase()))
-                        || w.strip_prefix("--method=")
-                            .is_some_and(|m| write_method(&m.to_ascii_lowercase()))
-                }) || args.windows(2).any(|pair| {
-                    let flag = pair[0].as_str();
-                    (flag == "-X"
-                        || flag.eq_ignore_ascii_case("--request")
-                        || flag.eq_ignore_ascii_case("--method"))
-                        && write_method(&pair[1].to_ascii_lowercase())
-                });
-                if http_write {
-                    return true;
-                }
-            }
-            "psql" | "mysql" | "mariadb" | "sqlite3" | "mongosh"
-                if sql_client_writes(&node, &args) =>
-            {
-                return true;
-            }
-            "redis-cli"
-                if args.iter().any(|w| {
-                    matches!(
-                        w.to_ascii_lowercase().as_str(),
-                        "set"
-                            | "hset"
-                            | "del"
-                            | "lpush"
-                            | "rpush"
-                            | "sadd"
-                            | "flushall"
-                            | "flushdb"
-                    )
-                }) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
 /// Opening of the pointer that answers an identical re-read whose earlier full result is still shown.
 pub(in crate::agent) const UNCHANGED_READ: &str = "[Unchanged read]";
 
@@ -471,6 +299,40 @@ fn read_requires_render(args: &serde_json::Value) -> bool {
     ["fresh", "structural_context"]
         .into_iter()
         .any(|field| args[field].as_bool() == Some(true))
+        || args["path"]
+            .as_str()
+            .into_iter()
+            .chain(
+                args["paths"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str),
+            )
+            .any(|path| path.starts_with("artifact://"))
+}
+
+/// The short edit tag alone can collide. Bind range reuse to the raw revision when present,
+/// without changing the source header consumed by the edit and outline parsers.
+fn coverage_runs(text: &str) -> Vec<(String, Vec<Run>)> {
+    let revisions = section_revisions(text);
+    shown_runs(text)
+        .into_iter()
+        .map(|(header, runs)| {
+            let revision = header.rsplit_once('#').and_then(|(path, _)| {
+                if path.starts_with('"') {
+                    revisions.get(&serde_json::from_str::<String>(path).ok()?)
+                } else {
+                    revisions.get(path)
+                }
+            });
+            let key = match revision {
+                Some(digest) => format!("{header}@{digest}"),
+                None => header.to_owned(),
+            };
+            (key, runs)
+        })
+        .collect()
 }
 
 /// Turn-local source rows returned by reads, edits and opt-in discovery previews.
@@ -516,6 +378,30 @@ impl ReturnedReads {
         self.native.retain_visible(still_full);
     }
 
+    pub fn settle_output(
+        &mut self,
+        call: &ToolCall,
+        output: &ToolOutput,
+        still_full: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        if reusable_output(output) {
+            return self.pointer(call, &output.text, false, still_full);
+        }
+        // A native byte budget may omit whole rows without clipping those shown. Keep
+        // only complete, revision-bound rows for later reads; never hide this partial receipt.
+        if call.name == "read"
+            && !output.is_error
+            && ToolStatus::from_output(output) == ToolStatus::Ok
+            && output
+                .data
+                .as_ref()
+                .is_some_and(|data| data["read_coverage"]["status"] == "partial")
+        {
+            self.native.remember(call, &output.text);
+        }
+        None
+    }
+
     /// Pointer text to send instead of `text`, or None when the full result must be sent (and is recorded).
     /// A read is also answered by a pointer when every line it shows lies inside lines an earlier
     /// read of the same unchanged file returned, and those results are still shown in full.
@@ -532,12 +418,11 @@ impl ReturnedReads {
         if is_unchanged_read(text) {
             return Some(text.to_owned());
         }
-        if matches!(
-            call.name.as_str(),
-            "edit" | "write" | "glob" | "find" | "grep"
-        ) {
+        if matches!(call.name.as_str(), "edit" | "write")
+            || crate::tools::surface::families::is_file_search(&call.name)
+        {
             self.native.remember(call, text);
-            self.remember(shown_runs(text), &call.id);
+            self.remember(coverage_runs(text), &call.id);
             return None;
         }
         if call.name != "read" {
@@ -547,7 +432,7 @@ impl ReturnedReads {
             .map(|name| call.arguments[name].to_string())
             .join("\0");
         let key = observation_key(call, text);
-        let sections = shown_runs(text);
+        let sections = coverage_runs(text);
         let ids = if read_requires_render(&call.arguments) {
             None
         } else if let Some((previous, id)) = self.seen.get(&target)
@@ -555,8 +440,19 @@ impl ReturnedReads {
             && still_full(id)
         {
             Some(vec![id.clone()])
-        } else {
+        } else if text.lines().all(|line| {
+            line.is_empty()
+                || source_header(line).is_some()
+                || line.starts_with("[Source raw SHA256:")
+                || line.starts_with("[lines ")
+                || line
+                    .split_once(':')
+                    .is_some_and(|(number, _)| number.parse::<u32>().is_ok())
+        }) {
             self.covering(&sections, &still_full)
+        } else {
+            // New supplemental text (e.g. a per-target error) is not covered by old rows.
+            None
         };
         if let Some(ids) = ids {
             let pointer = format!(
@@ -577,12 +473,12 @@ impl ReturnedReads {
         None
     }
 
-    fn remember(&mut self, sections: Vec<(&str, Vec<Run>)>, id: &str) {
+    fn remember(&mut self, sections: Vec<(String, Vec<Run>)>, id: &str) {
         for (header, runs) in sections {
-            if self.shown.len() >= Self::MAX_FILES && !self.shown.contains_key(header) {
+            if self.shown.len() >= Self::MAX_FILES && !self.shown.contains_key(&header) {
                 self.shown.clear();
             }
-            let known = self.shown.entry(header.to_owned()).or_default();
+            let known = self.shown.entry(header).or_default();
             known.extend(runs.into_iter().map(|run| (run, id.to_owned())));
             if known.len() > Self::MAX_RUNS_PER_FILE {
                 known.drain(..known.len() - Self::MAX_RUNS_PER_FILE);
@@ -593,7 +489,7 @@ impl ReturnedReads {
     /// Calls whose still-visible results together contain every line of `sections`.
     fn covering(
         &self,
-        sections: &[(&str, Vec<Run>)],
+        sections: &[(String, Vec<Run>)],
         still_full: &impl Fn(&str) -> bool,
     ) -> Option<Vec<String>> {
         if sections.is_empty() {
@@ -601,7 +497,7 @@ impl ReturnedReads {
         }
         let mut ids: Vec<String> = Vec::new();
         for (header, runs) in sections {
-            let known = self.shown.get(*header)?;
+            let known = self.shown.get(header)?;
             for &(first, last) in runs {
                 let mut next = first;
                 loop {

@@ -63,7 +63,6 @@ fn child_preparation_overlaps_but_every_computed_effect_keeps_live_authority() {
     #[derive(Default)]
     struct Owner {
         computed: Vec<PathBuf>,
-        finished: usize,
     }
     impl Approver for Owner {
         fn authorize(
@@ -85,9 +84,6 @@ fn child_preparation_overlaps_but_every_computed_effect_keeps_live_authority() {
         ) -> Result<(), String> {
             self.computed.extend_from_slice(paths);
             Ok(())
-        }
-        fn tool_finished(&mut self, _: &str) {
-            self.finished += 1;
         }
     }
     let root = tempfile::tempdir().unwrap();
@@ -120,8 +116,6 @@ fn child_preparation_overlaps_but_every_computed_effect_keeps_live_authority() {
     )
     .unwrap();
     let job = &parsed.jobs[0];
-    let names = toolset(job.spec, &harness.tools, &registry);
-    let schemas = schemas(env, &names).unwrap();
     let calls = [
         llm::ToolCall {
             id: "a".into(),
@@ -136,37 +130,23 @@ fn child_preparation_overlaps_but_every_computed_effect_keeps_live_authority() {
             malformed_arguments: false,
         },
     ];
-    let children = ChildBackends::new(env, None).unwrap();
     let mut owner = Owner::default();
-    let results = call::run_group(
-        env,
-        job,
-        ToolSurface {
-            schemas: &schemas,
-            names: &names,
-            provenance: approval::CallProvenance::Structured,
-        },
-        &calls,
-        &mut owner,
-        call::GroupContext {
-            children: &children,
-            callback_gate: None,
-            pending: &mut vec![],
-            steps: 1,
-        },
-    );
+    let results = with_worker(env, job, &mut owner, |agent, backend, ui| {
+        let plan = agent.dependency_wave(&calls);
+        assert!(plan.dispatchable(), "{}", plan.barrier);
+        agent.dispatch_dependency_wave(backend, &plan.calls, ui, None)
+    });
     assert!(!results[0].0.is_error, "{}", results[0].0.text);
     assert!(
         results[1]
             .0
             .text
-            .contains("exceeded its admitted resource contract"),
+            .contains("exceeded its admitted dependency footprint"),
         "{}",
         results[1].0.text
     );
     assert_eq!(observed.0.lock().unwrap().len(), 2);
     assert_eq!(owner.computed, [workspace.root().join("a.txt")]);
-    assert_eq!(owner.finished, 2, "one completion per tool call");
     assert!(root.path().join("a.txt").is_file());
     assert!(!root.path().join("b.txt").exists());
     assert!(!root.path().join("escaped.txt").exists());

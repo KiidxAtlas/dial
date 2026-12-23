@@ -70,6 +70,29 @@ provider retries, delegation choices, general safety or real-world error inciden
   control to measure Anthropic cache reads across fresh Dial sessions. Plan mode does not run Dial;
   [live mode](../../docs/benchmarks.md#first-turn-cache-reuse-across-repositories) requires explicit quota opt-in.
 - **Codebase-memory A/B pilot:** `codebase_memory_ab.py` runs fresh-session `with`/`without` trials through the real CLI (`dial -p --output-format json`, `dial understanding --json`, `dial stats --json`). The `lexical` target (`--dial-engine <checkout>`) copies only `navigation.rs`, `workflow/investigation.rs` and `run/engine/evidence_tests.rs` into each trial and grades `progress_keys` and its proving test externally; `fixture` is synthetic and for stub tests. `run` makes paid model calls unless `--dial` is a stub; `test_codebase_memory_ab.py` uses a stub that proves plumbing, isolation and grading only, not a measurement.
+- **Decision advice A/B pilot** (opt-in, Python 3.11+): with a trusted local OpenAI-compatible
+  tool-calling model already loaded and a user-managed Omni server on `127.0.0.1:8080` (verify with
+  `dial omni check`), run from the repository root:
+
+  ```sh
+  python3 examples/benchmarks/decision_advice_ab.py run --dial dial --model LOADED_ID --endpoint http://127.0.0.1:1234/v1 --pairs 4 > advice.json
+  ```
+
+  This sends the same read-only investigation to the loopback main model in alternating order,
+  using the lexical pilot's three files and strict owner/test answer check, without a seed or
+  forced memory lookup. Each arm has a fresh home, configuration and workspace, memory off and
+  automatic thinking. Off leaves Decision unassigned with advice disabled (otherwise Omni can
+  still give retrieval hints); on assigns Omni with advice enabled. Use the same checkout, binary,
+  server versions and settings. The script neither installs models nor supplies hosted credentials.
+  Use local services that do not forward data; local endpoints alone do not guarantee this.
+
+  Inspect checked counts and errors first. CLI failures/timeouts produce a nonzero exit and remain
+  in the report. Positive paired deltas mean more time or usage with Omni. Medians cover only
+  pairs passing both arms; missing token coverage stays null. Wall time includes CLI startup;
+  requests/tokens are Dial ledger observations, not Omni server accounting. Print mode doesn't
+  prove advice was delivered: verify activity in server logs. This measures the configuration,
+  not a specific hint. One repeated task with potentially warm server caches isn't general
+  coding-quality evidence.
 - **Role Lab:** `role_lab.py plan` previews synthetic scout/tester trials without a model;
   `role_lab.py run --mode local` grades local candidates using a loopback API; the hosted modes
   require explicit quota opt-in and can measure what changes when the fixed hosted main model

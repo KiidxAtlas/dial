@@ -20,7 +20,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::inventory::Machine;
-use crate::app_runner::input::{Frame, Gesture, Low, Modifier, qcode_for};
+use crate::app_runner::input::{Frame, Gesture, Low, modifier_qcode, qcode_for};
 use crate::app_runner::rfb;
 
 /// How long a VM that Dial started may take to open its VNC port.
@@ -240,14 +240,5 @@ fn button_mask(button: &str) -> Result<u8, String> {
         "middle" => Ok(2),
         "right" => Ok(4),
         other => Err(format!("the mouse button {other} is not supported")),
-    }
-}
-
-fn modifier_qcode(modifier: Modifier) -> &'static str {
-    match modifier {
-        Modifier::Shift => "shift",
-        Modifier::Control => "ctrl",
-        Modifier::Alt => "alt",
-        Modifier::Meta => "meta_l",
     }
 }

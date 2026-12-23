@@ -200,6 +200,7 @@ impl<'a> Agent<'a> {
         self.training_capture.clear();
         self.coordination_turn_started(origin);
         self.monitor_turn_started(origin);
+        self.work_wake_turn_started(origin);
         // The turn owns the assertion, not the session: idle prompts must allow sleep.
         // Hermetic evaluation must not change host power state.
         let _idle_sleep = if self.hermetic {
@@ -264,7 +265,10 @@ impl<'a> Agent<'a> {
             anyhow::bail!("{error}");
         }
         self.note_compaction_input();
-        self.usage_scope = self.usage_scope.next_turn(self.config.harness.max_steps)?;
+        // A worker's requests count against the turn of the owner that started it.
+        if self.grant.is_none() {
+            self.usage_scope = self.usage_scope.next_turn(self.config.harness.max_steps)?;
+        }
         if let Some(backend) = &mut self.backend {
             backend.set_usage_scope(Some(self.usage_scope.clone()));
         }
@@ -295,11 +299,11 @@ impl<'a> Agent<'a> {
             observed.diagnostic(&format!("Local model evidence not saved: {error:#}"));
         }
         if result.is_ok()
-            && let Some(notice) =
-                crate::agent::workflow::task_ledger::TaskLedger::outstanding_notice(
-                    &self.todo,
-                    &self.session.control_state(),
-                )
+            && let Some(notice) = crate::agent::verify::obligations::Obligations::collect(
+                &self.todo,
+                &self.session.control_state(),
+            )
+            .outstanding_notice()
         {
             observed.notice(&notice);
         }
@@ -399,6 +403,13 @@ impl<'a> Agent<'a> {
                 Value::from(failure_cause(error)),
                 Value::from(crate::llm::errors::classify(error).label()),
             ),
+            Ok(report) if report.outcome == TurnOutcome::Incomplete => self
+                .step_checks
+                .provider_pause
+                .as_ref()
+                .map_or((Value::Null, Value::Null), |(cause, class)| {
+                    (Value::from(cause.clone()), Value::from(*class))
+                }),
             Ok(_) => (Value::Null, Value::Null),
         };
         crate::telemetry::turn(
@@ -481,8 +492,7 @@ impl<'a> Agent<'a> {
                     .unwrap_or(0),
             },
         );
-        let summary = json!({"outcome":outcome,"steps":steps,"error":error,"error_class":error_class,"checkpoint_turn":self.step_checks.turn,"changed_files":changed_files,"open_tasks":self.todo.tasks().iter().filter(|task| task.status.is_open()).count(),"recorded_checks":recorded_checks,"checks_current":checks_current,"effects_unknown":self.step_checks.effects_unknown,"evidence":state["completion_evidence"],"uncheckpointed_shell_commands":edit["uncheckpointed_shell_commands"],"uncheckpointed_extension_calls":edit["uncheckpointed_extension_calls"],"review":"/review files","undo":"/undo"});
-        let mut summary = summary;
+        let mut summary = json!({"outcome":outcome,"steps":steps,"error":error,"error_class":error_class,"checkpoint_turn":self.step_checks.turn,"changed_files":changed_files,"open_tasks":self.todo.open_tasks().count(),"recorded_checks":recorded_checks,"checks_current":checks_current,"effects_unknown":self.step_checks.effects.effects_unknown,"evidence":state["completion_evidence"],"uncheckpointed_shell_commands":edit["uncheckpointed_shell_commands"],"uncheckpointed_extension_calls":edit["uncheckpointed_extension_calls"],"review":"/review files","undo":"/undo"});
         if origin == TurnOrigin::CompanionNotice {
             summary[crate::storage::session::COMPANION_NOTICE_KEY] = json!(true);
         }
@@ -553,6 +563,10 @@ impl<'a> Agent<'a> {
             }
         }
         self.monitor_turn_settled(origin, &result);
+        self.work_wake_turn_settled(origin, &result);
+        if let Err(error) = self.extend_job_ledger() {
+            ui.diagnostic(&format!("Running jobs not recorded: {error:#}"));
+        }
         result
     }
     pub(in crate::agent) fn turn_inner(
@@ -644,7 +658,8 @@ impl<'a> Agent<'a> {
 
 /// Keep the work visible without presenting a rejected candidate as an accepted completion.
 fn unsettled_report(summary: &str, diagnostic: &str) -> String {
-    if summary.trim().is_empty() || summary == diagnostic {
+    let summary = summary.trim();
+    if summary.is_empty() || summary == diagnostic {
         diagnostic.to_owned()
     } else {
         format!("{diagnostic}\n\nCandidate work summary (completion not accepted):\n{summary}")
@@ -690,7 +705,7 @@ const FAILURE_CAUSE_CHARS: usize = 600;
 
 /// The diagnostic chain of a failed turn, without the generic recovery advice every provider
 /// failure carries, bounded so the saved summary stays small.
-fn failure_cause(error: &anyhow::Error) -> String {
+pub(in crate::agent) fn failure_cause(error: &anyhow::Error) -> String {
     crate::agent::window::prompt::truncate_chars(
         &crate::agent::behavior::failure_guidance::user_failure_text(error),
         FAILURE_CAUSE_CHARS,

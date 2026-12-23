@@ -1,7 +1,6 @@
 //! Changelog maintenance for staged commits.
 //!
-//! The legacy flow generates entries per target with one model call ([`run_changelog_flow`]). The
-//! agentic flow proposes entries through its tool loop and applies them with [`apply_changelog_proposals`].
+//! [`run_changelog_flow`] generates entries for each target with one model call and applies them.
 
 pub(crate) mod detect;
 pub(crate) mod generate;
@@ -10,13 +9,20 @@ pub(crate) mod parse;
 use std::path::Path;
 
 use crate::commit::CommitError;
-use crate::commit::agentic::state::ChangelogTargetProposal;
 use crate::commit::backend::CommitBackend;
 use crate::config::types::Config;
 use detect::detect_targets;
 use parse::{apply_to_content, parse_unreleased};
 
-/// Inputs of the legacy changelog step.
+/// Changelog entries proposed for one changelog file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChangelogTargetProposal {
+    pub(crate) path: String,
+    /// Category name → entry lines.
+    pub(crate) entries: Vec<(String, Vec<String>)>,
+}
+
+/// Inputs of the changelog step.
 pub(crate) struct ChangelogFlowArgs<'a> {
     pub cwd: &'a Path,
     pub config: &'a Config,
@@ -66,8 +72,7 @@ pub(crate) fn apply_changelog_proposals(
                 proposal.path
             ))
         })?;
-        let Some(updated) = apply_to_content(&content, &proposal.entries, &proposal.deletions)
-        else {
+        let Some(updated) = apply_to_content(&content, &proposal.entries) else {
             outcome
                 .warnings
                 .push(format!("Unreleased section not found: {}", proposal.path));
@@ -91,7 +96,7 @@ pub(crate) fn apply_changelog_proposals(
     Ok(outcome)
 }
 
-/// Legacy changelog step: generate entries for each target covering the staged files, apply them, and
+/// Changelog step: generate entries for each target covering the staged files, apply them, and
 /// report the files written.
 pub(crate) fn run_changelog_flow(
     args: &ChangelogFlowArgs<'_>,

@@ -62,6 +62,30 @@ pub fn log(home: &std::path::Path, root: &std::path::Path, name: &str) -> anyhow
     }
 }
 
+/// Where a durable job stands, read from its records without contacting the owner.
+pub enum Settlement {
+    Running,
+    Final(JobLog),
+    /// The owner died before recording a result.
+    Lost,
+    /// No record: the job was forgotten or never admitted.
+    Gone,
+}
+
+pub fn settlement(
+    home: &std::path::Path,
+    root: &std::path::Path,
+    name: &str,
+) -> anyhow::Result<Settlement> {
+    #[cfg(any(unix, windows))]
+    return owner::settlement(home, root, name);
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (home, root, name);
+        Ok(Settlement::Gone)
+    }
+}
+
 #[derive(serde::Serialize)]
 pub struct JobLog {
     pub text: String,

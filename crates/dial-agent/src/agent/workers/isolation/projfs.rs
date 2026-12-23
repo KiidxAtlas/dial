@@ -508,7 +508,7 @@ mod native {
 
     fn basic_info(is_dir: bool, size: i64, time: i64) -> PRJ_FILE_BASIC_INFO {
         PRJ_FILE_BASIC_INFO {
-            IsDirectory: is_dir,
+            IsDirectory: u8::from(is_dir),
             FileSize: if is_dir { 0 } else { size },
             CreationTime: time,
             LastAccessTime: time,
@@ -758,7 +758,7 @@ mod native {
     /// destination name valid for this call. The notification parameters are not dereferenced.
     unsafe extern "system" fn notification(
         data: *const PRJ_CALLBACK_DATA,
-        _is_directory: bool,
+        _is_directory: u8,
         kind: PRJ_NOTIFICATION,
         destination: PCWSTR,
         _parameters: *mut PRJ_NOTIFICATION_PARAMETERS,

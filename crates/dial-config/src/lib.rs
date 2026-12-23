@@ -5,9 +5,11 @@
 
 pub mod daemon;
 pub mod plugins;
+pub mod schema;
 
 #[cfg(test)]
 mod tests;
 
 pub use daemon::DaemonConfig;
 pub use plugins::PluginPaths;
+pub use schema::{EnumValues, Kind, KindName};

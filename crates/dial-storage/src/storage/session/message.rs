@@ -95,9 +95,7 @@ pub(super) fn is_original_record(message: &Value) -> bool {
         && !is_companion_notice(message)
 }
 
-pub(super) fn truncate_chars(s: &str, max: usize) -> String {
-    dial_core::text::truncate_chars(s, max)
-}
+pub(super) use dial_core::text::truncate_chars;
 
 // ---------------------------------------------------------------- entry (de)serialisation
 

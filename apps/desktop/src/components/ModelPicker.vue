@@ -6,13 +6,15 @@ import type { LocalModelRemoval, ModelOption, OpenSnapshot } from "../types";
 import { dismissToast, engine, models, runtimeProgress, runtimeSetup, settings, settingsPage, showToast } from "../bridge";
 import { engineCall, loadModes, modes, READ_ONLY_TOOLS_LABEL } from "../engineTools";
 import { focusComposer, ui } from "../ui";
-import { buildPickerGroups, isOnDeviceModel, modelDefaultHint, modelKey, pickerProviders, usableModels } from "../modelPicker";
+import { buildPickerGroups, isOnDeviceModel, modelDefault, modelDefaultHint, modelKey, pickerProviders, sessionReasoning, usableModels } from "../modelPicker";
 import { isFavoriteModel, recentModelKeys, rememberRecentModel, toggleFavoriteModel } from "../modelPreferences";
 import { displayModelName } from "../modelName";
 import { engineName, engineOptionLabel, isCurrentConversationModel, useConversationModelChoice } from "../conversationModelChoice";
 import { lastRequestLabel, selectedRoute, type RequestObservation } from '../setupState';
+import { pickerReadinessLabel } from "../roleInventory";
 import { normalizeArrowKey } from "../macKeys";
 import Icon from "./Icon.vue";
+import ModelSettings from "./ModelSettings.vue";
 import ModesMenu from "./ModesMenu.vue";
 import PiperVoiceSetup from "./PiperVoiceSetup.vue";
 import SettingRow from "./SettingRow.vue";
@@ -78,6 +80,10 @@ watch(
   { immediate: true },
 );
 
+const tuning = ref<ModelOption | null>(null);
+const canTune = computed(() => !props.role && !props.widget && props.snap?.connection.state === "live");
+watch([() => props.snap?.workspace.root, () => props.snap?.sessionId], () => { tuning.value = null; });
+
 async function inspectModel(row: ModelOption) {
   if (!props.snap) return;
   const root = props.snap.workspace.root;
@@ -115,10 +121,7 @@ watch([() => props.snap?.workspace.root, () => props.snap?.sessionId, filter, op
 
 const current = computed(() => props.snap?.model ?? null);
 /** The `model` setting: what new sessions start with (Settings › Overview › Default model). */
-const defaultModel = computed(() => {
-  const value = settingsPage.value?.settings.find((s) => s.key === "model")?.value;
-  return typeof value === "string" && value ? value : null;
-});
+const defaultModel = computed(() => modelDefault(settingsPage.value?.settings.find(s => s.key === "model")));
 watch(() => ui.modelPickerOpen, (open) => {
   if (!props.role && open && !settingsPage.value && props.snap?.connection.state === "live" && !props.snap.historyLoading) void settings.load(props.snap);
 });
@@ -190,18 +193,12 @@ const groups = computed(() =>
 const flat = computed(() => [...(props.role ? [null] : []), ...groups.value.flatMap((g) => g.rows)]);
 const levels = computed(() => props.role ? props.role.selected?.row?.thinking_levels ?? [] : (current.value?.thinkingSettable ? current.value.levels : []));
 const selectedThinking = computed(() => props.role ? props.role.thinking : current.value?.thinking);
-/** The reasoning level beside the model name. Short, so the name keeps its room; the tooltip says
- *  whether it is the model's default. */
-const thinkingLabel = computed(() => {
-  const m = current.value;
-  if (!m?.thinkingSettable) return null;
-  return m.thinking ?? m.defaultThinking ?? "default";
-});
-const thinkingHint = computed(() => {
-  const m = current.value;
-  if (!m?.thinkingSettable) return "";
-  return `\nReasoning: ${m.thinking ?? (m.defaultThinking ? `${m.defaultThinking} (the model's default)` : "the model's default")}.`;
-});
+const reasoning = computed(() => sessionReasoning(current.value));
+const thinkingHint = computed(() => reasoning.value ? `\nReasoning: ${reasoning.value.label} (${reasoning.value.source}).` : "");
+function readiness(m: ModelOption) {
+  const route = roleOption(m)?.row;
+  return (route ? route.role_readiness : m.roleReadiness)?.chat;
+}
 
 function context(m: ModelOption) {
   const n = m.contextWindow;
@@ -320,7 +317,7 @@ async function switchModel(m: ModelOption) {
   const eligible = session && snap.connection.state === 'live' && !snap.turnRunning && !snap.historyLoading &&
     !ui.typeOpen && !snap.collabMind && !isCurrent(m);
   if (!await chooseConversationModel(m, close) || !eligible || initial !== hintContext) return;
-  if (!settingsPage.value?.settings.some(s => s.key === 'model') || !suggestDefault(session, m, defaultModel.value)) return;
+  if (!settingsPage.value?.settings.some(s => s.key === 'model') || !suggestDefault(session, m, defaultModel.value?.route ?? null)) return;
   hintToast = showToast(`You chose ${modelKey(m)} in two sessions. To make it the default here, select “This project” in Settings, then Default model.`, {
     ms: 12000,
     action: { label: 'Open Settings', run: () => { if (hintContext === initial) openModelSettings(''); } },
@@ -414,7 +411,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
     >
       <Icon name="chip" :size="14" />
       <span class="truncate" aria-live="polite">{{ snap.loadingLocalModel ? `Loading ${snap.loadingLocalModel}…` : current?.label ?? 'Model' }}</span>
-      <span v-if="thinkingLabel && !snap.loadingLocalModel" class="level">· {{ thinkingLabel }}</span>
+      <span v-if="reasoning && !snap.loadingLocalModel" class="level">· {{ reasoning.label }}</span>
       <Icon name="chevronDown" :size="12" />
     </button>
     <button
@@ -429,7 +426,6 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 
       <dialog v-if="opened" ref="dialog" class="menu" :class="{ compact: widget }" :aria-labelledby="titleId" @click.stop="backdropClick" @cancel.prevent="close()" @keydown.esc.stop.prevent="close()">
         <header class="picker-head">
-          <span class="picker-glyph"><Icon :name="page === 'voice' ? 'volume' : 'chip'" :size="20" /></span>
           <div>
             <h2 :id="titleId">{{ page === 'voice' ? 'Voice' : page === 'modes' ? 'Session modes' : 'Choose a model' }}</h2>
             <p>{{ role?.label ?? (page === 'voice' ? voiceHint : page === 'modes' ? 'How Dial works in this conversation.' : (widget?.working ?? snap?.turnRunning) ? 'Your choice applies to the next turn.' : widget ? 'For this Companion chat only.' : 'For this conversation only.') }}</p>
@@ -451,6 +447,18 @@ watch([query, filter, () => ui.modelPickerSort], () => {
           <p v-else class="s-desc">Voice settings aren’t available from this engine.</p>
         </div>
         <template v-else>
+        <details v-if="!role && !widget && current && snap?.connection.state === 'live'" class="session-model">
+          <summary>Current: {{ current.label }} · {{ current.provider || 'unknown provider' }}</summary>
+          <div>{{ current.modelId }} · {{ selectedRoute(current, models) }} · {{ lastRequestLabel(current, lastRequest) }}</div>
+          <div v-if="reasoning">Reasoning: {{ reasoning.label }} · {{ reasoning.source }}</div>
+          <div v-if="snap.context?.window || snap.context?.loadedWindow || snap.context?.requestedWindow">
+            Context (tokens):
+            <span v-if="snap.context.window">{{ snap.context.window.toLocaleString() }} limit </span>
+            <span v-if="snap.context.loadedWindow">{{ snap.context.loadedWindow.toLocaleString() }} loaded </span>
+            <span v-if="snap.context.requestedWindow">{{ snap.context.requestedWindow.toLocaleString() }} requested</span>
+          </div>
+          <div v-if="defaultModel">New sessions: {{ defaultModel.route ?? 'Engine default' }}<template v-if="defaultModel.source"> · {{ defaultModel.source }}</template></div>
+        </details>
         <div v-if="!role && current?.managedLocal && snap?.connection.state === 'live'" class="resident-bar">
           <span class="resident-status">
             <span class="dot" :class="{ on: current.resident }" aria-hidden="true" />
@@ -475,7 +483,8 @@ watch([query, filter, () => ui.modelPickerSort], () => {
             <Icon name="refresh" :size="13" />
           </button>
         </div>
-        <!-- One row of filters: where models come from, then each provider. -->
+        <!-- Filters + list: stacked on narrow windows, two-pane sidebar + list on wide windows. -->
+        <div class="picker-body">
         <div class="providers" role="group" aria-label="Show models from">
           <button :aria-pressed="filter === 'all'" @click="filter = 'all'">All</button>
           <button :aria-pressed="favoritesOnly" @click="filter = favoritesOnly ? 'all' : 'favorites'">
@@ -532,6 +541,10 @@ watch([query, filter, () => ui.modelPickerSort], () => {
               >
                 <span class="name truncate">{{ m.label }}</span>
                 <span class="id truncate" :title="roleOption(m)?.routeLabel ?? `${m.provider}/${m.modelId}`">{{ m.provider }}/{{ displayModelName(m.modelId) }}<template v-if="roleOption(m)?.routeLabel"> · {{ roleOption(m)?.routeLabel }}</template></span>
+                <span v-if="readiness(m) || m.catalogOnly" class="availability">
+                  {{ pickerReadinessLabel(readiness(m)) || 'Catalog only' }}
+                  <span v-if="readiness(m)?.state !== 'ready' && readiness(m)?.detail" class="reason"> · {{ readiness(m)?.detail }}</span>
+                </span>
                 <span class="tags">
                   <span v-if="fitBadge(m)" class="tag fit" :class="fitBadge(m)!.tone" :title="fitBadge(m)!.tip">{{ fitBadge(m)!.label }}</span>
                   <span v-if="m.reasoning" class="tag" title="Supports reasoning"><Icon name="brain" :size="11" /></span>
@@ -540,6 +553,16 @@ watch([query, filter, () => ui.modelPickerSort], () => {
                   <span v-if="context(m)" class="tag">{{ context(m) }}</span>
                 </span>
                 <Icon v-if="isCurrent(m)" class="tick" name="check" :size="14" />
+              </button>
+              <button
+                v-if="canTune"
+                type="button"
+                class="fav-btn tune-btn"
+                :aria-label="`Settings for ${m.label}`"
+                title="Model settings"
+                @click.stop="tuning = m"
+              >
+                <Icon name="gear" :size="13" />
               </button>
               <button
                 v-if="canFavorite"
@@ -560,6 +583,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
               <button v-if="!role && onDeviceOnly && m.local && snap?.connection.state === 'live'" class="refresh" :aria-label="`Details for ${m.label}`" title="Model details" @click="inspectModel(m)">···</button>
             </div>
           </template>
+        </div>
         </div>
         <p v-if="changingEngine || runtimeSetup" class="empty" role="status">{{ runtimeSetup ? `Setting up ${settingUpEngineLabel || engineName(runtimeSetup)}… ${runtimeProgress}` : 'Preparing the engine choice…' }}</p>
         <div v-if="snap && !role && onDeviceOnly && cleanedModels.some((m) => m.local)" class="model-details">
@@ -586,17 +610,19 @@ watch([query, filter, () => ui.modelPickerSort], () => {
             <button
               class="chip"
               :class="{ on: !selectedThinking }"
+              :aria-pressed="!selectedThinking"
               :disabled="savingRole"
               :title="!role && current?.local ? 'Adaptive local effort: medium for planning, low for routine tool steps, minimal on recovery' : undefined"
               @click="think('default')"
             >
-              {{ !role && current?.local ? 'Auto' : 'Default' }}<span v-if="!role && current?.defaultThinking" class="faint"> ({{ current.defaultThinking }})</span>
+              {{ !role && current?.local ? 'Auto' : 'Default' }}<span v-if="!role && !current?.local && current?.defaultThinking" class="faint"> ({{ current.defaultThinking }})</span>
             </button>
             <button
               v-for="level in levels"
               :key="level"
               class="chip"
               :class="{ on: selectedThinking === level }"
+              :aria-pressed="selectedThinking === level"
               :disabled="savingRole"
               @click="think(level)"
             >
@@ -607,7 +633,8 @@ watch([query, filter, () => ui.modelPickerSort], () => {
         <div class="foot">
           <template v-if="!role && snap?.connection.state === 'live'">
             <span class="default-model">
-              New sessions use <span :class="{ mono: defaultModel }" :title="defaultModel ?? undefined">{{ defaultModel ?? "the engine default" }}</span>
+              <template v-if="defaultModel">New sessions use <span :class="{ mono: defaultModel.route }" :title="defaultModel.route ?? undefined">{{ defaultModel.route ?? "the engine default" }}</span><template v-if="defaultModel.source"> · {{ defaultModel.source }}</template></template>
+              <template v-else>New session default unavailable</template>
             </span>
             <button class="link" title="Change the default in Settings" @click="openModelSettings('')">Change</button>
           </template>
@@ -621,6 +648,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
         </div>
         </template>
       </dialog>
+    <ModelSettings v-if="tuning && snap" :snap="snap" :provider="tuning.provider" :model-id="tuning.modelId" :label="tuning.label" @close="tuning = null" />
   </div>
 </template>
 
@@ -628,6 +656,12 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 .role-trigger { width: 240px; max-width: 100%; text-align: left; }
 .role-trigger .truncate { display: block; }
 .engine-select { max-width: 9em; align-self: center; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); padding: 3px; font-size: var(--text-xs); }
+.session-model { font-size: var(--text-xs); color: var(--text-muted); padding: var(--space-xs) var(--space-md); overflow-wrap: anywhere; }
+.session-model summary { cursor: pointer; }
+.session-model:not([open]) summary { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.session-model[open] { max-height: 22vh; overflow-y: auto; }
+.availability { grid-column: 1 / -1; grid-row: 3; font-size: var(--text-xs); color: var(--text-muted); overflow-wrap: anywhere; }
+.row:not(:focus, :hover, .active) .reason { display: none; }
 .resident-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); padding: var(--space-xs-sm) var(--space-sm-md); border-bottom: 1px solid var(--border); font-size: var(--text-xs); color: var(--text-muted); }
 .resident-status { display: inline-flex; align-items: center; gap: var(--space-xs-sm); min-width: 0; }
 .resident-status .dot { width: 7px; height: 7px; border-radius: 999px; background: var(--border-strong); flex: none; }
@@ -704,23 +738,29 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   position: fixed;
   inset: 0;
   margin: auto;
-  width: min(480px, calc(100vw - 32px));
-  max-height: min(620px, calc(100dvh - 64px));
+  width: min(760px, calc(100vw - 32px));
+  max-height: min(640px, calc(100dvh - 64px));
   padding: 0;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   color: var(--text);
 }
 .menu.compact { width: calc(100vw - 24px); max-height: calc(100dvh - 24px); }
 .menu[open] {
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-lg);
-  background: var(--raised);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--raised) 94%, transparent);
+  -webkit-backdrop-filter: blur(22px);
+  backdrop-filter: blur(22px);
   box-shadow: var(--shadow-pop);
-  overflow: auto;
+  overflow: hidden;
   overscroll-behavior: contain;
 }
-.menu::backdrop { background: var(--scrim, rgb(14 20 17 / 40%)); }
+.menu::backdrop {
+  background: var(--scrim, rgb(8 10 12 / 58%));
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
 @media (prefers-reduced-motion: no-preference) {
   .menu[open] { animation: picker-in var(--dur-base) var(--ease); }
   .menu[open]::backdrop { animation: fade-in var(--dur-base) var(--ease); }
@@ -731,18 +771,19 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 }
 @keyframes fade-in { from { opacity: 0; } }
 .menu > * { flex: none; }
+/* The filter rail and list share one fixed-height body, so the list never stops short. */
+.menu > .picker-body { flex: 0 1 auto; min-height: 0; }
 .menu > .modes-list { flex: 0 1 auto; }
 .voice-page { padding: var(--space-md); }
 .picker-head { display: flex; align-items: center; gap: var(--space-sm-md); padding: var(--space-md-lg) var(--space-lg) var(--space-sm); }
 .picker-head h2 { margin: 0; font-size: 16px; line-height: 1.3; }
 .picker-head p { margin: var(--space-xxs) 0 0; font-size: var(--text-sm); color: var(--text-muted); }
-.picker-glyph { display: grid; place-items: center; width: 34px; height: 34px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
 .dismiss { margin-left: auto; }
 .search {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
-  margin: var(--space-sm) var(--space-md) var(--space-xs);
+  margin: var(--space-xs) var(--space-md) var(--space-sm);
   padding: var(--space-xs) var(--space-sm);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -750,7 +791,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   color: var(--text-faint);
   transition: border-color var(--dur-fast) var(--ease);
 }
-.search:focus-within { border-color: var(--focus-border); }
+.search:focus-within { border-color: var(--composer-focus); }
 .search input {
   flex: 1;
   min-width: 0;
@@ -764,13 +805,15 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 .sort, .manage-models {
   max-width: 42%;
   padding: var(--space-xxs) var(--space-xs);
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
   border-radius: var(--radius-sm);
   font: inherit;
   font-size: var(--text-sm);
+  cursor: pointer;
 }
+.sort:hover, .manage-models:hover { background: var(--hover); color: var(--text); }
 .refresh {
   display: grid;
   place-items: center;
@@ -801,15 +844,26 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 }
 /* Model / Session modes: one segmented switch, the only navigation in the menu. */
 .filters.tabs {
-  padding: var(--space-sm) var(--space-sm-md);
+  margin: var(--space-xs) var(--space-md) var(--space-sm);
+  padding: var(--space-xxs);
+  border-bottom: 0;
+  border-radius: var(--radius-sm);
+  background: var(--hover);
 }
 .filters.tabs button {
   flex: 1;
   padding: 5px 8px;
 }
 .filters.tabs button[aria-pressed="true"] {
-  background: var(--active);
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 14%), 0 0 0 1px var(--border);
   font-weight: 500;
+}
+.picker-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 .providers {
   display: flex;
@@ -841,6 +895,43 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 /* Chosen filter: the same grey fill as the chosen tab, model row and reasoning level. */
 .providers button[aria-pressed="true"] { background: var(--active); }
 .providers .count { color: var(--text-faint); }
+@media (min-width: 720px) {
+  .picker-body {
+    display: grid;
+    grid-template-columns: 188px minmax(0, 1fr);
+    height: min(440px, calc(100dvh - 300px));
+    min-height: 240px;
+    border-top: 1px solid var(--border);
+  }
+  .providers {
+    flex-direction: column;
+    gap: 1px;
+    padding: var(--space-sm);
+    border-bottom: none;
+    border-right: 1px solid var(--border);
+    overflow-y: auto;
+    overflow-x: hidden;
+    background: color-mix(in srgb, var(--sidebar) 35%, transparent);
+  }
+  .providers button {
+    width: 100%;
+    min-height: 28px;
+    padding: 0 var(--space-sm-md);
+    border: none;
+    border-radius: var(--radius-sm);
+    font-size: var(--text-sm);
+    justify-content: flex-start;
+  }
+  .providers .count {
+    margin-left: auto;
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+  .picker-body > .list {
+    min-height: 0;
+    max-height: none;
+  }
+}
 .expand-row {
   display: block;
   width: 100%;
@@ -854,8 +945,18 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   background: var(--hover);
   color: var(--text);
 }
-.model-line { display: flex; align-items: center; gap: var(--space-xs); }
-.model-line .row { flex: 1; min-width: 0; }
+/* The line is the row: hover, current and the favorite star share one rounded surface. */
+.model-line {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding-right: var(--space-xs);
+  border-radius: var(--radius-sm);
+  transition: background-color var(--dur-fast) var(--ease);
+}
+.model-line:has(.row.active) { background: var(--hover); }
+.model-line:has(.row.current) { background: var(--active); }
+.model-line .row { flex: 1; min-width: 0; background: none; }
 .fav-btn {
   display: grid;
   place-items: center;
@@ -864,7 +965,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   flex: none;
   border-radius: var(--radius-sm);
   color: var(--text-faint);
-  opacity: 0.25;
+  opacity: 0;
   transition:
     opacity var(--dur-fast) var(--ease),
     background var(--dur-fast) var(--ease),
@@ -876,6 +977,10 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 .fav-btn.on {
   opacity: 1;
 }
+@media (hover: none) { .fav-btn { opacity: 0.5; } }
+/* Unlike the favorite star, settings stays visible so it can be found without hovering. */
+.fav-btn.tune-btn { opacity: 0.7; }
+.model-line:hover .tune-btn, .model-line:has(.row.active) .tune-btn, .fav-btn.tune-btn:focus-visible { opacity: 1; }
 .fav-btn:hover {
   background: var(--hover);
   color: var(--text);
@@ -894,7 +999,9 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   overscroll-behavior: contain;
   max-height: 340px;
   overflow-y: auto;
-  padding: var(--space-xs) var(--space-xs-sm) var(--space-xs-sm);
+  padding: var(--space-xs) var(--space-sm) var(--space-md);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 6px, #000 calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 6px, #000 calc(100% - 20px), transparent 100%);
 }
 .empty {
   margin: var(--space-md-lg) var(--space-sm);
@@ -917,19 +1024,18 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 .row {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 18px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   grid-template-rows: auto auto;
-  column-gap: var(--space-sm-md);
+  column-gap: var(--space-sm);
+  row-gap: 1px;
   width: 100%;
-  padding: var(--space-sm) var(--space-sm-md);
+  padding: 7px var(--space-sm-md);
   border-radius: var(--radius-sm);
   text-align: left;
-  transition: background-color var(--dur-fast) var(--ease);
 }
-.row.active {
-  background: var(--hover);
-}
-.row.current { background: var(--active); }
+/* A role's fallback row has no surrounding line. */
+.list > .row.active { background: var(--hover); }
+.list > .row.current { background: var(--active); }
 .name {
   font-size: var(--text-ui);
 }
@@ -953,11 +1059,11 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   display: inline-flex;
   align-items: center;
   height: 18px;
-  padding: 0 var(--space-xs-sm);
+  padding: 0 var(--space-xs);
   border-radius: 999px;
-  background: var(--surface);
   font-size: var(--text-xs);
   color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
 }
 .tick {
   grid-row: 1 / 3;
@@ -994,7 +1100,8 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   color: var(--text);
 }
 .chip.on {
-  background: var(--active);
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 14%), 0 0 0 1px var(--border);
   color: var(--text);
 }
 .faint {
@@ -1004,8 +1111,8 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 .foot {
   display: flex;
   align-items: center;
-  gap: var(--space-md);
-  padding: 7px 12px;
+  gap: var(--space-sm);
+  padding: 6px var(--space-md);
   border-top: 1px solid var(--border);
   font-size: var(--text-xs);
   color: var(--text-faint);
@@ -1019,22 +1126,34 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 }
 .foot .mono {
   font-family: var(--font-mono);
+  color: var(--text-muted);
 }
 .foot .link {
-  color: var(--accent);
+  padding: 2px var(--space-xs);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
   font: inherit;
 }
 .foot .link:hover {
-  text-decoration: underline;
+  background: var(--hover);
+  color: var(--text);
 }
+.foot .manage-models { font-size: var(--text-xs); }
 .foot .keys {
   flex: none;
   margin-left: auto;
+  opacity: 0.6;
+}
+@media (max-width: 540px) {
+  .foot .keys { display: none; }
+  .row .tags { grid-row: 4; grid-column: 1 / -1; flex-wrap: wrap; }
+  .engine-select { max-width: 6em; }
 }
 .foot kbd {
-  padding: 0 var(--space-xs);
-  border-radius: 4px;
-  background: var(--hover);
+  padding: 0 2px;
+  background: none;
+  box-shadow: none;
+  border: none;
   font: inherit;
 }
 </style>

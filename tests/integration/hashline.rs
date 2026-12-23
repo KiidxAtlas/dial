@@ -665,7 +665,7 @@ fn no_op_edits_report_already_applied_without_writing() {
     // A real edit still applies against the same snapshot.
     let real = patch(&ws, &format!("[a.txt#{ta}]\nPUT 2.=2:\n+B\n"));
     assert!(!real.is_error);
-    // Multi-section: one no-op rejects the batch and nothing is written.
+    // Multi-section: an exact no-op is reported and does not block the other file's edit.
     let tb = read_tag(&ws, "b.txt");
     let ta = tag_in(&real.text, "a.txt");
     let batch = patch(
@@ -673,13 +673,12 @@ fn no_op_edits_report_already_applied_without_writing() {
         &format!("[a.txt#{ta}]\nPUT 1.=1:\n+A\n[b.txt#{tb}]\nPUT 1.=1:\n+x\n"),
     );
     assert!(
-        batch.is_error
-            && batch.text.contains("b.txt")
-            && batch.text.contains("nothing was written"),
+        !batch.is_error && batch.text.contains("b.txt") && batch.text.contains("nothing written"),
         "{}",
         batch.text
     );
-    assert_eq!(content(&dir, "a.txt"), "a\nB\n");
+    assert_eq!(content(&dir, "a.txt"), "A\nB\n");
+    assert_eq!(content(&dir, "b.txt"), "x\ny\n");
 }
 
 #[test]

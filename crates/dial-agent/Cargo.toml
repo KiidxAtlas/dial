@@ -30,6 +30,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["arbitrary_precision"] }
 serde_norway.workspace = true
 sha2.workspace = true
+shlex.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
@@ -37,9 +38,6 @@ toml.workspace = true
 unicode-normalization.workspace = true
 ureq.workspace = true
 url.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-shlex.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true

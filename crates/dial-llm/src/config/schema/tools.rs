@@ -1,7 +1,6 @@
 //! Tools setting declarations. Defaults derive from typed configuration fields.
 use super::*;
 pub(super) static APPROVAL_POLICY: &[SettingDef] = &[field!(
-    "approval",
     approval,
     IN,
     "Approvals",
@@ -12,7 +11,6 @@ pub(super) static APPROVAL_POLICY: &[SettingDef] = &[field!(
 
 pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
     field!(
-        "computer_background_only",
         computer_background_only,
         TO,
         "Computer use",
@@ -21,7 +19,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "sandbox.mode",
         sandbox.mode,
         TO,
         "Sandbox",
@@ -31,7 +28,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         true
     ),
     field!(
-        "sandbox.allow_network",
         sandbox.allow_network,
         TO,
         "Sandbox",
@@ -41,7 +37,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         true
     ),
     field!(
-        "sandbox.extra_write",
         sandbox.extra_write,
         TO,
         "Sandbox",
@@ -51,7 +46,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         true
     ),
     field!(
-        "sandbox.network_allow",
         sandbox.network_allow,
         TO,
         "Sandbox",
@@ -61,7 +55,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         true
     ),
     field!(
-        "sandbox.network_deny",
         sandbox.network_deny,
         TO,
         "Sandbox",
@@ -71,7 +64,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         true
     ),
     field!(
-        "sandbox.serial_ports",
         sandbox.serial_ports,
         TO,
         "Sandbox",
@@ -81,77 +73,51 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         true
     ),
     field!(
-        "sandbox.max_memory_mb",
         sandbox.max_memory_mb,
         TO,
         "Sandbox",
         "Max memory (MiB)",
         "Maximum address-space / job memory in MiB for sandboxed shell and background commands. Zero inherits the parent OS limit.",
-        Kind::Int {
-            min: 0,
-            max: 1_048_576,
-            step: 256
-        },
+        numeric!(Int, 0..=1_048_576, step = 256),
         true
     ),
     field!(
-        "sandbox.max_cpu_secs",
         sandbox.max_cpu_secs,
         TO,
         "Sandbox",
         "Max CPU seconds",
         "Maximum CPU time in seconds for sandboxed shell and background commands. Zero inherits the parent OS limit.",
-        Kind::Int {
-            min: 0,
-            max: 86_400,
-            step: 30
-        },
+        numeric!(Int, 0..=86_400, step = 30),
         true
     ),
     field!(
-        "sandbox.max_processes",
         sandbox.max_processes,
         TO,
         "Sandbox",
         "Max child processes",
         "Maximum active processes/threads for sandboxed shell and background commands (RLIMIT_NPROC on Unix, ActiveProcessLimit on Windows). Zero inherits the parent OS limit.",
-        Kind::Int {
-            min: 0,
-            max: 65_535,
-            step: 16
-        },
+        numeric!(Int, 0..=65_535, step = 16),
         true
     ),
     field!(
-        "sandbox.max_open_files",
         sandbox.max_open_files,
         TO,
         "Sandbox",
         "Max open files",
         "Maximum open file descriptors (RLIMIT_NOFILE on Unix) for sandboxed shell and background commands. Zero inherits the parent OS limit.",
-        Kind::Int {
-            min: 0,
-            max: 1_048_576,
-            step: 256
-        },
+        numeric!(Int, 0..=1_048_576, step = 256),
         true
     ),
     field!(
-        "sandbox.max_file_size_mb",
         sandbox.max_file_size_mb,
         TO,
         "Sandbox",
         "Max file size (MiB)",
         "Maximum single file size in MiB (RLIMIT_FSIZE on Unix) for sandboxed shell and background commands. Zero inherits the parent OS limit.",
-        Kind::Int {
-            min: 0,
-            max: 1_048_576,
-            step: 64
-        },
+        numeric!(Int, 0..=1_048_576, step = 64),
         true
     ),
     field!(
-        "shell.backend",
         shell.backend,
         TO,
         "Shell",
@@ -161,7 +127,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         true
     ),
     field!(
-        "worktree.clean_source",
         worktree.clean_source,
         TO,
         "Worktree",
@@ -170,7 +135,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "plan.autosave",
         plan.autosave,
         TO,
         "Plan mode",
@@ -179,7 +143,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "plan.autosave_dir",
         plan.autosave_dir,
         TO,
         "Plan mode",
@@ -188,7 +151,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Text,
     ),
     field!(
-        "commit.cache_enabled",
         commit.cache_enabled,
         TO,
         "Commit",
@@ -197,20 +159,14 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "commit.cache_ttl_days",
         commit.cache_ttl_days,
         TO,
         "Commit",
         "Commit reply lifetime (days)",
         "How long a stored commit reply stays reusable. Zero means replies never expire.",
-        Kind::Float {
-            min: 0.0,
-            max: 3650.0,
-            step: 1.0
-        },
+        numeric!(Float, 0.0..=3650.0, step = 1.0),
     ),
     field!(
-        "ask.enabled",
         ask.enabled,
         TO,
         "Questions",
@@ -219,20 +175,14 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "ask.timeout_seconds",
         ask.timeout_seconds,
         TO,
         "Questions",
         "Answer timeout",
         "Seconds after presentation before automatically selecting a recommendation (or first option). Zero disables the deadline; plan mode always disables timeout selection.",
-        Kind::Int {
-            min: 0,
-            max: 86400,
-            step: 15
-        },
+        numeric!(Int, 0..=86400, step = 15),
     ),
     field!(
-        "ask.notify",
         ask.notify,
         TO,
         "Questions",
@@ -241,7 +191,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "checkpoint.enabled",
         checkpoint.enabled,
         TO,
         "Investigation",
@@ -250,7 +199,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "edit.mode",
         edit.mode,
         TO,
         "Editing",
@@ -259,7 +207,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Enum(EDIT_MODE),
     ),
     field!(
-        "edit.model_variants",
         edit.model_variants,
         TO,
         "Editing",
@@ -268,7 +215,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Table,
     ),
     field!(
-        "skills.registries",
         skills.registries,
         TO,
         "Skills",
@@ -277,7 +223,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Table,
     ),
     field!(
-        "context_files.extra",
         context_files.extra,
         TO,
         "Context",
@@ -286,29 +231,22 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::StringList,
     ),
     field!(
-        "edit.fuzzy_match",
         edit.fuzzy_match,
         TO,
         "Editing",
         "Fuzzy matching",
-        "Allow bounded high-confidence matching for replace and patch grammars. Sloppy uses its own source-defined recovery ladder; ambiguous matches remain errors.",
+        "Allow bounded high-confidence matching for replace and patch grammars. Ambiguous matches remain errors.",
         Kind::Bool,
     ),
     field!(
-        "edit.fuzzy_threshold",
         edit.fuzzy_threshold,
         TO,
         "Editing",
         "Fuzzy threshold",
         "Minimum similarity for replace and patch fuzzy matching, from 0 to 1.",
-        Kind::Float {
-            min: 0.0,
-            max: 1.0,
-            step: 0.01
-        },
+        numeric!(Float, 0.0..=1.0, step = 0.01),
     ),
     field!(
-        "edit.streaming_abort",
         edit.streaming_abort,
         TO,
         "Editing",
@@ -317,16 +255,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "edit.recover_inline_edits",
-        edit.recover_inline_edits,
-        TO,
-        "Editing",
-        "Recover inline sloppy edits",
-        "Convert an entire unfenced sloppy payload into a normally approved edit call on a clean, tool-free completion.",
-        Kind::Bool,
-    ),
-    field!(
-        "edit.block_auto_generated",
         edit.block_auto_generated,
         TO,
         "Editing",
@@ -335,7 +263,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "edit.enforce_seen_lines",
         edit.enforce_seen_lines,
         TO,
         "Editing",
@@ -344,7 +271,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "edit.blackbox.enabled",
         edit.blackbox.enabled,
         TO,
         "Editing",
@@ -356,7 +282,6 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
 
 pub(super) static EXECUTION: &[SettingDef] = &[
     field!(
-        "edit.auto_repair.enabled",
         edit.auto_repair.enabled,
         TO,
         "Editing",
@@ -365,7 +290,6 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "edit.auto_repair.coach",
         edit.auto_repair.coach,
         TO,
         "Editing",
@@ -374,21 +298,15 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "subagent_max_live_jobs",
         subagent_max_live_jobs,
         TO,
         "Subagents",
         "Maximum live jobs",
         "Limit running background subagents across task-start batches. Existing jobs finish normally; excess batches are refused, not queued. Applies after restart: a settings save would otherwise reset the count while jobs keep running.",
-        Kind::Int {
-            min: 1,
-            max: 32,
-            step: 1
-        },
+        numeric!(Int, 1..=32, step = 1),
         true
     ),
     field!(
-        "isolation.backend",
         isolation.backend,
         TO,
         "Subagents",
@@ -398,7 +316,6 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         true
     ),
     field!(
-        "portable_rules.enabled",
         portable_rules.enabled,
         TO,
         "Portable rules",
@@ -408,35 +325,24 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         true
     ),
     field!(
-        "portable_rules.max_regenerations",
         portable_rules.max_regenerations,
         TO,
         "Portable rules",
         "Maximum rule regenerations",
         "Bound inference-only retries after stream rules intercept a response. Completed tool work is not replayed.",
-        Kind::Int {
-            min: 1,
-            max: 64,
-            step: 1
-        },
+        numeric!(Int, 1..=64, step = 1),
         true
     ),
     field!(
-        "portable_rules.repeat_after_turns",
         portable_rules.repeat_after_turns,
         TO,
         "Portable rules",
         "Repeat after turns",
         "User turns after which a stream rule that already fired may fire again. 0 fires each rule at most once per session; its reminder stays delivered either way.",
-        Kind::Int {
-            min: 0,
-            max: 1000,
-            step: 1
-        },
+        numeric!(Int, 0..=1000, step = 1),
         true
     ),
     field!(
-        "portable_rules.judge",
         portable_rules.judge,
         TO,
         "Portable rules",
@@ -446,7 +352,6 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         true
     ),
     field!(
-        "browser.auto_localhost",
         browser.auto_localhost,
         TO,
         "Browser",
@@ -455,7 +360,6 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "browser.allow_attach",
         browser.allow_attach,
         TO,
         "Browser",
@@ -464,7 +368,6 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "browser.relay",
         browser.relay,
         TO,
         "Browser",
@@ -473,7 +376,6 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "browser.relay_url",
         browser.relay_url,
         TO,
         "Browser",
@@ -482,29 +384,22 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         Kind::Text,
     ),
     field!(
-        "eval.node",
         eval.node,
         TO,
-        "JavaScript code mode",
+        "Eval code mode",
         "Node executable",
         "Node 22+ executable outside the editable workspace. The default node uses the release-bundled runtime when present, otherwise PATH. Explicit overrides remain operator-owned; eval containment is unchanged.",
         Kind::Text,
     ),
     field!(
-        "eval.timeout_secs",
         eval.timeout_secs,
         TO,
-        "JavaScript code mode",
+        "Eval code mode",
         "Whole-operation deadline (s)",
         "Includes lock waits, startup and authorized tool callbacks. Zero is unlimited; positive request deadlines cannot exceed this operator cap. Timeout destroys the owner's namespace; a pending callback also cancels that owner's approval/nested operation.",
-        Kind::Int {
-            min: 0,
-            max: 3600,
-            step: 1
-        },
+        numeric!(Int, 0..=3600, step = 1),
     ),
     field!(
-        "verification.automatic_checks",
         verification.automatic_checks,
         TO,
         "Verification",
@@ -513,7 +408,6 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "shell.git_guard",
         shell.git_guard,
         TO,
         "Shell",
@@ -522,7 +416,6 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         Kind::Enum(GIT_GUARD),
     ),
     field!(
-        "shell.undo_snapshot",
         shell.undo_snapshot,
         TO,
         "Shell",
@@ -534,7 +427,6 @@ pub(super) static EXECUTION: &[SettingDef] = &[
 
 pub(super) static INTEGRATIONS: &[SettingDef] = &[
     field!(
-        "verification.behavioral_checks",
         verification.behavioral_checks,
         TO,
         "Verification",
@@ -543,7 +435,6 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         Kind::StringList,
     ),
     field!(
-        "verification.requirements",
         verification.requirements,
         TO,
         "Verification",
@@ -552,7 +443,6 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         Kind::Table,
     ),
     field!(
-        "verification.strict_requirements",
         verification.strict_requirements,
         TO,
         "Verification",
@@ -561,7 +451,6 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "verification.target_evidence",
         verification.target_evidence,
         TO,
         "Verification",
@@ -570,7 +459,6 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "verification.completion_evidence",
         verification.completion_evidence,
         TO,
         "Verification",
@@ -579,7 +467,6 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "verification.runners",
         verification.runners,
         TO,
         "Verification",
@@ -588,7 +475,6 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         Kind::Table,
     ),
     field!(
-        "verification.inputs",
         verification.inputs,
         TO,
         "Verification",
@@ -597,7 +483,6 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         Kind::Table,
     ),
     field!(
-        "verification.review",
         verification.review,
         TO,
         "Verification",
@@ -606,12 +491,19 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         Kind::Table,
     ),
     field!(
-        "verification.quality_review",
         verification.quality_review,
         TO,
         "Verification",
         "Review work quality before finishing",
         "Once per request that changed files, hold back the first finished answer and ask the agent to review its own work with its tools: render and inspect visual changes through a fresh screenshot, reread changed code and run relevant checks, fix material problems, then report. Costs at least one extra model request; skipped in plan mode, hermetic runs and past a deadline or cost cap. The review is the model's judgment, not proof; completion gates still apply.",
+        Kind::Bool,
+    ),
+    field!(
+        verification.result_review,
+        TO,
+        "Verification",
+        "Review computed results in unattended runs",
+        "On by default. When an unattended run computes a result from named record files and only its own checks passed, send one extra request without tools or prior reasoning to the session's model, asking whether the code misread the input. It includes sample lines from those files. A finding goes back to the agent to test. Independent of verification.review. Costs one model request plus any work on a finding; the review is the model's judgment, not proof.",
         Kind::Bool,
     ),
     def!(
@@ -663,7 +555,6 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         Kind::Text,
     ),
     field!(
-        "browser.allow_install",
         browser.allow_install,
         TO,
         "Browser",
@@ -672,7 +563,6 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "secrets.enabled",
         secrets.enabled,
         TO,
         "Secrets",
@@ -681,7 +571,6 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "secrets.env",
         secrets.env,
         TO,
         "Secrets",
@@ -690,7 +579,6 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "shell.minimize_output",
         shell.minimize_output,
         TO,
         "Shell",
@@ -699,7 +587,6 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "task.prefer_subagents",
         task.prefer_subagents,
         TO,
         "Subagents",
@@ -711,16 +598,26 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
 
 pub(super) static EVAL: &[SettingDef] = &[
     field!(
-        "eval.portable_helpers",
+        eval.default_language,
+        TO,
+        "Eval code mode",
+        "Default eval language",
+        "Show the agent only the selected Eval language and its helpers. Both offers both languages and defaults to Python.",
+        Kind::Enum(&[
+            ("python", "Python"),
+            ("javascript", "JavaScript"),
+            ("both", "Both")
+        ]),
+    ),
+    field!(
         eval.portable_helpers,
         TO,
-        "JavaScript code mode",
+        "Eval code mode",
         "Portable eval helpers",
         "Install portable data and binary helpers in new JavaScript/Python namespaces. Disable in a fresh session to measure the native tool bridge alone.",
         Kind::Bool
     ),
     field!(
-        "verification.auto_registered_checks",
         verification.auto_registered_checks,
         TO,
         "Verification",
@@ -729,19 +626,17 @@ pub(super) static EVAL: &[SettingDef] = &[
         Kind::Bool
     ),
     field!(
-        "eval.auto_offer",
         eval.auto_offer,
         TO,
-        "JavaScript code mode",
+        "Eval code mode",
         "Offer eval directly",
         "Offer usable eval in the core tool surface. Disable for a fresh-session exposure ablation; explicit loads still work.",
         Kind::Bool
     ),
     field!(
-        "eval.parallel_batches",
         eval.parallel_batches,
         TO,
-        "JavaScript code mode",
+        "Eval code mode",
         "Parallel eval batches",
         "Run eligible read-only eval batch entries together through the shared scheduler. Disable to retain ordered serial execution for an ablation.",
         Kind::Bool

@@ -53,7 +53,7 @@ fn map_paths(
     for key in path_fields(name) {
         if let Some(Value::String(path)) = args.get_mut(*key) {
             // grep/glob/find accept several roots in one `path` string.
-            *path = if *key == "path" && matches!(name, "grep" | "glob" | "find") {
+            *path = if *key == "path" && crate::tools::surface::families::is_file_search(name) {
                 path.split(';')
                     .map(&mut *map)
                     .collect::<Result<Vec<_>, _>>()?
@@ -177,7 +177,8 @@ pub(in crate::agent) fn model_result(workspace: &Workspace, call: &ToolCall, tex
         .any(|path| path.contains(":raw"));
     // A read pointer cites existing tool evidence, not paths. Adding labels would expand it.
     if raw
-        || !matches!(name, "read" | "edit" | "write" | "grep" | "glob" | "find")
+        || !(matches!(name, "read" | "edit" | "write")
+            || crate::tools::surface::families::is_file_search(name))
         || (name == "read" && crate::agent::workflow::investigation::is_unchanged_read(text))
     {
         return text.to_owned();

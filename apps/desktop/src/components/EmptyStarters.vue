@@ -37,26 +37,21 @@ watch(
   { immediate: true },
 );
 const recipes = computed(() => (facts.value ? projectStarters(facts.value).slice(0, resume.value ? 3 : 4) : []));
-/** The chips in rows: four split two and two, so the last never sits alone on its own line. */
-const rows = computed(() => {
-  const chips = [...(resume.value ? [{ resume: resume.value }] : []), ...recipes.value.map((recipe) => ({ recipe }))];
-  const first = chips.length > 3 ? Math.ceil(chips.length / 2) : chips.length;
-  return [chips.slice(0, first), chips.slice(first)].filter((row) => row.length);
-});
+/** One short list: the chat to continue first, then starting points. */
+const starters = computed(() => [...(resume.value ? [{ resume: resume.value }] : []), ...recipes.value.map((recipe) => ({ recipe }))]);
 </script>
 
 <template>
   <div class="starters" :class="{ submitting: draftFor(snap).sending }">
     <div class="chips">
-      <div v-for="(row, r) in rows" :key="r" class="chip-row">
-        <template v-for="(chip, i) in row" :key="'resume' in chip ? 'resume' : chip.recipe.id">
+        <template v-for="(chip, i) in starters" :key="'resume' in chip ? 'resume' : chip.recipe.id">
           <button v-if="'resume' in chip" class="chip resume" :title="`Open ${chip.resume.title}`" @click="goToSession(chip.resume)">
-            <Icon name="chat" :size="12" /> <span class="truncate">Continue: {{ chip.resume.title }}</span>
+            <span class="truncate">Continue: {{ chip.resume.title }}</span>
           </button>
           <button
             v-else
             class="chip"
-            :style="{ animationDelay: `${(r * rows[0].length + i) * 35}ms` }"
+            :style="{ animationDelay: `${i * 35}ms` }"
             :disabled="!enabled"
             :title="chip.recipe.detail"
             @click="insertTaskRecipe(chip.recipe.prompt)"
@@ -64,7 +59,6 @@ const rows = computed(() => {
             {{ chip.recipe.title }}
           </button>
         </template>
-      </div>
     </div>
     <nav v-if="!ui.sidebarOpen && otherRecent.length" class="recent" aria-label="Recent sessions">
       <span class="recent-label">Other recent chats</span>
@@ -81,6 +75,9 @@ const rows = computed(() => {
 <style scoped>
 /* Takes a little more of the spare height than the title above the prompt box, so the group sits
    just above the window's centre. */
+/* Children keep their height and the group scrolls: `.chips` sets its own min-height, which would
+   otherwise let it shrink under its rows in a short window and lay the tips over the chips. */
+.starters > * { flex: none; }
 .starters {
   flex: 1.3;
   min-height: 0;
@@ -101,50 +98,33 @@ const rows = computed(() => {
 .chips {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: var(--space-sm);
-  max-width: var(--content);
+  align-items: stretch;
+  gap: 1px;
+  width: min(440px, 100%);
   /* Holds its line while the project is read, so nothing below it jumps. */
   min-height: 32px;
 }
-.chip-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: var(--space-sm);
-}
 .chip {
-  height: 32px;
-  padding: 0 var(--space-md-lg);
-  border-radius: var(--radius-md);
-  background: var(--glass-soft);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  box-shadow: inset 0 0 0 1px var(--border);
-  font-size: var(--text-base);
+  height: 34px;
+  padding: 0 var(--space-md);
+  border-radius: var(--radius-sm);
+  text-align: left;
+  text-shadow: var(--hero-shadow);
+  font-size: var(--text-ui);
   color: var(--text-muted);
   animation: rise var(--dur-base) var(--ease) both;
   transition:
     background var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease),
-    transform var(--dur-fast) var(--ease);
+    color var(--dur-fast) var(--ease);
 }
 .chip.resume {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: var(--space-xs-sm);
-  max-width: 260px;
   color: var(--text);
 }
 .chip:hover:not(:disabled) {
   background: var(--hover);
   color: var(--text);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
-  transform: translateY(-1px);
-}
-.chip:active:not(:disabled) {
-  transform: scale(0.97);
 }
 .chip:disabled {
   opacity: 0.45;
@@ -200,7 +180,6 @@ const rows = computed(() => {
 }
 .tips kbd {
   padding: 1px 5px;
-  border-radius: 4px;
   background: var(--glass-soft);
   box-shadow: inset 0 0 0 1px var(--border-strong);
   font: inherit;

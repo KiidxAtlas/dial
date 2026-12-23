@@ -829,7 +829,7 @@ fn voice_uses_settings_saved_by_another_rpc_connection() {
     let mut collab = RpcChild::start(&env, &server);
     let mut settings = RpcChild::start(&env, &server);
     settings.send(1, "set_settings", json!({"scope":"project","values":{
-        "voice.live.voice":"fixture-voice", "voice.stt.enabled":false, "voice.tts.backend":"piper",
+        "voice.live.voice":"fixture-voice", "voice.stt.enabled":false, "voice.tts.lead_in_ms":0, "voice.tts.backend":"piper",
         "voice.tts.piper_program":std::env::current_exe().unwrap()
     }}));
     assert_eq!(settings.result(1)["saved"], true);
@@ -863,7 +863,7 @@ fn voice_uses_settings_saved_by_another_rpc_connection() {
     };
     spoken_error(5, "Piper needs a voice.");
     settings.send(6, "set_settings", json!({"scope":"project","values":{
-        "voice.tts.backend":"say", "voice.tts.say_program":env.project.path().join("missing-say")
+        "voice.tts.lead_in_ms":0, "voice.tts.backend":"say", "voice.tts.say_program":env.project.path().join("missing-say")
     }}));
     assert_eq!(settings.result(6)["saved"], true);
     spoken_error(7, "macOS say is unavailable");
@@ -871,6 +871,8 @@ fn voice_uses_settings_saved_by_another_rpc_connection() {
 
 #[cfg(unix)]
 impl Env {
+    /// Teardown kills only the engine, so its voice children are orphaned. A script that loops must
+    /// exit once its parent is gone (`kill -0 "$PPID"`), or it runs until the machine restarts.
     fn voice_program(&self, name: &str, script: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = self.project.path().join(name);
@@ -931,6 +933,80 @@ impl Env {
 
 #[cfg(unix)]
 #[test]
+fn a_microphone_test_reports_levels_follows_settings_and_yields_to_voice_mode() {
+    let env = Env::new();
+    // Every sample is 0x2020: a constant level of about 0.25.
+    let mic = env.voice_program(
+        "microphone",
+        "#!/bin/sh\necho $$ >> recorder-pids\nwhile :; do printf '%3200s' ''; sleep 0.05; done\n",
+    );
+    let recognizer = env.voice_program("whisper", "#!/bin/sh\nexit 0\n");
+    env.configure_capture(&mic, &recognizer, &recognizer, "");
+    let server = Server::new(vec![]);
+    let mut rpc = RpcChild::start(&env, &server);
+    let mut id = 1;
+    let mut call = |rpc: &mut RpcChild, action: &str| {
+        id += 1;
+        rpc.send(id, "mic_test", json!({"action": action}));
+        rpc.result(id)
+    };
+    assert_eq!(call(&mut rpc, "read")["listening"], false);
+    assert_eq!(call(&mut rpc, "start")["listening"], true);
+    let mut level_near = |rpc: &mut RpcChild, expected: f64| {
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = call(rpc, "read");
+            let level = status["level"].as_f64().unwrap_or_default();
+            if (level - expected).abs() < 0.01 {
+                assert!(status["threshold"].as_f64().unwrap() > 0.0, "{status}");
+                assert!(status["source"].is_string(), "{status}");
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "{status}");
+            thread::sleep(Duration::from_millis(30));
+        }
+    };
+    level_near(&mut rpc, 0.25);
+    rpc.send(
+        500,
+        "set_setting",
+        json!({"key":"voice.stt.input_volume","value":50,"scope":"global"}),
+    );
+    rpc.result(500);
+    level_near(&mut rpc, 0.125);
+
+    rpc.send(501, "live_start", json!({"listen": true}));
+    assert_eq!(rpc.result(501)["listening"], true);
+    rpc.send(502, "mic_test", json!({"action": "read"}));
+    assert_eq!(rpc.result(502)["listening"], false);
+    rpc.send(503, "mic_test", json!({"action": "start"}));
+    let refused = loop {
+        let event = rpc.next();
+        if event["id"] == 503 {
+            break event;
+        }
+    };
+    assert!(refused.to_string().contains("in use"), "{refused}");
+    // Both test recorders exit; only the session's may remain.
+    let pids = std::fs::read_to_string(env.project.path().join("recorder-pids")).unwrap();
+    let pids: Vec<_> = pids.lines().map(str::to_owned).collect();
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let alive = |pid: &String| {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    while pids[..2].iter().any(alive) {
+        assert!(std::time::Instant::now() < until, "a test recorder leaked");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn active_voice_picks_up_speaker_setup_and_reopens_with_the_saved_recognizer() {
     let env = Env::new();
     let project = env.project.path();
@@ -950,13 +1026,13 @@ fn active_voice_picks_up_speaker_setup_and_reopens_with_the_saved_recognizer() {
     setup.send(1, "set_settings", json!({"scope":"project","values":{
         "voice.stt.enabled":true, "voice.stt.capture":"command", "voice.stt.capture_command":[mic],
         "voice.stt.backend":"whisper-cpp", "voice.stt.whisper_cpp_program":recognizer,
-        "voice.stt.whisper_cpp_model":model, "voice.tts.backend":"piper"
+        "voice.stt.whisper_cpp_model":model, "voice.tts.lead_in_ms":0, "voice.tts.backend":"piper"
     }}));
     assert_eq!(setup.result(1)["saved"], true);
     voice.send(1, "live_start", json!({"listen":true,"muted":true}));
     assert_eq!(voice.result(1)["listening"], true);
     setup.send(2, "set_settings", json!({"scope":"project","values":{
-        "voice.tts.backend":"espeak", "voice.tts.espeak_program":tts, "voice.tts.player":[player]
+        "voice.tts.lead_in_ms":0, "voice.tts.backend":"espeak", "voice.tts.espeak_program":tts, "voice.tts.player":[player]
     }}));
     assert_eq!(setup.result(2)["saved"], true);
     voice.send(2, "live_mute", json!({"muted":false}));
@@ -1013,7 +1089,7 @@ fn live_tts_queues_progress_without_blocking_tools_and_final_waits_for_it() {
         "fake-espeak",
         "#!/bin/sh\ncat > \"$3\"\ncat \"$3\" >> synth.txt\nprintf '\\n' >> synth.txt\n",
     );
-    let player = env.voice_program("fake-player", "#!/bin/sh\nif grep -q Checking \"$1\"; then\n  while [ ! -f release-player ]; do sleep 0.05; done\nfi\ncat \"$1\" >> played.txt\nprintf '\\n' >> played.txt\n");
+    let player = env.voice_program("fake-player", "#!/bin/sh\nif grep -q Checking \"$1\"; then\n  while [ ! -f release-player ]; do kill -0 \"$PPID\" 2>/dev/null || exit 0; sleep 0.05; done\nfi\ncat \"$1\" >> played.txt\nprintf '\\n' >> played.txt\n");
     let say = |text| call("speech", json!({"action":"speak","text":text}));
     let server = Server::new(vec![
         say("Checking the files. Found two. Reading both. I’ll report back."),
@@ -1026,7 +1102,7 @@ fn live_tts_queues_progress_without_blocking_tools_and_final_waits_for_it() {
     ]);
     let mut rpc = RpcChild::start_with_companion_kind(&env, &server, "rpc", "conversation");
     rpc.send(1, "set_settings", json!({"scope":"project","values":{
-        "voice.tts.backend":"espeak", "voice.tts.espeak_program":tts, "voice.tts.player":[player]
+        "voice.tts.lead_in_ms":0, "voice.tts.backend":"espeak", "voice.tts.espeak_program":tts, "voice.tts.player":[player]
     }}));
     assert_eq!(rpc.result(1)["saved"], true);
     rpc.send(2, "live_start", json!({"muted":false}));
@@ -1171,7 +1247,7 @@ fn desktop_speech_offer_follows_speaker_not_microphone_or_worker() {
     let mut chat = RpcChild::start_with_companion_kind(&env, &chat_server, "rpc", "chat");
     assert_eq!(chat.next()["event"], "ready");
     chat.send(9, "set_settings", json!({"scope":"project","values":{
-        "voice.tts.backend":"espeak", "voice.tts.espeak_program":tts, "voice.tts.player":[player],
+        "voice.tts.lead_in_ms":0, "voice.tts.backend":"espeak", "voice.tts.espeak_program":tts, "voice.tts.player":[player],
         "voice.stt.enabled":true, "voice.stt.capture":"command", "voice.stt.capture_command":[recorder],
         "voice.stt.backend":"whisper-cpp", "voice.stt.whisper_cpp_program":player, "voice.stt.whisper_cpp_model":tts
     }}));
@@ -1327,7 +1403,7 @@ fn companion_acknowledges_typed_and_spoken_work_before_tools() {
     ]);
     let mut rpc = RpcChild::start_with_companion_kind(&env, &server, "rpc", "conversation");
     rpc.send(1, "set_settings", json!({"scope":"project","values":{
-        "voice.tts.backend":"espeak", "voice.tts.espeak_program":tts, "voice.tts.player":[player],
+        "voice.tts.lead_in_ms":0, "voice.tts.backend":"espeak", "voice.tts.espeak_program":tts, "voice.tts.player":[player],
         "voice.stt.enabled":true, "voice.stt.capture":"command", "voice.stt.capture_command":[mic],
         "voice.stt.backend":"whisper-cpp", "voice.stt.whisper_cpp_program":stt, "voice.stt.whisper_cpp_model":pcm
     }}));
@@ -1498,7 +1574,7 @@ fn live_reply_plays_as_one_clip_once_the_whole_reply_is_ready() {
     ]})]);
     let mut rpc = RpcChild::start_with_companion_kind(&env, &server, "rpc", "conversation");
     rpc.send(1, "set_settings", json!({"scope":"project","values":{
-        "voice.tts.backend":"espeak", "voice.tts.espeak_program":tts, "voice.tts.player":[player]
+        "voice.tts.lead_in_ms":0, "voice.tts.backend":"espeak", "voice.tts.espeak_program":tts, "voice.tts.player":[player]
     }}));
     assert_eq!(rpc.result(1)["saved"], true);
     rpc.send(2, "live_start", json!({"muted":false}));
@@ -1625,7 +1701,7 @@ fn companion_uses_separate_models_and_speaks_the_settled_reply_as_one_clip() {
     let mut chat = RpcChild::start_with_companion_kind(&env, &server, "rpc", "conversation");
     assert_eq!(chat.next()["event"], "ready");
     chat.send(1, "set_settings", json!({"scope":"project","values":{
-        "voice.tts.backend":"espeak", "voice.tts.espeak_program":tts, "voice.tts.player":[player]
+        "voice.tts.lead_in_ms":0, "voice.tts.backend":"espeak", "voice.tts.espeak_program":tts, "voice.tts.player":[player]
     }}));
     assert_eq!(chat.result(1)["saved"], true);
     chat.send(2, "live_start", json!({"muted":false}));
@@ -2354,7 +2430,7 @@ fn live_identity_switches_without_reopening_the_microphone() {
     let project = env.project.path();
     let mic = env.voice_program(
         "identity-mic",
-        "#!/bin/sh\necho opened >> capture-starts\nfor n in 1 2 3 4 5 6; do\n  until [ -f speak-$n ]; do sleep .02; done\n  cat speech.pcm\ndone\nexec sleep 20\n",
+        "#!/bin/sh\necho opened >> capture-starts\nfor n in 1 2 3 4 5 6; do\n  until [ -f speak-$n ]; do kill -0 \"$PPID\" 2>/dev/null || exit 0; sleep .02; done\n  cat speech.pcm\ndone\nexec sleep 20\n",
     );
     let stt = env.voice_program("identity-stt", "#!/bin/sh\nexec cat transcript.txt\n");
     let model = env.speech_pcm(&[(0x2000, 12_000), (0, 32_000)]);
@@ -2586,7 +2662,7 @@ fn barge_in_sentence_queue(backend: &str, stop: Option<&str>, progress: bool) {
     // samples: the test kills the engine with the session microphone still open.
     let recorder = env.voice_program(
         "fake-mic",
-        "#!/bin/sh\nprintf '%s\\n' \"$$\" > capture-pid\necho started >> capture-starts\nsilence() { head -c 320 /dev/zero || exit 0; sleep .01; }\nwhile [ ! -f playing ] || [ ! -f mic-go ]; do silence; done\nif [ ! -f speech-sent ]; then touch speech-sent; sleep .12; cat speech.pcm; fi\nwhile :; do silence; done\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$$\" > capture-pid\necho started >> capture-starts\nsilence() { kill -0 \"$PPID\" 2>/dev/null || exit 0; head -c 320 /dev/zero || exit 0; sleep .01; }\nwhile [ ! -f playing ] || [ ! -f mic-go ]; do silence; done\nif [ ! -f speech-sent ]; then touch speech-sent; sleep .12; cat speech.pcm; fi\nwhile :; do silence; done\n",
     );
     let recognize = env.voice_program(
         "fake-whisper",
@@ -2597,7 +2673,7 @@ fn barge_in_sentence_queue(backend: &str, stop: Option<&str>, progress: bool) {
         std::fs::write(project.join("mic-go"), []).unwrap();
     }
     let settings = format!(
-        "\n[voice.live]\nbarge_in=true\n[voice.tts]\nbackend={backend:?}\nespeak_program={tts:?}\nplayer=[{player:?}]\npiper_program={piper:?}\npiper_model={model:?}\n",
+        "\n[voice.live]\nbarge_in=true\n[voice.tts]\nlead_in_ms=0\nbackend={backend:?}\nespeak_program={tts:?}\nplayer=[{player:?}]\npiper_program={piper:?}\npiper_model={model:?}\n",
     );
     std::fs::write(
         project.join("speech.pcm.json"),
@@ -2839,8 +2915,9 @@ fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
     let recorder = env.voice_program(
         "fake-mic",
         // The engine may die before opening the gate. Stop on fixture removal, and
-        // bound even a stranded fixture beyond the test's 30-second deadline.
-        "#!/bin/sh\nn=0\nwhile [ ! -f mic-go ]; do\n  [ -f \"$0\" ] && [ $n -lt 800 ] || exit 0\n  n=$((n+1))\n  sleep .05\ndone\nsleep .5\nif [ ! -f speech-sent ]; then touch speech-sent; cat speech.pcm; fi\nexec sleep 120\n",
+        // bound even a stranded fixture beyond the test's 30-second deadline. Stream silence
+        // throughout: Dial closes a microphone that delivers no samples for five seconds.
+        "#!/bin/sh\nn=0\nsilence() { [ -f \"$0\" ] && [ $n -lt 1600 ] || exit 0; n=$((n+1)); head -c 1600 /dev/zero || exit 0; sleep .05; }\nwhile [ ! -f mic-go ]; do silence; done\nsleep .5\nif [ ! -f speech-sent ]; then touch speech-sent; cat speech.pcm; fi\nwhile :; do silence; done\n",
     );
     let recognize = env.voice_program(
         "fake-whisper",
@@ -2855,7 +2932,7 @@ fn speech_during_a_tool_gets_a_side_reply_and_steers_the_running_turn() {
         (0, 32_000),
     ]);
     let settings = format!(
-        "\n[voice.live]\nbarge_in=true\n[voice.tts]\nbackend='espeak'\nespeak_program={tts:?}\nplayer=[{player:?}]\n",
+        "\n[voice.live]\nbarge_in=true\n[voice.tts]\nlead_in_ms=0\nbackend='espeak'\nespeak_program={tts:?}\nplayer=[{player:?}]\n",
     );
     env.configure_capture(&recorder, &recognize, &model, &settings);
     let mut rpc = RpcChild::start_with_companion_kind(&env, &server, "rpc", "conversation");

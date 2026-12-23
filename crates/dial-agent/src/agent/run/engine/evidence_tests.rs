@@ -511,3 +511,79 @@ fn evidence_pivot_uses_the_settled_round_and_resets_after_new_evidence() {
     assert_eq!(result.text, before);
     assert_ne!(engine.take_convergence_notice().unwrap(), failed);
 }
+
+#[test]
+fn unchanged_search_returns_only_a_notice_and_rechecks_for_new_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    let mut engine = Engine::default();
+    for (id, text, cursor, unchanged) in [
+        ("first", "a.rs:1:unique marker", 1, false),
+        ("again", "a.rs:1:unique marker", 1, true),
+        ("new cursor", "a.rs:1:unique marker", 2, false),
+        (
+            "new row",
+            "a.rs:1:unique marker\nb.rs:2:unique marker",
+            2,
+            false,
+        ),
+    ] {
+        let call = ToolCall {
+            id: id.into(),
+            name: "grep".into(),
+            arguments: json!({"pattern":"marker"}),
+            malformed_arguments: false,
+        };
+        assert!(engine.rejection_at(&workspace, &call).is_none());
+        let mut result = output(text);
+        result.data = Some(json!({"next_cursor":cursor}));
+        let (notice, _, _) =
+            engine.settle(&workspace, &call, &mut result, Default::default(), |_| true);
+        assert_eq!(notice.is_some(), unchanged, "{id}");
+        if let Some(notice) = notice {
+            assert!(notice.contains("first") && !notice.contains("unique marker"));
+            assert_eq!(engine.take_round_progress(), RoundProgress::Stalled);
+        } else {
+            engine.take_round_progress();
+        }
+        assert_eq!(result.text, text);
+    }
+}
+
+#[test]
+fn matching_rows_never_hide_requested_context_or_partial_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    let mut engine = Engine::default();
+    let source = format!("[a.rs#AB12]\n1:{}\n", "fresh source ".repeat(50));
+    for (id, args, data, extra) in [
+        ("original", json!({"path":"a.rs"}), None, ""),
+        ("fresh", json!({"path":"a.rs", "fresh":true}), None, ""),
+        (
+            "context",
+            json!({"path":"a.rs", "structural_context":true}),
+            None,
+            "",
+        ),
+        (
+            "batch",
+            json!({"paths":["a.rs","missing"]}),
+            Some(json!({"complete":false})),
+            "",
+        ),
+        (
+            "supplement",
+            json!({"path":"a.rs"}),
+            None,
+            "missing: access denied",
+        ),
+    ] {
+        let mut call = read(id, "a.rs");
+        call.arguments = args;
+        let mut result = output(&format!("{source}{extra}"));
+        result.data = data;
+        let (notice, _, _) =
+            engine.settle(&workspace, &call, &mut result, Default::default(), |_| true);
+        assert!(notice.is_none(), "{id}: {notice:?}");
+    }
+}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
+import { nextTick, ref } from "vue";
 import { ask } from "../../confirmation";
 import { showToast } from "../../bridge";
 import { openMenu, ui } from "../../ui";
@@ -7,12 +7,6 @@ import { createType, deleteType, openType, refreshTypes, typeApi, types, type Su
 import Icon from "../Icon.vue";
 
 /** The sidebar's Types: each one opens as its own small app in place of the transcript. */
-// Start collapsed unless the user has opened Types before and left it open.
-const open = ref(localStorage.getItem("dial.sidebar-types") === "open");
-watch(open, (value) => localStorage.setItem("dial.sidebar-types", value ? "open" : "closed"));
-function toggle() {
-  open.value = !open.value;
-}
 
 /** The name field: a new type (`null` id) or a rename. */
 const naming = ref<{ id: string | null; before: string } | null>(null);
@@ -25,7 +19,6 @@ const busy = ref(false);
 let opener: HTMLElement | null = null;
 
 function startNaming(id: string | null = null, before = "") {
-  open.value = true;
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   draft.value = before;
   naming.value = { id, before };
@@ -95,15 +88,12 @@ function menu(event: MouseEvent, t: Summary) {
 <template>
   <section class="types" aria-label="Types">
     <div class="head">
-      <button class="fold rail-head" :aria-expanded="open" @click="toggle">
-        Types
-        <Icon :name="open ? 'chevronDown' : 'chevronRight'" :size="11" />
-      </button>
+      <span class="rail-head">Types</span>
       <button class="add" title="New type" aria-label="New type" @click="startNaming()">
         <Icon name="plus" :size="13" />
       </button>
     </div>
-    <div v-if="open" class="rows">
+    <div class="rows">
       <button v-if="types.listError" class="row" @click="refreshTypes">Couldn’t load Types · Retry</button>
       <div v-if="naming && !naming.id" class="row naming">
         <span class="glyph">✦</span>

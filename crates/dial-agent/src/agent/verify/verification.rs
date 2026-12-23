@@ -317,7 +317,19 @@ pub(super) fn classification_text<'a>(
         return None;
     }
     if integrity.presentation == Completeness::Complete {
-        return Some(Cow::Borrowed(&output.text));
+        // A failed command retains its artifact link even when all bytes fit inline, and Dial's
+        // line index and project hints follow it. Cut at the link bound to this capture: output
+        // can't contain its own digest, so a lookalike log line never matches.
+        let text = integrity
+            .artifact
+            .as_ref()
+            .and_then(|uri| {
+                output
+                    .text
+                    .rsplit_once(&format!("[complete output: {uri}]\n"))
+            })
+            .map_or(output.text.as_str(), |(text, _)| text);
+        return Some(Cow::Borrowed(text));
     }
     if integrity.retention != Completeness::Complete {
         return None;
@@ -562,50 +574,57 @@ pub(in crate::agent) fn runner_problem(
         return environment_problem(check, output);
     };
     let words = crate::agent::safety::approval::shell_words(&check.command)?;
-    if words.first().map(String::as_str) != Some(program) {
+    if words.first()?.as_str() != program {
         return None;
     }
+    launch_problem(&words, module, output)
+}
+
+pub(super) fn launch_problem(
+    words: &[String],
+    module: Option<&str>,
+    output: &str,
+) -> Option<&'static str> {
+    let program = words.first()?.as_str();
     // A launch failure has one diagnostic, not an application traceback/assertion plus a
     // missing dependency somewhere in its log. Ambiguous mixed output remains actionable.
     // The exit-code note is Dial's annotation, not program output.
-    let diagnostics: Vec<_> = output
+    let mut diagnostics = output
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with("[exit code: "))
-        .collect();
-    if diagnostics.len() != 1 {
+        .filter(|line| !line.is_empty() && !line.starts_with("[exit code: "));
+    let line = diagnostics.next()?;
+    if diagnostics.next().is_some() {
         return None;
     }
-    let missing_program = output.lines().any(|line| {
-        let line = line.trim();
-        line == format!("{program}: command not found")
-            || line.ends_with(&format!(": {program}: command not found"))
-            || line.ends_with(&format!(": {program}: not found"))
-            || line == format!("env: {program}: No such file or directory")
-            || line == format!("/usr/bin/env: {program}: No such file or directory")
-    });
     let missing_module = module.is_some_and(|module| {
         words.get(1).map(String::as_str) == Some("-m")
             && words.get(2).map(String::as_str) == Some(module)
-            && output.lines().any(|line| {
-                let line = line.trim();
-                // Python's launch error, not a traceback's ModuleNotFoundError in application code.
-                let Some((executable, missing)) = line.split_once(": No module named ") else {
-                    return false;
-                };
-                let selected = executable == program
-                    || (!program.contains(['/', '\\'])
-                        && Path::new(executable).is_absolute()
-                        && Path::new(executable)
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            == Some(program));
-                selected && (missing == module || missing == format!("'{module}'"))
-            })
+            && line
+                .split_once(": No module named ")
+                .is_some_and(|(executable, missing)| {
+                    // Python's launch error, not a traceback's ModuleNotFoundError in application code.
+                    let selected = executable == program
+                        || (!program.contains(['/', '\\'])
+                            && Path::new(executable).is_absolute()
+                            && Path::new(executable)
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                == Some(program));
+                    selected && (missing == module || missing == format!("'{module}'"))
+                })
     });
-    (missing_program || missing_module).then_some(
+    (missing_program(line, program) || missing_module).then_some(
         "Configured verification runner unavailable (not a confirmed application failure). Restore the declared runner/environment and rerun; installation and network access still require approval.",
     )
+}
+
+fn missing_program(line: &str, program: &str) -> bool {
+    line == format!("{program}: command not found")
+        || line.ends_with(&format!(": {program}: command not found"))
+        || line.ends_with(&format!(": {program}: not found"))
+        || line == format!("env: {program}: No such file or directory")
+        || line == format!("/usr/bin/env: {program}: No such file or directory")
 }
 
 /// Diagnose explicit setup failures, never reinterpret an assertion or syntax error
@@ -618,11 +637,7 @@ pub(in crate::agent) fn environment_problem(
     let missing_executable = |program: &str| {
         output.lines().any(|line| {
             let line = line.trim();
-            line == format!("{program}: command not found")
-                || line.ends_with(&format!(": {program}: command not found"))
-                || line.ends_with(&format!(": {program}: not found"))
-                || line == format!("env: {program}: No such file or directory")
-                || line == format!("/usr/bin/env: {program}: No such file or directory")
+            missing_program(line, program)
                 || line == format!("env: '{program}': No such file or directory")
         })
     };

@@ -2,6 +2,45 @@
 //! interactive approval/question round-trips, and runtime-tree delta streaming.
 use super::*;
 
+/// Canonical `OperationView` for a live running tool call (`state: "running"`, `available_actions: ["cancel"]`).
+pub(crate) fn running_operation(label: &str) -> dial_core::runtime::operation::OperationView {
+    use dial_core::runtime::operation::{OperationEvent, OperationEventKind, project_view};
+    project_view(&[OperationEvent {
+        sequence: 1,
+        operation_id: 0,
+        parent_id: None,
+        kind: OperationEventKind::Started {
+            label: label.to_owned(),
+        },
+    }])
+}
+
+/// Canonical `OperationView` for an interactive waiting state projected directly from the
+/// shared Phase 1 operation contract.
+pub(crate) fn waiting_operation(
+    label: &str,
+    reason: dial_core::runtime::operation::WaitingReason,
+    actions: Vec<dial_core::runtime::operation::OperationAction>,
+) -> dial_core::runtime::operation::OperationView {
+    use dial_core::runtime::operation::{OperationEvent, OperationEventKind, project_view};
+    project_view(&[
+        OperationEvent {
+            sequence: 1,
+            operation_id: 0,
+            parent_id: None,
+            kind: OperationEventKind::Started {
+                label: label.to_owned(),
+            },
+        },
+        OperationEvent {
+            sequence: 2,
+            operation_id: 0,
+            parent_id: None,
+            kind: OperationEventKind::Waiting { reason, actions },
+        },
+    ])
+}
+
 /// A successful top-level model request: the boundary between model rounds that legacy-event
 /// clients need to keep earlier answers when a later request is retried, and that ends a batch of
 /// tool calls. Top-level means not inside another runtime node (a worker); in a session every node
@@ -78,8 +117,22 @@ impl RpcUi {
         } else {
             return Decision::Deny;
         }
-        let mut event =
-            json!({"event":"approval","approval_id":approval_id,"tool":tool,"summary":summary});
+        let operation = waiting_operation(
+            tool,
+            dial_core::runtime::operation::WaitingReason::ApprovalRequired,
+            vec![
+                dial_core::runtime::operation::OperationAction::ApproveOnce,
+                dial_core::runtime::operation::OperationAction::Deny,
+                dial_core::runtime::operation::OperationAction::Cancel,
+            ],
+        );
+        let mut event = json!({
+            "event": "approval",
+            "approval_id": approval_id,
+            "tool": tool,
+            "summary": summary,
+            "operation": operation,
+        });
         // The call card's ID lets clients attach the request to that exact call, even among same-name calls.
         if let Some(call_id) = call_id {
             event["call_id"] = json!(call_id);
@@ -253,15 +306,24 @@ impl Ui for RpcUi {
         if let Some(stream) = &self.voice_stream {
             stream.step(name, summary);
         }
-        self.out
-            .emit(json!({"event":"tool_call","name":name,"summary":summary}));
+        self.out.emit(json!({
+            "event": "tool_call",
+            "name": name,
+            "summary": summary,
+            "operation": running_operation(name),
+        }));
     }
     fn tool_call_with_id(&mut self, call_id: &str, name: &str, summary: &str) {
         if let Some(stream) = &self.voice_stream {
             stream.step(name, summary);
         }
-        self.out
-            .emit(json!({"event":"tool_call","call_id":call_id,"name":name,"summary":summary}));
+        self.out.emit(json!({
+            "event": "tool_call",
+            "call_id": call_id,
+            "name": name,
+            "summary": summary,
+            "operation": running_operation(name),
+        }));
     }
     fn tool_result(&mut self, name: &str, output: &ToolOutput) {
         self.publish_live_feed(|layout, session| {
@@ -375,11 +437,25 @@ impl Ui for RpcUi {
             .emit(dial_protocol::events::RpcEvent::ContextUsage { tokens, estimated }.to_value());
     }
     fn usage(&mut self, prompt: Option<u64>, output: Option<u64>, seconds: f64) {
+        self.usage_with_timing(prompt, output, seconds, Default::default());
+    }
+    fn usage_with_timing(
+        &mut self,
+        prompt: Option<u64>,
+        output: Option<u64>,
+        seconds: f64,
+        timing: crate::llm::InferenceTiming,
+    ) {
         self.out.emit(
             dial_protocol::events::RpcEvent::Usage {
                 prompt_tokens: prompt,
                 output_tokens: output,
                 seconds,
+                first_output_ms: timing.first_output_ms,
+                load_secs: timing.load_secs,
+                prefill_tokens_per_second: timing.prefill_tokens_per_second,
+                decode_tokens_per_second: timing.decode_tokens_per_second,
+                request_tokens_per_second: crate::llm::request_tokens_per_second(output, seconds),
             }
             .to_value(),
         );
@@ -601,7 +677,16 @@ impl RpcUi {
         } else {
             return QuestionOutcome::Disconnected;
         }
+        let operation = waiting_operation(
+            "question",
+            dial_core::runtime::operation::WaitingReason::UserInputRequired,
+            vec![
+                dial_core::runtime::operation::OperationAction::Reply,
+                dial_core::runtime::operation::OperationAction::Cancel,
+            ],
+        );
         let mut event = json!({"event":"question","request":request,"presentation_ack_required":true,
+            "operation":operation,
             "capabilities":{"protocol":1,"multiple":true,"custom_input":true,"notes":true,"chat":true,"images":"explicit_user_paths","preview":"text"}});
         if draft_review {
             event["request"]["purpose"] = json!("draft_review");
@@ -713,13 +798,21 @@ pub(crate) fn tool_output_event(call_id: &str, name: &str, text: &str) -> Value 
 /// `text_bytes` describes the unclipped source so clients with a smaller presentation budget
 /// can trim the supplied head and tail without counting the RPC omission notice as source bytes.
 pub(crate) fn tool_result_event(call_id: Option<&str>, name: &str, output: &ToolOutput) -> Value {
+    let status = crate::tools::ToolStatus::from_output(output);
+    let cancelled = matches!(status, crate::tools::ToolStatus::Aborted);
+    let operation_events = crate::tools::exec::execution::lifecycle_events(name, cancelled, output);
+    let operation = dial_core::runtime::operation::project_view(&operation_events);
     let mut event = json!({"event":"tool_result","name":name,
         "text":crate::agent::safety::guard::clip_middle(&output.text,TOOL_RESULT_EVENT_BYTES),
         "text_bytes":output.text.len(),"is_error":output.is_error,"data":output.data,
-        "status":crate::tools::ToolStatus::from_output(output),"effects":output.execution.effects,
-        "changed_paths":output.execution.changed_paths});
+        "status":status,"effects":output.execution.effects,
+        "changed_paths":output.execution.changed_paths,
+        "operation":operation});
     if let Some(process) = &output.execution.process {
         event["process"] = json!(process);
+    }
+    if !output.execution.observed_paths.is_empty() {
+        event["observed_paths"] = json!(output.execution.observed_paths);
     }
     if output.text.len() > TOOL_RESULT_EVENT_BYTES {
         let mut end = crate::agent::safety::guard::middle_clip_prefix_len(

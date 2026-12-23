@@ -173,8 +173,18 @@ fn guarded_admin_reconnects_after_controller_exit_without_replay_or_forget() {
     assert!(admin_stop(home, &ws.root, "survive", &replacement.pin()).is_err());
     publish(&ready_path, &original).unwrap();
 
+    let settled = |name| settlement(home, &ws.root, name).unwrap();
+    assert!(matches!(
+        settled("survive"),
+        super::super::Settlement::Running
+    ));
+    assert!(matches!(settled("absent"), super::super::Settlement::Gone));
     assert!(admin_stop(home, &ws.root, "survive", pin).unwrap());
     await_finished(&directory);
+    assert!(matches!(
+        settled("survive"),
+        super::super::Settlement::Final(log) if log.is_error && log.text.contains("ready")
+    ));
     let log = admin_log(home, &ws.root, "survive").unwrap();
     assert!(log.final_observation && log.is_error);
     assert!(log.text.contains("ready") && log.text.contains("effects may be partial"));
@@ -247,6 +257,10 @@ fn explicit_kill_and_deadline_stop_owned_jobs() {
             output.text
         );
         assert_eq!(output.execution.shell_launch.as_ref(), Some(&launch));
+        let id = started.data.as_ref().unwrap()["execution_id"]
+            .as_str()
+            .unwrap();
+        assert_eq!(output.data.as_ref().unwrap()["execution_id"], id);
         assert!(
             !ws.root.join("late").exists(),
             "terminated command must not finish its later write"
@@ -618,4 +632,38 @@ fn durable_owner_retains_cargo_lease_after_launching_workspace_drops() {
         crate::tools::exec::cargo_target::adopt_idle(&root, "new", Duration::ZERO),
         Some(target)
     );
+}
+
+#[test]
+fn a_full_registry_reclaims_only_the_oldest_collected_finished_job() {
+    let (_temp, ws, registry) = fixture();
+    // A recycled or different start identity reads as confirmed dead.
+    let mut owner = ProcId::current().unwrap();
+    owner.start = owner.start.wrapping_add(1);
+    let mut dirs = Vec::new();
+    for name in ["unread", "read"] {
+        let dir = registry.join(name);
+        create_dir(&dir).unwrap();
+        publish(
+            &dir.join("owner.json"),
+            &Record {
+                owner,
+                root: ws.root.clone(),
+                lifetime_secs: Some(1),
+            },
+        )
+        .unwrap();
+        publish(
+            &dir.join("finished.json"),
+            &Reply::from(ToolOutput::ok("done".into())),
+        )
+        .unwrap();
+        dirs.push(dir);
+    }
+    reclaim_collected(&mut dirs).unwrap();
+    assert_eq!(dirs.len(), 2, "unread results are kept");
+    request(&registry.join("read"), &ws, &json!({"action":"output"})).unwrap();
+    reclaim_collected(&mut dirs).unwrap();
+    assert_eq!(dirs, [registry.join("unread")]);
+    assert!(!registry.join("read").exists());
 }

@@ -174,9 +174,8 @@ pub(in crate::tools) fn artifact_bytes(
         .map_err(|error| format!("reading write source: {error:#}"))?;
     let actual = dial_core::sha256_hex(&bytes);
     if !actual.eq_ignore_ascii_case(expected)
-        || !uri
-            .strip_prefix("artifact://")
-            .is_some_and(|id| id.eq_ignore_ascii_case(&actual))
+        || !crate::storage::artifact::artifact_id(uri)
+            .is_ok_and(|id| id.eq_ignore_ascii_case(&actual))
     {
         return Err("artifact source SHA-256 mismatch; nothing was written".into());
     }

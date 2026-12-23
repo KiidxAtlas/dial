@@ -189,7 +189,7 @@ fn merge(
     if let Some(observation) = observation {
         observations.push(json!({
             "evidence_kind": "agent_turn_observation",
-            "recorded_at": crate::learn::improve::now(),
+            "recorded_at": crate::learn::control::now(),
             "configured_model": config.model,
             "configured_provider": config.provider,
             "outcome": observation.outcome,
@@ -204,7 +204,7 @@ fn merge(
         "version": VERSION,
         "target": target_name(config),
         "configured_target_matches": true,
-        "updated_at": crate::learn::improve::now(),
+        "updated_at": crate::learn::control::now(),
         "freshness": "metadata checked at updated_at; not a full weight-content attestation",
         "limits": LIMITS,
         "atlas": atlas,

@@ -89,6 +89,7 @@ impl Source {
                         Preview::Empty => "--preview=empty",
                         Preview::Question => "--preview=question",
                         Preview::Session => "--preview",
+                        Preview::Demo => "--preview=demo",
                     }
                     .into(),
                 );
@@ -1982,19 +1983,24 @@ struct Microphones {
     default: Option<String>,
 }
 
+fn microphone_name(device: &cpal::Device) -> Option<String> {
+    use cpal::traits::DeviceTrait;
+    Some(device.description().ok()?.name().to_owned())
+}
+
 /// Listing devices needs no microphone permission and reads no audio.
 #[tauri::command]
 async fn list_microphones() -> Result<Microphones, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        use cpal::traits::{DeviceTrait, HostTrait};
+        use cpal::traits::HostTrait;
         let host = cpal::default_host();
         let default = host
             .default_input_device()
-            .and_then(|device| device.name().ok());
+            .and_then(|device| microphone_name(&device));
         let mut names: Vec<String> = host
             .input_devices()
             .map_err(|err| format!("Could not list microphones: {err}"))?
-            .filter_map(|device| device.name().ok())
+            .filter_map(|device| microphone_name(&device))
             .filter(|name| !name.trim().is_empty())
             .collect();
         names.dedup();
@@ -2477,6 +2483,8 @@ const ENGINE_CALLS: &[(&str, u64)] = &[
     ("get_settings", 20),
     ("get_default_thinking", 20),
     ("set_default_thinking", 20),
+    ("get_model_settings", 20),
+    ("set_model_setting", 20),
     ("set_setting", 20),
     ("reset_setting", 20),
     ("extension_action", 180),
@@ -2541,6 +2549,7 @@ const ENGINE_CALLS: &[(&str, u64)] = &[
     ("session_tree", 20),
     ("tree_navigate", 60),
     ("computer_status", 30),
+    ("mic_test", 20),
     ("replay_status", 20),
     ("replay_save", 30),
     // Held-out evaluation of a learned candidate: unloads the model and can run for a long time.

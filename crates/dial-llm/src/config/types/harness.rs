@@ -6,12 +6,13 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EditMode {
+    /// Also read for the removed `sloppy` grammar, so saved settings keep loading.
     #[default]
+    #[serde(alias = "sloppy")]
     Hashline,
     Replace,
     Patch,
     ApplyPatch,
-    Sloppy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -166,6 +166,23 @@ fn names(tools: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn declared_checks_are_explained_unless_the_policy_is_replaced() {
+    let harness = Harness::default();
+    let tools = names(&["read", "grep", "edit", "bash", "verify", "eval"]);
+    let mut inputs = template_inputs_without_template(&harness, &[]);
+    inputs.tools = &tools;
+    inputs.one_call = true;
+    let declared = policy_prompt(&inputs, &[], None).unwrap().0;
+    assert!(declared.contains(LEAN_ONE_CALL));
+    assert!(declared.contains("check:true") && declared.contains("dial.check"));
+    inputs.overrides.0 = Some("Custom policy".into());
+    assert_eq!(
+        policy_prompt(&inputs, &[], None).unwrap().0,
+        "Custom policy"
+    );
+}
+
+#[test]
 fn builtin_profiles_share_priority_and_safety_contracts() {
     let tools = names(&["read", "edit", "bash"]);
     for (lean, one_call) in [(false, false), (true, false), (true, true)] {
@@ -182,16 +199,8 @@ fn builtin_profiles_share_priority_and_safety_contracts() {
             "don't invent output",
             "weaken valid checks",
             "Don't commit, push",
-            "without extra features",
             "`<dial-notice>` blocks are messages from Dial",
             "Dial enforces approvals, the sandbox and budgets",
-            "investigation leaves an ambiguity",
-            "Do the requested work and check the result",
-            "check the result before drafting a reply",
-            "narrowest useful check first",
-            "optional follow-ups separate",
-            "path:line",
-            "meaningful findings, decisions or delays, not routine calls",
         ] {
             assert!(
                 policy.contains(phrase),
@@ -246,7 +255,11 @@ fn standalone_artifact_acceptance_guidance_requires_verify_in_every_profile() {
                 "profile {lean}/{one_call}, verify offered: {offered}"
             );
             assert_eq!(policy.contains("action=run with check:true"), !offered);
-            assert!(policy.contains("saved artifact with the requested consumer"));
+            assert_eq!(
+                policy.contains("generation && saved-file check"),
+                one_call || offered
+            );
+            assert!(policy.contains("saved artifact itself with the requested consumer"));
             assert!(policy.contains("exact output type and value"));
             assert_eq!(
                 policy.contains("same response, write first"),
@@ -261,13 +274,43 @@ fn standalone_artifact_acceptance_guidance_requires_verify_in_every_profile() {
     );
 }
 
+/// Unattended runs defer `verify`, but `write` still runs its own `acceptance` check. With
+/// verification disabled `verify` is not loadable either, and the write would refuse the check.
+#[test]
+fn attached_acceptance_guidance_follows_loadable_verify() {
+    let tools = names(&["read", "write", "bash", "tool_search"]);
+    let offer = Offer {
+        tools: &tools,
+        lean: false,
+        one_call: false,
+    };
+    for loadable in [true, false] {
+        let discoverable: Vec<(String, String)> = loadable
+            .then(|| {
+                (
+                    "verify".to_owned(),
+                    "Run tests and project checks".to_owned(),
+                )
+            })
+            .into_iter()
+            .collect();
+        let policy = scoped_guidance_for(&offer, &discoverable, true, false, true);
+        assert_eq!(policy.contains(ARTIFACT_CHECK_RULE), loadable, "{policy}");
+        assert_eq!(
+            policy.contains("same response, write first"),
+            !loadable,
+            "{policy}"
+        );
+    }
+}
+
 #[test]
 fn grounding_before_action_reaches_all_builtin_message_profiles() {
     let harness = Harness::default();
     let template = prompt_template::compile("CUSTOM TEMPLATE").unwrap();
     let tools = names(&["eval", "write", "read"]);
     let grounding = "Ground key contracts and state";
-    let artifact = "compute, write and validate in one run";
+    let edit_rule = "use `edit` for existing files and `write` for new files or full replacements";
     for (lean, one_call, concise) in [
         (false, false, false),
         (true, false, false),
@@ -292,7 +335,7 @@ fn grounding_before_action_reaches_all_builtin_message_profiles() {
             assert!(policy.contains("sample only as needed"), "{policy}");
             assert!(policy.contains("Identify fields from real records"));
             let source_check = policy
-                .find("recompute a saved value from the source field")
+                .find("recompute saved values from the source")
                 .unwrap();
             assert!(policy.find("Identify fields from real records").unwrap() < source_check);
             assert_eq!(
@@ -301,17 +344,21 @@ fn grounding_before_action_reaches_all_builtin_message_profiles() {
             );
             assert_eq!(policy.matches("plausible rules disagree").count(), 1);
             assert!(policy.contains("near miss"));
+            assert!(policy.contains("and variants"));
+            assert!(policy.contains("original case"));
+            assert!(policy.contains("regression test"));
             let choice = policy
                 .find("Choose the best solution for the constraints")
                 .unwrap();
             assert!(policy.find("requirements and input structure").unwrap() < choice);
-            assert!(choice < policy.find(artifact).unwrap());
+            assert!(choice < policy.find(edit_rule).unwrap());
             assert!(
-                policy.contains("correctness, robustness, maintainability, performance and scope")
+                policy
+                    .contains("fix the root cause; make it correct, robust, maintainable and fast")
             );
             assert!(policy.contains("Cut wasted work, not quality"));
             assert!(policy.contains("not just structure"));
-            assert!(policy.contains("When practical, compute"));
+            assert!(!policy.contains("When practical, compute"));
             for shortcut in [
                 "simplest solution",
                 "shortest supported path",
@@ -320,8 +367,10 @@ fn grounding_before_action_reaches_all_builtin_message_profiles() {
             ] {
                 assert!(!policy.to_lowercase().contains(shortcut));
             }
-            assert!(policy.contains("vary one condition of a valid case"));
-            assert!(policy.find(grounding).unwrap() < policy.find(artifact).unwrap());
+            assert!(policy.contains("a near miss that separates them"));
+            assert!(policy.contains("not the first that works"));
+            assert!(policy.contains("Every call must advance the result"));
+            assert!(policy.find(grounding).unwrap() < policy.find(edit_rule).unwrap());
             assert!(policy.contains("Read before editing"));
             assert!(policy.contains("Reuse complete numbered rows"));
             assert!(policy.contains("none of this guidance widens your permissions"));
@@ -341,106 +390,13 @@ fn grounding_before_action_reaches_all_builtin_message_profiles() {
     }
 }
 
-/// Advisory research economy is a focused-work clause in both profiles: answer once evidence
-/// suffices, define sufficiency as looked-up project claims (inference named in plain words), and keep
-/// retrieval tied to concrete gaps without adding a numeric cap. Both profiles also order work
-/// around one planned batch of the most precise offered tools.
-#[test]
-fn advisory_research_economy_is_carried_by_every_focused_profile() {
-    let tools = names(&["read", "grep", "task"]);
-    let full = guidance_for(&tools, false, false);
-    let lean = guidance_for(&tools, true, false);
-    let grounding = "Ground project claims in current evidence; label inference";
-    for (profile, guidance) in [("full", &full), ("lean", &lean)] {
-        for phrase in [
-            "Answer directly when evidence suffices",
-            "Compare material differences",
-            "Stop exploring once you can act",
-            "most precise tool available",
-        ] {
-            assert!(guidance.contains(phrase), "{profile} lost {phrase}");
-        }
-        assert_eq!(
-            guidance.matches(grounding).count(),
-            1,
-            "{profile}: {guidance}"
-        );
-    }
-    assert!(crate::agent::prompts::system::FOCUSED_WORK.contains(grounding));
-}
-
-/// A supported likely target leads to a discriminating check and reversible implementation in both
-/// focused profiles; reopening discovery needs contradictory or missing evidence, and advisory
-/// questions stay read-only. Guidance only: it does not assert the target is correct.
-#[test]
-fn supported_target_guidance_is_carried_by_every_focused_profile() {
-    let tools = names(&["read", "grep", "edit", "task"]);
-    for lean in [false, true] {
-        let guidance = guidance_for(&tools, lean, false);
-        for phrase in [
-            "instead of asking",
-            "narrowest useful check first",
-            "Target material gaps",
-            "materially changes correctness, scope or authorization",
-            "change course on contradictory evidence",
-            "Diagnose failures before retrying",
-            "supported, reversible choices",
-        ] {
-            assert!(guidance.contains(phrase), "lean={lean} lost {phrase:?}");
-        }
-    }
-}
-
-#[test]
-fn planning_and_delivery_keep_optional_work_separate_in_every_profile() {
-    let tools = names(&["todo", "finish", "verify"]);
-    for (lean, concise, one_call) in [
-        (false, false, false),
-        (false, true, false),
-        (true, false, false),
-        (true, false, true),
-    ] {
-        let guidance = scoped_guidance(
-            &Offer {
-                tools: &tools,
-                lean,
-                one_call,
-            },
-            concise,
-            false,
-        );
-        for contract in [
-            "outcome=needs_input",
-            "execution steps with `plan`",
-            "finish or block each step",
-            "optional follow-ups separate",
-            "If asked only for a plan, stop at the plan",
-            "preserve unfinished work and name the missing prerequisite",
-            "not after each edit",
-            "wait directly for the dependency that unblocks you",
-            "check status only if it changes what you do",
-        ] {
-            assert!(
-                guidance.contains(contract),
-                "lean={lean}, concise={concise}, one_call={one_call}: missing {contract}"
-            );
-        }
-        let lower = guidance.to_lowercase();
-        assert!(lower.contains("narrowest useful check first"), "{guidance}");
-        assert!(
-            lower.contains("gates"),
-            "configured/user gates must survive compression: {guidance}"
-        );
-    }
-}
-
 #[test]
 fn response_format_guidance_applies_to_all_prompt_profiles() {
     let tools = names(&["read", "edit"]);
     for (lean, one_call) in [(false, false), (true, false), (true, true)] {
         let guidance = guidance_for(&tools, lean, one_call);
         assert!(
-            guidance.contains("Follow the user's requested response format"),
+            guidance.contains("Use the user's requested format"),
             "missing final-response format guidance: lean={lean}, one_call={one_call}"
         );
         // An exact requested reply is not followed by the routine report.
@@ -460,7 +416,7 @@ fn response_format_guidance_applies_to_all_prompt_profiles() {
 
 #[test]
 fn edit_contract_is_carried_by_the_tool_not_repeated_in_the_prompt() {
-    for mode in [EditMode::Hashline, EditMode::Replace, EditMode::Sloppy] {
+    for mode in [EditMode::Hashline, EditMode::Replace] {
         let contract = crate::tools::editing_instructions(mode);
         let tools = names(&["read", "edit"]);
         for lean in [false, true] {
@@ -639,7 +595,7 @@ fn one_call_guidance_replaces_batching() {
     assert!(one.contains(LEAN_ONE_CALL));
     assert!(!one.contains("Batch independent calls"), "{one}");
     assert!(!one.contains("never alone"), "{one}");
-    assert!(one.contains("execution steps with `plan`"));
+    assert!(one.contains("Track long work with `plan`"));
     assert!(one.contains(READ_BATCH_RULE));
     for (lean, concise) in [(false, false), (true, false), (false, true)] {
         let batching = scoped_guidance(
@@ -653,7 +609,7 @@ fn one_call_guidance_replaces_batching() {
         );
         assert!(batching.contains(LEAN_BATCHING));
         assert!(batching.contains("all calls with known arguments in one response"));
-        assert!(batching.contains("`&&`-chain dependent commands"));
+        assert!(batching.contains("Chain dependent commands with `&&`"));
         assert!(!batching.contains(LEAN_ONE_CALL));
     }
     // One-call operation always uses the lean sections, which carry the same safety contracts.
@@ -832,7 +788,6 @@ fn worked_example_matches_the_active_edit_grammar_and_the_offer() {
         EditMode::Replace,
         EditMode::Patch,
         EditMode::ApplyPatch,
-        EditMode::Sloppy,
     ] {
         let example = worked_example(&offer, mode).expect("every shown tool is offered");
         assert!(example.lines().count() <= 12, "{example}");
@@ -1644,6 +1599,7 @@ fn visual_selection_preserves_the_rest_of_each_presentation() {
             concise,
             unattended: false,
             eval_deferred: false,
+            attached_checks: true,
         };
         let without = full_guidance(presentation, &|_| true);
         let with = full_guidance(
@@ -2142,44 +2098,52 @@ fn desktop_browser_is_the_default_when_offered_or_loadable() {
 fn unattended_hosted_system_prompt_budget_ratchet() {
     let harness = Harness::default();
     let tools = names(&["read", "grep", "bash", "write", "edit", "tool_search"]);
-    let discoverable: Vec<(String, String)> = [
+    // `verify` is loadable unless verification is disabled; it selects the attached-check wording.
+    let mut discoverable: Vec<(String, String)> = [
         "browser",
         "code_intel.language_server",
         "debugger.dap",
         "git.native",
         "skill",
         "ssh",
+        "verify",
         "web_search",
     ]
     .into_iter()
     .map(|name| (name.to_owned(), "desc".to_owned()))
     .collect();
-    let mut inputs = template_inputs_without_template(&harness, &[]);
-    inputs.tools = &tools;
-    inputs.discoverable = &discoverable;
-    inputs.concise_guidance = true;
-    inputs.unattended = true;
-    inputs.direct_calls = true;
+    for verification in [true, false] {
+        if !verification {
+            discoverable.retain(|(name, _)| name != "verify");
+        }
+        let mut inputs = template_inputs_without_template(&harness, &[]);
+        inputs.tools = &tools;
+        inputs.discoverable = &discoverable;
+        inputs.concise_guidance = true;
+        inputs.unattended = true;
+        inputs.direct_calls = true;
 
-    let prompt = system_prompt(&inputs, &[], None).unwrap();
-    let env = environment_prompt(&inputs, None, TurnNotes::Inline);
-    let guidance_bytes = prompt.len() - env.len();
-    eprintln!(
-        "unattended prompt ratchet: total={}B (guidance={guidance_bytes}B + env={}B)",
-        prompt.len(),
-        env.len()
-    );
-    assert!(
-        guidance_bytes <= 3_750,
-        "unattended concise guidance regressed: {guidance_bytes}B > 3750B"
-    );
-    assert!(
-        env.len() <= 1_100,
-        "unattended concise environment regressed: {}B > 1100B",
-        env.len()
-    );
-    // Essential rules stay intact inside the tightened environment block.
-    assert!(env.contains("@fN") && env.contains("not @fN(path)"));
-    assert!(env.contains("`tools` action=discover"));
-    assert!(env.contains("Loading grants no permission."));
+        let prompt = system_prompt(&inputs, &[], None).unwrap();
+        assert!(prompt.contains("1–2 sentences unless more detail is requested"));
+        let env = environment_prompt(&inputs, None, TurnNotes::Inline);
+        let guidance_bytes = prompt.len() - env.len();
+        eprintln!(
+            "unattended prompt ratchet: total={}B (guidance={guidance_bytes}B + env={}B)",
+            prompt.len(),
+            env.len()
+        );
+        assert!(
+            guidance_bytes <= 3_750,
+            "unattended concise guidance regressed: {guidance_bytes}B > 3750B"
+        );
+        assert!(
+            env.len() <= 1_100,
+            "unattended concise environment regressed: {}B > 1100B",
+            env.len()
+        );
+        // Essential rules stay intact inside the tightened environment block.
+        assert!(env.contains("@fN") && env.contains("not @fN(path)"));
+        assert!(env.contains("`tools` action=discover"));
+        assert!(env.contains("Loading grants no permission."));
+    }
 }

@@ -43,7 +43,7 @@ fn uncertain_effects_are_retained_independently_of_tool_text_or_success() {
     output.execution.effects = tools::surface::outcome::Effects::None;
     agent.settle_tool_mutation(&call, &mut output);
     assert!(
-        !agent.step_checks.effects_unknown,
+        !agent.step_checks.effects.effects_unknown,
         "diagnostic text is not effect authority"
     );
     output.execution.effects = tools::surface::outcome::Effects::Unknown;
@@ -51,7 +51,7 @@ fn uncertain_effects_are_retained_independently_of_tool_text_or_success() {
     output.execution.effects = tools::surface::outcome::Effects::None;
     agent.settle_tool_mutation(&call, &mut output);
     assert!(
-        agent.step_checks.effects_unknown,
+        agent.step_checks.effects.effects_unknown,
         "a later known result cannot erase uncertainty"
     );
 }

@@ -3,7 +3,6 @@ use super::*;
 
 pub(super) static DECLARATIONS: &[SettingDef] = &[
     field!(
-        "replay.enabled",
         replay.enabled,
         TO,
         "Screen replay",
@@ -12,7 +11,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "replay.desktop_only",
         replay.desktop_only,
         TO,
         "Screen replay",
@@ -21,33 +19,22 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "replay.seconds",
         replay.seconds,
         TO,
         "Screen replay",
         "History length",
         "Seconds of screen history the replay buffer keeps.",
-        Kind::Int {
-            min: 10,
-            max: 600,
-            step: 10,
-        },
+        numeric!(Int, 10..=600, step = 10),
     ),
     field!(
-        "replay.fps",
         replay.fps,
         TO,
         "Screen replay",
         "Frames per second",
         "Maximum captures per second, 1..10. After three seconds without screen or focus changes, replay checks once a second. Brief changes between checks can be missed.",
-        Kind::Int {
-            min: 1,
-            max: 10,
-            step: 1,
-        },
+        numeric!(Int, 1..=10, step = 1),
     ),
     field!(
-        "replay.audio",
         replay.audio,
         TO,
         "Screen replay",
@@ -56,7 +43,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "replay.microphone",
         replay.microphone,
         TO,
         "Screen replay",

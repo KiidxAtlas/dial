@@ -220,16 +220,25 @@ mod platform {
             .default_output_config()
             .map_err(|error| format!("could not read the output format: {error}"))?;
         let channels = usize::from(config.channels().max(1));
-        let rate = config.sample_rate().0;
+        let rate = config.sample_rate();
         let (tx, rx) = mpsc::channel::<Event>();
         let failed = tx.clone();
-        let on_error = move |error: cpal::StreamError| {
+        let on_error = move |error: cpal::Error| {
+            // Glitches and automatic reroutes are reported here too; the stream keeps running.
+            if matches!(
+                error.kind(),
+                cpal::ErrorKind::Xrun
+                    | cpal::ErrorKind::DeviceChanged
+                    | cpal::ErrorKind::RealtimeDenied
+            ) {
+                return;
+            }
             let _ = failed.send(Event::Failed(error.to_string()));
         };
         let stream_config: cpal::StreamConfig = config.clone().into();
         let stream = match config.sample_format() {
             cpal::SampleFormat::F32 => device.build_input_stream(
-                &stream_config,
+                stream_config,
                 move |data: &[f32], _: &_| {
                     let _ = tx.send(Event::Samples(data.to_vec()));
                 },
@@ -237,7 +246,7 @@ mod platform {
                 None,
             ),
             cpal::SampleFormat::I16 => device.build_input_stream(
-                &stream_config,
+                stream_config,
                 move |data: &[i16], _: &_| {
                     let _ = tx.send(Event::Samples(
                         data.iter().map(|&s| f32::from(s) / 32768.0).collect(),

@@ -10,7 +10,6 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 mod diff;
 mod git_ops;
@@ -934,69 +933,6 @@ pub fn revert(root: &Path, path: &str) -> Result<(), String> {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    hex
-}
-
-/// Atomically replace `target` via a sibling temp file + `sync_all` + `rename`.
-fn atomic_write(
-    target: &Path,
-    bytes: &[u8],
-    preserve_perms: Option<fs::Permissions>,
-    label: &str,
-) -> Result<(), String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
-    let parent = target
-        .parent()
-        .ok_or_else(|| format!("Cannot determine parent folder for {label}"))?;
-    let pid = std::process::id();
-    let mut temp_path = None;
-    let mut temp_file = None;
-    for _ in 0..16 {
-        let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(".dial-tmp-{pid}-{seq}"));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => {
-                temp_path = Some(candidate);
-                temp_file = Some(file);
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("Cannot stage save for {label}: {e}")),
-        }
-    }
-    let (temp_path, mut file) = match (temp_path, temp_file) {
-        (Some(p), Some(f)) => (p, f),
-        _ => return Err(format!("Cannot create temporary file for {label}")),
-    };
-    let result = (|| -> Result<(), String> {
-        file.write_all(bytes)
-            .map_err(|e| format!("Cannot save {label}: {e}"))?;
-        file.sync_all()
-            .map_err(|e| format!("Cannot flush {label}: {e}"))?;
-        if let Some(perms) = preserve_perms {
-            let _ = file.set_permissions(perms);
-        }
-        drop(file);
-        fs::rename(&temp_path, target).map_err(|e| format!("Cannot save {label}: {e}"))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
-    result
-}
-
 /// Write text `content` atomically to an existing plain file inside the workspace, refusing
 /// escapes, `.git` metadata, symlinks, oversized payloads and stale writes when `expected_sha256`
 /// no longer matches the file on disk. Returns the refreshed [`FileView`].
@@ -1022,13 +958,14 @@ pub fn write(
     }
     if let Some(expected) = expected_sha256 {
         let current = fs::read(&entry).map_err(|e| format!("Cannot read {path}: {e}"))?;
-        if sha256_hex(&current) != expected {
+        if dial_core::sha256_hex(&current) != expected {
             return Err(format!(
                 "{path} changed on disk since you opened it. Reload the file and try again."
             ));
         }
     }
-    atomic_write(&entry, content.as_bytes(), Some(meta.permissions()), path)?;
+    dial_core::platform::atomic::write_replacing(&entry, content.as_bytes())
+        .map_err(|e| format!("Cannot save {path}: {e}"))?;
     read(root, path)
 }
 /// Create a new text file atomically inside the workspace, refusing escapes, `.git`, symlinks,
@@ -1050,7 +987,8 @@ pub fn create_file(root: &Path, path: &str, content: &str) -> Result<FileView, S
     if let Some(parent) = entry.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Cannot create folder for {path}: {e}"))?;
     }
-    atomic_write(&entry, content.as_bytes(), None, path)?;
+    dial_core::platform::atomic::write_replacing(&entry, content.as_bytes())
+        .map_err(|e| format!("Cannot save {path}: {e}"))?;
     read(root, path)
 }
 
@@ -1442,7 +1380,7 @@ pub fn read(root: &Path, path: &str) -> Result<FileView, String> {
         .map_err(|e| format!("Cannot read {path}: {e}"))?;
     let truncated = size > MAX_READ;
     let text = decode_text(&bytes, truncated);
-    let sha256 = (!truncated).then(|| sha256_hex(&bytes));
+    let sha256 = (!truncated).then(|| dial_core::sha256_hex(&bytes));
     Ok(FileView {
         path: relative(root, &workspace_entry(root, path)?),
         text,

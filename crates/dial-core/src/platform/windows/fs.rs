@@ -659,9 +659,9 @@ pub(in crate::platform) fn read_dir_beneath(root: &File) -> io::Result<Vec<std::
                 storage.as_mut_ptr().cast(),
                 (storage.len() * mem::size_of::<usize>()) as u32,
                 1,
-                true,
+                u8::from(true),
                 ptr::null_mut(),
-                restart,
+                u8::from(restart),
             )
         };
         restart = false;

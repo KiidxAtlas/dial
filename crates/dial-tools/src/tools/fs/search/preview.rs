@@ -8,6 +8,8 @@ const NOTICE: &str = "[grep preview: bounded to 3 files among the first 16 match
 pub(super) const RESERVE: usize = NOTICE.len();
 const SINGLE_LINES: usize = 16;
 const SINGLE_BYTES: usize = 2 * 1024;
+/// Unambiguous single-file matches may return a full enclosing declaration up to `FEW_SPAN_LINES`.
+const UNIQUE_FILE_BYTES: usize = 4 * 1024;
 /// Matching files a small default page may excerpt, and the widest merged span per file.
 pub(super) const FEW_FILES: usize = 3;
 const FEW_SPAN_LINES: usize = 40;
@@ -32,15 +34,19 @@ fn declaration(file: &GrepFile, source: &str, number: usize) -> Option<(usize, u
         .map(|(start, end, _)| (start, end))
 }
 
-fn single_span(file: &GrepFile, source: &str, number: usize) -> (usize, usize) {
+fn span_for(file: &GrepFile, source: &str, number: usize, max_decl_lines: usize) -> (usize, usize) {
     declaration(file, source, number)
-        .filter(|&(start, end)| end - start < SINGLE_LINES)
+        .filter(|&(start, end)| end - start < max_decl_lines)
         .unwrap_or_else(|| {
             (
                 number.saturating_sub(3).max(1),
                 (number + 3).min(source.lines().count()),
             )
         })
+}
+
+fn single_span(file: &GrepFile, source: &str, number: usize) -> (usize, usize) {
+    span_for(file, source, number, SINGLE_LINES)
 }
 
 /// Excerpt a small page's complete, positive matching rows in supported source files: at most
@@ -54,7 +60,18 @@ pub(super) fn append_few(
     if files.is_empty() || files.len() > FEW_FILES {
         return;
     }
-    let budget = (files.len() * SINGLE_BYTES).min(MAX_GREP_OUTPUT.saturating_sub(page.len()));
+    let unique_file = files.len() == 1;
+    let max_decl_lines = if unique_file {
+        FEW_SPAN_LINES
+    } else {
+        SINGLE_LINES
+    };
+    let budget = (if unique_file {
+        UNIQUE_FILE_BYTES
+    } else {
+        files.len() * SINGLE_BYTES
+    })
+    .min(MAX_GREP_OUTPUT.saturating_sub(page.len()));
     if budget < SINGLE_BYTES {
         return;
     }
@@ -76,7 +93,7 @@ pub(super) fn append_few(
             if !positive {
                 continue;
             }
-            let (start, end) = single_span(file, source, row.number);
+            let (start, end) = span_for(file, source, row.number, max_decl_lines);
             span = Some(match span {
                 // Keep later matches only while the merged span stays readable in one window.
                 Some((s, e)) if end.max(e) - start.min(s) < FEW_SPAN_LINES => {

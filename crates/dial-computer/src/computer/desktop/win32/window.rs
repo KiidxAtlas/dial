@@ -24,7 +24,10 @@ use windows_sys::{
                 DPI_AWARENESS_CONTEXT, GetWindowDpiAwarenessContext,
                 PhysicalToLogicalPointForPerMonitorDPI, SetThreadDpiAwarenessContext,
             },
-            Input::KeyboardAndMouse::IsWindowEnabled,
+            Input::KeyboardAndMouse::{
+                INPUT, INPUT_0, INPUT_MOUSE, IsWindowEnabled, MOUSEEVENTF_MOVE, MOUSEINPUT,
+                SendInput,
+            },
             WindowsAndMessaging::{
                 CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx,
                 EnumChildWindows, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GA_PARENT, GA_ROOT,
@@ -468,12 +471,37 @@ fn executable_is_any(hwnd: HWND, names: &[&str]) -> bool {
 }
 
 /// Requests activation without attaching to an untrusted input queue or
-/// injecting a dummy key into whichever application currently has focus.
+/// injecting a key into whichever application currently has focus.
 /// Foreground-lock refusal is handled by the caller before it sends input.
 pub(super) fn activate(target: HWND) -> CoreResult<bool> {
     control::check()?;
     // SAFETY: both functions take only OS-validated handles and scalar state.
+    let activated = unsafe { SetForegroundWindow(target) != 0 && GetForegroundWindow() == target };
+    if activated {
+        return Ok(true);
+    }
+    // Windows' foreground lock lets only the process that received the last
+    // input event take the foreground, and Dial runs behind the user's window.
+    // A zero-distance relative mouse move makes this process that sender
+    // without moving the pointer or delivering anything to the focused app.
+    control::check()?;
+    let nudge = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: 0,
+                dwFlags: MOUSEEVENTF_MOVE,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    // SAFETY: `nudge` is one initialized INPUT that outlives the call; the
+    // other functions take only OS-validated handles.
     unsafe {
+        SendInput(1, &nudge, size_of::<INPUT>() as i32);
         SetForegroundWindow(target);
         Ok(GetForegroundWindow() == target)
     }

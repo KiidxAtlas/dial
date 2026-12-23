@@ -182,6 +182,26 @@ synchronous: the generator is passed positionally and options as keywords
 (`dial.compare(f, g, dial.gen.string(alphabet="ab"), runs=500)`, with `timeout` in seconds). A
 pass is evidence over the inputs tried, not proof.
 
+`dial.regression(invariant, examples, gen)` generates a replayable test in the current
+eval session. Supply a pure boolean property, nonempty original examples and a generator
+for meaningful variations. Search stops at the first failure and shrinks it. Replay tries
+the examples, both the discovered and reduced failing inputs (if any), then generator
+edges and seeded variations again. A timeout, exception or non-true verdict cannot pass.
+Only replay calls `dial.check`; generation alone is not verification.
+
+```python
+# Keep the oracle unchanged while replacing the implementation under test.
+normalize = lambda x: x
+suite = dial.regression(lambda x: normalize(x) == abs(x), [3], dial.gen.int(-5, 5))
+assert not suite['passed']
+normalize = abs
+suite['test']('magnitude')
+```
+
+In JS use `await dial.regression(invariant, examples, {gen})` and `await suite.test(name)`.
+Use the search options for bounded sampling. Keep inputs immutable. For durable coverage,
+put the uncovered case in the project's tests; the helper never writes files automatically.
+
 The environment prompt reports whether the configured JavaScript and Python eval launchers
 resolve before the model generates a helper. A `python3` launcher is reported as such; a bare `python` is reported as an unverified launcher, not as Python 3. Discovery reports a missing prerequisite when no python3 launcher resolves. These are executable-path observations: interpreter version, containment and
 actual execution still need validation. Loading `eval` installs no interpreter; its status,
@@ -209,11 +229,24 @@ For example, when a consumer expects a list of strings, call that consumer on th
 and compare the returned list. Counting matches also passes for a list of tuples of the same
 length. A substitute runtime tests only the behavior the runtimes share.
 
-Every `eval` code cell must specify `language=py` for Python or `language=js` for JavaScript. Prefer Python when available unless the task needs JavaScript. Dial rejects missing languages and obvious opening syntax mismatches (including `for n in [3,4]:` sent to JavaScript) before execution. It never retries code in a different runtime. Without a language, `status` and `reset` target JavaScript and `cancel` targets both runtimes.
+Eval defaults to **Python**. Choose **Settings → Tools → Eval code mode → Default eval language**
+or set `default_language` under `[eval]` in `settings.toml`:
+
+- `"python"` shows only Python (`py`). `dial.readJson(path)` and other Python helpers are synchronous; don't await them.
+- `"javascript"` shows only JavaScript (`js`). Await I/O, for example `await dial.readJson(path)`.
+- `"both"` shows both languages with separate state. Omitting the language selects Python.
+
+The selection changes the agent's tool schema, launcher information and helper examples, not just
+the suggested language. It isn't a security boundary. `status` and `reset` use the same default;
+`cancel` without a language still targets both runtimes.
+Dial rejects obvious opening syntax mismatches before execution and never retries a cell in
+another runtime. Choosing Python does not install it. Use the requested consumer for verification.
 
 Each language keeps its own namespace between successful cells. Recorded `kernel` calls from earlier sessions replay as `eval` Python cells. Interrupting a running Python cell first sends SIGINT; an interrupt that does not unwind within five seconds escalates to terminating the kernel. Failed transport, cancellation and timeout paths discard the namespace. Effects already performed remain; loss of the final cell result is recorded as uncertain. Python interpreters may be selected from the project virtual environment (`.venv`/`VIRTUAL_ENV`) or conda environment when configured/approved, but execution remains subject to the mandatory process-creation fence. The cell deadline pauses while a tool callback requested by the cell is running, so callback time is not charged to the cell.
 
-Prefer standard libraries and installed project packages to reimplementing complex operations.
+Prefer installed utilities, standard libraries and installed project packages. Dial warns when a
+piped install may hide failure and suggests alternatives on repeated attempts. Confirm availability
+in the consuming runtime; a successful output filter doesn't prove installation.
 In Python, `import importlib.util; importlib.util.find_spec('pkg')` checks whether the kernel
 can locate a top-level module. In Node, use `await import('pkg')` from the workspace root;
 reserve `node:` for built-ins. For a nested CommonJS dependency, use
@@ -300,7 +333,7 @@ permission exemptions. Source/config edits retain their dedicated tools and owni
 
 ### Backgrounding `eval` cells and named `bash` sessions
 
-An `eval` cell moves to the background only when the `[shell] auto_background_secs` threshold is set above 0 (the default `0` keeps cells in the foreground until they finish or reach `timeout`) and the cell is still running after that many seconds. The threshold is measured from the start of the cell, including runtime startup. `background: true` starts the cell in the background at once; `background: false` keeps it in the foreground for its whole run. `title` (at most 256 bytes) labels the job.
+An `eval` cell moves to the background when it is still running at the same handoff threshold as `bash`: 60 seconds in interactive sessions by default, or `[shell] auto_background_secs` when set. The threshold is measured from the start of the cell, including runtime startup. `background: true` starts the cell in the background at once; `background: false` keeps it in the foreground unless it [looks stuck](background-services.md#stuck-jobs). `title` (at most 256 bytes) labels the job.
 
 A moved cell is a `bg` job: read it with `output`, wait for it with `wait`, or stop it with `kill`, and it appears in `list`. Its runtime stays busy until the cell finishes; a foreground `eval` on the same runtime is refused with `runtime busy in background job <id>`. Host tool callbacks from a moved cell are refused with "this cell was moved to the background; host tool calls are unavailable there — rerun with `background:false` to keep it in the foreground". Killing the job stops the cell and discards its namespace.
 
@@ -391,6 +424,11 @@ Direct `computer` scripts use exactly one source field: `code` is a JavaScript f
 `({ desktop, wait, assert }, ...args)` (for example `async ({ desktop }) => await desktop.windows()`).
 The parameter schema describes both forms. Eval exposes `computer`; run scripts expose `desktop`.
 For a screenshot without a script, use `{"action":"call","chain":[{"method":"window","args":[{"app":"Calculator"}]},{"method":"screenshot"}]}` with the intended app. This read-only call refuses ambiguous targets. In scripts and Eval, each entry in `await desktop.windows(filter)` (Eval: `await computer.windows(filter)`) has window helpers such as `screenshot()`. The list itself does not. Flat geometry fields and Python dictionary access are preserved. Across a JSON boundary only metadata survives. To reuse the same window after a title change, save its `binding` and pass `await desktop.window({binding: record.binding})` in the next run (or use `{"method":"window","args":[{"binding":"…"}]}` in a chain). This checks the exact native ID, PID and app again on lookup, not the title or tab contents. Verify the page or document before input. Bindings are not grants or locks. They expire on worker restart, session close or eviction (1,024 recently resolved owners). Eval window methods use the binding automatically where available; without a positive PID, `binding` is null and Eval retains its ID-only behavior.
+
+Raw pointer and keyboard input reports no effect. When a run sends it and takes no later full
+screenshot of that target (or the desktop), Dial captures one and labels the input unverified.
+`type`, `press` and `holdKeys` are refused when they would reach a Dial process that hosts the run,
+such as the Desktop app; a terminal hosting the TUI is not matched.
 
 `windows({app, title, pid, focused, id})` combines optional case-insensitive app/title substrings and exact PID, focus and ID filters. Use `focused:false` for nonfocused windows the backend can see, not as a test for minimized windows. `window({id, pid})` checks one native ID directly, bypassing listing caps but not visibility or permission checks. A filter without an ID must have one match in an untruncated listing. In a run, catch lookup errors and return `{code:e.code, ...e.recovery}` for scope, guidance and, for filter resolution, candidate records and truncation status. Hidden, minimized and other-Space windows may be absent; macOS discovery requires on-screen, shareable windows. Refresh rather than guessing, activating another window or reopening the app.
 For application discovery, use `{"action":"call","chain":[{"method":"apps.list","args":[]}]}`. `apps` is a namespace, not a separate step; `apps.open` is the launch method.

@@ -51,7 +51,10 @@ test('file citations accept Windows drive paths without admitting URL schemes', 
     ['/app', './a%23b.ts?view=1', { path: 'a#b.ts', lines: null }],
     ['/app', 'a%5Cb.ts', { path: 'a\\b.ts', lines: null }],
     ['/app', 'draft%3A2.md', { path: 'draft:2.md', lines: null }],
-    ...['#anchor', 'file:///tmp/a', 'data:text/plain,x', 'javascript:alert(1)', 'https://site', 'x://host/a', 'C:relative'].map(href => [win, href, null]),
+    ['/app', 'file:///app/.tmp/a%20b.png', { path: '.tmp/a b.png', lines: null }],
+    ['/app', 'file://localhost/app/src/a.ts#L3-L5', { path: 'src/a.ts', lines: { start: 3, end: 5 } }],
+    [win, 'file:///C:/Work/App/src/a.ts#L3', { path: 'src/a.ts', lines: { start: 3, end: 3 } }],
+    ...['#anchor', 'file:///tmp/a', 'file://server/share/a.ts', 'data:text/plain,x', 'javascript:alert(1)', 'https://site', 'x://host/a', 'C:relative'].map(href => [win, href, null]),
   ]) assert.deepEqual(projectFileLink(root, href), want, href);
   assert.throws(() => projectFileLink(win, 'bad%escape'), URIError);
 });

@@ -200,7 +200,7 @@ fn assist_variants_change_exactly_one_feature_from_dial() {
     let configurations = assist_configurations(&Config::default(), "openai", "model");
     let names: Vec<_> = configurations.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names[..2], ["raw", "dial"]);
-    assert_eq!(names.len(), 5 + ASSIST_VARIANTS.len() + 8);
+    assert_eq!(names.len(), 7 + ASSIST_VARIANTS.len() + 8);
     assert_eq!(configurations[1].assistance.lean_local, Some(LeanLocal::On));
     let sections = |c: &MachineConfiguration| json!({"assistance": c.assistance, "policy": c.policy, "experimental": c.experimental, "efficiency": c.efficiency});
     let dial = sections(&configurations[1]);
@@ -222,6 +222,37 @@ fn assist_variants_change_exactly_one_feature_from_dial() {
             "{} must change exactly one feature",
             variant.name
         );
+    }
+}
+
+#[test]
+fn assist_comparisons_pin_independent_effective_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(root.path(), home.path().to_owned()).unwrap();
+    let mut user: Config =
+        toml::from_str("[providers.local]\nbase_url = 'https://127.0.0.1:8443/v1'\n").unwrap();
+    user.edit_mode_override = Some(EditMode::Patch);
+    user.assistance.coding_core = true;
+    let mut rows = assist_configurations(&user, "local", "model");
+    for (name, mode, core) in [
+        ("raw", EditMode::Hashline, false),
+        ("dial", EditMode::Hashline, false),
+        ("ablate-edit_mode", EditMode::Replace, false),
+        ("edit-apply_patch", EditMode::ApplyPatch, false),
+        ("enable-coding_core", EditMode::Hashline, true),
+    ] {
+        let row = rows.iter_mut().find(|row| row.name == name).unwrap();
+        let (selected, settings) =
+            select_configuration(&layout, &user, row, &MachineBenchmarkPolicy::default()).unwrap();
+        assert_eq!(
+            selected.resolved_edit_mode(&selected.harness),
+            mode,
+            "{name}"
+        );
+        let assistance = &settings["assistance"];
+        assert_eq!(assistance["edit_mode"], json!(mode), "{name}");
+        assert_eq!(assistance["coding_core"], core, "{name}");
     }
 }
 

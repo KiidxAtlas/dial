@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
+use crate::config::compaction::CompactionIdentity;
 use serde_json::json;
 
 #[test]

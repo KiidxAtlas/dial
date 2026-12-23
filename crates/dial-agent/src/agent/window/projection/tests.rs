@@ -95,6 +95,42 @@ fn a_visible_single_request_is_not_reissued_after_each_tool_round() {
 }
 
 #[test]
+fn workspace_scope_precedes_recovered_task_and_later_steering() {
+    with_agent(EFFICIENCY_OFF, |agent| {
+        let extra = tempfile::tempdir().unwrap();
+        let root = extra.path().canonicalize().unwrap();
+        agent
+            .add_workspace_roots(std::slice::from_ref(&root))
+            .unwrap();
+        let mut control = json!({});
+        for (kind, id, text) in [
+            (Kind::Turn, "task", "Fix the parser."),
+            (Kind::Steering, "correction", CORRECTION),
+        ] {
+            record(&mut control, text, json!(id), kind);
+            set_control(agent, control.clone());
+            let mut messages = history_after_correction().split_off(4);
+            project(agent, &mut messages);
+            let mode = messages
+                .iter()
+                .find(|m| m["dial_mode_notice"] == true)
+                .unwrap();
+            assert_eq!(mode["dial_transient"], true);
+            assert!(
+                mode["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&root.display().to_string())
+            );
+            let payload =
+                intent_payload(task_context(&messages)["content"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["entry_id"], id);
+            assert_eq!(payload["text"], text);
+        }
+    });
+}
+
+#[test]
 fn fixed_projection_does_not_budget_the_missing_user_request() {
     with_agent(EFFICIENCY_OFF, |agent| {
         let mut control = json!({});
@@ -908,6 +944,51 @@ fn cached_cloud_route_preserves_prefix_before_pressure_unless_cache_disabled() {
 }
 
 #[test]
+fn worker_and_main_requests_share_the_history_policy() {
+    let config = |model: &str| {
+        toml::from_str::<crate::config::Config>(&format!(
+            "{model}\n[compaction]\nsupersede_reads=true\ndrop_useless=true\n"
+        ))
+        .unwrap()
+    };
+    let hosted = config("provider='gemini'\nmodel='gemini-2.5-pro'");
+    let uncached = config(
+        "provider='gemini'\nmodel='gemini-2.5-pro'\nmodel_profile='nocache'\n[model_profiles.nocache]\nprovider='gemini'\nmodel='gemini-2.5-pro'\nprompt_cache=false\n",
+    );
+    for agent in [None, Some("explore")] {
+        for (name, config, local_route, estimate, preserved) in [
+            ("cached, room left", &hosted, false, 1_000, true),
+            ("cached, under pressure", &hosted, false, 99_000, false),
+            ("uncached", &uncached, false, 1_000, false),
+            ("local, room left", &uncached, true, 1_000, true),
+            ("local, under pressure", &uncached, true, 99_000, false),
+        ] {
+            let selection = config.selection();
+            let policy = history_policy(
+                config,
+                crate::config::compaction::CompactionIdentity {
+                    provider: &selection.provider,
+                    model: &selection.model,
+                    agent,
+                },
+                HistoryRequest {
+                    window: 100_000,
+                    estimate,
+                    local_route,
+                    economy: true,
+                    replay_only: false,
+                },
+            )
+            .unwrap();
+            assert_eq!(policy.prefix_preserve, preserved, "{name} {agent:?}");
+            assert_eq!(policy.evidence.supersede_reads, !preserved, "{name}");
+            assert_eq!(policy.evidence.drop_useless, !preserved, "{name}");
+            assert_eq!(policy.evidence.pressure, estimate == 99_000, "{name}");
+        }
+    }
+}
+
+#[test]
 fn readonly_approval_and_client_context_stay_out_of_system_band_and_project_transiently() {
     with_agent("", |agent| {
         agent.set_approval(crate::config::types::Approval::Readonly);
@@ -977,11 +1058,11 @@ fn readonly_approval_and_client_context_stay_out_of_system_band_and_project_tran
 
         // Ephemeral orientation deduplication caches clear on context rewrite/compaction.
         agent.last_vcs_notice = Some("vcs".into());
-        agent.last_jobs_notice = Some("jobs".into());
+        agent.background.last_notice = Some("jobs".into());
         agent.last_route_notice = Some("route".into());
         agent.reset_ephemeral_orientation();
         assert!(agent.last_vcs_notice.is_none());
-        assert!(agent.last_jobs_notice.is_none());
+        assert!(agent.background.last_notice.is_none());
         assert!(agent.last_route_notice.is_none());
 
         // Unattended alone must not add a transient message.
@@ -1235,6 +1316,38 @@ fn projected_request_preserving_prefix_does_not_add_new_prunings_under_pressure(
                 first_normal.starts_with("[Superseded") || first_normal.starts_with("[Older "),
                 "normal projection under pressure still rewrites stale observations: {first_normal}"
             );
+        },
+    );
+}
+
+#[test]
+fn early_compaction_can_reclaim_obsolete_reads_before_summarizing() {
+    with_agent(
+        "provider='openai'\nmodel='gpt-5'\n[compaction]\nthreshold_tokens=16000\n",
+        |agent| {
+            agent.context_cap = Some(128_000);
+            agent.hermetic = true;
+            let call = |id: &str| json!({"role":"assistant","tool_calls":[{"id":id,"function":{"name":"read","arguments":"{}"}}]});
+            let mut history = vec![
+                call("old"),
+                observation("old", &"obsolete line\n".repeat(5000)),
+                call("failed"),
+                observation("failed", "diagnostic"),
+                call("new"),
+                observation("new", &"current line\n".repeat(2000)),
+            ];
+            history[3]["dial_evidence"]["is_error"] = json!(true);
+            let mut request = history.clone();
+            project(agent, &mut request);
+            assert!(
+                request[1]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("artifact://old")
+            );
+            for i in [3, 5] {
+                assert_eq!(request[i]["content"], history[i]["content"]);
+            }
         },
     );
 }

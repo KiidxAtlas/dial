@@ -1,0 +1,31 @@
+[package]
+name = "dial-training"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+dial-core.workspace = true
+dial-llm.workspace = true
+dial-storage.workspace = true
+dial-tools.workspace = true
+dial-agent.workspace = true
+anyhow.workspace = true
+libc.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
+sha2.workspace = true
+shlex.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+dial-core = { workspace = true, features = ["test-support"] }
+dial-llm = { workspace = true, features = ["test-support"] }
+dial-storage = { workspace = true, features = ["test-support"] }
+dial-tools = { workspace = true, features = ["test-support"] }
+dial-agent = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

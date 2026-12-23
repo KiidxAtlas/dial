@@ -71,8 +71,8 @@ test('a system theme change notifies consumers after the root theme changes', as
   assert.equal(root.dataset.theme, 'light');
   assert.equal(appearance.cards, false);
   assert.equal(storage.has('dial.appearance'), false);
-  assert.deepEqual(JSON.parse(storage.get('dial.appearance.v1')), { theme: 'system', palette: 'graphite', zoom: 1, transcriptSize: 15, cards: false, diagrams: true, companionCafe: 'off', economy: false, performanceProfile: 'balanced' });
-  assert.equal(root.style['--transcript-size'], '15px');
+  assert.deepEqual(JSON.parse(storage.get('dial.appearance.v1')), { theme: 'system', palette: 'graphite', zoom: 1, transcriptSize: 16, cards: false, diagrams: true, companionCafe: 'off', economy: false, performanceProfile: 'balanced' });
+  assert.equal(root.style['--transcript-size'], '16px');
   appearance.transcriptSize = 19;
   await nextTick();
   assert.equal(root.style['--transcript-size'], '19px');

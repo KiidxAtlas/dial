@@ -1385,24 +1385,6 @@ fn argument_paths(root: &Path, tool: &str, args: &Value) -> BTreeSet<String> {
         // `patch` is the current schema; `input` is checked only at the pre-compatibility
         // boundary. Replacement lines and non-edit source text do not declare targets.
         if let Some(input) = args["patch"].as_str().or_else(|| args["input"].as_str()) {
-            if input.trim_start().starts_with("*** Edit File:") {
-                match crate::tools::edit::editing::targets(
-                    crate::config::types::EditMode::Sloppy,
-                    &serde_json::json!({"input": input}),
-                ) {
-                    Ok(paths) => {
-                        for path in paths {
-                            if let Some(path) = normalize_path(root, &path, false) {
-                                out.insert(path);
-                            }
-                        }
-                    }
-                    Err(_) => {
-                        out.insert(String::new());
-                    }
-                }
-                return out;
-            }
             for line in input.lines() {
                 let header = line
                     .trim()

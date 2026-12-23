@@ -143,37 +143,28 @@ fn event_wait_resumes_for_side_answer_and_preserves_exactly_once_delivery() {
 }
 
 #[test]
-fn completed_side_result_blocks_completion_until_delivered() {
-    with_agent("", |agent| {
-        let id = agent.side_questions.start(|_| Ok("answer".into())).unwrap();
-        wait_for(agent, &id);
-        assert!(agent.side_questions.has_undelivered());
-        let blocker = agent.completion_blockers().unwrap_err();
-        assert!(blocker.contains("have been delivered"), "{blocker}");
+fn settled_side_result_blocks_completion_until_delivered() {
+    for (label, result) in [
+        ("completed", Ok("answer".to_owned())),
+        ("failed", Err("provider failure".to_owned())),
+    ] {
+        with_agent("", |agent| {
+            let id = agent.side_questions.start(move |_| result).unwrap();
+            wait_for(agent, &id);
+            assert!(agent.side_questions.has_undelivered(), "{label}");
+            let blocker = agent.completion_blockers().unwrap_err();
+            assert!(
+                blocker.contains("have been delivered"),
+                "{label}: {blocker}"
+            );
 
-        agent.deliver_worker_results().unwrap();
-        assert!(!agent.side_questions.has_undelivered());
-        if let Err(blocker) = agent.completion_blockers() {
-            assert!(!blocker.contains("side"), "{blocker}");
-        }
-    });
-}
-
-#[test]
-fn failed_side_result_also_blocks_completion_until_delivered() {
-    with_agent("", |agent| {
-        let id = agent
-            .side_questions
-            .start(|_| Err("provider failure".into()))
-            .unwrap();
-        wait_for(agent, &id);
-        let blocker = agent.completion_blockers().unwrap_err();
-        assert!(blocker.contains("have been delivered"), "{blocker}");
-        agent.deliver_worker_results().unwrap();
-        if let Err(blocker) = agent.completion_blockers() {
-            assert!(!blocker.contains("side"), "{blocker}");
-        }
-    });
+            agent.deliver_worker_results().unwrap();
+            assert!(!agent.side_questions.has_undelivered(), "{label}");
+            if let Err(blocker) = agent.completion_blockers() {
+                assert!(!blocker.contains("side"), "{label}: {blocker}");
+            }
+        });
+    }
 }
 
 #[test]

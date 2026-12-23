@@ -200,6 +200,40 @@ impl ArtifactStore {
             }
         })
     }
+    /// Build validated canonical [`ArtifactMeta`](crate::runtime::artifact::ArtifactMeta) for a
+    /// retained artifact without callers parsing `artifact://` URIs or filenames directly.
+    ///
+    /// # Errors
+    /// Returns an error if `uri` is invalid, the artifact is unavailable or not a regular file,
+    /// or the resulting metadata fails structural validation.
+    pub fn meta(
+        &self,
+        uri: &str,
+        content_type: impl Into<String>,
+        origin: crate::runtime::artifact::ArtifactOrigin,
+        privacy: crate::runtime::artifact::PrivacyClass,
+    ) -> Result<crate::runtime::artifact::ArtifactMeta> {
+        use crate::runtime::artifact::{
+            ArtifactId, ArtifactLocation, ArtifactMeta, ArtifactVersion,
+        };
+        let digest = artifact_id(uri).map_err(anyhow::Error::msg)?;
+        let file = self.open(uri)?;
+        let file_meta = file.metadata()?;
+        ensure!(file_meta.is_file(), "artifact must be a regular file");
+        let meta = ArtifactMeta {
+            id: ArtifactId::new(&digest)?,
+            content_type: content_type.into(),
+            size: file_meta.len(),
+            origin,
+            privacy,
+            location: ArtifactLocation::Spool {
+                uri: format!("artifact://{digest}"),
+            },
+            version: ArtifactVersion::Sha256 { digest },
+        };
+        meta.validate()?;
+        Ok(meta)
+    }
     /// The whole artifact as text when it is at most `max_bytes`; `None` when it is larger.
     pub fn read_text(&self, uri: &str, max_bytes: u64) -> Result<Option<String>> {
         let file = self.open(uri)?;

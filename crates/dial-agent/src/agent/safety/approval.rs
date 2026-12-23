@@ -416,13 +416,23 @@ pub(in crate::agent) fn safe_review_batch(command: &str) -> bool {
 
 /// Effect tracking only: a `;`, `&&` or newline batch whose every segment is a pipeline of read-only
 /// stages ([`read_only_stage`]) runs only inspections. The shared lexer supplies quote-aware
-/// boundaries; malformed input is unsafe. Approval never uses this batch exemption.
+/// boundaries; malformed input is unsafe. Blank lines run nothing, but an empty command around `;`
+/// or `&&` stays unsafe. Approval never uses this batch exemption.
 pub(in crate::agent) fn read_only_inspection_batch(command: &str) -> bool {
-    top_level_segments(command).is_some_and(|segments| {
-        segments.iter().all(|segment| {
-            pipe_stages(segment)
-                .is_some_and(|stages| stages.iter().all(|stage| read_only_stage(stage)))
+    let read_only_line = |line: &str| {
+        top_level_segments(line).is_some_and(|segments| {
+            segments.iter().all(|segment| {
+                pipe_stages(segment)
+                    .is_some_and(|stages| stages.iter().all(|stage| read_only_stage(stage)))
+            })
         })
+    };
+    shell::segments(command, |op| op == shell::Operator::Newline).is_some_and(|lines| {
+        let mut commands = lines
+            .into_iter()
+            .filter(|line| !line.trim().is_empty())
+            .peekable();
+        commands.peek().is_some() && commands.all(read_only_line)
     })
 }
 
@@ -457,6 +467,7 @@ fn read_only_stage(stage: &str) -> bool {
         // Report on files or the filesystem without changing them.
         "df" | "du" | "diff" | "cmp" | "jq" | "realpath" | "readlink" | "basename" | "dirname"
         | "shasum" | "sha256sum" | "md5sum" | "md5" | "whoami" => true,
+        "openssl" => openssl_inspection(args),
         // `--pre` runs a program on every searched file.
         "rg" => !args.iter().any(|a| a.starts_with("--pre")),
         // A second operand is uniq's output file.
@@ -476,6 +487,48 @@ fn read_only_stage(stage: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Effect tracking only: `openssl x509` or `rsa` printing facts about a file. `-noout` is required
+/// and every option is listed, so `-out`, `-writerand`, engines and signing stay opaque.
+fn openssl_inspection(args: &[String]) -> bool {
+    let Some((command, options)) = args.split_first() else {
+        return false;
+    };
+    let flags: &[&str] = match command.as_str() {
+        "version" => return options.is_empty(),
+        "x509" => &[
+            "-noout",
+            "-text",
+            "-subject",
+            "-issuer",
+            "-dates",
+            "-startdate",
+            "-enddate",
+            "-fingerprint",
+            "-sha1",
+            "-sha256",
+            "-serial",
+            "-modulus",
+            "-pubkey",
+        ],
+        "rsa" => &["-noout", "-text", "-check", "-modulus", "-pubin"],
+        _ => return false,
+    };
+    let mut options = options.iter();
+    let mut noout = false;
+    while let Some(option) = options.next() {
+        match option.as_str() {
+            "-in" => {
+                if options.next().is_none() {
+                    return false;
+                }
+            }
+            flag if flags.contains(&flag) => noout |= flag == "-noout",
+            _ => return false,
+        }
+    }
+    noout
 }
 
 /// Effect tracking only: `git log`, `show`, `rev-parse`, `ls-files`, `blame`, `shortlog`,
@@ -1180,7 +1233,7 @@ pub(crate) fn authorize_mutation_paths(
         return Err("native mutation denied by read-only execution policy".into());
     }
     let relevant = |rule: &PermissionRule| {
-        rule.tool == requested_name || matches!(rule.tool.as_str(), "write" | "edit" | "ast_edit")
+        rule.tool == requested_name || crate::tools::surface::families::is_file_edit(&rule.tool)
     };
     if unbounded_effects {
         if rules
@@ -1803,9 +1856,9 @@ impl ApprovalPreview {
 /// this function cannot see `shell.undo_snapshot`, so shell coverage is stated conditionally. The
 /// command's risk is stated once, by [`bash_prompt_reason`], not repeated here.
 fn undo_coverage(call: &ToolCall) -> String {
-    let tool = crate::tools::surface::facade::owner_view(&call.name, &call.arguments).0;
+    let (tool, args) = crate::tools::surface::facade::owner_view(&call.name, &call.arguments);
     match tool.as_str() {
-        "write" | "edit" | "ast_edit" => {
+        name if crate::tools::surface::families::changes_named_files(name, &args) => {
             "Checkpointed: /undo restores the previous file contents.".into()
         }
         "bash" => "/undo restores shell changes only when shell.undo_snapshot is on, and never outside the project.".into(),

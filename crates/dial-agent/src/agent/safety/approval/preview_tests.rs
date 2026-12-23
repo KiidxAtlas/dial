@@ -281,7 +281,23 @@ fn preview_states_what_undo_covers_for_each_kind_of_call() {
     let destructive = undo("bash", json!({"command": "rm -rf target"}));
     assert_eq!(destructive, shell);
     assert!(!shell.contains("Destructive"));
-    assert!(undo("web_fetch", json!({"url": "https://example.com"})).starts_with("No checkpoint:"));
+    // Reverts and notebook edits go through the same checkpoint observer as the edit tools.
+    for (name, arguments) in [
+        ("ast_edit", json!({"path": "a"})),
+        ("revert_edit", json!({"path": "a"})),
+        ("notebook", json!({"action": "edit", "path": "a.ipynb"})),
+    ] {
+        assert!(undo(name, arguments).starts_with("Checkpointed:"), "{name}");
+    }
+    for (name, arguments) in [
+        ("notebook", json!({"action": "read", "path": "a.ipynb"})),
+        ("web_fetch", json!({"url": "https://example.com"})),
+    ] {
+        assert!(
+            undo(name, arguments).starts_with("No checkpoint:"),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -346,7 +362,13 @@ fn read_only_pipelines_are_not_counted_as_effects_outside_undo() {
         "rg -n foo src | sort | uniq",
         "df -h . && du -sh target",
         "git grep -n foo | wc -l",
+        "openssl x509 -in a.crt -noout -text | grep -E 'Subject:|Not After'",
+        "openssl rsa -in a.key -noout -check",
     ] {
+        assert!(
+            !safe_bash(quiet) || !quiet.starts_with("openssl"),
+            "{quiet}"
+        );
         assert!(!opaque_shell_effect(quiet), "{quiet}");
     }
     for effect in [
@@ -363,6 +385,12 @@ fn read_only_pipelines_are_not_counted_as_effects_outside_undo() {
         "git grep -O foo",
         "git -c core.pager=less diff",
         "git branch new",
+        "openssl x509 -in a.crt -out b.crt",
+        "openssl x509 -in a.crt -noout -out b.crt",
+        "openssl rsa -in a.key",
+        "openssl rsa -in a.key -noout -writerand seed",
+        "openssl genrsa -out a.key 2048",
+        "openssl x509 -noout -in",
     ] {
         assert!(opaque_shell_effect(effect), "{effect}");
     }

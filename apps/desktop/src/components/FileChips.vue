@@ -1,13 +1,15 @@
 <script setup lang="ts">
 // Changed files as chips: the name, the lines added and removed when known, and a click that
 // opens the file's diff in the Changes panel.
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { FileChange } from "../toolFolds";
 import type { ChangesetFile } from "../types";
 import { relativeTo } from "../paths";
+import { linkedPath } from "../linkedPath";
 import { ui } from "../ui";
 import { showDiff } from "../workspace";
 import Icon from "./Icon.vue";
+import { resize } from "../disclosure";
 
 const props = defineProps<{
   files: (FileChange & ChangesetFile)[];
@@ -20,6 +22,7 @@ const props = defineProps<{
 // Keep the inline preview short. The detailed turn review always lists every file.
 const limit = 3;
 const expanded = ref(false);
+const list = ref<HTMLElement | null>(null);
 const hiddenOverlaps = computed(() => props.files.slice(limit).filter(file => file.overlap).length);
 watch(() => props.files[0]?.path, () => { expanded.value = false; });
 
@@ -34,16 +37,24 @@ function title(file: FileChange & ChangesetFile) {
   return parts.join(" · ");
 }
 
+const link = (path: string) => relativeTo(props.root ?? '', path);
+const unlink = (path: string) => { if (linkedPath.value === link(path)) linkedPath.value = null; };
+onBeforeUnmount(() => { if (props.files.some(file => link(file.path) === linkedPath.value)) linkedPath.value = null; });
+
 const name = (path: string) => path.split(/[\\/]/).pop() || path;
 </script>
 
 <template>
-  <div class="files" :class="{ detailed: $slots.default }">
+  <div ref="list" class="files" :class="{ detailed: $slots.default }">
     <template v-for="file in ($slots.default || expanded ? files : files.slice(0, limit))" :key="file.path">
       <button
         class="file file-pill"
-        :class="{ settled: settled?.has(file.path), active: inspect && ui.inspectorOpen && ui.inspectorTab === 'changes' && ui.diffPath === file.path && ui.diffTurn === (turn ?? null) }"
+        :class="{ settled: settled?.has(file.path), linked: linkedPath === link(file.path), active: inspect && ui.inspectorOpen && ui.inspectorTab === 'changes' && ui.diffPath === file.path && ui.diffTurn === (turn ?? null) }"
         :title="title(file)"
+        @pointerenter="linkedPath = link(file.path)"
+        @pointerleave="unlink(file.path)"
+        @focus="linkedPath = link(file.path)"
+        @blur="unlink(file.path)"
         @click="inspect ? inspect(file.path) : showDiff(file.path, turn)"
       >
         <Icon name="file" :size="12" />
@@ -58,7 +69,7 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
       </button>
       <slot :path="file.path" />
     </template>
-    <button v-if="!$slots.default && files.length > limit" class="file" :aria-expanded="expanded" @click="expanded = !expanded">
+    <button v-if="!$slots.default && files.length > limit" class="file" :aria-expanded="expanded" @click="resize(list, () => { expanded = !expanded; })">
       {{ expanded ? 'Show fewer' : `Show ${files.length - limit} more ${files.length - limit === 1 ? 'file' : 'files'}` }}
       <span v-if="!expanded && hiddenOverlaps" class="removed">{{ hiddenOverlaps }} overlapping</span>
     </button>
@@ -66,27 +77,35 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
 </template>
 
 <style scoped>
-.files { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); min-width: 0; }
+.files { display: flex; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
 .file {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-xs-sm);
+  gap: 5px;
   max-width: min(260px, 100%);
   height: 24px;
-  padding: 0 9px 0 7px;
+  padding: 0 8px 0 6px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
-  background: var(--glass-soft, transparent);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
   box-shadow: inset 0 0 0 1px var(--border);
-  transition: background var(--dur-base) var(--ease), color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
-.detailed { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-.detailed .file { max-width: 100%; justify-self: start; }
-.files:not(.detailed) .file:not(:hover, :focus-visible, .active) { background: transparent; box-shadow: none; }
+.detailed { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 6px; }
+.detailed .file {
+  max-width: 100%;
+  justify-self: start;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-shadow: none;
+}
+.files:not(.detailed) .file:not(:hover, :focus-visible, .active) { background: color-mix(in srgb, var(--hover) 45%, transparent); box-shadow: none; }
 .files:not(.detailed) .file { border-radius: var(--radius-sm); }
 .files:not(.detailed) .file[aria-expanded] { color: var(--accent); flex-wrap: wrap; height: auto; min-height: 24px; }
-.file:hover, .file.active { background: var(--hover); color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
+.file:hover, .file.active { background: var(--hover); color: var(--text); }
+.files:not(.detailed) .file:hover, .files:not(.detailed) .file.active { box-shadow: inset 0 0 0 1px var(--border-strong); }
+.files .file.linked { color: var(--text); background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
 .file:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
 .file.settled { opacity: 0.6; }
 .file .mono { min-width: 0; font-size: 11.5px; }

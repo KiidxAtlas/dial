@@ -17,3 +17,18 @@ fn portal_png_supplies_pixels_but_non_images_and_large_files_are_refused() {
         .unwrap();
     assert!(load_image(&path).unwrap_err().message.contains("64 MiB"));
 }
+
+#[test]
+fn portal_uris_are_decoded_and_must_name_a_local_file() {
+    assert_eq!(
+        local_path("file:///home/me/Screenshot%20from%201.png").unwrap(),
+        Path::new("/home/me/Screenshot from 1.png")
+    );
+    for uri in [
+        "https://example.com/a.png",
+        "file://other-host/a.png",
+        "a.png",
+    ] {
+        assert!(local_path(uri).is_err(), "{uri}");
+    }
+}

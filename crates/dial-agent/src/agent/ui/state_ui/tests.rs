@@ -240,24 +240,6 @@ fn attempt_without_streamed_output_and_worker_retries_announce_nothing() {
     ui.request_phase(crate::agent::RequestPhase::Backoff);
     drop(ui);
     assert!(silent.delivered.is_empty());
-    // Worker surface: the partial answer is still interrupted, but the parent is not told.
-    let tree = Tree::default();
-    let mut worker = BoundaryRecorder {
-        tree: Some(tree.clone()),
-        ..Default::default()
-    };
-    let mut ui = StateUi::new(&mut worker, tree.clone(), None).without_retry_notice();
-    ui.request_started();
-    ui.text_delta("worker partial");
-    ui.request_phase(crate::agent::RequestPhase::Backoff);
-    drop(ui);
-    assert!(worker.delivered.is_empty());
-    let answer = tree
-        .snapshots()
-        .into_iter()
-        .find(|node| node.kind == "assistant")
-        .unwrap();
-    assert_eq!(answer.result.phase, Phase::Interrupted);
 }
 #[test]
 fn coherent_runtime_extensions_own_call_and_result_presentation() {

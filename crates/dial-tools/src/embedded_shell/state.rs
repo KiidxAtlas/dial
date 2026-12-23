@@ -121,14 +121,14 @@ pub fn inherited_env() -> BTreeMap<String, String> {
 
 /// Keeps only the exports the shell created or changed and that may be saved. An inherited
 /// variable with an unchanged value is already present for the next command, so saving it would
-/// count the whole host environment against the state budget. `allowed` still applies to every
-/// export, so blocked names never reach the saved state.
+/// count the whole host environment against the state budget. `allowed` still checks every change
+/// before it can reach the saved state.
 pub fn changed_exports(
     exported: impl IntoIterator<Item = (String, String)>,
     inherited: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     exported
         .into_iter()
-        .filter(|(name, value)| allowed(name, value) && inherited.get(name) != Some(value))
+        .filter(|(name, value)| inherited.get(name) != Some(value) && allowed(name, value))
         .collect()
 }

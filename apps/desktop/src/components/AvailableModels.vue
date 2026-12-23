@@ -5,7 +5,7 @@ import { isCurrentConversationModel, useConversationModelChoice } from "../conve
 import { readable } from "../engineTools";
 import { discoverImageModels } from "../imageModelDiscovery";
 import { imageModelLabel, type ImageRoute, type RoleModel } from "../imageModels";
-import { legacyInventoryNotice, libraryRoleOffered, readInventory, roleOptionLabel, roleSelectable } from "../roleInventory";
+import { legacyInventoryNotice, libraryRoleOffered, pickerReadinessLabel, readInventory, roleSelectable } from "../roleInventory";
 import ModelReadiness from "./ModelReadiness.vue";
 import { modelRowName } from "../modelName";
 import { buildPickerGroups, usableModels } from "../modelPicker";
@@ -123,12 +123,13 @@ const imageGroups = computed(() => {
 const chatByKey = computed(() => new Map(chatInventory.value?.map(row => [key(row.provider, row.model_id), row])));
 const chatWire = (id: string) => chatByKey.value.get(id);
 const groups = computed(() => image.value
-  ? imageGroups.value.map(([title, rows]) => ({ title, choices: rows.map(row => ({ key: key(row.provider, row.model_id), label: imageModelLabel(row), disabled: false })) }))
+  ? imageGroups.value.map(([title, rows]) => ({ title, choices: rows.map(row => ({ key: key(row.provider, row.model_id), label: [imageModelLabel(row), pickerReadinessLabel(row.role_readiness?.image)].filter(Boolean).join(" · "), disabled: false })) }))
   : chatGroups.value.map(({ title, rows }) => ({ title, choices: rows.map(row => {
     const id = key(row.provider, row.modelId);
     const wire = chatWire(id);
     const label = `${row.label} · ${row.provider}`;
-    return { key: id, label: wire ? roleOptionLabel(wire, 'chat', label) : label, disabled: wire ? !roleSelectable(wire, 'chat') : false };
+    const state = pickerReadinessLabel(row.roleReadiness?.chat);
+    return { key: id, label: state ? `${label} · ${state}` : label, disabled: wire ? !roleSelectable(wire, 'chat') : false };
   }) })));
 const selectedReady = computed(() => groups.value.some(group => group.choices.some(row => row.key === selection.value && !row.disabled)));
 const statusRows = computed(() => image.value ? [] : chatGroups.value
@@ -182,7 +183,7 @@ async function useSelected() {
     <template v-else>
       <p v-if="image">{{ currentImage ? `Image role: ${currentImage}` : 'No image role assigned. Choose a model to use it for image generation.' }}</p>
       <p v-else-if="!chatSession">Open a conversation to select its chat model.</p>
-      <p v-else>{{ chatSession.model?.label ? `Current chat model: ${chatSession.model.label}. ` : '' }}{{ chatSession.turnRunning ? 'Your choice applies to the next turn.' : 'Your choice applies to this conversation only.' }}</p>
+      <p v-else>{{ chatSession.model?.label ? `Current chat model: ${chatSession.model.label} · ${chatSession.model.provider || "unknown provider"}. ` : '' }}{{ chatSession.turnRunning ? 'Your choice applies to the next turn.' : 'Your choice applies to this conversation only.' }}</p>
       <p v-if="notice">{{ notice }}</p>
       <p v-if="!image && runtimeSetup" role="status">Setting up {{ settingUpEngineLabel || runtimeSetup }}… {{ runtimeProgress }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
@@ -206,6 +207,7 @@ async function useSelected() {
           <ul>
             <li v-for="row in statusRows" :key="key(row.provider, row.model_id)">
               <strong :title="row.model_id">{{ modelRowName(row) }}</strong> · {{ row.provider_label ?? row.provider }}
+              <span v-if="row.role_readiness?.chat?.state === 'unverified'"> · Unverified<template v-if="row.role_readiness.chat.detail"> · {{ row.role_readiness.chat.detail }}</template></span>
               <ModelReadiness :model="row" :role="name" />
             </li>
           </ul>
@@ -219,7 +221,8 @@ async function useSelected() {
 .available-models { display: grid; gap: var(--space-sm); margin: 12px 0 18px; }
 .heading, .controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); }
 h3, p { margin: 0; }
-p { color: var(--text-muted); }
+h3 { font-size: var(--text-md); font-weight: 600; }
+p { color: var(--text-muted); overflow-wrap: anywhere; }
 p[role='alert'] { color: var(--danger); }
 select {
   min-width: 0;

@@ -57,6 +57,7 @@ fn image_mime_comes_from_magic_bytes() {
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .unwrap();
     assert_eq!(image_mime(&png).unwrap(), "image/png");
+    assert!(image_mime(b"BM\x00\x00\x00\x00\x00\x00\x00\x00").is_err());
     assert!(image_mime(b"not an image").is_err());
 }
 

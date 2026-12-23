@@ -40,10 +40,8 @@ fn short_circuited_round_stalls_progress_without_advancing_failure_streak() {
         RoundSignals {
             raw_progress: RoundProgress::Neutral,
             short_circuited: true,
-            narration_warning: None,
             round_succeeded: false,
             tool_calls: &[],
-            repeat_streak: None,
             form_kinds: &[],
             execution_failed: false,
             edit_failed: false,
@@ -65,8 +63,8 @@ fn short_circuited_round_stalls_progress_without_advancing_failure_streak() {
     );
     assert_eq!(eval.effective_progress, RoundProgress::Stalled);
     assert!(eval.tool_round_failed);
-    assert!(eval.hard_stop.is_none());
     assert!(eval.advisories.is_empty());
+    assert!(repeated_call_hard_stop(true, None).is_none());
 }
 
 #[test]
@@ -107,10 +105,8 @@ fn contract_failure_threshold_emits_failure_escalation_and_short_circuit_stop_bl
         RoundSignals {
             raw_progress: RoundProgress::Neutral,
             short_circuited: true,
-            narration_warning: Some("Narration warning".into()),
             round_succeeded: false,
             tool_calls: &[],
-            repeat_streak: Some(&streak),
             form_kinds: &form_kinds,
             execution_failed: false,
             edit_failed: false,
@@ -130,9 +126,9 @@ fn contract_failure_threshold_emits_failure_escalation_and_short_circuit_stop_bl
         &mut reliability,
         &mut gradient,
     );
-    let stop = eval.hard_stop.expect("expected repeated-call hard stop");
+    let stop =
+        repeated_call_hard_stop(true, Some(&streak)).expect("expected repeated-call hard stop");
     assert_eq!(stop.outcome, TurnOutcome::Blocked);
     assert_eq!(stop.event_kind, "repeated_call_stop");
     assert!(eval.advisories.iter().any(|(p, _)| *p == Priority::Failure));
-    assert!(eval.advisories.iter().any(|(p, _)| *p == Priority::Loop));
 }

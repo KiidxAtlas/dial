@@ -56,7 +56,10 @@ function openProjectFile(href: string, source?: HTMLElement) {
   if (!root) return;
   try {
     const file = projectFileLink(root, href);
-    if (!file) return;
+    if (!file) {
+      if (/^file:/i.test(href)) showToast(`Outside the project folder: ${href}`);
+      return;
+    }
     if (IMAGE_EXT.test(file.path)) viewImage(file.path);
     else showFile(file.path, file.lines, source);
   } catch {

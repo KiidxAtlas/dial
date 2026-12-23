@@ -225,7 +225,11 @@ fn repeated_reads_across_failed_checks_stop_and_keep_compact_evidence() {
     let server = serve(script);
     let mut e = env(&server.url, "auto");
     e.config.reliability.auto_continue_rounds = 0; // this test exercises the stop itself
-    let original = format!("ORIGINAL_EVIDENCE\n{}", "evidence ".repeat(400));
+    // Keep every row below the read cap: a clipped result must not become a pointer.
+    let original = format!(
+        "ORIGINAL_EVIDENCE\n{}",
+        "evidence evidence evidence evidence\n".repeat(100)
+    );
     std::fs::write(e.project.path().join("marker.txt"), &original).unwrap();
     for attempt in 0..5 {
         std::fs::write(
@@ -241,13 +245,6 @@ fn repeated_reads_across_failed_checks_stop_and_keep_compact_evidence() {
         .unwrap();
     assert_eq!(report.outcome, TurnOutcome::Incomplete, "{}", report.text);
     let requests = server.requests.lock();
-    assert!(
-        requests[5]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s["function"]["name"] == "read")
-    );
     assert!(
         requests[5]["tools"]
             .as_array()

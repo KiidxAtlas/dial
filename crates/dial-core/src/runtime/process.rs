@@ -367,11 +367,28 @@ pub fn run_with_policy(
     )
 }
 
+/// Waits between polls of a quiet child: short at first, so a command that finishes in a few
+/// milliseconds is not held for a full interval, then doubling to the ceiling for long ones.
+const MIN_IDLE_POLL: Duration = Duration::from_micros(250);
+const MAX_IDLE_POLL: Duration = Duration::from_millis(5);
+
 pub fn run_with_control(
+    command: Command,
+    stdin: Option<Vec<u8>>,
+    policy: Policy,
+    cancelled: &dyn Fn() -> bool,
+    on_chunk: &mut dyn FnMut(Stream, &[u8]),
+) -> Result<Finished, String> {
+    run_observed(command, stdin, policy, cancelled, &mut |_| {}, on_chunk)
+}
+
+/// [`run_with_control`] that also reports the process id once the command has started.
+pub fn run_observed(
     mut command: Command,
     stdin: Option<Vec<u8>>,
     policy: Policy,
     cancelled: &dyn Fn() -> bool,
+    on_start: &mut dyn FnMut(u32),
     on_chunk: &mut dyn FnMut(Stream, &[u8]),
 ) -> Result<Finished, String> {
     let mut result = Finished {
@@ -428,6 +445,7 @@ pub fn run_with_control(
         reaped: false,
     };
     result.started = true;
+    on_start(owner.child.id());
     let mut out = owner.child.stdout.take();
     let mut err = owner.child.stderr.take();
     let setup = (|| -> io::Result<Option<Input>> {
@@ -457,6 +475,7 @@ pub fn run_with_control(
     let mut exited_at = None;
     let mut buffer = [0u8; 16 * 1024];
     let mut failed_at: Option<Instant> = None;
+    let mut idle = MIN_IDLE_POLL;
     loop {
         let mut progress = false;
         for stream in [Stream::Stdout, Stream::Stderr] {
@@ -606,8 +625,11 @@ pub fn run_with_control(
                 break;
             }
         }
-        if !progress {
-            std::thread::sleep(Duration::from_millis(5));
+        if progress {
+            idle = MIN_IDLE_POLL;
+        } else {
+            std::thread::sleep(idle);
+            idle = (idle * 2).min(MAX_IDLE_POLL);
         }
     }
     result.output_incomplete = out.is_some() || err.is_some();

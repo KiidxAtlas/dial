@@ -2,24 +2,17 @@
 //! alternate screen while open, and talk to the controller only through [`OverlayEvent`]: an overlay
 //! never reads or writes configuration itself. The controller validates, persists and applies a
 //! change, then reports back so the overlay can show the real outcome (including errors).
-pub mod compute;
+mod admin;
+use admin::headers;
+pub use admin::{compute, image_settings, improve, providers, settings};
 pub mod extensions;
 pub mod git;
-mod headers;
 pub mod history_search;
-pub mod image_settings;
-pub mod improve;
 pub mod inbox;
 pub mod jobs;
-mod model_download;
-pub mod model_settings;
-pub mod models;
-pub mod palette;
-pub mod panel_keys;
-pub mod path_browser;
+mod models_ui;
+pub use models_ui::{model_settings, models, palette, panel_keys, path_browser};
 pub mod peers;
-pub mod providers;
-pub mod settings;
 pub mod shortcuts;
 pub mod stats;
 pub mod subagent_viewer;

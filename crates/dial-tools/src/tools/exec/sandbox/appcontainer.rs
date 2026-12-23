@@ -142,7 +142,7 @@ pub(super) use imp::{command, launcher_main};
 mod imp {
     use super::{LAUNCH_ARG, Launch, NETWORK_ARG, Plan, capabilities, parse, profile_name};
     use crate::tools::exec::sandbox::low_integrity::{
-        Attribute, CHILD_PROCESS_RESTRICTED, environment, spawn, wide,
+        Attribute, CHILD_PROCESS_RESTRICTED, environment, powershell, spawn, wide,
     };
     use crate::tools::exec::sandbox::{
         Policy, Sandbox, expressible, git_metadata, resolve, run_probe_command,
@@ -642,15 +642,6 @@ mod imp {
                 126
             }
         }
-    }
-
-    fn powershell() -> Result<PathBuf, String> {
-        let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is unavailable")?;
-        Ok(Path::new(&root)
-            .join("System32")
-            .join("WindowsPowerShell")
-            .join("v1.0")
-            .join("powershell.exe"))
     }
 
     const SECRET: &str = "dial-appcontainer-probe-secret";

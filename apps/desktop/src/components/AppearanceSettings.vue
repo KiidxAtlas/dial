@@ -145,7 +145,7 @@ const current = computed(() => PALETTES.find((p) => p.id === appearance.palette)
 }
 /* The Graphite page, outline and accent of each theme (styles.css). */
 .half.light {
-  background: #f3f3f1;
+  background: #f6f6f4;
   --line: rgb(22 22 22 / 14%);
   --dot: #7b5400;
 }

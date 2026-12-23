@@ -210,32 +210,6 @@ pub(crate) fn is_past_tense_first_word(token: &str) -> bool {
     false
 }
 
-/// Replace a present-tense first word with its past form, keeping the rest of the summary.
-pub(crate) fn repair_summary_tense(summary: &str) -> String {
-    let trimmed = summary.trim();
-    let end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
-    match present_to_past(&trimmed[..end]) {
-        Some(past) => format!("{past}{}", &trimmed[end..]),
-        None => trimmed.to_owned(),
-    }
-}
-
-/// Validate a standalone summary: non-empty, past-tense first word, type not repeated.
-pub(crate) fn validate_summary_quality(
-    summary: &str,
-    commit_type: &str,
-    stat: &str,
-) -> ValidationReport {
-    let trimmed = summary.trim();
-    let mut report = ValidationReport::default();
-    if trimmed.is_empty() {
-        report.error("empty_summary", "summary is empty".to_owned());
-        return report;
-    }
-    report.extend(validate_summary_content(trimmed, commit_type, stat));
-    report
-}
-
 fn validate_summary_content(summary: &str, commit_type: &str, stat: &str) -> ValidationReport {
     let mut report = ValidationReport::default();
     let first = first_word(summary);

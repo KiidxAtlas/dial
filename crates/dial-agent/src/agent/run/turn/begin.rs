@@ -81,9 +81,9 @@ impl Agent<'_> {
                 &running_jobs,
                 has_watches,
             ) {
-                if self.last_jobs_notice.as_deref() != Some(jobs_summary.as_str()) {
+                if self.background.last_notice.as_deref() != Some(jobs_summary.as_str()) {
                     ui.notice(&jobs_summary);
-                    self.last_jobs_notice = Some(jobs_summary);
+                    self.background.last_notice = Some(jobs_summary);
                     let control = self.session.control_state();
                     let request = control["current_instruction"].as_str().unwrap_or_default();
                     if let Some(note) = crate::agent::window::workspace_state::relevant_jobs_notice(
@@ -95,7 +95,7 @@ impl Agent<'_> {
                     }
                 }
             } else {
-                self.last_jobs_notice = None;
+                self.background.last_notice = None;
             }
             let selection = self.auth_config.selection();
             let thinking = turn
@@ -181,8 +181,15 @@ impl Agent<'_> {
                 schemas,
             )?;
         }
+        if self.grant.is_some() && self.apply_worker_settings(backend, ui) {
+            turn.max_tokens = backend.output_budget(turn.harness.max_tokens);
+            turn.recovering_output = false;
+        }
         // After steering, whose reset would drop these one-shot notes.
-        turn.final_step = !self.hermetic && turn.budget.on_last_step();
+        // A worker's last request is always its report, even when it is the only one.
+        turn.final_step = !self.hermetic
+            && (turn.budget.on_last_step()
+                || (self.grant.is_some() && !turn.budget.has_remaining()));
         if turn.final_step {
             turn.notices.push_protocol("<dial-notice kind=\"step_limit\">\nThis is the final request of this turn, so tools would not run. Reply with what was done and its evidence, what remains unverified or unfinished, and the exact next step.\n</dial-notice>");
         } else if !turn.wrap_up_noted

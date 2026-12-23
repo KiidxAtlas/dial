@@ -35,3 +35,26 @@ fn learn_plugin_probe_detects_plugin_in_directory() {
         Some(bin.to_string_lossy().as_ref())
     );
 }
+
+#[test]
+fn resolve_never_leaks_host_capabilities_into_non_host_scopes() {
+    use dial_protocol::{EnvironmentScope, ModelCapabilities};
+    let host = resolve(EnvironmentScope::Host, None, Default::default());
+    assert!(host.platform.is_some());
+
+    for scope in [
+        EnvironmentScope::Sandbox,
+        EnvironmentScope::Container,
+        EnvironmentScope::Remote,
+        EnvironmentScope::GuestVm,
+        EnvironmentScope::Worker,
+    ] {
+        let model = ModelCapabilities::default();
+        let resolved = resolve(scope, Some(model), Default::default());
+        assert_eq!(resolved.scope, scope);
+        assert!(resolved.platform.is_none(), "{scope:?} leaked host probe");
+        assert!(resolved.runtimes.is_empty());
+        let resolved_model = resolved.model.unwrap();
+        assert_eq!(resolved_model.supports_tools, CapabilityState::Unknown);
+    }
+}

@@ -396,10 +396,8 @@ fn forward(
             if let Some(j) = job().current.as_mut().filter(|j| j.view.id == id) {
                 j.view.log.push_str(&text);
                 if j.view.log.len() > JOB_LOG_LIMIT + JOB_LOG_SLACK {
-                    let mut cut = j.view.log.len().saturating_sub(JOB_LOG_LIMIT);
-                    while !j.view.log.is_char_boundary(cut) {
-                        cut += 1;
-                    }
+                    let keep = dial_core::text::tail_bytes(&j.view.log, JOB_LOG_LIMIT).len();
+                    let cut = j.view.log.len() - keep;
                     j.view.log.drain(..cut);
                 }
             }

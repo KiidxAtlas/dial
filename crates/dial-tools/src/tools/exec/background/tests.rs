@@ -98,7 +98,7 @@ fn controller_wait_skips_progress_timeout_but_still_collects_exit() {
 fn plain_wait_previews_progress_then_collects_the_same_job_at_exit() {
     let (_dir, ws) = open_workspace();
     let tool = tool();
-    assert!(!start(&tool, &ws, "build", "echo compiling; sleep 6; echo built").is_error);
+    assert!(!start(&tool, &ws, "build", "echo compiling; sleep 4; echo built").is_error);
     let events = Mutex::new(Vec::new());
     let preview = tool.call_streaming(
         &ToolContext {
@@ -134,6 +134,25 @@ fn plain_wait_previews_progress_then_collects_the_same_job_at_exit() {
 }
 
 #[test]
+fn a_failure_written_to_a_redirect_target_is_announced_while_the_job_runs() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    let command = "echo 'test a ... FAILED' > run.log; sleep 30";
+    assert!(!start(&tool, &ws, "build", command).is_error);
+    let end = Instant::now() + Duration::from_secs(10);
+    while !tool.has_job_event() {
+        assert!(Instant::now() < end, "no failure wake");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let failures = tool.take_live_job_failures();
+    assert!(
+        matches!(&failures[..], [(name, line)] if name == "build" && line.starts_with("test a ... FAILED (in ")),
+        "{failures:?}"
+    );
+    assert!(!bg(&tool, &ws, json!({"action":"kill","name":"build"})).is_error);
+}
+
+#[test]
 fn worker_wake_probe_preserves_explicit_job_diagnostic_and_output() {
     let (_dir, ws) = open_workspace();
     let tool = tool();
@@ -155,6 +174,71 @@ fn worker_wake_probe_preserves_explicit_job_diagnostic_and_output() {
             .contains("error: build failed")
     );
     assert!(!bg(&tool, &ws, json!({"action":"kill","name":"build"})).is_error);
+}
+
+#[test]
+fn wait_hints_are_not_failures_and_leave_the_pipe_output_unread() {
+    let (_dir, ws) = open_workspace();
+    let ws = ws.with_shell_backend(crate::config::types::ShellBackend::System);
+    let tool = tool();
+    for (name, message, expected) in [
+        ("prompt", "Continue? [Y/n]", "Possible input prompt"),
+        (
+            "lock",
+            "Blocking waiting for file lock on artifact directory",
+            "Possible build lock",
+        ),
+    ] {
+        let started = bg(
+            &tool,
+            &ws,
+            json!({
+                "action":"start", "name":name, "stdin":true,
+                "command":format!("printf '{message}'; read -r release")
+            }),
+        );
+        assert!(!started.is_error, "{}", started.text);
+        let hint = bg(&tool, &ws, json!({"action":"wait", "name":name}));
+        assert!(
+            !hint.is_error && hint.text.contains(expected),
+            "{}",
+            hint.text
+        );
+        assert!(!hint.execution.observation.unwrap().satisfied);
+        assert!(tool.take_live_job_failures().is_empty());
+        let again = bg(
+            &tool,
+            &ws,
+            json!({"action":"wait", "name":name, "timeout":1}),
+        );
+        assert!(
+            again.text.starts_with("not ready: timed out"),
+            "{}",
+            again.text
+        );
+        let out = bg(&tool, &ws, json!({"action":"output", "name":name}));
+        assert!(out.text.contains(message), "{}", out.text);
+        assert!(!bg(&tool, &ws, json!({"action":"kill", "name":name})).is_error);
+    }
+}
+
+#[test]
+fn pipe_scan_keeps_partial_diagnostics_but_ignores_stale_prompts() {
+    let ring = Mutex::new(Ring::new(128));
+    let mut scan = ReadinessScan::default();
+    lock(&ring).push(b"Continue? [y/n]\ncompiling\nerr");
+    assert_eq!(
+        find_match(&ring, false, &FAILURE_LINE, &mut scan).unwrap(),
+        None
+    );
+    assert_eq!(scan.wait_hint(&ring, true), None);
+    lock(&ring).push(b"or: missing target");
+    assert_eq!(
+        find_match(&ring, false, &FAILURE_LINE, &mut scan)
+            .unwrap()
+            .as_deref(),
+        Some("error: missing target")
+    );
 }
 
 #[test]
@@ -190,7 +274,7 @@ fn plain_wait_returns_on_the_first_failure_line_while_the_job_runs() {
 }
 
 #[test]
-fn until_exit_wait_ignores_early_failure_without_ignoring_timeout() {
+fn until_exit_wait_reports_one_early_failure_then_waits_for_the_exit() {
     let (_dir, ws) = open_workspace();
     let ws = ws.with_shell_backend(crate::config::types::ShellBackend::System);
     let tool = tool();
@@ -210,6 +294,19 @@ fn until_exit_wait_ignores_early_failure_without_ignoring_timeout() {
     );
     assert!(seen.execution.observation.as_ref().unwrap().satisfied);
 
+    // `until` showed the line only as a match, so the first exit wait still returns with it.
+    let warned = bg(
+        &tool,
+        &ws,
+        json!({"action":"wait", "name":"gated", "until_exit":true, "timeout":5}),
+    );
+    assert!(
+        warned.text.starts_with("failure line: gated"),
+        "{}",
+        warned.text
+    );
+    assert!(!warned.execution.observation.as_ref().unwrap().satisfied);
+
     let bounded = bg(
         &tool,
         &ws,
@@ -221,7 +318,6 @@ fn until_exit_wait_ignores_early_failure_without_ignoring_timeout() {
         bounded.text
     );
     assert!(!bounded.execution.observation.as_ref().unwrap().satisfied);
-    assert!(bounded.text.contains("gated fixture"));
     let closed = bg(&tool, &ws, json!({"action":"close_stdin", "name":"gated"}));
     assert!(!closed.is_error, "{}", closed.text);
 
@@ -233,6 +329,296 @@ fn until_exit_wait_ignores_early_failure_without_ignoring_timeout() {
     assert!(done.execution.observation.as_ref().unwrap().satisfied);
     assert_eq!(done.execution.process.as_ref().unwrap().exit_code, Some(3));
     assert!(done.text.contains("gated fixture") && done.text.contains("final summary"));
+}
+
+#[test]
+fn until_exit_returns_once_when_a_failure_appears_during_the_wait() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    let failure = "✖ chromium: pending batch (10060.5ms)";
+    for (name, target) in [("piped", ""), ("redirected", " > suite.log")] {
+        let script = format!(
+            "{{ sleep 1; echo '{failure}'; sleep 5; echo '✖ second (5ms)'; sleep 30; }}{target}"
+        );
+        assert!(!start(&tool, &ws, name, &script).is_error);
+        let began = Instant::now();
+        let wait = |timeout: u64| json!({"action":"wait", "name":name, "until_exit":true, "timeout":timeout});
+        let warned = bg(&tool, &ws, wait(20));
+        assert!(began.elapsed() < Duration::from_secs(15), "{name}");
+        assert!(
+            warned.text.starts_with("failure line:") && warned.text.contains(failure),
+            "{name}: {}",
+            warned.text
+        );
+        // The second failure lands during this wait and does not end it.
+        let blocked = bg(&tool, &ws, wait(4));
+        assert!(
+            blocked.text.starts_with("not ready: timed out"),
+            "{name}: {}",
+            blocked.text
+        );
+        assert!(!bg(&tool, &ws, json!({"action":"kill", "name":name})).is_error);
+    }
+}
+
+#[test]
+fn until_exit_after_a_reported_failure_returns_once_before_blocking() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    let script = "echo 'test bad_case ... FAILED'; sleep 30";
+    for (name, wake) in [("by_wait", false), ("by_wake", true)] {
+        assert!(!start(&tool, &ws, name, script).is_error);
+        if wake {
+            // `has_job_event` alone can be the previous case's kill notice.
+            let end = Instant::now() + Duration::from_secs(5);
+            while tool.take_live_job_failures().is_empty() {
+                assert!(Instant::now() < end, "no failure wake");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        } else {
+            let first = bg(&tool, &ws, json!({"action":"wait", "name":name}));
+            assert!(first.text.starts_with("failure line:"), "{}", first.text);
+        }
+        let wait = json!({"action":"wait", "name":name, "until_exit":true, "timeout":2});
+        let reminded = bg(&tool, &ws, wait.clone());
+        assert!(
+            !reminded.is_error
+                && reminded.text.contains("already reported a failure")
+                && reminded.text.contains("> test bad_case ... FAILED"),
+            "{name}: {}",
+            reminded.text
+        );
+        assert!(!reminded.execution.observation.as_ref().unwrap().satisfied);
+        // Asking again is deliberate: the job's exit is waited for.
+        let blocked = bg(&tool, &ws, wait);
+        assert!(
+            blocked.text.starts_with("not ready: timed out"),
+            "{name}: {}",
+            blocked.text
+        );
+        assert!(!bg(&tool, &ws, json!({"action":"kill", "name":name})).is_error);
+    }
+}
+
+/// Waits until the job `name` has started `program`, so idle reports can name it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn await_child(tool: &Background, name: &str, program: &str) {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let pid = tool
+            .table()
+            .procs
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap()
+            .pid;
+        let usage = crate::platform::tree_usage::tree_usage(pid);
+        if usage.is_some_and(|usage| usage.processes.iter().any(|(_, seen)| seen == program)) {
+            return;
+        }
+        assert!(Instant::now() < end, "{name}: {program} did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Shortens the idle thresholds of the running job `name`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn hasten_idle(tool: &Background, name: &str) {
+    let mut table = tool.table();
+    let proc = table.procs.iter_mut().find(|p| p.name == name).unwrap();
+    proc.idle.report_after = Duration::from_millis(500);
+    proc.idle.sample_every = Duration::from_millis(200);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn every_wait_on_a_deadlocked_job_ends_with_a_stall_report_but_a_busy_one_does_not() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    for (name, script, selector, stalls) in [
+        (
+            "exit",
+            "echo begun; sleep 60; :",
+            json!({"until_exit":true}),
+            true,
+        ),
+        (
+            "pattern",
+            "echo begun; sleep 60; :",
+            json!({"until":"never"}),
+            true,
+        ),
+        (
+            "busy",
+            "while :; do :; done",
+            json!({"until_exit":true}),
+            false,
+        ),
+    ] {
+        assert!(!start(&tool, &ws, name, script).is_error);
+        if stalls {
+            await_child(&tool, name, "sleep");
+        }
+        hasten_idle(&tool, name);
+        let mut args = json!({"action":"wait", "name":name, "timeout":if stalls {20} else {3}});
+        args.as_object_mut()
+            .unwrap()
+            .extend(selector.as_object().unwrap().clone());
+        let out = bg(&tool, &ws, args);
+        assert_eq!(
+            out.text.starts_with("possible stall:"),
+            stalls,
+            "{name}: {}",
+            out.text
+        );
+        assert!(!out.is_error && !out.execution.observation.as_ref().unwrap().satisfied);
+        if stalls {
+            assert!(
+                out.text.contains("sleep") && out.text.contains("begun"),
+                "{}",
+                out.text
+            );
+        }
+        // Only reported: the job itself is left alone.
+        assert!(tool.has_live_work());
+        // The waiter was told, so a started job is not announced again.
+        assert!(tool.take_live_job_stalls().is_empty());
+        assert!(!bg(&tool, &ws, json!({"action":"kill", "name":name})).is_error);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn an_idle_command_that_moved_to_the_background_wakes_the_controller_once() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    assert!(!start(&tool, &ws, "moved", "sleep 60; :").is_error);
+    await_child(&tool, "moved", "sleep");
+    hasten_idle(&tool, "moved");
+    tool.table().procs[0].adopted = true;
+    let _ = tool.drain_notifications();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !tool.has_job_event() {
+        assert!(Instant::now() < end, "no stall wake");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let stalls = tool.take_live_job_stalls();
+    assert!(
+        matches!(stalls.as_slice(), [(name, seen)] if name == "moved" && seen.contains("sleep")),
+        "{stalls:?}"
+    );
+    assert!(!tool.has_job_event() && tool.take_live_job_stalls().is_empty());
+    assert!(!bg(&tool, &ws, json!({"action":"kill", "name":"moved"})).is_error);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn idle_started_and_interactive_jobs_are_announced_once_but_servers_are_not() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    let server = "exec python3 -c 'import socket,time; s=socket.socket(); s.bind((\"127.0.0.1\",0)); s.listen(); time.sleep(60)'";
+    for (name, args, told) in [
+        ("started", json!({"command":"sleep 60; :"}), Some("sleep")),
+        (
+            "stdin",
+            json!({"command":"cat; :", "stdin":true}),
+            Some("accepts input"),
+        ),
+        (
+            "terminal",
+            json!({"command":"cat; :", "pty":true}),
+            Some("accepts input"),
+        ),
+        ("server", json!({"command":server}), None),
+    ] {
+        let mut call = json!({"action":"start", "name":name});
+        call.as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        let out = bg(&tool, &ws, call);
+        assert!(!out.is_error, "{name}: {}", out.text);
+        if told == Some("sleep") {
+            await_child(&tool, name, "sleep");
+        }
+        hasten_idle(&tool, name);
+        let _ = tool.drain_notifications();
+        let end = Instant::now() + Duration::from_secs(20);
+        while !tool.has_job_event() {
+            assert!(Instant::now() < end, "{name}: no stall event");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let stalls = tool.take_live_job_stalls();
+        match told {
+            Some(text) => assert!(
+                matches!(stalls.as_slice(), [(job, seen)] if job == name && seen.contains(text)),
+                "{name}: {stalls:?}"
+            ),
+            None => assert!(stalls.is_empty(), "{stalls:?}"),
+        }
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(!tool.has_job_event(), "{name}: announced again");
+        assert!(!bg(&tool, &ws, json!({"action":"kill", "name":name})).is_error);
+        let _ = tool.drain_notifications();
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_stuck_eval_cell_is_noticed_through_its_kernel() {
+    let tool = tool();
+    let mut kernel = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let name = tool
+        .table()
+        .adopt_cell(CellJob {
+            command: "eval cell".into(),
+            network: false,
+            kernel_pid: kernel.id(),
+            work: Box::new(|cancel| {
+                while !cancel.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                String::new()
+            }),
+        })
+        .unwrap();
+    hasten_idle(&tool, &name);
+    let _ = tool.drain_notifications();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !tool.has_job_event() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let stalls = tool.take_live_job_stalls();
+    kernel.kill().unwrap();
+    kernel.wait().unwrap();
+    assert!(
+        matches!(stalls.as_slice(), [(job, seen)] if *job == name && seen.contains("sleep")),
+        "{stalls:?}"
+    );
+}
+
+#[test]
+fn a_masked_pipeline_status_is_explained_with_the_completion() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    assert!(!start(&tool, &ws, "masked", "cargo test --no-such-flag 2>&1 | cat").is_error);
+    let out = bg(
+        &tool,
+        &ws,
+        json!({"action":"wait", "name":"masked", "timeout":20, "until_exit":true}),
+    );
+    assert!(
+        out.text.starts_with("ready: masked exited (exit code 0)"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.text.contains("not that of `cargo test --no-such-flag"),
+        "{}",
+        out.text
+    );
 }
 
 #[test]
@@ -262,6 +648,9 @@ fn failure_lines_cover_common_runners_without_matching_ordinary_output() {
         "bind: address already in use",
         "Segmentation fault (core dumped)",
         "1 failed, 37 passed in 2.31s",
+        "✖ chromium: pending batch replacement (10060.548334ms)",
+        "  ✖ nested test (0.4ms)",
+        "not ok 3 - handles input",
     ] {
         assert!(FAILURE_LINE.is_match(line), "{line}");
     }
@@ -276,6 +665,10 @@ fn failure_lines_cover_common_runners_without_matching_ordinary_output() {
         "test runtime::panic::expected ... ok",
         "warning: error handling is deprecated",
         "Press Enter to continue",
+        "✔ passes (1.2ms)",
+        "✖ 12 problems (0 errors, 12 warnings)",
+        "ok 3 - handles input",
+        "not ok 4 - later # TODO unfinished",
     ] {
         assert!(!FAILURE_LINE.is_match(line), "{line}");
     }
@@ -665,6 +1058,49 @@ fn pty_background_jobs_apply_workspace_resource_limits() {
     );
 }
 
+#[test]
+fn job_cards_say_what_the_job_runs() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    let card = |args: Value| {
+        let view = tool.render_call(&args);
+        (view.label, view.target)
+    };
+    let owned = |label: &str, target: &str| (label.to_owned(), target.to_owned());
+    assert_eq!(
+        card(json!({"action": "wait", "name": "bg1"})),
+        owned("Wait for", "bg1"),
+        "an unknown job keeps its id"
+    );
+    let started = start(&tool, &ws, "tests", "sleep 30 &&\n  echo done");
+    assert!(!started.is_error, "{}", started.text);
+    for (args, label) in [
+        (json!({"action": "wait", "name": "tests"}), "Wait for"),
+        (json!({"action": "wait"}), "Wait for"),
+        (json!({"action": "output", "name": "tests"}), "Check"),
+        (json!({"action": "kill", "job": "tests"}), "Stop"),
+    ] {
+        assert_eq!(
+            card(args),
+            owned(label, "tests · sleep 30 && echo done"),
+            "{label}"
+        );
+    }
+    assert_eq!(
+        card(json!({"action": "wait", "name": "tests", "persist": true})),
+        owned("Wait for", "tests"),
+        "a durable job of the same name may run something else"
+    );
+    assert_eq!(
+        card(json!({"action": "kill", "all": true})),
+        owned("Stop", "all jobs")
+    );
+    assert_eq!(
+        card(json!({"action": "list"})),
+        owned("List", "background jobs")
+    );
+}
+
 fn start(tool: &Background, ws: &Workspace, name: &str, command: &str) -> ToolOutput {
     bg(
         tool,
@@ -864,6 +1300,10 @@ fn failed_completion_wait_keeps_the_diagnostic_and_saved_log() {
             Some(101)
         );
         assert_eq!(wait.data.as_ref().unwrap()["process"]["exit_code"], 101);
+        let index = &wait.data.as_ref().unwrap()["output_index"];
+        assert_eq!(index["signals"]["compiler_error"]["lines"], json!([1]));
+        assert_eq!(index["scanned_lines"], repeats + 3);
+        assert_eq!(index["partial"], false);
         let integrity = wait.execution.output.as_ref().unwrap();
         assert_eq!(integrity.capture, Completeness::Complete);
         assert_eq!(integrity.retention, Completeness::Complete);
@@ -1338,8 +1778,14 @@ fn a_finished_name_can_be_reused_and_old_entries_are_pruned() {
     let (_dir, ws) = open_workspace();
     let tool = tool();
     let mut old_cursor = None;
+    let mut previous = None;
     for round in 1..=2 {
-        start(&tool, &ws, "job", &format!("echo round {round}"));
+        let started = start(&tool, &ws, "job", &format!("echo round {round}"));
+        let id = started.data.as_ref().unwrap()["execution_id"]
+            .as_str()
+            .unwrap();
+        assert_ne!(previous.as_deref(), Some(id));
+        previous = Some(id.to_owned());
         if let Some(cursor) = old_cursor.take() {
             let stale = bg(
                 &tool,
@@ -1374,6 +1820,8 @@ fn a_finished_name_can_be_reused_and_old_entries_are_pruned() {
             "{}",
             output.text
         );
+        assert_eq!(wait.data.as_ref().unwrap()["execution_id"], id);
+        assert_eq!(output.data.as_ref().unwrap()["execution_id"], id);
         old_cursor = Some(
             output.data.unwrap()["next_cursor"]
                 .as_str()
@@ -1650,7 +2098,8 @@ fn kill_drains_final_output_before_one_completion_notification() {
             .iter()
             .any(|event| event.kind == "background_output" && event.text.contains("ready"))
     );
-    assert_eq!(events.last().unwrap().kind, "complete");
+    // Not "complete": a requested stop must not resume an idle session.
+    assert_eq!(events.last().unwrap().kind, "stopped");
     assert!(tool.drain_notifications().is_empty());
 }
 
@@ -1746,7 +2195,15 @@ fn bash_adopted_job_is_awaited_until_it_is_killed() {
     assert!(out.execution.process.is_none());
     let observed = bg(&tool, &ws, json!({"action":"output", "name":name}));
     assert_eq!(observed.execution.shell_launch.as_ref(), Some(&launch));
+    let id = out.data.as_ref().unwrap()["execution_id"].as_str().unwrap();
+    assert_eq!(observed.data.as_ref().unwrap()["execution_id"], id);
     let _ = bg(&tool, &ws, json!({"action": "kill", "name": name}));
+    let finished = bg(
+        &tool,
+        &ws,
+        json!({"action":"wait", "name":name, "timeout":5}),
+    );
+    assert_eq!(finished.data.as_ref().unwrap()["execution_id"], id);
     assert!(tool.awaited_work().is_empty());
 }
 
@@ -1796,6 +2253,12 @@ fn steering_ends_a_wait_cleanly_and_a_hard_interrupt_still_aborts_it() {
         (aborted.execution.status, aborted.execution.effects),
         (Some(crate::tools::ToolStatus::Aborted), Effects::None)
     );
+    let diagnostic = aborted.execution.diagnostic.unwrap();
+    assert_eq!(
+        diagnostic.code,
+        crate::runtime::execution::DiagnosticCode::Cancelled
+    );
+    assert_eq!(diagnostic.source.as_deref(), Some("bg"));
     let _ = bg(&tool, &ws, json!({"action": "kill", "name": "svc"}));
 }
 
@@ -1856,7 +2319,7 @@ fn escaped_writer_is_drained_bounded_and_kill_yields_one_incomplete_artifact() {
         completions.extend(
             tool.drain_notifications()
                 .into_iter()
-                .filter(|event| event.kind == "complete"),
+                .filter(|event| event.kind == "stopped"),
         );
         if !completions.is_empty() {
             break;
@@ -1867,7 +2330,7 @@ fn escaped_writer_is_drained_bounded_and_kill_yields_one_incomplete_artifact() {
     assert!(
         tool.drain_notifications()
             .iter()
-            .all(|event| event.kind != "complete"),
+            .all(|event| !matches!(event.kind.as_str(), "complete" | "stopped")),
         "completion must be delivered once"
     );
     assert_eq!(completions.len(), 1);
@@ -2329,6 +2792,7 @@ fn adopted_cells_do_not_invent_shell_attachments() {
         .adopt_cell(CellJob {
             command: "cell".into(),
             network: false,
+            kernel_pid: 0,
             work: Box::new(|_| "cell output".into()),
         })
         .unwrap();
@@ -2474,4 +2938,100 @@ fn name_defaults_to_the_only_running_job_and_otherwise_lists_choices() {
         ambiguous.text
     );
     assert!(!bg(&tool, &ws, json!({"action":"kill", "all":true})).is_error);
+}
+
+#[test]
+fn a_queued_build_launches_on_release_and_a_killed_one_never_launches() {
+    use crate::tools::exec::schedule::Ticket;
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, ws) = open_workspace();
+    let tool = tool();
+    // A stand-in: a real Cargo would search the parent directories for a manifest to build.
+    let cargo = dir.path().join("cargo");
+    fs::write(&cargo, "#!/bin/sh\necho ran >> \"launched-$1\"\n").unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let holder = Ticket::reserve(&ws, dir.path(), "./cargo build").unwrap();
+    let queued = start(&tool, &ws, "next", "./cargo build");
+    assert!(queued.text.starts_with("queued next"), "{}", queued.text);
+    let killed = start(&tool, &ws, "dropped", "./cargo check");
+    assert!(killed.text.starts_with("queued dropped"), "{}", killed.text);
+    let list = bg(&tool, &ws, json!({"action":"list"}));
+    assert!(
+        list.text.contains("[queued for shared build resource]"),
+        "{}",
+        list.text
+    );
+    assert!(!list.text.contains("pid 0"), "{}", list.text);
+    assert!(queued.data.as_ref().unwrap()["job"]["pid"].is_null());
+    assert!(!bg(&tool, &ws, json!({"action":"kill","name":"dropped"})).is_error);
+    let stopped = bg(
+        &tool,
+        &ws,
+        json!({"action":"wait","name":"dropped","until_exit":true,"timeout":5}),
+    );
+    assert!(
+        stopped.text.contains("stopped before launch"),
+        "{}",
+        stopped.text
+    );
+    assert!(!dir.path().join("launched-build").exists());
+    drop(holder);
+    let ran = bg(
+        &tool,
+        &ws,
+        json!({"action":"wait","name":"next","until_exit":true,"timeout":30}),
+    );
+    assert!(ran.text.starts_with("ready: next"), "{}", ran.text);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("launched-build")).unwrap(),
+        "ran\n"
+    );
+    assert!(!dir.path().join("launched-check").exists());
+    // The finished job gives its lane up.
+    assert!(
+        Ticket::reserve(&ws, dir.path(), "./cargo build")
+            .unwrap()
+            .ready()
+    );
+}
+
+#[test]
+fn an_unnamed_controller_wait_anchors_to_a_job_that_ends_by_itself() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    let open = bg(
+        &tool,
+        &ws,
+        json!({"action":"start","name":"prompt","command":"read line","stdin":true}),
+    );
+    assert!(!open.is_error, "{}", open.text);
+    assert!(!start(&tool, &ws, "finite", "sleep 0.3").is_error);
+    assert!(!start(&tool, &ws, "later", "sleep 30").is_error);
+    let wait = json!({"action":"wait","timeout":10});
+    // Without a controller to yield for siblings, the choice stays explicit.
+    assert!(bg(&tool, &ws, wait.clone()).is_error);
+    use crate::tools::exec::signals;
+    let out = signals::scope(&signals::CallSignals::cooperative_wait(), || {
+        bg(&tool, &ws, wait)
+    });
+    assert!(out.text.starts_with("ready: finite"), "{}", out.text);
+    assert!(!bg(&tool, &ws, json!({"action":"kill","all":true})).is_error);
+}
+
+#[test]
+fn a_missing_job_says_ordinary_jobs_do_not_survive_a_restart() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    for action in ["output", "resize"] {
+        let out = bg(
+            &tool,
+            &ws,
+            json!({"action":action, "name":"bg1", "rows":24, "cols":80}),
+        );
+        assert!(
+            out.is_error && out.text.contains("do not survive a Dial restart"),
+            "{action}: {}",
+            out.text
+        );
+    }
 }

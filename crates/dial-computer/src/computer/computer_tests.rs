@@ -517,12 +517,91 @@ mod worker {
     }
 
     /// Each follow-up runs in the same worker with the preceding JSON result as `previous`.
+    #[test]
+    fn worker_shows_unobserved_input_and_refuses_keys_for_dial_windows() {
+        let windows = |pid: u32| {
+            move |_| {
+                let mut row = window("w1", "Chat");
+                row["pid"] = json!(pid);
+                row["focused"] = json!(true);
+                json!([row])
+            }
+        };
+        let methods = |natives: &[Value]| {
+            natives
+                .iter()
+                .filter_map(|m| m["method"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+
+        // Input with no later look is captured automatically; the fixture refuses capture.
+        let (result, natives) =
+            run_worker_with_natives("await desktop.click(1, 1);", windows(2), false);
+        assert_eq!(result["ok"], true, "{result}");
+        assert!(
+            methods(&natives).contains(&"capture".to_owned()),
+            "{natives:?}"
+        );
+        assert!(
+            result.to_string().contains("automatic screenshot failed"),
+            "{result}"
+        );
+
+        // Non-input runs stay silent.
+        let (_, natives) = run_worker_with_natives("await desktop.windows();", windows(2), false);
+        assert!(
+            !methods(&natives).contains(&"capture".to_owned()),
+            "{natives:?}"
+        );
+
+        for code in [
+            "await desktop.type('hey');",
+            "await desktop.press('Enter');",
+            "await (await desktop.window('w1')).type('hey');",
+        ] {
+            for (pid, refused) in [(7, true), (2, false)] {
+                let (result, natives) = run_worker_in_dial(code, windows(pid), &[7]);
+                let sent = methods(&natives)
+                    .iter()
+                    .any(|m| m == "typeText" || m == "keyChord");
+                assert_eq!(sent, !refused, "{code} pid {pid}: {result}");
+                assert_eq!(result["ok"], !refused, "{code} pid {pid}: {result}");
+            }
+        }
+    }
+
+    fn run_worker_in_dial(
+        code: &str,
+        list_windows: impl Fn(usize) -> Value,
+        own_pids: &[u32],
+    ) -> (Value, Vec<Value>) {
+        run_worker_session(code, &[], list_windows, false, |_| None, own_pids)
+    }
+
     fn run_worker_sequence(
         code: &str,
         follow_ups: &[(&str, &str)],
         list_windows: impl Fn(usize) -> Value,
         read_only: bool,
         native_override: impl Fn(&Value) -> Option<Value>,
+    ) -> (Value, Vec<Value>) {
+        run_worker_session(
+            code,
+            follow_ups,
+            list_windows,
+            read_only,
+            native_override,
+            &[],
+        )
+    }
+
+    fn run_worker_session(
+        code: &str,
+        follow_ups: &[(&str, &str)],
+        list_windows: impl Fn(usize) -> Value,
+        read_only: bool,
+        native_override: impl Fn(&Value) -> Option<Value>,
+        own_pids: &[u32],
     ) -> (Value, Vec<Value>) {
         let script = supervisor::worker_script().expect("worker script");
         let mut child = Command::new("node")
@@ -544,7 +623,7 @@ mod worker {
         let run = |id: usize, session: &str, code: &str| {
             json!({"type": "run", "id": id.to_string(), "code": code, "timeoutMs": 20000,
             "session": {"cwd": "/", "sessionId": session, "captureMaxWidth": 100,
-                "captureMaxHeight": 100, "display": "active", "readOnly": read_only}})
+                "captureMaxHeight": 100, "display": "active", "readOnly": read_only, "ownPids": own_pids}})
         };
         send(run(1, "t", code));
         let mut remaining = follow_ups.iter().enumerate();

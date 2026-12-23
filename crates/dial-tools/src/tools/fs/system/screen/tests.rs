@@ -316,6 +316,19 @@ fn replay_anchors_parse_without_using_relative_time() {
     assert!(!crate::tools::media_read_needs_approval(
         "sys://screen/around/48500"
     ));
+    assert!(matches!(
+        view("sys://screen/burst/47250"),
+        Ok(View::Burst(47250))
+    ));
+    assert!(!crate::tools::media_read_needs_approval(
+        "sys://screen/burst/47250"
+    ));
+    assert!(matches!(
+        view("sys://screen/sound/1234"),
+        Ok(View::Sound(1234))
+    ));
+    assert!(needs_approval("sys://screen/sound/1234"));
+    assert!(!needs_approval("sys://screen/burst/1234"));
 }
 
 #[test]
@@ -520,17 +533,6 @@ fn changed_regions_outline_separate_areas() {
 }
 
 #[test]
-fn burst_view_parses() {
-    assert!(matches!(
-        view("sys://screen/burst/47250"),
-        Ok(View::Burst(47250))
-    ));
-    assert!(!crate::tools::media_read_needs_approval(
-        "sys://screen/burst/47250"
-    ));
-}
-
-#[test]
 fn phrases_keep_short_pauses_and_skip_blips() {
     let rate = AUDIO_RATE as usize;
     let block = rate / 10;
@@ -718,14 +720,4 @@ fn classified_sounds_are_named_not_transcribed() {
         "{text}"
     );
     assert!(text.contains("No sound classifier ran here"), "{text}");
-}
-
-#[test]
-fn sound_view_is_parsed_and_needs_approval() {
-    assert!(matches!(
-        view("sys://screen/sound/1234"),
-        Ok(View::Sound(1234))
-    ));
-    assert!(needs_approval("sys://screen/sound/1234"));
-    assert!(!needs_approval("sys://screen/burst/1234"));
 }

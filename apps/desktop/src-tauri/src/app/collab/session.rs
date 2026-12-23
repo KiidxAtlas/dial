@@ -974,6 +974,7 @@ mod tests {
                     status: None,
                     effects: None,
                     changed_paths: vec![],
+                    observed_paths: vec![],
                     process: None,
                     data: Some(json!({"artifact":{"uri": uri}})),
                 }),

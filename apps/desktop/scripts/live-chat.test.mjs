@@ -29,7 +29,11 @@ test('Live chat scopes Guide, shared stop and Collaborate speech frames', async 
     });
     await page.goto(`${url}/dev/ui-preview.html?state=idle`);
     const button = name => page.getByRole('button', { name, exact: true });
-    await button('Live').waitFor();
+    const shareScreen = async () => {
+      await button('Add files and more').click();
+      await page.getByRole('menuitem', { name: 'Share a screen…', exact: true }).click();
+    };
+    await button('Add files and more').waitFor();
     const scope = await page.evaluate(() => {
       const { snap, patch } = window.__preview;
       const ipc = window.__dialDevInternals;
@@ -63,12 +67,12 @@ test('Live chat scopes Guide, shared stop and Collaborate speech frames', async 
         return invoke(cmd, args);
       };
     });
-    await button('Live').click();
+    await shareScreen();
     await button('Use App guest').click();
     await page.getByText(/Enable Agent access in the App panel first/).first().waitFor();
     assert.equal(await page.evaluate(() => window.frames), 0);
     await page.evaluate(() => { window.access = true; });
-    await button('Live').click();
+    await shareScreen();
     await button('Use App guest').click();
     await page.locator('.chat-live img').waitFor();
     await page.getByLabel('Prompt', { exact: true }).fill('Next step');
@@ -117,7 +121,7 @@ test('Live chat scopes Guide, shared stop and Collaborate speech frames', async 
     assert.equal(await page.evaluate(() => window.clicks.length), 1);
     await button('Stop Live').click();
     await page.evaluate(() => { window.sent.length = 0; window.__preview.patch({ entries: window.beforeGuest, turnRunning: false }); });
-    await button('Live').click();
+    await shareScreen();
     assert.equal(await button('Guide').getAttribute('aria-pressed'), 'true');
     const automatic = page.getByRole('checkbox', { name: /Auto-check progress/ });
     assert.equal(await automatic.isChecked(), false);
@@ -179,7 +183,7 @@ test('Live chat scopes Guide, shared stop and Collaborate speech frames', async 
     await peer.getByRole('button', { name: 'Stop Live · Chat' }).click();
     await page.waitForFunction(() => !window.stream.active);
     await page.bringToFront();
-    await button('Live').click();
+    await shareScreen();
     await button('Dry run').click();
     assert.equal(await automatic.count(), 0);
     await button('Choose source').click();
@@ -191,7 +195,7 @@ test('Live chat scopes Guide, shared stop and Collaborate speech frames', async 
     assert.equal(preview.liveGuide, true);
     assert.match(preview.liveInstruction, /without acting/);
     await button('Stop Live').click();
-    await button('Live').click();
+    await shareScreen();
     await button('Act').click();
     await automatic.check();
     await button('Choose source').click();
@@ -216,7 +220,7 @@ test('Live chat scopes Guide, shared stop and Collaborate speech frames', async 
     await page.waitForFunction(() => !!window.aborted);
     assert.deepEqual(await page.evaluate(() => window.aborted.expectSession), scope);
     await page.evaluate(() => window.__preview.patch({ turnRunning: false }));
-    await button('Live').click();
+    await shareScreen();
     assert.equal(await automatic.isChecked(), false);
     await automatic.check();
     await button('Choose source').click();
@@ -236,7 +240,7 @@ test('Live chat scopes Guide, shared stop and Collaborate speech frames', async 
     await strip.getByText(/Screen changed/).waitFor();
     assert.equal(await page.evaluate(() => window.sent.length), 5);
     await button('Stop Live').click();
-    await button('Live').click();
+    await shareScreen();
     await automatic.check();
     const stream = page.getByRole('checkbox', { name: /Stream changes/ });
     assert.equal(await stream.isChecked(), false);
@@ -262,7 +266,7 @@ test('Live chat scopes Guide, shared stop and Collaborate speech frames', async 
     await button('Pause checks').waitFor({ state: 'detached' });
     await button('Stop Live').click();
     await page.evaluate(() => { window.sent.length = 1; });
-    await button('Live').click();
+    await shareScreen();
     await button('Collaborate').click();
     await button('Choose source').click();
     await page.locator('.chat-live video').waitFor();

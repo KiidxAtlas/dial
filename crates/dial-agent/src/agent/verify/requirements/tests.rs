@@ -119,10 +119,13 @@ fn strict_settlement_is_opt_in_and_rejects_missing_stale_and_unavailable_evidenc
     let mut ledger = Ledger::default();
     let visual = Review::default();
     let revision = [1, 0, 0];
-    assert!(strict_blocker(&config, &ledger, revision, &visual).is_none());
+    let blocker = |config: &VerificationConfig, ledger: &Ledger, revision| {
+        strict_blocker(config, &snapshot(config, ledger, revision, &visual))
+    };
+    assert!(blocker(&config, &ledger, revision).is_none());
     config.strict_requirements = true;
     assert!(
-        strict_blocker(&config, &ledger, revision, &visual)
+        blocker(&config, &ledger, revision)
             .unwrap()
             .contains("input-contract")
     );
@@ -134,12 +137,12 @@ fn strict_settlement_is_opt_in_and_rejects_missing_stale_and_unavailable_evidenc
         revision,
         true,
     );
-    assert!(strict_blocker(&config, &ledger, revision, &visual).is_some());
+    assert!(blocker(&config, &ledger, revision).is_some());
     ledger.observe("run-errors", "c", CheckStatus::Passed, revision, true);
-    assert!(strict_blocker(&config, &ledger, revision, &visual).is_none());
-    assert!(strict_blocker(&config, &ledger, [2, 0, 0], &visual).is_some());
+    assert!(blocker(&config, &ledger, revision).is_none());
+    assert!(blocker(&config, &ledger, [2, 0, 0]).is_some());
     config.requirements.clear();
-    assert!(strict_blocker(&config, &ledger, revision, &visual).is_none());
+    assert!(blocker(&config, &ledger, revision).is_none());
 }
 
 #[test]
@@ -237,85 +240,18 @@ fn mapped_visual_contract_does_not_accept_an_unrelated_rendered_target() {
 }
 
 #[test]
-fn literal_review_respects_alternatives_position_and_original_punctuation() {
-    use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
-    with_agent("[compaction]\nenabled=false", |agent| {
-        let file = agent.workspace.root().join("out.txt");
-        let request = "Write out.txt\nFirst line: `A B`\nExit: :wq or :x";
-        for valid in ["A B\n:wq\n", "A B\r\n:x\r\n"] {
-            std::fs::write(&file, valid).unwrap();
-            assert!(request_review(&agent.workspace, request, false).is_none());
-        }
-        std::fs::write(&file, "wrong\nA B\n:xtra\nwq\n").unwrap();
-        let reason = request_review(&agent.workspace, request, false).unwrap();
-        assert!(reason.contains("2, 3"), "{reason}");
-        assert!(
-            request_review(&agent.workspace, "Write out.txt\n```\nExit: :x\n```", true).is_none()
-        );
-        assert!(
-            request_review(
-                &agent.workspace,
-                "Write out.txt\nRequirements:\n- Sort entries",
-                true
-            )
-            .is_some()
-        );
-    });
-}
-
-#[test]
 fn artifact_plan_points_to_requirements_without_copying_user_data() {
     let request =
         "```\nSave fake.csv\n```\nOutput: Create `./private.ics`\nMust use UTC\nHeader: `SECRET`";
-    let plan = artifact_plan(request, None).unwrap();
-    assert!(plan.contains("line 4; constraint hints [5], literal rules [6]"));
+    let plan = artifact_plan(request).unwrap();
+    assert!(plan.contains("line 4; constraint hints [5]."));
     assert!(!plan.contains("private") && !plan.contains("SECRET"));
-    assert!(artifact_plan("Save your pattern in ./result.txt", None).is_some());
+    assert!(artifact_plan("Save your pattern in ./result.txt").is_some());
     for request in [
         "Read private.ics",
         "Write main.rs",
         "```\nOutput: fake.csv\n```",
     ] {
-        assert!(artifact_plan(request, None).is_none(), "{request}");
+        assert!(artifact_plan(request).is_none(), "{request}");
     }
-}
-
-#[test]
-fn explicit_final_newline_reviews_the_named_output_not_the_input() {
-    use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
-    with_agent("[compaction]\nenabled=false", |agent| {
-        let workspace = &agent.workspace;
-        let path = workspace.root().join("summary.csv");
-        std::fs::write(workspace.root().join("input.txt"), "valid\n").unwrap();
-        let request =
-            "Read input.txt. Save the value to `summary.csv`, followed by a single newline.";
-        for (text, mismatch) in [
-            ("value", true),
-            ("value\\n", true),
-            ("value\n\n", true),
-            ("value\r\n\r\n", true),
-            ("value\n", false),
-            ("value\r\n", false),
-        ] {
-            std::fs::write(&path, text).unwrap();
-            assert_eq!(
-                request_review(workspace, request, false).is_some(),
-                mismatch,
-                "{text:?}"
-            );
-        }
-        std::fs::write(&path, "value").unwrap();
-        let request = "First inspect `cat input.txt`. Write the selected field to summary.csv, followed by a single newline. Use more tools if needed.";
-        let reason = request_review(workspace, request, true).unwrap();
-        assert!(reason.contains("exactly one newline"));
-        assert!(!reason.contains("summary.csv") && !reason.contains("value"));
-        for other in [
-            "Read summary.csv, followed by a single newline.",
-            "Write summary.csv without a trailing newline.",
-            "Write summary.csv, followed by a single newline in your reply.",
-            "```\nWrite summary.csv, followed by a single newline.\n```",
-        ] {
-            assert!(request_review(workspace, other, false).is_none(), "{other}");
-        }
-    });
 }

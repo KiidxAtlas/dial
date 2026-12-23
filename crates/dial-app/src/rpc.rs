@@ -20,47 +20,27 @@ use std::{
 };
 
 mod actor;
-mod auth;
-mod checkpoints;
-mod checks;
-mod client_fs;
-mod collaboration;
-mod diagnostics;
-mod extensions;
+mod admin;
+pub(crate) use admin::permissions;
+pub use admin::provider_admin::{run as run_provider_admin, run_text_generation};
+use admin::{auth, diagnostics, maintenance, model_settings, models, settings, shared_settings};
+mod features;
+pub(crate) use features::rule_author;
+use features::{checks, collaboration, knowledge, peers, research, skills, training, workflows};
 mod framing;
-mod git_panel;
-mod host_tools;
-mod host_uris;
-mod images;
-mod integrations;
-mod jobs;
-mod knowledge;
+mod host;
+use host::{
+    client_fs, extensions, git_panel, host_tools, host_uris, images, integrations, jobs, read_jobs,
+};
+use read_jobs::ReadLane;
 mod live_screen_change;
-mod live_snapshot;
-mod maintenance;
-mod models;
 mod parity;
-mod peers;
-pub(crate) mod permissions;
-mod provider_admin;
-pub use provider_admin::{run as run_provider_admin, run_text_generation};
-mod read_jobs;
-mod reports;
-mod research;
-pub(crate) mod rule_author;
-mod session_panel;
-mod sessions;
-mod settings;
-mod shared_settings;
-mod side_control;
-mod skills;
+mod session;
+use session::{checkpoints, live_snapshot, reports, session_panel, sessions, side_control, tree};
 mod text_generation;
-mod training;
 use sessions::transcript_export;
-mod tree;
 mod ui;
 use actor::voice_stream;
-mod workflows;
 /// Wire vocabulary shared with clients: versions, the method table and error codes.
 pub use dial_protocol::PROTOCOL_VERSION;
 #[cfg(test)]
@@ -348,12 +328,11 @@ fn change_approval(approval: &crate::config::types::LiveApproval, params: &Value
     Ok(json!({"approval":mode,"description":mode.description()}))
 }
 
-fn live_approval_change(
-    cache: &Mutex<QueryProjection>,
+fn stable_projection<'a>(
+    cache: &'a Mutex<QueryProjection>,
     busy: &AtomicBool,
     prompt_queued: &AtomicBool,
-    params: &Value,
-) -> Result<Value> {
+) -> Result<std::sync::MutexGuard<'a, QueryProjection>> {
     let projection = cache.lock().unwrap_or_else(|p| p.into_inner());
     // During a session/configuration switch the last published handle may no longer be current.
     anyhow::ensure!(
@@ -362,6 +341,16 @@ fn live_approval_change(
             || !busy.load(Ordering::SeqCst),
         coded(ErrorCode::Busy, "session is changing")
     );
+    Ok(projection)
+}
+
+fn live_approval_change(
+    cache: &Mutex<QueryProjection>,
+    busy: &AtomicBool,
+    prompt_queued: &AtomicBool,
+    params: &Value,
+) -> Result<Value> {
+    let projection = stable_projection(cache, busy, prompt_queued)?;
     let approval = projection
         .approval
         .as_ref()
@@ -592,13 +581,14 @@ impl Admin {
 
     /// Only reads may run off the controller. Keep session navigation and local settings
     /// apart from provider probes and potentially long repository and report reads.
-    fn read_lane(method: &str, params: &Value) -> Option<read_jobs::ReadLane> {
-        use read_jobs::ReadLane::{General, Sessions, Settings};
+    fn read_lane(method: &str, params: &Value) -> Option<ReadLane> {
+        use ReadLane::{General, Sessions, Settings};
         match method {
             "list_models" if params["refresh"] == true => Some(General),
             "list_models"
             | "image_settings"
             | "settings_schema"
+            | "get_model_settings"
             | "get_settings"
             | "get_default_thinking"
             | "list_checks"
@@ -789,6 +779,8 @@ impl Admin {
                 Ok(result)
             }
             "settings_schema" => Ok(settings::schema()),
+            "get_model_settings" => model_settings::get(&self.saved_config()?, params),
+            "set_model_setting" => model_settings::set(&layout, &self.overlay, params),
             "get_settings" => settings::get(&layout, params),
             "get_default_thinking" => settings::default_thinking(&layout, params, false),
             "set_default_thinking" => settings::default_thinking(&layout, params, true),
@@ -996,6 +988,8 @@ struct LiveState {
     spoken_replies: Arc<AtomicBool>,
     /// A legacy one-shot `live_listen` recording.
     capture: Option<Arc<AtomicBool>>,
+    /// The settings page's level check. Real voice input takes the microphone from it.
+    mic_test: Option<crate::voice::capture::mic_test::MicTest>,
     speech: Option<Arc<voice_stream::Control>>,
     bookmark: Option<voice_stream::Bookmark>,
     audio: Arc<Mutex<()>>,
@@ -1127,6 +1121,7 @@ fn live_state<T>(live: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn stop_capture(state: &mut LiveState) {
+    state.mic_test = None;
     if let Some(cancel) = &state.capture {
         cancel.store(true, Ordering::SeqCst);
     }
@@ -1272,6 +1267,126 @@ struct PrintEngine {
     review: Option<crate::cli::review::Run>,
 }
 
+type SessionJob = thread::JoinHandle<Result<Value>>;
+
+/// A saved-session operation that runs off the controller thread.
+#[derive(Clone, Copy)]
+enum SessionOp {
+    Move,
+    Rename,
+    Label,
+    Export,
+    Pack,
+}
+
+impl SessionOp {
+    /// Operations sharing a slot run one at a time; export and pack share the snapshot slot.
+    const SLOTS: usize = 4;
+
+    fn parse(method: &str) -> Option<Self> {
+        Some(match method {
+            "move_saved_session" => Self::Move,
+            "rename_session" => Self::Rename,
+            "label_session" => Self::Label,
+            "export" => Self::Export,
+            "pack_session" => Self::Pack,
+            _ => return None,
+        })
+    }
+
+    /// The slot this operation occupies, and the refusal while that slot is taken.
+    fn slot(self) -> (usize, &'static str) {
+        const SAME_KIND: &str = "another operation of this kind is already running";
+        match self {
+            Self::Move => (0, "a saved chat move is already running"),
+            Self::Rename => (1, "a chat rename is already running"),
+            Self::Label => (2, SAME_KIND),
+            Self::Export | Self::Pack => (3, SAME_KIND),
+        }
+    }
+}
+
+/// Pin the project and any live writer on the controller. Journal I/O runs off-thread,
+/// but unlike a background read an admitted operation must settle on disconnect.
+fn spawn_session_job(
+    op: SessionOp,
+    params: &Value,
+    admin: &Admin,
+    cache: &Mutex<QueryProjection>,
+    busy: &AtomicBool,
+    prompt_queued: &AtomicBool,
+) -> Result<SessionJob> {
+    let thread = thread::Builder::new();
+    let job = match op {
+        SessionOp::Move => {
+            // The relocation owner claims the saved journal; a live writer still blocks it.
+            drop(stable_projection(cache, busy, prompt_queued)?);
+            let (layout, params) = (admin.layout(), params.clone());
+            thread
+                .name("rpc-saved-move".into())
+                .spawn(move || maintenance::move_saved_session(&layout, &params))
+        }
+        SessionOp::Rename => {
+            let params = sessions::RenameParams::parse(params)?;
+            let live = {
+                let projection = stable_projection(cache, busy, prompt_queued)?;
+                (projection.state["session_id"].as_str() == Some(&params.session_id))
+                    .then(|| projection.title.clone())
+            };
+            let layout = admin.layout();
+            thread
+                .name("rpc-session-rename".into())
+                .spawn(move || match live {
+                    Some(Some(writer)) => params.rename_live(&writer),
+                    Some(None) => Err(coded(ErrorCode::Busy, "session writer is unavailable")),
+                    None => params.rename_saved(&layout),
+                })
+        }
+        SessionOp::Label | SessionOp::Export | SessionOp::Pack => {
+            let target = match params.get("session_id") {
+                Some(Value::String(target)) if !target.is_empty() => Some(target.as_str()),
+                None => None,
+                Some(Value::Null) if matches!(op, SessionOp::Pack) => None,
+                _ => {
+                    return Err(coded(
+                        ErrorCode::InvalidParams,
+                        "session_id must be a nonempty string",
+                    ));
+                }
+            };
+            let (lease, session_id) = {
+                let projection = stable_projection(cache, busy, prompt_queued)?;
+                let session_id = projection.state["session_id"]
+                    .as_str()
+                    .ok_or_else(|| coded(ErrorCode::Busy, "session is not ready"))?;
+                if target.is_some_and(|target| target != session_id) {
+                    return Err(coded(
+                        ErrorCode::Conflict,
+                        "the requested session is no longer active",
+                    ));
+                }
+                let lease = projection.title.clone().ok_or_else(|| {
+                    coded(
+                        ErrorCode::Refused,
+                        "this operation requires a locally owned journal",
+                    )
+                })?;
+                (lease, session_id.to_owned())
+            };
+            let (layout, params) = (admin.layout(), params.clone());
+            thread
+                .name("rpc-session-op".into())
+                .spawn(move || match op {
+                    SessionOp::Pack => maintenance::pack_live(&layout, &lease, &params),
+                    SessionOp::Label => maintenance::label_live(&lease, &session_id, &params),
+                    _ => transcript_export::Request::parse(&session_id, &params)?
+                        .snapshot(&layout, lease.snapshot()?),
+                })
+        }
+    };
+    job.map_err(|error| coded(ErrorCode::Failed, error))
+}
+
 fn run_control(
     layout: Layout,
     config: Config,
@@ -1313,22 +1428,15 @@ fn run_control(
     let (commands, rx) = mpsc::sync_channel::<Value>(8);
     let (approval_tx, approval_rx) = mpsc::channel();
     let pending_approval = Arc::new(Mutex::new(None::<String>));
-    let worker_pending = pending_approval.clone();
     let host_bridge = Arc::new(host_tools::HostBridge::default());
-    let worker_host = host_bridge.clone();
     let uris = Arc::new(host_uris::HostUris::default());
-    let worker_uris = uris.clone();
     let fs_calls = Arc::new(client_fs::ClientFsCalls::default());
-    let worker_fs = fs_calls.clone();
     let auth_state = Arc::new(auth::AuthState::default());
     let auth_dir = layout.user_dir.clone();
     let (question_tx, question_rx) = mpsc::channel();
     let pending_question = Arc::new(Mutex::new(None::<PendingQuestion>));
-    let worker_questions = pending_question.clone();
     let input_disconnected = Arc::new(AtomicBool::new(false));
     let query_cache = Arc::new(Mutex::new(QueryProjection::default()));
-    let worker_query_cache = query_cache.clone();
-    let worker_disconnected = input_disconnected.clone();
     let (control_tx, control_rx) = mpsc::sync_channel(1);
     let live = Arc::new(Mutex::new(LiveState {
         reply_surface: if !acp && print.is_none() {
@@ -1340,14 +1448,7 @@ fn run_control(
     }));
     let peers = Arc::new(peers::PeerControl::default());
     let sides = Arc::new(side_control::SideControl::default());
-    let worker_live = live.clone();
-    let worker_out = out.clone();
-    let flag = interrupt.clone();
     let wrap_up = Arc::new(AtomicBool::new(false));
-    let worker_wrap_up = wrap_up.clone();
-    let active = busy.clone();
-    let worker_closing = closing.clone();
-    let worker_prompt_queued = prompt_queued.clone();
     let admin_config = Arc::new(std::sync::RwLock::new(config.clone()));
     let admin_layout = Arc::new(std::sync::RwLock::new(layout.clone()));
     let admin = Arc::new(Admin {
@@ -1356,10 +1457,9 @@ fn run_control(
         scan: Default::default(),
         overlay: overlay.clone(),
     });
-    let read_jobs = read_jobs::ReadJobs::new();
+    let read_jobs = read_jobs::ReadJobs::default();
     let extension_jobs = Arc::new(extensions::ExtensionJobs::default());
     let skill_jobs = Arc::new(skills::SkillJobs::default());
-    let queue = steering.clone();
     let actor = actor::Actor {
         initial_session,
         max_request,
@@ -1373,24 +1473,24 @@ fn run_control(
         approval_rx,
         question_rx,
         control_tx,
-        worker_out,
-        flag,
-        wrap_up: worker_wrap_up,
-        active,
-        worker_closing,
-        worker_prompt_queued,
-        worker_pending,
-        worker_host,
-        worker_uris,
-        worker_questions,
-        worker_disconnected,
-        worker_query_cache,
-        worker_live,
-        queue,
+        worker_out: out.clone(),
+        flag: interrupt.clone(),
+        wrap_up: wrap_up.clone(),
+        active: busy.clone(),
+        worker_closing: closing.clone(),
+        worker_prompt_queued: prompt_queued.clone(),
+        worker_pending: pending_approval.clone(),
+        worker_host: host_bridge.clone(),
+        worker_uris: uris.clone(),
+        worker_questions: pending_question.clone(),
+        worker_disconnected: input_disconnected.clone(),
+        worker_query_cache: query_cache.clone(),
+        worker_live: live.clone(),
+        queue: steering.clone(),
         admin_config,
         scan: admin.scan.clone(),
         admin_layout,
-        worker_fs,
+        worker_fs: fs_calls.clone(),
         peers: peers.clone(),
         sides: sides.clone(),
     };
@@ -1408,10 +1508,7 @@ fn run_control(
         }
     };
     let input_rx = read_stdio(max_request)?;
-    let mut saved_move: Option<(Value, thread::JoinHandle<Result<Value>>)> = None;
-    let mut session_rename: Option<(Value, thread::JoinHandle<Result<Value>>)> = None;
-    let mut session_bookmark: Option<(Value, thread::JoinHandle<Result<Value>>)> = None;
-    let mut session_snapshot: Option<(Value, thread::JoinHandle<Result<Value>>)> = None;
+    let mut session_jobs: [Option<(Value, SessionJob)>; SessionOp::SLOTS] = Default::default();
     let input_result = (|| -> Result<()> {
         let mut cancelling = None::<Instant>;
         // A connection begins outside a room; publish transitions, not a spurious idle event.
@@ -1420,12 +1517,7 @@ fn run_control(
             if out.unavailable() || worker.is_finished() {
                 break;
             }
-            for job in [
-                &mut saved_move,
-                &mut session_rename,
-                &mut session_bookmark,
-                &mut session_snapshot,
-            ] {
+            for job in &mut session_jobs {
                 if job.as_ref().is_some_and(|(_, job)| job.is_finished())
                     && let Some((id, job)) = job.take()
                 {
@@ -1561,7 +1653,20 @@ fn run_control(
                 fields.remove("_voice_revision");
             }
             let id = request.get("id").cloned().unwrap_or(Value::Null);
-            match request["method"].as_str().unwrap_or("") {
+            let method = request["method"].as_str().unwrap_or("");
+            let params = &request["params"];
+            // Admin's lane table also selects its background handlers. Snapshot the current
+            // session and model on the controller, not when the read thread starts.
+            if !acp && let Some(lane) = Admin::read_lane(method, params) {
+                let current =
+                    Admin::current(&query_cache.lock().unwrap_or_else(|p| p.into_inner()));
+                let (admin, method, params) = (admin.clone(), method.to_owned(), params.clone());
+                read_jobs.dispatch(lane, &out, &id, move |_| {
+                    admin.handle(&method, &params, current)
+                });
+                continue;
+            }
+            match method {
                 "collaboration_status" if !acp => {
                     out.result(&id, collaboration::status(&admin.layout()));
                 }
@@ -1569,16 +1674,16 @@ fn run_control(
                     out.result(&id, collaboration::leave());
                 }
                 "collaboration_answer" if !acp => {
-                    out.result(&id, collaboration::answer(&request["params"]));
+                    out.result(&id, collaboration::answer(params));
                 }
                 "collaboration_stop" if !acp => {
                     out.result(&id, collaboration::hosting::stop());
                 }
                 "collaboration_invite" if !acp => {
-                    out.result(&id, collaboration::hosting::invite(&request["params"]));
+                    out.result(&id, collaboration::hosting::invite(params));
                 }
                 "list_peers" if !acp => {
-                    out.result(&id, peers.list(&request["params"]));
+                    out.result(&id, peers.list(params));
                 }
                 "send_attached_prompt" if !acp => {
                     #[derive(serde::Deserialize)]
@@ -1587,90 +1692,38 @@ fn run_control(
                         session_id: String,
                         text: String,
                     }
-                    let result =
-                        serde_json::from_value::<AttachedPrompt>(request["params"].clone())
-                            .map_err(|error| coded(ErrorCode::InvalidParams, error))
-                            .and_then(|args| {
-                                crate::cli::watch::attachment::Endpoint::queue(
-                                    &admin.layout(),
-                                    &args.session_id,
-                                    &args.text,
-                                )
-                                .map_err(|error| coded(ErrorCode::Refused, error))?;
-                                Ok(json!({"queued":true,"session_id":args.session_id}))
-                            });
+                    let result = decode_params::<AttachedPrompt>(params).and_then(|args| {
+                        crate::cli::watch::attachment::Endpoint::queue(
+                            &admin.layout(),
+                            &args.session_id,
+                            &args.text,
+                        )
+                        .map_err(|error| coded(ErrorCode::Refused, error))?;
+                        Ok(json!({"queued":true,"session_id":args.session_id}))
+                    });
                     out.result(&id, result);
                 }
                 "send_peer_message" if !acp => {
-                    out.result(&id, peers.send(&request["params"]));
+                    out.result(&id, peers.send(params));
                 }
                 "side_thread" if !acp => {
-                    out.result(&id, sides.handle(&request["params"]));
+                    out.result(&id, sides.handle(params));
                 }
-                "move_saved_session" if !acp => {
-                    if private_print {
-                        out.result(
-                            &id,
-                            Err(coded(
-                                ErrorCode::Refused,
-                                "moving a session is unavailable in print mode",
-                            )),
-                        );
-                        continue;
-                    }
-                    if saved_move.is_some() {
-                        out.result(
-                            &id,
-                            Err(coded(
-                                ErrorCode::Busy,
-                                "a saved chat move is already running",
-                            )),
-                        );
-                        continue;
-                    }
-                    let stable_project = {
-                        let projection = query_cache.lock().unwrap_or_else(|p| p.into_inner());
-                        projection.turn_running
-                            || prompt_queued.load(Ordering::SeqCst)
-                            || !busy.load(Ordering::SeqCst)
-                    };
-                    if !stable_project {
-                        out.result(&id, Err(coded(ErrorCode::Busy, "session is changing")));
-                        continue;
-                    }
-                    // Pin the source at dispatch. The relocation owner claims the exact saved
-                    // journal, so a live writer (including this actor) still blocks that move.
-                    // Copying the journal off the controller keeps abort and input usable.
-                    let layout = admin.layout();
-                    let params = request["params"].clone();
-                    match thread::Builder::new()
-                        .name("rpc-saved-move".into())
-                        .spawn(move || maintenance::move_saved_session(&layout, &params))
-                    {
-                        Ok(job) => saved_move = Some((id, job)),
-                        Err(error) => out.result(&id, Err(coded(ErrorCode::Failed, error))),
-                    }
-                }
-                method @ ("list_schedules" | "schedule_status" | "schedule_log") if !acp => {
+                "list_schedules" | "schedule_status" | "schedule_log" if !acp => {
                     let layout = admin.layout();
                     let read = match method {
                         "schedule_log" => maintenance::schedule_log,
                         "schedule_status" => maintenance::schedule_status,
                         _ => maintenance::schedule_list,
                     };
-                    let (params, reply, answer_id) =
-                        (request["params"].clone(), out.clone(), id.clone());
-                    if let Err(error) = read_jobs.spawn(
-                        read_jobs::ReadLane::General,
-                        move |_| read(&layout, &params),
-                        move |result| reply.result(&answer_id, result),
-                    ) {
-                        out.result(&id, Err(error));
-                    }
+                    let params = params.clone();
+                    read_jobs.dispatch(ReadLane::General, &out, &id, move |_| {
+                        read(&layout, &params)
+                    });
                 }
                 "compute_status" if !acp => {
                     let result = (|| -> Result<Value> {
-                        check_keys(&request["params"], &[], "compute_status")?;
+                        check_keys(params, &[], "compute_status")?;
                         let user = admin.layout().user_dir;
                         Ok(
                             json!({"busy":crate::learn::compute_controls::lease_busy(&user)?,
@@ -1682,7 +1735,7 @@ fn run_control(
                 "state" | "messages" | "messages_page" | "list_dirs" => {
                     let result = (|| -> Result<Value> {
                         let projection = query_cache.lock().unwrap_or_else(|p| p.into_inner());
-                        match request["method"].as_str().unwrap_or("") {
+                        match method {
                             "state" => {
                                 let mut state =
                                     state_reply(&projection, busy.load(Ordering::SeqCst))?;
@@ -1700,7 +1753,7 @@ fn run_control(
                                     .messages
                                     .as_array()
                                     .context("RPC message snapshot is unavailable")?,
-                                &request["params"],
+                                params,
                             )
                             .map_err(|error| {
                                 match error.downcast_ref::<RequestError>() {
@@ -1719,17 +1772,17 @@ fn run_control(
                     };
                     out.result(&id, result);
                 }
-                "goal" if !acp && workflows::is_goal_get(&request["params"]) => {
+                "goal" if !acp && workflows::is_goal_get(params) => {
                     let result = {
                         let projection = query_cache.lock().unwrap_or_else(|p| p.into_inner());
                         goal_get_reply(&projection)
                     };
                     out.result(&id, result);
                 }
-                "evidence" if !acp && diagnostics::is_cached_action(&request["params"]) => {
+                "evidence" if !acp && diagnostics::is_cached_action(params) => {
                     let result = {
                         let projection = query_cache.lock().unwrap_or_else(|p| p.into_inner());
-                        diagnostics::cached(&projection.evidence, &request["params"])
+                        diagnostics::cached(&projection.evidence, params)
                     };
                     out.result(&id, result);
                 }
@@ -1777,19 +1830,18 @@ fn run_control(
                     out.result(&id, Ok(json!({"accepted": active})));
                 }
                 "steer" => {
-                    if !acp && let Some(result) = collaboration::prompt("send", &request["params"])
-                    {
+                    if !acp && let Some(result) = collaboration::prompt("send", params) {
                         out.result(&id, result);
                         continue;
                     }
                     let result = (|| -> Result<Value> {
-                        let text = request["params"]["text"].as_str().ok_or_else(|| {
+                        let text = params["text"].as_str().ok_or_else(|| {
                             coded(ErrorCode::InvalidParams, "steer requires params.text")
                         })?;
                         let mut q = steering
                             .lock()
                             .map_err(|_| anyhow::anyhow!("steering unavailable"))?;
-                        q.enqueue(text, request["params"]["session_id"].as_str())?;
+                        q.enqueue(text, params["session_id"].as_str())?;
                         maintenance_control.note_input();
                         Ok(json!({"queued":true}))
                     })();
@@ -1799,8 +1851,7 @@ fn run_control(
                     let result = (|| -> Result<Value> {
                         anyhow::ensure!(!acp, "ACP custom question input is not negotiated");
                         let correlation: crate::agent::workflow::questions::Correlation =
-                            serde_json::from_value(request["params"].clone())
-                                .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+                            decode_params(params)?;
                         let mut pending = pending_question
                             .lock()
                             .map_err(|_| anyhow::anyhow!("question owner unavailable"))?;
@@ -1833,8 +1884,7 @@ fn run_control(
                     let result = (|| -> Result<Value> {
                         anyhow::ensure!(!acp, "ACP custom question input is not negotiated");
                         let submission: crate::agent::workflow::questions::Submission =
-                            serde_json::from_value(request["params"].clone())
-                                .map_err(|error| coded(ErrorCode::InvalidParams, error))?;
+                            decode_params(params)?;
                         let correlation = submission.correlation();
                         let question = {
                             let pending = pending_question
@@ -1902,11 +1952,10 @@ fn run_control(
                 }
                 "approve" => {
                     let result = (|| -> Result<Value> {
-                        let approval_id =
-                            request["params"]["approval_id"].as_str().ok_or_else(|| {
-                                coded(ErrorCode::InvalidParams, "approval_id required")
-                            })?;
-                        let decision = match request["params"]["decision"].as_str() {
+                        let approval_id = params["approval_id"].as_str().ok_or_else(|| {
+                            coded(ErrorCode::InvalidParams, "approval_id required")
+                        })?;
+                        let decision = match params["decision"].as_str() {
                             Some("allow") => Decision::Allow,
                             Some("always") => Decision::AllowAlways,
                             Some("project") => Decision::AllowProject,
@@ -1933,8 +1982,8 @@ fn run_control(
                     })();
                     out.result(&id, result);
                 }
-                method @ ("auth_providers" | "login" | "auth_code" | "auth_cancel"
-                | "remove_api_key" | "logout") => {
+                "auth_providers" | "login" | "auth_code" | "auth_cancel" | "remove_api_key"
+                | "logout" => {
                     auth::setup_request(
                         &auth_state,
                         &out,
@@ -1942,13 +1991,13 @@ fn run_control(
                         || admin.saved_config(),
                         method,
                         &id,
-                        &request["params"],
+                        params,
                     );
                 }
                 "auth_accounts" => {
                     let result = (|| -> Result<Value> {
                         auth::ensure_v2(&out)?;
-                        auth::accounts(&auth_state, &auth_dir, &request["params"])
+                        auth::accounts(&auth_state, &auth_dir, params)
                     })();
                     out.result(&id, result);
                 }
@@ -1956,41 +2005,25 @@ fn run_control(
                     // Each signed-in provider is asked over the network; answer off the
                     // controller so other requests keep flowing. The connection's cancel token
                     // reaches the fetch, and its answer is dropped if the connection ends first.
-                    let (reply, answer_id, dir) = (out.clone(), id.clone(), auth_dir.clone());
-                    if let Err(error) = read_jobs.spawn(
-                        read_jobs::ReadLane::General,
-                        move |cancel| {
-                            let outcomes = crate::llm::usage_report::fetch_all(&dir, &cancel);
-                            Ok(crate::llm::usage_report::outcomes_json(&outcomes))
-                        },
-                        move |result| reply.result(&answer_id, result),
-                    ) {
-                        out.result(&id, Err(error));
-                    }
+                    let dir = auth_dir.clone();
+                    read_jobs.dispatch(ReadLane::General, &out, &id, move |cancel| {
+                        let outcomes = crate::llm::usage_report::fetch_all(&dir, &cancel);
+                        Ok(crate::llm::usage_report::outcomes_json(&outcomes))
+                    });
                 }
                 "share_session" if !acp => {
-                    let (admin, reply, answer_id, params) = (
-                        admin.clone(),
-                        out.clone(),
-                        id.clone(),
-                        request["params"].clone(),
-                    );
-                    if let Err(error) = read_jobs.spawn(
-                        read_jobs::ReadLane::General,
-                        move |_| {
-                            let layout = admin.layout();
-                            let config = admin.saved_config()?;
-                            integrations::share_session(&layout, &config, &params)
-                        },
-                        move |result| reply.result(&answer_id, result),
-                    ) {
-                        out.result(&id, Err(error));
-                    }
+                    let (admin, params) = (admin.clone(), params.clone());
+                    read_jobs.dispatch(ReadLane::General, &out, &id, move |_| {
+                        integrations::share_session(
+                            &admin.layout(),
+                            &admin.saved_config()?,
+                            &params,
+                        )
+                    });
                 }
                 "_fs_result" if acp => {
                     // Relayed by the ACP adapter from the client's response to an `fs/*` request;
                     // a stale or unknown call is dropped, since it has no response slot.
-                    let params = &request["params"];
                     if let (Some(call_id), Some(output)) =
                         (params["call_id"].as_str(), params["output"].as_str())
                     {
@@ -2000,13 +2033,11 @@ fn run_control(
                 }
                 "host_uri_result" => {
                     let result = (|| -> Result<Value> {
-                        let call_id = request["params"]["call_id"]
-                            .as_str()
-                            .context("call_id required")?;
-                        let output = request["params"]["output"]
+                        let call_id = params["call_id"].as_str().context("call_id required")?;
+                        let output = params["output"]
                             .as_str()
                             .context("output must be a string")?;
-                        let is_error = request["params"]["is_error"].as_bool().unwrap_or(false);
+                        let is_error = params["is_error"].as_bool().unwrap_or(false);
                         uris.complete(call_id, output.to_owned(), is_error)?;
                         Ok(json!({"received":true}))
                     })();
@@ -2014,8 +2045,8 @@ fn run_control(
                 }
                 "host_tool_result" => {
                     let result = (|| -> Result<Value> {
-                        let (call_id, answer) = host_tools::parse_result(&request["params"])
-                            .map_err(|error| {
+                        let (call_id, answer) =
+                            host_tools::parse_result(params).map_err(|error| {
                                 coded(ErrorCode::InvalidParams, format!("{error:#}"))
                             })?;
                         host_bridge.answer(call_id, answer)?;
@@ -2025,7 +2056,7 @@ fn run_control(
                 }
                 "hello" => {
                     let result = (|| -> Result<Value> {
-                        let hello = Hello::parse(&request["params"], acp)?;
+                        let hello = Hello::parse(params, acp)?;
                         out.negotiate(&hello)?;
                         Ok(hello.reply())
                     })();
@@ -2042,9 +2073,7 @@ fn run_control(
                 }
                 "task_cancel" => {
                     let result = (|| -> Result<Value> {
-                        let task_id = request["params"]["id"]
-                            .as_str()
-                            .context("task id required")?;
+                        let task_id = params["id"].as_str().context("task id required")?;
                         let result = task_control.cancel(task_id)?;
                         if let Ok(mut pending) = pending_question.lock()
                             && pending.as_ref().is_some_and(|question| {
@@ -2059,12 +2088,8 @@ fn run_control(
                 }
                 "task_message" => {
                     let result = (|| -> Result<Value> {
-                        let job = request["params"]["id"]
-                            .as_str()
-                            .context("task id required")?;
-                        let text = request["params"]["text"]
-                            .as_str()
-                            .context("text required")?;
+                        let job = params["id"].as_str().context("task id required")?;
+                        let text = params["text"].as_str().context("text required")?;
                         task_control.send(job, text)
                     })();
                     out.result(&id, result);
@@ -2078,7 +2103,7 @@ fn run_control(
                         value: String,
                     }
                     let result = (|| -> Result<Value> {
-                        let update: Update = serde_json::from_value(request["params"].clone())?;
+                        let update: Update = serde_json::from_value(params.clone())?;
                         if update.axis == "model" {
                             task_control.configure(&update.id, Some(&update.value), None)
                         } else if update.axis == "thinking" {
@@ -2092,7 +2117,6 @@ fn run_control(
                 "live_start" => {
                     let result = (|| -> Result<Value> {
                         anyhow::ensure!(!acp, "live voice is not available over ACP");
-                        let params = &request["params"];
                         let wake_word = match params.get("wake_word") {
                             None => false,
                             Some(flag) => flag.as_bool().ok_or_else(|| {
@@ -2144,11 +2168,11 @@ fn run_control(
                         );
                         let mut state = live_state(&live);
                         if state.reply_surface.speaker_toggle() {
-                            if let Some(muted) = request["params"]["muted"].as_bool() {
+                            if let Some(muted) = params["muted"].as_bool() {
                                 set_spoken_replies(&mut state, !muted);
                             }
                             session.mute(!state.spoken_replies.load(Ordering::SeqCst));
-                        } else if let Some(muted) = request["params"]["muted"].as_bool() {
+                        } else if let Some(muted) = params["muted"].as_bool() {
                             session.mute(muted);
                         }
                         let mut info =
@@ -2164,7 +2188,7 @@ fn run_control(
                         state.last_progress = None;
                         state.listening = listen;
                         state.mic_closed = false;
-                        state.listen_params = voice_stream::listen_params(&request["params"]);
+                        state.listen_params = voice_stream::listen_params(params);
                         state.wake_word = wake_word.then(voice_stream::WakeWord::default);
                         state.wake_chats = wake_chats;
                         if wake_word {
@@ -2179,29 +2203,27 @@ fn run_control(
                     out.result(&id, result);
                 }
                 "live_screen_change" if !acp => {
-                    let (admin, reply, answer_id, params) = (
-                        admin.clone(),
-                        out.clone(),
-                        id.clone(),
-                        request["params"].clone(),
-                    );
-                    if let Err(error) = read_jobs.spawn(
-                        read_jobs::ReadLane::ScreenChange,
-                        move |cancel| {
-                            live_screen_change::compare(&admin.saved_config()?, &params, cancel)
-                        },
-                        move |result| reply.result(&answer_id, result),
-                    ) {
-                        out.result(&id, Err(error));
-                    }
+                    let (admin, params) = (admin.clone(), params.clone());
+                    read_jobs.dispatch(ReadLane::ScreenChange, &out, &id, move |cancel| {
+                        live_screen_change::compare(&admin.saved_config()?, &params, cancel)
+                    });
+                }
+                "mic_test" if !acp => {
+                    let result = admin.saved_config().and_then(|config| {
+                        voice_stream::mic_test(
+                            &mut live_state(&live),
+                            params["action"].as_str().unwrap_or_default(),
+                            &config.voice.stt,
+                        )
+                    });
+                    out.result(&id, result);
                 }
                 "live_images" if !acp => {
-                    let result = stage_live_images(&mut live_state(&live), &request["params"]);
+                    let result = stage_live_images(&mut live_state(&live), params);
                     out.result(&id, result);
                 }
                 "live_identity" if !acp => {
                     let result = (|| -> Result<Value> {
-                        let params = &request["params"];
                         if !params.as_object().is_some_and(|fields| {
                             !fields.is_empty()
                                 && fields.keys().all(|key| {
@@ -2248,7 +2270,7 @@ fn run_control(
                 }
                 "live_send_held" => {
                     let state = live_state(&live);
-                    let token = request["params"]["token"].as_str().unwrap_or_default();
+                    let token = params["token"].as_str().unwrap_or_default();
                     let result = if !acp
                         && state.wake_word.is_none()
                         && !state.mic_closed
@@ -2265,7 +2287,6 @@ fn run_control(
                 "live_mute" => {
                     let result = (|| -> Result<Value> {
                         anyhow::ensure!(!acp, "live voice is not available over ACP");
-                        let params = &request["params"];
                         let (muted, microphone) =
                             (params["muted"].as_bool(), params["microphone"].as_bool());
                         anyhow::ensure!(
@@ -2350,9 +2371,7 @@ fn run_control(
                             json!({"event":"live_listening","listening":false,"reason":"stopped"}),
                         );
                     }
-                    if state.reply_surface.speaker_toggle()
-                        && request["params"]["keep_playback"] == true
-                    {
+                    if state.reply_surface.speaker_toggle() && params["keep_playback"] == true {
                         voice_stream::end_listening(&mut state, &out, "stopped");
                     } else {
                         voice_stream::end_live(&mut state, &out, "stopped");
@@ -2373,7 +2392,7 @@ fn run_control(
                 "live_speak" => {
                     let result = (|| -> Result<Value> {
                         anyhow::ensure!(!acp, "live voice is not available over ACP");
-                        let text = request["params"]["text"].as_str().unwrap_or_default();
+                        let text = params["text"].as_str().unwrap_or_default();
                         let mut state = live_state(&live);
                         stop_speech(&mut state);
                         if text.trim().is_empty() {
@@ -2422,7 +2441,7 @@ fn run_control(
                             &admin.layout(),
                             config.skills.registries.clone(),
                             &id,
-                            &request["params"],
+                            params,
                         )
                     });
                     if let Err(error) = result {
@@ -2437,7 +2456,7 @@ fn run_control(
                             &admin.layout(),
                             config,
                             &id,
-                            &request["params"],
+                            params,
                         )
                     });
                     if let Err(error) = result {
@@ -2452,17 +2471,15 @@ fn run_control(
                         || admin.saved_config(),
                         "mcp_login",
                         &id,
-                        &request["params"],
+                        params,
                     );
                 }
                 "mcp_logout" if !acp => {
-                    let result = auth::ensure_v2(&out).and_then(|()| {
-                        auth::mcp_logout(&auth_state, &auth_dir, &request["params"])
-                    });
+                    let result = auth::ensure_v2(&out)
+                        .and_then(|()| auth::mcp_logout(&auth_state, &auth_dir, params));
                     out.result(&id, result);
                 }
                 "benchmark" if !acp => {
-                    let params = &request["params"];
                     let action = params
                         .get("action")
                         .and_then(Value::as_str)
@@ -2488,289 +2505,94 @@ fn run_control(
                     };
                     out.result(&id, result);
                 }
-                "changelog" if !acp => out.result(&id, changelog_result(&request["params"])),
-                "rename_session" if !acp => {
-                    if private_print {
-                        out.result(
-                            &id,
-                            Err(coded(
-                                ErrorCode::Refused,
-                                "session rename is unavailable in print mode",
-                            )),
-                        );
-                        continue;
-                    }
-                    if session_rename.is_some() {
-                        out.result(
-                            &id,
-                            Err(coded(ErrorCode::Busy, "a chat rename is already running")),
-                        );
-                        continue;
-                    }
-                    let params = match sessions::RenameParams::parse(&request["params"]) {
-                        Ok(params) => params,
-                        Err(error) => {
-                            out.result(&id, Err(error));
-                            continue;
-                        }
-                    };
-                    let live = {
-                        let projection = query_cache.lock().unwrap_or_else(|p| p.into_inner());
-                        if !projection.turn_running
-                            && !prompt_queued.load(Ordering::SeqCst)
-                            && busy.load(Ordering::SeqCst)
-                        {
-                            out.result(&id, Err(coded(ErrorCode::Busy, "session is changing")));
-                            continue;
-                        }
-                        (projection.state["session_id"].as_str() == Some(&params.session_id))
-                            .then(|| projection.title.clone())
-                    };
-                    let layout = admin.layout();
-                    match thread::Builder::new()
-                        .name("rpc-session-rename".into())
-                        .spawn(move || match live {
-                            Some(Some(writer)) => params.rename_live(&writer),
-                            Some(None) => {
-                                Err(coded(ErrorCode::Busy, "session writer is unavailable"))
-                            }
-                            None => params.rename_saved(&layout),
-                        }) {
-                        Ok(job) => session_rename = Some((id, job)),
-                        Err(error) => out.result(&id, Err(coded(ErrorCode::Failed, error))),
-                    }
-                }
-                "export" | "pack_session" | "label_session" if !acp && !private_print => {
-                    let method = request["method"].as_str().unwrap_or_default();
-                    let job_slot = if method == "label_session" {
-                        &mut session_bookmark
+                "changelog" if !acp => out.result(&id, changelog_result(params)),
+                "rename_session" | "move_saved_session" if !acp && private_print => {
+                    let message = if method == "rename_session" {
+                        "session rename is unavailable in print mode"
                     } else {
-                        &mut session_snapshot
+                        "moving a session is unavailable in print mode"
                     };
-                    if job_slot.is_some() {
-                        out.result(
-                            &id,
-                            Err(coded(
-                                ErrorCode::Busy,
-                                "another operation of this kind is already running",
-                            )),
-                        );
+                    out.result(&id, Err(coded(ErrorCode::Refused, message)));
+                }
+                method
+                    if !acp
+                        && !private_print
+                        && let Some(op) = SessionOp::parse(method) =>
+                {
+                    let (index, occupied) = op.slot();
+                    let slot = &mut session_jobs[index];
+                    if slot.is_some() {
+                        out.result(&id, Err(coded(ErrorCode::Busy, occupied)));
                         continue;
                     }
-                    let params = &request["params"];
-                    let target = match params.get("session_id") {
-                        Some(Value::String(target)) if !target.is_empty() => Some(target.as_str()),
-                        None => None,
-                        Some(Value::Null) if method == "pack_session" => None,
-                        _ => {
-                            out.result(
-                                &id,
-                                Err(coded(
-                                    ErrorCode::InvalidParams,
-                                    "session_id must be a nonempty string",
-                                )),
-                            );
-                            continue;
-                        }
-                    };
-                    let live = (|| {
-                        let projection = query_cache.lock().unwrap_or_else(|p| p.into_inner());
-                        if !projection.turn_running
-                            && !prompt_queued.load(Ordering::SeqCst)
-                            && busy.load(Ordering::SeqCst)
-                        {
-                            return Err(coded(ErrorCode::Busy, "session is changing"));
-                        }
-                        let session_id = projection.state["session_id"]
-                            .as_str()
-                            .ok_or_else(|| coded(ErrorCode::Busy, "session is not ready"))?;
-                        if target.is_some_and(|target| target != session_id) {
-                            return Err(coded(
-                                ErrorCode::Conflict,
-                                "the requested session is no longer active",
-                            ));
-                        }
-                        let lease = projection.title.clone().ok_or_else(|| {
-                            coded(
-                                ErrorCode::Refused,
-                                "this operation requires a locally owned journal",
-                            )
-                        })?;
-                        Ok((lease, session_id.to_owned()))
-                    })();
-                    let (lease, session_id) = match live {
-                        Ok(live) => live,
-                        Err(error) => {
-                            out.result(&id, Err(error));
-                            continue;
-                        }
-                    };
-                    let layout = admin.layout();
-                    let method = method.to_owned();
-                    let params = params.clone();
-                    match thread::Builder::new()
-                        .name(format!("rpc-{method}"))
-                        .spawn(move || match method.as_str() {
-                            "pack_session" => maintenance::pack_live(&layout, &lease, &params),
-                            "label_session" => {
-                                maintenance::label_live(&lease, &session_id, &params)
-                            }
-                            _ => transcript_export::Request::parse(&session_id, &params)?
-                                .snapshot(&layout, lease.snapshot()?),
-                        }) {
-                        Ok(job) => *job_slot = Some((id, job)),
-                        Err(error) => out.result(&id, Err(coded(ErrorCode::Failed, error))),
+                    match spawn_session_job(op, params, &admin, &query_cache, &busy, &prompt_queued)
+                    {
+                        Ok(job) => *slot = Some((id, job)),
+                        Err(error) => out.result(&id, Err(error)),
                     }
                 }
                 // A check reads installed runtimes and may probe the network for minutes. It runs
                 // beside the agent in its own bounded lane, so it takes neither the busy slot nor a
                 // read slot. Review and apply still run on the actor, which owns the reviewed
                 // plan's ordering.
-                "runtime_update" if !acp && request["params"]["action"] == "check" => {
-                    let (admin, reply, answer_id, params) = (
-                        admin.clone(),
-                        out.clone(),
-                        id.clone(),
-                        request["params"].clone(),
-                    );
-                    if let Err(error) = read_jobs.spawn_runtime_check(
-                        move |cancel| admin.runtime_check(&params, &cancel),
-                        move |result| reply.result(&answer_id, result),
-                    ) {
-                        out.result(&id, Err(error));
-                    }
+                "runtime_update" if !acp && params["action"] == "check" => {
+                    let (admin, params) = (admin.clone(), params.clone());
+                    read_jobs.dispatch(ReadLane::RuntimeCheck, &out, &id, move |cancel| {
+                        admin.runtime_check(&params, &cancel)
+                    });
                 }
                 "verify_model_role" if !acp => {
-                    let (admin, reply, answer_id, params) = (
-                        admin.clone(),
-                        out.clone(),
-                        id.clone(),
-                        request["params"].clone(),
-                    );
+                    let (admin, params) = (admin.clone(), params.clone());
                     let (_, current) =
                         Admin::current(&query_cache.lock().unwrap_or_else(|p| p.into_inner()));
-                    if let Err(error) = read_jobs.spawn(
-                        read_jobs::ReadLane::ModelVerification,
-                        move |cancel| admin.verify_model_role(&params, current, cancel),
-                        move |result| reply.result(&answer_id, result),
-                    ) {
-                        out.result(&id, Err(error));
-                    }
+                    read_jobs.dispatch(ReadLane::ModelVerification, &out, &id, move |cancel| {
+                        admin.verify_model_role(&params, current, cancel)
+                    });
                 }
-                "list_jobs"
-                | "stop_job"
-                | "persistent_job_log"
-                | "stop_persistent_job"
-                | "list_sessions"
-                | "resolve_session"
-                | "delete_session"
+                "persistent_job_log" if !acp => {
+                    let (layout, params) = (admin.layout(), params.clone());
+                    read_jobs.dispatch(ReadLane::General, &out, &id, move |_| {
+                        jobs::persistent("persistent_job_log", &params, &layout)
+                    });
+                }
+                "stop_persistent_job" if !acp => {
+                    out.result(&id, jobs::persistent(method, params, &admin.layout()));
+                }
+                "list_jobs" | "stop_job" if !acp => {
+                    out.result(
+                        &id,
+                        jobs::handle(background.as_ref(), method, params, &admin.layout()),
+                    );
+                }
+                "delete_session"
                 | "pin_session"
-                | "list_models"
                 | "set_role_model"
-                | "image_settings"
                 | "delete_local_model"
-                | "settings_schema"
-                | "get_settings"
-                | "get_default_thinking"
                 | "set_default_thinking"
+                | "set_model_setting"
                 | "set_setting"
                 | "set_settings"
                 | "reset_setting"
-                | "list_extensions"
-                | "list_mcp_servers"
-                | "get_schema"
-                | "list_checks"
                 | "add_check"
                 | "remove_check"
-                | "list_skills"
-                | "search_sessions"
-                | "session_messages"
-                | "code_history"
-                | "stats"
-                | "knowledge_report"
-                | "project_understanding"
-                | "project_experience"
-                | "doctor"
-                | "list_hooks"
-                | "ssh_hosts"
-                | "list_worktrees"
-                | "list_changes"
-                | "commit_preview"
-                | "import_candidates"
                 | "import_session"
-                | "computer_status"
-                | "replay_status"
-                | "replay_save"
-                | "read_image_artifact"
-                | "get_available_commands"
-                | "platform_capabilities"
-                | "training_status"
                     if !acp =>
                 {
-                    let method = request["method"].as_str().unwrap_or_default().to_owned();
-                    if method == "persistent_job_log" {
-                        let layout = admin.layout();
-                        let (params, reply, answer_id) =
-                            (request["params"].clone(), out.clone(), id.clone());
-                        if let Err(error) = read_jobs.spawn(
-                            read_jobs::ReadLane::General,
-                            move |_| jobs::persistent("persistent_job_log", &params, &layout),
-                            move |result| reply.result(&answer_id, result),
-                        ) {
-                            out.result(&id, Err(error));
-                        }
-                        continue;
-                    }
-                    if method == "stop_persistent_job" {
-                        out.result(
-                            &id,
-                            jobs::persistent(&method, &request["params"], &admin.layout()),
-                        );
-                        continue;
-                    }
-                    if matches!(method.as_str(), "list_jobs" | "stop_job") {
-                        out.result(
-                            &id,
-                            jobs::handle(
-                                background.as_ref(),
-                                &method,
-                                &request["params"],
-                                &admin.layout(),
-                            ),
-                        );
-                        continue;
-                    }
                     let current =
                         Admin::current(&query_cache.lock().unwrap_or_else(|p| p.into_inner()));
-                    if let Some(lane) = Admin::read_lane(&method, &request["params"]) {
-                        let (admin, reply, answer_id, params) = (
-                            admin.clone(),
-                            out.clone(),
-                            id.clone(),
-                            request["params"].clone(),
-                        );
-                        if let Err(error) = read_jobs.spawn(
-                            lane,
-                            move |_| admin.handle(&method, &params, current),
-                            move |result| reply.result(&answer_id, result),
-                        ) {
-                            out.result(&id, Err(error));
-                        }
-                    } else {
-                        out.result(&id, admin.handle(&method, &request["params"], current));
-                    }
+                    out.result(&id, admin.handle(method, params, current));
                 }
                 _ => {
                     // An unknown method is refused here, before it takes the busy slot: queued
                     // behind the agent it would make `state` report busy and refuse the next
                     // request. ACP methods are translated and checked in `acp.rs` first.
-                    if !acp && !known_method(request["method"].as_str().unwrap_or("")) {
+                    if !acp && !known_method(method) {
                         out.result(&id, Err(unknown_method()));
                         continue;
                     }
                     if acp
-                        && request["method"] == "close_session"
-                        && request["params"]["_active"] == true
+                        && method == "close_session"
+                        && params["_active"] == true
                         && busy.load(Ordering::SeqCst)
                     {
                         if closing.swap(true, Ordering::SeqCst) {
@@ -2801,15 +2623,10 @@ fn run_control(
                     }
                     // Serialize idle and mid-turn changes on this reader, so rapid selections
                     // cannot race an earlier set_approval queued on the actor.
-                    if !acp && request["method"] == "set_approval" {
+                    if !acp && method == "set_approval" {
                         out.result(
                             &id,
-                            live_approval_change(
-                                &query_cache,
-                                &busy,
-                                &prompt_queued,
-                                &request["params"],
-                            ),
+                            live_approval_change(&query_cache, &busy, &prompt_queued, params),
                         );
                         continue;
                     }
@@ -2823,15 +2640,14 @@ fn run_control(
                         busy.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                             .is_ok()
                     };
+                    let prompt = matches!(method, "send" | "send_once" | "retry");
+                    let starts_turn = prompt || method == "live_listen";
                     // An idle client request (a task poll, tool registration) holds the slot
                     // only briefly. A prompt that arrives meanwhile waits for it instead of
                     // being refused; a running or queued turn still refuses at once.
                     let transient_holder = || {
                         !acp && !waiting_for_input
-                            && matches!(
-                                request["method"].as_str(),
-                                Some("send" | "send_once" | "retry")
-                            )
+                            && prompt
                             && !prompt_queued.load(Ordering::SeqCst)
                             && !query_cache
                                 .lock()
@@ -2850,19 +2666,15 @@ fn run_control(
                             claimed
                         });
                     if !claimed {
-                        if let Some(
-                            method @ ("task_status" | "task_transcript" | "task_activity"
-                            | "task_board"),
-                        ) = request["method"].as_str().filter(|_| !acp)
-                        {
-                            if let Err(error) = live_task_status(
-                                &out,
-                                &query_cache,
-                                &id,
+                        if !acp
+                            && matches!(
                                 method,
-                                &request["params"],
-                                None,
-                            ) {
+                                "task_status" | "task_transcript" | "task_activity" | "task_board"
+                            )
+                        {
+                            if let Err(error) =
+                                live_task_status(&out, &query_cache, &id, method, params, None)
+                            {
                                 out.result(&id, Err(error));
                             }
                             continue;
@@ -2871,10 +2683,7 @@ fn run_control(
                         // microphone queues speech said during a turn instead.
                         // Ensure idle maintenance yields even if an earlier non-turn actor request
                         // took the busy slot while the actor was running `idle_tick`.
-                        if matches!(
-                            request["method"].as_str(),
-                            Some("send" | "send_once" | "retry" | "live_listen")
-                        ) {
+                        if starts_turn {
                             maintenance_control.note_input();
                         } else {
                             maintenance_control.cancel_idle();
@@ -2888,23 +2697,18 @@ fn run_control(
                         );
                         continue;
                     }
-                    if matches!(
-                        request["method"].as_str(),
-                        Some("send" | "send_once" | "retry" | "live_listen")
-                    ) {
+                    if starts_turn {
                         wrap_up.store(false, Ordering::SeqCst);
                         prompt_queued.store(true, Ordering::SeqCst);
                         maintenance_control.note_input();
                     } else if matches!(
-                        request["method"].as_str(),
-                        Some(
-                            "compact"
-                                | "memory"
-                                | "new_session"
-                                | "resume"
-                                | "fork_session"
-                                | "close_session"
-                        )
+                        method,
+                        "compact"
+                            | "memory"
+                            | "new_session"
+                            | "resume"
+                            | "fork_session"
+                            | "close_session"
                     ) {
                         maintenance_control.cancel();
                     } else {
@@ -2919,15 +2723,13 @@ fn run_control(
                     }
                     if !acp
                         && matches!(
-                            request["method"].as_str(),
-                            Some(
-                                "new_session"
-                                    | "resume"
-                                    | "fork_session"
-                                    | "move_session"
-                                    | "set_mode"
-                                    | "apply_settings"
-                            )
+                            method,
+                            "new_session"
+                                | "resume"
+                                | "fork_session"
+                                | "move_session"
+                                | "set_mode"
+                                | "apply_settings"
                         )
                     {
                         peers.suspend();
@@ -2972,12 +2774,6 @@ fn run_control(
     drop(question_tx);
     let cleanup = Instant::now();
     // Admitted journal mutations settle before disconnect, just like an actor mutation.
-    let session_jobs = [
-        saved_move,
-        session_rename,
-        session_bookmark,
-        session_snapshot,
-    ];
     while !worker.is_finished()
         || session_jobs
             .iter()

@@ -5,17 +5,16 @@ impl Agent<'_> {
     pub(super) fn recover_generation(
         &mut self,
         context: &mut StepContext<'_, '_>,
+        engine: &mut crate::agent::run::engine::Engine,
         generation: Generation,
-    ) -> Result<Phase<ReceivedReply>> {
+    ) -> Result<Phase<(llm::Reply, SentRequest)>> {
         let StepContext {
             turn,
-            engine,
             backend,
             schemas,
             ui,
         } = context;
         let turn = &mut **turn;
-        let engine = &mut **engine;
         let backend = &mut **backend;
         let ui = &mut **ui;
         let schemas = &mut **schemas;
@@ -440,6 +439,44 @@ impl Agent<'_> {
                     sent.started.elapsed(),
                     &error,
                 );
+                // Transport retries and fallback are exhausted. Pause at the settled tool
+                // boundary instead of losing the step count and marking every effect unknown.
+                // Only an explicit continuation can start a fresh request; never persist the
+                // dropped stream's partial text or calls as an executable assistant reply.
+                let class = llm::errors::classify(&error);
+                // An unanswered first request has nothing to keep; it stays an error so Retry can
+                // replay the prompt.
+                if (sent.step > 0 || self.step_checks.effect_epoch() > 0)
+                    && !self.step_checks.effects.effects_unknown
+                    && engine.pending_refusal().is_none()
+                    && class.is_retryable()
+                    && !error.is::<llm::errors::ThinkingLoop>()
+                    && !llm::errors::is_model_output_rejection(&error)
+                {
+                    let cause = match class {
+                        llm::errors::ErrorClass::RateLimited { .. } => {
+                            "the provider rate-limited the request"
+                        }
+                        _ => "the provider request failed temporarily",
+                    };
+                    self.step_checks.provider_pause = Some((
+                        crate::agent::run::turn_loop::failure_cause(&error),
+                        class.label(),
+                    ));
+                    return self
+                        .stop_turn(
+                            ui,
+                            format!(
+                                "Paused: {cause} before the next tool dispatch. Saved file edits: {}. Outside checkpoint tracking: {} shell commands, {} extension calls. When the provider is ready, say \"continue\" to resume from the saved results. Check current state rather than replaying completed actions.",
+                                self.step_checks.mutations,
+                                self.step_checks.effects.uncheckpointed_shell_commands,
+                                self.step_checks.effects.uncheckpointed_extension_calls,
+                            ),
+                            sent.step + 1,
+                        )
+                        .map(crate::agent::run::engine::Tick::Finished)
+                        .map(ControlFlow::Break);
+                }
                 return Err(
                     error.context(crate::agent::behavior::failure_guidance::PROVIDER_RECOVERY)
                 )
@@ -447,6 +484,6 @@ impl Agent<'_> {
                 .map(ControlFlow::Break);
             }
         };
-        Ok(ControlFlow::Continue(ReceivedReply { reply, sent }))
+        Ok(ControlFlow::Continue((reply, sent)))
     }
 }

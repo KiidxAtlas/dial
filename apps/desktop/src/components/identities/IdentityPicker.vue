@@ -26,6 +26,11 @@ const active = computed(() => activeIdentitySummary(props.snap.workspace.root, p
 const switchedByAgent = computed(() => identitySwitchedByAgent(props.snap.workspace.root, props.snap.sessionId));
 const listed = computed(() => identitiesForProject(props.snap.workspace.root));
 
+function show() {
+  open.value = true;
+  void nextTick(() => root.value?.querySelector<HTMLElement>(".pill-btn")?.focus());
+}
+defineExpose({ show });
 function toggle() {
   open.value = !open.value;
   if (!open.value) creating.value = false;
@@ -106,7 +111,8 @@ watch(open, (isOpen, _, cleanup) => {
 </script>
 
 <template>
-  <div v-if="active || listed.length || switchedByAgent || open" ref="root" class="id-picker">
+  <!-- The title bar names the active Identity; here it shows only when an agent changed it. -->
+  <div v-show="switchedByAgent || open" ref="root" class="id-picker">
     <button
       type="button"
       class="pill-btn"

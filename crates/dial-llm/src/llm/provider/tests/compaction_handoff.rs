@@ -180,3 +180,27 @@ fn documented_native_compaction_needs_a_first_party_route_and_a_documented_model
         Some(crate::config::compaction::NativeCompactionCapability::ResponsesV2)
     );
 }
+
+#[test]
+fn explicit_protocol_overrides_endpoint_kind_for_native_state() {
+    use crate::config::compaction::NativeCompactionCapability::{Anthropic, ResponsesV1};
+    use llm::model_config::ApiProtocol as Protocol;
+    for (kind, protocol, supported, rejected) in [
+        (
+            anthropic_endpoint("https://api.openai.com/v1"),
+            Protocol::Responses,
+            ResponsesV1,
+            Anthropic,
+        ),
+        (
+            endpoint("https://api.anthropic.com/v1"),
+            Protocol::Anthropic,
+            Anthropic,
+            ResponsesV1,
+        ),
+    ] {
+        let route = backend(kind).with_protocol(Some(protocol));
+        assert!(route.supports_native_compaction(Some(supported), false));
+        assert!(!route.supports_native_compaction(Some(rejected), false));
+    }
+}

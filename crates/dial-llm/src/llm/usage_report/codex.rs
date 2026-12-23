@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value};
 
-use super::common::usage_status_opt;
+use super::common::{text, usage_status_opt};
 use super::types::{
     UsageAmount, UsageLimit, UsageReport, UsageResetCreditDetail, UsageResetCredits, UsageScope,
     UsageStatus, UsageUnit, UsageWindow,
@@ -588,15 +588,6 @@ fn title_case(slug: &str) -> String {
 
 fn flag(object: &Map<String, Value>, key: &str) -> bool {
     object.get(key).and_then(Value::as_bool) == Some(true)
-}
-
-fn text(object: &Map<String, Value>, key: &str) -> Option<String> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
 }
 
 #[cfg(test)]

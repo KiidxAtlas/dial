@@ -115,7 +115,6 @@ here just to make a second catalog. This index is the common navigation entry po
 | [modes/cleanse/prompts.rs](../modes/cleanse/prompts.rs) | Already isolated prompt renderer, coupled to cleanse discovery and assignment types |
 | [modes/resources/rule_author.md](../modes/resources/rule_author.md) | Existing compile-time mode resource, loaded by its owner |
 | [commit/prompts.rs](../../commit/prompts.rs), [commit/prompts/](../../commit/prompts/), [commit/agentic/prompts/](../../commit/agentic/prompts/), [commit/changelog/prompts/](../../commit/changelog/prompts/) | Separate commit/changelog workflow with its own output formats and consumers |
-| [dial-computer prompts](../../../../dial-computer/src/computer/prompts/computer.md) | Desktop capability contract belongs to the lower-layer computer crate |
 | [tool surface](../../../../dial-tools/src/tools/surface/) | Tool descriptions, schemas and contract identities belong to the tool owner; do not duplicate them in system policy |
 | [window/context.rs](../window/context.rs) | Repository instruction-file discovery and limits; [window/prompt.rs](../window/prompt.rs) frames the files under one `Project instructions` heading with per-file escaping and attribution |
 | [window/prompt_template.rs](../window/prompt_template.rs) | Compatibility entry point for the shared template engine; operator replacement templates are not built-in policy |

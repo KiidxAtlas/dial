@@ -12,7 +12,7 @@ Supported lifecycle points include user prompt submission, session start/end, be
 
 ## Custom tools
 
-`[tools.<name>]` declares `program`, optional `args` and `timeout_secs`, plus `description` and a JSON Schema `parameters` object. When parameters are supplied, the tool receives the full JSON arguments object on stdin; otherwise it receives a single `input` string. Custom programs are operator-trusted and run outside the workspace sandbox. Do not configure workspace-controlled executables. To write tools and hooks in Python, see the [Python plugin SDK](#python-plugin-sdk).
+`[tools.<name>]` declares `program`, optional `args` and `timeout_secs` (default 1800; `0` disables the limit), plus `description` and a JSON Schema `parameters` object. When parameters are supplied, the tool receives the full JSON arguments object on stdin; otherwise it receives a single `input` string. Custom programs are operator-trusted and run outside the workspace sandbox. Do not configure workspace-controlled executables. To write tools and hooks in Python, see the [Python plugin SDK](#python-plugin-sdk).
 
 ## Context and skills
 
@@ -551,6 +551,6 @@ Portable rules may declare `astCondition` (one pattern or a bounded list) and an
 `astLanguage`. Structural matching inspects finalized source-bearing tool arguments before effects,
 including native editor replacement and insertion fragments. It does not parse incomplete streamed
 JSON or claim to lint the complete prospective file. File scopes use the editor's native target
-parser, including sloppy-editor paths and rename destinations. On a judged `question` rule,
+parser, including rename destinations. On a judged `question` rule,
 `astCondition` only prefilters which tool calls are judged. Invalid grammar and matching-budget
 failures stop the proposed execution. See [Stream rules](stream-rules.md) for the full rule format.

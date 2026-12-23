@@ -56,20 +56,35 @@ export function toolTarget(tool: ToolEntry): string {
   return tool.changedPaths.join(', ');
 }
 
+function verboseCommand(target: string): boolean {
+  return target.length > 72 || /[\r\n]/.test(target);
+}
+
 /** Keep short commands identifiable. Scripts and argument dumps belong in the receipt,
  * but never replace a failure, pending outcome or evidence of changed files. */
 export function compactCommand(tool: ToolEntry): boolean {
   if (tool.activity !== "run" && tool.activity !== "verify") return false;
   if (tool.state !== "succeeded" || tool.images.length || tool.changedPaths.length) return false;
   if (tool.outcome && tool.outcome !== "commandSucceeded" && tool.outcome !== "checkPassed") return false;
-  return tool.target.length > 72 || /[\r\n]/.test(tool.target) || structuredSummary(tool.target);
+  return verboseCommand(tool.target) || structuredSummary(tool.target);
 }
 
 export function liveActivity(tool: ToolEntry): string {
-  const phase = tool.activity === 'other' ? `Using ${tool.label}` : phaseOf(tool);
-  const target = toolTarget(tool).replace(/\s+/g, ' ');
+  const waiting = tool.activity === 'jobs' && tool.label === 'Wait for';
+  const phase = waiting ? 'Waiting for' : tool.activity === 'other' ? `Using ${tool.label}` : phaseOf(tool);
+  const subject = toolTarget(tool);
+  // A running script can contain entire file bodies. Keep the command in its receipt.
+  if ((tool.activity === 'run' || tool.activity === 'verify') && verboseCommand(subject)) return `${phase}…`;
+  const target = subject.replace(/\s+/g, ' ');
   if (!target || target === tool.label) return `${phase}…`;
-  return `${phase} · ${target.slice(0, 80)}…`;
+  return `${phase}${waiting ? ' ' : ' · '}${target.slice(0, 80)}…`;
+}
+
+/** The newest live call owns the progress meter. Count only its still-active peers. */
+export function liveHeadline(run: ToolRun, current: ToolEntry): string {
+  const label = current.editPreview ? 'Drafting changes…' : liveActivity(current);
+  const others = run.tools.reduce((n, tool) => n + Number(tool.state === 'running' && tool !== current), 0);
+  return others ? `${label} · ${others} more running` : label;
 }
 
 /** Calls that operate on a file can offer a link when the target is a single project path. */
@@ -121,7 +136,8 @@ const duplicate: NoticeEntry = { kind: "notice", lane: null, noticeKind: "voice_
 /** Hidden engine bookkeeping and placeholders for merged voice rows. */
 export function bookkeeping(entry: Entry): boolean {
   if (entry.kind !== "notice") return false;
-  if (entry.noticeKind === "omni") return incidental(entry) && entry.message === "Omni · Strategy: none";
+  // The engine sends decision-model activity in the divider lane; a decision to do nothing is not news.
+  if (entry.noticeKind === "omni") return !entry.speechQueued && entry.lane !== "alert" && entry.message === "Omni · Strategy: none";
   return entry.lane === null && (entry.noticeKind === duplicate.noticeKind
     || (entry.noticeKind === null && !entry.speechQueued && BOOKKEEPING.some((line) => line.test(entry.message))));
 }
@@ -327,7 +343,8 @@ export function runOutcomes(run: ToolRun) {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-type Part = { kind: Kind | "message"; text: string };
+/** `calls`: how many calls or messages the text stands for. */
+type Part = { kind: Kind | "message"; text: string; calls: number };
 const SUBJECT: Partial<Record<ToolActivity, string>> = {
   inspect: 'inspection', jobs: 'job action', verifyPlan: 'check plan review', plan: 'planning step', workers: 'worker action', ask: 'question',
 };
@@ -348,7 +365,7 @@ function summaryParts(run: Pick<ToolRun, 'items'>): Part[] {
   }
   const distinct = (values: string[]) => new Set(values.filter(Boolean)).size;
   return order.flatMap<Part>((k) => {
-    if (k === "message") return { kind: k, text: `received ${plural(messages, "message")}` };
+    if (k === "message") return { kind: k, text: `received ${plural(messages, "message")}`, calls: messages };
     const list = calls.get(k)!;
     if (k === 'other') {
       const counts = new Map<string, number>();
@@ -356,7 +373,7 @@ function summaryParts(run: Pick<ToolRun, 'items'>): Part[] {
         const subject = SUBJECT[tool.activity] ?? `${tool.label} call`;
         counts.set(subject, (counts.get(subject) ?? 0) + 1);
       }
-      return [...counts].map(([subject, n]) => ({ kind: k, text: plural(n, subject) }));
+      return [...counts].map(([subject, n]) => ({ kind: k, text: plural(n, subject), calls: n }));
     }
     // Count attempts rather than claiming a result not borne out by every call.
     const completed = list.every(tool => tool.state === 'succeeded' && (!tool.outcome || OUTCOMES[tool.outcome]?.tone === 'passed'));
@@ -377,7 +394,7 @@ function summaryParts(run: Pick<ToolRun, 'items'>): Part[] {
         }
       }
     })();
-    return { kind: k, text };
+    return { kind: k, text, calls: list.length };
   });
 }
 
@@ -416,15 +433,16 @@ export function routineGroups(run: ToolRun) {
   return groups;
 }
 
-/** What a run changed, before what it looked at. */
-const WEIGHT: Record<Kind | "message", number> = { edit: 0, image: 1, check: 2, run: 3, other: 4, web: 5, search: 6, read: 7, message: 8 };
+/** What a run changed, then what it looked at, then planning and other coordination. */
+const WEIGHT: Record<Kind | "message", number> = { edit: 0, image: 1, check: 2, run: 3, web: 4, search: 5, read: 6, other: 7, message: 8 };
 
-/** The run's headline: its weightiest `max` parts, the rest as a count.
+/** The run's headline: its weightiest `max` parts, then how many calls the rest made.
  *  "Edited 2 files, generated 1 image · 2 more". The full line is `runSummary`. */
 export function runHeadline(run: ToolRun, max = 2): string {
   const parts = summaryParts(run).sort((a, b) => WEIGHT[a.kind] - WEIGHT[b.kind]);
   const head = capital(parts.slice(0, max).map((p) => p.text).join(", "));
-  return parts.length > max ? `${head} · ${parts.length - max} more` : head;
+  const rest = parts.slice(max).reduce((n, p) => n + p.calls, 0);
+  return rest ? `${head} · ${rest} more` : head;
 }
 
 /** "8 of 12 tests passed", "3/10" → 0.67, 0.3: a progress line's fraction, if it states one. */
@@ -585,8 +603,9 @@ export function turnSummary(review: Review): TurnSummary {
       if (run.recovered.has(tool.key)) continue;
       if (tool.outcome === "checkPassed" || tool.outcome === "commandSucceeded") passed++;
       else if (tool.outcome === "checkFailed" || tool.outcome === "commandFailed") failed++;
-      else if (tool.outcome || tool.state === "running" || tool.state === "unknown") unknown++;
-      else if (tool.state === "succeeded") passed++;
+      // A call that finished without a recorded result (older transcripts) proved nothing either
+      // way; ToolRow labels it "Finished, result not recorded", so it must not count as passed.
+      else if (tool.outcome || tool.state === "running" || tool.state === "unknown" || tool.state === "succeeded") unknown++;
       else failed++;
     }
   }

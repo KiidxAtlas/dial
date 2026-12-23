@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, toRefs, watch } from "vue";
-import { trackOverflow } from "../scrollFade";
+import { revealIn, trackOverflow } from "../scrollFade";
 import type { Answer, OpenSnapshot, Question, QuestionItem } from "../types";
 import { engine, files, showToast } from "../bridge";
 import { addBlobs, addPaths, IMAGE_FILE } from "../attachments";
@@ -30,14 +30,42 @@ watch(() => pick.value?.custom, text => {
 const last = computed(() => step.value >= props.question.items.length - 1);
 /** The scrolling question: its edges fade where more options wait (scrollbars hide at rest). */
 const scrollBox = ref<HTMLElement | null>(null);
-watch(scrollBox, (el, _, cleanup) => { if (el) cleanup(trackOverflow(el)); }, { flush: "post" });
+/** Options cut off below the scroller, so a short window says how many more there are. */
+const hiddenOptions = ref(0);
+function cutOff(box: HTMLElement) {
+  const bottom = box.getBoundingClientRect().bottom;
+  return [...box.querySelectorAll<HTMLElement>(".option")].filter(o => o.getBoundingClientRect().bottom > bottom + 1);
+}
+function countHidden() {
+  hiddenOptions.value = scrollBox.value ? cutOff(scrollBox.value).length : 0;
+}
+watch(scrollBox, (el, _, cleanup) => {
+  if (!el) return void (hiddenOptions.value = 0);
+  const stop = trackOverflow(el);
+  const resize = new ResizeObserver(countHidden);
+  resize.observe(el);
+  for (const child of el.children) resize.observe(child);
+  el.addEventListener("scroll", countHidden, { passive: true });
+  countHidden();
+  cleanup(() => { stop(); resize.disconnect(); el.removeEventListener("scroll", countHidden); });
+}, { flush: "post" });
+/** Bring the first cut-off option into view; focus stays where it was. */
+function showMore() {
+  const next = scrollBox.value && cutOff(scrollBox.value)[0];
+  if (next) revealIn(scrollBox.value!, next, 12);
+}
 // Follow deliberate step changes, without stealing focus when a question arrives.
 watch(step, () => {
   const option = scrollBox.value?.querySelector<HTMLButtonElement>('.option:not([tabindex="-1"])');
   (option ?? custom.value)?.focus();
 }, { flush: "post" });
 
-const answerable = computed(() => props.question.id !== "");
+// Respect engine-emitted available_actions when present; fall back on legacy snapshots lacking `operation`.
+const answerable = computed(() => {
+  if (props.question.id === "") return false;
+  const actions = props.question.operation?.available_actions;
+  return !actions || actions.includes("reply");
+});
 const canPresent = computed(() => answerable.value && !props.snap.historyLoading
   && (props.snap.connection.state === "live" || props.snap.connection.state === "preview"));
 async function present() {
@@ -268,6 +296,9 @@ function onKey(event: KeyboardEvent) {
       <span v-else-if="form.reading" class="hint">Attaching images…</span>
       <span v-else-if="presentation === 'pending'" class="hint">Waiting for Dial…</span>
       <span v-else-if="last ? canSubmit : item && done(item)" class="hint enter"><kbd aria-hidden="true">↩</kbd> {{ last ? "Enter sends" : "Enter continues" }}</span>
+      <button v-if="hiddenOptions" class="more" type="button" @click="showMore">
+        {{ hiddenOptions }} more {{ hiddenOptions === 1 ? "option" : "options" }} <Icon name="chevronDown" :size="12" />
+      </button>
       <span class="grow" />
       <button class="btn btn-secondary" :disabled="!readyToAnswer" :title="question.items.length > 1 ? 'Continue without sending any answers' : 'Let Dial continue without an answer'" @click="skip">
         {{ question.items.length > 1 ? "Skip all" : "Skip" }}
@@ -475,6 +506,14 @@ function onKey(event: KeyboardEvent) {
 .grow {
   flex: 1;
 }
+.more {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xxs);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.more:hover { color: var(--text); }
 .hint {
   margin: var(--space-sm) 0 0;
   font-size: var(--text-sm);

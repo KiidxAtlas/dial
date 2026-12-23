@@ -11,7 +11,6 @@ pub(super) struct PendingOutputWorker {
     pub(super) limit: usize,
     pub(super) plan_mode: bool,
     pub(super) label: String,
-    pub(super) wake: super::mailbox::Wake,
     pub(super) lease_owner: Option<(super::Layout, String)>,
     pub(super) role: super::Config,
 }
@@ -78,7 +77,6 @@ impl LiveTasks {
                 work,
                 transcript,
                 label,
-                wake,
                 lease_owner,
                 ..
             }) = self.pending_outputs.remove(&id)
@@ -103,7 +101,7 @@ impl LiveTasks {
                     continue;
                 }
             };
-            if let Err(error) = self.team.enlist(&id, &label, wake) {
+            if let Err(error) = self.team.enlist(&id, &label) {
                 self.finish_unstarted_output(
                     &id,
                     "failed",

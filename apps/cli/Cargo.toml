@@ -63,6 +63,7 @@ dial-storage.workspace = true
 dial-tools.workspace = true
 dial-computer.workspace = true
 dial-agent.workspace = true
+dial-training.workspace = true
 dial-ui.workspace = true
 dial-app.workspace = true
 dial-client.workspace = true

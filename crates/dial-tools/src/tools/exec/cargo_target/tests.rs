@@ -2,20 +2,19 @@ use super::*;
 use crate::tools::Workspace;
 
 #[test]
-fn explicit_inherited_target_is_never_overridden() {
+fn session_directory_is_exported_only_without_an_inherited_target() {
     let dir = Path::new("/w/.tmp/cargo-target/s1");
-    assert_eq!(chosen(Some(OsStr::new("/custom")), Some(dir)), None);
-}
-
-#[test]
-fn unset_environment_takes_the_session_directory() {
-    let dir = Path::new("/w/.tmp/cargo-target/s1");
-    assert_eq!(chosen(None, Some(dir)), Some(dir));
-}
-
-#[test]
-fn no_session_scope_exports_nothing() {
-    assert_eq!(chosen(None, None), None);
+    for (inherited, session, expected) in [
+        (Some(OsStr::new("/custom")), Some(dir), None),
+        (None, Some(dir), Some(dir)),
+        (None, None, None),
+    ] {
+        assert_eq!(
+            chosen(inherited, session),
+            expected,
+            "{inherited:?} {session:?}"
+        );
+    }
 }
 
 #[test]

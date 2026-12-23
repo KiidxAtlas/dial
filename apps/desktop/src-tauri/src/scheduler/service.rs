@@ -8,7 +8,6 @@
 //! app's own runner stays off for a project with a registered service.
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -56,8 +55,7 @@ impl Manager {
 
 /// A stable service name per project folder.
 pub fn label(root: &str) -> String {
-    let digest = Sha256::digest(root.as_bytes());
-    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let hex = &dial_core::sha256_hex(root.as_bytes())[..16];
     format!("dev.dial.desktop.schedule.{hex}")
 }
 

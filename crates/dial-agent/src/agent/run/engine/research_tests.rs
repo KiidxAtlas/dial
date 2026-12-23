@@ -25,10 +25,7 @@ fn compaction_and_auto_continuations_keep_research_progress_but_steering_resets_
         engine.transition(RecoveryTransition::DirectedContinue);
     }
     assert!(engine.research_cue(true).is_some());
-    for transition in [
-        RecoveryTransition::Steering,
-        RecoveryTransition::Coordination,
-    ] {
+    for transition in [RecoveryTransition::Steering] {
         engine.transition(transition);
         assert!(engine.research_cue(true).is_none());
         for index in 0..23 {

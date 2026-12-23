@@ -98,16 +98,94 @@ fn is_turn_start(message: &Value) -> bool {
 /// Upper bound on edit proposals remembered per file; only the newest are located.
 const MAX_EDIT_FRAGMENTS: usize = 8;
 
-/// A file this turn attempted to modify. `fragments` are literal new text from its successful
+/// A file this turn attempted to modify, or one its next steps name. `fragments` are literal new text from its successful
 /// edit calls, oldest first; `receipt_sha` is the raw SHA256 that the newest successful edit result
 /// reported for it. Neither is a trusted position: the carry only locates them in current content,
 /// and calls a location receipt-confirmed when the current bytes hash to `receipt_sha`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(in crate::agent) struct EditedFile {
     pub(in crate::agent) path: String,
     pub(in crate::agent) fragments: Vec<String>,
     pub(in crate::agent) receipt_sha: Option<String>,
     pub(in crate::agent) receipt_rows: Vec<(usize, String)>,
+    /// Line ranges the next steps name in this file. A model wrote them, so they only choose
+    /// which current lines to show.
+    pub(in crate::agent) named: Vec<(usize, usize)>,
+    /// Only the next steps mention this file; this turn did not try to modify it.
+    pub(in crate::agent) only_named: bool,
+}
+
+/// Most distinct paths taken from next steps, before checking that they exist.
+const MAX_NAMED_FILES: usize = 16;
+
+/// Add the files named by the next steps of `summary` and by unfinished todos to `files`, after
+/// the ones already there. Returns whether anything was added. Only literal paths count, with an
+/// optional `:LINE` or `:FIRST-LAST`; the caller decides which exist and may be read.
+pub(in crate::agent) fn add_next_step_files(
+    files: &mut Vec<EditedFile>,
+    summary: &str,
+    todos: &Value,
+) -> bool {
+    let mut text = String::new();
+    let mut in_next = false;
+    for line in FileOps::take_from(summary).0.lines() {
+        let line = line.trim();
+        if line.starts_with('#')
+            || (line.starts_with("**") && (line.ends_with("**") || line.ends_with(':')))
+        {
+            let title = line.to_ascii_lowercase();
+            in_next = title.contains("next") || title.contains("remaining");
+        } else if in_next {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    for todo in todos.as_array().into_iter().flatten() {
+        if matches!(todo["status"].as_str(), Some("pending" | "in_progress")) {
+            text.push_str(todo["content"].as_str().unwrap_or_default());
+            text.push('\n');
+        }
+    }
+    let mut added = false;
+    let mut paths = BTreeSet::new();
+    for token in text.split(|c: char| c.is_whitespace() || "`'\"()[]{}<>,;*".contains(c)) {
+        let token = token.trim_end_matches(['.', ':', '!', '?']);
+        let (path, range) = match token.rsplit_once(':') {
+            Some((path, range)) if strip_selector(token) == path => {
+                let (first, last) = range.split_once('-').unwrap_or((range, range));
+                (path, first.parse().ok().zip(last.parse().ok()))
+            }
+            _ => (token, None),
+        };
+        if !path.contains(['.', '/']) || FileOps::clean_path(path).is_none() {
+            continue;
+        }
+        if !paths.contains(path) {
+            if paths.len() == MAX_NAMED_FILES {
+                break;
+            }
+            paths.insert(path.to_owned());
+        }
+        let index = files
+            .iter()
+            .position(|file| file.path == path)
+            .unwrap_or_else(|| {
+                added = true;
+                files.push(EditedFile {
+                    path: path.to_owned(),
+                    only_named: true,
+                    ..Default::default()
+                });
+                files.len() - 1
+            });
+        if let Some(range) = range.filter(|(first, last)| *first > 0 && first <= last)
+            && !files[index].named.contains(&range)
+        {
+            added = true;
+            files[index].named.push(range);
+        }
+    }
+    added
 }
 
 /// Files the current turn attempted to modify, newest first: write/edit targets in tool calls
@@ -129,9 +207,7 @@ pub(in crate::agent) fn edited_this_turn(messages: &[Value]) -> Vec<EditedFile> 
         .map(|path| {
             let mut file = EditedFile {
                 path: path.clone(),
-                fragments: Vec::new(),
-                receipt_sha: None,
-                receipt_rows: Vec::new(),
+                ..Default::default()
             };
             for result in results.iter().filter(|result| result.path == *path) {
                 // The newest successful result decides the receipt; text accumulates, newest last.

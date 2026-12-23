@@ -144,3 +144,49 @@ fn recovery_annotation_is_additive_and_only_present_when_recovery_is_needed() {
     let plain = message("id", &ToolOutput::ok("done".into()));
     assert!(plain.get("dial_recovery").is_none());
 }
+
+#[test]
+fn outcome_normalization_satisfies_shared_invariants_across_full_domain() {
+    use crate::runtime::invariants::{cancellation_cannot_succeed, failed_cannot_prove};
+    let statuses = [
+        ToolStatus::Ok,
+        ToolStatus::Error,
+        ToolStatus::Blocked,
+        ToolStatus::Skipped,
+        ToolStatus::Timeout,
+        ToolStatus::Aborted,
+    ];
+    let effects_domain = [Effects::None, Effects::Known, Effects::Unknown];
+    for status in statuses {
+        for effects in effects_domain {
+            let output = ToolOutput::ok("payload".into())
+                .with_status(status)
+                .with_effects(effects);
+            let phase = normalize(Phase::Completed, &output);
+            let cancelled = status == ToolStatus::Aborted;
+            cancellation_cannot_succeed(cancelled, phase).unwrap();
+            let grants_proof = phase == Phase::Completed
+                && !output.is_error
+                && output.execution.diagnostic.is_none();
+            failed_cannot_prove(status, effects, grants_proof).unwrap();
+        }
+    }
+}
+
+#[test]
+fn typed_diagnostic_is_preserved_in_history_annotation() {
+    use crate::runtime::execution::{Diagnostic, DiagnosticCode};
+    let output = ToolOutput::err("arbitrary wording")
+        .with_status(ToolStatus::Error)
+        .with_effects(Effects::None)
+        .with_diagnostic(Diagnostic::new(
+            DiagnosticCode::RateLimited,
+            "arbitrary wording",
+        ));
+    let history = message("call-diag", &output);
+    assert_eq!(
+        history["dial_execution"]["diagnostic"]["code"],
+        "rate_limited"
+    );
+    assert!(output.is_error);
+}

@@ -41,6 +41,9 @@ pub struct VerificationConfig {
     /// Once per instruction that changed the workspace, ask the agent to review the quality of its
     /// finished work (rendered visuals and code) before delivering its answer.
     pub quality_review: bool,
+    /// In unattended runs, ask the session's model once, in a fresh context without tools, whether
+    /// a result computed from named record files misread its input. Independent of `review`.
+    pub result_review: bool,
 }
 
 impl Default for VerificationConfig {
@@ -61,6 +64,7 @@ impl Default for VerificationConfig {
             inputs: BTreeMap::new(),
             review: IndependentReviewConfig::default(),
             quality_review: false,
+            result_review: true,
         }
     }
 }

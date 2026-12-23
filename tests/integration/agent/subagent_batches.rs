@@ -141,7 +141,8 @@ fn one_failing_task_does_not_sink_the_batch() {
         "{result}"
     );
     assert!(
-        result.contains("subagent incomplete: used all 1 steps without a final answer"),
+        result.contains("requested on the final step were not executed")
+            && result.contains("used its 1-step limit"),
         "{result}"
     );
 }

@@ -33,6 +33,8 @@ Changed files appear below tool calls, with **+added −removed** line counts. S
 
 In a mixed run, expand a summary to see individual routine successes. Find reveals matching calls, and Activity keeps the full log. Expand **Plan** to see all steps. Use **Stop** or Escape to request cancellation. While Dial works, the send button shows the primary action; its menu offers other available destinations.
 
+In **Activity → Background jobs**, session jobs refresh while the panel is open and work is running. Engines can report progress, elapsed time and the typical duration of successful runs. Expand a job to inspect its command and recent output without consuming the log. **Stop** asks you to confirm the exact job; engines without job identifiers are read-only here. Refresh manually to update persistent jobs, which are listed separately and read-only.
+
 Use **+** to choose attachments directly. On macOS, right-click it or press Shift+F10 for clipboard options. Removing an attachment moves focus to the next removal button or back to the prompt.
 
 Hover over or focus a chat to pin it without switching chats. In **Files**, hover over or focus a row to mention it or copy its path. Select a file’s Git marker to review changes. **New file** goes straight to the filename prompt.
@@ -53,6 +55,8 @@ The sidebar follows **Settings → Appearance → Theme** (Light, Dark, or Match
 selected color theme.
 
 The sidebar has three blocks: **Companion chat** at the top, **Chats** in the middle, and a panel at the bottom with **Identities** and then **Types**. Types starts collapsed by default, and Desktop remembers whether you leave it open or closed. While Companion or its research and delegated sessions are running, the Companion chat row shows **Working · N**, where N is the number of those sessions currently running.
+
+In narrow windows, **Needs you** keeps its label but drops the animated dot to leave more of the conversation title visible.
 
 Use **More actions** beside a Type or Identity to open its menu with the keyboard. The command palette lists up to 12 chats before you type; enter a search to match older chats too.
 In conversation Find, use **Jump to a request** to move to an earlier prompt without scrolling through the intervening messages. When a final status repeats an answer, the warning stays visible and **Earlier copy of this answer** opens the original text. Finished plans stay available in Plan without showing as active work.
@@ -238,6 +242,15 @@ Identity. You can still switch Identities in each chat.
 ## Choosing a model
 
 Use **Manage models** in the picker to open providers, the model library or roles and presets. Settings search lists matching controls before related pages.
+
+Expand **Current** to see this conversation’s provider and model ID, the last matching request result,
+reasoning level and any reported context limits. The requested and loaded token counts can differ.
+An explicit reasoning level overrides the default even if both currently match. **Auto** adapts
+local effort. **New sessions** shows the default for future chats and its saved scope when known.
+
+Model rows show the engine’s readiness for that role when available. **Unverified** is not a
+failed request, and **Ready** does not guarantee the next request succeeds. Focus a row to see
+any setup details. Reload to check the provider list again.
 
 In the model picker, switch **Sort models** from **Grouped** to **Newest** to see models with
 provider-reported creation dates first, most recent first. Models without a date stay selectable

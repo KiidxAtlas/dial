@@ -246,3 +246,60 @@ fn tool_audio_is_retained_as_media_and_bad_clips_are_dropped() {
     assert!(capture_audio(Some(&store), &mut plain).is_empty());
     assert_eq!(plain.text, "text");
 }
+
+#[test]
+fn retained_artifact_maps_cleanly_to_canonical_artifact_meta() {
+    use crate::runtime::artifact::{ArtifactOrigin, ArtifactVersion, PrivacyClass};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ArtifactStore::new(dir.path()).unwrap();
+    let content = b"structured tool output payload";
+    let uri = store.retain_exact_bytes(content).unwrap();
+    let digest = uri.strip_prefix("artifact://").unwrap().to_owned();
+
+    let meta = store
+        .meta(
+            &uri,
+            "application/octet-stream",
+            ArtifactOrigin::ToolOutput,
+            PrivacyClass::SessionPrivate,
+        )
+        .unwrap();
+    assert_eq!(meta.id.as_str(), digest);
+    assert_eq!(meta.size, content.len() as u64);
+    assert_eq!(meta.uri(), uri);
+    assert_eq!(meta.origin, ArtifactOrigin::ToolOutput);
+    assert_eq!(meta.privacy, PrivacyClass::SessionPrivate);
+    assert_eq!(meta.version, ArtifactVersion::Sha256 { digest });
+
+    // Bare-digest rejection and missing/invalid URI handling fail closed.
+    assert!(
+        store
+            .meta(
+                "artifact://not-a-digest",
+                "text/plain",
+                ArtifactOrigin::ToolOutput,
+                PrivacyClass::SessionPrivate,
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .meta(
+                &format!("artifact://{}", "0".repeat(64)),
+                "text/plain",
+                ArtifactOrigin::ToolOutput,
+                PrivacyClass::SessionPrivate,
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .meta(
+                &uri,
+                "   ",
+                ArtifactOrigin::ToolOutput,
+                PrivacyClass::SessionPrivate,
+            )
+            .is_err()
+    );
+}

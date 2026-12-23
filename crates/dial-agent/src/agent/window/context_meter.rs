@@ -158,10 +158,15 @@ impl ContextMeter {
         }
     }
 
+    /// For budgeting, calibration can raise the local estimate but never lower it.
+    pub fn calibrated(&self, estimate: u64) -> u64 {
+        self.predict(estimate).max(estimate)
+    }
+
     /// Move the display anchor after a successful compaction without losing the calibration
     /// between the last actual provider count and the serialized request that produced it.
     pub fn rebase(&mut self, estimate: u64, anchor: usize) {
-        self.prompt = self.predict(estimate).max(estimate);
+        self.prompt = self.calibrated(estimate);
         self.request_estimate = estimate;
         self.anchor = anchor;
         self.rebased = true;
@@ -222,8 +227,10 @@ impl StreamingContext {
         (self.current(), self.estimated())
     }
     fn current(&self) -> u64 {
-        self.prompt
-            .saturating_add(self.output.unwrap_or(self.bytes.div_ceil(4)))
+        self.prompt.saturating_add(
+            self.output
+                .unwrap_or_else(|| dial_core::text::estimate_tokens_from_bytes(self.bytes)),
+        )
     }
     pub fn estimated(&self) -> bool {
         !self.reported_prompt || self.output.is_none()
@@ -234,9 +241,11 @@ impl StreamingContext {
     }
     pub fn finish(&self, prompt: Option<u64>, output: Option<u64>) -> (u64, bool) {
         (
-            prompt
-                .unwrap_or(self.prompt)
-                .saturating_add(output.or(self.output).unwrap_or(self.bytes.div_ceil(4))),
+            prompt.unwrap_or(self.prompt).saturating_add(
+                output
+                    .or(self.output)
+                    .unwrap_or_else(|| dial_core::text::estimate_tokens_from_bytes(self.bytes)),
+            ),
             (prompt.is_none() && !self.reported_prompt)
                 || (output.is_none() && self.output.is_none()),
         )

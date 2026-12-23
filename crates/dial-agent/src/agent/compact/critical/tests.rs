@@ -174,6 +174,94 @@ fn repeated_compaction_carries_user_intent_separately_from_model_working_state()
 }
 
 #[test]
+fn resumed_goal_reuses_only_the_complete_visible_intent() {
+    use crate::agent::prompts::modes::goal::INTENT_POLICY;
+    use crate::agent::run::{intent, tool_exposure::default_offer_tests::with_default_agent};
+
+    with_default_agent("", |agent| {
+        let mut control = json!({});
+        intent::record(
+            &mut control,
+            "keep the public API",
+            json!("a"),
+            intent::Kind::Turn,
+        );
+        intent::record(&mut control, "use v2", json!("b"), intent::Kind::Steering);
+        control["current_instruction"] = json!("use v2");
+        control["current_instruction_entry_id"] = json!("b");
+        control["working_state"] = json!({"claims":[{"status":"unverified"}]});
+        let todos = json!([{"content":"check compatibility","status":"pending"}]);
+        agent.session.set_control_state(control.clone()).unwrap();
+        let carry = message(&control, &todos).unwrap();
+        agent
+            .session
+            .compact_with_prefix("summary".into(), Some(vec![carry]), 0)
+            .unwrap();
+        let path = agent.session.path().unwrap().to_owned();
+        drop(std::mem::replace(&mut agent.session, Session::ephemeral()));
+        agent.session = Session::open(&path).unwrap();
+        let history = agent.session.messages();
+        let resumed = agent.session.control_state();
+        let prompt = intent::continuation("Continue.", &resumed, &history);
+        let mut next = history.clone();
+        next.push(json!({"role":"user","content":prompt}));
+        let request = agent.projected_request(&next, None).unwrap();
+        let contents: Vec<_> = request
+            .messages
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .collect();
+        let text = contents.join("\n");
+        eprintln!(
+            "resumed goal: {} continuation bytes, {} copies of earlier constraint",
+            prompt.len(),
+            text.matches("keep the public API").count()
+        );
+        assert!(text.contains(INTENT_POLICY));
+        for term in [
+            "use v2",
+            "keep the public API",
+            "check compatibility",
+            "evidence_index_ref",
+        ] {
+            assert_eq!(text.matches(term).count(), 1, "{term}");
+        }
+        assert_eq!(
+            history[0]["dial_critical_state"]["model_recorded_unverified_state"],
+            control["working_state"]
+        );
+        assert_eq!(resumed["user_intent"], control["user_intent"]);
+        for (field, value) in [
+            ("/user_intent/earlier/0/text", "keep only v2"),
+            ("/user_intent/latest/entry_id", "other"),
+            ("/user_intent/latest/kind", "user_turn"),
+            ("/current_instruction", "reviewed draft"),
+        ] {
+            let mut changed = resumed.clone();
+            *changed.pointer_mut(field).unwrap() = json!(value);
+            assert!(
+                intent::continuation("Continue.", &changed, &history)
+                    .ends_with(&changed["user_intent"].to_string()),
+                "{field}"
+            );
+        }
+        for (key, value) in [
+            ("role", json!("tool")),
+            ("content", json!("clipped")),
+            ("dial_compaction_critical", json!(false)),
+        ] {
+            let mut missing = history.clone();
+            missing[0][key] = value;
+            assert!(
+                intent::continuation("Continue.", &resumed, &missing)
+                    .ends_with(&resumed["user_intent"].to_string()),
+                "{key}"
+            );
+        }
+    });
+}
+
+#[test]
 fn identical_large_request_is_carried_once_and_distinct_original_and_draft_still_overflow() {
     // 40 KiB identical text would exceed the 64 KiB contract if carried twice.
     let same = "S".repeat(40 * 1024);
@@ -221,10 +309,11 @@ fn carried_file(
         path: path.into(),
         fragments: fragments.iter().map(|text| text.to_string()).collect(),
         receipt_sha,
-        receipt_rows: Vec::new(),
+        ..Default::default()
     }];
-    files_message(workspace, &edited, 128_000).map_or_else(String::new, |message| {
-        message["content"].as_str().unwrap().to_owned()
+    let admit = |path: &str| workspace.resolve(path).ok();
+    files_message(workspace, &edited, 128_000, admit).map_or_else(String::new, |files| {
+        files.message["content"].as_str().unwrap().to_owned()
     })
 }
 
@@ -307,13 +396,14 @@ fn edited_file_carry_shows_located_edit_lines_of_large_files_and_path_only_other
                 "the edit line survives long context lines: {content}"
             ),
             "crlf" => assert!(
-                content.contains("fn line_3000() {}\nfn line_3001() {}")
+                content.contains("3000:fn line_3000() {}\n3001:fn line_3001() {}")
                     && !content.contains('\r')
                     && content.contains("location=\"edit receipt"),
                 "{content}"
             ),
             "whole" => assert!(
-                content.contains("<file path=\"small.rs\">\nfn small() {}\n")
+                content.contains("<file path=\"small.rs\">\n[small.rs#")
+                    && content.contains("]\n1:fn small() {}\n")
                     && !content.contains("lines="),
                 "{content}"
             ),
@@ -359,7 +449,11 @@ fn compaction_uses_current_hashline_receipt_for_ambiguous_edit_and_drops_stale_r
         json!({"role":"tool","tool_call_id":"one","is_error":false,"content":result.text}),
     ]);
     let carry = || {
-        files_message(&workspace, &edited, 128_000).unwrap()["content"]
+        files_message(&workspace, &edited, 128_000, |path| {
+            workspace.resolve(path).ok()
+        })
+        .unwrap()
+        .message["content"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -375,4 +469,67 @@ fn compaction_uses_current_hashline_receipt_for_ambiguous_edit_and_drops_stale_r
         stale.contains("omitted=") && !stale.contains("repeat this row"),
         "{stale}"
     );
+}
+
+#[test]
+fn files_named_in_next_steps_are_carried_at_their_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    let large: String = (1..=4_000)
+        .map(|n| format!("fn line_{n}() {{}}\n"))
+        .collect();
+    std::fs::write(dir.path().join("src/large.rs"), &large).unwrap();
+    std::fs::write(dir.path().join("src/other.rs"), &large).unwrap();
+    std::fs::write(dir.path().join("src/todo.rs"), "fn todo() {}\n").unwrap();
+    std::fs::write(dir.path().join("src/old.rs"), "fn old() {}\n").unwrap();
+    let summary = "## Next Steps\n1. Fix `src/large.rs:3000-3001`, then src/other.rs and src/gone.rs.\n\
+        ## Progress\nFinished src/old.rs.";
+    let todos = json!([
+        {"content":"Check src/todo.rs.","status":"pending"},
+        {"content":"Wrote src/old.rs","status":"completed"},
+    ]);
+    let mut files = Vec::new();
+    assert!(crate::agent::compact::compaction::add_next_step_files(
+        &mut files, summary, &todos
+    ));
+    let carry = files_message(&workspace, &files, 128_000, |path| {
+        workspace.resolve(path).ok()
+    })
+    .unwrap();
+    let content = carry.message["content"].as_str().unwrap().to_owned();
+    assert!(content.contains("lines=\"2980-3021\""), "{content}");
+    assert!(content.contains("\n3000:fn line_3000() {}\n"), "{content}");
+    assert!(content.contains("\n1:fn todo() {}\n"), "{content}");
+    // Finished work stays out, and so does a large file with no line to show.
+    assert!(
+        !content.contains("old.rs") && !content.contains("other.rs"),
+        "{content}"
+    );
+    assert!(!content.contains("gone.rs"), "{content}");
+
+    // The tag backs an edit of the rows it showed, but only once the carry is recorded.
+    let header = content
+        .lines()
+        .find(|line| line.starts_with("[src/large.rs#"))
+        .unwrap();
+    let config = crate::config::types::Config::default();
+    let ctx = crate::tools::integrations::ext::ToolContext {
+        workspace: &workspace,
+        config: &config,
+        confirm: None,
+        mutation_authorizer: Some(&|_, _, _| Ok(())),
+    };
+    let edit = |line: usize| {
+        let args = json!({"input":format!("{header}\nPUT {line}.={line}:\n+fn changed() {{}}")});
+        crate::tools::edit_with_context(&ctx, &args, None, &Default::default())
+    };
+    assert!(edit(3000).is_error);
+    carry.record(&workspace);
+    assert!(
+        edit(10).is_error,
+        "a row that was not shown stays protected"
+    );
+    let edited = edit(3000);
+    assert!(!edited.is_error, "{}", edited.text);
 }

@@ -351,3 +351,13 @@ test('decision assignment sends a thinking level only for a chat model', async t
   });
   snapshot.value = null;
 });
+
+
+test('model pickers distinguish missing, unverified and confirmed role evidence', async t => {
+  const server = await bridgeServer(t);
+  const { pickerReadinessLabel } = await server.ssrLoadModule('/src/roleInventory.ts');
+  assert.equal(pickerReadinessLabel(), '');
+  for (const [state, label] of [['unverified', 'Unverified'], ['needs_setup', 'Needs setup'], ['ready', 'Ready']]) {
+    assert.equal(pickerReadinessLabel({ state }), label);
+  }
+});

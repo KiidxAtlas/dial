@@ -50,7 +50,9 @@ static CLOCK: Mutex<IdleClock> = Mutex::new(IdleClock {
 });
 
 fn clock() -> std::sync::MutexGuard<'static, IdleClock> {
-    CLOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    CLOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Marks the output busy until dropped, when the clip (played, failed or cancelled) ends.
@@ -84,7 +86,11 @@ pub(super) fn silent_wav(dir: &Path, lead_in: Duration) -> io::Result<Option<Pat
 }
 
 /// Write `lead_in` of silence to a raw s16le mono stream before its first source byte.
-pub(super) fn write_silence(writer: &mut impl Write, rate: u32, lead_in: Duration) -> io::Result<()> {
+pub(super) fn write_silence(
+    writer: &mut impl Write,
+    rate: u32,
+    lead_in: Duration,
+) -> io::Result<()> {
     writer.write_all(&vec![0; frames(lead_in, rate) * 2])
 }
 

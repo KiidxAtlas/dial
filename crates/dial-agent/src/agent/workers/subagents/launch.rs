@@ -497,6 +497,9 @@ pub(super) fn finish_worker(body: &Option<crate::runtime::Body>, outcome: &Outco
         }
         data["result"] = outcome.data.clone().unwrap_or_else(|| json!(text));
         data["acceptance"] = json!(outcome.acceptance);
+        if let Some(evidence) = &outcome.child_evidence {
+            data["child_evidence"] = evidence.clone();
+        }
         data["read_receipts"] = json!(outcome.read_receipts);
         if let Some(rules) = &outcome.portable_rules {
             data["portable_rules"] = rules.clone();

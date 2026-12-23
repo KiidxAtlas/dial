@@ -37,6 +37,20 @@ fn portable_helpers_work_without_node_or_python_and_keep_partial_batch_receipts(
 }
 
 #[test]
+fn a_throwing_microtask_does_not_strand_the_jobs_queued_after_it() {
+    let frames = drive(&[
+        json!({"id":1,"code":"var ran = []; queueMicrotask(() => { throw new Error('boom'); }); queueMicrotask(() => ran.push('later')); await null; ran.length"}),
+        json!({"id":2,"code":"ran.join()"}),
+    ]);
+    let last = &frames.last().unwrap()["result"];
+    assert_eq!(last["error"], Value::Null, "{frames:?}");
+    assert!(
+        last["value"].as_str().unwrap().contains("later"),
+        "{frames:?}"
+    );
+}
+
+#[test]
 fn embedded_checks_forward_compact_read_receipts() {
     let source = json!({"path":"source.txt","sha256":"a".repeat(64)});
     let mut receipt = source.clone();
@@ -68,6 +82,11 @@ fn embedded_contrast_requires_rejection_of_a_distinct_near_miss() {
         ]);
         let check = frames.iter().find(|f| f["callback"] == "check").unwrap();
         assert_eq!(check["passed"], passed);
+        let outcome = if passed { "rejected" } else { "not_rejected" };
+        assert_eq!(
+            check["observation"],
+            json!({"kind":"contrast","outcome":outcome})
+        );
         assert_eq!(check["source"]["path"], "out");
     }
 }
@@ -85,6 +104,10 @@ fn embedded_cases_reuse_examples_after_a_failed_check() {
     assert_eq!(checks.len(), 2, "{frames:?}");
     assert_eq!(checks[0]["passed"], false);
     assert_eq!(checks[1]["passed"], true);
+    assert_eq!(
+        checks[0]["observation"],
+        json!({"kind":"cases","positive":1,"negative":1,"failed":1})
+    );
     assert_eq!(frames.last().unwrap()["result"]["value"], "2");
 }
 

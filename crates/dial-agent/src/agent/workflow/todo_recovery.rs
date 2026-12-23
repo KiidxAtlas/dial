@@ -125,25 +125,6 @@ impl TodoRecovery {
     }
 }
 
-/// A response whose only calls are `todo` spends a full request (the whole context re-sent)
-/// on bookkeeping. Say so once per turn, in the todo result, so later updates ride along with
-/// real work, but only when the current offer permits it.
-pub(in crate::agent) fn solo_update_note<'a>(
-    calls: &[ToolCall],
-    batch_enabled: bool,
-    mut offered: impl Iterator<Item = &'a str>,
-    already_noted: bool,
-) -> Option<&'static str> {
-    (!already_noted
-        && batch_enabled
-        && !calls.is_empty()
-        && calls.iter().all(|call| call.name == "todo")
-        && offered.any(|name| !matches!(name, "todo" | "finish" | "ask" | "tool_load" | "tool_search")))
-    .then_some(
-        "<dial-notice kind=\"todo_only_response\">Batch independent todo updates with real work when possible.</dial-notice>",
-    )
-}
-
 /// A todo marked done while the most recent `edit`/`write` of the turn was refused: the step's
 /// change may be missing, since nothing from a refused edit lands. Flags the claim in the todo
 /// result; it does not check the claim itself.

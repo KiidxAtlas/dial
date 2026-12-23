@@ -23,7 +23,6 @@
 //!   hook is fail-closed (`fail_closed`, default true for `pre_tool_use`), which blocks instead.
 //!
 //! Hooks are trusted programs and run unsandboxed in the project directory, like `[mcp.*]` servers.
-use crate::agent::base::helpers::byte_prefix;
 use crate::config::hooks::canonical;
 
 use crate::config::types::HookConfig;
@@ -206,12 +205,13 @@ fn clip(text: String) -> String {
     clip_to(text, MAX_OUTPUT)
 }
 
-fn clip_to(mut text: String, max: usize) -> String {
-    if text.len() > max {
-        text.truncate(byte_prefix(&text, max).len());
-        text.push_str(" [cut]");
+fn clip_to(text: String, max: usize) -> String {
+    if text.len() <= max {
+        return text.trim().to_owned();
     }
-    text.trim().to_owned()
+    dial_core::text::truncate_bytes_with(&text, max, " [cut]")
+        .trim()
+        .to_owned()
 }
 
 /// A `context` hook's replacement message list: an array of role-bearing objects no larger than

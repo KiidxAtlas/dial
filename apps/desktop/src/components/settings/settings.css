@@ -17,8 +17,8 @@
   margin: 0;
   font-family: var(--font-display);
   font-size: var(--text-title);
-  font-weight: 400;
-  letter-spacing: -0.01em;
+  font-weight: 600;
+  letter-spacing: -0.02em;
   color: var(--text);
 }
 .s-head p {
@@ -48,7 +48,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: var(--space-md);
-  margin: 0 var(--space-xs) var(--space-sm);
+  margin: 0 0 var(--space-sm);
 }
 .s-group-head h3 {
   margin: 0;
@@ -68,12 +68,12 @@
 }
 /* Not clipped, so pickers can open over the next card; children keep the corners instead. */
 .s-card > :first-child {
-  border-top-left-radius: 11px;
-  border-top-right-radius: 11px;
+  border-top-left-radius: calc(var(--radius-md) - 1px);
+  border-top-right-radius: calc(var(--radius-md) - 1px);
 }
 .s-card > :last-child {
-  border-bottom-left-radius: 11px;
-  border-bottom-right-radius: 11px;
+  border-bottom-left-radius: calc(var(--radius-md) - 1px);
+  border-bottom-right-radius: calc(var(--radius-md) - 1px);
 }
 .s-card > * + * {
   border-top: 1px solid var(--border);
@@ -92,9 +92,9 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 18px;
-  min-height: 52px;
-  padding: 11px 16px;
+  gap: 20px;
+  min-height: 54px;
+  padding: 13px 18px;
 }
 .s-row.stacked {
   flex-direction: column;

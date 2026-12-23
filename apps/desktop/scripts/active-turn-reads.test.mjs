@@ -54,9 +54,10 @@ test(`${browserName}: active chats expose scoped receipts without enabling check
     assert.match(await picker.getAttribute('title'), /Last observed request succeeded/);
 
     const results = page.locator('details.recorded');
-    await results.locator('summary').click();
+    await results.locator('> summary').click();
     const selection = results.getByRole('combobox', { name: 'Recorded turns (newest first)' });
     await selection.selectOption('earlier');
+    await results.getByText('Recorded details', { exact: true }).click();
     await results.getByText('Recorded Earlier turn details').waitFor();
     const file = results.getByRole('button', { name: 'review.txt', exact: true });
     assert.equal(await file.isDisabled(), true);
@@ -64,12 +65,12 @@ test(`${browserName}: active chats expose scoped receipts without enabling check
       ['goal', 'model_request', 'turns'].map(kind => ({ kind, ...scope, running: true })));
 
     await page.evaluate(() => window.__preview.patch({ turnRunning: false }));
-    await results.locator('summary').getByText(/interrupted/).waitFor();
+    await results.locator('> summary').getByText(/interrupted/).waitFor();
     assert.equal(await selection.inputValue(), 'earlier');
     assert.equal(await file.isEnabled(), true);
     const recovery = page.getByRole('region', { name: 'Resume interrupted work' });
     assert.equal(await recovery.isVisible(), false, 'respect earlier selection');
-    await results.locator('summary').click();
+    await results.locator('> summary').click();
     await page.setViewportSize({ width: 480, height: 720 });
     await recovery.getByText('Checks: stale').waitFor();
     await recovery.getByText('Blocked: private task').waitFor();
@@ -85,7 +86,7 @@ test(`${browserName}: active chats expose scoped receipts without enabling check
     assert.ok(!draft.includes('private task'));
     assert.equal(await add.isDisabled(), true);
     await page.setViewportSize({ width: 1280, height: 720 });
-    await results.locator('summary').click();
+    await results.locator('> summary').click();
     await file.click();
     await results.getByRole('button', { name: 'Restore this file to before the turn…' }).click();
     const confirmation = page.getByRole('dialog', { name: 'Restore checkpointed file' });

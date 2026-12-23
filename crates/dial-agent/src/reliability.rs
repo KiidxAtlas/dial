@@ -175,7 +175,7 @@ pub fn measured(config: &AppConfig) -> Option<Value> {
     (value["binding"] == binding(config)
         && value["version"] == 1
         && value["measured_at"].as_u64().is_some_and(|at| {
-            let now = crate::learn::improve::now();
+            let now = crate::learn::control::now();
             at <= now && now - at <= 7 * 24 * 60 * 60
         }))
     .then_some(value)
@@ -517,7 +517,7 @@ fn calibration_chat_with_deadline(
 /// Explicit bounded calibration. Model calls can only touch disposable fixtures after exact checks.
 pub fn check(config: &AppConfig) -> Result<Value> {
     crate::platform::atomic::private_dir(&config.state_dir)?;
-    let lock = crate::learn::auto::lock_file(&config.state_dir.join("reliability.lock"))?;
+    let lock = crate::learn::control::lock_file(&config.state_dir.join("reliability.lock"))?;
     std::fs::File::try_lock(&lock)
         .map_err(std::io::Error::from)
         .context("another capability check is already running")?;
@@ -565,9 +565,6 @@ pub fn check(config: &AppConfig) -> Result<Value> {
         }
         EditMode::Patch => {
             json!({"path":"fixture.py","edits":[{"op":"update","diff":"@@\n def value():\n-    return 1\n+    return 2"}]})
-        }
-        EditMode::Sloppy => {
-            json!({"input":"*** Edit File: fixture.py\n*** Find\n    return 1\n*** Replace\n    return 2"})
         }
     });
     let mut cases = vec![
@@ -730,7 +727,7 @@ pub fn check(config: &AppConfig) -> Result<Value> {
     };
     results.push(json!({"tool":"batch","passed":batch_passed,"skipped":batch_disabled}));
     let passed = results.iter().filter(|r| r["passed"] == true).count();
-    let report = json!({"version":1,"measured_at":crate::learn::improve::now(),"binding":binding(config),"model":config.model,"passed":passed,"total":results.len()-usize::from(batch_disabled),"batch_disabled":batch_disabled,"batch_passed":batch_passed,"cases":results,"scope":"base model without LoRA or steering; disposable fixture contracts; no full coding accuracy certification"});
+    let report = json!({"version":1,"measured_at":crate::learn::control::now(),"binding":binding(config),"model":config.model,"passed":passed,"total":results.len()-usize::from(batch_disabled),"batch_disabled":batch_disabled,"batch_passed":batch_passed,"cases":results,"scope":"base model without LoRA or steering; disposable fixture contracts; no full coding accuracy certification"});
     crate::platform::atomic::private_dir(&config.state_dir)?;
     crate::config::settings_store::write_private(
         &config.state_dir.join("reliability.json"),

@@ -5,7 +5,6 @@ import { computed, ref, watch } from "vue";
 import type { OpenSnapshot } from "../types";
 import { models } from "../bridge";
 import { needsModelSetup } from "../setupState";
-import Logo from "./Logo.vue";
 import Icon from "./Icon.vue";
 import { ui } from "../ui";
 import { activeIdentitySummary, openIdentityEditor } from "../identities";
@@ -32,8 +31,7 @@ function providers() {
 <template>
   <div class="empty">
     <div class="hero">
-      <h2><Logo :size="30" /><span class="truncate" :title="snap.workspace.name">{{ snap.workspace.name }}</span></h2>
-      <p class="mono" :title="snap.workspace.display">{{ snap.workspace.display }}</p>
+      <h2 :title="snap.workspace.display">What’s next in {{ snap.workspace.name }}?</h2>
     </div>
     <button
       v-if="identity"
@@ -89,30 +87,12 @@ function providers() {
   animation: rise 360ms var(--ease) both;
 }
 h2 {
-  display: flex;
-  align-items: center;
-  gap: var(--space-md-lg);
   margin: 0;
-  font: 500 32px/1.2 var(--font-ui);
+  overflow-wrap: anywhere;
+  font: 550 var(--text-title)/1.25 var(--font-ui);
   letter-spacing: -0.02em;
   color: var(--text);
   text-shadow: var(--hero-shadow);
-}
-/* The path sits on a soft glass pill: a text shadow alone leaves it unreadable over a bright or
-   busy background picture. */
-p {
-  margin: 0;
-  padding: 3px 10px;
-  border-radius: 999px;
-  font: var(--text-xs) / 1.5 var(--font-label);
-  color: var(--text-muted);
-  background: var(--glass-soft);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  max-width: min(560px, 100%);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .setup {
   display: flex;

@@ -650,6 +650,51 @@ fn acceptance_on_a_mutation_runs_after_it_and_preserves_separate_outcomes() {
 }
 
 #[test]
+fn repaired_artifact_suggests_the_original_target_without_running_it() {
+    with_agent(OVERLAY, |agent| {
+        let command = "grep -q fixed candidate.txt || { echo AssertionError: not fixed; exit 1; }";
+        let failed = dispatch_mutation(
+            agent,
+            "write",
+            with_acceptance(args("write", None, ""), "content", command),
+        );
+        assert_eq!(
+            post_mutation_verify(&failed).unwrap()["data"]["results"][0]["status"],
+            "code_failed"
+        );
+        let target = json!({"targets":["acceptance: content"]});
+        let other = dispatch_mutation(
+            agent,
+            "write",
+            json!({"path":"other.txt","content":"fixed"}),
+        );
+        assert!(
+            !other.is_error && !other.text.contains(&target.to_string()),
+            "{}",
+            other.text
+        );
+        let repair = dispatch_mutation(
+            agent,
+            "edit",
+            json!({"path":"candidate.txt","old_string":"after","new_string":"fixed"}),
+        );
+        assert!(
+            !repair.is_error && repair.text.contains(&target.to_string()),
+            "{} {:?}",
+            repair.text,
+            repair.execution.changed_paths
+        );
+        assert!(post_mutation_verify(&repair).is_none());
+        assert!(agent.step_checks.failed);
+        let rerun = agent.verify_tool(&target, &mut NullUi);
+        assert!(!rerun.is_error, "{}", rerun.text);
+        assert_eq!(rerun.data.unwrap()["results"][0]["status"], "passed");
+        assert!(!agent.step_checks.failed);
+        assert!(agent.step_checks.failed_checks.is_empty());
+    });
+}
+
+#[test]
 fn acceptance_and_test_targets_of_one_mutation_report_together() {
     const SHAPE: &str = "test -s candidate.txt";
     with_agent(&overlay(COMMAND), |agent| {

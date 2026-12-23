@@ -230,8 +230,35 @@ impl<'a> Agent<'a> {
             .as_ref()
             .is_some_and(Backend::has_resident_server)
     }
-    /// RPC idle timeout for managed local servers. Keep them warm for short follow-ups only.
-    pub const LOCAL_MODEL_IDLE_UNLOAD_SECS: u64 = 2 * 60;
+    /// A shared compute lease cannot be surrendered while another role still owns a server.
+    pub fn any_local_model_resident(&self) -> bool {
+        self.local_model_resident()
+            || self
+                .subagent_backend
+                .as_ref()
+                .is_some_and(|(_, backend)| backend.has_resident_server())
+            || self
+                .role_backends
+                .values()
+                .any(Backend::has_resident_server)
+    }
+
+    pub fn local_preload_available(&self) -> bool {
+        self.backend
+            .as_ref()
+            .is_some_and(|backend| backend.is_managed_local() && backend.local_prefix_available())
+    }
+
+    /// Apply the same per-server expiry in terminal and RPC idle loops. A missing main
+    /// backend means it may be borrowed by maintenance; never unlock compute then.
+    pub fn expire_idle_local_models(&mut self) -> bool {
+        let seconds = self.effective_config().preparation.local_idle_secs;
+        seconds != 0
+            && self.backend.is_some()
+            && !self.compaction_runtime.has_live_worker()
+            && self.any_local_model_resident()
+            && self.release_idle_local_models(std::time::Duration::from_secs(seconds))
+    }
 
     /// Share an external `wrap_up_thinking` signal so RPC clients can steer mid-thought streams.
     pub fn set_wrap_up_flag(&mut self, flag: Arc<AtomicBool>) {
@@ -333,13 +360,9 @@ impl<'a> Agent<'a> {
         &self.todo
     }
     pub fn restore_todo(&mut self, snapshot: &Value) -> Result<()> {
-        let control = self.session.control_state();
-        crate::agent::workflow::task_ledger::TaskLedger::restore_todos(
-            &mut self.todo,
-            snapshot,
-            &control,
-        )
-        .map_err(anyhow::Error::msg)
+        self.todo
+            .restore_scoped(snapshot, &self.session.control_state())
+            .map_err(anyhow::Error::msg)
     }
     /// Progress for `/todo`: revalidates existing observations, then joins deliverables with
     /// controller-current check status and live worker acceptance. It never runs checks. Owners
@@ -586,16 +609,6 @@ impl<'a> Agent<'a> {
             .as_ref()
             .and_then(|runtime| runtime.take_reachability_notice())
     }
-    /// Exact session harness selectors, including learned and profile overrides. These are not
-    /// an execution grant; launch constraints and runtime eligibility still apply.
-    pub fn session_harness_tools(&self) -> &[String] {
-        &self.version.harness.tools
-    }
-
-    /// Whether the current mode and launch permit the native read owner.
-    pub fn permits_read_tool(&self) -> bool {
-        self.tool_eligible("read")
-    }
 
     /// Names published to clients and the model, never owner keys for admission.
     pub fn tool_names(&self) -> Vec<String> {
@@ -809,11 +822,7 @@ impl<'a> Agent<'a> {
             .collect();
         self.todo = TodoList::default();
         if let Some(snapshot) = state.get("todo")
-            && let Err(error) = crate::agent::workflow::task_ledger::TaskLedger::restore_todos(
-                &mut self.todo,
-                snapshot,
-                &state,
-            )
+            && let Err(error) = self.todo.restore_scoped(snapshot, &state)
             && let Some(backend) = &mut self.backend
         {
             backend.remember_session_error(anyhow::anyhow!("todo list not restored: {error}"));
@@ -875,6 +884,9 @@ impl<'a> Agent<'a> {
     /// The operation inventory before controller names are folded. Used only for operation
     /// admission: exposing a legacy member's successor must not expose its unrelated actions.
     pub(in crate::agent) fn catalog_owners(&self) -> Vec<String> {
+        if let Some(grant) = &self.grant {
+            return grant.tools.clone();
+        }
         let mut names: Vec<String> = self
             .version
             .harness

@@ -2,4 +2,4 @@ test-lib dial-tools tools::integrations::mcp::tests::warm_stdio_catalog_defers_l
 test-lib dial-tools tools::integrations::mcp::tests::a_server_that_dies_mid_session_yields_clear_errors_without_hanging
 test-lib dial-tools tools::integrations::mcp::tests::stdio_reconnect_restores_a_fresh_catalog_without_another_tool_call
 test-lib dial-tools tools::integrations::mcp::tests::http_
-test-lib dial-tools tools::integrations::mcp::http::tests::
+test-lib dial-tools tools::integrations::mcp::transport::http::tests::

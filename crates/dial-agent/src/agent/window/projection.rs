@@ -1,5 +1,8 @@
 //! Request projection: history shaping, token estimates and context usage.
 
+use crate::agent::compact::compaction::{
+    history_messages, main_identity, request_tokens_with_policy,
+};
 use crate::agent::workflow::evidence::DraftProjection;
 use crate::agent::*;
 
@@ -63,67 +66,28 @@ impl<'a> Agent<'a> {
         }
         let economy = self.config.efficiency.enabled && !self.hermetic;
         let identity = self.auth_config.selection();
+        let compaction_identity = main_identity(&identity);
         let raw_estimate = crate::llm::wire::counting::request_tokens(
             &identity.provider,
             &identity.model,
             messages,
             schemas,
         );
-        let pressure_fraction = if economy {
-            u64::from(self.config.efficiency.cache_pressure_percent)
-        } else {
-            50
-        };
-        let window = self.budget_window();
-        let mut pressure_at = u64::from(window) * pressure_fraction / 100;
-        if self.config.compaction.enabled
-            && self.config.compaction.strategy != crate::config::compaction::CompactionStrategy::Off
-        {
-            let selection = self.auth_config.selection();
-            let identity = crate::config::compaction::CompactionIdentity {
-                provider: &selection.provider,
-                model: &selection.model,
-                agent: None,
-            };
-            // Clear stale evidence before paying for a summary. The configured cache-pressure
-            // threshold may be higher than automatic compaction's usable-window threshold.
-            pressure_at = pressure_at.min(
-                self.config
-                    .compaction
-                    .effective_threshold(identity, window)?,
-            );
-        }
-        let compaction_identity = crate::config::compaction::CompactionIdentity {
-            provider: &identity.provider,
-            model: &identity.model,
-            agent: None,
-        };
-        let projection_mode = HistoryProjectionMode::for_identity(compaction_identity);
-        let pressure = !scope.replay_only
-            && self.context_meter.predict(raw_estimate).max(raw_estimate) > pressure_at;
-        // Rewriting older messages mid-turn busts prefix KV caches on both local servers
-        // (llama.cpp / MLX) and prompt-caching cloud providers (Anthropic, OpenAI, Gemini, etc.).
-        // Keep sent history append-only until actual context pressure requires pruning.
-        let prefix_preserve = scope.replay_only
-            || (!pressure && (local_route || cached_cloud_route(self.config, &identity.provider)));
-        let policy = sent_history_policy(
-            crate::agent::workflow::evidence::Policy {
-                warm_tokens: if scope.replay_only
-                    || economy
-                    || self.config.compaction.preserve_prefix
-                    || prefix_preserve
-                {
-                    0
-                } else {
-                    CACHE_WARM_SUFFIX_TOKENS
-                },
-                pressure,
-                protect_tokens: (window as usize / 5).max(PRUNE_PROTECT_MIN_TOKENS),
-                supersede_reads: !prefix_preserve && self.config.compaction.supersede_reads,
-                drop_useless: !prefix_preserve && self.config.compaction.drop_useless,
-            },
+        let HistoryPolicy {
+            evidence: policy,
+            prefix_preserve,
+            fold_repeats,
+        } = history_policy(
+            self.config,
             compaction_identity,
-        );
+            HistoryRequest {
+                window: self.budget_window(),
+                estimate: self.context_meter.calibrated(raw_estimate),
+                local_route,
+                economy,
+                replay_only: scope.replay_only,
+            },
+        )?;
         let objective = if self.config.verification.behavioral_checks.is_empty() {
             "No operator-declared behavioral check. Syntax/build success alone does not establish task correctness.".to_owned()
         } else {
@@ -160,9 +124,11 @@ impl<'a> Agent<'a> {
             messages,
             superseded,
             &policy,
-            economy && !scope.replay_only && projection_mode.allows_history_rewrite(),
+            fold_repeats,
         );
-        let draft_projection = if !self.hermetic && projection_mode.allows_history_rewrite() {
+        let draft_projection = if !self.hermetic
+            && HistoryProjectionMode::for_identity(compaction_identity).allows_history_rewrite()
+        {
             if prefix_preserve {
                 crate::agent::workflow::evidence::replay_projected_arguments(messages, superseded)
             } else if let Some(artifacts) = self.workspace.artifacts() {
@@ -180,10 +146,7 @@ impl<'a> Agent<'a> {
         } else {
             DraftProjection::default()
         };
-        let sent_messages = messages
-            .iter()
-            .filter(|message| crate::storage::transcript::is_history(message))
-            .count();
+        let sent_messages = history_messages(messages).count();
         let mut task_context = String::new();
         if let Some(packet) = packet {
             task_context.push_str(&format!(
@@ -210,14 +173,15 @@ impl<'a> Agent<'a> {
         // identities and before placing new request-local context.
         self.project_sent_notes(messages);
         self.project_context_notes(messages, scope.rule_state)?;
-        if !task_context.is_empty() {
-            let message = json!({"role":"user","content":task_context,"dial_transient":true,"dial_task_context":true});
-            messages.push(message);
-        }
         // Session modes are restated from current state on every request, after the cached
         // prefix, so toggling one never rewrites the system band.
         if let Some(notice) = self.mode_notice() {
             messages.push(json!({"role":"user","content":notice,"dial_transient":true,"dial_mode_notice":true}));
+        }
+        // Keep recovered user intent after standing state such as workspace access.
+        if !task_context.is_empty() {
+            let message = json!({"role":"user","content":task_context,"dial_transient":true,"dial_task_context":true});
+            messages.push(message);
         }
         if let Some(ctx) = self.active_client_context.as_ref()
             && let Some(notice) = crate::agent::window::workspace_state::format_client_context(
@@ -357,17 +321,12 @@ impl<'a> Agent<'a> {
     }
 
     pub(in crate::agent) fn projected_tokens(&self, request: &Chat) -> u64 {
-        let selection = self.auth_config.selection();
-        let estimate = crate::agent::compact::compaction::request_tokens_with_policy(
+        let estimate = request_tokens_with_policy(
             request,
             &self.config.compaction,
-            crate::config::compaction::CompactionIdentity {
-                provider: &selection.provider,
-                model: &selection.model,
-                agent: None,
-            },
+            main_identity(&self.auth_config.selection()),
         );
-        self.context_meter.predict(estimate).max(estimate)
+        self.context_meter.calibrated(estimate)
     }
 
     /// The provider reported `tokens` for the conversation as it stands now. (The loop anchors on the messages a
@@ -486,11 +445,88 @@ impl HistoryProjectionMode {
 /// reads, dropping observations, pressure pruning and repeated-notice placeholders all rewrite
 /// sent turns, and stay off there whatever `compaction.supersede_reads` and `drop_useless` say;
 /// placeholders written before a switch to such a model are kept byte-stable by the memo.
-pub(in crate::agent) fn sent_history_policy(
+fn sent_history_policy(
     policy: crate::agent::workflow::evidence::Policy,
     identity: crate::config::compaction::CompactionIdentity<'_>,
 ) -> crate::agent::workflow::evidence::Policy {
     HistoryProjectionMode::for_identity(identity).apply(policy)
+}
+
+/// Facts about one request that decide how far its sent history may be rewritten.
+pub(in crate::agent) struct HistoryRequest {
+    pub window: u32,
+    /// Estimated prompt tokens before projection.
+    pub estimate: u64,
+    pub local_route: bool,
+    /// `[efficiency]` applies to this run.
+    pub economy: bool,
+    /// Only reapply placeholders that were already sent.
+    pub replay_only: bool,
+}
+
+pub(in crate::agent) struct HistoryPolicy {
+    pub evidence: crate::agent::workflow::evidence::Policy,
+    /// Sent history stays append-only for this request.
+    pub prefix_preserve: bool,
+    pub fold_repeats: bool,
+}
+
+/// The history rewrite policy for main and worker requests.
+pub(in crate::agent) fn history_policy(
+    config: &crate::config::Config,
+    identity: crate::config::compaction::CompactionIdentity<'_>,
+    request: HistoryRequest,
+) -> Result<HistoryPolicy> {
+    let HistoryRequest {
+        window,
+        estimate,
+        local_route,
+        economy,
+        replay_only,
+    } = request;
+    let pressure_fraction = if economy {
+        u64::from(config.efficiency.cache_pressure_percent)
+    } else {
+        50
+    };
+    let mut pressure_at = u64::from(window) * pressure_fraction / 100;
+    if config.compaction.enabled
+        && config.compaction.strategy != crate::config::compaction::CompactionStrategy::Off
+    {
+        // Clear stale evidence before paying for a summary. The configured cache-pressure
+        // threshold may be higher than automatic compaction's usable-window threshold.
+        pressure_at = pressure_at.min(config.compaction.effective_threshold(identity, window)?);
+    }
+    let pressure = !replay_only && estimate > pressure_at;
+    // Rewriting older messages mid-turn busts prefix KV caches on both local servers
+    // (llama.cpp / MLX) and prompt-caching cloud providers (Anthropic, OpenAI, Gemini, etc.).
+    // Keep sent history append-only until actual context pressure requires pruning.
+    let prefix_preserve = replay_only
+        || (!pressure && (local_route || cached_cloud_route(config, identity.provider)));
+    let evidence = sent_history_policy(
+        crate::agent::workflow::evidence::Policy {
+            warm_tokens: if economy || config.compaction.preserve_prefix || prefix_preserve {
+                0
+            } else {
+                CACHE_WARM_SUFFIX_TOKENS
+            },
+            pressure,
+            // Protect the newest fifth of the usable history budget. With a large
+            // model window and an earlier compaction trigger, a fifth of the raw
+            // window could protect the entire history until after summarization.
+            protect_tokens: (pressure_at as usize / 5).max(PRUNE_PROTECT_MIN_TOKENS),
+            supersede_reads: !prefix_preserve && config.compaction.supersede_reads,
+            drop_useless: !prefix_preserve && config.compaction.drop_useless,
+        },
+        identity,
+    );
+    Ok(HistoryPolicy {
+        evidence,
+        prefix_preserve,
+        fold_repeats: economy
+            && !replay_only
+            && HistoryProjectionMode::for_identity(identity).allows_history_rewrite(),
+    })
 }
 
 /// Active-turn `reasoning_content` replay cap on local routes. Completed earlier turns always drop

@@ -14,34 +14,13 @@ fn adapter_config_deserializes_defaults_and_rejects_unknown_fields() {
     assert_eq!(config.program, PathBuf::from("adapter"));
     assert!(config.args.is_empty());
     assert!(config.env.is_empty());
-    assert_eq!(config.timeout_secs, 0);
+    assert_eq!(config.timeout_secs, 600);
+    let unlimited: DapAdapterConfig =
+        toml::from_str("program = 'adapter'\ntimeout_secs = 0").unwrap();
+    assert_eq!(unlimited.timeout_secs, 0);
+    let builtin = crate::config::tools::dap::defaults();
+    assert!(builtin.values().all(|adapter| adapter.timeout_secs == 600));
     assert!(toml::from_str::<DapAdapterConfig>("program = 'adapter'\nunknown = true").is_err());
-}
-
-#[test]
-fn schemas_expose_runtime_probes_and_logpoint_arguments() {
-    for tool in tools(&BTreeMap::new()) {
-        let schema = tool.schema();
-        let description = schema["function"]["description"].as_str().unwrap();
-        for term in ["probes", "logpoints", "setBreakpoints", "logMessage"] {
-            assert!(description.contains(term), "{} omits {term}", tool.name());
-        }
-        let help = schema["function"]["parameters"]["properties"]["breakpoints"]["description"]
-            .as_str()
-            .unwrap();
-        for term in [
-            "logMessage",
-            "condition",
-            "hitCondition",
-            "supportsLogPoints",
-        ] {
-            assert!(
-                help.contains(term),
-                "{} breakpoint help omits {term}",
-                tool.name()
-            );
-        }
-    }
 }
 
 #[cfg(unix)]
@@ -64,6 +43,7 @@ while True:
  if mode == 'oversized':
   sys.stdout.buffer.write(b'Content-Length: 999999999\r\n\r\n');sys.stdout.buffer.flush();sys.exit(0)
  if mode == 'timeout': time.sleep(5)
+ if req['command']==os.environ.get('DAP_FAKE_SLOW'): time.sleep(2)
  def emit(b):
   out=json.dumps(b,separators=(',',':')).encode()
   sys.stdout.buffer.write(('Content-Length: %d\r\n\r\n'%len(out)).encode()+out);sys.stdout.buffer.flush()
@@ -790,4 +770,61 @@ fn sessions_lists_open_sessions_across_tools_and_forks() {
     let after: Value =
         serde_json::from_str(&selector.call(&ctx, &json!({"action":"sessions"})).text).unwrap();
     assert_eq!(after["count"], 0, "{after}");
+}
+
+thread_local! {
+    /// Shortens the hand-back wait for calls made on this test's thread.
+    pub(super) static HAND_BACK_AFTER: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(unix)]
+#[test]
+fn a_slow_adapter_hands_the_call_back_and_keeps_the_session() {
+    use std::time::{Duration, Instant};
+    // (slow request, whether the session survives the hand-back)
+    for (slow, survives) in [
+        ("threads", true),
+        ("initialize", false),
+        ("disconnect", false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(dir.path()).unwrap();
+        let mut adapter = fake_adapter(dir.path(), "valid");
+        adapter.timeout_secs = 60;
+        adapter.env.insert("DAP_FAKE_SLOW".into(), slow.into());
+        let tool = pick(
+            tools(&BTreeMap::from([("fake".to_owned(), adapter)])),
+            "dap_fake",
+        );
+        let config = crate::config::types::Config::default();
+        let ctx = context(&workspace, &config);
+        if slow != "initialize" {
+            let init = tool.call(&ctx, &json!({"action":"initialize"}));
+            assert!(!init.is_error, "{slow}: {}", init.text);
+        }
+        HAND_BACK_AFTER.set(Some(Duration::from_millis(500)));
+        let out = tool.call(&ctx, &json!({"action":slow}));
+        HAND_BACK_AFTER.set(None);
+        let status: Value =
+            serde_json::from_str(&tool.call(&ctx, &json!({"action":"status"})).text).unwrap();
+        assert_eq!(status["active"], survives, "{slow}: {status}");
+        assert_eq!(out.is_error, !survives, "{slow}: {}", out.text);
+        if !survives {
+            assert!(out.text.contains("did not answer"), "{slow}: {}", out.text);
+            continue;
+        }
+        assert!(out.text.starts_with("possible stall:"), "{}", out.text);
+        let end = Instant::now() + Duration::from_secs(20);
+        while !tool
+            .call(&ctx, &json!({"action":"output"}))
+            .text
+            .contains("lateResponse")
+        {
+            assert!(Instant::now() < end, "the late answer was lost");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let ended = tool.call(&ctx, &json!({"action":"disconnect"}));
+        assert!(!ended.is_error, "{}", ended.text);
+    }
 }

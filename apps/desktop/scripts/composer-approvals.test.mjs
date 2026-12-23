@@ -122,3 +122,92 @@ test(`${name}: competing permission scopes and a question leave Stop reachable`,
   assert.equal(await input.inputValue(), 'Keep this draft');
   await page.getByRole('button', { name: 'Next', exact: true }).click({ trial: true });
 });
+
+// Cross each boundary width with both themes, input methods and motion preferences.
+// Alternating the input assignment covers both values for every pair of factors.
+for (const [i, width] of [360, 747, 748, 749].entries()) {
+  for (const theme of ['light', 'dark']) {
+    const reducedMotion = (i + Number(theme === 'dark')) % 2 ? 'reduce' : 'no-preference';
+    const input = (i >> 1) === Number(theme === 'dark') ? 'keyboard' : 'pointer';
+    test(`${name}: pending batch replacement ${width} ${theme} ${input} ${reducedMotion}`, async t => {
+      const page = await preview(t, { state: `idle&theme=${theme}`, viewport: { width, height: 600 }, reducedMotion });
+      const prompt = page.locator('textarea[data-prompt]');
+      await prompt.fill('Keep the current branch');
+      await page.evaluate(() => {
+        const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+        window.decisions = [];
+        ipc.invoke = async (cmd, args) => cmd === 'approve'
+          ? void window.decisions.push([args.approvalId, args.decision, args.workspaceRoot, args.expectSession]) : invoke(cmd, args);
+        window.__preview.patch({ engineId: 71, turnRunning: true, approvals: [
+          { approvalId: 'edit', tool: 'edit', summary: 'Update config.json' },
+          { approvalId: 'run', tool: 'run', summary: 'Run checks' },
+        ] });
+      });
+      const batch = page.getByRole('button', { name: 'Allow all 2 once' });
+      await batch.focus();
+      const old = await batch.elementHandle();
+      await page.evaluate(() => window.__preview.patch({ engineId: 72, approvals: [
+        { approvalId: 'edit', tool: 'edit', summary: 'Edit a different file' },
+        { approvalId: 'run', tool: 'run', summary: 'Run another command' },
+      ] }));
+      await page.getByText('Edit a different file', { exact: true }).first().waitFor();
+      const expected = await page.evaluate(() => {
+        const { workspace, sessionId } = window.__preview.snap;
+        return [['edit', 'deny', workspace.root, { sessionId, engineId: 72 }]];
+      });
+      await old.evaluate(button => button.click());
+      assert.deepEqual(await page.evaluate(() => window.decisions), []);
+      const deny = page.getByRole('button', { name: 'Deny', exact: true });
+      if (input === 'keyboard') await deny.press('Enter');
+      else await deny.click();
+      assert.deepEqual(await page.evaluate(() => window.decisions), expected);
+      await page.evaluate(() => window.__preview.patch({ connection: { state: 'ended' }, approvals: [], turnRunning: false }));
+      await batch.waitFor({ state: 'hidden' });
+      assert.equal(await prompt.inputValue(), 'Keep the current branch');
+      assert.deepEqual(await page.evaluate(() => window.decisions), expected);
+    });
+  }
+}
+
+test(`${name}: a request waiting when the engine ends or fails cannot be answered while offline`, async t => {
+  for (const [label, offline] of [['ended', { state: 'ended' }], ['failed', { state: 'failed', problem: 'exited', error: 'Diagnostic: exited' }]]) {
+    for (const scopeOpen of [false, true]) {
+      const page = await preview(t, { viewport: { width: 1000, height: 800 }, ready: 'textarea[data-prompt]' });
+      await page.evaluate(() => {
+        const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+        window.decisions = [];
+        ipc.invoke = (cmd, args) => cmd === 'approve' ? (window.decisions.push(args.decision), Promise.resolve()) : invoke(cmd, args);
+      });
+      const { connection } = await page.evaluate(() => window.__preview.snap);
+      await page.evaluate(() => window.__preview.patch({ turnRunning: true, approvals: [
+        { approvalId: 'push', tool: 'bash', summary: 'git push', preview: { session: 'git push', project: 'git push' } },
+        { approvalId: 'tag', tool: 'bash', summary: 'git tag v1', preview: { session: 'git tag', project: 'git tag' } }] }));
+      const card = page.getByRole('region', { name: 'Permission request' });
+      const allow = card.getByRole('button', { name: /^Allow once/ });
+      await allow.waitFor();
+      if (scopeOpen) await card.getByRole('button', { name: 'Always allow…' }).click();
+      await page.evaluate(c => window.__preview.patch({ connection: c, turnRunning: false }), offline);
+      const where = `${label}${scopeOpen ? ', scope options open' : ''}`;
+      // The request stays visible, and every way to decide it is unavailable with the reason stated.
+      await card.getByText(/not connected, so this request can’t be answered/).waitFor();
+      const controls = [allow, card.getByRole('button', { name: /^Deny/ }),
+        ...(scopeOpen ? [card.getByRole('button', { name: /^For this session/ }), card.getByRole('button', { name: /^For this project/ })]
+          : [card.getByRole('button', { name: 'Allow all 2 once' }), card.getByRole('button', { name: 'Always allow…' })])];
+      for (const button of controls) assert.ok(await button.isDisabled(), `${where}: ${await button.innerText()}`);
+      // The deny shortcut is answered from an unfocused page; try both platform forms.
+      await page.evaluate(() => document.activeElement?.blur());
+      for (const key of ['Meta+Backspace', 'Control+Backspace']) await page.keyboard.press(key);
+      assert.deepEqual(await page.evaluate(() => window.decisions), [], `${where}: no decision sent while offline`);
+      // Preview only: the same request is restored with the connection. Natively, reconnecting starts a
+      // new engine, so whether the request survives is not established here.
+      await page.evaluate(c => window.__preview.patch({ connection: c, turnRunning: true }), connection);
+      await assert.doesNotReject(() => page.waitForFunction(() => {
+        const b = [...document.querySelectorAll('button')].find(b => b.textContent.startsWith('Allow once'));
+        return b && !b.disabled;
+      }, null, { timeout: 3000 }), where);
+      await allow.click();
+      assert.deepEqual(await page.evaluate(() => window.decisions), ['allow'], where);
+      await page.close();
+    }
+  }
+});

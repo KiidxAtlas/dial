@@ -812,7 +812,7 @@ fn search_miss_returns_bounded_eligible_catalog_without_loading_tools() {
             assert_eq!(page["search_matches"], json!([]));
             assert_eq!(page["listing"], true);
             assert_eq!(page["page"], 0);
-            assert!(page["tools"].as_array().unwrap().len() <= TOOL_LIST_PAGE);
+            assert!(page["tools"].as_array().unwrap().len() <= discovery::TOOL_LIST_PAGE);
             assert!(page["next_query"].is_string());
             for entry in page["tools"].as_array().unwrap() {
                 assert!(agent.tool_eligible(entry["name"].as_str().unwrap()));

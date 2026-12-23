@@ -30,6 +30,9 @@ pub(in crate::agent) mod seance;
 
 use approver::Direct;
 pub(in crate::agent) use approver::{Approver, recheck_acceptance};
+pub(super) use approver::{
+    request_approval, request_capture_policy, request_mutation, request_questions,
+};
 pub(in crate::agent) use launch::{
     Parent, nested, preload_skills, run, run_child, spawn_policy, update_model_route,
     with_file_agents,
@@ -1001,6 +1004,9 @@ fn render(
         result["inspections"] = json!(outcome.inspections);
         result["scheduling"] = json!(outcome.scheduling);
         result["acceptance"] = json!(outcome.acceptance);
+        if let Some(evidence) = &outcome.child_evidence {
+            result["child_evidence"] = evidence.clone();
+        }
         result["read_receipts"] = json!(outcome.read_receipts);
         result["candidate"] = candidate_status(status, outcome.acceptance.state, &job.acceptance_checks);
         let projection = result_projection(text, outcome.data.as_ref(), job.work_packet.as_ref().map(|p| p.acceptance.as_slice()).unwrap_or_default(), workspace, Some(&result));

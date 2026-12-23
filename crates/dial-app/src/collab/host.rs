@@ -144,6 +144,10 @@ fn shared_messages<'a>(
 
 /// Update the replicated projection independently of transport. Reconcile the startup snapshot
 /// once; subsequent syncs serialize only newly archived messages.
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write replicated log mutated via Arc::make_mut"
+)]
 fn publish_entries(
     entries: &mut Arc<Vec<Arc<str>>>,
     cursor: &mut Option<MessageCursor>,
@@ -181,6 +185,10 @@ pub struct Host {
     allow_steering: bool,
     /// Bounded JSON of shareable archived messages, in order. This is the replicated log. Snapshot
     /// streams share this allocation; appends copy it only while a stream still reads the old one.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "copy-on-write replicated log mutated via Arc::make_mut"
+    )]
     entries: Arc<Vec<Arc<str>>>,
     message_cursor: Option<MessageCursor>,
     guests: BTreeMap<u32, GuestPeer>,

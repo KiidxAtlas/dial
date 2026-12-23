@@ -23,12 +23,17 @@ fn grouped_actions_retain_branch_requirements_in_provider_conversions() {
     let responses = llm::responses::request("gpt", &req, Some(&profile)).unwrap();
     let response_tool = &responses["tools"][0]["tools"][0];
     assert_eq!(response_tool["strict"], false);
-    for (tool, parameter_key) in [
-        (&chat["tools"][0]["function"], "parameters"),
-        (response_tool, "parameters"),
+    // Responses also states the object type on each branch, which xAI requires.
+    let mut typed = parameters.clone();
+    for branch in typed["oneOf"].as_array_mut().unwrap() {
+        branch["type"] = json!("object");
+    }
+    for (tool, expected) in [
+        (&chat["tools"][0]["function"], &parameters),
+        (response_tool, &typed),
     ] {
         assert_eq!(tool["name"], "search");
-        assert_eq!(tool[parameter_key], parameters);
+        assert_eq!(&tool["parameters"], expected);
     }
     let anthropic_tool = &messages["tools"][0];
     assert_eq!(anthropic_tool["name"], "search");
@@ -48,6 +53,30 @@ fn grouped_actions_retain_branch_requirements_in_provider_conversions() {
                 && response_tool.get(key).is_none()
         );
     }
+}
+
+#[test]
+fn messages_widens_factored_properties_before_discarding_root_branches() {
+    let mut req = request();
+    let branch = |choice| {
+        json!({"properties":{
+            "mode":{"type":"string","enum":[choice]},"count":{"type":"string"}
+        }})
+    };
+    let schema = json!({
+        "properties":{"mode":{},"count":{"type":"integer"},"other":{"description":"keep"}},
+        "oneOf":[branch("one")],"allOf":[branch("all")],"anyOf":[branch("any")]
+    });
+    req.tools = vec![json!({"function":{"name":"test","parameters":schema}})];
+    let body = anthropic_request_body("claude-test", &req, false, None).unwrap();
+    assert_eq!(
+        body["tools"][0]["input_schema"],
+        json!({"properties":{
+            "mode":{"type":"string","enum":["one","any","all"]},
+            "count":{"type":"integer"},"other":{"description":"keep"}
+        }})
+    );
+    assert_eq!(req.tools[0]["function"]["parameters"], schema);
 }
 
 /// A load on a cache-stable surface: `read` and `tool_load` are the loaded core, `lsp` and `git`
@@ -182,8 +211,8 @@ fn tool_exposure_follows_exact_first_party_hosts_and_documented_models() {
 }
 
 #[test]
-fn claude_52_first_party_requests_defer_unloaded_tools() {
-    for model in ["claude-fable-5-2", "claude-mythos-5-2"] {
+fn new_claude_releases_defer_unloaded_tools_without_a_dial_update() {
+    for model in ["claude-mythos-5-2", "claude-opus-5-6", "claude-newfamily-9"] {
         let server = fake::serve(vec![anthropic_ok()]);
         let _first_party = llm::anthropic::test_first_party(&server.url);
         first_party_anthropic(&server, model)
@@ -248,6 +277,27 @@ fn first_party_anthropic_tools_stay_byte_stable_across_a_tool_load() {
 }
 
 #[test]
+fn first_party_anthropic_needs_both_loaded_and_deferred_tools_to_send_references() {
+    let server = fake::serve(vec![anthropic_ok(), anthropic_ok()]);
+    let _first_party = llm::anthropic::test_first_party(&server.url);
+    let mut remote = first_party_anthropic(&server, "claude-opus-5-5");
+    for deferred in [false, true] {
+        let mut req = tool_surface_request(true);
+        for tool in &mut req.tools {
+            let mut mark = llm::tool_offer::mark_of(tool);
+            mark.deferred = deferred;
+            llm::tool_offer::mark(tool, mark);
+        }
+        remote.chat(None, &req, 5, None).unwrap();
+    }
+    let seen = server.requests();
+    assert_eq!(seen.len(), 2);
+    for raw in &seen {
+        assert_plain_anthropic_tools(raw);
+    }
+}
+
+#[test]
 fn anthropic_routes_without_tool_search_receive_only_the_callable_tools() {
     for (first_party, model) in [(false, "claude-opus-5-5"), (true, "claude-opus-4-1")] {
         let server = fake::serve(vec![anthropic_ok()]);
@@ -256,18 +306,22 @@ fn anthropic_routes_without_tool_search_receive_only_the_callable_tools() {
         remote
             .chat(None, &tool_surface_request(true), 5, None)
             .unwrap();
-        let body = fake::body(&server.requests()[0]);
-        let names: Vec<&str> = body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, ["lsp", "read", "tool_load"], "{model}");
-        let raw = String::from_utf8_lossy(&server.requests()[0]).into_owned();
-        assert!(!raw.contains("defer_loading") && !raw.contains("tool_reference"));
-        assert!(raw.contains("Selection persisted"));
+        assert_plain_anthropic_tools(&server.requests()[0]);
     }
+}
+
+fn assert_plain_anthropic_tools(raw: &[u8]) {
+    let body = fake::body(raw);
+    let names: Vec<&str> = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["lsp", "read", "tool_load"]);
+    let raw = String::from_utf8_lossy(raw);
+    assert!(!raw.contains("defer_loading") && !raw.contains("tool_reference"));
+    assert!(raw.contains("Selection persisted"));
 }
 
 #[test]

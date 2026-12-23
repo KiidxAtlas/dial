@@ -139,15 +139,24 @@ fn draft(ctx: &ToolContext, args: &Value) -> Result<ToolOutput> {
         actual: actual.as_deref(),
         steps: steps.as_deref(),
     });
-    let markdown = bounded(&redact_text(&markdown), DRAFT_LIMIT);
+    let markdown =
+        dial_core::text::truncate_chars_with(&redact_text(&markdown), DRAFT_LIMIT, "\n[truncated]");
 
     Ok(match ctx.workspace.artifacts() {
         Some(store) => {
             let id = store.retain(&markdown)?;
-            ToolOutput::ok(format!(
+            let meta = store.meta(
+                &id,
+                "text/markdown; charset=utf-8",
+                crate::runtime::artifact::ArtifactOrigin::ToolOutput,
+                crate::runtime::artifact::PrivacyClass::SessionPrivate,
+            )?;
+            let mut output = ToolOutput::ok(format!(
                 "Drafted a report for `{tool}` and saved it as artifact {id}. Nothing was sent; \
                  review the draft and file it yourself."
-            ))
+            ));
+            output.data = Some(json!({ "artifact": meta }));
+            output
         }
         None => ToolOutput::ok(format!(
             "Drafted a report for `{tool}`. Nothing was sent; review the draft and file it \
@@ -171,7 +180,7 @@ fn render(report: &Report) -> String {
             "## {heading}\n\n{}\n\n",
             body.map_or_else(
                 || "(not provided)".into(),
-                |text| bounded(text, FIELD_LIMIT)
+                |text| dial_core::text::truncate_chars_with(text, FIELD_LIMIT, "\n[truncated]")
             )
         )
     };
@@ -186,19 +195,12 @@ fn render(report: &Report) -> String {
         version = dial_core::build_identity::version(),
         os = std::env::consts::OS,
         arch = std::env::consts::ARCH,
-        summary = bounded(report.summary, FIELD_LIMIT),
+        summary =
+            dial_core::text::truncate_chars_with(report.summary, FIELD_LIMIT, "\n[truncated]"),
         expected = section("Expected", report.expected),
         actual = section("Actual", report.actual),
         steps = section("Steps to reproduce", report.steps),
     )
-}
-
-/// Clips `text` to `limit` characters, marking the cut.
-fn bounded(text: &str, limit: usize) -> String {
-    match text.char_indices().nth(limit) {
-        None => text.to_owned(),
-        Some((cut, _)) => format!("{}\n[truncated]", &text[..cut]),
-    }
 }
 
 #[cfg(test)]

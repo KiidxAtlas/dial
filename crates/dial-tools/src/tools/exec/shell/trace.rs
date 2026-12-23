@@ -59,20 +59,16 @@ pub(super) fn prepare(
     let path = dir.join(&name);
     let wrapped = format!(
         "exec {} -f -q -s 256 -e trace=%file,connect,bind -o {} {} -c {}",
-        quote(&strace.to_string_lossy()),
-        quote(&path.to_string_lossy()),
-        quote(&bash.to_string_lossy()),
-        quote(command)
+        crate::tools::exec::kernel::shell_quote(&strace.to_string_lossy()),
+        crate::tools::exec::kernel::shell_quote(&path.to_string_lossy()),
+        crate::tools::exec::kernel::shell_quote(&bash.to_string_lossy()),
+        crate::tools::exec::kernel::shell_quote(command)
     );
     Ok(Some(Trace {
         command: wrapped,
         path,
         display: format!("{}/{name}", dial_core::workspace_copy::SCRATCH_DIR),
     }))
-}
-
-fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 impl Trace {

@@ -1,5 +1,6 @@
 //! Execute one admitted call, retaining launch-time and controller facts for settlement.
 use super::*;
+use crate::agent::run::dependency_dispatch::{Admission, offered_form_error};
 
 impl Agent<'_> {
     pub(super) fn dispatch_one<'reply>(
@@ -35,17 +36,6 @@ impl Agent<'_> {
         } = batch;
         let todo_before = self.todo.snapshot();
         let observed_sources = self.experience_sources(call, ui);
-        let check_form = |index, call: &ToolCall| {
-            if let Some(schema) = deferred_calls.get(&index) {
-                call_form_error(
-                    call,
-                    std::slice::from_ref(schema),
-                    std::slice::from_ref(&call.name),
-                )
-            } else {
-                call_form_error(call, schemas, &turn.names)
-            }
-        };
         // Read-only batch results may already have finished before a prior
         // result arms recovery. Consume those results honestly; never label
         // a prefetched operation as unexecuted or shift its result to another call.
@@ -67,7 +57,9 @@ impl Agent<'_> {
                 }))
             } else if let Some(error) = argument_errors.get(&index) {
                 Some(("invalid_arguments", error.reason.clone()))
-            } else { check_form(index, call) }).map(|(kind, why)| {
+            } else {
+                offered_form_error(call, deferred_calls.get(&index), schemas, &turn.names)
+            }).map(|(kind, why)| {
                 if kind == "unknown_tool"
                     && !self.hermetic
                     && !self.plan_mode
@@ -125,8 +117,7 @@ impl Agent<'_> {
         // Duration, execution and reuse facts for the per-call trace; only the dispatch branch sets them.
         let mut dispatch_facts: Option<(f64, bool, bool)> = None;
         let output = if let Some(output) = preflight {
-            ui.tool_call_with_args(&call.id, &call.name, &summarize(call), &call.arguments);
-            ui.tool_result_with_id(&call.id, &call.name, &output);
+            ui.tool_not_run(call, &summarize(call), &output);
             output
         } else if let Some((kind, why)) = form {
             self.metrics.tool_contract_errors += 1;
@@ -175,9 +166,8 @@ impl Agent<'_> {
                     .with_status(tools::ToolStatus::Skipped)
                     .with_effects(tools::surface::outcome::Effects::None);
             }
-            ui.tool_call_with_args(&call.id, &call.name, &summarize(call), &call.arguments);
+            ui.tool_not_run(call, &summarize(call), &output);
             ui.tool_timing(&call.id, &call.name, 0.0);
-            ui.tool_result_with_id(&call.id, &call.name, &output);
             output
         } else {
             if parallel.is_empty() {
@@ -205,22 +195,20 @@ impl Agent<'_> {
                 let mut admitted = 0;
                 for candidate in &plan.calls {
                     let candidate_index = index + admitted;
-                    let candidate_form_err =
-                        if let Some(schema) = deferred_calls.get(&candidate_index) {
-                            call_form_error(
-                                candidate,
-                                std::slice::from_ref(schema),
-                                std::slice::from_ref(&candidate.name),
-                            )
-                        } else {
-                            call_form_error(candidate, schemas, &turn.names)
-                        };
+                    let admission = Admission {
+                        workspace: &self.workspace,
+                        mode: self.edit_mode(),
+                        registry: &self.ext,
+                        schemas,
+                        names: &turn.names,
+                        prerequisites,
+                    };
                     if argument_errors.contains_key(&candidate_index)
-                        || candidate_form_err.is_some()
-                        || engine.rejection_at(&self.workspace, candidate).is_some()
-                        || prerequisites
-                            .rejection(&self.workspace, self.edit_mode(), &self.ext, candidate)
-                            .is_some()
+                        || !admission.admits(
+                            engine,
+                            candidate,
+                            deferred_calls.get(&candidate_index),
+                        )
                         || (admitted > 0 && self.may_need_native_edit_preflight(turn, candidate))
                     {
                         break;
@@ -260,20 +248,19 @@ impl Agent<'_> {
                                 .iter()
                                 .any(|member| self.approval_prompt_pending(member, provenance))
                             {
+                                let start = index + group.len();
                                 beside = streamed.start_beside(
                                     &footprints,
-                                    &reply.tool_calls[index + group.len()..],
-                                    &mut |offset, later| {
-                                        let later_index = index + group.len() + offset;
-                                        !argument_errors.contains_key(&later_index)
-                                            && self.groupable_read(
-                                                engine,
-                                                schemas,
-                                                &turn.names,
-                                                deferred_calls.get(&later_index),
-                                                prerequisites,
-                                                later,
-                                            )
+                                    &reply.tool_calls[start..],
+                                    &mut |offset, _| {
+                                        self.groupable_read(
+                                            engine,
+                                            schemas,
+                                            &turn.names,
+                                            request,
+                                            prerequisites,
+                                            start + offset,
+                                        )
                                     },
                                 );
                                 if beside > 0 {
@@ -341,21 +328,17 @@ impl Agent<'_> {
                     && crate::agent::safety::approval::parallel_read(&self.ext, &call.name, &call.arguments)
                     && !crate::agent::safety::approval::denied_by_rule(&self.always, call, self.workspace.root())
             {
-                let count = reply.tool_calls[index..]
-                    .iter()
+                let count = (index..reply.tool_calls.len())
                     .take(crate::agent::run::dispatch::MAX_BATCH_ENTRIES)
-                    .enumerate()
-                    .take_while(|(offset, candidate)| {
-                        let candidate_index = index + offset;
-                        !argument_errors.contains_key(&candidate_index)
-                            && self.groupable_read(
-                                engine,
-                                schemas,
-                                &turn.names,
-                                deferred_calls.get(&candidate_index),
-                                prerequisites,
-                                candidate,
-                            )
+                    .take_while(|&candidate| {
+                        self.groupable_read(
+                            engine,
+                            schemas,
+                            &turn.names,
+                            request,
+                            prerequisites,
+                            candidate,
+                        )
                     })
                     .count();
                 let group = &reply.tool_calls[index..index + count];
@@ -386,7 +369,7 @@ impl Agent<'_> {
                         group_started.elapsed(),
                         outputs.iter().map(|(_, seconds)| *seconds),
                     );
-                    self.pending_tool_steering.extend(steering);
+                    self.steering.pending_tool.extend(steering);
                     parallel.extend((index..).zip(outputs));
                     let reused = streamed
                         .as_ref()
@@ -460,20 +443,19 @@ impl Agent<'_> {
                             && !reply.text_calls_lifted
                             && self.approval_prompt_pending(call, provenance)
                         {
+                            let start = index + 1;
                             beside = streamed.start_beside(
                                 std::slice::from_ref(barrier),
-                                &reply.tool_calls[index + 1..],
-                                &mut |offset, later| {
-                                    let later_index = index + 1 + offset;
-                                    !argument_errors.contains_key(&later_index)
-                                        && self.groupable_read(
-                                            engine,
-                                            schemas,
-                                            &turn.names,
-                                            deferred_calls.get(&later_index),
-                                            prerequisites,
-                                            later,
-                                        )
+                                &reply.tool_calls[start..],
+                                &mut |offset, _| {
+                                    self.groupable_read(
+                                        engine,
+                                        schemas,
+                                        &turn.names,
+                                        request,
+                                        prerequisites,
+                                        start + offset,
+                                    )
                                 },
                             );
                             if beside > 0 {
@@ -482,10 +464,11 @@ impl Agent<'_> {
                         }
                         streamed.ran(call, hooked, footprint);
                     }
+                    let shell_changes = self.begin_shell_changes(call, ui);
                     let started = Instant::now();
                     let full_ids = self.full_result_ids();
                     let reuse = engine.reusable_reads(|id| full_ids.contains(id));
-                    let (out, action) =
+                    let (mut out, action) =
                         crate::agent::run::public_tools::with_callback_offer(request_tools, || {
                             self.dispatch_from_reusing(
                                 backend,
@@ -503,7 +486,12 @@ impl Agent<'_> {
                     {
                         streamed.settled_beside(&out);
                     }
-                    (out, started.elapsed().as_secs_f64(), true, action)
+                    let seconds = started.elapsed().as_secs_f64();
+                    // Before the result is shown, so its live row can name the files.
+                    if shell_changes {
+                        out.execution.observed_paths = self.finish_shell_changes(ui);
+                    }
+                    (out, seconds, true, action)
                 }
             };
             let reused = out
@@ -548,38 +536,9 @@ impl Agent<'_> {
                     self.workflow_started.elapsed(),
                 );
             }
+            image = crate::agent::run::settlement::capture_image(&self.workspace, call, &mut out);
             if !out.is_error {
-                match crate::agent::run::dispatch::capture_output_image(
-                    &self.workspace,
-                    call,
-                    &mut out,
-                ) {
-                    Ok(attachment) => image = attachment,
-                    Err(e) if call.name == "browser" || call.name == "computer" => {
-                        out = ToolOutput {
-                            execution: Default::default(),
-                            data: None,
-                            text: format!("retaining {} screenshot: {e:#}", call.name),
-                            is_error: true,
-                        }
-                    }
-                    Err(e)
-                        if call.name == "session_search"
-                            && call.arguments["view"] == "layers"
-                            && call.arguments["format"] == "image" =>
-                    {
-                        out = ToolOutput::err(format!(
-                            "retaining Snapcompact view: {e:#}; use format:text"
-                        ));
-                    }
-                    // The text result stands on its own; only the attachment is lost.
-                    Err(e) => out
-                        .text
-                        .push_str(&format!("\n[Image attachment unavailable: {e:#}]")),
-                }
-                if !out.is_error {
-                    self.hear_tool_audio(backend, &mut out);
-                }
+                self.hear_tool_audio(backend, &mut out);
             }
             if !result_presented {
                 ui.tool_timing(&call.id, &call.name, seconds);
@@ -658,19 +617,21 @@ impl Agent<'_> {
         engine: &mut crate::agent::run::engine::Engine,
         schemas: &[Value],
         names: &[String],
-        deferred_schema: Option<&Value>,
+        request: &RoundRequest<'_>,
         prerequisites: &crate::agent::run::dependency_dispatch::BatchPrerequisites,
-        call: &ToolCall,
+        index: usize,
     ) -> bool {
-        let form_ok = if let Some(schema) = deferred_schema {
-            call_form_error(
-                call,
-                std::slice::from_ref(schema),
-                std::slice::from_ref(&call.name),
-            )
-            .is_none()
-        } else {
-            call_form_error(call, schemas, names).is_none()
+        if request.argument_errors.contains_key(&index) {
+            return false;
+        }
+        let call = &request.reply.tool_calls[index];
+        let admission = Admission {
+            workspace: &self.workspace,
+            mode: self.edit_mode(),
+            registry: &self.ext,
+            schemas,
+            names,
+            prerequisites,
         };
         !crate::agent::safety::hooks::wanted_for_tool(self.tool_hooks(), "pre_tool_use", &call.name)
             && !crate::agent::safety::hooks::wanted_for_tool(
@@ -685,10 +646,6 @@ impl Agent<'_> {
                 call,
                 self.workspace.root(),
             )
-            && form_ok
-            && prerequisites
-                .rejection(&self.workspace, self.edit_mode(), &self.ext, call)
-                .is_none()
             && crate::agent::run::directory_access::pending_directories(
                 &self.workspace,
                 &self.ext,
@@ -698,7 +655,7 @@ impl Agent<'_> {
             .is_empty()
             && crate::agent::run::dispatch::image_question(call).is_none()
             && !self.speculative_pending(call)
-            && engine.rejection_at(&self.workspace, call).is_none()
+            && admission.admits(engine, call, request.deferred_calls.get(&index))
     }
 }
 

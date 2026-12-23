@@ -6,7 +6,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { connect, connecting, engine, snapshot, startupError } from "./bridge";
 import { installEngine, needsEngineInstall, updateEngine, updates } from "./updates";
 import { commandKey, escapeStopsTurn, inTerminal, terminalOwnsKey, typingIn } from "./keysGuard";
-import { focusComposer, ui, type InspectorTab } from "./ui";
+import { focusComposer, inspectorShown, ui, type InspectorTab } from "./ui";
 import { copyText, goToSession, openSession, sessionOrder, startRename, stepSession } from "./sessionActions";
 import { compactSidebar, dismissSidebarDrawer, followAgentApp, followAgentBoards, followAgentBrowser, inspectorFloats, showPanel, showSidebar, sidebarShown, toggleSidebar, trackPreviews } from "./workspace";
 import { appearance, zoomBy } from "./appearance";
@@ -125,7 +125,7 @@ watch([companionMemoryRoot, companionTabs, () => opened.value?.workspace.root, (
 watch(() => viewed.value?.turnRunning, (running) => {
   if (running && showingType.value) typeComposerOpen.value = false;
 });
-const reviewing = computed(() => ui.inspectorOpen && ui.inspectorTab === "changes" && !!ui.diffPath && ui.diffExpanded && !ui.settingsOpen);
+const reviewing = computed(() => inspectorShown() && ui.inspectorTab === "changes" && !!ui.diffPath && ui.diffExpanded);
 watch(() => ui.focusSearch, request => {
   if (request && reviewing.value) ui.diffExpanded = false;
 });
@@ -156,12 +156,26 @@ const fresh = computed(() => {
   const snap = viewed.value;
   return !!snap && !showingType.value && !snap.historyLoading && !snap.entries.length && !snap.turnRunning;
 });
+/** In a conversation the composer floats over the transcript, which scrolls beneath it; the
+ *  scroller reserves the dock's measured height (`--dock-h`) so its last line clears the box. */
+const dockFloats = computed(() => composerShown.value && !fresh.value && !showingType.value);
+const composerRef = ref<{ $el: Element } | null>(null);
+const dockHeight = ref(0);
+let dockObserver: ResizeObserver | null = null;
+watch(() => composerRef.value?.$el, (el) => {
+  dockObserver?.disconnect();
+  dockObserver = null;
+  if (!(el instanceof HTMLElement) || typeof ResizeObserver === "undefined") return;
+  dockObserver = new ResizeObserver(() => { dockHeight.value = Math.ceil(el.getBoundingClientRect().height); });
+  dockObserver.observe(el);
+}, { flush: "post" });
+onBeforeUnmount(() => dockObserver?.disconnect());
 
 // A fresh, empty session starts with the side panel out of the way: Plan and Changes have nothing
 // to show yet. It comes back on its own once Dial makes a plan or edits a file, unless you opened
 // or closed it yourself in between. A parked panel is still saved as open for the next launch.
 watch(empty, (now) => {
-  if (now && ui.inspectorOpen && !ui.settingsOpen && !ui.dockedPanel &&
+  if (now && inspectorShown() && !ui.dockedPanel &&
       (ui.inspectorTab === "plan" || ui.inspectorTab === "changes") &&
       !opened.value?.plan.length && !opened.value?.changes.length) {
     ui.inspectorParked = true;
@@ -185,7 +199,7 @@ watch(opened, (s) => {
 
 /** Show panel `tab`, or close the inspector when it already shows it. */
 function togglePanel(tab: InspectorTab) {
-  if (ui.inspectorOpen && ui.inspectorTab === tab && !ui.settingsOpen) ui.inspectorOpen = false;
+  if (inspectorShown() && ui.inspectorTab === tab) ui.inspectorOpen = false;
   else showPanel(tab);
 }
 
@@ -485,6 +499,12 @@ function dismissDrawer(event: PointerEvent) {
   dismissSidebarDrawer();
   if (inspectorFloats() && event.target instanceof Element && !event.target.closest(".topbar")) ui.inspectorOpen = false;
 }
+/** Keyboard focus reaching the conversation behind a narrow-window drawer would land on a control
+ *  the drawer hides, so the drawer goes away as it does for a press. */
+function dismissDrawerOnFocus(event: FocusEvent) {
+  dismissSidebarDrawer();
+  if (inspectorFloats() && event.target instanceof Element && !event.target.closest(".topbar")) ui.inspectorOpen = false;
+}
 
 function scanOnReturn() {
   if (opened.value?.connection.state === "live") void engine.discoverModels();
@@ -548,9 +568,9 @@ onBeforeUnmount(() => {
     <RoutinesDialog :open="routinesOpen" :root="opened.workspace.root" :live="opened.connection.state === 'live'" @close="routinesOpen = false" />
     <!-- Settings opens as a sheet over the conversation, which stays in view (and keeps its
          scroll and draft) but takes no input until the sheet closes. -->
-    <main class="main" :inert="ui.settingsOpen || !!ui.identityEditorId" :class="{ 'has-backdrop': showBackdrop, conversing: showBackdrop && !empty, 'paper-art': showBackdrop && !showCafe && !!preset?.reactive, orb: !composerShown }" @pointerdown="dismissDrawer" @focusin="dismissSidebarDrawer">
-      <Backdrop v-if="showBackdrop" :dimmed="!empty" :snap="viewed" :paused="readingHistory">
-        <CafeArtwork v-if="showCafe" :animated="appearance.companionCafe === 'animated' && !readingHistory" />
+    <main class="main" :inert="ui.settingsOpen || !!ui.identityEditorId" :class="{ 'has-backdrop': showBackdrop, conversing: showBackdrop && !empty, 'paper-art': showBackdrop && !showCafe && !!preset?.reactive, orb: !composerShown, 'dock-float': dockFloats }" :style="dockFloats && dockHeight ? { '--dock-h': `${dockHeight}px` } : undefined" @pointerdown="dismissDrawer" @focusin="dismissDrawerOnFocus">
+      <Backdrop v-if="showBackdrop" :dimmed="!empty" :snap="viewed">
+        <CafeArtwork v-if="showCafe" :animated="appearance.companionCafe === 'animated'" />
       </Backdrop>
       <TopBar :snap="viewed" :reading="readingHistory" />
       <UpdateBanner />
@@ -593,7 +613,7 @@ onBeforeUnmount(() => {
         <Timeline :snap="viewed" @reading="readingHistory = $event" />
       </div>
       <TypeView v-if="showingType && ui.typeOpen" :id="ui.typeOpen" :key="ui.typeOpen" :snap="viewed" />
-      <Composer v-if="composerShown" :snap="viewed" />
+      <Composer v-if="composerShown" ref="composerRef" :snap="viewed" />
       <div v-else class="type-compose">
         <button
           class="compose-orb"
@@ -623,7 +643,7 @@ onBeforeUnmount(() => {
       </div>
     </Transition>
     <Transition name="slide">
-      <Inspector v-show="ui.inspectorOpen && !ui.settingsOpen" :open="ui.inspectorOpen" :snap="opened" />
+      <Inspector v-show="inspectorShown()" :open="ui.inspectorOpen" :snap="opened" />
     </Transition>
   </div>
   <!-- No project yet: the app's own settings (appearance, notifications, updates). -->
@@ -669,16 +689,19 @@ onBeforeUnmount(() => {
   z-index: var(--z-sheet);
   display: grid;
   place-items: center;
-  padding: 20px;
+  padding: 28px;
   background: var(--scrim);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
 }
 .sheet {
   display: flex;
-  width: min(1320px, 100%);
-  height: min(980px, 100%);
-  border-radius: var(--radius-lg);
+  width: min(1120px, 100%);
+  height: min(820px, 100%);
+  border-radius: var(--radius-xl);
   overflow: hidden;
   background: var(--bg);
+  border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-pop);
 }
 .sheet-enter-active,
@@ -721,6 +744,26 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
 }
+/* The composer floats over the transcript (see `dockFloats`). Only the composer itself takes
+   pointer input, so the transcript to either side still scrolls and selects. */
+.main.dock-float > .dock {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 5;
+  pointer-events: none;
+}
+.main.dock-float > .dock > :deep(*) { pointer-events: auto; }
+.main.dock-float .transcript :deep(.scroller) {
+  padding-bottom: var(--dock-h, 132px);
+  scroll-padding-bottom: calc(var(--dock-h, 132px) + 12px);
+  /* Fade only at the top; the bottom runs under the floating composer. */
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 8px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 8px);
+}
+.main.dock-float.has-backdrop .transcript :deep(.scroller) { -webkit-mask-image: none; mask-image: none; }
+/* The jump buttons float too: a focused control scrolls clear of them, not underneath. */
+.main.dock-float .transcript :deep(.scroller.jumping) { margin-bottom: 0; scroll-padding-bottom: calc(var(--dock-h, 132px) + 48px); }
+.main.dock-float .transcript :deep(.jump) { bottom: calc(var(--dock-h, 132px) + 8px); z-index: 6; }
 .transcript.switching {
   animation: switch-chat var(--dur-base) var(--ease);
 }
@@ -753,6 +796,14 @@ onBeforeUnmount(() => {
 @media (max-width: 799px) {
   .disconnect { margin-inline: var(--space-sm); }
   .disconnect-text { flex-basis: calc(100% - 32px); }
+}
+/* In a short window the banner shares little height with the transcript: run its lines together
+   and slim the buttons, keeping every line and action. */
+@media (max-height: 520px) {
+  .disconnect { padding-block: var(--space-xs); row-gap: var(--space-xs); }
+  .disconnect-text { flex-direction: row; flex-wrap: wrap; column-gap: var(--space-sm); }
+  .disconnect-detail { max-width: 100%; }
+  .disconnect .btn { padding-block: var(--space-xxs); }
 }
 .disconnect-text strong { font-weight: 600; }
 .disconnect-detail {

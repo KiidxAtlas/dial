@@ -290,7 +290,7 @@ pub fn import_adapter(config: &Config, store: &Store, pack: &Path) -> Result<Ver
             store.candidate(active.id, "lora", &active.harness, Some(target.as_path()))?;
         store.set_meta(
             &format!("adapter_digest:{}", version.id),
-            &crate::learn::improve::adapter_digest(&target)?,
+            &crate::learn::adapter::adapter_digest(&target)?,
         )?;
         Ok(version)
     })();

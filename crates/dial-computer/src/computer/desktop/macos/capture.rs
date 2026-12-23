@@ -91,51 +91,7 @@ impl MacCapture {
     )]
     pub(super) fn displays(&self) -> CoreResult<Vec<DesktopDisplay>> {
         require_capture_permission()?;
-        let monitors = Monitor::all().map_err(|error| {
-            DesktopError::capture_failed(format!("Quartz monitor enumeration failed: {error}"))
-        })?;
-        let mut displays = Vec::with_capacity(monitors.len());
-        for monitor in monitors {
-            let id = monitor.id().map_err(metadata_error)?.to_string();
-            let x = monitor.x().map_err(metadata_error)?;
-            let y = monitor.y().map_err(metadata_error)?;
-            let width = monitor.width().map_err(metadata_error)?;
-            let height = monitor.height().map_err(metadata_error)?;
-            let scale = f64::from(monitor.scale_factor().map_err(metadata_error)?);
-            // xcap's macOS friendly_name path matches CGDirectDisplayID to
-            // NSScreenNumber, then returns NSScreen.localizedName(). That binding
-            // panics when AppKit returns no name (headless and virtual displays), so a
-            // panic there means "no friendly name": keep the model-number fallback.
-            let friendly =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| monitor.friendly_name()));
-            let name = friendly
-                .ok()
-                .and_then(Result::ok)
-                .or_else(|| monitor.name().ok())
-                .unwrap_or_else(|| format!("Display {id}"));
-            displays.push(DesktopDisplay {
-                id,
-                name,
-                x,
-                y,
-                width,
-                height,
-                scale,
-                pixel_x: 0,
-                pixel_y: 0,
-                pixel_width: scaled_edge(width, scale),
-                pixel_height: scaled_edge(height, scale),
-                is_primary: monitor.is_primary().map_err(metadata_error)?,
-            });
-        }
-        if displays.is_empty() {
-            return Err(DesktopError::capture_failed(
-                "Quartz reported no active displays",
-            ));
-        }
-        displays
-            .sort_by(|left, right| (left.y, left.x, &left.id).cmp(&(right.y, right.x, &right.id)));
-        Ok(displays)
+        list_displays()
     }
 
     // Discovery stays on the capture object for backend symmetry; Quartz needs
@@ -314,6 +270,50 @@ impl MacCapture {
         let geometry = FrameGeometry::for_displays(&metadata);
         Ok((composite, geometry))
     }
+}
+
+/// Reads the active displays. Runs on any thread, including several at once.
+fn list_displays() -> CoreResult<Vec<DesktopDisplay>> {
+    let monitors = Monitor::all().map_err(|error| {
+        DesktopError::capture_failed(format!("Quartz monitor enumeration failed: {error}"))
+    })?;
+    let mut displays = Vec::with_capacity(monitors.len());
+    for monitor in monitors {
+        let id = monitor.id().map_err(metadata_error)?.to_string();
+        let x = monitor.x().map_err(metadata_error)?;
+        let y = monitor.y().map_err(metadata_error)?;
+        let width = monitor.width().map_err(metadata_error)?;
+        let height = monitor.height().map_err(metadata_error)?;
+        let scale = f64::from(monitor.scale_factor().map_err(metadata_error)?);
+        // Not xcap's `friendly_name`: it reads `NSScreen`, which is main-thread only. Desktop
+        // sessions run on worker threads, where that call corrupted memory.
+        let name = if monitor.is_builtin().map_err(metadata_error)? {
+            "Built-in Display".to_owned()
+        } else {
+            format!("Display {id}")
+        };
+        displays.push(DesktopDisplay {
+            id,
+            name,
+            x,
+            y,
+            width,
+            height,
+            scale,
+            pixel_x: 0,
+            pixel_y: 0,
+            pixel_width: scaled_edge(width, scale),
+            pixel_height: scaled_edge(height, scale),
+            is_primary: monitor.is_primary().map_err(metadata_error)?,
+        });
+    }
+    if displays.is_empty() {
+        return Err(DesktopError::capture_failed(
+            "Quartz reported no active displays",
+        ));
+    }
+    displays.sort_by(|left, right| (left.y, left.x, &left.id).cmp(&(right.y, right.x, &right.id)));
+    Ok(displays)
 }
 
 fn captured_display(

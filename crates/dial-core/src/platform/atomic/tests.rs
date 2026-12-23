@@ -78,6 +78,29 @@ fn deferred_checkpoint_writes_are_published_before_their_flush() {
     platform_fs::sync_file(&fs::OpenOptions::new().write(true).open(&path).unwrap()).unwrap();
 }
 
+#[test]
+fn concurrent_private_writers_do_not_mistake_each_other_for_unsafe_links() {
+    let dir = tempfile::tempdir().unwrap();
+    platform_fs::set_owner_only(dir.path()).unwrap();
+    let path = dir.path().join("state");
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for _ in 0..300 {
+                    if let Err(error) = write_private_volatile(&path, b"state") {
+                        // Windows may briefly refuse to replace an open file.
+                        assert!(
+                            !error.to_string().contains("unsafe private storage target"),
+                            "{error:#}"
+                        );
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), b"state");
+}
+
 #[cfg(unix)]
 #[test]
 fn workspace_preserves_symlinks_but_private_storage_rejects_links() {

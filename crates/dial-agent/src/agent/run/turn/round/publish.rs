@@ -43,6 +43,87 @@ fn outcome_receipt(name: &str, output: &ToolOutput) -> Option<Value> {
 pub(super) use crate::agent::run::dispatch::result_budget::ResultBudget;
 
 impl Agent<'_> {
+    /// Whether a hook runs around `tool`: it may filter what the model sees of a file.
+    pub(in crate::agent) fn read_hooked(&self, tool: &str) -> bool {
+        ["pre_tool_use", "post_tool_use"].into_iter().any(|event| {
+            crate::agent::safety::hooks::wanted_for_tool(self.tool_hooks(), event, tool)
+        })
+    }
+
+    /// Whether the read rules allow showing `path` without a `read` call. It never prompts: a
+    /// rule that would ask refuses. A worker's own rules grant nothing, so its owner decides.
+    pub(in crate::agent) fn unasked_read_allowed(
+        &self,
+        path: &str,
+        purpose: &str,
+        ui: &mut dyn Ui,
+    ) -> bool {
+        use crate::agent::safety::approval;
+        let root = self.workspace.root();
+        let read = ToolCall {
+            id: String::new(),
+            name: "read".into(),
+            arguments: json!({"path":path}),
+            malformed_arguments: false,
+        };
+        if approval::denied_by_rule(&self.always, &read, root)
+            || approval::asked_by_rule(&self.always, &read, root).is_some()
+        {
+            return false;
+        }
+        match ui.owner() {
+            Some(crate::agent::ui::surface::Owner(owner)) => owner
+                .authorize_from(
+                    &read,
+                    purpose,
+                    (false, self.workspace.shell_policy()),
+                    approval::CallProvenance::AuxiliaryRead,
+                    &self.interrupt,
+                )
+                .is_ok(),
+            None => true,
+        }
+    }
+
+    /// Show a successful shell command that only printed one source file as the equivalent
+    /// native read, with its line numbers, edit tag and larger limit. The call was already
+    /// authorized as a command; this also needs everything an explicit `read` would need, and
+    /// keeps the shell result whenever that is missing or the file no longer matches.
+    fn printed_source_view(
+        &self,
+        call: &ToolCall,
+        output: &ToolOutput,
+        limit: usize,
+        ui: &mut dyn Ui,
+    ) -> Option<String> {
+        use crate::agent::run::settlement;
+        let (path, start, end) = settlement::printed_range(&self.workspace, call)?;
+        // A hook on either tool may filter what the model sees, so neither is bypassed.
+        if !self.tool_eligible("read") || self.read_hooked("read") || self.read_hooked("bash") {
+            return None;
+        }
+        let printed = settlement::printed_text(&self.workspace, output)?;
+        let notes = settlement::notes_after_exit(output);
+        let status = "[exit code: 0; shown as a native read]\n";
+        let budget = limit.checked_sub(status.len() + notes.len())?;
+        let view = tools::code::diagnostics::printed_source(
+            &self.workspace,
+            path.to_str()?,
+            (start, end),
+            &printed,
+            budget,
+            |path| {
+                self.unasked_read_allowed(
+                    path,
+                    "Show the lines this command printed as a native read",
+                    &mut *ui,
+                )
+            },
+        )?;
+        let gap = if view.ends_with('\n') { "" } else { "\n" };
+        Some(format!("{view}{gap}{status}{notes}"))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn publish_call_result(
         &mut self,
@@ -76,76 +157,48 @@ impl Agent<'_> {
             },
             json!({"name":call.name,"output":truncate(&output.text, 4096)}),
         )?;
-        let (artifact, retain_notice) = match self.workspace.artifacts() {
-            Some(store) => match store.retain(&output.text) {
-                Ok(uri) => (Some(uri), None),
-                Err(error) => (
-                    None,
-                    Some(format!(
-                        "\n[Complete tool evidence could not be retained: {error:#}]"
-                    )),
-                ),
-            },
-            None => (None, None),
-        };
-        let failed_or_incomplete = output.is_error
-            || (call.name == "bash"
-                && output
-                    .process_outcome()
-                    .is_some_and(|p| p.exit_code != Some(0) || !p.output_complete));
-        let limit = crate::agent::workflow::efficiency::local_preview_limit(
-            &self.config.efficiency,
-            self.context_window(),
-            &call.name,
-            failed_or_incomplete,
-            artifact.is_some(),
-            self.local_profile_active() && !self.hermetic,
-        );
-        let limit = budget.limit(
+        let mut shown = crate::agent::run::settlement::Presentation::new(
+            &self.workspace,
             call,
-            &output,
-            limit,
-            artifact.is_some(),
-            duplicate.is_some(),
-            pending,
-        );
-        let edit = crate::agent::workflow::efficiency::edit_result(
-            &call.name,
-            &output,
-            artifact.is_some(),
-        );
-        let compact = (!is_duplicate)
-            .then(|| {
-                crate::agent::workflow::efficiency::compact_command(
-                    call,
-                    &output,
-                    artifact.as_deref(),
-                )
-            })
-            .flatten();
-        let (mut body, dropped) = crate::agent::workflow::efficiency::visible_result(
-            compact
-                .as_deref()
-                .or(edit.as_deref())
-                .unwrap_or(&output.text),
-            limit,
+            &mut output,
             duplicate,
+            (budget, pending),
+            |failed, retained| {
+                crate::agent::workflow::efficiency::local_preview_limit(
+                    &self.config.efficiency,
+                    self.context_window(),
+                    &call.name,
+                    failed,
+                    retained,
+                    self.local_profile_active() && !self.hermetic,
+                )
+            },
+            |output, limit| {
+                if status == tools::ToolStatus::Blocked {
+                    None
+                } else if output.is_error {
+                    self.command_failure_source(
+                        output,
+                        call.arguments["command"].as_str().unwrap_or_default(),
+                        &mut *ui,
+                    )
+                } else {
+                    self.printed_source_view(call, output, limit, &mut *ui)
+                }
+            },
         );
-        let dropped = dropped || edit.is_some() || compact.is_some();
-        let mut presentation_changed = body != output.text;
-        if call.name == "bash"
-            && !is_duplicate
-            && status != tools::ToolStatus::Blocked
-            && let Some(source) = self.command_failure_source(&output)
-        {
-            body.push_str("\n\n");
-            body.push_str(&source);
-            presentation_changed = true;
+        if self.grant.is_some() {
+            if !output.is_error {
+                self.efficiency_metrics.inspections.record(call);
+            }
+            // Only rows the model was shown whole can support a claim about them.
+            if shown.verbatim {
+                self.efficiency_metrics
+                    .read_receipts
+                    .record(&self.workspace, call, &output);
+            }
         }
-        if presentation_changed {
-            let integrity = output.execution.output.get_or_insert_with(Default::default);
-            integrity.mark_presentation_partial();
-        }
+        let limit = shown.limit;
         let repaired = turn.repaired_calls.remove(&call.id);
         let recovery = &mut self.metrics.tool_trace.recovery;
         recovery.withheld_repeats += u64::from(output.execution.retry_barrier);
@@ -164,14 +217,8 @@ impl Agent<'_> {
             &output,
             repaired,
         );
-        if let Some(uri) = &artifact
-            && !body.contains("[Complete tool evidence:")
-        {
-            crate::agent::workflow::efficiency::evidence_link(&mut body, uri, dropped);
-        }
-        if let Some(notice) = &retain_notice {
-            body.push_str(notice);
-        }
+        shown.link_evidence();
+        let body = &mut shown.body;
         if let Some(note) = &search_note {
             body.push_str(note);
         }
@@ -181,17 +228,13 @@ impl Agent<'_> {
         if let Some(note) = elapsed_note(&call.name, tool_seconds) {
             body.push_str(&note);
         }
-        budget.spend(body.len());
+        budget.spend(shown.body.len());
         self.efficiency_metrics
-            .result(call, artifact.as_deref(), &output.text, &body);
-        let mut message = llm::tool_message(&call.id, &body);
-        crate::tools::surface::outcome::annotate(&mut message, &output);
-        crate::agent::compact::snapcompact::views::mark(&mut message, call, &output);
-        message["dial_evidence"] = json!({"artifact":artifact,"is_error":output.is_error});
+            .result(call, shown.artifact.as_deref(), &output.text, &shown.body);
+        let mut message = shown.message(call, &output, !is_duplicate, image);
         if let Some(class) = crate::telemetry::error_class(&call.name, status, &output) {
             message["dial_evidence"]["error_class"] = json!(class);
         }
-        message["is_error"] = json!(output.is_error);
         if let Some(receipt) = outcome_receipt(&call.name, &output) {
             message["dial_evidence"]["outcome"] = receipt;
         }
@@ -287,13 +330,13 @@ impl Agent<'_> {
                 && status == tools::ToolStatus::Ok
                 && !output.is_error
                 && !is_duplicate
-                && compact.is_none()
+                && !shown.compacted
                 && matches!(call.name.as_str(), "bash" | "find" | "grep" | "read")
-                && let Some(uri) = artifact.as_deref()
+                && let Some(uri) = shown.artifact.as_deref()
                 && let Some(request) = state["current_instruction"].as_str()
                 && let Some(group) =
                     crate::agent::workflow::evidence::shadow_preview(request, &output.text, limit)
-                && !body.contains(group)
+                && !shown.body.contains(group)
             {
                 self.efficiency_metrics.shadow_candidate(uri);
             }
@@ -302,7 +345,8 @@ impl Agent<'_> {
                 .cloned()
                 .unwrap_or_default();
             let before = uris.len();
-            for uri in artifact
+            for uri in shown
+                .artifact
                 .iter()
                 .map(String::as_str)
                 .chain(crate::storage::artifact::uris(&output.text))
@@ -322,97 +366,27 @@ impl Agent<'_> {
                 self.session.set_control_state(state)?;
             }
         }
-        if call.name == "read" && !output.is_error && !is_duplicate {
-            let mut observation = call.arguments.clone();
-            if let Some(args) = observation.as_object_mut() {
-                args.remove("i");
-                args.remove("fresh");
-            }
-            // A normal anchored read stamps the actual snapshot, not the requested path.
-            let sha = output
-                .data
-                .as_ref()
-                .and_then(|data| data["read_coverage"]["source_sha256"].as_str());
-            if let Some(sha) = sha
-                && let Some((path, _)) = output
-                    .text
-                    .lines()
-                    .next()
-                    .and_then(|line| line.strip_prefix('['))
-                    .and_then(|line| line.strip_suffix(']'))
-                    .and_then(|line| line.rsplit_once('#'))
-                && path.len() <= 96
-                && !path.chars().any(char::is_control)
-            {
-                message["dial_evidence"]["source"] = json!({"path":path,"sha":sha});
-            }
-            message["dial_evidence"]["observation"] = json!(observation.to_string());
-        }
-        if let Some(image) = image {
-            message["dial_images"] = json!([image]);
-        }
-        if let Some(media) = output
-            .data
-            .as_ref()
-            .and_then(|data| data["dial_media"].as_array())
-            .filter(|media| !media.is_empty())
-        {
-            message["dial_media"] = json!(media);
-        }
-        if matches!(call.name.as_str(), "ask" | "eval")
-            && let Some(images) = output
-                .data
-                .as_ref()
-                .and_then(|data| data["dial_images"].as_array())
-            && !images.is_empty()
-        {
-            message["dial_images"] = json!(images);
-        }
         crate::agent::workflow::questions::project_callbacks(
             &mut message,
             std::mem::take(&mut self.callback_question_results),
             limit,
         );
-        // Every image a read reported viewing (one per `path`, or each `paths` entry that read),
-        // or every file `image_gen` just wrote, is attached so a vision model can inspect it
-        // (and regenerate when it misses the request), and previewed in the transcript.
-        let attach: Vec<PathBuf> = match call.name.as_str() {
-            "read" => llm::images::read_receipt_images(&call.arguments, &output.text)
-                .into_iter()
-                .map(PathBuf::from)
-                .collect(),
-            crate::tools::net::image_gen::TOOL => {
-                self.written_images(&output, call.arguments["output"].as_str())
-            }
-            _ => Vec::new(),
-        };
-        if !output.is_error && !self.hermetic {
-            let mut attached = Vec::new();
-            for path in attach.iter().filter(|path| llm::images::is_image(path)) {
-                let authorized = (call.name == "read")
-                    .then(|| llm::images::authorized_user_reference(&self.session.messages(), path))
-                    .flatten();
-                let attachment = if let Some(image) = authorized {
-                    Ok(image)
-                } else {
-                    self.workspace
-                        .resolve(path.to_string_lossy().as_ref())
-                        .map_err(anyhow::Error::msg)
-                        .and_then(|absolute| {
-                            let relative = absolute
-                                .strip_prefix(self.workspace.root())
-                                .context("image resolves outside the project")?;
-                            llm::images::attachment(self.workspace.root(), relative)
+        if !self.hermetic
+            && let Some(images) = crate::agent::run::settlement::attached_images(
+                &self.workspace,
+                call,
+                &output,
+                |path| {
+                    (call.name == "read")
+                        .then(|| {
+                            llm::images::authorized_user_reference(&self.session.messages(), path)
                         })
-                };
-                match attachment {
-                    Ok(image) => attached.push(image),
-                    Err(error) => ui.notice(&format!("Image attachment unavailable: {error:#}")),
-                }
-            }
-            if !attached.is_empty() {
-                message["dial_images"] = json!(attached);
-            }
+                        .flatten()
+                },
+                |text| ui.notice(text),
+            )
+        {
+            message["dial_images"] = images;
         }
         if !self.hermetic && !output.is_error && status == tools::ToolStatus::Ok {
             self.step_checks
@@ -434,20 +408,8 @@ impl Agent<'_> {
                 ui.image(reference);
             }
         }
-        if crate::agent::workflow::exploration::TOOL_NAMES.contains(&call.name.as_str())
-            && !output.is_error
-        {
-            message["dial_exploration_result"] = json!(true);
-        }
         if !self.hermetic && !self.local_profile_active() && !output.is_error {
-            let model = crate::agent::window::file_handles::model_result(
-                &self.workspace,
-                call,
-                message["content"].as_str().unwrap_or(""),
-            );
-            if message["content"].as_str() != Some(model.as_str()) {
-                message["dial_model_content"] = json!(model);
-            }
+            crate::agent::run::settlement::label_files(&self.workspace, call, &mut message);
             // Journal the registry only when it grew; an unchanged snapshot would still
             // append a state entry after every tool result.
             let snapshot = serde_json::to_value(self.workspace.file_handle_snapshot())?;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { browserName as name, preview } from './transcript-preview.mjs';
+import inventory from '../dev/audit/surfaces.json' with { type: 'json' };
 
 test(`${name}: turn disclosure controls single tools and their diff actions keep the owning checkpoint`, async t => {
   const page = await preview(t, { viewport: { width: 1280, height: 900 }, ready: 'textarea[data-prompt]' });
@@ -34,7 +35,7 @@ test(`${name}: turn disclosure controls single tools and their diff actions keep
   assert.equal(await page.locator('.k-run [data-tool="second"] .head').getAttribute('aria-expanded'), 'false');
   await disclosure.press('Enter');
   await first.locator('.details').waitFor({ state: 'hidden' });
-  await page.locator('.k-run .file-pill').last().click();
+  await page.locator('.turn-summary .file-pill').last().click();
   const inspector = page.locator('aside.inspector');
   await inspector.getByText('-old 8 src/local.txt', { exact: true }).waitFor();
   await first.locator('.head').press('Enter');
@@ -42,15 +43,19 @@ test(`${name}: turn disclosure controls single tools and their diff actions keep
   await inspector.getByText('-old 7 src/local.txt', { exact: true }).waitFor();
 });
 
-test(`${name}: citing a file under edit shows saved lines and Back preserves the draft`, async t => {
-  const page = await preview(t, { viewport: { width: 1280, height: 900 }, ready: 'textarea[data-prompt]' });
-  await page.evaluate(async () => {
+function mockLocalFile(page) {
+  return page.evaluate(() => {
     const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
     ipc.invoke = async (cmd, args) => cmd === 'read_file' && args.path === 'local.txt'
       ? { path: args.path, text: 'one\ntwo\nthree', size: 13, truncated: false, sha256: 'a'.repeat(64) }
       : invoke(cmd, args);
-    (await import('/src/workspace.ts')).showFile('local.txt');
   });
+}
+
+test(`${name}: citing a file under edit shows saved lines and Back preserves the draft`, async t => {
+  const page = await preview(t, { viewport: { width: 1280, height: 900 }, ready: 'textarea[data-prompt]' });
+  await mockLocalFile(page);
+  await page.evaluate(async () => (await import('/src/workspace.ts')).showFile('local.txt'));
   await page.getByRole('button', { name: 'Click to edit local.txt' }).press('Enter');
   const editor = page.getByRole('textbox', { name: 'Edit local.txt' });
   await editor.fill('my unsaved changes');
@@ -89,6 +94,10 @@ test(`${name}: chat and Activity keep each call's state and evidence distinct`, 
     ['read', 'src/c.ts', null, null, 'running'],
     ['verify', 'docs', null, null, 'running', '2 of 5 tests passed'],
   ];
+  for (const [domain, index] of [['ToolActivity', 0], ['TranscriptOutcome', 2], ['ToolState', 4]]) {
+    assert.deepEqual(new Set(cases.map(row => row[index]).filter(Boolean)),
+      new Set(inventory.states[domain][1].split(' ')), `missing or obsolete ${domain} render case`);
+  }
   await page.evaluate(rows => {
     const tools = rows.map(([activity, target, outcome, , state, progress], i) => ({
       kind: 'tool', key: `case-${i}`, label: activity, activity, target, outcome, state, progress,
@@ -111,7 +120,8 @@ test(`${name}: chat and Activity keep each call's state and evidence distinct`, 
       const head = row.locator('.head');
       // WebKit skips innerText layout for offscreen transcript rows.
       await head.scrollIntoViewIfNeeded();
-      assert.equal(await head.locator('.label').innerText(), activity, key);
+      // The source label; ToolRow capitalizes its first letter only for display.
+      assert.equal(await head.locator('.label').textContent(), activity, key);
       assert.equal(await head.locator('.target').innerText(), target, key);
       assert.equal(await head.locator('.status').getAttribute('title'), badge ?? state, key);
       assert.deepEqual(await head.locator('.badge').allInnerTexts(), badge ? [badge] : [], key);
@@ -123,6 +133,42 @@ test(`${name}: chat and Activity keep each call's state and evidence distinct`, 
       await head.press('Enter');
     }
   }
+});
+
+test(`${name}: a command keeps progress steady, retires it on success and links the first error`, async t => {
+  const page = await preview(t, { viewport: { width: 380, height: 760 } });
+  const call = { kind: 'tool', key: 'build', label: 'Run', activity: 'run', target: 'tsc', state: 'running',
+    images: [], facts: [], changedPaths: [], check: false, progress: 'Compiling' };
+  const update = (...tools) => page.evaluate(entriesTail => window.__preview.patch({
+    turnRunning: true, entriesFrom: 0, entriesTail,
+  }), [{ kind: 'user', text: 'Compile', images: 0 }, ...tools]);
+  await update(call);
+  const line = page.locator('.k-run .run > .line');
+  await line.getByText('Compiling').waitFor();
+  const bounds = await line.boundingBox();
+  await update({ ...call, progress: 'Compiling ' + 'a'.repeat(200) });
+  await line.getByText(/Compiling a/).waitFor();
+  assert.deepEqual(await line.boundingBox(), bounds);
+  await page.locator('.send-group').getByRole('button', { name: /Stop/ }).click({ trial: true });
+  const passed = { ...call, state: 'succeeded', outcome: 'commandSucceeded' };
+  await update(passed);
+  const row = page.locator('.k-run [data-tool="build"]');
+  await row.locator('.head').waitFor();
+  assert.doesNotMatch(await row.innerText(), /Compiling/);
+  await row.locator('.head').press('Enter');
+  await row.getByText('Compiling').waitFor();
+  await row.locator('.head').press('Enter');
+  const failure = { ...call, key: 'failed', state: 'failed', outcome: 'commandFailed',
+    output: { caption: 'output', text: 'warning: unused\nlocal.txt(2,4): error TS2304: missing\nerror: later' } };
+  await update(failure);
+  const link = page.locator('.k-run').getByRole('button', { name: 'Open local.txt:2' });
+  await link.waitFor();
+  assert.equal(await page.locator('.k-run .diagnostic span').innerText(), 'error TS2304: missing');
+  await update(passed, failure);
+  await line.waitFor();
+  await mockLocalFile(page);
+  await link.press('Enter');
+  assert.equal(await page.locator('.viewer .line.cited').textContent(), 'two');
 });
 
 test(`${name}: a matching rerun retires only its failure and keeps the first receipt copyable`, async t => {
@@ -196,7 +242,46 @@ test(`${name}: settling a draft distinguishes same-name shell changes and net co
   await summary.getByText('Partial counts').waitFor();
   assert.match(await summary.locator('.what').textContent(), /\+9−6/);
   const chips = summary.locator('.file-pill');
-  assert.deepEqual(await chips.allTextContents(), ['old/index.ts+0−5', 'new/index.ts+8−0', 'generated.txt—']);
+  assert.deepEqual(await chips.allTextContents(), ['app/index.ts+1−1', 'old/index.ts+0−5', 'new/index.ts+8−0']);
+  await summary.getByRole('button', { name: /Show 1 more/ }).waitFor();
   await summary.locator('.what').press('Enter');
   assert.deepEqual(await chips.allTextContents(), ['app/index.ts+1−1', 'old/index.ts+0−5', 'new/index.ts+8−0', 'generated.txt—']);
+});
+
+test(`${name}: a shell command's row names the files that changed while it ran`, async t => {
+  const page = await preview(t, { viewport: { width: 980, height: 760 } });
+  await page.evaluate(() => {
+    const state = window.__preview;
+    const run = { kind: 'tool', key: 'script', activity: 'run', label: 'Run', target: 'python edit.py', state: 'succeeded',
+      check: false, facts: [], images: [], changedPaths: ['src/a.rs', 'src/b.rs'], pathsObserved: true,
+      output: { caption: 'result', text: 'ok' } };
+    state.snap = { ...state.snap, turnRunning: true, turnFiles: {},
+      entries: [{ kind: 'user', text: 'Update', images: 0 }, run] };
+  });
+  const row = page.locator('[data-tool="script"]');
+  await row.getByText('Changed 2 files').waitFor();
+  await row.locator('.head').press('Enter');
+  const files = await row.locator('.tool-actions .mono').allTextContents();
+  assert.deepEqual(files.map(text => text.trim()), ['src/a.rs', 'src/b.rs']);
+});
+
+test(`${name}: the composer's model picker is a centered floating window`, async t => {
+  const page = await preview(t, { viewport: { width: 1280, height: 800 } });
+  const trigger = page.locator('.composer .picker .trigger');
+  const picker = page.getByRole('dialog', { name: 'Choose a model' });
+  for (const [width, height] of [[1280, 800], [600, 700]]) {
+    await page.setViewportSize({ width, height });
+    await trigger.click();
+    await picker.getByRole('heading', { name: 'Choose a model' }).waitFor();
+    const box = await picker.boundingBox();
+    assert.ok(Math.abs(box.x + box.width / 2 - width / 2) <= 1, `centered across at ${width}: ${JSON.stringify(box)}`);
+    assert.ok(Math.abs(box.y + box.height / 2 - height / 2) <= 1, `centered down at ${width}: ${JSON.stringify(box)}`);
+    assert.ok(box.x >= 0 && box.y >= 0, 'fits the window');
+    if (process.env.PICKER_SHOTS) await page.screenshot({ path: `.tmp/picker-${width}.png` });
+    await picker.getByRole('button', { name: 'Close picker' }).click();
+    await picker.waitFor({ state: 'hidden' });
+  }
+  await trigger.click();
+  await page.mouse.click(5, 5);
+  await picker.waitFor({ state: 'hidden' });
 });

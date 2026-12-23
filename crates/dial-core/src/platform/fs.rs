@@ -86,13 +86,6 @@ pub fn open_dir_nofollow_write(path: &Path) -> io::Result<File> {
     super::imp::fs::open_dir_nofollow_write(path)
 }
 
-/// Pin an existing Windows authority home without resolving remote paths or reparse points.
-#[cfg(windows)]
-pub fn open_local_ipc_dir_write(path: &Path) -> io::Result<File> {
-    use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_GENERIC_WRITE};
-    dial_local_ipc::open_local_dir(path, FILE_GENERIC_READ | FILE_GENERIC_WRITE)
-}
-
 #[cfg(windows)]
 pub use super::imp::fs::{open_project_dir, open_project_dir_beneath};
 

@@ -18,7 +18,7 @@ async function history(page) {
     return { initialRenderMs, mountedRows: document.querySelectorAll('.transcript [data-entry]').length };
   });
   assert.ok(result.mountedRows < 100, 'history window should stay bounded');
-  await page.getByRole('button', { name: 'Find in conversation', exact: true }).click();
+  await page.keyboard.press(await page.evaluate(() => window.__preview.snap.platform === 'macos' ? 'Meta+f' : 'Control+f'));
   result.searchMs = await page.locator('input[aria-label="Find in conversation"]').evaluate(input =>
     window.renderTime(() => {
       input.value = 'ArchiveNeedle';
@@ -62,6 +62,38 @@ async function streaming(page) {
       selectionLost, maxDriftPx, streamed: document.querySelector('[data-entry="2"]')?.textContent.includes('token bucket') };
   });
   assert.ok(result.frames && result.streamed && !result.selectionLost && result.maxDriftPx <= 1, JSON.stringify(result));
+  return result;
+}
+
+// Exercise the animated path too. Track a stable paragraph through the handoff to a
+// settled answer, separate from the selection test which runs with motion disabled.
+async function handoff(page) {
+  const result = await page.evaluate(async () => {
+    const { patch } = window.__preview;
+    const question = { kind: 'user', text: 'Explain the result', images: 0 };
+    const reply = { kind: 'assistant', text: 'A stable paragraph.\n\n', reasoning: '', streaming: true, abandoned: false };
+    const first = () => document.querySelector('.k-assistant .prose p');
+    await window.renderTime(() => patch({ turnRunning: true, entriesFrom: 0, entriesTail: [question, reply], turnFiles: {} }),
+      () => first()?.textContent === 'A stable paragraph.');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const top = first().getBoundingClientRect().top;
+    let driftPx = 0;
+    const intervals = [];
+    let last;
+    for (let i = 1; i <= 60; i++) {
+      const now = await new Promise(requestAnimationFrame);
+      if (last !== undefined) intervals.push(now - last);
+      last = now;
+      if (i <= 40) patch({ turnRunning: i < 40, entriesFrom: 1, entriesTail: [
+        { ...reply, streaming: i < 40, text: reply.text + 'result '.repeat(i) },
+      ] });
+      driftPx = Math.max(driftPx, Math.abs(first().getBoundingClientRect().top - top));
+    }
+    return { driftPx, p95Ms: intervals.sort((a, b) => a - b)[Math.ceil(intervals.length * .95) - 1],
+      words: document.querySelector('.k-assistant .prose').textContent.match(/result/g)?.length };
+  });
+  assert.equal(result.words, 40);
+  assert.ok(result.driftPx <= 1, JSON.stringify(result));
   return result;
 }
 
@@ -160,8 +192,8 @@ async function checkpoint(page) {
     const receipt = checkpoint_turn => ({ paths: [path], changeset: { outcome: 'completed', checkpoint_turn,
       summary: {}, contract: {}, checks: [], groups: [] } });
     await window.renderTime(() => p.patch({ entries, turnFiles: { 0: receipt(7), 3: receipt(8) } }),
-      () => document.querySelectorAll('.k-run .file-pill').length === 2);
-    const openMs = await window.renderTime(() => document.querySelector('.k-run .file-pill').click(),
+      () => document.querySelectorAll('.turn-summary .file-pill').length === 2);
+    const openMs = await window.renderTime(() => document.querySelector('.turn-summary .file-pill').click(),
       () => document.querySelector('aside.inspector')?.innerText.includes(`-old 7 ${path}`));
     return { openMs };
   });
@@ -198,8 +230,8 @@ try {
   await server.listen();
   const url = `http://127.0.0.1:${server.httpServer.address().port}/dev/ui-preview.html?state=idle`;
   browser = await engine.launch();
-  for (const run of [history, streaming, receipts, rich, switching, checkpoint, decisions]) {
-    const page = await browser.newPage({ viewport: { width: run === rich ? 420 : 1280, height: 800 }, reducedMotion: 'reduce' });
+  for (const run of [history, streaming, handoff, receipts, rich, switching, checkpoint, decisions]) {
+    const page = await browser.newPage({ viewport: { width: run === rich ? 420 : 1280, height: 800 }, reducedMotion: run === handoff ? 'no-preference' : 'reduce' });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.setDefaultTimeout(15000);

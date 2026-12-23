@@ -39,14 +39,7 @@ fn bounded_message(message: String) -> String {
         // Do not retain a large spare allocation from the operation's output buffer.
         return message.into_boxed_str().into_string();
     }
-    let mut end = MAX_MESSAGE_BYTES - "…".len();
-    while !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut bounded = String::with_capacity(MAX_MESSAGE_BYTES);
-    bounded.push_str(&message[..end]);
-    bounded.push('…');
-    bounded
+    dial_core::text::clip_bytes_to(&message, MAX_MESSAGE_BYTES, "…")
 }
 
 impl Jobs {

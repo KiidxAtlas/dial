@@ -51,9 +51,18 @@ node_modules/
 *~
 *.swp
 *.swo
+
+# Guard against global ignore rules matching `coverage/` inside source trees.
+!/crates/dial-agent/src/agent/verify/review/coverage/
+!/crates/dial-agent/src/agent/verify/review/coverage/**
 benchmarks/
 !/examples/benchmarks/
 /examples/benchmarks/**
+!/examples/benchmarks/build-harbor-dial.sh
+!/examples/benchmarks/decision_advice_ab.py
+!/examples/benchmarks/test_decision_advice_ab.py
+!/examples/benchmarks/helper_quality.py
+!/examples/benchmarks/test_helper_quality.py
 !/examples/benchmarks/context_matrix.py
 !/examples/benchmarks/test_context_matrix.py
 !/examples/benchmarks/preview_scorecard.py

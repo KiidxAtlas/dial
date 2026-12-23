@@ -28,10 +28,9 @@ struct ScopeCandidate {
     confidence: f64,
 }
 
-/// Scope hint rendered into analysis prompts, plus its wide-change classification.
+/// Scope hint rendered into the commit prompt.
 pub(crate) struct ScopeCandidatesResult {
     pub scope_candidates: String,
-    pub is_wide: bool,
 }
 
 /// Accumulates changed-line totals per meaningful path component.
@@ -126,7 +125,6 @@ pub(crate) fn extract_scope_candidates(
     if analyzer.total_lines == 0 {
         return ScopeCandidatesResult {
             scope_candidates: "(none - no meaningful scopes)".to_owned(),
-            is_wide: false,
         };
     }
     let first_segments: HashSet<&str> = candidates
@@ -146,10 +144,7 @@ pub(crate) fn extract_scope_candidates(
             Some(pattern) => format!("(cross-cutting: {pattern})"),
             None => "(none - multi-component change)".to_owned(),
         };
-        return ScopeCandidatesResult {
-            scope_candidates,
-            is_wide: true,
-        };
+        return ScopeCandidatesResult { scope_candidates };
     }
     let top = &candidates[..candidates.len().min(5)];
     let parts: Vec<String> = top
@@ -171,7 +166,6 @@ pub(crate) fn extract_scope_candidates(
     if parts.is_empty() {
         return ScopeCandidatesResult {
             scope_candidates: "(none - unclear component)".to_owned(),
-            is_wide: false,
         };
     }
     let mut scope_candidates = parts.join(", ");
@@ -181,15 +175,7 @@ pub(crate) fn extract_scope_candidates(
     {
         scope_candidates.push_str("\nPrefer 2-segment scopes marked 'high confidence'.");
     }
-    ScopeCandidatesResult {
-        scope_candidates,
-        is_wide: false,
-    }
-}
-
-/// Total changed lines (additions + deletions) in a numstat listing.
-pub(crate) fn count_changed_lines(numstat: &str) -> usize {
-    ScopeAnalyzer::from_numstat(numstat).total_lines
+    ScopeCandidatesResult { scope_candidates }
 }
 
 /// Classify cross-cutting changes by the kinds of files touched.

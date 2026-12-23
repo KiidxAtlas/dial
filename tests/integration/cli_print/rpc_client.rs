@@ -1726,6 +1726,118 @@ fn attached_cli_displays_the_owner_reply_and_detaches_without_stopping_it() {
     );
 }
 
+/// Starts a background job that finishes only once `go` exists, and ends the turn while it runs.
+fn turn_leaving_a_job(env: &Env, server: &Server, interactive: bool) -> Client {
+    // `Env` turns every integration off, background jobs included.
+    let config = env.home.path().join("config.toml");
+    let saved = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        saved.replace("integrations = []", "integrations = [\"bg\"]"),
+    )
+    .unwrap();
+    let launch = launch(env, server)
+        .args(["--approval", "yolo"])
+        .interactive(interactive);
+    let mut client = Client::connect(&launch, WAIT).unwrap();
+    let reply = client
+        .call("send", json!({"text":"build it and report"}), WAIT)
+        .unwrap();
+    assert_eq!(reply["text"], "the build is running", "{reply}");
+    let last = server.requests.lock()[1]["messages"].to_string();
+    assert!(!last.contains("cannot run command in background"), "{last}");
+    client
+}
+
+fn job_until_go() -> Value {
+    call(
+        "bash",
+        json!({"command":"while [ ! -e go ]; do sleep 0.05; done; echo built-$((40+2))","background":true}),
+    )
+}
+
+#[test]
+fn a_job_finishing_after_the_turn_continues_the_task_for_an_interactive_client() {
+    let env = Env::new();
+    let server = Server::new(vec![
+        job_until_go(),
+        text("the build is running"),
+        text("the build passed"),
+    ]);
+    let mut client = turn_leaving_a_job(&env, &server, true);
+    // A job that is merely running must not start a turn.
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(server.requests.lock().len(), 2);
+
+    std::fs::write(env.project.path().join("go"), "").unwrap();
+    let mut started = false;
+    let done = loop {
+        if let Message::Event(event) = next(&mut client) {
+            match event.kind.as_str() {
+                // The prompt's own admission is still queued here; it carries its request id.
+                "run_started" if event.body["request_id"].is_null() => started = true,
+                "collaboration_turn" => break event.body,
+                _ => {}
+            }
+        }
+    };
+    assert!(started, "clients show the turn as running from run_started");
+    assert_eq!(done["outcome"], "completed", "{done}");
+    assert_eq!(done["result"]["text"], "the build passed", "{done}");
+    let requests = server.requests.lock().clone();
+    assert_eq!(requests.len(), 3, "one finished job starts one turn");
+    assert!(requests[2]["messages"].to_string().contains("built-42"));
+    // The wake is not a prompt: clients see only what the user typed as user messages.
+    let messages = client.call("messages", json!({}), WAIT).unwrap();
+    assert!(messages.to_string().contains("the build passed"));
+    let typed: Vec<_> = messages["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user" && !dial_client::is_harness_message(m))
+        .map(|m| m["content"].clone())
+        .collect();
+    assert_eq!(typed, [json!("build it and report")]);
+    assert_eq!(
+        client.call("state", json!({}), WAIT).unwrap()["busy"],
+        false
+    );
+}
+
+#[test]
+fn a_finished_job_waits_for_the_next_prompt_without_an_interactive_client_or_after_abort() {
+    for interactive in [false, true] {
+        let env = Env::new();
+        let server = Server::new(vec![
+            job_until_go(),
+            text("the build is running"),
+            text("next answer"),
+        ]);
+        let mut client = turn_leaving_a_job(&env, &server, interactive);
+        if interactive {
+            client.call("abort", json!({}), WAIT).unwrap();
+            // The stop outlasts a later request, which clears the interrupt flag.
+            std::thread::sleep(Duration::from_millis(500));
+            client
+                .call("set_thinking", json!({"level":"default"}), WAIT)
+                .unwrap();
+        }
+        std::fs::write(env.project.path().join("go"), "").unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(server.requests.lock().len(), 2, "interactive={interactive}");
+        let reply = client
+            .call("send", json!({"text":"and now?"}), WAIT)
+            .unwrap();
+        assert_eq!(reply["text"], "next answer");
+        assert!(
+            server.requests.lock()[2]["messages"]
+                .to_string()
+                .contains("built-42"),
+            "the result still reaches the next request"
+        );
+    }
+}
+
 #[test]
 fn attached_prompt_continues_original_session_with_approval_on_owner() {
     let env = Env::new();

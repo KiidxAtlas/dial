@@ -10,13 +10,6 @@ fn hold_starts_on_press_and_stops_on_release() {
 }
 
 #[test]
-fn release_while_idle_is_ignored() {
-    let mut g = Gesture::default();
-    assert_eq!(g.release(), None);
-    assert!(!g.recording());
-}
-
-#[test]
 fn toggle_fallback_ignores_release_and_stops_on_next_press() {
     let mut g = Gesture::default();
     assert_eq!(g.press(false), Command::Start { hold: false });

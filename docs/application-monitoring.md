@@ -218,6 +218,7 @@ Monitoring failures are not proof the application is broken.
 - Log, process and timer watches are **one-shot**. GitHub job watches stay armed until
   stopped, revoked, expired or a source error ends them. Starting again requires approval.
 - Up to eight watches; default lifetime one hour, configurable from 1 to 86,400 seconds.
+  A watch that expires without a match reports that once, so nobody keeps relying on it.
 - Automatic continuations are limited to eight per user task, with a 30-second cooldown.
 - A new submitted user task, cancellation, a blocked/failed/interrupted turn or a turn
   waiting for user input revokes watches. Stopping observation never stops the app.
@@ -226,7 +227,9 @@ Monitoring failures are not proof the application is broken.
 - Armed watches are process-local and end with a restart. A settings change in the terminal
   keeps running `bg` jobs and armed watches (and their wake state) when the project root is
   unchanged; moving to another project or worktree ends them. There is no
-  unattended daemon or automatic wake in print, RPC, ACP or child-worker execution.
+  unattended daemon, and a watch does not wake print, RPC, ACP or child-worker execution.
+  Finished background jobs are separate: see
+  [results after the turn ends](background-services.md#results-after-the-turn-ends).
 - **Saved watches.** `save: true` on a log-file (`path`), named-run (`run`) or timer watch also
   stores its arguments (never captured output) in this project's private Dial state, outside the
   workspace. `bg` `action: "saved"` lists them, `restore`

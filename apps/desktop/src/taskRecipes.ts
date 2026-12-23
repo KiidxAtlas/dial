@@ -19,7 +19,7 @@ const ALL: TaskRecipe[] = [
     id: "explain-visually",
     title: "Explain with a diagram",
     detail: "Turn a topic into a visual explanation",
-    prompt: "Explain the topic below in plain language. Show how the pieces fit together in a small Mermaid flowchart in a fenced mermaid block. Follow it with the key takeaways.\n\nTopic: ",
+    prompt: "Explain the topic below in plain language. Choose a small diagram that fits the information (timeline for events, mindmap for topics, pie for shares, sequenceDiagram for exchanges, flowchart for processes) in a fenced mermaid block. Follow it with the key takeaways.\n\nTopic: ",
     needs: "diagrams",
   },
   {

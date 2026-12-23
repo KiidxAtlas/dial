@@ -216,6 +216,32 @@ fn declared_runner_diagnosis_requires_launch_facts_and_preserves_app_errors() {
             CheckStatus::Unverified
         );
     }
+    let root = tempfile::tempdir().unwrap();
+    let store = crate::storage::artifact::ArtifactStore::new(root.path()).unwrap();
+    let raw = "python3: command not found\n";
+    let (uri, mut integrity) = store.retain_with_integrity(raw).unwrap();
+    integrity.capture = crate::runtime::execution::Completeness::Complete;
+    integrity.presentation = crate::runtime::execution::Completeness::Complete;
+    integrity.artifact = Some(uri.clone());
+    let mut linked = failed(&format!("{raw}[exit code: 1]\n[complete output: {uri}]\n"))
+        .with_output_integrity(integrity);
+    assert_eq!(
+        classify_with_runner(Some(&check), runner, &linked, false),
+        CheckStatus::EnvironmentUnavailable
+    );
+    // Dial's own notes after the link are not program output.
+    linked
+        .text
+        .push_str("[raw output lines: missing_command [1]]\n");
+    assert_eq!(
+        classify_with_runner(Some(&check), runner, &linked, false),
+        CheckStatus::EnvironmentUnavailable
+    );
+    linked.text.insert_str(0, "[complete output: other]\n");
+    assert_eq!(
+        classify_with_runner(Some(&check), runner, &linked, false),
+        CheckStatus::FailedUnknownCause
+    );
     for text in [
         "ModuleNotFoundError: No module named 'app'",
         "ModuleNotFoundError: No module named 'pytest'",

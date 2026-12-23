@@ -37,6 +37,10 @@ impl RequestPhase {
     }
 }
 
+/// The authority a delegated agent answers to. A worker holds no approval policy of its own:
+/// every permission decision goes back to the agent that started it.
+pub struct Owner<'a>(pub(in crate::agent) &'a mut dyn crate::agent::workers::subagents::Approver);
+
 pub trait Ui {
     /// Persistence failures stop inference before any completed calls can be admitted.
     fn execution_error(&self) -> Option<String> {
@@ -122,6 +126,15 @@ pub trait Ui {
     /// Context occupancy for display; estimates do not affect billing or compaction.
     fn context_usage(&mut self, _tokens: u64, _estimated: bool) {}
     fn usage(&mut self, _prompt: Option<u64>, _output: Option<u64>, _seconds: f64) {}
+    fn usage_with_timing(
+        &mut self,
+        prompt: Option<u64>,
+        output: Option<u64>,
+        seconds: f64,
+        _timing: llm::InferenceTiming,
+    ) {
+        self.usage(prompt, output, seconds);
+    }
     fn efficiency(&mut self, _report: &Value) {}
     fn session_review(&mut self, _session_id: &str, _report: &Value) {}
     /// A check just executed and received a passing verification verdict (not cached evidence).
@@ -253,6 +266,10 @@ pub trait Ui {
     fn interactive_input(&self) -> bool {
         false
     }
+    /// The owner that decides permissions when this surface belongs to a worker.
+    fn owner(&mut self) -> Option<Owner<'_>> {
+        None
+    }
     fn approval_reason(&mut self) -> Option<String> {
         None
     }
@@ -332,6 +349,12 @@ pub trait Ui {
     fn tool_timing(&mut self, _call_id: &str, _name: &str, _seconds: f64) {}
     /// The task list changed. Interactive surfaces keep it visible; structured outputs emit it as an event.
     fn todo(&mut self, _todo: &TodoList) {}
+    /// A call answered without running: refused, skipped or repeated. Most surfaces show it like
+    /// any other call; one that reports started work must not count it.
+    fn tool_not_run(&mut self, call: &ToolCall, summary: &str, output: &ToolOutput) {
+        self.tool_call_with_args(&call.id, &call.name, summary, &call.arguments);
+        self.tool_result_with_id(&call.id, &call.name, output);
+    }
 }
 
 pub struct NullUi;

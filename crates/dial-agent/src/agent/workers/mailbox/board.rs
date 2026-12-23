@@ -11,7 +11,6 @@
 //! changed or disappeared, so a finding about old bytes is never presented as current.
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -115,7 +114,7 @@ fn revision(root: &Path, path: &str) -> Option<String> {
         return None;
     }
     let bytes = std::fs::read(&full).ok()?;
-    Some(crate::hex(&Sha256::digest(&bytes)[..]))
+    Some(dial_core::sha256_hex(bytes))
 }
 
 fn bounded(text: &str, max: usize) -> String {
@@ -132,11 +131,7 @@ fn bounded(text: &str, max: usize) -> String {
 }
 
 fn tail(text: &str, max: usize) -> String {
-    let mut start = text.len().saturating_sub(max);
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    text[start..].to_owned()
+    dial_core::text::tail_bytes(text, max).to_owned()
 }
 
 /// Whether two relative path claims overlap: equal, or one contains the other.

@@ -114,69 +114,6 @@ fn streams_text_with_keepalives_and_usage() {
 }
 
 #[test]
-fn streams_tool_call_deltas() {
-    let call = |index: u64, id: Option<&str>, name: Option<&str>, args: &str| {
-        let mut function = json!({"arguments": args});
-        if let Some(name) = name {
-            function["name"] = json!(name);
-        }
-        let mut call = json!({"index": index, "function": function});
-        if let Some(id) = id {
-            call["id"] = json!(id);
-        }
-        json!({"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]})
-    };
-    let body = sse(&[
-        call(0, Some("t0"), Some("read_file"), ""),
-        call(0, None, None, "{\"path\":"),
-        call(0, None, None, " \"a.txt\"}"),
-        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
-    ]);
-    let server = fake::serve(vec![Script::Sse(body)]);
-    let (reply, pieces) = collect(&server.url, None, &chat_request(a_tool()), 10);
-    let reply = reply.unwrap();
-    assert!(pieces.is_empty());
-    assert_eq!(reply.finish_reason, "tool_calls");
-    assert_eq!(reply.tool_calls.len(), 1);
-    assert_eq!(reply.tool_calls[0].id, "t0");
-    assert_eq!(reply.tool_calls[0].arguments, json!({"path": "a.txt"}));
-}
-
-#[test]
-fn truncated_stream_is_an_error() {
-    let body = format!("data: {}\n\ndata: {}\n\n", delta("par"), delta("tial"));
-    let server = fake::serve(vec![Script::Sse(body)]);
-    let (reply, pieces) = collect(&server.url, None, &chat_request(vec![]), 10);
-    let error = reply.unwrap_err().to_string();
-    assert!(error.contains("ended before"), "{error}");
-    assert_eq!(pieces.concat(), "partial");
-}
-
-#[test]
-fn finish_reason_without_done_is_complete() {
-    let body = format!("data: {}\n\ndata: {}\n\n", delta("ok"), stop());
-    let server = fake::serve(vec![Script::Sse(body)]);
-    let (reply, _) = collect(&server.url, None, &chat_request(vec![]), 10);
-    assert_eq!(reply.unwrap().text, "ok");
-}
-
-#[test]
-fn in_stream_error_event_is_reported() {
-    let body = format!(
-        "data: {}\n\n",
-        json!({"error": {"message": "context length exceeded"}})
-    );
-    let server = fake::serve(vec![Script::Sse(body)]);
-    let (reply, _) = collect(&server.url, None, &chat_request(vec![]), 10);
-    assert!(
-        reply
-            .unwrap_err()
-            .to_string()
-            .contains("context length exceeded")
-    );
-}
-
-#[test]
 fn oversized_stream_is_rejected() {
     let event = format!("data: {}\n\n", delta(&"z".repeat(60_000)));
     let body = event.repeat(MAX_STREAM_BYTES / event.len() + 2);
@@ -830,17 +767,6 @@ fn streamed_text_tool_calls_are_hidden_from_the_text_callback() {
 }
 
 #[test]
-fn structured_calls_are_left_alone_by_the_text_fallback() {
-    let body = json!({"choices": [{"finish_reason": "tool_calls", "message": {
-        "content": "<tool_call>{\"name\":\"other\",\"arguments\":{}}</tool_call>",
-        "tool_calls": [{"id": "s", "function": {"name": "read_file", "arguments": "{}"}}]}}]});
-    let server = fake::serve(vec![fake::json(200, &body)]);
-    let reply = chat(&server.url, SERVER_MODEL, &chat_request(a_tool()), 5).unwrap();
-    assert_eq!(reply.tool_calls.len(), 1);
-    assert_eq!(reply.tool_calls[0].name, "read_file");
-}
-
-#[test]
 fn only_calls_read_from_text_are_marked_lifted() {
     let text = "<tool_call>{\"name\": \"read_file\", \"arguments\": {}}</tool_call>";
     let structured = json!({"choices": [{"finish_reason": "tool_calls", "message": {
@@ -910,4 +836,20 @@ fn text_recovery_rejects_unoffered_calls_and_quoted_json_without_erasing_text() 
         assert_eq!(reply.text, text);
         assert!(!reply.text_calls_lifted);
     }
+}
+
+#[test]
+fn in_stream_error_event_is_reported() {
+    let body = format!(
+        "data: {}\n\n",
+        json!({"error": {"message": "context length exceeded"}})
+    );
+    let server = fake::serve(vec![Script::Sse(body)]);
+    let (reply, _) = collect(&server.url, None, &chat_request(vec![]), 10);
+    assert!(
+        reply
+            .unwrap_err()
+            .to_string()
+            .contains("context length exceeded")
+    );
 }

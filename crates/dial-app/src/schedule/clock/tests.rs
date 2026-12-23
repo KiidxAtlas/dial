@@ -11,7 +11,7 @@ fn la() -> TimeZone {
 /// Unix seconds of a Los Angeles wall-clock time.
 fn local(text: &str) -> u64 {
     let dt: jiff::civil::DateTime = text.parse().unwrap();
-    dt.to_zoned(la()).unwrap().timestamp().as_second() as u64
+    dt.to_zoned_datetime(la()).unwrap().timestamp().as_second() as u64
 }
 
 #[test]

@@ -4,6 +4,7 @@
 /node_modules
 /dist
 /.tmp
+/timer-bench.*/
 /screenshots/*.png
 .DS_Store
 /src-tauri/resources/qemu/

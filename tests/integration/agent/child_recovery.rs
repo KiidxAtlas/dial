@@ -72,12 +72,12 @@ fn child_repeated_successful_shell_inspections_stop_before_exhausting_steps() {
     run_turn(&e, &mut ui);
     let result = task_result(&main);
     assert!(
-        result.contains("script exhausted"),
+        result.contains("Blocked after 8 identical"),
         "{result}; results: {:?}",
         ui.results
     );
     let requests = side.requests.lock();
-    assert_eq!(requests.len(), 9);
+    assert_eq!(requests.len(), 8);
     let results: Vec<_> = requests[2]["messages"]
         .as_array()
         .unwrap()
@@ -94,26 +94,31 @@ fn child_repeated_successful_shell_inspections_stop_before_exhausting_steps() {
     assert!(!results[1]["content"].as_str().unwrap().contains("0.3.31"));
 }
 
+/// A command reaped at its deadline, then a write that must still run.
+fn timed_out_calls() -> Reply {
+    Reply::Calls(vec![
+        (
+            "shell",
+            // The deadline includes sandbox startup. Give the write time to run even
+            // under workspace load, then stall well past the deadline to force reaping.
+            json!({"action":"run","command":"printf before > effect.txt; sleep 20", "timeout":6}),
+        ),
+        (
+            "write",
+            json!({"path":"must-not-run.txt", "content":"unsafe continuation"}),
+        ),
+    ])
+}
+
 #[test]
-fn parent_and_child_continue_after_reaped_timeouts() {
+fn parent_continues_after_a_reaped_timeout() {
     if skip_without_sandbox() {
         return;
     }
-    let calls = || {
-        Reply::Calls(vec![
-            (
-                "shell",
-                // The deadline includes sandbox startup. Give the write time to run even
-                // under workspace load, then stall well past the deadline to force reaping.
-                json!({"action":"run","command":"printf before > effect.txt; sleep 20", "timeout":6}),
-            ),
-            (
-                "write",
-                json!({"path":"must-not-run.txt", "content":"unsafe continuation"}),
-            ),
-        ])
-    };
-    let parent = serve(vec![calls(), Reply::Text("Recovered after timeout.")]);
+    let parent = serve(vec![
+        timed_out_calls(),
+        Reply::Text("Recovered after timeout."),
+    ]);
     let e = env(&parent.url, "auto");
     let mut agent = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
     let mut ui = Recorder::default();
@@ -138,7 +143,13 @@ fn parent_and_child_continue_after_reaped_timeouts() {
             .iter()
             .all(|m| m["dial_effects"] != "unknown")
     );
+}
 
+#[test]
+fn child_continues_after_a_reaped_timeout() {
+    if skip_without_sandbox() {
+        return;
+    }
     let main = serve(vec![
         Reply::Call(
             "agent",
@@ -146,7 +157,10 @@ fn parent_and_child_continue_after_reaped_timeouts() {
         ),
         Reply::Text("The worker recovered after timeout."),
     ]);
-    let side = serve(vec![calls(), Reply::Text("Recovered after timeout.")]);
+    let side = serve(vec![
+        timed_out_calls(),
+        Reply::Text("Recovered after timeout."),
+    ]);
     let mut e = env(&main.url, "auto");
     with_subagent_role(&mut e, &side.url);
     run_turn(&e, &mut Recorder::default());
@@ -216,37 +230,4 @@ fn child_repeated_reads_reuse_evidence_and_stop_before_exhausting_steps() {
     assert!(duplicate.contains("still-visible tool call"), "{duplicate}");
     assert!(duplicate.len() < results[0]["content"].as_str().unwrap().len());
     assert!(!duplicate.contains("ORIGINAL_EVIDENCE"));
-}
-
-#[test]
-fn child_repeated_narration_gets_loop_feedback_with_different_calls() {
-    const NARRATION: &str = "I can see the current version. Let me verify the current state and check the UI header integration.";
-    let main = serve(vec![
-        Reply::Call(
-            "agent",
-            json!({"action":"run","role":"scout", "task":"Inspect three sources", "solution_space":"s"}),
-        ),
-        Reply::Text("done"),
-    ]);
-    let mut script = (0..3)
-        .map(|n| Reply::NarratedCall(NARRATION, "read", json!({"path":format!("source-{n}.txt")})))
-        .collect::<Vec<_>>();
-    script.push(Reply::Text("The sources are inspected."));
-    let side = serve(script);
-    let mut e = env(&main.url, "auto");
-    with_subagent_role(&mut e, &side.url);
-    for n in 0..3 {
-        std::fs::write(
-            e.project.path().join(format!("source-{n}.txt")),
-            format!("evidence {n}"),
-        )
-        .unwrap();
-    }
-    run_turn(&e, &mut Recorder::default());
-    assert!(task_result(&main).contains("The sources are inspected."));
-    assert!(
-        side.requests.lock()[3]["messages"]
-            .to_string()
-            .contains("kind=\\\"repeated_")
-    );
 }

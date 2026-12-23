@@ -99,14 +99,14 @@ pub(in crate::agent) enum RetrievalRequest {
 }
 
 impl RetrievalRequest {
-    pub(in crate::agent) fn has_candidates(&self) -> bool {
+    fn has_candidates(&self) -> bool {
         match self {
             Self::Source(request) => request.has_candidates(),
             Self::Evidence(request) => request.has_candidates(),
         }
     }
 
-    pub(in crate::agent) fn render_response(&self, response: &str) -> Result<String, String> {
+    fn render_response(&self, response: &str) -> Result<String, String> {
         match self {
             Self::Source(request) => request.render_response(response),
             Self::Evidence(request) => request.render_response(response),
@@ -120,11 +120,33 @@ impl RetrievalRequest {
         }
     }
 
-    pub(in crate::agent) fn chat(&self, max_tokens: u32) -> Chat {
+    fn chat(&self, max_tokens: u32) -> Chat {
         match self {
             Self::Source(request) => semantic_chat(request, max_tokens),
             Self::Evidence(request) => index_chat(&request.system, &request.prompt, max_tokens),
         }
+    }
+
+    /// Skip model admission and budget accounting entirely for an empty candidate set.
+    pub(in crate::agent) fn rank(
+        &self,
+        max_tokens: u32,
+        ask: impl FnOnce(&Chat) -> Result<String>,
+    ) -> Result<ToolOutput> {
+        let response = self
+            .has_candidates()
+            .then(|| ask(&self.chat(max_tokens)))
+            .transpose()?;
+        let mut text = self
+            .render_response(response.as_deref().unwrap_or(r#"{"indices":[]}"#))
+            .map_err(anyhow::Error::msg)?;
+        if response.is_none() {
+            text.insert_str(
+                0,
+                "[No source candidates; semantic model was not invoked.]\n",
+            );
+        }
+        Ok(ToolOutput::ok(text))
     }
 }
 
@@ -164,27 +186,10 @@ impl<'a> Agent<'a> {
     ) -> ToolOutput {
         let result = (|| -> Result<ToolOutput> {
             let supplementary = request.supplementary(args).map_err(anyhow::Error::msg)?;
-            let response = if request.has_candidates() {
-                let chat = request.chat(self.version.harness.max_tokens);
-                self.role_chat(main, "small", llm::usage::Purpose::Retrieval, &chat, ui)
-                    .context("semantic retrieval ranking failed")?
-            } else {
-                "{\"indices\":[]}".to_owned()
-            };
-            let mut output = ToolOutput {
-                execution: Default::default(),
-                data: None,
-                text: request
-                    .render_response(&response)
-                    .map_err(anyhow::Error::msg)?,
-                is_error: false,
-            };
-            if !request.has_candidates() {
-                output.text.insert_str(
-                    0,
-                    "[No source candidates; semantic model was not invoked.]\n",
-                );
-            }
+            let mut output = request.rank(self.version.harness.max_tokens, |chat| {
+                self.role_chat(main, "small", llm::usage::Purpose::Retrieval, chat, ui)
+                    .context("semantic retrieval ranking failed")
+            })?;
             if let Some(arguments) = supplementary {
                 let metadata = self.run_background_tool("lsp", &arguments, ui, None).context(
                     "semantic find supplemental metadata requires the configured lsp integration",
@@ -193,12 +198,7 @@ impl<'a> Agent<'a> {
             }
             Ok(output)
         })();
-        result.unwrap_or_else(|e| ToolOutput {
-            execution: Default::default(),
-            data: None,
-            text: format!("{e:#}"),
-            is_error: true,
-        })
+        result.unwrap_or_else(|e| ToolOutput::err(format!("{e:#}")))
     }
 
     pub(in crate::agent) fn role_selection(

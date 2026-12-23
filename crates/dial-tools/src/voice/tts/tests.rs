@@ -113,3 +113,29 @@ fn automatic_player_retries_only_when_nothing_started() {
         .is_err()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn an_idle_file_clip_plays_silence_through_the_same_player_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("played");
+    let mut env = VoiceEnv::default();
+    env.voice.tts.player = ["/bin/sh", "-c", "basename \"$2\" >> \"$1\"", "player"]
+        .map(str::to_owned)
+        .to_vec();
+    env.voice.tts.player.push(log.display().to_string());
+    let played = |lead_in_ms| {
+        let _ = std::fs::remove_file(&log);
+        env.voice.tts.lead_in_ms = lead_in_ms;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("speech.wav");
+        std::fs::write(&path, "clip").unwrap();
+        Audio(AudioSource::File { _temp: temp, path })
+            .play(&env, &Arc::new(AtomicBool::new(false)))
+            .unwrap();
+        std::fs::read_to_string(&log).unwrap()
+    };
+    let mut played = played;
+    assert_eq!(played(250), "lead-in.wav\nspeech.wav\n");
+    assert_eq!(played(250), "speech.wav\n", "the output is still awake");
+}

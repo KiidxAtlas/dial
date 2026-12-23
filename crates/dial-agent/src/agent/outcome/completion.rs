@@ -1,10 +1,11 @@
 //! Shared candidate reconciliation against observed work, with bounded durable recovery.
+use crate::agent::verify::obligations::Obligations;
 use serde_json::{Value, json};
 
 pub use crate::runtime::Phase as TurnOutcome;
 
-// One Stop Checkpoint nudge plus at most one earned retry when measurable progress was made;
-// beyond that, exit with Incomplete instead of grinding turns.
+// Check-only recovery gets at most one earned retry. A shrinking plan has its own
+// finite bound: each additional reminder must retire at least one outstanding item.
 const MAX_COMPLETION_NUDGES: u64 = 2;
 
 pub struct Finish {
@@ -144,9 +145,13 @@ impl ValidationBlocker {
     }
 }
 
-pub(in crate::agent) const UNCHECKED_AFTER_LAUNCH_GAP: &str = "A validation command exited 127, and the current edits have no passing check. Test the saved artifact through its intended consumer with positive and negative cases (`shell` action=run with check:true or `verify` acceptance). For Python Eval, read the edited file with src = dial.read('path/to/file.py'), test that saved code, then use dial.check('behavior', actual == expected, src) in the same cell. The two-argument form is a local assertion; it does not verify an edited file. A different engine gives only partial coverage; disclose an unavailable consumer.";
+pub(in crate::agent) const UNCHECKED_AFTER_LAUNCH_GAP: &str = "A validation command exited 127, and the current edits have no passing check. Test the saved artifact through its intended consumer with positive and negative cases (`shell` action=run with check:true or `verify` acceptance). A different engine gives only partial coverage; disclose an unavailable consumer.";
 pub(in crate::agent) const VALIDATION_NOT_RUN: &str =
     "Tests were not run because the validation runner could not start.";
+pub(in crate::agent) const NO_FINAL_CHECK: &str =
+    "No declared check passed on the final state, and the saved result was not inspected.";
+pub(in crate::agent) const UNREAD_INPUT: &str =
+    "A check passed on the saved result, but Dial did not see the requested input being read.";
 
 /// How a completion candidate reached the controller. Only plain replies may pause through the
 /// clarification path; explicit calls carry their own outcome.
@@ -161,39 +166,71 @@ pub(in crate::agent) enum ReplyChannel {
     },
 }
 
-/// Require an observation only for a direct instruction to investigate the current workspace.
-/// A failure noun, an explanation request, or a quoted example isn't such an instruction.
-/// Ambiguous requests keep the ordinary advisory nudge, not a new delivery obligation.
-fn requests_workspace_investigation(instruction: &str) -> bool {
-    // A snippet, diagnostic or other supplied context can answer the request without a tool.
-    // Only promote a bare imperative, not a request accompanied by an example or quotation.
-    if instruction.trim().contains(['`', '"', ':', '\n']) {
+/// Recognize an unasked prerequisite, not an OS error or an existing refusal.
+fn missing_permission(text: &str) -> bool {
+    let lower = text.trim().to_lowercase().replace('’', "'");
+    if [
+        "denied",
+        "declined",
+        "refused",
+        "cancelled",
+        "canceled",
+        "forbidden",
+        "policy",
+        "read-only",
+        "sandbox",
+        "?",
+        "```",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+    {
         return false;
     }
-    let lower = instruction.to_ascii_lowercase();
-    let mut words = lower
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty());
-    let verb = words.by_ref().find(|word| *word != "please");
-    if !matches!(verb, Some("diagnose" | "investigate" | "debug" | "inspect")) {
-        return false;
-    }
-    let mut local = false;
-    for word in words {
-        if local
-            && matches!(
-                word,
-                "project" | "workspace" | "repo" | "repository" | "codebase"
-            )
-        {
-            return true;
-        }
-        local = matches!(word, "this" | "current");
-    }
-    false
+    lower.lines().any(|line| {
+        let line = line.strip_prefix("blocked:").unwrap_or(line).trim();
+        [
+            "i need permission to ",
+            "i need your permission to ",
+            "i need approval to ",
+            "i need your approval to ",
+            "i don't have permission to ",
+            "i do not have permission to ",
+            "i lack permission to ",
+            "permission required to ",
+            "approval required to ",
+            "need permission to ",
+            "missing permission to ",
+            "waiting for your approval to ",
+        ]
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
+    })
 }
 
 impl crate::agent::Agent<'_> {
+    /// Ask for a scoped request; never translate a model claim into an approval.
+    pub(in crate::agent) fn permission_reminder(
+        &mut self,
+        text: &str,
+        ui: &dyn crate::agent::Ui,
+    ) -> Option<String> {
+        if self.hermetic
+            || self.plan_mode
+            || self.modes.launch.unattended
+            || self.step_checks.permission_prompt_closed
+            || self.step_checks.effects.effects_unknown
+            || self.approval() == crate::config::types::Approval::Readonly
+            || !ui.interactive_input()
+            || !missing_permission(text)
+            || self.stop_boundary().is_some()
+        {
+            return None;
+        }
+        self.step_checks.permission_prompt_closed = true;
+        Some("[Dial] If the only missing prerequisite is unrequested permission, request it now through the applicable approval or directory access flow. For a user decision use plan finish outcome=needs_input with the exact action, target and consequences. Never infer approval, repeat a refusal, expand scope or bypass restrictions. If access is prohibited or unavailable, report that instead.".into())
+    }
+
     /// One nudge by default; a smaller set of outstanding work can earn another.
     /// Wording never grants completion, and rebuilding an inner loop cannot reset the budget.
     pub(in crate::agent) fn completion_decision(
@@ -223,15 +260,19 @@ impl crate::agent::Agent<'_> {
             0
         };
         let delivery = matches!(requested, TurnOutcome::Completed | TurnOutcome::Answered);
-        let obligations =
-            crate::agent::workflow::task_ledger::TaskLedger::obligations(&self.todo, &control);
-        let has_open_steps = obligations.has_open_steps();
-        let has_open_deliverables = obligations.has_open_deliverables();
+        let obligations = Obligations::collect(&self.todo, &control);
         let externally_blocked = obligations.has_external_blocker();
         let remaining_work = obligations.remaining_work() as u64;
-        let actionable = obligations.has_actionable_work();
-        let premature_blocked =
-            requested == TurnOutcome::Blocked && externally_blocked && actionable;
+        let unblocked = obligations.unblocked_work() as u64;
+        let next_action = obligations.next_action().map(str::to_owned);
+        let actionable = next_action.is_some();
+        // A single task may genuinely require access. With a queue, first require
+        // the model to distinguish local prerequisites from a global stop.
+        let premature_blocked = requested == TurnOutcome::Blocked
+            && (externally_blocked || unblocked > 1)
+            && actionable
+            && !self.step_checks.effects.effects_unknown;
+        let prompt = control["current_instruction"].as_str().unwrap_or_default();
         // Reconcile binding acceptance before softer advice and before consuming any reminders.
         let validation = if delivery {
             self.validate_completion(ui).err()
@@ -244,10 +285,13 @@ impl crate::agent::Agent<'_> {
             Some(ValidationBlocker::UnstartedRun(_) | ValidationBlocker::StaleHelperChecks(_))
         );
         let mut blocker = validation.map(ValidationBlocker::into_reason);
-        let hard_blocker =
-            blocker.is_some() && !has_open_steps && !has_open_deliverables && !recoverable_blocker;
-        if premature_blocked {
-            blocker = Some("A prerequisite is blocked, but required plan work is still open. Continue the independent work; record the concrete prerequisite for any step that also cannot proceed.".into());
+        let hard_blocker = blocker.is_some() && remaining_work == 0 && !recoverable_blocker;
+        if (premature_blocked || (delivery && externally_blocked))
+            && let Some(next) = next_action
+        {
+            blocker = Some(format!(
+                "Required work remains. Next to assess: {next}. Record each blocked item's prerequisite; continue independent permitted work without retrying denied actions. Stop if none can proceed."
+            ));
         }
         let mut outstanding_checks = None;
         // Missing evidence alone, with no failing check: the gap the model may answer by
@@ -301,7 +345,6 @@ impl crate::agent::Agent<'_> {
                 ..
             }
         );
-        let prompt = control["current_instruction"].as_str().unwrap_or_default();
         let missing_observation = lean
             && (delivery || plain_question)
             && !self.step_checks.autonomous_continuation
@@ -309,6 +352,7 @@ impl crate::agent::Agent<'_> {
             && !self.interrupt.load(std::sync::atomic::Ordering::SeqCst)
             && crate::learn::task_policy::Kind::classify(prompt)
                 != crate::learn::task_policy::Kind::General
+            && !crate::learn::task_policy::about_conversation(prompt)
             && {
                 // Directory availability supplies no task evidence.
                 std::fs::read_dir(self.workspace.root())
@@ -344,10 +388,15 @@ impl crate::agent::Agent<'_> {
                             })
                     })
             });
+        let shrinking_plan = gate["unblocked_work"]
+            .as_u64()
+            .is_some_and(|previous| unblocked < previous)
+            && gate["remaining_work"]
+                .as_u64()
+                .is_some_and(|previous| remaining_work <= previous);
         let earned_retry = nudged
-            && nudges < MAX_COMPLETION_NUDGES
-            && progress
-            && !self.step_checks.effects_unknown
+            && ((nudges < MAX_COMPLETION_NUDGES && progress) || shrinking_plan)
+            && !self.step_checks.effects.effects_unknown
             && !investigation_only;
         if let Some(reason) = &missing
             && ((nudged && !earned_retry)
@@ -355,12 +404,8 @@ impl crate::agent::Agent<'_> {
                 || (externally_blocked && !actionable)
                 || stopped)
         {
-            // Ambiguous work gets advice, not a hard tool requirement. For a direct workspace
-            // investigation, neither prose nor a typed finish replaces the missing observation.
-            if investigation_only
-                && !unfinished
-                && !(delivery && requests_workspace_investigation(prompt))
-            {
+            // A missing observation is advice, not a hard tool requirement.
+            if investigation_only && !unfinished {
                 return self.accept_completion(requested, ui);
             }
             // An evidence-only gap (no failing check) does not discard work whose result the model
@@ -401,11 +446,17 @@ impl crate::agent::Agent<'_> {
         }
         // Spend each heuristic only if we can include it in this round. New evidence (for
         // example a self-confirming check after the first nudge) can expose a different gap.
-        let advice = if delivery && !stopped {
+        let mut advice = if delivery && !stopped {
             self.completion_advice(prompt)
         } else {
             Vec::new()
         };
+        if evidence_gap && self.config.verification.completion_evidence {
+            let files = self.evidence_files();
+            if !files.is_empty() {
+                advice.push(self.saved_check_hint(&files));
+            }
+        }
         if missing.is_none() && advice.is_empty() {
             return self.accept_completion(requested, ui);
         }
@@ -415,6 +466,7 @@ impl crate::agent::Agent<'_> {
             control["completion_gate"] = json!({
                 "instruction": instruction, "nudged": true, "reason": reason,
                 "nudges": nudges + 1, "remaining_work": remaining_work,
+                "unblocked_work": unblocked,
                 "outstanding_checks": outstanding_checks,
             });
             if let Err(error) = self.session.set_control_state(control) {
@@ -447,17 +499,6 @@ impl crate::agent::Agent<'_> {
     /// keep their existing per-turn / per-revision caps when a later check exposes new evidence.
     fn completion_advice(&mut self, prompt: &str) -> Vec<String> {
         let mut reasons = Vec::new();
-        if !self.step_checks.request_review_noted
-            && self.step_checks.effect_epoch() != 0
-            && let Some(reason) = crate::agent::verify::requirements::request_review(
-                &self.workspace,
-                prompt,
-                self.modes.launch.unattended,
-            )
-        {
-            self.step_checks.request_review_noted = true;
-            reasons.push(reason);
-        }
         if self.modes.launch.unattended
             && let Some(command) = self.step_checks.stopped_shell_job.take()
         {
@@ -465,64 +506,48 @@ impl crate::agent::Agent<'_> {
                 "Dial stopped the background process (`{command}`) when the foreground shell call returned. If it must outlive this run, use `jobs` action=start persist=true name=<name> (without ready) and confirm it serves."
             ));
         }
-        if self.modes.launch.unattended
-            && !self.step_checks.service_write_noted
-            && let Some(command) = self.step_checks.service_write.take()
-        {
-            self.step_checks.service_write_noted = true;
-            reasons.push(format!(
-                "This run wrote to a service or repository (`{command}`). Unless the request asks for the test data, remove it and restore the requested state. Then rerun a check with check:true without adding test data; cleanup makes earlier checks stale."
-            ));
-        }
-        if !self.step_checks.caller_interface_noted
-            && let Some(reason) = self.caller_interface_gap()
-        {
-            self.step_checks.caller_interface_noted = true;
-            reasons.push(reason);
-        }
-        if !self.step_checks.performance_noted
-            && let Some(reason) = self.performance_gap()
-        {
-            self.step_checks.performance_noted = true;
-            reasons.push(reason);
-        }
-        if !self.step_checks.reference_tool_noted
-            && let Some(reason) = self.reference_tool_gap()
-        {
-            self.step_checks.reference_tool_noted = true;
-            reasons.push(reason);
-        }
-        if !self.step_checks.unread_input_noted
+        // An independent review replaces the reminder to look again, but not a missing check or an
+        // input nothing was seen reading.
+        let reviewed = self.unattended_evidence_gap().is_none()
+            && self.requested_inputs_observed()
+            && self.result_review_applies();
+        if !self.step_checks.once.unread_input_noted
+            && !reviewed
             && let Some(reason) = self.unread_input_gap()
         {
-            self.step_checks.unread_input_noted = true;
+            self.step_checks.once.unread_input_noted = true;
             reasons.push(reason);
         }
+        // Displaying a derived result can excuse a missing check only after one request to compare
+        // it with its source.
+        let inputs = self.derived_result_inputs();
         // The input-specific instruction already asks for an independent check.
         if !self.config.verification.completion_evidence
-            && !self.step_checks.unattended_check_noted
-            && (!self.step_checks.unattended_check_hint_sent || !self.can_disclose_check_gap())
+            && !self.step_checks.once.unattended_check_noted
+            && (!self.step_checks.once.unattended_check_hint_sent
+                || !self.can_disclose_check_gap()
+                || !inputs.is_empty())
             && (self.step_checks.mutations > 0
-                || self.step_checks.unread_input_noted
+                || self.step_checks.once.unread_input_noted
                 || (self.modes.launch.unattended && !self.evidence_files().is_empty()))
             && self.unattended_evidence_gap().is_some()
         {
-            self.step_checks.unattended_check_noted = true;
-            if !self.step_checks.unread_input_noted {
+            self.step_checks.once.unattended_check_noted = true;
+            if !self.step_checks.once.unread_input_noted {
                 let target = crate::agent::verify::requirements::output_line(prompt)
                     .map(|line| format!(" at request line {line}"))
                     .unwrap_or_default();
-                reasons.push(format!("Verify the saved result{target}. Use one focused test, shell check:true or file-bound Eval with independently derived expectations. Reuse passing checks on unchanged inputs. Report the outcome or concrete blocker."));
+                let source = if inputs.is_empty() {
+                    String::new()
+                } else {
+                    let shown = &inputs[..inputs.len().min(3)];
+                    format!(
+                        " In that check, recompute the values from the raw records in {} without reusing the first parser, and include a near miss: a real record a looser rule would misread.",
+                        serde_json::json!(shown)
+                    )
+                };
+                reasons.push(format!("Verify the saved result{target}. {}{source} Reuse passing checks on unchanged inputs. Report the outcome or concrete blocker.", self.saved_check_hint(&self.evidence_files())));
             }
-        }
-        let revision = self.step_checks.revision();
-        if self.step_checks.self_confirming_noted_at != Some(revision)
-            && self.step_checks.self_confirming_nudges < 2
-            && let Some(reason) = self.self_confirming_gap()
-        {
-            self.step_checks.self_confirming_noted_at = Some(revision);
-            self.step_checks.self_confirming_nudges += 1;
-            reasons.push(reason);
         }
         reasons
     }
@@ -541,21 +566,31 @@ impl crate::agent::Agent<'_> {
         if !matches!(requested, TurnOutcome::Completed | TurnOutcome::Answered) {
             return Decision::Accept(requested);
         }
+        let strict = self.config.verification.completion_evidence;
         if let Some(reason) = self.ungrounded_shell_check() {
-            self.efficiency_metrics.incomplete_stops += 1;
-            return Decision::Incomplete(reason);
-        }
-        if !self.config.verification.completion_evidence
-            && (self.step_checks.unattended_check_hint_sent
-                || self.step_checks.unattended_check_noted)
+            if strict {
+                self.efficiency_metrics.incomplete_stops += 1;
+                return Decision::Incomplete(reason);
+            }
+            self.step_checks.accepted_evidence_gap = Some(reason);
+        } else if !strict
+            && (self.step_checks.once.unattended_check_hint_sent
+                || self.step_checks.once.unattended_check_noted)
             && self.unattended_evidence_gap().is_some()
         {
-            const GAP: &str = "No qualifying check passed on the final state.";
-            if !self.can_disclose_check_gap() {
+            // Evidence Dial did not observe is disclosed. Only a failed check withholds completion.
+            if self.latest_check_failed() {
                 self.efficiency_metrics.incomplete_stops += 1;
-                return Decision::Incomplete(GAP.into());
+                return Decision::Incomplete(
+                    "The latest check failed and no later check passed.".into(),
+                );
             }
-            self.step_checks.accepted_evidence_gap = Some(GAP.into());
+            let gap = if self.can_disclose_check_gap() {
+                "No declared check passed on the final state."
+            } else {
+                NO_FINAL_CHECK
+            };
+            self.step_checks.accepted_evidence_gap = Some(gap.into());
         }
         let gaps: Vec<_> = self
             .disclosed_gaps()
@@ -573,8 +608,7 @@ impl crate::agent::Agent<'_> {
 }
 
 #[cfg(test)]
-pub(in crate::agent) use crate::agent::verify::reply_signals::awaiting_input;
-pub(in crate::agent) use crate::agent::verify::reply_signals::declared_outcome;
+pub(in crate::agent) use crate::agent::verify::reply_signals::{awaiting_input, declared_outcome};
 
 /// Preserve a candidate as unaccepted work alongside the controller's missing prerequisite.
 /// This is a terminal report for the user, never feedback injected into another model request,
@@ -589,7 +623,13 @@ pub(in crate::agent) fn rejected_report(
     } else {
         "Incomplete"
     };
-    format!("{label}: {}\n\n{}", user_reason(reason), candidate.trim())
+    let mut report = format!("{label}: {}", user_reason(reason));
+    let summary = candidate.trim();
+    if !summary.is_empty() {
+        report.push_str("\n\n");
+        report.push_str(summary);
+    }
+    report
 }
 
 /// Most characters of the reason a rejected report shows.

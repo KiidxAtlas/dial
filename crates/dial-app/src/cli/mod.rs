@@ -4,34 +4,20 @@
 //! flag logic lives here instead. Binary-only benchmark, improvement and update handlers
 //! live in the root package's `src/cmd/`, not in this library module's public API.
 
-pub mod annotate;
-pub mod anonymize;
-pub mod browser_relay;
-pub mod cli_modes;
-pub mod commit;
-pub mod config_models;
-pub mod edit_bench;
+mod commands;
+pub use commands::{
+    annotate, anonymize, browser_relay, commit, config_models, edit_bench, gc, images, lsp,
+    models_recommend,
+};
+mod flags;
+pub use flags::{cli_modes, mode_flags, model_flags, model_scope, session_flags, tool_flags};
 pub mod fuzzy_match;
-pub mod gc;
-pub mod images;
 pub mod launch;
-pub mod lsp;
-pub mod mode_flags;
-pub mod model_flags;
-pub mod model_scope;
-pub mod models_recommend;
+mod ops;
+pub use ops::{provider_batches, ps, review, rules, search, session_import, watch};
 pub mod print_output;
-pub mod provider_batches;
-pub mod ps;
-pub mod review;
-pub mod rules;
 pub mod run;
-pub mod search;
-pub mod session_flags;
-pub mod session_import;
 mod table;
-pub mod tool_flags;
-pub mod watch;
 
 /// `--help` sections shared by the root command and the flattened flag groups. Global flags keep
 /// their section in every subcommand's help, so a subcommand's own options stay listed first.

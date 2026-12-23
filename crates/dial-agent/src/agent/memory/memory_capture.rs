@@ -70,6 +70,10 @@ impl Agent<'_> {
             || self.memory_runtime.is_none()
             || self.hermetic
             || self.plan_mode
+            || self
+                .grant
+                .as_ref()
+                .is_some_and(|grant| !grant.job.spec.mutates)
             || self.approval() == Approval::Readonly
             || report.interrupted
             || report.outcome != TurnOutcome::Completed

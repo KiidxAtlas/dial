@@ -614,6 +614,21 @@ fn prompt_results_refresh_changed_model_options_only() {
 }
 
 #[test]
+fn tool_kinds_cover_every_member_of_a_tool_family() {
+    for (kind, names) in [
+        ("edit", &["write", "edit", "ast_edit", "revert_edit"][..]),
+        ("search", &["grep", "glob", "find", "ast_search"]),
+        ("read", &["read"]),
+        ("execute", &["bash", "eval"]),
+        ("other", &["mcp__files__edit", "lsp"]),
+    ] {
+        for name in names {
+            assert_eq!(tool_kind(name), kind, "{name}");
+        }
+    }
+}
+
+#[test]
 fn permission_requests_offer_and_map_the_project_scope() {
     let mut adapter = initialized(json!({}));
     let request = adapter.emit(json!({"event":"approval","approval_id":"p1","tool":"bash"}));

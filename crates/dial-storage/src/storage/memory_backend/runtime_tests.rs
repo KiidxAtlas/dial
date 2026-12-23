@@ -139,9 +139,6 @@ fn every_user_message_recalls_only_facts_not_already_shown() {
             .unwrap()
             .is_none()
     );
-    // Transient (child) context carries every fact shown so far.
-    let shown = runtime.prompt_context(&auth).unwrap().unwrap();
-    assert!(shown.contains("vault token") && shown.contains("blue green"));
     // A new session branch starts with nothing shown.
     let other = authority("session-b");
     runtime.bind(other.clone());

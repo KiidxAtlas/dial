@@ -25,6 +25,28 @@ type Controls = (
     Option<Arc<dyn crate::tools::integrations::ext::Tool>>,
 );
 
+/// Internal request for a turn that continues the task with settled background work.
+const WORK_WAKE: &str = "_work_wake";
+/// Internal request for a turn that answers project-peer news (`coordination.auto_wake`).
+const PEER_WAKE: &str = "_peer_wake";
+
+/// Why the actor is starting a turn that no prompt asked for.
+#[derive(Clone, Copy)]
+enum Resume {
+    Work,
+    Peer,
+}
+
+/// The per-prompt contexts of the latest prompt, kept so that a background continuation of the
+/// same task answers as the same Identity. Another session's prompt never supplies them.
+#[derive(Clone, Default)]
+struct TaskContext {
+    session: String,
+    type_context: Option<dial_agent::agent::TypeContext>,
+    client: Option<dial_agent::agent::ClientContext>,
+    identity: Option<dial_agent::agent::IdentityContext>,
+}
+
 /// How the request loop ended: the connection closed, or `apply_settings` asked for a rebuild.
 enum Exit {
     Closed,
@@ -208,6 +230,7 @@ impl Actor {
                     tree: None,
                 });
                 let mut compute = None;
+                let mut task_context = TaskContext::default();
                 // Agent state handed from the agent being replaced to its rebuilt successor, the
                 // same hand-off the terminal's drive loop performs after a settings change.
                 let mut handoff = None;
@@ -422,6 +445,8 @@ impl Actor {
                         agent,
                         ui: ui.take().context("RPC UI already taken")?,
                         compute: compute.take(),
+                        task_context: std::mem::take(&mut task_context),
+                        resuming: None,
                         projected_messages,
                         projected_at: std::time::Instant::now(),
                         recovery_reply: None,
@@ -448,6 +473,7 @@ impl Actor {
                         Exit::Moved { id, next } => (id, next, true, true),
                     };
                     // Parked sessions are saved on disk; `resume` reopens them under the rebuilt agent.
+                    task_context = std::mem::take(&mut runtime.task_context);
                     let (mut agent, kept_ui, kept_rx, kept_compute) = runtime.into_parts();
                     let destination = moved.then(|| agent.layout().cloned()).flatten();
                     let host_tools = worker_host.reset();
@@ -559,6 +585,9 @@ struct ActorRuntime<'a> {
     ui: RpcUi,
     agent: Agent<'a>,
     compute: Option<std::fs::File>,
+    task_context: TaskContext,
+    /// The turn being started continues the task instead of answering a prompt.
+    resuming: Option<Resume>,
     layout: &'a Layout,
     config: &'a Config,
     overlay: &'a toml::Table,
@@ -641,29 +670,9 @@ impl ActorRuntime<'_> {
                     if self.print.is_none() {
                         self.idle_tick()?;
                     }
-                    let Some(owner) = &attachment else { continue };
-                    if !owner.pending()
-                        || crate::collab::room::is_guest()
-                        || self
-                            .active
-                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                            .is_err()
-                    {
-                        continue;
-                    }
-                    match owner.take() {
-                        Ok(Some(text)) => {
-                            self.flag.store(false, Ordering::SeqCst);
-                            json!({"method":"send","params":{"text":text},"_collaboration":true})
-                        }
-                        other => {
-                            self.active.store(false, Ordering::SeqCst);
-                            if let Err(error) = other {
-                                self.ui
-                                    .notice(&format!("Attached prompt refused: {error:#}"));
-                            }
-                            continue;
-                        }
+                    match self.idle_request(attachment.as_ref())? {
+                        Some(request) => request,
+                        None => continue,
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -673,7 +682,7 @@ impl ActorRuntime<'_> {
             }
             if matches!(
                 request["method"].as_str(),
-                Some("send" | "send_once" | "live_listen" | "retry")
+                Some("send" | "send_once" | "live_listen" | "retry" | WORK_WAKE | PEER_WAKE)
             ) {
                 if !self.acp {
                     self.worker_query_cache
@@ -739,6 +748,139 @@ impl ActorRuntime<'_> {
             }
         }
         Ok(Exit::Closed)
+    }
+
+    /// A turn the idle actor starts itself: a prompt attached from another terminal first, then
+    /// settled background work. Claims the busy slot for the request it returns.
+    fn idle_request(
+        &mut self,
+        attachment: Option<&crate::cli::watch::attachment::Owner>,
+    ) -> Result<Option<Value>> {
+        if let Some(owner) = attachment
+            && owner.pending()
+            && !crate::collab::room::is_guest()
+        {
+            if !self.claim_idle() {
+                return Ok(None);
+            }
+            match owner.take() {
+                Ok(Some(text)) => {
+                    self.flag.store(false, Ordering::SeqCst);
+                    return Ok(Some(
+                        json!({"method":"send","params":{"text":text},"_collaboration":true}),
+                    ));
+                }
+                other => {
+                    self.active.store(false, Ordering::SeqCst);
+                    if let Err(error) = other {
+                        self.ui
+                            .notice(&format!("Attached prompt refused: {error:#}"));
+                    }
+                }
+            }
+        }
+        let Some(method) = self.wake_due()? else {
+            return Ok(None);
+        };
+        if !self.claim_idle() {
+            return Ok(None);
+        }
+        // An abort that landed before the claim must not be followed by a new turn.
+        if self.flag.load(Ordering::SeqCst) {
+            self.active.store(false, Ordering::SeqCst);
+            return Ok(None);
+        }
+        Ok(Some(json!({"method":method,"_collaboration":true})))
+    }
+
+    fn claim_idle(&self) -> bool {
+        self.active
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// Which unrequested turn may start now, from settled background work or peer news. Only a client that declared
+    /// itself interactive gets unrequested turns; for others the results wait for the next prompt.
+    fn wake_due(&mut self) -> Result<Option<&'static str>> {
+        if self.acp
+            || self.print.is_some()
+            || !self.current
+            || !self.ui.interactive_input()
+            || crate::collab::room::is_guest()
+        {
+            return Ok(None);
+        }
+        if self.flag.load(Ordering::SeqCst) {
+            // An unrelated later request clears the flag; the user's stop has to outlast it.
+            self.cancel_wakes();
+            return Ok(None);
+        }
+        if self.active.load(Ordering::SeqCst) || self.worker_prompt_queued.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        {
+            // Starting a turn stops playback, so let the previous answer finish first.
+            let live = live_state(&self.worker_live);
+            if live.speech.is_some() || live.capture.is_some() {
+                return Ok(None);
+            }
+        }
+        let method = if self.agent.work_wake_pending(&mut self.ui) {
+            WORK_WAKE
+        } else {
+            match self.agent.peer_wake_pending() {
+                Ok(true) => PEER_WAKE,
+                Ok(false) => return Ok(None),
+                Err(error) => {
+                    self.agent.cancel_peer_wake();
+                    self.ui
+                        .notice(&format!("Automatic peer wake-up suspended: {error:#}"));
+                    return Ok(None);
+                }
+            }
+        };
+        if let Err(error) = self.agent.session().check_run_admission() {
+            self.cancel_wakes();
+            self.ui
+                .notice(&format!("The task cannot continue by itself: {error:#}"));
+            return Ok(None);
+        }
+        // Never hold the busy slot while waiting for another session's local model.
+        let admitted =
+            !self.agent.effective_config().requires_compute_lock() || self.try_idle_compute()?;
+        Ok(admitted.then_some(method))
+    }
+
+    fn cancel_wakes(&mut self) {
+        self.agent.cancel_work_wake();
+        self.agent.cancel_peer_wake();
+    }
+
+    /// Continue the task with its settled background results or peer news, under the contexts of
+    /// the prompt that started it.
+    fn resume_unprompted(&mut self, why: Resume) -> Result<Value> {
+        let context = if self.task_context.session == self.agent.session().id() {
+            self.task_context.clone()
+        } else {
+            TaskContext::default()
+        };
+        let goal = self.agent.session().control_state()["current_instruction"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        self.agent.set_type_context(context.type_context);
+        self.agent.set_client_context(context.client);
+        self.agent.set_identity_context(context.identity);
+        self.resuming = Some(why);
+        let result = self.turn_prompt(&Value::Null, goal, None, None, None, None);
+        self.resuming = None;
+        self.agent.set_identity_context(None);
+        self.agent.set_type_context(None);
+        self.agent.set_client_context(None);
+        if result.is_err() {
+            self.cancel_wakes();
+        }
+        result
     }
 
     /// `apply_settings`: reload the saved settings with this launch's command-line overrides.
@@ -919,39 +1061,61 @@ impl ActorRuntime<'_> {
         }
     }
 
+    /// Speculative loads must not queue behind another compute owner or stall input.
+    fn try_idle_compute(&mut self) -> Result<bool> {
+        if self.compute.is_some() || !self.config.compute_locks {
+            return Ok(true);
+        }
+        let lock = crate::learn::auto::lock_file(&crate::config::paths::compute_lock_file(
+            &self.layout.user_dir,
+        ))?;
+        match std::fs::File::try_lock_shared(&lock).map_err(std::io::Error::from) {
+            Ok(()) => {
+                crate::learn::compute::register(
+                    &self.layout.user_dir,
+                    "session",
+                    &self.layout.project_root,
+                    &self.config.state_dir,
+                    &self.config.model,
+                )?;
+                self.compute = Some(lock);
+                Ok(true)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn idle_tick(&mut self) -> Result<()> {
         self.agent.pump_subagents(&mut self.ui);
-        // Project maintenance must not attach paid work to an unused startup chat.
-        if self.current
-            && self.agent.session().message_count() > 0
-            && !crate::collab::room::is_guest()
-        {
+        if self.current && !crate::collab::room::is_guest() {
             let queued = self.worker_prompt_queued.load(Ordering::SeqCst)
                 || self.active.load(Ordering::SeqCst);
-            let foreground =
-                self.config.compute_locks && self.agent.foreground_idle_pending(queued)?;
-            let mut ready = !foreground || self.compute.is_some();
-            if foreground && self.compute.is_none() {
-                let lock = crate::learn::auto::lock_file(
-                    &crate::config::paths::compute_lock_file(&self.layout.user_dir),
-                )?;
-                match std::fs::File::try_lock(&lock).map_err(std::io::Error::from) {
-                    Ok(()) => {
-                        crate::learn::compute::register(
-                            &self.layout.user_dir,
-                            "session",
-                            &self.layout.project_root,
-                            &self.config.state_dir,
-                            &self.config.model,
-                        )?;
-                        self.compute = Some(lock);
-                        ready = true;
+            // Never attach general project maintenance to an unused startup chat.
+            let startup = self.agent.session().message_count() == 0;
+            let had_compute = self.compute.is_some();
+            let result = if startup {
+                if self.agent.preparation_local_pending(queued) && self.try_idle_compute()? {
+                    let result = self.agent.prepare_local_idle(&mut self.ui);
+                    self.ui.projection_dirty = true;
+                    if !had_compute && !self.agent.any_local_model_resident() {
+                        self.release_foreground_compute()?;
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(error) => return Err(error.into()),
+                    result
+                } else {
+                    Ok(())
                 }
-            }
-            if ready && let Err(error) = self.agent.maintenance_tick(&mut self.ui, queued) {
+            } else if !self.config.compute_locks
+                || !self.agent.foreground_idle_pending(queued)?
+                || self.try_idle_compute()?
+            {
+                self.agent
+                    .maintenance_tick(&mut self.ui, queued)
+                    .map(|_| ())
+            } else {
+                Ok(())
+            };
+            if let Err(error) = result {
                 self.ui
                     .notice(&format!("Idle maintenance did not commit: {error:#}"));
             }
@@ -967,11 +1131,11 @@ impl ActorRuntime<'_> {
         }
         if !self.active.load(Ordering::SeqCst)
             && !self.worker_prompt_queued.load(Ordering::SeqCst)
-            && self.agent.release_idle_local_models(Duration::from_secs(
-                crate::agent::Agent::LOCAL_MODEL_IDLE_UNLOAD_SECS,
-            ))
+            && self.agent.expire_idle_local_models()
         {
-            let _ = self.release_foreground_compute();
+            if !self.agent.any_local_model_resident() {
+                self.release_foreground_compute()?;
+            }
             self.ui.notice(
                 "Unloaded idle local model to free memory; it will reload on your next message.",
             );
@@ -1238,8 +1402,10 @@ impl ActorRuntime<'_> {
         {
             self.acquire_foreground_compute(&self.agent.effective_config().model.clone())?;
         }
-        if matches!(method, "send" | "send_once" | "retry" | "live_listen")
-            || goal_compute
+        if matches!(
+            method,
+            "send" | "send_once" | "retry" | "live_listen" | WORK_WAKE | PEER_WAKE
+        ) || goal_compute
             || contract.is_some()
         {
             self.ui
@@ -1497,6 +1663,9 @@ impl ActorRuntime<'_> {
                 require_slash_command,
             ),
             "retry" => self.retry(params),
+            // Wire requests cannot carry the marker, so only `idle_request` reaches this.
+            WORK_WAKE if request["_collaboration"] == true => self.resume_unprompted(Resume::Work),
+            PEER_WAKE if request["_collaboration"] == true => self.resume_unprompted(Resume::Peer),
             "state" => Ok(state_projection(&self.agent)),
             "plan" => {
                 self.agent.set_plan_mode(
@@ -1856,9 +2025,18 @@ impl ActorRuntime<'_> {
             }
             "run_shell" | "loop_condition" => self.run_shell(params, method == "loop_condition"),
             "warm_local_model" => {
-                let warmed = self
-                    .agent
-                    .warm_local_model()
+                let had_compute = self.compute.is_some();
+                let result = if !self.agent.local_preload_available() {
+                    Ok(false)
+                } else if self.try_idle_compute()? {
+                    self.agent.warm_local_model()
+                } else {
+                    return Err(coded(ErrorCode::Busy, "local compute is busy"));
+                };
+                if !had_compute && !self.agent.any_local_model_resident() {
+                    self.release_foreground_compute()?;
+                }
+                let warmed = result
                     .map_err(|error| coded(ErrorCode::InvalidParams, format!("{error:#}")))?;
                 self.ui.projection_dirty = true;
                 Ok(json!({"warmed": warmed, "resident": self.agent.local_model_resident()}))
@@ -2139,6 +2317,12 @@ impl ActorRuntime<'_> {
                 .map_err(|error| coded(ErrorCode::InvalidParams, format!("rewind: {error:#}")))?;
         }
         let text = prompt.into_text();
+        self.task_context = TaskContext {
+            session: self.agent.session().id().to_owned(),
+            type_context: None,
+            client: client_context.clone(),
+            identity: identity_context.clone(),
+        };
         // As before, retry is text-only: request-supplied images are not newly attached.
         self.agent.set_client_context(client_context);
         self.agent.set_identity_context(identity_context);
@@ -2312,7 +2496,13 @@ impl ActorRuntime<'_> {
             (text, None)
         };
         self.agent.session_mut().persist_deferred(self.layout)?;
-        // The Type applies to this turn only; it never outlives the request.
+        // Contexts apply to this turn and to its own background continuations, nothing else.
+        self.task_context = TaskContext {
+            session: self.agent.session().id().to_owned(),
+            type_context: type_context.clone(),
+            client: client_context.clone(),
+            identity: identity_context.clone(),
+        };
         self.agent.set_type_context(type_context);
         self.agent.set_client_context(client_context);
         self.agent.set_identity_context(identity_context);
@@ -2327,6 +2517,10 @@ impl ActorRuntime<'_> {
             self.agent.set_shared_unattended(false);
         }
         self.ui.unattended = false;
+        if unattended {
+            // Nobody is following this prompt; its late results wait for the next one.
+            self.cancel_wakes();
+        }
         self.agent.set_identity_context(None);
         self.agent.set_type_context(None);
         self.agent.set_client_context(None);
@@ -2352,6 +2546,7 @@ impl ActorRuntime<'_> {
                 .clone()
                 .context("no live voice session is active")?;
             stop_speech(&mut state);
+            state.mic_test = None;
             if state.wake_word.is_none() {
                 state.listen_params = voice_stream::listen_params(params);
             }
@@ -2459,7 +2654,12 @@ impl ActorRuntime<'_> {
                 );
             }
         }
-        let turn = if companion_notice {
+        let turn = if let Some(why) = self.resuming {
+            match why {
+                Resume::Work => self.agent.resume_from_work(&mut self.ui),
+                Resume::Peer => self.agent.resume_from_peer(&mut self.ui),
+            }
+        } else if companion_notice {
             self.agent.turn_companion_notice(&text, &mut self.ui)
         } else if let Some(review) = print.as_ref().and_then(|profile| profile.review) {
             print::review(&mut self.agent, review, &mut self.ui)

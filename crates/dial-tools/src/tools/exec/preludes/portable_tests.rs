@@ -47,13 +47,46 @@ fn caught_failed_checks_remain_in_native_receipts() {
 }
 
 #[test]
+fn helper_details_are_bounded_and_cannot_upgrade_a_check() {
+    let display = DisplayBuffer::default();
+    let cases = json!({"kind":"cases","positive":2,"negative":1,"failed":1});
+    for observation in [
+        cases.clone(),
+        json!({"kind":"cases","positive":u64::MAX,"negative":1,"failed":1}),
+        json!({"kind":"contrast","outcome":"not_rejected"}), // unbound
+        json!({"kind":"cases","positive":2,"negative":1,"failed":0}), // contradictory
+        json!({"kind":"independent"}),
+    ] {
+        let reply = bridge_reply(
+            &json!({"callback":"check","name":"local","passed":false,"observation":observation}),
+            Some(EvalBackend::Node),
+            None,
+            &display,
+            &mut |_| unreachable!(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(reply["is_error"], true);
+    }
+    let checks = display.checks();
+    assert_eq!(checks.len(), 5);
+    assert_eq!(checks[0]["observation"], cases);
+    assert!(
+        checks[1..]
+            .iter()
+            .all(|row| row.get("observation").is_none())
+    );
+}
+
+#[test]
 fn bound_checks_use_a_fresh_admitted_read_and_the_controller_backend() {
     let (dir, ws) = crate::tools::testkit::workspace();
     let path = "example.bin";
     let bytes = [0xff, 0, 1];
     std::fs::write(dir.path().join(path), bytes).unwrap();
     let source = json!({"path": path, "sha256": crate::security::contracts::sha256_hex(bytes)});
-    let request = json!({"callback":"check","runtime":"spoofed","name":"bytes","passed":true,"source":source});
+    let request = json!({"callback":"check","runtime":"spoofed","name":"bytes","passed":true,"source":source,
+        "observation":{"kind":"contrast","outcome":"rejected","independent":true}});
     let display = DisplayBuffer::default();
     let mut read = |callback| {
         let ToolCallback::Call { name, arguments } = callback else {
@@ -89,7 +122,10 @@ fn bound_checks_use_a_fresh_admitted_read_and_the_controller_backend() {
     assert!(check(&mut read).is_err());
     assert_eq!(
         display.checks(),
-        [json!({"name":"bytes","passed":true,"runtime":"quickjs","source":source})]
+        [
+            json!({"name":"bytes","passed":true,"runtime":"quickjs","source":source,
+            "observation":{"kind":"contrast","outcome":"rejected"}})
+        ]
     );
 }
 

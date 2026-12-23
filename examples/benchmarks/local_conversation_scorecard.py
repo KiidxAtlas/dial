@@ -11,6 +11,11 @@ def fields(source, names):
 
 
 def report_profiles(document):
+    for key in ("assistance_ablation", "machine_benchmark"):
+        if key in document:
+            for row in document[key]["configurations"]:
+                yield row["configuration"]["name"], row["report"]
+            return
     if "profile_comparison" in document:
         for profile in document["profile_comparison"]["profiles"]:
             yield profile["profile"]["name"], profile["report"]
@@ -39,14 +44,18 @@ def case_record(case):
         "repetition": fields(stall, "reasoning_shingles repeated_shingle_share loop_hits shadow_novelty"),
         "tools": {
             **fields(metrics, "tool_calls tool_errors tool_contract_errors"),
-            **fields(stall, "duplicate_tool_calls duplicate_tool_calls_lower_bound first_tool_call_ms"),
+            **fields(
+                stall,
+                "duplicate_tool_calls duplicate_read_calls duplicate_tool_calls_lower_bound "
+                "first_tool_call_ms edit_error_results verify_tool_calls check_passed_events",
+            ),
             "trace_complete": trace.get("complete"),
             "invoked_actions": trace.get("invoked_actions"),
         },
         "stalls": fields(
             stall,
             "complete sends responses silent_unfinished text_only_unfinished announced_not_taken "
-            "first_file_change_ms post_first_pass_ms reasoning_recoveries",
+            "first_file_change_ms first_pass_ms post_first_pass_ms reasoning_recoveries",
         ),
         "recovery": {
             **fields(metrics, "repair_attempts truncated_recoveries"),

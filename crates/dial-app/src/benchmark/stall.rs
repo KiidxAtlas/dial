@@ -43,6 +43,14 @@ pub struct StallMetrics {
     pub responses: u64,
     /// From the first send's dispatch to the first `tool_call` event. `None`: no call observed.
     pub first_tool_call_ms: Option<u64>,
+    /// From the first send's dispatch to the first `check_passed` event, not a grader verdict.
+    pub first_pass_ms: Option<u64>,
+    /// Observed `check_passed` events, not the number of commands or checks run.
+    pub check_passed_events: Option<u64>,
+    /// `tool_call` events named `verify`, including plans; excludes checks via other tools.
+    pub verify_tool_calls: Option<u64>,
+    /// `tool_result` events named `edit` with `is_error=true`, regardless of cause.
+    pub edit_error_results: Option<u64>,
     /// From the first send's dispatch to the first successful `tool_result` with `changed_paths`.
     /// `None`: no file change observed.
     pub first_file_change_ms: Option<u64>,
@@ -59,7 +67,9 @@ pub struct StallMetrics {
     /// Calls repeating an earlier call's tool and exact input digest (`tool_trace.calls`).
     /// `None` when per-call records are absent or truncated.
     pub duplicate_tool_calls: Option<u64>,
-    /// True when `duplicate_tool_calls` comes from an incomplete trace (a lower bound).
+    /// Subset of duplicate calls named `read`, not all accesses to the same path.
+    pub duplicate_read_calls: Option<u64>,
+    /// True when non-null duplicate counts come from an incomplete trace (lower bounds).
     #[serde(default)]
     pub duplicate_tool_calls_lower_bound: bool,
     /// From the first `check_passed` event to the end of the send it occurred in. `None`: no pass.
@@ -208,6 +218,9 @@ pub struct StallRecorder {
     first_tool_call_ms: Option<u64>,
     first_file_change_ms: Option<u64>,
     first_pass: Option<(u64, Option<usize>)>,
+    check_passed_events: u64,
+    verify_tool_calls: u64,
+    edit_error_results: u64,
     loop_hits: LoopHits,
     recoveries: u64,
     shadow: ShadowNovelty,
@@ -284,11 +297,9 @@ impl StallRecorder {
                         response.action_after_reasoning_ms.get_or_insert(at_ms);
                     }
                     let room = MAX_RESPONSE_TEXT_BYTES.saturating_sub(response.text.len());
-                    let mut cut = delta.len().min(room);
-                    while !delta.is_char_boundary(cut) {
-                        cut -= 1;
-                    }
-                    response.text.push_str(&delta[..cut]);
+                    response
+                        .text
+                        .push_str(dial_core::text::truncate_bytes(delta, room));
                 }
             }
             Some("tool_arguments") => {
@@ -302,11 +313,17 @@ impl StallRecorder {
             }
             Some("tool_call") => {
                 self.first_tool_call_ms.get_or_insert(at_ms);
+                if event["name"] == "verify" {
+                    self.verify_tool_calls += 1;
+                }
                 if let Some(response) = self.open_response() {
                     response.tool_calls += 1;
                 }
             }
             Some("tool_result") => {
+                if event["name"] == "edit" && event["is_error"] == true {
+                    self.edit_error_results += 1;
+                }
                 let changed = event["changed_paths"]
                     .as_array()
                     .is_some_and(|paths| !paths.is_empty());
@@ -317,6 +334,7 @@ impl StallRecorder {
                 }
             }
             Some("check_passed") => {
+                self.check_passed_events += 1;
                 if self.first_pass.is_none() {
                     self.first_pass = Some((at_ms, self.current_send()));
                 }
@@ -470,7 +488,7 @@ impl StallRecorder {
             }
         }
         let share = |part: u64, whole: u64| (whole > 0).then(|| part as f64 / whole as f64);
-        let (duplicate_tool_calls, duplicate_tool_calls_lower_bound) =
+        let (duplicate_tool_calls, duplicate_read_calls, duplicate_tool_calls_lower_bound) =
             duplicate_calls(facts.tool_trace);
         let complete = !self.overflow
             && self
@@ -488,11 +506,16 @@ impl StallRecorder {
             sends,
             responses: self.responses.len() as u64,
             first_tool_call_ms: self.first_tool_call_ms.map(since_send),
+            first_pass_ms: self.first_pass.map(|(at, _)| since_send(at)),
+            check_passed_events: Some(self.check_passed_events),
+            verify_tool_calls: Some(self.verify_tool_calls),
+            edit_error_results: Some(self.edit_error_results),
             first_file_change_ms: self.first_file_change_ms.map(since_send),
             text_only_unfinished: observed.then_some(text_only),
             silent_unfinished: observed.then_some(silent),
             announced_not_taken: observed.then_some(announced),
             duplicate_tool_calls,
+            duplicate_read_calls,
             duplicate_tool_calls_lower_bound,
             post_first_pass_ms: self.first_pass.and_then(|(at, send)| {
                 let end = send.and_then(|send| self.sends.get(send)?.end_ms)?;
@@ -530,24 +553,30 @@ pub struct FinishFacts<'a> {
     pub shadow_enabled: bool,
 }
 
-fn duplicate_calls(trace: Option<&ToolTrace>) -> (Option<u64>, bool) {
+fn duplicate_calls(trace: Option<&ToolTrace>) -> (Option<u64>, Option<u64>, bool) {
     let Some(trace) = trace else {
-        return (None, false);
+        return (None, None, false);
     };
     let Some(calls) = trace.calls.as_ref().filter(|_| trace.calls_omitted == 0) else {
-        return (None, false);
+        return (None, None, false);
     };
     let mut seen = HashSet::new();
-    let duplicates = calls
-        .iter()
-        .filter(|call| !seen.insert((call.tool.as_str(), call.input_sha256.as_str())))
-        .count() as u64;
-    match (trace.complete, duplicates) {
-        (true, n) => (Some(n), false),
-        // An incomplete trace can show that duplicates happened, never that none did.
-        (false, 0) => (None, false),
-        (false, n) => (Some(n), true),
+    let (mut duplicates, mut reads) = (0, 0);
+    for call in calls {
+        if !seen.insert((call.tool.as_str(), call.input_sha256.as_str())) {
+            duplicates += 1;
+            if call.tool == "read" {
+                reads += 1;
+            }
+        }
     }
+    // An incomplete trace can show that duplicates happened, never that none did.
+    let observed = |count| (trace.complete || count > 0).then_some(count);
+    (
+        observed(duplicates),
+        observed(reads),
+        !trace.complete && duplicates > 0,
+    )
 }
 
 const ANNOUNCERS: [&str; 9] = [

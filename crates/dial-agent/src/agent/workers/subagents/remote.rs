@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 
 pub(super) enum Message {
@@ -65,66 +64,29 @@ impl Approver for Remote {
         }
     }
     fn memory_capture_allowed(&mut self, cancel: &Arc<AtomicBool>) -> Result<bool, String> {
-        let (reply, answer) = mpsc::channel();
-        if cancel.load(Ordering::SeqCst) || self.3.load(Ordering::SeqCst) {
-            return Err("memory capture cancelled".into());
-        }
-        self.0
-            .send(Message::CapturePolicy {
-                cancel: cancel.clone(),
-                reply,
-            })
-            .map_err(|_| "memory capture owner disconnected".to_owned())?;
-        loop {
-            if cancel.load(Ordering::SeqCst) || self.3.load(Ordering::SeqCst) {
-                return Err("memory capture cancelled".into());
-            }
-            match answer.recv_timeout(std::time::Duration::from_millis(50)) {
-                Ok(result) => return result,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err("memory capture owner disconnected".into());
-                }
-            }
-        }
+        super::request_capture_policy(&self.3, cancel, |reply| {
+            self.0
+                .send(Message::CapturePolicy {
+                    cancel: cancel.clone(),
+                    reply,
+                })
+                .is_ok()
+        })
     }
     fn ask_questions(
         &mut self,
         request: &crate::agent::workflow::questions::QuestionRequest,
         cancel: &AtomicBool,
     ) -> crate::agent::workflow::questions::QuestionOutcome {
-        use crate::agent::workflow::questions::QuestionOutcome;
-        if cancel.load(Ordering::SeqCst) || self.3.load(Ordering::SeqCst) {
-            return QuestionOutcome::Cancelled;
-        }
-        let (reply, answer) = mpsc::channel();
-        if self
-            .0
-            .send(Message::Question {
-                request: request.clone(),
-                cancel: self.3.clone(),
-                reply,
-            })
-            .is_err()
-        {
-            return QuestionOutcome::Disconnected;
-        }
-        loop {
-            if cancel.load(Ordering::SeqCst) || self.3.load(Ordering::SeqCst) {
-                return QuestionOutcome::Cancelled;
-            }
-            match answer.recv_timeout(std::time::Duration::from_millis(50)) {
-                Ok(outcome) => {
-                    return if cancel.load(Ordering::SeqCst) || self.3.load(Ordering::SeqCst) {
-                        QuestionOutcome::Cancelled
-                    } else {
-                        outcome
-                    };
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return QuestionOutcome::Disconnected,
-            }
-        }
+        super::request_questions(&self.3, cancel, |reply| {
+            self.0
+                .send(Message::Question {
+                    request: request.clone(),
+                    cancel: self.3.clone(),
+                    reply,
+                })
+                .is_ok()
+        })
     }
     fn tool_started(&mut self, call_id: &str, name: &str, registry: &Registry) {
         if let Some(tool) = registry.get(name) {
@@ -201,45 +163,18 @@ impl Approver for Remote {
         provenance: approval::CallProvenance,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(), Denial> {
-        let interrupted = || {
-            if self.3.load(Ordering::SeqCst) {
-                // Propagate whole-job interruption into this callback operation's owner flag,
-                // so the parent's pending approve_with_cancel observes either source.
-                cancel.store(true, Ordering::SeqCst);
-            }
-            cancel.load(Ordering::SeqCst)
-        };
-        if interrupted() {
-            return Err(Denial::User);
-        }
-        let (reply, answer) = mpsc::channel();
-        let ask = Message::Approve {
-            call: call.clone(),
-            summary: summary.to_owned(),
-            needs_approval,
-            provenance,
-            cancel: cancel.clone(),
-            reply,
-        };
-        if self.0.send(ask).is_err() {
-            return Err(Denial::User);
-        }
-        loop {
-            if interrupted() {
-                return Err(Denial::User);
-            }
-            match answer.recv_timeout(std::time::Duration::from_millis(80)) {
-                Ok(result) => {
-                    return if interrupted() {
-                        Err(Denial::User)
-                    } else {
-                        result
-                    };
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Denial::User),
-            }
-        }
+        super::request_approval(&self.3, cancel, |reply| {
+            self.0
+                .send(Message::Approve {
+                    call: call.clone(),
+                    summary: summary.to_owned(),
+                    needs_approval,
+                    provenance,
+                    cancel: cancel.clone(),
+                    reply,
+                })
+                .is_ok()
+        })
     }
     fn authorize_mutation(
         &mut self,
@@ -250,48 +185,18 @@ impl Approver for Remote {
         cancel: &Arc<AtomicBool>,
         scope: MutationScope,
     ) -> Result<(), String> {
-        let interrupted = || {
-            if self.3.load(Ordering::SeqCst) {
-                cancel.store(true, Ordering::SeqCst);
-            }
-            cancel.load(Ordering::SeqCst)
-        };
-        if interrupted() {
-            return Err("native mutation cancelled".into());
-        }
-        let (reply, answer) = mpsc::channel();
-        if self
-            .0
-            .send(Message::NativeMutation {
-                original: original.clone(),
-                tool: tool.to_owned(),
-                paths: paths.to_vec(),
-                unbounded,
-                scope,
-                cancel: cancel.clone(),
-                reply,
-            })
-            .is_err()
-        {
-            return Err("native mutation controller unavailable".into());
-        }
-        loop {
-            if interrupted() {
-                return Err("native mutation cancelled".into());
-            }
-            match answer.recv_timeout(std::time::Duration::from_millis(80)) {
-                Ok(result) => {
-                    return if interrupted() {
-                        Err("native mutation cancelled".into())
-                    } else {
-                        result
-                    };
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err("native mutation controller unavailable".into());
-                }
-            }
-        }
+        super::request_mutation(&self.3, cancel, |reply| {
+            self.0
+                .send(Message::NativeMutation {
+                    original: original.clone(),
+                    tool: tool.to_owned(),
+                    paths: paths.to_vec(),
+                    unbounded,
+                    scope,
+                    cancel: cancel.clone(),
+                    reply,
+                })
+                .is_ok()
+        })
     }
 }

@@ -264,15 +264,11 @@ fn interact<R: Runtime>(app: &AppHandle<R>, id: &str, operation: &Value) -> Resu
         return Err(format!("{error}\n{console}"));
     }
     let value = done.get("value").cloned().unwrap_or(Value::Null);
-    let mut text = serde_json::to_string_pretty(&value).unwrap_or_default();
-    if text.len() > 20_000 {
-        let mut end = 20_000;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-        text.push_str("\n[clipped]");
-    }
+    let text = dial_core::text::truncate_bytes_with(
+        &serde_json::to_string_pretty(&value).unwrap_or_default(),
+        20_000,
+        "\n[clipped]",
+    );
     Ok(format!("Result:\n{text}\n{console}"))
 }
 

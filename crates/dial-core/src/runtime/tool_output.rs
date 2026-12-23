@@ -106,6 +106,13 @@ impl ToolOutput {
         self
     }
 
+    /// Attach a typed internal diagnostic so downstream policy never parses error prose.
+    pub fn with_diagnostic(mut self, diagnostic: super::execution::Diagnostic) -> Self {
+        self.execution.diagnostic = Some(diagnostic);
+        self.is_error = true;
+        self
+    }
+
     pub fn with_observation(
         mut self,
         kind: super::execution::ObservationKind,

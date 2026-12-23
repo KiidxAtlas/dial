@@ -23,7 +23,7 @@ const UV_LOCK: &[u8] = include_bytes!("../../../runtimes/python/uv.lock");
 
 /// Preview or run the official Glimmer pull. Runtime installation is a separate approval.
 pub fn muse_glimmer(confirmed: bool) -> Result<String> {
-    use crate::llm::local_format::{muse_models, muse_server};
+    use crate::llm::local_format::{MUSE_DOWNLOAD_REVISION, MUSE_REPO, muse_models, muse_server};
     use std::process::{Command, Stdio};
 
     let program = muse_server().context("Install Muse Inference before downloading Glimmer")?;
@@ -42,10 +42,20 @@ pub fn muse_glimmer(confirmed: bool) -> Result<String> {
             cache.display()
         ));
     }
+    // rc5's bundled revision no longer exists. Override only this pull, retaining
+    // Muse's export selection and checksum verification even for existing installs.
+    use std::io::Write;
+    let mut catalog = tempfile::NamedTempFile::new()?;
+    write!(
+        catalog,
+        include_str!("setup/glimmer.yaml"),
+        repo = MUSE_REPO,
+        revision = MUSE_DOWNLOAD_REVISION,
+    )?;
     let status = Command::new(program)
         .args(["pull", "glimmer_1_5"])
         .env("HF_HUB_CACHE", &cache)
-        .env_remove("MUSE_INFERENCE_CATALOG")
+        .env("MUSE_INFERENCE_CATALOG", catalog.path())
         .stdin(Stdio::null())
         .status()
         .context("Starting Muse Glimmer download")?;
@@ -89,11 +99,6 @@ pub fn refresh_worker(config: &Config) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Install only the private Python runtime. Capture installer output rather than writing into a TUI.
-pub fn ensure_runtime(layout: &Layout) -> Result<()> {
-    ensure_runtime_with(layout, &AtomicBool::new(false), &|_| {})
 }
 
 /// Cancellable installer shared by CLI setup and the interactive background worker.

@@ -20,6 +20,43 @@ fn name(schema: &Value) -> &str {
     schema["function"]["name"].as_str().unwrap()
 }
 
+#[test]
+fn coding_core_shell_defaults_to_run_but_still_rejects_unknown_actions() {
+    use crate::agent::run::public_tools;
+    for coding in [false, true] {
+        with_agent(
+            &format!("{HOSTED}\n[assistance]\ncoding_core={coding}"),
+            |agent| {
+                let (offer, mut chat) = request(agent, vec![]);
+                public_tools::project_request(agent, &mut chat, &offer);
+                let shell = chat
+                    .tools
+                    .iter()
+                    .find(|tool| name(tool) == "shell")
+                    .unwrap();
+                let params = &shell["function"]["parameters"];
+                let args = json!({"command":"echo ok"});
+                assert_eq!(
+                    crate::runtime::schema::validate(params, &args).is_ok(),
+                    coding
+                );
+                let mut call = crate::llm::ToolCall {
+                    id: "call".into(),
+                    name: "shell".into(),
+                    arguments: args.clone(),
+                    malformed_arguments: false,
+                };
+                public_tools::decode(&mut call, &chat.tools).unwrap();
+                assert_eq!(call.name, "bash");
+                assert_eq!(call.arguments, args);
+                call.name = "shell".into();
+                call.arguments["action"] = json!("unknown");
+                assert!(public_tools::decode(&mut call, &chat.tools).is_err());
+            },
+        );
+    }
+}
+
 /// What a deferring wire sends for each tool: its definition and whether it is deferred. Marks
 /// for callability are harness bookkeeping and never reach the provider.
 fn sent(tools: &[Value]) -> Vec<(Value, bool)> {

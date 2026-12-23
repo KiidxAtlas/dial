@@ -317,7 +317,7 @@ fn bluetooth_headset_mic_is_replaced_by_a_named_input() {
     use cpal::traits::{DeviceTrait, HostTrait};
     let cpal_name = cpal::default_host()
         .default_input_device()
-        .and_then(|device| device.name().ok());
+        .and_then(|device| Some(device.description().ok()?.name().to_owned()));
     if let Some(cpal_name) = cpal_name {
         assert_eq!(macos::default_input_name(), Some(cpal_name));
     }

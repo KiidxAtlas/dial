@@ -80,30 +80,15 @@ pub(crate) fn normalize_items(items: &[String]) -> Vec<String> {
     out
 }
 
-/// Remove `deletions`, merge `entries` (case-insensitive dedupe, existing order kept), and rewrite the
+/// Merge `entries` (case-insensitive dedupe, existing order kept), and rewrite the
 /// Unreleased body. Returns `None` when the changelog has no Unreleased section.
-pub(crate) fn apply_to_content(
-    content: &str,
-    entries: &[(String, Vec<String>)],
-    deletions: &[(String, Vec<String>)],
-) -> Option<String> {
+pub(crate) fn apply_to_content(content: &str, entries: &[(String, Vec<String>)]) -> Option<String> {
     let parsed = parse_unreleased(content)?;
     let mut sections: Vec<(String, Vec<String>)> = Vec::new();
     for (name, items) in parsed.sections {
         match sections.iter_mut().find(|section| section.0 == name) {
             Some(section) => section.1.extend(items),
             None => sections.push((name, items)),
-        }
-    }
-
-    for (name, items) in deletions {
-        let targets: Vec<String> = items.iter().map(|item| item.trim().to_owned()).collect();
-        if let Some(section) = sections.iter_mut().find(|section| section.0 == *name) {
-            section.1.retain(|existing| {
-                !targets
-                    .iter()
-                    .any(|target| existing.eq_ignore_ascii_case(target))
-            });
         }
     }
 

@@ -37,6 +37,24 @@ impl Default for Thresholds {
     }
 }
 
+/// Milliseconds in one second of the reasoning threshold.
+#[cfg(not(test))]
+const fn second_ms() -> u64 {
+    1000
+}
+
+/// Tests that stream from a real server shorten this for their own thread instead of waiting out
+/// the smallest allowed threshold.
+#[cfg(test)]
+fn second_ms() -> u64 {
+    TEST_SECOND_MS.get()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(in crate::agent) static TEST_SECOND_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(1000) };
+}
+
 fn reached(value: usize, threshold: usize) -> bool {
     threshold != 0 && value >= threshold
 }
@@ -207,7 +225,7 @@ impl<'a> Live<'a> {
     ) -> Option<ReasoningNudge> {
         let ms = self.stream.elapsed_ms(now)?;
         let retry_limit =
-            (self.base.thresholds.reasoning * 1000).min(REVIEW_RETRY_MAX_REASONING_MS);
+            (self.base.thresholds.reasoning * second_ms()).min(REVIEW_RETRY_MAX_REASONING_MS);
         let nudge = if self.review_retry && may_interrupt && retry_limit != 0 && ms >= retry_limit {
             Some(ReasoningNudge::ReviewRetry)
         } else if self.restart_eligible && may_interrupt && self.base.reasoning_reached(ms) {
@@ -338,7 +356,7 @@ impl Review {
     }
 
     fn reasoning_reached(&self, ms: u64) -> bool {
-        self.thresholds.reasoning != 0 && ms >= self.thresholds.reasoning * 1000
+        self.thresholds.reasoning != 0 && ms >= self.thresholds.reasoning * second_ms()
     }
 
     fn tool_thresholds_reached(&self) -> [bool; 3] {

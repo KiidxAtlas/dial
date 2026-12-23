@@ -33,7 +33,6 @@ struct RoundRequest<'a> {
 /// Operational batch state, not a second copy of the round's outcome.
 #[derive(Default)]
 struct BatchState {
-    narration_warning: Option<String>,
     duplicates: Option<Vec<crate::agent::safety::guard::DuplicateAnswer>>,
     parallel: std::collections::BTreeMap<usize, (ToolOutput, f64)>,
     prerequisites: crate::agent::run::dependency_dispatch::BatchPrerequisites,
@@ -117,7 +116,7 @@ impl Agent<'_> {
             }
         }
         !self.hermetic
-            && matches!(call.name.as_str(), "write" | "edit" | "ast_edit")
+            && crate::tools::surface::families::is_file_edit(&call.name)
             && self.codebase.is_some()
             && call.arguments["path"]
                 .as_str()
@@ -168,7 +167,7 @@ impl Agent<'_> {
         }
         let mut preflight = None;
         if !self.hermetic
-            && matches!(call.name.as_str(), "write" | "edit" | "ast_edit")
+            && crate::tools::surface::families::is_file_edit(&call.name)
             && let (Some(cache), Some(path)) =
                 (self.codebase.clone(), call.arguments["path"].as_str())
         {
@@ -234,7 +233,6 @@ impl Agent<'_> {
     ) -> Result<ControlFlow<crate::agent::run::engine::Tick<TurnReport>>> {
         let mut batch = self.prepare_batch(turn, engine, schemas, ui, round)?;
         let mut outcome = ToolOutcome {
-            narration_warning: batch.narration_warning.take(),
             short_circuited: batch.duplicates.is_some(),
             ..Default::default()
         };
@@ -328,45 +326,16 @@ impl Agent<'_> {
                         call_id: answer.call_id.clone(),
                     },
                 );
-                ui.tool_call_with_args(&call.id, &call.name, &summarize(call), &call.arguments);
-                ui.tool_result_with_id(&call.id, &call.name, &output);
+                ui.tool_not_run(call, &summarize(call), &output);
                 self.push(crate::tools::surface::outcome::message(&call.id, &output))?;
                 continue;
             }
             if self.edit_preview_intercepted && parallel.is_empty() {
-                let output = ToolOutput::err(
-                    "This call was not executed: a completed, authorized edit preview failed earlier in this assistant batch. Regenerate the edit before starting further tools; completed effects and prefetched results remain intact.",
-                )
-                .with_result_origin(tools::surface::outcome::ResultOrigin::Skipped);
-                ui.tool_call_with_args(&call.id, &call.name, &summarize(call), &call.arguments);
-                ui.tool_result_with_id(&call.id, &call.name, &output);
-                self.push(crate::tools::surface::outcome::message(&call.id, &output))?;
-                crate::telemetry::tool(
-                    self.config,
-                    self.hermetic,
-                    self.session.id(),
-                    &call.name,
-                    0.0,
-                    tools::ToolStatus::Skipped,
-                );
+                self.publish_skipped(ui, call, &skipped_output("This call was not executed: a completed, authorized edit preview failed earlier in this assistant batch. Regenerate the edit before starting further tools; completed effects and prefetched results remain intact."))?;
                 continue;
             }
             if outcome.portable_batch_intercepted && parallel.is_empty() {
-                let output = ToolOutput::err(
-                    "This call was not executed: portable guidance intercepted an earlier native-code callback in this assistant batch. Regenerate with the staged guidance before any further tool action.",
-                )
-                .with_result_origin(tools::surface::outcome::ResultOrigin::Skipped);
-                ui.tool_call_with_args(&call.id, &call.name, &summarize(call), &call.arguments);
-                ui.tool_result_with_id(&call.id, &call.name, &output);
-                self.push(crate::tools::surface::outcome::message(&call.id, &output))?;
-                crate::telemetry::tool(
-                    self.config,
-                    self.hermetic,
-                    self.session.id(),
-                    &call.name,
-                    0.0,
-                    tools::ToolStatus::Skipped,
-                );
+                self.publish_skipped(ui, call, &skipped_output("This call was not executed: portable guidance intercepted an earlier native-code callback in this assistant batch. Regenerate with the staged guidance before any further tool action."))?;
                 continue;
             }
             outcome.steering.extend(
@@ -389,56 +358,18 @@ impl Agent<'_> {
                 continue;
             }
             if self.exploration.requested_rewind() && parallel.is_empty() {
-                let output = ToolOutput::err(
-                    "This call was not executed: rewind was requested earlier in this assistant batch. Completed sibling effects and their actual results are preserved; continue after the owner commits or rejects the anchored report.",
-                )
-                .with_result_origin(tools::surface::outcome::ResultOrigin::Skipped);
-                ui.tool_call_with_args(&call.id, &call.name, &summarize(call), &call.arguments);
-                ui.tool_result_with_id(&call.id, &call.name, &output);
-                self.push(crate::tools::surface::outcome::message(&call.id, &output))?;
-                crate::telemetry::tool(
-                    self.config,
-                    self.hermetic,
-                    self.session.id(),
-                    &call.name,
-                    0.0,
-                    tools::ToolStatus::Skipped,
-                );
+                self.publish_skipped(ui, call, &skipped_output("This call was not executed: rewind was requested earlier in this assistant batch. Completed sibling effects and their actual results are preserved; continue after the owner commits or rejects the anchored report."))?;
                 continue;
             }
             if self.pending_context_rollover.is_some() && parallel.is_empty() {
-                let output = ToolOutput::err(
-                    "This call was not executed: a new context window was requested earlier in this assistant batch. Continue after the owner commits or rejects that request; previously completed effects and results are preserved.",
-                )
-                .with_result_origin(tools::surface::outcome::ResultOrigin::Skipped);
-                ui.tool_call_with_args(&call.id, &call.name, &summarize(call), &call.arguments);
-                ui.tool_result_with_id(&call.id, &call.name, &output);
-                self.push(crate::tools::surface::outcome::message(&call.id, &output))?;
-                crate::telemetry::tool(
-                    self.config,
-                    self.hermetic,
-                    self.session.id(),
-                    &call.name,
-                    0.0,
-                    tools::ToolStatus::Skipped,
-                );
+                self.publish_skipped(ui, call, &skipped_output("This call was not executed: a new context window was requested earlier in this assistant batch. Continue after the owner commits or rejects that request; previously completed effects and results are preserved."))?;
                 continue;
             }
             if parallel.is_empty()
                 && let Some(output) =
                     prerequisites.rejection(&self.workspace, self.edit_mode(), &self.ext, call)
             {
-                ui.tool_call_with_args(&call.id, &call.name, &summarize(call), &call.arguments);
-                ui.tool_result_with_id(&call.id, &call.name, &output);
-                self.push(crate::tools::surface::outcome::message(&call.id, &output))?;
-                crate::telemetry::tool(
-                    self.config,
-                    self.hermetic,
-                    self.session.id(),
-                    &call.name,
-                    0.0,
-                    tools::ToolStatus::Skipped,
-                );
+                self.publish_skipped(ui, call, &output)?;
                 continue;
             }
             let executed = self.dispatch_one(
@@ -477,11 +408,34 @@ impl Agent<'_> {
             )?;
         }
         self.verify_batch.end();
+        if outcome.committed {
+            self.start_background_check(&mut *context.ui);
+        }
         if let Some(stream) = round.streamed.take() {
             stream.record_scheduling(&mut self.efficiency_metrics.scheduling);
         }
         round.outcome = outcome;
         Ok(ControlFlow::Continue(()))
+    }
+
+    /// Shows, journals and counts one call that was answered without running.
+    fn publish_skipped(
+        &mut self,
+        ui: &mut dyn Ui,
+        call: &ToolCall,
+        output: &ToolOutput,
+    ) -> Result<()> {
+        ui.tool_not_run(call, &summarize(call), output);
+        self.push(crate::tools::surface::outcome::message(&call.id, output))?;
+        crate::telemetry::tool(
+            self.config,
+            self.hermetic,
+            self.session.id(),
+            &call.name,
+            0.0,
+            tools::ToolStatus::Skipped,
+        );
+        Ok(())
     }
 
     /// Answers every call an interrupt left without a result. Reads that already finished in a
@@ -497,7 +451,7 @@ impl Agent<'_> {
         for (index, call) in calls.iter().enumerate().skip(start) {
             let message = match parallel.remove(&index) {
                 Some((output, _)) => {
-                    self.step_checks.effects_unknown |=
+                    self.step_checks.effects.effects_unknown |=
                         output.execution.effects == tools::surface::outcome::Effects::Unknown;
                     let limit = crate::agent::workflow::efficiency::preview_limit(
                         &self.config.efficiency,
@@ -523,6 +477,10 @@ impl Agent<'_> {
         self.step_checks.interrupted_batch_settled = self.session.repair_incomplete_tools()? == 0;
         Ok(())
     }
+}
+
+fn skipped_output(reason: &str) -> ToolOutput {
+    ToolOutput::err(reason).with_result_origin(tools::surface::outcome::ResultOrigin::Skipped)
 }
 
 /// The result of a call the user interrupted before it started or before its result was used.

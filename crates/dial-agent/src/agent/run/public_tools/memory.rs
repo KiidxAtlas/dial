@@ -140,7 +140,18 @@ impl Agent<'_> {
                 || self.memory_runtime.as_ref().is_some_and(|runtime| {
                     runtime.id() == crate::config::memory_backend::MemoryBackendId::Semantic
                         && runtime.offers_tool()
-                }))
+                })
+                || self.worker_fact_tool().is_some())
+    }
+
+    /// The registered fact store a worker reads through; a worker opens no store of its own.
+    fn worker_fact_tool(
+        &self,
+    ) -> Option<&std::sync::Arc<dyn crate::tools::integrations::ext::Tool>> {
+        self.grant.as_ref()?;
+        self.ext
+            .get("memory")
+            .filter(|tool| tool.serves_root(self.workspace.root()))
     }
 
     pub(in crate::agent) fn search_project_memory(&self, args: &Value) -> ToolOutput {
@@ -164,6 +175,9 @@ impl Agent<'_> {
                 let authority = crate::agent::model::backend::memory_authority(&self.session, 0);
                 runtime.bind(authority.clone());
                 runtime.search_project(&authority, root, query, limit, max_bytes)
+            } else if let Some(tool) = self.worker_fact_tool() {
+                tool.project_memory_search(root, query, limit, max_bytes)
+                    .context("project memory bank is not active")?
             } else {
                 self.memory
                     .as_ref()

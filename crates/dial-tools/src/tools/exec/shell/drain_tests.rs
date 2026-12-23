@@ -1,30 +1,18 @@
 use super::*;
+use crate::tools::testkit::workspace;
 
 fn drain_with_expired_grace(keep_writer: bool) -> (bool, Option<String>, String) {
     let (mut reader, mut writer) = io::pipe().unwrap();
     writer.write_all(b"ready\n").unwrap();
     let _writer = keep_writer.then_some(writer);
     crate::platform::io::set_nonblocking(&reader).unwrap();
-    let mut capture = Capture::new();
-    let mut spool = None;
-    let mut artifact_error = None;
-    let mut capture_error = None;
-    let mut eof = false;
+    let (_dir, ws) = workspace();
+    let mut run = ForegroundRun::open(&ws).unwrap();
     let waiter = crate::platform::wake::Waiter::new().unwrap();
-    drain_after_exit(
-        &mut reader,
-        &mut capture,
-        &mut spool,
-        &mut artifact_error,
-        &mut capture_error,
-        &mut eof,
-        &waiter,
-        &|_| {},
-        Duration::ZERO,
-    )
-    .unwrap();
-    assert!(artifact_error.is_none());
-    (eof, capture_error, capture.finish())
+    run.drain_after_exit(&mut reader, &waiter, &|_| {}, Duration::ZERO)
+        .unwrap();
+    assert!(run.artifact_error.is_none());
+    (run.eof, run.capture_error, run.capture.finish())
 }
 
 #[test]
@@ -59,7 +47,7 @@ fn full_volume_uses_bounded_inline_output_but_other_open_failures_refuse() {
     capture.push(&vec![b'x'; total]);
     let retained = capture.retained().len();
     let mut text = capture.finish();
-    let artifact = append_output_notes(&mut text, spool, &None, &mut error);
+    let artifact = append_output_notes(&mut text, spool, true, &None, &mut error);
     assert!(text.contains(error.as_deref().unwrap()));
     let integrity = output_integrity(total as u64, retained as u64, None, artifact, true, false);
     assert!(integrity.artifact.is_none());

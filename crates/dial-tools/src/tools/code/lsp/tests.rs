@@ -79,7 +79,7 @@ fn serve_with_rename(stream: UnixStream, log: Log, mut rename: impl FnMut() -> V
                 &mut out,
                 &id,
                 json!({"capabilities": {"documentFormattingProvider": true, "codeActionProvider": true,
-                    "completionProvider": {}, "signatureHelpProvider": {}, "callHierarchyProvider": true,
+                    "completionProvider": {}, "signatureHelpProvider": {}, "callHierarchyProvider": true, "typeDefinitionProvider": true,
                     "workspace": {"fileOperations": {"willRename": {"filters": [{"pattern": {"glob": "**/*"}}]}}}}}),
             ),
             ("initialized", None) => {
@@ -196,11 +196,13 @@ fn serve_with_rename(stream: UnixStream, log: Log, mut rename: impl FnMut() -> V
             }
             ("callHierarchy/incomingCalls", Some(id)) => {
                 let from = json!({"name": "caller", "kind": 12, "uri": params["item"]["uri"], "range": call_site(), "selectionRange": call_site()});
-                reply(
-                    &mut out,
-                    &id,
-                    json!([{"from": from, "fromRanges": [call_site()]}]),
-                )
+                let mut calls = vec![json!({"from": from, "fromRanges": [call_site()]})];
+                let uri = params["item"]["uri"].as_str().unwrap();
+                if let Some(root) = uri.strip_suffix("covered.fk") {
+                    let test = json!({"name": "checks_target", "kind": 12, "uri": format!("{root}tests/covered.fk"), "range": call_site(), "selectionRange": call_site()});
+                    calls.push(json!({"from": test, "fromRanges": [call_site()]}));
+                }
+                reply(&mut out, &id, json!(calls))
             }
             ("callHierarchy/outgoingCalls", Some(id)) => {
                 let to = json!({"name": "helper", "kind": 12, "uri": params["item"]["uri"], "range": call_site(), "selectionRange": call_site()});
@@ -1001,6 +1003,10 @@ fn schema_lists_every_action_and_requires_action() {
             .unwrap()
             .contains("approval")
     );
+    assert_eq!(
+        function["parameters"]["properties"]["direction"]["enum"],
+        json!(["incoming", "outgoing"])
+    );
 }
 
 #[test]
@@ -1641,14 +1647,8 @@ fn bounded_diagnostics_give_up_within_their_budget() {
 }
 
 #[test]
-fn resource_operation_description_matches_the_approved_transactions() {
+fn rename_and_code_action_apply_need_approval() {
     let tool = LspTool::new(&LspConfig::default());
-    let schema = tool.schema();
-    let description = schema["function"]["description"].as_str().unwrap();
-    assert!(description.contains(
-        "Server-provided resource create/rename/delete operations are applied only by these approved calls"
-    ));
-    assert!(!description.contains("Resource create/rename/delete operations are refused"));
     assert!(tool.needs_approval(&json!({"action": "rename"})));
     assert!(tool.needs_approval(&json!({"action": "code_action_apply"})));
 }
@@ -1802,7 +1802,7 @@ fn symbol_neighborhood_prepares_once_and_shows_both_directions() {
         h.ok(json!({"action": "symbol_neighborhood", "path": "a.fk", "line": 1, "column": 1}));
     assert_eq!(
         result,
-        "1 caller of target\ncaller  call at a.fk:2:1  call it\n\n1 callee of target\nhelper  call at a.fk:1:1  alpha beta"
+        "definition  a.fk:1:1  alpha beta\n\n1 caller of target\ncaller  call at a.fk:2:1  call it\n\n1 callee of target\nhelper  call at a.fk:1:1  alpha beta\n\n1 type definition\na.fk:1:1  alpha beta"
     );
     let log = h.log();
     let log = log.lock();
@@ -1819,6 +1819,27 @@ fn symbol_neighborhood_prepares_once_and_shows_both_directions() {
     assert_eq!(calls[1].0, "callHierarchy/incomingCalls");
     assert_eq!(calls[2].0, "callHierarchy/outgoingCalls");
     assert_eq!(calls[1].1, calls[2].1);
+}
+
+#[test]
+fn symbol_neighborhood_lists_test_callers_apart_from_other_callers() {
+    let h = Harness::new();
+    h.write("covered.fk", "alpha beta\ncall it\n");
+    std::fs::create_dir(h.ws.root().join("tests")).unwrap();
+    h.write("tests/covered.fk", "setup\ncheck it\n");
+    let at = |action| json!({"action": action, "path": "covered.fk", "line": 1, "column": 1});
+    let result = h.ok(at("symbol_neighborhood"));
+    assert!(
+        result.contains(
+            "1 caller of target\ncaller  call at covered.fk:2:1  call it\n\n1 test caller of target\nchecks_target  call at tests/covered.fk:2:1  check it\n\n"
+        ),
+        "{result}"
+    );
+    // The single-direction query keeps one combined list.
+    assert!(
+        h.ok(at("call_hierarchy"))
+            .starts_with("2 callers of target\n")
+    );
 }
 
 #[test]
@@ -1891,30 +1912,5 @@ fn first_class_arguments_are_checked_before_any_server_starts() {
         h.starts.load(Ordering::SeqCst),
         0,
         "validation started a server"
-    );
-}
-
-#[test]
-fn first_class_actions_and_direction_are_schema_visible() {
-    let schema = LspTool::new(&LspConfig::default()).schema();
-    let properties = &schema["function"]["parameters"]["properties"];
-    let actions: Vec<&str> = properties["action"]["enum"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    for action in [
-        "format",
-        "completion",
-        "signature_help",
-        "call_hierarchy",
-        "symbol_neighborhood",
-    ] {
-        assert!(actions.contains(&action), "schema omits {action}");
-    }
-    assert_eq!(
-        properties["direction"]["enum"],
-        json!(["incoming", "outgoing"])
     );
 }

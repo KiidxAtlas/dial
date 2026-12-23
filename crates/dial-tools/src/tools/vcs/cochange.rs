@@ -112,6 +112,10 @@ fn history(root: &Path) -> Option<std::sync::Arc<History>> {
     {
         return cached.head.as_ref().map(|_| cached.history.clone());
     }
+    // Without a repository above `root` there is no history, so do not start git to learn that.
+    if !root.ancestors().any(|dir| dir.join(".git").exists()) {
+        return None;
+    }
     let head = super::git::run_read(
         root,
         &["rev-parse", "--verify", "-q", "HEAD"],

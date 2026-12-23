@@ -33,7 +33,7 @@ pub struct ContextRow {
 }
 
 fn tokens(bytes: usize) -> u64 {
-    bytes.div_ceil(4) as u64
+    dial_core::text::estimate_tokens_from_bytes(bytes as u64)
 }
 
 /// Strips control characters from a model-supplied name so it cannot inject terminal sequences.

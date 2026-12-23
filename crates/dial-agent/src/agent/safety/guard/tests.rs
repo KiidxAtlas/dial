@@ -45,91 +45,6 @@ fn equivalent_simple_shell_spellings_share_a_fingerprint() {
 }
 
 #[test]
-fn paraphrased_verification_promises_get_feedback_without_a_wording_only_stop() {
-    let mut guard = NarrationGuard::default();
-    for (index, text) in [
-        "I'll verify the result.",
-        "Next I will run the check.",
-        "Now I will test the change.",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let result = guard.observe(&reply(
-            text,
-            vec![call("read", json!({"path":index.to_string()}))],
-        ));
-        assert_eq!(result.is_some(), index == 2);
-    }
-    guard.progress();
-    assert!(
-        guard
-            .observe(&reply(
-                "I'll check a changed source.",
-                vec![call("read", json!({"path":"new"}))]
-            ))
-            .is_none()
-    );
-}
-
-#[test]
-fn narration_recovery_recurs_until_real_progress() {
-    let mut guard = NarrationGuard::default();
-    let response = reply(
-        "I'll verify the result.",
-        vec![call("read", json!({"path":"a"}))],
-    );
-    for round in 1..=9 {
-        assert_eq!(guard.observe(&response).is_some(), round % 3 == 0);
-    }
-    guard.progress();
-    assert!(guard.observe(&response).is_none());
-}
-
-#[test]
-fn fulfilled_inspection_and_verification_promises_do_not_trigger_repeated_promise() {
-    let mut guard = NarrationGuard::default();
-    for (index, text) in [
-        "I'll inspect the engine module.",
-        "Next I will read the guard file.",
-        "Now I will search the callers.",
-    ]
-    .iter()
-    .enumerate()
-    {
-        assert!(
-            guard
-                .observe(&reply(
-                    text,
-                    vec![call("read", json!({"path": format!("file-{index}.rs")}))],
-                ))
-                .is_none(),
-            "announcing inspection while reading is not an unfulfilled promise"
-        );
-    }
-    for text in [
-        "I'll verify the change.",
-        "Next I will run the test suite.",
-        "Now I will check the build.",
-    ] {
-        assert!(
-            guard
-                .observe(&reply(text, vec![call("verify", json!({}))]))
-                .is_none(),
-            "announcing verification while invoking verify is not an unfulfilled promise"
-        );
-    }
-    // Promising inspection while only updating todo bookkeeping still triggers after 3 rounds.
-    for round in 1..=3 {
-        let notice = guard.observe(&reply(
-            "I'll inspect the source files next.",
-            vec![call("todo", json!({"op": "view"}))],
-        ));
-        assert_eq!(notice.is_some(), round == 3);
-    }
-}
-
-#[test]
 fn cosmetic_arguments_do_not_disguise_failures_but_payloads_do() {
     let mut guard = RepeatGuard::default();
     for n in 0..FAILURE_LIMIT {
@@ -294,38 +209,6 @@ fn failed_reads_warn_immediately_and_allow_corrected_calls() {
             .contains("Read recovery")
     );
     assert!(guard.observe(&malformed, false).is_none());
-}
-
-#[test]
-fn repeated_narration_warns_periodically_despite_different_calls_and_whitespace() {
-    let mut guard = NarrationGuard::default();
-    let text = "I can see the current version. Let me verify the current state and check the UI header integration.";
-    for n in 0..6 {
-        let text = if n % 2 == 0 {
-            text.to_owned()
-        } else {
-            text.replace(' ', "\n")
-        };
-        let r = reply(
-            &text,
-            vec![call("read", json!({"path":format!("source-{n}")}))],
-        );
-        assert_eq!(guard.observe(&r).is_some(), n % 3 == 2);
-    }
-    assert!(guard.observe(&reply(text, vec![])).is_none());
-    assert!(
-        guard
-            .observe(&reply("Checking.", vec![call("read", json!({}))]))
-            .is_none()
-    );
-    for n in 0..100 {
-        let r = reply(
-            &format!("{text} Unique explanation {n}."),
-            vec![call("read", json!({}))],
-        );
-        assert!(guard.observe(&r).is_none());
-    }
-    assert_eq!(guard.seen.len(), 32);
 }
 
 #[test]
@@ -1027,62 +910,29 @@ fn repeated_failed_edits_to_one_file_add_pressure_without_withholding_writes() {
 }
 
 #[test]
-fn probe_churn_compares_observed_evidence_not_just_code_shape() {
+fn opposite_verdicts_on_the_same_bytes_report_a_runtime_conflict_once() {
     use crate::runtime::{execution::ObservationKind, tool_output::ToolOutput};
     let mut guard = ProbeGuard::default();
-    let mut probe = |code: &str, stdout: &str, backend: &str, checks: serde_json::Value| {
-        let call = ToolCall {
-            id: "p".into(),
-            name: "eval".into(),
-            malformed_arguments: false,
-            arguments: json!({"code":code}),
-        };
-        let output =
-            ToolOutput::structured(json!({"backend":backend,"stdout":stdout,"checks":checks}))
-                .with_observation(ObservationKind::Wait, true);
-        guard.observe(&call, &output)
+    let mut cell = |runtime: &str, passed: bool, sha: &str| {
+        let output = ToolOutput::structured(json!({"backend":runtime,"checks":[{
+            "name":"integer precision","runtime":runtime,"passed":passed,
+            "source":{"path":"value.json","sha256":sha.repeat(64)}
+        }]}))
+        .with_observation(ObservationKind::Wait, true);
+        guard.observe(&call("eval", json!({"code":"check()"})), &output)
     };
-    // A repeated ordinary successful observation is not a discrepancy.
-    for _ in 0..6 {
-        assert!(probe("print(total)", "42", "python", json!([])).is_none());
-    }
-    for (index, code) in [
-        "console.log(valid(1))",
-        "console.debug( valid(1) );",
-        "console.log( valid(1) );",
-    ]
-    .iter()
-    .enumerate()
-    {
+    for (runtime, passed, sha, conflict) in [
+        ("quickjs", true, "a", false),
+        // Different bytes, then the same runtime changing its verdict: no contradiction.
+        ("python", false, "b", false),
+        ("python", true, "b", false),
+        ("node", false, "b", true),
+        ("python", true, "b", false),
+    ] {
         assert_eq!(
-            probe(code, "false", "node", json!([])).is_some(),
-            index == 2
+            cell(runtime, passed, sha).is_some(),
+            conflict,
+            "{runtime} {passed} {sha}"
         );
     }
-    for n in 0..10 {
-        assert!(probe(&format!("print({n})"), "false", "python", json!([])).is_none());
-    }
-    for n in 0..10 {
-        assert!(probe("decode(1)", &format!("mismatch: {n}"), "python", json!([])).is_none());
-    }
-    for (code, backend) in [
-        ("a(1)", "python"),
-        ("a(1)", "quickjs"),
-        ("b(1)", "quickjs"),
-        ("b(2)", "quickjs"),
-    ] {
-        for _ in 0..2 {
-            assert!(probe(code, "false", backend, json!([])).is_none());
-        }
-    }
-    let receipt = |runtime: &str, passed: bool, sha: &str| json!([{"name":"integer precision","runtime":runtime,"passed":passed,"source":{"path":"value.json","sha256":sha.repeat(64)}}]);
-    assert!(probe("b(2)", "false", "quickjs", receipt("quickjs", true, "a")).is_none());
-    assert!(probe("read()", "", "python", receipt("python", false, "b")).is_none());
-    assert!(
-        probe("parse()", "", "node", receipt("node", true, "b"))
-            .unwrap()
-            .contains("runtime_conflict")
-    );
-    assert!(probe("read()", "", "python", receipt("python", false, "b")).is_none());
-    guard.clear();
 }

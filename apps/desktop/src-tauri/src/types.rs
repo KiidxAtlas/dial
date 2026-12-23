@@ -13,7 +13,6 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -216,23 +215,11 @@ pub struct Full {
 
 /// A short fingerprint of an app's HTML.
 pub fn app_version(html: &str) -> String {
-    Sha256::digest(html.as_bytes())
-        .iter()
-        .take(8)
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    dial_core::sha256_hex(html.as_bytes())[..16].to_owned()
 }
 
 fn clip(text: &str, max: usize) -> String {
-    let text = text.trim();
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
+    dial_core::text::truncate_bytes(text.trim(), max).to_owned()
 }
 
 /// A field key: lowercase letters, digits and `_`, from a key or a label.
@@ -249,12 +236,12 @@ pub fn slug_key(text: &str) -> String {
     clip(out, 40)
 }
 
-fn valid_color(text: &str) -> bool {
+pub(crate) fn valid_color(text: &str) -> bool {
     let hex = text.strip_prefix('#').unwrap_or("");
     matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -1034,11 +1021,7 @@ impl Store {
 
     fn store_image(&self, id: &str, bytes: &[u8]) -> Result<String, String> {
         let ext = image_ext(bytes).ok_or("Not an image")?;
-        let hash: String = Sha256::digest(bytes)
-            .iter()
-            .take(16)
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let hash = &dial_core::sha256_hex(bytes)[..32];
         let name = format!("{hash}.{ext}");
         let target = self.dir(id)?.join("assets").join(&name);
         if !target.is_file() {

@@ -9,9 +9,6 @@ fn parses_text_field_and_drops_entries_without_http_urls() {
     .unwrap();
     assert_eq!(parsed.results.len(), 1);
     assert_eq!(parsed.results[0].snippet, "body");
-}
-
-#[test]
-fn missing_results_array_means_no_results() {
-    assert!(parse(&serde_json::json!({})).unwrap().results.is_empty());
+    let missing = parse(&serde_json::json!({})).unwrap();
+    assert!(missing.results.is_empty());
 }

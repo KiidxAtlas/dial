@@ -261,7 +261,7 @@ fn one_call_turn(batch: llm::fake::Script, answers: usize) -> (Vec<Value>, bool)
             connect(agent, &server.url);
             std::fs::write(agent.workspace.root().join("a.txt"), "alpha\n").unwrap();
             std::fs::create_dir_all(&agent.config.state_dir).unwrap();
-            let record = json!({"version":1,"measured_at":crate::learn::improve::now(),"binding":crate::reliability::binding(agent.config),"batch_passed":false,"passed":1,"total":2});
+            let record = json!({"version":1,"measured_at":crate::learn::control::now(),"binding":crate::reliability::binding(agent.config),"batch_passed":false,"passed":1,"total":2});
             std::fs::write(
                 agent.config.state_dir.join("reliability.json"),
                 serde_json::to_vec(&record).unwrap(),

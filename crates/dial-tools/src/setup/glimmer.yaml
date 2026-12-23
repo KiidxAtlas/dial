@@ -1,0 +1,53 @@
+# Glimmer 1.5 text exports adapted from meta-models/muse-inference v0.1.0rc5 models.yaml.
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+# Dial supplies a replacement snapshot with the original file digests.
+glimmer_1_5:
+  serving:
+    tokenizer: tokenizers/glimmer_1_5
+    worker: muse_glimmer_batching_worker
+    tool_parser: atem
+    reasoning_efforts: [low, medium, high, xhigh]
+  backends:
+    cuda:
+      platform: linux-x86_64
+      default_variant: cuda-int4-text
+      variants:
+        cuda-int4-text:
+          min_sm: 80
+          repo_id: &repo {repo}
+          revision: &revision {revision}
+          directory: cuda-int4-text
+          files: [model.pte, aoti_cuda_blob.ptd]
+          sha256:
+            model.pte: ed08db4ac7ee460aaee8f187d73c0cf0b214ba35ae7f7a36b3bfb120bbd5f4c0
+            aoti_cuda_blob.ptd: 3a2f3890a49d9062240aa53e4544e9b4e6de998a5f044cf112110b552e7ea9ed
+          dflash: true
+          dflash_n_draft: 15
+          context: 1048560
+        cuda-nvfp4-text:
+          prefer_from_sm: 120
+          min_sm: 120
+          max_sm: 120
+          repo_id: *repo
+          revision: *revision
+          directory: cuda-nvfp4-text
+          files: [model.pte, aoti_cuda_blob.ptd]
+          sha256:
+            model.pte: d4f4e28bd6d9fb2af4f9833a98489d20d4de9793b65d9cae4bbc7e44b1866c03
+            aoti_cuda_blob.ptd: e1d736d10002381dc382f8226f117350c63cd4cdd7332bd3474fe452a5fd89be
+          dflash: true
+          dflash_n_draft: 15
+          context: 876544
+    metal:
+      platform: darwin-arm64
+      default_variant: metal-int4-text
+      variants:
+        metal-int4-text:
+          repo_id: *repo
+          revision: *revision
+          directory: metal-int4-text
+          files: [model.pte]
+          sha256:
+            model.pte: 43fa4068d0709a7c430ebed4ed8ee642a3778fc69f6767c6a038d0581ac37a6c
+          dflash: true

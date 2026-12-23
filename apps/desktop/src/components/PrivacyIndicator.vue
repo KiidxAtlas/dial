@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { waitingForMic } from '../voiceSignal';
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { engine, showToast, capturePaused as paused } from '../bridge';
 import { engineCall } from '../engineTools';
 import { refreshReplay, replayStatus } from '../replay';
 import { readSettings } from '../roles';
+import { focusComposer } from '../ui';
 import type { OpenSnapshot } from '../types';
 import HearingGuidance from './HearingGuidance.vue';
 import Icon from './Icon.vue';
@@ -26,6 +27,18 @@ const wake = computed(() => voice.value.wakeWord && voice.value.listening
 const controlling = computed(() => props.snap.entries.some(entry => entry.kind === 'tool'
   && entry.state === 'running' && /^(desktop|computer)$/i.test(entry.label)));
 const active = computed(() => replay.value?.recording || voice.value.listening || waitingForMic(voice.value) || wake.value || controlling.value);
+/** Shown only while something captures, is paused or failed. The composer menu opens it otherwise. */
+const relevant = computed(() => active.value || !!pauseRequested.value || !!problem.value);
+function show() {
+  open.value = true;
+  void nextTick(() => trigger.value?.focus());
+}
+function dismiss() {
+  open.value = false;
+  if (relevant.value) trigger.value?.focus();
+  else focusComposer();
+}
+defineExpose({ show });
 const pauseRequested = computed(() => paused.value ?? replay.value?.capture_paused);
 const summary = computed(() => problem.value || (busy.value ? 'Changing capture…' : active.value ? 'Capture or computer use active'
   : pauseRequested.value ? 'Capture pause requested' : 'Capture privacy'));
@@ -94,7 +107,7 @@ async function changePause(next: boolean) {
 </script>
 
 <template>
-  <div ref="anchor" class="privacy" @keydown.esc.stop="open = false; trigger?.focus()">
+  <div v-show="relevant || open" ref="anchor" class="privacy" @keydown.esc.stop="dismiss">
     <button ref="trigger" type="button" class="privacy-trigger" :class="{ active, paused: pauseRequested, problem }"
       aria-label="Capture privacy" :aria-expanded="open" :title="summary" @click.stop="open = !open">
       <Icon name="privacy" :size="16" />
@@ -127,9 +140,14 @@ async function changePause(next: boolean) {
 .privacy-trigger { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-sm); color: var(--text-muted); }
 .privacy-trigger:hover, .privacy-trigger[aria-expanded=true] { background: var(--hover); color: var(--text); }
 .privacy-trigger.paused { color: var(--accent); }
-.privacy-trigger.active, .privacy-trigger.problem { color: var(--warning); background: rgb(255 204 82 / 14%); }
+.privacy-trigger.active, .privacy-trigger.problem { position: relative; color: var(--warning); }
+.privacy-trigger.active::after, .privacy-trigger.problem::after {
+  content: ""; position: absolute; top: 5px; right: 5px; width: 5px; height: 5px; border-radius: 50%;
+  background: var(--warning); box-shadow: 0 0 0 2px var(--glass, var(--surface));
+}
+.privacy-trigger.active:hover, .privacy-trigger.problem:hover { background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--warning); }
 .privacy-panel {
-  position: absolute; right: -72px; bottom: calc(100% + var(--pop-gap)); z-index: var(--z-popover);
+  position: absolute; right: -36px; bottom: calc(100% + var(--pop-gap)); z-index: var(--z-popover);
   width: min(352px, calc(100vw - 32px)); max-height: min(70vh, 540px); overflow-y: auto;
   border-radius: var(--radius-md); background: var(--raised); box-shadow: var(--shadow-pop);
   padding: 14px; color: var(--text); font-size: var(--text-sm); line-height: 1.45; white-space: normal;

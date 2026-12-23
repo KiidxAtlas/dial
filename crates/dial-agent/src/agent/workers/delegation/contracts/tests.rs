@@ -129,7 +129,7 @@ fn nested_and_batch_contracts_cannot_fall_back_to_ordinary_execution() {
 
 #[test]
 fn contracts_live_worker_checks_persist_and_reverify_without_relaunch() {
-    let server = crate::llm::fake::serve(vec![crate::llm::fake::Script::Sse(
+    let server = crate::llm::fake::serve_chat_with_optional_probes(vec![crate::llm::fake::Script::Sse(
         "data: {\"choices\":[{\"delta\":{\"content\":\"Inspected the candidate.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into(),
     )]);
     let overlay = format!(
@@ -231,7 +231,7 @@ paths = ["source.txt"]
 #[test]
 fn hook_refused_contract_launch_is_retryable_without_poisoning_other_contracts() {
     const REPLY: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"Inspected the candidate.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-    let server = crate::llm::fake::serve(vec![
+    let server = crate::llm::fake::serve_chat_with_optional_probes(vec![
         crate::llm::fake::Script::Sse(REPLY.into()),
         crate::llm::fake::Script::Sse(REPLY.into()),
     ]);

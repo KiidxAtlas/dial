@@ -96,7 +96,7 @@ impl PreparedMessage {
         if text > 0 {
             parts.push(format!(
                 "{text} text attachment(s) · ~{} text tokens",
-                bytes.div_ceil(4)
+                dial_core::text::estimate_tokens_from_bytes(bytes as u64)
             ));
         }
         if images > 0 {

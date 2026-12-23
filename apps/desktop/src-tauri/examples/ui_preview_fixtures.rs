@@ -14,6 +14,7 @@ fn main() {
         ("session", Preview::Session),
         ("empty", Preview::Empty),
         ("question", Preview::Question),
+        ("demo", Preview::Demo),
     ] {
         let model = preview::model(kind, root);
         let snapshot = Snapshot::new(&model, Some(&workspace), time::now());

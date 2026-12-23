@@ -38,7 +38,6 @@ pub(super) enum Claimed {
 #[derive(Clone, Copy)]
 pub(super) enum ClaimMode {
     Run,
-    Relocate,
     Rename,
 }
 
@@ -336,10 +335,11 @@ pub(super) fn read_bounded_line<R: BufRead>(
         if chunk.is_empty() {
             break;
         }
-        let (take, found) = match chunk.iter().position(|&b| b == b'\n') {
-            Some(i) => (i + 1, true),
-            None => (chunk.len(), false),
-        };
+        // Use the standard library's delimiter search on this chunk only, so even a
+        // newline-free journal cannot grow the line buffer beyond MAX_LINE.
+        let mut scan = chunk;
+        let take = scan.skip_until(b'\n')?;
+        let found = chunk[take - 1] == b'\n';
         if !oversized {
             let body = if found { take - 1 } else { take };
             if buf.len() + body > MAX_LINE {
@@ -405,11 +405,13 @@ pub(super) fn entry_json(e: &Entry, copied: bool) -> Value {
     v
 }
 
-fn parse_entry(v: &Value) -> Option<Entry> {
+/// Move large payloads out of the temporary JSON record. Leave `type` for recovery diagnostics.
+fn parse_entry(v: &mut Value) -> Option<Entry> {
     let id = v.get("id")?.as_str()?;
     if id.is_empty() || id.len() > 64 {
         return None;
     }
+    let id = id.to_owned();
     let parent = v.get("parent").and_then(Value::as_str).map(str::to_string);
     let ts = v
         .get("ts")
@@ -418,13 +420,13 @@ fn parse_entry(v: &Value) -> Option<Entry> {
         .to_string();
     let kind = match v.get("type")?.as_str()? {
         "runtime" => Kind::Runtime(Box::new(
-            serde_json::from_value(v.get("node")?.clone()).ok()?,
+            serde_json::from_value(v.get_mut("node")?.take()).ok()?,
         )),
         "message" => {
-            let m = v.get("message")?;
+            let m = v.get_mut("message")?;
             m.is_object().then_some(())?;
             m.get("role")?.as_str()?;
-            Kind::Message(m.clone())
+            Kind::Message(m.take())
         }
         "compaction" => Kind::Compaction {
             summary: v.get("summary")?.as_str()?.to_string(),
@@ -440,7 +442,7 @@ fn parse_entry(v: &Value) -> Option<Entry> {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned(),
-            data: v.get("data").cloned().unwrap_or(Value::Null),
+            data: v.get_mut("data").map(Value::take).unwrap_or(Value::Null),
         },
         "reset_boundary" => {
             // Even an invalid reset remains a visibility boundary. Never recover notebook
@@ -480,7 +482,7 @@ fn parse_entry(v: &Value) -> Option<Entry> {
         _ => return None,
     };
     Some(Entry {
-        id: id.to_string(),
+        id,
         parent,
         ts,
         kind,
@@ -502,7 +504,7 @@ pub(super) fn first_schema_header(mut reader: impl BufRead) -> io::Result<Option
             return Ok(Some(record));
         }
         migrate::upgrade_record(0, &mut record);
-        if parse_entry(&record).is_some() {
+        if parse_entry(&mut record).is_some() {
             break;
         }
     }
@@ -741,12 +743,6 @@ impl Session {
         let mut s =
             Self::load_snapshot(path, file.try_clone()?, !matches!(mode, ClaimMode::Rename))?;
         validate(&s, &file)?;
-        if matches!(mode, ClaimMode::Relocate) {
-            // A relocation owner needs the lease, not a writable runtime. Leave the source
-            // byte-for-byte intact when another precondition later refuses the move.
-            s.file = Some(Arc::new(file));
-            return Ok(s);
-        }
         // A torn final line that was not loaded is an append that never completed. Sealing it with
         // the next append's newline would turn it into a malformed interior line, reported as
         // corruption on every later load; the owner removes those bytes instead.
@@ -935,7 +931,7 @@ impl Session {
                 continue;
             }
             migrate::upgrade_record(schema, &mut v);
-            let Some(entry) = parse_entry(&v) else {
+            let Some(entry) = parse_entry(&mut v) else {
                 if let Some(kind) = v.get("type").and_then(Value::as_str)
                     && KNOWN_ENTRY_TYPES.contains(&kind)
                 {

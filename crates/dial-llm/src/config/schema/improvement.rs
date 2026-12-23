@@ -2,7 +2,6 @@
 use super::*;
 pub(super) static LEARNING: &[SettingDef] = &[
     field!(
-        "improve.enabled",
         improve.enabled,
         IM,
         "Automatic improvement",
@@ -11,7 +10,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "improve.background",
         improve.background,
         IM,
         "Automatic improvement",
@@ -20,7 +18,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "improve.learn_from_sessions",
         improve.learn_from_sessions,
         IM,
         "Automatic improvement",
@@ -29,163 +26,102 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "improve.interval_secs",
         improve.interval_secs,
         IM,
         "Automatic improvement",
         "Cycle interval (s)",
         "Minimum seconds between background cycles.",
-        Kind::Int {
-            min: 1,
-            max: 604_800,
-            step: 3600
-        },
+        numeric!(Int, 1..=604_800, step = 3600),
     ),
     field!(
-        "improve.min_new_turns",
         improve.min_new_turns,
         IM,
         "Automatic improvement",
         "New turns needed",
         "Recorded turns (or tool-call repairs) required since the last cycle.",
-        Kind::Int {
-            min: 1,
-            max: 10000,
-            step: 1
-        },
+        numeric!(Int, 1..=10000, step = 1),
     ),
     field!(
-        "improve.selfplay_tasks",
         improve.selfplay_tasks,
         IM,
         "Automatic improvement",
         "Self-play tasks",
         "Verified self-play tasks per cycle (training data and weakness signal).",
-        Kind::Int {
-            min: 0,
-            max: 1000,
-            step: 4
-        },
+        numeric!(Int, 0..=1000, step = 4),
     ),
     field!(
-        "improve.gate_primary_cases",
         improve.gate_primary_cases,
         IM,
         "Automatic improvement",
         "Gate primary cases",
         "Cases in the primary gate suite.",
-        Kind::Int {
-            min: 6,
-            max: 1000,
-            step: 2
-        },
+        numeric!(Int, 6..=1000, step = 2),
     ),
     field!(
-        "improve.gate_guard_cases",
         improve.gate_guard_cases,
         IM,
         "Automatic improvement",
         "Gate guard cases",
         "Cases in the regression guard suite.",
-        Kind::Int {
-            min: 4,
-            max: 1000,
-            step: 2
-        },
+        numeric!(Int, 4..=1000, step = 2),
     ),
     field!(
-        "improve.max_candidates",
         improve.max_candidates,
         IM,
         "Automatic improvement",
         "Candidates per cycle",
         "Candidate limit per improvement cycle; 0 evaluates all generated candidates. Statistical admission checks remain in force.",
-        Kind::Int {
-            min: 0,
-            max: 10,
-            step: 1
-        },
+        numeric!(Int, 0..=10, step = 1),
     ),
     field!(
-        "improve.alpha",
         improve.alpha,
         IM,
         "Automatic improvement",
         "Significance level",
         "One-sided exact sign-test level for the primary suite, in (0, 1].",
-        Kind::Float {
-            min: 0.001,
-            max: 1.0,
-            step: 0.01
-        },
+        numeric!(Float, 0.001..=1.0, step = 0.01),
     ),
     field!(
-        "improve.min_net_wins",
         improve.min_net_wins,
         IM,
         "Automatic improvement",
         "Minimum net wins",
         "Net wins on the primary suite needed in addition to significance. Must not exceed the primary case count.",
-        Kind::Int {
-            min: 0,
-            max: 1000,
-            step: 1
-        },
+        numeric!(Int, 0..=1000, step = 1),
     ),
     field!(
-        "improve.drift_tolerance",
         improve.drift_tolerance,
         IM,
         "Automatic improvement",
         "Drift tolerance (pts)",
         "Percentage points a version may lose against the first version on the frozen anchor suite (0 to 3).",
-        Kind::Float {
-            min: 0.0,
-            max: 3.0,
-            step: 0.5
-        },
+        numeric!(Float, 0.0..=3.0, step = 0.5),
     ),
     field!(
-        "improve.lora_min_examples",
         improve.lora_min_examples,
         IM,
         "Automatic improvement",
         "LoRA minimum examples",
         "Verified training examples needed before a LoRA candidate is attempted.",
-        Kind::Int {
-            min: 1,
-            max: 100_000,
-            step: 4
-        },
+        numeric!(Int, 1..=100_000, step = 4),
     ),
     field!(
-        "improve.monitor_drop",
         improve.monitor_drop,
         IM,
         "Automatic improvement",
         "Observed matched drop (pts)",
         "Warn when the lower confidence bound on the net share of matched prompts that got worse exceeds this many points. Observational only; does not authorize automatic rollback.",
-        Kind::Float {
-            min: 1.0,
-            max: 100.0,
-            step: 1.0
-        },
+        numeric!(Float, 1.0..=100.0, step = 1.0),
     ),
     field!(
-        "improve.monitor_min_turns",
         improve.monitor_min_turns,
         IM,
         "Automatic improvement",
         "Minimum matched prompts",
         "Distinct same-source prompts scored for both versions before a live diagnostic (at least 2). Unpaired turns do not count.",
-        Kind::Int {
-            min: 2,
-            max: 100_000,
-            step: 1
-        },
+        numeric!(Int, 2..=100_000, step = 1),
     ),
     field!(
-        "training.learn_from",
         training.learn_from,
         IM,
         "Learn from other models",
@@ -194,7 +130,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::StringList,
     ),
     field!(
-        "training.learn_from_all_verified",
         training.learn_from_all_verified,
         IM,
         "Learn from other models",
@@ -203,20 +138,14 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "training.learn_from_max_percent",
         training.learn_from_max_percent,
         IM,
         "Learn from other models",
         "Learned share (%)",
         "Largest share of each training batch that may come from other models. Other models' records are admitted only alongside this model's own records.",
-        Kind::Int {
-            min: 0,
-            max: 50,
-            step: 5
-        },
+        numeric!(Int, 0..=50, step = 5),
     ),
     field!(
-        "training.enabled",
         training.enabled,
         IM,
         "Training",
@@ -225,85 +154,54 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "training.interval_secs",
         training.interval_secs,
         IM,
         "Training",
         "Interval (s)",
         "Minimum seconds between training runs.",
-        Kind::Int {
-            min: 1,
-            max: 31_536_000,
-            step: 3600
-        },
+        numeric!(Int, 1..=31_536_000, step = 3600),
     ),
     field!(
-        "training.iters",
         training.iters,
         IM,
         "Training",
         "Iterations",
         "Training iterations per run.",
-        Kind::Int {
-            min: 1,
-            max: 10000,
-            step: 10
-        },
+        numeric!(Int, 1..=10000, step = 10),
     ),
     field!(
-        "training.batch_size",
         training.batch_size,
         IM,
         "Training",
         "Batch size",
         "Examples per optimizer step.",
-        Kind::Int {
-            min: 1,
-            max: 16,
-            step: 1
-        },
+        numeric!(Int, 1..=16, step = 1),
     ),
     field!(
-        "training.num_layers",
         training.num_layers,
         IM,
         "Training",
         "LoRA layers",
         "Transformer layers that receive LoRA adapters.",
-        Kind::Int {
-            min: 1,
-            max: 256,
-            step: 1
-        },
+        numeric!(Int, 1..=256, step = 1),
     ),
     field!(
-        "training.rank",
         training.rank,
         IM,
         "Training",
         "LoRA rank",
         "Rank of the LoRA adapters.",
-        Kind::Int {
-            min: 1,
-            max: 128,
-            step: 1
-        },
+        numeric!(Int, 1..=128, step = 1),
     ),
     field!(
-        "training.max_seq_length",
         training.max_seq_length,
         IM,
         "Training",
         "Max sequence length",
         "Longest training sequence in tokens.",
-        Kind::Int {
-            min: 32,
-            max: 8192,
-            step: 256
-        },
+        numeric!(Int, 32..=8192, step = 256),
     ),
     field!(
-        "assistance.enabled",
         assistance.enabled,
         IM,
         "Local model assistance",
@@ -312,7 +210,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "assistance.compact_tools",
         assistance.compact_tools,
         IM,
         "Local model assistance",
@@ -321,20 +218,22 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "assistance.initial_tool_limit",
+        assistance.coding_core,
+        IM,
+        "Local model assistance",
+        "Smaller coding offer",
+        "Start compact sessions with coding tools and discovery. Load specialists on demand.",
+        Kind::Bool,
+    ),
+    field!(
         assistance.initial_tool_limit,
         IM,
         "Local model assistance",
         "Initial tool budget",
         "Initial core count limit; 0 removes the count limit, not the schema byte ceiling. Discovery controls and explicitly loaded tools remain available.",
-        Kind::Int {
-            min: 0,
-            max: 64,
-            step: 1
-        },
+        numeric!(Int, 0..=64, step = 1),
     ),
     field!(
-        "assistance.lean_local",
         assistance.lean_local,
         IM,
         "Local model assistance",
@@ -343,7 +242,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::AutoBool,
     ),
     field!(
-        "assistance.local.enabled",
         assistance.local.enabled,
         IM,
         "Local model assistance",
@@ -352,20 +250,14 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "assistance.local.small_window",
         assistance.local.small_window,
         IM,
         "Local model assistance",
         "Small tier window",
         "Planned context window in tokens at or below which a lean local model gets the small tier: a fixed minimal tool set, with other tools loaded on demand. 0 disables the small tier; otherwise use 1024 or more.",
-        Kind::Int {
-            min: 0,
-            max: 1048576,
-            step: 1024
-        },
+        numeric!(Int, 0..=1048576, step = 1024),
     ),
     field!(
-        "assistance.local.edit_mode",
         assistance.local.edit_mode,
         IM,
         "Local model assistance",
@@ -374,7 +266,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Enum(LOCAL_EDIT_MODE),
     ),
     field!(
-        "assistance.local.sampling",
         assistance.local.sampling,
         IM,
         "Local model assistance",
@@ -386,20 +277,14 @@ pub(super) static LEARNING: &[SettingDef] = &[
         ]),
     ),
     field!(
-        "assistance.local.escalate_after",
         assistance.local.escalate_after,
         IM,
         "Local model assistance",
         "Escalate after failures",
         "Consecutive failing rounds on a local model (malformed tool calls or failed edits) before the session steps up: first the minimal tool set and lean prompt, then the replace edit grammar. The reached step is remembered per model. 0 disables escalation.",
-        Kind::Int {
-            min: 0,
-            max: 10,
-            step: 1
-        },
+        numeric!(Int, 0..=10, step = 1),
     ),
     field!(
-        "assistance.local.thinking",
         assistance.local.thinking,
         IM,
         "Local model assistance",
@@ -408,20 +293,14 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Enum(LOCAL_THINKING),
     ),
     field!(
-        "assistance.local.keep_loaded_secs",
         assistance.local.keep_loaded_secs,
         IM,
         "Local model assistance",
         "Keep loaded seconds",
         "Ask the local server to keep the model loaded this long after each request (Ollama keep_alive, LM Studio ttl). Dial also unloads a model it loaded itself at session end on Ollama. 0 leaves the server default. An explicit model-profile keep_alive wins.",
-        Kind::Int {
-            min: 0,
-            max: 86400,
-            step: 60
-        },
+        numeric!(Int, 0..=86400, step = 60),
     ),
     field!(
-        "assistance.local.prompt_cache",
         assistance.local.prompt_cache,
         IM,
         "Local model assistance",
@@ -430,7 +309,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "assistance.local.side_models",
         assistance.local.side_models,
         IM,
         "Local model assistance",
@@ -439,7 +317,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Enum(LOCAL_SIDE_MODELS),
     ),
     field!(
-        "assistance.local.context_advice",
         assistance.local.context_advice,
         IM,
         "Local model assistance",
@@ -448,7 +325,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "assistance.local.loop_penalty",
         assistance.local.loop_penalty,
         IM,
         "Local model assistance",
@@ -457,7 +333,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "assistance.local.suggestions",
         assistance.local.suggestions,
         IM,
         "Local model assistance",
@@ -466,7 +341,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "weights.model",
         weights.model,
         IM,
         "Weights",
@@ -475,7 +349,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Text,
     ),
     field!(
-        "weights.knowledge",
         weights.knowledge,
         IM,
         "Weights",
@@ -484,16 +357,14 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "assistance.tool_grammar",
         assistance.tool_grammar,
         IM,
         "Local model assistance",
         "Constrained tool calls",
-        "Local MLX models only: constrain tool-call output to advertised schemas when the tokenizer supports it.",
+        "Constrain supported MLX tool calls and request strict tool schemas on local Chat Completions endpoints that advertise support.",
         Kind::Bool,
     ),
     field!(
-        "assistance.constrained_repair",
         assistance.constrained_repair,
         IM,
         "Local model assistance",
@@ -502,7 +373,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "assistance.repair_hints",
         assistance.repair_hints,
         IM,
         "Local model assistance",
@@ -511,20 +381,14 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "assistance.context_max_bytes",
         assistance.context_max_bytes,
         IM,
         "Local model assistance",
         "Experience context budget",
         "Maximum bytes of recalled recipes and failure conditions; 0 means unlimited.",
-        Kind::Int {
-            min: 0,
-            max: 8192,
-            step: 512
-        },
+        numeric!(Int, 0..=8192, step = 512),
     ),
     field!(
-        "assistance.teacher_enabled",
         assistance.teacher_enabled,
         IM,
         "Local model assistance",
@@ -533,20 +397,14 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "assistance.teacher_timeout_secs",
         assistance.teacher_timeout_secs,
         IM,
         "Local model assistance",
         "Teacher time budget",
         "Optional teacher call deadline; 0 means unlimited. Queued coding cancels it.",
-        Kind::Int {
-            min: 0,
-            max: 30,
-            step: 1
-        },
+        numeric!(Int, 0..=30, step = 1),
     ),
     field!(
-        "reliability.enabled",
         reliability.enabled,
         IM,
         "Tool reliability",
@@ -555,20 +413,14 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "reliability.auto_continue_rounds",
         reliability.auto_continue_rounds,
         IM,
         "Tool reliability",
         "Auto-continue rounds",
         "When a progress guard would end the turn (repeated observations, a tool failing in a row, stalled todo updates), resume the model with a continue notice this many times per turn before asking you for direction. 0 asks immediately.",
-        Kind::Int {
-            min: 0,
-            max: 10,
-            step: 1
-        },
+        numeric!(Int, 0..=10, step = 1),
     ),
     field!(
-        "reliability.edit_churn_guard",
         reliability.edit_churn_guard,
         IM,
         "Tool reliability",
@@ -577,7 +429,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "reliability.measured_interfaces",
         reliability.measured_interfaces,
         IM,
         "Tool reliability",
@@ -586,7 +437,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "reliability.examples",
         reliability.examples,
         IM,
         "Tool reliability",
@@ -595,20 +445,14 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "reliability.max_contract_failures",
         reliability.max_contract_failures,
         IM,
         "Tool reliability",
         "Consecutive failed rounds",
         "Stop after this many consecutive malformed tool rounds without useful recovery.",
-        Kind::Int {
-            min: 1,
-            max: 8,
-            step: 1
-        },
+        numeric!(Int, 1..=8, step = 1),
     ),
     field!(
-        "escalation.enabled",
         escalation.enabled,
         IM,
         "Escalation",
@@ -617,7 +461,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "escalation.allow_remote",
         escalation.allow_remote,
         IM,
         "Escalation",
@@ -626,33 +469,22 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "escalation.auto_after_failed_rounds",
         escalation.auto_after_failed_rounds,
         IM,
         "Escalation",
         "Failed rounds before escalation",
         "After this many consecutive failed tool rounds on one turn, ask the coach role once for unverified advice. Requires [escalation].enabled and an assigned coach role; 0 disables.",
-        Kind::Int {
-            min: 0,
-            max: 8,
-            step: 1
-        },
+        numeric!(Int, 0..=8, step = 1),
     ),
     field!(
-        "escalation.max_auto_per_turn",
         escalation.max_auto_per_turn,
         IM,
         "Escalation",
         "Automatic escalations per turn",
         "Maximum automatic consultations of the coach role in one turn. Each attempt counts, including one refused by the remote-disclosure gate.",
-        Kind::Int {
-            min: 0,
-            max: 8,
-            step: 1
-        },
+        numeric!(Int, 0..=8, step = 1),
     ),
     field!(
-        "steering.automatic",
         steering.automatic,
         IM,
         "Activation steering",
@@ -661,7 +493,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "steering.enabled",
         steering.enabled,
         IM,
         "Activation steering",
@@ -670,7 +501,6 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "steering.vector",
         steering.vector,
         IM,
         "Activation steering",
@@ -679,20 +509,14 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Text,
     ),
     field!(
-        "steering.strength",
         steering.strength,
         IM,
         "Activation steering",
         "Strength",
         "Zero disables steering. Changing strength requires evaluation again.",
-        Kind::Float {
-            min: 0.0,
-            max: 2.0,
-            step: 0.1
-        },
+        numeric!(Float, 0.0..=2.0, step = 0.1),
     ),
     field!(
-        "local_runtime.draft_model",
         local_runtime.draft_model,
         IM,
         "Local runtime",
@@ -701,62 +525,41 @@ pub(super) static LEARNING: &[SettingDef] = &[
         Kind::Text,
     ),
     field!(
-        "local_runtime.num_draft_tokens",
         local_runtime.num_draft_tokens,
         IM,
         "Local runtime",
         "Draft tokens per step",
         "Tokens the draft model proposes per step. Auto uses the mlx-lm default. Applies only with a draft model.",
-        Kind::AutoInt {
-            min: 1,
-            max: 16,
-            step: 1
-        },
+        numeric!(AutoInt, 1..=16, step = 1),
     ),
     field!(
-        "local_runtime.kv_bits",
         local_runtime.kv_bits,
         IM,
         "Local runtime",
         "KV-cache quantization bits",
         "Quantize the KV cache to 2, 3, 4, 6 or 8 bits to save memory on long contexts. Auto keeps the cache unquantized. Quantized caches disable request batching. 8 is the safe choice: 4-bit produced corrupt output on long prompts in testing (Qwen2.5-7B, mlx-lm 0.32); measure lower values with `dial benchmark` first.",
-        Kind::AutoInt {
-            min: 2,
-            max: 8,
-            step: 1
-        },
+        numeric!(AutoInt, 2..=8, step = 1),
     ),
     field!(
-        "local_runtime.kv_group_size",
         local_runtime.kv_group_size,
         IM,
         "Local runtime",
         "KV-cache group size",
         "Quantization group size for the KV cache: 32, 64 or 128. Requires KV-cache quantization bits.",
-        Kind::AutoInt {
-            min: 32,
-            max: 128,
-            step: 32
-        },
+        numeric!(AutoInt, 32..=128, step = 32),
     ),
     field!(
-        "local_runtime.quantized_kv_start",
         local_runtime.quantized_kv_start,
         IM,
         "Local runtime",
         "Quantize KV after tokens",
         "Token position where KV-cache quantization starts (mlx-lm default 5000). Requires KV-cache quantization bits.",
-        Kind::AutoInt {
-            min: 0,
-            max: 1_000_000,
-            step: 1000
-        },
+        numeric!(AutoInt, 0..=1_000_000, step = 1000),
     ),
 ];
 
 pub(super) static ASSISTANCE: &[SettingDef] = &[
     field!(
-        "assistance.syntax_guard",
         assistance.syntax_guard,
         TO,
         "Verification",
@@ -765,7 +568,6 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "assistance.selective_verification",
         assistance.selective_verification,
         TO,
         "Verification",
@@ -774,7 +576,6 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "adaptive.enabled",
         adaptive.enabled,
         MO,
         "Adaptive policy",
@@ -783,7 +584,6 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "adaptive.sampling",
         adaptive.sampling,
         MO,
         "Adaptive policy",
@@ -792,7 +592,6 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "adaptive.pin_sampling",
         adaptive.pin_sampling,
         MO,
         "Adaptive policy",
@@ -801,7 +600,6 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "adaptive.reasoning",
         adaptive.reasoning,
         MO,
         "Adaptive policy",
@@ -810,7 +608,6 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "adaptive.output_limits",
         adaptive.output_limits,
         MO,
         "Adaptive policy",
@@ -819,7 +616,6 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "adaptive.phase",
         adaptive.phase,
         MO,
         "Adaptive policy",
@@ -836,124 +632,78 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         ]),
     ),
     field!(
-        "adaptive.investigation_temperature",
         adaptive.investigation_temperature,
         MO,
         "Adaptive policy",
         "Investigation temperature",
         "Experimental preset; explicit model profile temperature takes precedence.",
-        Kind::Float {
-            min: 0.0,
-            max: 2.0,
-            step: 0.05
-        },
+        numeric!(Float, 0.0..=2.0, step = 0.05),
     ),
     field!(
-        "adaptive.editing_temperature",
         adaptive.editing_temperature,
         MO,
         "Adaptive policy",
         "Editing temperature",
         "Experimental preset; explicit model profile temperature takes precedence.",
-        Kind::Float {
-            min: 0.0,
-            max: 2.0,
-            step: 0.05
-        },
+        numeric!(Float, 0.0..=2.0, step = 0.05),
     ),
     field!(
-        "adaptive.verification_temperature",
         adaptive.verification_temperature,
         MO,
         "Adaptive policy",
         "Verification temperature",
         "Experimental preset; explicit model profile temperature takes precedence.",
-        Kind::Float {
-            min: 0.0,
-            max: 2.0,
-            step: 0.05
-        },
+        numeric!(Float, 0.0..=2.0, step = 0.05),
     ),
     field!(
-        "adaptive.recovery_temperature",
         adaptive.recovery_temperature,
         MO,
         "Adaptive policy",
         "Recovery temperature",
         "Experimental preset; explicit model profile temperature takes precedence.",
-        Kind::Float {
-            min: 0.0,
-            max: 2.0,
-            step: 0.05
-        },
+        numeric!(Float, 0.0..=2.0, step = 0.05),
     ),
     field!(
-        "adaptive.exploration_temperature",
         adaptive.exploration_temperature,
         MO,
         "Adaptive policy",
         "Exploration temperature",
         "Experimental preset; explicit model profile temperature takes precedence.",
-        Kind::Float {
-            min: 0.0,
-            max: 2.0,
-            step: 0.05
-        },
+        numeric!(Float, 0.0..=2.0, step = 0.05),
     ),
     field!(
-        "adaptive.investigation_tokens",
         adaptive.investigation_tokens,
         MO,
         "Adaptive policy",
         "Investigation output budget",
         "Upper phase budget; model limits, explicit profile overrides and length recovery take precedence.",
-        Kind::Int {
-            min: 256,
-            max: 32768,
-            step: 256
-        },
+        numeric!(Int, 256..=32768, step = 256),
     ),
     field!(
-        "adaptive.verification_tokens",
         adaptive.verification_tokens,
         MO,
         "Adaptive policy",
         "Verification output budget",
         "Upper phase budget; model limits, explicit profile overrides and length recovery take precedence.",
-        Kind::Int {
-            min: 256,
-            max: 32768,
-            step: 256
-        },
+        numeric!(Int, 256..=32768, step = 256),
     ),
     field!(
-        "adaptive.recovery_tokens",
         adaptive.recovery_tokens,
         MO,
         "Adaptive policy",
         "Recovery output budget",
         "Upper phase budget; model limits, explicit profile overrides and length recovery take precedence.",
-        Kind::Int {
-            min: 256,
-            max: 32768,
-            step: 256
-        },
+        numeric!(Int, 256..=32768, step = 256),
     ),
     field!(
-        "adaptive.exploration_tokens",
         adaptive.exploration_tokens,
         MO,
         "Adaptive policy",
         "Exploration output budget",
         "Upper phase budget; model limits, explicit profile overrides and length recovery take precedence.",
-        Kind::Int {
-            min: 256,
-            max: 32768,
-            step: 256
-        },
+        numeric!(Int, 256..=32768, step = 256),
     ),
     field!(
-        "improve.distill",
         improve.distill,
         IM,
         "Automatic improvement",
@@ -962,20 +712,14 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "improve.distill_tasks",
         improve.distill_tasks,
         IM,
         "Automatic improvement",
         "Teacher tasks per cycle",
         "Teacher self-play tasks per cycle when teacher distillation is on.",
-        Kind::Int {
-            min: 1,
-            max: 64,
-            step: 1
-        },
+        numeric!(Int, 1..=64, step = 1),
     ),
     field!(
-        "training.retain_session_requests",
         training.retain_session_requests,
         IM,
         "Training",
@@ -984,7 +728,6 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "improve.gate_mode",
         improve.gate_mode,
         IM,
         "Automatic improvement",
@@ -997,7 +740,6 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         ]),
     ),
     field!(
-        "training.backend",
         training.backend,
         IM,
         "Training",
@@ -1010,7 +752,6 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         ]),
     ),
     field!(
-        "training.fine_tune_type",
         training.fine_tune_type,
         IM,
         "Training",
@@ -1019,7 +760,6 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         Kind::Enum(&[("lora", "LoRA"), ("dora", "DoRA")]),
     ),
     field!(
-        "training.target_modules",
         training.target_modules,
         IM,
         "Training",
@@ -1028,59 +768,38 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         Kind::Text,
     ),
     field!(
-        "training.grad_accumulation_steps",
         training.grad_accumulation_steps,
         IM,
         "Training",
         "Gradient accumulation",
         "Micro-batches accumulated before each optimizer step (effective batch = batch_size * grad_accumulation_steps).",
-        Kind::Int {
-            min: 1,
-            max: 64,
-            step: 1
-        },
+        numeric!(Int, 1..=64, step = 1),
     ),
     field!(
-        "training.scale",
         training.scale,
         IM,
         "Training",
         "LoRA scale",
         "Adapter update scaling factor (mlx-lm default 20.0).",
-        Kind::Float {
-            min: 0.1,
-            max: 128.0,
-            step: 1.0
-        },
+        numeric!(Float, 0.1..=128.0, step = 1.0),
     ),
     field!(
-        "training.dropout",
         training.dropout,
         IM,
         "Training",
         "LoRA dropout",
         "Dropout probability applied to LoRA inputs (0.0 to 0.5).",
-        Kind::Float {
-            min: 0.0,
-            max: 0.5,
-            step: 0.05
-        },
+        numeric!(Float, 0.0..=0.5, step = 0.05),
     ),
     field!(
-        "training.learning_rate",
         training.learning_rate,
         IM,
         "Training",
         "Learning rate",
         "Peak optimizer learning rate (1e-6 to 1e-2).",
-        Kind::Float {
-            min: 0.000001,
-            max: 0.01,
-            step: 0.00005
-        },
+        numeric!(Float, 0.000001..=0.01, step = 0.00005),
     ),
     field!(
-        "training.lr_schedule",
         training.lr_schedule,
         IM,
         "Training",
@@ -1089,20 +808,14 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         Kind::Enum(&[("cosine", "Cosine with warmup"), ("constant", "Constant")]),
     ),
     field!(
-        "training.warmup_ratio",
         training.warmup_ratio,
         IM,
         "Training",
         "Warmup ratio",
         "Fraction of training iterations spent linearly warming up the learning rate.",
-        Kind::Float {
-            min: 0.0,
-            max: 0.5,
-            step: 0.05
-        },
+        numeric!(Float, 0.0..=0.5, step = 0.05),
     ),
     field!(
-        "training.optimizer",
         training.optimizer,
         IM,
         "Training",
@@ -1111,20 +824,14 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         Kind::Enum(&[("adamw", "AdamW"), ("adam", "Adam")]),
     ),
     field!(
-        "training.weight_decay",
         training.weight_decay,
         IM,
         "Training",
         "Weight decay",
         "Decoupled weight decay coefficient for AdamW.",
-        Kind::Float {
-            min: 0.0,
-            max: 1.0,
-            step: 0.01
-        },
+        numeric!(Float, 0.0..=1.0, step = 0.01),
     ),
     field!(
-        "training.grad_checkpoint",
         training.grad_checkpoint,
         IM,
         "Training",
@@ -1133,56 +840,36 @@ pub(super) static ASSISTANCE: &[SettingDef] = &[
         Kind::Bool,
     ),
     field!(
-        "training.checkpoint_every",
         training.checkpoint_every,
         IM,
         "Training",
         "Checkpoint interval",
         "Iterations between periodic resumable checkpoints (pause requests always checkpoint immediately).",
-        Kind::Int {
-            min: 1,
-            max: 1000,
-            step: 1
-        },
+        numeric!(Int, 1..=1000, step = 1),
     ),
     field!(
-        "training.max_train_examples",
         training.max_train_examples,
         IM,
         "Training",
         "Max train examples",
         "Maximum fresh training examples per run (0 = unlimited).",
-        Kind::Int {
-            min: 0,
-            max: 10000,
-            step: 32
-        },
+        numeric!(Int, 0..=10000, step = 32),
     ),
     field!(
-        "training.max_replay_examples",
         training.max_replay_examples,
         IM,
         "Training",
         "Max replay examples",
         "Maximum historical replay examples mixed into incremental runs.",
-        Kind::Int {
-            min: 0,
-            max: 2000,
-            step: 16
-        },
+        numeric!(Int, 0..=2000, step = 16),
     ),
     field!(
-        "training.max_valid_examples",
         training.max_valid_examples,
         IM,
         "Training",
         "Max validation examples",
         "Maximum validation examples scored during training and pre-screening.",
-        Kind::Int {
-            min: 1,
-            max: 2000,
-            step: 16
-        },
+        numeric!(Int, 1..=2000, step = 16),
     ),
 ];
 

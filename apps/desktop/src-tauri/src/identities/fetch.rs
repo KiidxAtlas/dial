@@ -40,9 +40,7 @@ pub fn normalize_url(raw: &str) -> Result<String, String> {
 /// Download a page and extract clean readable text so an Identity can internalize its content.
 pub fn fetch_url(url: &str) -> Result<FetchedPage, String> {
     let url = normalize_url(url)?;
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    }
+    dial_core::install_tls_provider();
     let client = Client::builder()
         .timeout(FETCH_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(5))
@@ -482,12 +480,5 @@ fn decode_entities(text: &str) -> String {
 }
 
 fn clip_utf8(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
+    dial_core::text::truncate_bytes(text, max).to_owned()
 }

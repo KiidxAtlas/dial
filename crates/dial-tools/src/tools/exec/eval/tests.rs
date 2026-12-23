@@ -12,7 +12,7 @@ fn context<'a>(workspace: &'a crate::tools::Workspace, config: &'a Config) -> To
 fn settled(outcome: CellOutcome) -> Value {
     match outcome {
         CellOutcome::Value(value) => value,
-        CellOutcome::Moved(job) => panic!("cell unexpectedly moved to background job {job}"),
+        CellOutcome::Moved(job, _) => panic!("cell unexpectedly moved to background job {job}"),
     }
 }
 
@@ -315,13 +315,118 @@ fn python_languages(workspace: &std::path::Path, config: &Config) -> Vec<&'stati
 }
 
 #[test]
-fn eval_schema_prefers_explicit_python_and_keeps_javascript_available() {
-    let config = Config::default();
-    let schema = EvalTool::new(config.eval, config.kernel).schema();
-    let description = schema["function"]["description"].as_str().unwrap();
-    assert!(description.contains("Prefer Python 3.8+ (language=py) when available"));
-    assert!(description.contains("JavaScript (language=js)"));
-    assert!(description.contains("Reuse variables and results"));
+fn eval_schema_and_launchers_show_only_selected_languages() {
+    let dir = tempfile::tempdir().unwrap();
+    for (mode, py, js) in [
+        (EvalLanguage::Python, true, false),
+        (EvalLanguage::JavaScript, false, true),
+        (EvalLanguage::Both, true, true),
+    ] {
+        let mut config = Config::default();
+        config.eval.default_language = mode;
+        let guidance = runtime_guidance(dir.path(), &config);
+        let schema = EvalTool::new(config.eval, config.kernel).schema();
+        let text = schema.to_string();
+        for (name, helper, selected) in [
+            ("Python", "expected_sha256", py),
+            ("JavaScript", "expectedSha256", js),
+        ] {
+            assert_eq!(guidance.contains(name), selected, "{guidance}");
+            assert_eq!(text.contains(name), selected, "{text}");
+            assert_eq!(text.contains(helper), selected, "{text}");
+        }
+        assert_eq!(text.contains("synchronous"), py);
+        assert_eq!(text.contains("Embedded JS"), js);
+        assert!(text.contains("Reuse variables and results"));
+    }
+}
+
+#[test]
+fn eval_default_selects_namespace_and_explicit_language_wins() {
+    use crate::config::tools::eval::EvalLanguage;
+    use crate::runtime::execution::EvalNamespace;
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    for (setting, expected, other, label) in [
+        (
+            EvalLanguage::Python,
+            EvalNamespace::Python,
+            "js",
+            "Default: Python",
+        ),
+        (
+            EvalLanguage::JavaScript,
+            EvalNamespace::JavaScript,
+            "py",
+            "Default: JavaScript",
+        ),
+    ] {
+        let mut config = Config::default();
+        config.eval.default_language = setting;
+        let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
+        let ctx = context(&workspace, &config);
+        assert!(
+            tool.schema()["function"]["description"]
+                .as_str()
+                .unwrap()
+                .contains(label)
+        );
+        let reset = tool.call(&ctx, &json!({"action":"reset"}));
+        assert_eq!(
+            reset.execution.namespace_reset,
+            Some(expected),
+            "{}",
+            reset.text
+        );
+        let explicit = tool.call(&ctx, &json!({"action":"reset","language":other}));
+        let other_namespace = if other == "js" {
+            EvalNamespace::JavaScript
+        } else {
+            EvalNamespace::Python
+        };
+        assert_eq!(explicit.execution.namespace_reset, Some(other_namespace));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn eval_omitted_language_executes_real_python_or_configured_javascript() {
+    let dir = tempfile::tempdir().unwrap();
+    // The dev policy permits loading Xcode's Python framework outside system paths.
+    let workspace =
+        Workspace::new(dir.path())
+            .unwrap()
+            .with_policy(crate::tools::exec::sandbox::Policy::Dev {
+                deny_read: Vec::new(),
+                extra_write: Vec::new(),
+                allow_network: false,
+                serial_ports: false,
+            });
+    let mut config = Config::default();
+    for (setting, code, expected) in [
+        (
+            config.eval.default_language,
+            "import re\nprint(re.findall(r'(x)', 'xx'))",
+            "['x', 'x']",
+        ),
+        (
+            crate::config::tools::eval::EvalLanguage::JavaScript,
+            "console.log(typeof 42)",
+            "number",
+        ),
+    ] {
+        config.eval.default_language = setting;
+        let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
+        let out = tool.call(
+            &context(&workspace, &config),
+            &json!({"code":code,"background":false}),
+        );
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(
+            out.data.unwrap()["stdout"].as_str().unwrap().trim(),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -349,18 +454,16 @@ fn control_operations_do_not_start_an_interpreter() {
 }
 
 #[test]
-fn eval_refuses_missing_or_mismatched_language_before_execution() {
+fn eval_refuses_invalid_or_mismatched_language_before_execution() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = Workspace::new(dir.path()).unwrap();
-    let config = Config::default();
+    let mut config = Config::default();
+    config.eval.default_language = EvalLanguage::Both;
     let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
     for (args, hint) in [
-        (json!({"code":"1 + 1"}), "language"),
+        (json!({"code":"const x = 1"}), "language=js"),
         (json!({"language":null,"code":"1"}), "language"),
-        (
-            json!({"code":"import pathlib,json,collections"}),
-            "language=py",
-        ),
+        (json!({"language":123,"code":"1"}), "language"),
         (
             json!({"language":"js","code":"import pathlib,json,collections"}),
             "language=py",
@@ -408,14 +511,14 @@ fn eval_allows_shared_syntax_and_embedded_source() {
         "const s = `\nimport pathlib\n`",
         "import x from 'pkg'",
     ] {
-        assert_eq!(validate_cell_language(Some("js"), code), Ok(()), "{code}");
+        assert_eq!(validate_cell_language("js", code), Ok(()), "{code}");
     }
     for code in [
         "import pathlib,json,collections",
         "s = '''\nconst x = 1\n'''",
         "let = 1",
     ] {
-        assert_eq!(validate_cell_language(Some("py"), code), Ok(()), "{code}");
+        assert_eq!(validate_cell_language("py", code), Ok(()), "{code}");
     }
 }
 
@@ -449,6 +552,7 @@ fn a_missing_python_points_to_javascript_only_when_it_resolves() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = crate::tools::Workspace::new(dir.path()).unwrap();
     let mut config = Config::default();
+    config.eval.default_language = EvalLanguage::Both;
     config.kernel.python = "/missing-dial-test-python".into();
     for node in [config.eval.node.clone(), "/missing-dial-test-node".into()] {
         config.eval.node = node;
@@ -485,6 +589,7 @@ fn installed_languages_reports_only_resolvable_operator_runtimes() {
     std::fs::write(&python, "#!/bin/sh\n").unwrap();
     std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut config = Config::default();
+    config.eval.default_language = EvalLanguage::Both;
     config.eval.node = "/missing-dial-test-node".into();
     config.kernel.python = "/missing-dial-test-python".into();
     assert!(python_languages(dir.path(), &config).is_empty());
@@ -553,50 +658,33 @@ fn installed_languages_reports_only_resolvable_operator_runtimes() {
 }
 
 #[test]
-fn unknown_language_is_refused_before_any_runtime_starts() {
+fn unknown_language_or_action_is_refused_before_any_runtime_starts() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = crate::tools::Workspace::new(dir.path()).unwrap();
     let config = Config::default();
-    let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
-    let result = tool.run(
-        &context(&workspace, &config),
-        &json!({"language":"ruby","code":"1"}),
-        &AtomicBool::new(false),
-        &no_background,
-        &mut |_| unreachable!(),
-        &AtomicBool::new(false),
-    );
-    assert!(
-        result
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("unsupported eval language")
-    );
-    assert_eq!(tool.js.cell.pid.load(Ordering::Acquire), 0);
-}
-
-#[test]
-fn unknown_action_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let workspace = crate::tools::Workspace::new(dir.path()).unwrap();
-    let config = Config::default();
-    let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
-    let result = tool.run(
-        &context(&workspace, &config),
-        &json!({"language":"py","action":"restart"}),
-        &AtomicBool::new(false),
-        &no_background,
-        &mut |_| unreachable!(),
-        &AtomicBool::new(false),
-    );
-    assert!(
-        result
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("unsupported eval action")
-    );
+    for (args, expected) in [
+        (
+            json!({"language":"ruby","code":"1"}),
+            "unsupported eval language",
+        ),
+        (
+            json!({"language":"py","action":"restart"}),
+            "unsupported eval action",
+        ),
+    ] {
+        let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
+        let result = tool.run(
+            &context(&workspace, &config),
+            &args,
+            &AtomicBool::new(false),
+            &no_background,
+            &mut |_| unreachable!(),
+            &AtomicBool::new(false),
+        );
+        let error = result.err().unwrap().to_string();
+        assert!(error.contains(expected), "{args}: {error}");
+        assert_eq!(tool.js.cell.pid.load(Ordering::Acquire), 0, "{args}");
+    }
 }
 
 #[test]
@@ -740,7 +828,7 @@ fn bg_output(bg: &dyn Tool, ctx: &ToolContext<'_>, name: &str) -> String {
 #[cfg(target_os = "macos")]
 fn moved_job(outcome: CellOutcome) -> String {
     match outcome {
-        CellOutcome::Moved(job) => job,
+        CellOutcome::Moved(job, _) => job,
         CellOutcome::Value(value) => panic!("expected a background move, got {value}"),
     }
 }
@@ -766,6 +854,60 @@ fn slow_cell_moves_at_the_threshold_and_its_display_output_moves_with_it() {
     let output = bg_output(bg.as_ref(), &ctx, &job);
     assert!(output.contains("before"), "{output}");
     assert!(output.contains("done"), "{output}");
+}
+
+/// A pinned cell leaves the foreground only when idle: neither work nor a slow host call counts.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_pinned_cell_moves_once_it_looks_stuck_but_not_while_working_or_calling_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = unsandboxed(&dir);
+    // (code, automatic handoff seconds, moves)
+    for (code, handoff, moves) in [
+        (
+            "await new Promise(r => setTimeout(r, 8000)); 'late'",
+            60,
+            true,
+        ),
+        (
+            "await new Promise(r => setTimeout(r, 2500)); 'late'",
+            0,
+            false,
+        ),
+        (
+            "const t = Date.now(); while (Date.now() - t < 2500); 'busy'",
+            60,
+            false,
+        ),
+        ("await tool.probe({}); 'called'", 60, false),
+    ] {
+        let config = threshold_config(handoff);
+        let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
+        let bg = background_tool(&config);
+        let ctx = context(&workspace, &config);
+        crate::tools::exec::shell::tests::hasten_idle(true);
+        let outcome = tool.run(
+            &ctx,
+            &json!({"language":"js","code":code,"background":false}),
+            &AtomicBool::new(false),
+            &|job: AdoptedJob| bg.adopt_job(job),
+            &mut |_| {
+                std::thread::sleep(std::time::Duration::from_millis(2500));
+                ToolOutput::structured(json!({"ok":true}))
+            },
+            &AtomicBool::new(false),
+        );
+        crate::tools::exec::shell::tests::hasten_idle(false);
+        match outcome.map_err(|error| error.to_string()).unwrap() {
+            CellOutcome::Moved(job, stall) => {
+                assert!(moves, "{code}");
+                assert!(stall.unwrap().contains("almost no CPU use"));
+                let output = bg_output(bg.as_ref(), &ctx, &job);
+                assert!(output.contains("late"), "{output}");
+            }
+            CellOutcome::Value(value) => assert!(!moves, "{code}: {value}"),
+        }
+    }
 }
 
 /// Notebook semantics through the Node runtime: an edited cell re-runs with its own top-level
@@ -1214,7 +1356,8 @@ fn saved_json_precision_is_consumer_specific() {
     let workspace = crate::tools::Workspace::new(dir.path())
         .unwrap()
         .without_sandbox();
-    let config = Config::default();
+    let mut config = Config::default();
+    config.eval.default_language = EvalLanguage::Both;
     let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
     let ctx = context(&workspace, &config);
     let run = |language, code: &str| {

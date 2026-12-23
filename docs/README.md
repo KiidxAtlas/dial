@@ -57,6 +57,7 @@ not by crate ownership. In the terminal, `/help <topic>` prints a focused docume
 
 - [Everyday UX acceptance](ux-journeys.md) — Offline journey coverage, measurement boundaries and the separately approved real-service test plan.
 - [Agent loop and context maintenance](agent-loop.md) — Trace agent execution, context maintenance, verification and completion.
+- [Architectural redesign plan](architectural-redesign-plan.md) — Five workstreams for eliminating duplicate decisions, starting with agent completion, with before-and-after checks and an outcome scorecard.
 - [Tools, safety and context](tools.md) — Reference tool contracts, schemas, safety and context sources.
 - [Execution and web tools](execution-and-web.md) — Understand execution kernels, browser tools and web access.
 - [Opt-in asynchronous execution](async-execution.md) — Understand background work, scheduling and result delivery.

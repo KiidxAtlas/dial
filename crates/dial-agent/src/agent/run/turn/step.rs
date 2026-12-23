@@ -1,7 +1,11 @@
-//! One engine tick of the parent turn. Each phase owns its request/reply facts, while the
-//! canonical turn state and runtime owners remain borrowed for the duration of the tick.
+//! The one agent loop, run by main turns and workers alike. It owns phase order and every decision
+//! about a refused, truncated, malformed or empty reply. Each phase owns its request/reply facts,
+//! while the canonical turn state and runtime owners remain borrowed for the round.
 use super::*;
-use crate::agent::run::engine::advance;
+use crate::agent::run::engine::{Engine, Tick, advance};
+use crate::agent::run::reply_triage::{FormFailure, LengthFacts, Truncation, truncation};
+use crate::agent::run::turn::progress::Setback;
+use crate::agent::run::turn_recovery::StopAction;
 use std::ops::ControlFlow;
 
 mod admit;
@@ -17,7 +21,6 @@ mod tests;
 /// The runtime owners shared by phases; no turn state is copied into this context.
 struct StepContext<'step, 'goal> {
     turn: &'step mut TurnState<'goal>,
-    engine: &'step mut crate::agent::run::engine::Engine,
     backend: &'step mut Backend,
     schemas: &'step mut Vec<Value>,
     ui: &'step mut dyn Ui,
@@ -62,6 +65,7 @@ struct SentRequest {
     warm_request: Option<Chat>,
     repeat_streak: Option<crate::agent::safety::guard::RepeatedToolCall>,
     streamed: Option<crate::agent::run::streaming_dispatch::StreamingDispatch>,
+    plain: PlainReply,
 }
 
 /// Transport output after cancellation, steering and temporary transport state have settled.
@@ -71,30 +75,63 @@ struct Generation {
     sent: SentRequest,
 }
 
-/// A received reply, still subject to completion/recovery and executable-call admission.
-struct ReceivedReply {
-    reply: llm::Reply,
-    sent: SentRequest,
+/// How a plain reply reads, settled when it is judged and used when it is answered.
+#[derive(Default)]
+struct PlainReply {
+    declared: Option<TurnOutcome>,
+    asks_user: bool,
+    signals: Option<crate::agent::verify::reply_signals::ReplySignals>,
+    /// The text is an earlier checked receipt, not what this request generated.
+    reused: bool,
+}
+
+/// Why the loop asks for another reply. Nothing from the discarded reply has run.
+enum Retry {
+    /// Send the same request with this output limit.
+    RaiseOutput(u32),
+    /// Keep the partial answer and ask for the rest.
+    ContinueOutput {
+        partial: Option<String>,
+        message: String,
+    },
+    /// Correct a tool call that could not be used as one.
+    Form(FormFailure),
+    /// Ask for an answer or an action after a reply that held neither.
+    NoAnswer {
+        reason: &'static str,
+        message: String,
+    },
 }
 
 impl Agent<'_> {
-    /// Runs one request/response round. Turn-scoped state lives in [`TurnState`].
-    pub(super) fn turn_step(
+    /// Runs this turn until it reports or its step budget is used up.
+    pub(super) fn drive_steps(
         &mut self,
         turn: &mut TurnState<'_>,
-        engine: &mut crate::agent::run::engine::Engine,
+        engine: &mut Engine,
         backend: &mut Backend,
         schemas: &mut Vec<Value>,
         ui: &mut dyn Ui,
-    ) -> Result<crate::agent::run::engine::Tick<TurnReport>> {
+    ) -> Result<Option<TurnReport>> {
+        engine.drive(|engine| self.turn_step(turn, engine, backend, schemas, ui))
+    }
+
+    /// One request, its reply, and the tools that reply asked for.
+    fn turn_step(
+        &mut self,
+        turn: &mut TurnState<'_>,
+        engine: &mut Engine,
+        backend: &mut Backend,
+        schemas: &mut Vec<Value>,
+        ui: &mut dyn Ui,
+    ) -> Result<Tick<TurnReport>> {
         let mut context = StepContext {
             turn,
-            engine,
             backend,
             schemas,
             ui,
         };
-        let result = self.step_phases(&mut context);
+        let result = self.step_phases(&mut context, engine);
         // Preparation and post-stream persistence can fail before the normal generation cleanup.
         // Never let one tick's profile or failover hint leak into a subsequent request.
         context.backend.next_request_profile(None);
@@ -105,27 +142,111 @@ impl Agent<'_> {
     fn step_phases(
         &mut self,
         context: &mut StepContext<'_, '_>,
-    ) -> Result<crate::agent::run::engine::Tick<TurnReport>> {
+        engine: &mut Engine,
+    ) -> Result<Tick<TurnReport>> {
         let step = advance!(self.begin_step(
             context.turn,
-            context.engine,
+            engine,
             context.backend,
             context.schemas,
             context.ui,
         ));
-        let prepared = advance!(self.prepare_step_request(context, step));
-        let generation = advance!(self.generate_step(context, prepared));
-        let received = advance!(self.recover_generation(context, generation));
-        let received = advance!(self.process_reply_or_finish(context, received));
-        let round = advance!(self.admit_tool_round(context, received));
+        let request = advance!(self.prepare_step_request(context, engine, step));
+        let generation = advance!(self.generate_step(context, engine, request));
+        let (mut reply, mut sent) = advance!(self.recover_generation(context, engine, generation));
+        advance!(self.receive_reply(context, engine, &mut reply, &sent));
+
+        // The provider refused the request. Sending it again would repeat the refusal.
+        if let Some(reason) = reply.refusal_message() {
+            return self.stop_step(context, reason, &sent);
+        }
+
+        let facts = LengthFacts {
+            requested_tokens: sent.requested_tokens,
+            window: self.context_window(),
+            prompt_tokens: self.last_prompt_tokens,
+            model_max_output: context.backend.stated_output_limit(),
+        };
+        if let Some(truncation) = truncation(engine, &reply, &facts) {
+            let setback = truncation.is_setback(engine).then_some(Setback::Truncation);
+            let retry = match truncation {
+                Truncation::Raise(limit) => Retry::RaiseOutput(limit),
+                Truncation::Continue { partial, message } => {
+                    Retry::ContinueOutput { partial, message }
+                }
+                Truncation::Stop(reason) => return self.stop_step(context, reason, &sent),
+            };
+            return self.retry_step(context, engine, setback, retry, reply, sent);
+        }
+        engine.length_recovered(&reply);
+        advance!(self.accept_untruncated(context, engine, &reply, &sent));
+
+        // Form failures never reach the tool-result guards, so they are bounded here, whatever the
+        // step limit and however a provider alternates between failure formats.
+        let callable = offered_names(&crate::llm::tool_offer::callable(&sent.request_tools));
+        let failure = FormFailure::of(&reply, &callable);
+        let unusable = failure.is_some() || reply::malformed_grouped(&reply, &sent);
+        if let Err(reason) = engine.recovery.form(unusable) {
+            return self.stop_step(context, reason, &sent);
+        }
+        advance!(self.repair_reply(context, engine, &reply, &mut sent, unusable));
+        if let Some(failure) = failure {
+            let setback = Some(Setback::UnusableReply);
+            return self.retry_step(context, engine, setback, Retry::Form(failure), reply, sent);
+        }
+
+        match advance!(self.judge_reply(context, engine, &mut reply, &mut sent)) {
+            StopAction::Accept => {}
+            StopAction::Continue { reason, message } => {
+                let setback = Some(Setback::NoAnswer);
+                let retry = Retry::NoAnswer { reason, message };
+                return self.retry_step(context, engine, setback, retry, reply, sent);
+            }
+            StopAction::Incomplete(reason) => return self.stop_step(context, reason, &sent),
+        }
+
+        if reply.tool_calls.is_empty() {
+            return self.answer_plain(context, reply, sent);
+        }
+        let round = advance!(self.admit_tool_round(context, engine, reply, sent));
         self.execute_round(
             context.turn,
-            context.engine,
+            engine,
             context.backend,
             context.schemas,
             context.ui,
             round,
         )
+    }
+
+    /// Charges the setback before its recovery has any effect, then asks for another reply.
+    fn retry_step(
+        &mut self,
+        context: &mut StepContext<'_, '_>,
+        engine: &mut Engine,
+        setback: Option<Setback>,
+        retry: Retry,
+        reply: llm::Reply,
+        sent: SentRequest,
+    ) -> Result<Tick<TurnReport>> {
+        if let Some(kind) = setback
+            && let Some(report) = self.setback(context.turn, engine, kind, sent.step, context.ui)?
+        {
+            return Ok(Tick::Finished(report));
+        }
+        self.retry_reply(context, retry, reply, sent)?;
+        Ok(Tick::Again)
+    }
+
+    /// Ends with incomplete work; completed effects are kept.
+    fn stop_step(
+        &mut self,
+        context: &mut StepContext<'_, '_>,
+        reason: String,
+        sent: &SentRequest,
+    ) -> Result<Tick<TurnReport>> {
+        self.stop_turn(context.ui, reason, sent.step + 1)
+            .map(Tick::Finished)
     }
 
     /// Discard a generation that portable guidance must precede and request it again with the
@@ -326,6 +447,8 @@ impl Agent<'_> {
         turn.repair.trigger_detail(
             eligible
                 && !self.hermetic
+                // Asking what the endpoint enforces can probe a local server; skip it when off.
+                && self.config.assistance.constrained_repair
                 && crate::agent::model::constrained_repair::enabled(
                     &self.config.assistance,
                     self.hermetic,

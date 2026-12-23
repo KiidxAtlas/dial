@@ -488,6 +488,58 @@ impl<'a> Agent<'a> {
         Ok(agent)
     }
 
+    /// A worker: the same agent, limited to what its owner granted. It keeps its own `session` and
+    /// asks its owner, through `Ui::owner`, before every call that needs permission. The owner
+    /// lends a backend for each turn, so none is held here.
+    pub(in crate::agent) fn worker(
+        env: crate::agent::workers::subagents::Env<'a>,
+        image_input_supported: bool,
+        session: Session,
+        grant: crate::agent::workers::child::Grant<'a>,
+    ) -> Result<Self> {
+        let mut harness = env.harness.clone();
+        harness.max_steps = grant.job.max_steps;
+        let backend = crate::agent::model::backend::unconfigured_backend(
+            env.config,
+            "the worker's owner has not lent a model connection",
+        );
+        let mut agent = Self::from_init(
+            env.config,
+            None,
+            AgentInit {
+                auth_config: env.config.clone(),
+                backend,
+                image_input_supported,
+                version: Version {
+                    id: 0,
+                    parent: None,
+                    kind: "worker".into(),
+                    harness,
+                    adapter: None,
+                    status: "active".into(),
+                },
+                legacy_memory_migrated: false,
+                session,
+                workspace: env.workspace.clone(),
+                ext: env.ext.clone(),
+                approval: env.config.approval,
+                interrupt: env.interrupt.clone(),
+                hermetic: false,
+            },
+        )?;
+        agent.layout = env.layout.cloned();
+        agent.context_cap = env.context_cap;
+        agent.plan_mode = env.plan_mode;
+        agent.grant = Some(grant);
+        agent.session_date = crate::agent::window::workspace_state::current_date_value();
+        if let Some(usage) = env.usage {
+            agent.usage_scope = usage.worker();
+        }
+        agent.live_tasks.bind(agent.session.runtime());
+        agent.rebuild_system();
+        Ok(agent)
+    }
+
     fn from_init(config: &'a Config, store: Option<&'a Store>, init: AgentInit) -> Result<Self> {
         Ok(Self {
             cancellation: Default::default(),
@@ -502,14 +554,10 @@ impl<'a> Agent<'a> {
             session: init.session,
             workspace: init.workspace,
             ext: init.ext,
-            background_notices: Vec::new(),
-            exit_bound_jobs_noticed: Default::default(),
-            unattended_wait_noticed: Default::default(),
-            attended_wait_noticed: Default::default(),
-            background_job_wait: crate::agent::run::waiting::BACKGROUND_JOB_WAIT,
             hook_context: Vec::new(),
             peer_state: Default::default(),
             monitor_state: Default::default(),
+            work_wake: Default::default(),
             shared_runs: Default::default(),
             todo: TodoList::default(),
             memory: None,
@@ -538,6 +586,7 @@ impl<'a> Agent<'a> {
             wrap_up_thinking: Arc::new(AtomicBool::new(false)),
             omni_runtime: Default::default(),
             hermetic: init.hermetic,
+            grant: None,
             domain_override: None,
             trajectory: None,
             last_trajectory: None,
@@ -546,6 +595,8 @@ impl<'a> Agent<'a> {
             verifications: Vec::new(),
             behavioral_checks: Vec::new(),
             step_checks: StepChecks::default(),
+            background: Default::default(),
+            steering: Default::default(),
             portable_callback_intercepted: false,
             edit_preview_intercepted: false,
             pending_batch_approvals: Vec::new(),
@@ -617,12 +668,8 @@ impl<'a> Agent<'a> {
             identity_read_only_root: None,
             last_vcs_notice: None,
             session_date: String::new(),
-            last_jobs_notice: None,
             last_route_notice: None,
             image_input_supported: init.image_input_supported,
-            accepted_live_steering: Vec::new(),
-            pending_tool_steering: Vec::new(),
-            undrafted_steering: Vec::new(),
             request_prefix: Default::default(),
             file_snapshot: None,
         })
@@ -662,6 +709,15 @@ impl<'a> Agent<'a> {
     }
 
     pub(in crate::agent) fn rebuild_system(&mut self) {
+        if let Some(grant) = &self.grant {
+            self.system = grant
+                .system
+                .iter()
+                .filter_map(|message| message["content"].as_str())
+                .collect();
+            self.system_messages = grant.system.clone();
+            return;
+        }
         let offered = self.offered();
         // The interceptor names a dedicated tool only when this request offers it. The small and
         // lean local tiers refuse edits that add parser errors (the edit tool's `allow_syntax_errors`).
@@ -786,32 +842,28 @@ impl<'a> Agent<'a> {
                     }
                     let eval_in_policy = policy_tools.iter().any(|tool| tool == "eval");
                     if !self.hermetic && self.tool_eligible("eval") {
-                        // Deferred eval can have Python even when the shell doesn't. Keep launcher
-                        // facts, not cell instructions, in the unattended core prefix.
-                        if self.modes.launch.unattended && !eval_in_policy {
-                            let languages = tools::exec::eval::installed_languages(
-                                self.workspace.root(),
-                                self.config,
-                            );
-                            let status = |lang| {
-                                if languages.contains(&lang) {
-                                    "resolved"
-                                } else {
-                                    "not found"
-                                }
-                            };
-                            runtimes.push_str(&format!(
-                                "- Eval launchers: Python {} (py); JavaScript {} (js). Shell PATH may differ. For small data transforms, write, reread and check in one cell. Version and containment checked at execution. Loading installs nothing; ask before installing dependencies.\n",
-                                status("py"), status("js")
-                            ));
-                        } else {
-                            runtimes.push_str(&tools::exec::eval::runtime_guidance(
-                                self.workspace.root(),
-                                self.config,
-                            ));
+                        runtimes.push_str(&tools::exec::eval::runtime_guidance(
+                            self.workspace.root(),
+                            self.config,
+                        ));
+                        if eval_in_policy {
+                            runtimes.push_str("- For repeated analysis, load inputs once in persistent Eval. Reuse variables while inputs are unchanged; batch hypotheses and check saved results. Use shell for required external consumers.\n");
                         }
                         if eval_in_policy && self.config.eval.portable_helpers {
-                            runtimes.push_str("- Counterexample search in eval: reuse `dial.cases(name, boolPredicate, yesList, noList[, readReceipt])` for examples and near misses (await in JS). `dial.search(prop, gen)` / `dial.compare(f, ref, gen)` shrink dial.gen cases (JS: `{gen}`). `dial.contrast(name,path,accepts,nearMissText)` checks saved text against a near miss.\n");
+                            use crate::config::tools::eval::EvalLanguage;
+                            let (prefix, generator, syntax) =
+                                match self.config.eval.default_language {
+                                    EvalLanguage::Python => ("", "gen", "Synchronous; no await."),
+                                    EvalLanguage::JavaScript => {
+                                        ("await ", "{gen}", "Use dial.gen generators.")
+                                    }
+                                    EvalLanguage::Both => (
+                                        "",
+                                        "gen",
+                                        "Python: synchronous. JS: await and pass {gen}.",
+                                    ),
+                                };
+                            runtimes.push_str(&format!("- Counterexample search in eval: keep one checker; batch variants in `{prefix}dial.cases(name, boolPredicate, yesList, noList[, readReceipt])`. Change only the candidate. `{prefix}dial.search(prop, {generator})`, `{prefix}dial.compare(f, ref, {generator})`. {syntax} Replay `{prefix}dial.regression(boolInvariant, examples, {generator})` via `{prefix}result['test'](name)` after repair. `{prefix}dial.contrast(name,path,accepts,nearMissText)` tests a near miss.\n"));
                         }
                     }
                     runtimes
@@ -922,7 +974,7 @@ impl<'a> Agent<'a> {
     /// Clear deduplication caches for turn-start orientation notices so compaction/rollover re-emits them.
     pub(in crate::agent) fn reset_ephemeral_orientation(&mut self) {
         self.last_vcs_notice = None;
-        self.last_jobs_notice = None;
+        self.background.last_notice = None;
         self.last_route_notice = None;
     }
 
@@ -968,7 +1020,7 @@ impl<'a> Agent<'a> {
                     String::new()
                 };
                 lines.push(format!(
-                    "Added workspace roots (read/write): {}{suffix}",
+                    "Additional workspace roots (read/write): {}{suffix}",
                     shown.join(", ")
                 ));
             }
@@ -988,6 +1040,12 @@ impl<'a> Agent<'a> {
                     "Additional read-only roots: {}{suffix}",
                     shown.join(", ")
                 ));
+            }
+            if !rw_roots.is_empty() || !ro_roots.is_empty() {
+                lines.push(
+                    "Workspace scope only, not a new request or approval. Follow the current user task; no acknowledgment needed."
+                        .to_owned(),
+                );
             }
             if !self.image_input_supported {
                 lines.push("Model cannot read image inputs; don't rely on screenshots or image inspection.".to_owned());
@@ -1066,7 +1124,7 @@ impl<'a> Agent<'a> {
         }
         self.config.validate_harness(&active.harness)?;
         active.harness = self.config.effective_harness(&active.harness)?;
-        crate::learn::improve::verify_adapter(store, &active)?;
+        crate::learn::adapter::verify_adapter(store, &active)?;
         self.version = active;
         self.workspace = self.workspace.clone().with_edit_mode(self.edit_mode());
         self.rebuild_system();

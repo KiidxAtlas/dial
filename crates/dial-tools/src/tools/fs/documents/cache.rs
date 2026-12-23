@@ -57,7 +57,7 @@ struct TextEntry {
     identity: Identity,
     format: String,
     selector: Option<String>,
-    text: Arc<String>,
+    text: Arc<str>,
 }
 #[derive(Default)]
 struct TextCache {
@@ -73,7 +73,7 @@ pub(super) fn extracted(
     format: &str,
     selector: Option<&str>,
     extract: impl FnOnce() -> Result<String, String>,
-) -> Result<Arc<String>, String> {
+) -> Result<Arc<str>, String> {
     {
         let mut cache = TEXT.lock();
         // Changed revisions never leave stale successes reachable or pinned in the cache.
@@ -82,7 +82,7 @@ pub(super) fn extracted(
             if cache.entries[i].path == opened.path && cache.entries[i].identity != opened.identity
             {
                 let old = cache.entries.remove(i).unwrap();
-                cache.bytes -= old.text.capacity();
+                cache.bytes -= old.text.len();
             } else {
                 i += 1;
             }
@@ -101,12 +101,12 @@ pub(super) fn extracted(
             return Ok(text);
         }
     }
-    let result = Arc::new(extract()?);
+    let result: Arc<str> = Arc::from(extract()?);
     opened.validate(ws)?;
     if result.len() > super::MAX_CONTENT as usize {
         return Err("extracted text exceeds 8 MiB".into());
     }
-    if result.capacity() > MAX_BYTES {
+    if result.len() > MAX_BYTES {
         return Ok(result);
     }
     let mut cache = TEXT.lock();
@@ -115,15 +115,15 @@ pub(super) fn extracted(
         e.path == opened.path && e.format == format && e.selector.as_deref() == selector
     }) {
         let old = cache.entries.remove(i).unwrap();
-        cache.bytes -= old.text.capacity();
+        cache.bytes -= old.text.len();
     }
-    while cache.bytes + result.capacity() > MAX_BYTES || cache.entries.len() >= MAX_TEXT_ENTRIES {
+    while cache.bytes + result.len() > MAX_BYTES || cache.entries.len() >= MAX_TEXT_ENTRIES {
         let Some(old) = cache.entries.pop_front() else {
             break;
         };
-        cache.bytes -= old.text.capacity();
+        cache.bytes -= old.text.len();
     }
-    cache.bytes += result.capacity();
+    cache.bytes += result.len();
     cache.entries.push_back(TextEntry {
         path: opened.path.clone(),
         identity: opened.identity,

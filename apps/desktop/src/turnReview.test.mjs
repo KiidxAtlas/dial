@@ -25,8 +25,12 @@ test('turn-end proof takes priority over a successful tool receipt', () => {
     const [review] = turnReviews(entries, false, { 0: { paths: [], incomplete, changeset } }).get(2);
     assert.deepEqual(verificationSummary(review, turnSummary(review)), { tone, label });
   }
+  // An older receipt with no recorded result is not a pass.
   const [legacy] = turnReviews(entries, false).get(2);
-  assert.deepEqual(verificationSummary(legacy, turnSummary(legacy)), { tone: 'plain', label: 'Receipts only · 1 check: 1 passed' });
+  assert.deepEqual(verificationSummary(legacy, turnSummary(legacy)), { tone: 'partial', label: 'Receipts only · 1 check: 1 unknown' });
+  const recorded = [user, { ...check('test', 'succeeded'), outcome: 'checkPassed' }, answer];
+  const [receipt] = turnReviews(recorded, false).get(2);
+  assert.deepEqual(verificationSummary(receipt, turnSummary(receipt)), { tone: 'plain', label: 'Receipts only · 1 check: 1 passed' });
 });
 
 test("a finished turn is reviewed at its last entry; a running one and a plain answer are not", () => {
@@ -42,19 +46,20 @@ test("the summary adds up each file's reported lines once per call and counts ch
     edit("b", "/p/b.rs", "b.rs (+4 -1)"),
     check("c1", "failed"),
     edit("a2", "/p/a.rs", "a.rs (+9)"),
-    check("c2", "succeeded"),
+    { ...check("c2", "succeeded"), outcome: "checkPassed" },
+    check("c4", "succeeded"),
     check("c3", "unknown"),
     answer,
   ];
-  const [review] = turnReviews(entries, false).get(7);
+  const [review] = turnReviews(entries, false).get(8);
   const summary = turnSummary(review);
   assert.deepEqual(summary.files, [
     { path: "/p/a.rs", added: 95, removed: 0 },
     { path: "/p/b.rs", added: 4, removed: 1 },
   ]);
   assert.deepEqual([summary.added, summary.removed], [99, 1]);
-  assert.deepEqual([summary.passed, summary.failed, summary.unknown], [1, 1, 1]);
-  assert.equal(checksLabel(summary), "3 checks: 1 failed, 1 passed, 1 unknown");
+  assert.deepEqual([summary.passed, summary.failed, summary.unknown], [1, 1, 2]);
+  assert.equal(checksLabel(summary), "4 checks: 1 failed, 1 passed, 2 unknown");
 });
 
 test("the turn summary does not count a recovered failure or a tool error as a failed check", () => {

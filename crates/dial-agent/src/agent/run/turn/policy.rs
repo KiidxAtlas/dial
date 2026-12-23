@@ -21,13 +21,25 @@ impl Agent<'_> {
         step: u32,
         request_control: &mut Value,
     ) -> ResolvedRequestPolicy {
+        // Loaded or memory-limited windows can differ from the configured backend window.
+        // Do not replace a recovery budget or a smaller overflow retry allowance.
+        let tokens = if turn.harness.max_tokens == 0
+            && !turn.recovering_output
+            && backend.local_inference()
+            && backend.stated_output_limit().is_none()
+            && turn.max_tokens == backend.output_budget(0)
+        {
+            crate::llm::policy::local_output_fallback(self.context_window())
+        } else {
+            turn.max_tokens
+        };
         let mut selection = crate::adaptive::select(
             self.effective_config(),
             &self.request_phase,
             crate::adaptive::Request {
                 kind: self.task_policy.kind,
                 temperature: turn.harness.temperature,
-                tokens: turn.reasoning_budget.unwrap_or(turn.max_tokens),
+                tokens: turn.reasoning_budget.unwrap_or(tokens),
                 base_profile: backend.model_profile(),
                 recovering_output: turn.recovering_output || turn.reasoning_budget.is_some(),
                 hermetic: self.hermetic,
@@ -40,7 +52,7 @@ impl Agent<'_> {
                 selection.top_p = profile.top_p;
             }
         }
-        // Recovery budgets remain explicit; ordinary unlimited requests inherit the host's limit.
+        // Recovery budgets remain explicit; only remote hosts inherit ordinary limits.
         if !turn.recovering_output
             && turn.reasoning_budget.is_none()
             && !(selection.enabled && self.config.adaptive.output_limits)

@@ -710,42 +710,6 @@ fn output_only_csv_prompt_offers_no_source_specialists_and_costs_no_extra_schema
     });
 }
 
-/// Offline reconstruction, not a measured before/after: the legacy offer is the baseline offer plus
-/// the three source specialists the output-only prompt used to pull in. Its bytes are printed next to
-/// the corrected offer so the saving is visible without a live model.
-#[test]
-fn legacy_offer_reconstruction_is_labelled_offline_and_corrected_offer_is_not_larger() {
-    with_agent("[assistance]\nlean_local=false", |agent| {
-        agent.begin_tool_routing("");
-        let mut legacy = agent.offered();
-        legacy.extend(["data", "evidence"].map(str::to_owned));
-        legacy.sort();
-        legacy.dedup();
-        agent.begin_tool_routing(
-            "Analyze the plaintext logs in /app/logs and write a CSV file /app/summary.csv with counts per severity",
-        );
-        let corrected = agent.offered();
-        let bytes = |names: &[String]| {
-            serde_json::to_string(&agent.schemas(names).unwrap())
-                .unwrap()
-                .len()
-        };
-        let legacy_bytes = bytes(&legacy);
-        let corrected_bytes = bytes(&corrected);
-        eprintln!(
-            "LEGACY RECONSTRUCTION (offline, not a measured before/after): baseline + data/evidence = {legacy_bytes} schema bytes"
-        );
-        eprintln!(
-            "CORRECTED OFFER (current routing, output CSV prompt) = {corrected_bytes} schema bytes; delta {}",
-            legacy_bytes as i64 - corrected_bytes as i64
-        );
-        assert!(corrected_bytes <= legacy_bytes);
-        for name in ["data", "evidence"] {
-            assert!(!corrected.iter().any(|tool| tool == name), "{name}");
-        }
-    });
-}
-
 #[test]
 fn source_specialists_preserve_task_schema_caps_and_lean_routing() {
     with_agent("[assistance]\nlean_local=false", |agent| {

@@ -42,7 +42,7 @@ fn linux_eval_real_entry_points_preserve_threads_callbacks_and_mandatory_fence()
                 .unwrap();
             match result {
                 CellOutcome::Value(value) => value,
-                CellOutcome::Moved(_) => panic!("unexpected handoff"),
+                CellOutcome::Moved(..) => panic!("unexpected handoff"),
             }
         };
         let result = run(

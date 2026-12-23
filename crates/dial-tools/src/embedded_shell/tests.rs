@@ -154,3 +154,15 @@ fn saved_exports_keep_only_allowed_changes_against_the_inherited_baseline() {
     };
     assert!(saved.validate().is_ok());
 }
+
+#[test]
+fn only_cargo_test_harnesses_are_refused_as_hosts() {
+    for (path, is_test) in [
+        ("/t/debug/deps/dial_tools-0123456789abcdef", true),
+        ("/t/debug/dial", false),
+        ("/t/debug/deps/dial", false),
+        ("/opt/dial-host", false),
+    ] {
+        assert_eq!(is_test_binary(Path::new(path)), is_test, "{path}");
+    }
+}

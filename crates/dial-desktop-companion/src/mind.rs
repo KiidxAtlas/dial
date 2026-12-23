@@ -797,30 +797,6 @@ pub struct Mind {
 }
 
 impl Mind {
-    /// Opens `path`, migrating `legacy_path` transparently if `path` does not exist yet so users
-    /// upgrading from the legacy `collab` DB name keep their full companion memory.
-    pub fn open_with_legacy_fallback(path: &Path, legacy_path: &Path) -> rusqlite::Result<Self> {
-        if !path.exists() && legacy_path.is_file() {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if std::fs::rename(legacy_path, path).is_err() {
-                let _ = std::fs::copy(legacy_path, path);
-            }
-            for suffix in ["-wal", "-shm"] {
-                let mut old_side = legacy_path.as_os_str().to_os_string();
-                old_side.push(suffix);
-                let mut new_side = path.as_os_str().to_os_string();
-                new_side.push(suffix);
-                let old_path = std::path::PathBuf::from(old_side);
-                if old_path.is_file() {
-                    let _ = std::fs::rename(&old_path, std::path::PathBuf::from(new_side));
-                }
-            }
-        }
-        Self::open(path)
-    }
-
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let db = Connection::open(path)?;
         db.busy_timeout(std::time::Duration::from_secs(2))?;
@@ -1531,15 +1507,6 @@ impl Mind {
         .optional()
     }
 
-    /// Undo [`Mind::dismiss`] when digging into the lead could not start.
-    pub fn reopen_lead(&mut self, lead: i64) -> rusqlite::Result<()> {
-        self.db.execute(
-            "UPDATE leads SET state = 'open' WHERE id = ?1 AND state = 'dismissed'",
-            [lead],
-        )?;
-        Ok(())
-    }
-
     /// Undo [`Mind::resolve`] when the answer could not reach the conversation.
     pub fn reopen_proposal(&mut self, id: i64) -> rusqlite::Result<()> {
         self.db
@@ -1705,20 +1672,6 @@ impl Mind {
         Ok(())
     }
 
-    pub fn expire_queued_delegations(
-        &mut self,
-        now: u64,
-        max_age: u64,
-        summary: &str,
-    ) -> rusqlite::Result<()> {
-        self.db.execute(
-            "UPDATE delegations SET state = 'failed', summary = ?1, updated = ?2
-             WHERE state = 'queued' AND created <= ?3",
-            params![summary, now as i64, now.saturating_sub(max_age) as i64],
-        )?;
-        Ok(())
-    }
-
     /// Start the next queued delegation.
     pub fn start_delegation(&mut self) -> rusqlite::Result<Option<Delegation>> {
         let next: Option<(i64, String, String, i64)> = self
@@ -1748,14 +1701,6 @@ impl Mind {
             updated_at,
             liveness: None,
         }))
-    }
-
-    pub fn requeue_delegation(&mut self, id: i64) -> rusqlite::Result<()> {
-        self.db.execute(
-            "UPDATE delegations SET state = 'queued' WHERE id = ?1 AND state = 'running' AND session_id IS NULL",
-            [id],
-        )?;
-        Ok(())
     }
 
     /// Keep an unconfirmed session inspectable without claiming it started a turn.

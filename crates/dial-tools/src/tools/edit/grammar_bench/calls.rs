@@ -2,7 +2,7 @@
 //!
 //! Every renderer is what a careful caller of that grammar would send for the same intended
 //! change, using the grammar's own idioms: hashline addresses the snapshot's line numbers,
-//! replace, patch, apply-patch and sloppy anchor on unchanged context lines that are widened until
+//! replace, patch and apply-patch anchor on unchanged context lines that are widened until
 //! the text is unique in the file, and `ast_edit` expresses whole-word renames structurally.
 use super::cases::{Case, Hunk};
 use crate::config::types::EditMode;
@@ -16,17 +16,15 @@ pub enum Grammar {
     Replace,
     ApplyPatch,
     Patch,
-    Sloppy,
     AstEdit,
 }
 
 impl Grammar {
-    pub const ALL: [Grammar; 6] = [
+    pub const ALL: [Grammar; 5] = [
         Grammar::Hashline,
         Grammar::Replace,
         Grammar::ApplyPatch,
         Grammar::Patch,
-        Grammar::Sloppy,
         Grammar::AstEdit,
     ];
 
@@ -36,7 +34,6 @@ impl Grammar {
             Grammar::Replace => "replace",
             Grammar::ApplyPatch => "apply_patch",
             Grammar::Patch => "patch",
-            Grammar::Sloppy => "sloppy",
             Grammar::AstEdit => "ast_edit",
         }
     }
@@ -54,7 +51,6 @@ impl Grammar {
             Grammar::Replace => Some(EditMode::Replace),
             Grammar::ApplyPatch => Some(EditMode::ApplyPatch),
             Grammar::Patch => Some(EditMode::Patch),
-            Grammar::Sloppy => Some(EditMode::Sloppy),
             Grammar::AstEdit => None,
         }
     }
@@ -216,33 +212,6 @@ fn hashline_input(case: &Case, tag: &str) -> String {
     input
 }
 
-fn sloppy_input(case: &Case) -> String {
-    let mut input = format!("*** Edit File: {}", case.file);
-    if let Some((old, new)) = &case.rename {
-        return format!("{input} all\n*** Find\n{old}\n*** Replace\n{new}\n");
-    }
-    input.push('\n');
-    if let [hunk] = case.hunks.as_slice()
-        && hunk.remove == 0
-        && let [block] = blocks(case, false).as_slice()
-    {
-        input.push_str(&format!(
-            "*** Find\n{}*** Insert After\n{}",
-            block.text(&[' ']),
-            block.text(&['+'])
-        ));
-        return input;
-    }
-    for block in blocks(case, true) {
-        input.push_str(&format!(
-            "*** Find\n{}*** Replace\n{}",
-            block.old_text(),
-            block.new_text()
-        ));
-    }
-    input
-}
-
 /// The call for `grammar`, or `None` when the grammar cannot express the case (`ast_edit` only
 /// renames). `read` is the model-visible output of reading the file, which supplies the
 /// hashline tag.
@@ -278,7 +247,6 @@ pub fn render(case: &Case, grammar: Grammar, read: &str) -> Option<Call> {
                 diff.join("\n")
             )}))
         }
-        Grammar::Sloppy => edit(json!({"input": sloppy_input(case)})),
         Grammar::AstEdit => {
             let (old, new) = case.rename.as_ref()?;
             Call {

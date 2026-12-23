@@ -231,20 +231,23 @@ class _Dial:
         return tool.bash(command=command, **options)
 
     def check(self, name, passed, source=...):
+        return self._report(name, passed, source, {'kind': 'check'})
+
+    def _report(self, name, passed, source, observation):
         if source is ...:
-            return __dial_check__(name, passed)
+            return __dial_check__(name, passed, source, observation)
         if (not isinstance(source, dict) or any(key in source for key in ("offset", "lines", "next_offset"))
                 or source.get("encoding") not in ("text", "base64") or not isinstance(source.get("content"), str)
                 or type(source.get("bytes")) is not int or source["bytes"] < 0
                 or not isinstance(source.get("path"), str) or not isinstance(source.get("sha256"), str)):
             raise TypeError("check source must be a whole-file dial.read receipt")
-        return __dial_check__(name, passed, {"path": source["path"], "sha256": source["sha256"]})
+        return __dial_check__(name, passed, {"path": source["path"], "sha256": source["sha256"]}, observation)
 
     def cases(self, name, predicate, yes, no, source=...):
         """Run positive and negative examples as one check, without logging inputs."""
         if not callable(predicate) or not all(isinstance(xs, (list, tuple)) and xs for xs in (yes, no)):
             raise TypeError('cases needs a predicate and nonempty yes and no sequences')
-        total = len(yes) + len(no)
+        positive, negative = len(yes), len(no)
         failures = []
         count = 0
         for label, examples, expected in (('yes', tuple(yes), True), ('no', tuple(no), False)):
@@ -257,17 +260,25 @@ class _Dial:
                         failures.append(f'{label}[{index}]{suffix}')
         if count:
             name = f'{count} failed: {", ".join(failures)}'
-        self.check(name, count == 0, source)
-        return total
+        self._report(name, count == 0, source,
+                     {'kind': 'cases', 'positive': positive, 'negative': negative, 'failed': count})
+        return positive + negative
 
     def contrast(self, name, path, accepts, near_miss):
         if not isinstance(near_miss, str) or not callable(accepts):
             raise TypeError('contrast needs a predicate and near-miss text')
         source = self.read(path)
         matches = accepts(source['content']) is True
-        separates = matches and near_miss != source['content'] and accepts(near_miss) is False
+        if not matches:
+            outcome = 'saved_mismatch'
+        elif near_miss == source['content']:
+            outcome = 'identical'
+        else:
+            outcome = 'rejected' if accepts(near_miss) is False else 'not_rejected'
+        separates = outcome == 'rejected'
         label = 'Near miss not rejected: ' if matches else 'Saved result mismatch: '
-        return self.check(name if separates else label + name, separates, source)
+        return self._report(name if separates else label + name, separates, source,
+                            {'kind': 'contrast', 'outcome': outcome})
 
     gen = _DialGens()
 
@@ -306,6 +317,27 @@ class _Dial:
             return {"passed": False, "runs": tried, "seed": seed, "counterexample": smallest, "failure": failure,
                     "original": candidate, "shrinkSteps": steps, "shown": _dial_show(smallest)}
         return {"passed": True, "runs": tried, "seed": seed, "note": "No counterexample found; this is evidence, not proof."}
+
+    def regression(self, invariant, examples, gen, **options):
+        """Generate a replayable regression test from examples and a boolean invariant."""
+        if not callable(invariant) or not isinstance(examples, (tuple, list)) or not examples:
+            raise TypeError('regression needs a boolean invariant and nonempty examples')
+        cases = list(examples)
+
+        def run(predicate):
+            return self.search(lambda x: predicate(x) is True, gen, cases=cases, **options)
+
+        result = run(invariant)
+        if not result['passed']:
+            cases.extend((result['original'], result['counterexample']))
+
+        def test(name, repaired=invariant, source=...):
+            replay = run(repaired)
+            self._report(name, replay['passed'] and not replay.get('stopped'), source,
+                         {'kind': 'regression', 'runs': replay['runs']})
+            return replay['runs']
+
+        return {**result, 'passed': result['passed'] and not result.get('stopped'), 'test': test}
 
     def compare(self, left, right, gen, *, equal=None, **options):
         """Search for an input where two implementations disagree (both raising counts as agreement)."""

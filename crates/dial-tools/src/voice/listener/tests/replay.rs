@@ -324,7 +324,7 @@ fn local_turn_delayed_stt() {
     stt.capture_command = vec![
         "/bin/sh".into(),
         "-c".into(),
-        "cat \"$1\"; while [ ! -s \"$2\" ]; do sleep .02; done; cat \"$1\"; exec sleep 30".into(),
+        "cat \"$1\"; while [ ! -s \"$2\" ]; do kill -0 \"$PPID\" 2>/dev/null || exit 0; sleep .02; done; cat \"$1\"; exec sleep 30".into(),
         "mic".into(),
         audio.display().to_string(),
         signal.display().to_string(),
@@ -370,7 +370,7 @@ fn local_turn_streams_mlx_before_capture_finishes() {
     // Hold back the last word until the listener has delivered a draft.
     cfg.capture_command = vec![
         "/bin/sh".into(), "-c".into(),
-        "sleep 1; dd if=\"$1\" bs=38200 count=1 2>/dev/null; while [ ! -f \"$2\" ]; do sleep .02; done; dd if=\"$1\" bs=38200 skip=1 2>/dev/null; dd if=/dev/zero bs=32000 count=2 2>/dev/null; exec sleep 30".into(),
+        "sleep 1; dd if=\"$1\" bs=38200 count=1 2>/dev/null; while [ ! -f \"$2\" ]; do kill -0 \"$PPID\" 2>/dev/null || exit 0; sleep .02; done; dd if=\"$1\" bs=38200 skip=1 2>/dev/null; dd if=/dev/zero bs=32000 count=2 2>/dev/null; exec sleep 30".into(),
         "mic".into(), audio.display().to_string(), ready.display().to_string(),
     ];
     let backend = stt::resolve_backend(&env).unwrap();

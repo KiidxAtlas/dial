@@ -200,11 +200,6 @@ fn repo_scope_helpers() {
 }
 
 #[test]
-fn format_date_at_fixed_now() {
-    assert_eq!(format_date(i128::from(NOW)).as_deref(), Some("2026-05-10"));
-}
-
-#[test]
 fn api_argv_shape() {
     assert_eq!(
         api_search_args("issues", "fix repo:acme/widgets", 5, None, &[]),

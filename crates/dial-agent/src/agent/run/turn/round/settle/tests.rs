@@ -89,53 +89,20 @@ fn detached_launch_clears_stopped_shell_job_and_unattended_session_job_warns_imm
 fn uncounted_shell_check_preserves_passing_receipt_while_failure_clears_it() {
     let mut checks = crate::agent::StepChecks::default();
     let rev = checks.revision();
-    let mut text = String::new();
-    apply_shell_check_outcome(
-        &mut checks,
-        Some(true),
-        Some(vec!["370".into()]),
-        true,
-        None,
-        &mut text,
-    );
+    apply_shell_check_outcome(&mut checks, Some(true));
     assert_eq!(checks.shell_check_passed, Some(rev));
-    assert_eq!(
-        checks.self_confirming_check,
-        Some((rev, vec!["370".to_owned()]))
-    );
-    assert!(text.contains("370"), "{text}");
 
-    // Non-counting exit-0 follow-up (e.g. display_only / masked pipeline / input-only)
-    // must keep both the passing receipt and any self-confirming disclosure flag intact.
-    let mut probe_text = String::new();
-    apply_shell_check_outcome(&mut checks, None, None, true, None, &mut probe_text);
+    // An uncounted exit 0 (display-only, masked pipeline, input-only) keeps the receipt.
+    apply_shell_check_outcome(&mut checks, None);
     assert_eq!(checks.shell_check_passed, Some(rev));
-    assert_eq!(
-        checks.self_confirming_check,
-        Some((rev, vec!["370".to_owned()]))
-    );
-    assert!(probe_text.is_empty(), "{probe_text}");
 
-    // A later real failing check clears both receipts.
-    apply_shell_check_outcome(&mut checks, Some(false), None, true, None, &mut probe_text);
+    apply_shell_check_outcome(&mut checks, Some(false));
     assert_eq!(checks.shell_check_passed, None);
-    assert_eq!(checks.self_confirming_check, None);
 
-    // A passing check after mutation binds to the new revision.
+    // A passing check after a mutation binds to the new revision.
     checks.mutations += 1;
     let next = checks.revision();
     assert_ne!(next, rev);
-    let paths = vec!["summary.csv".to_owned()];
-    let mut implicit_text = String::new();
-    apply_shell_check_outcome(
-        &mut checks,
-        Some(true),
-        None,
-        true,
-        Some(&paths),
-        &mut implicit_text,
-    );
+    apply_shell_check_outcome(&mut checks, Some(true));
     assert_eq!(checks.shell_check_passed, Some(next));
-    assert_eq!(checks.self_confirming_check, None);
-    assert!(implicit_text.contains("summary.csv"), "{implicit_text}");
 }

@@ -383,7 +383,6 @@ fn edit_history_recorded_before_allow_syntax_errors_stays_valid() {
         EditMode::Replace,
         EditMode::Patch,
         EditMode::ApplyPatch,
-        EditMode::Sloppy,
     ] {
         let current = crate::tools::schema("edit", mode).unwrap();
         let mut before = current.clone();
@@ -411,7 +410,6 @@ fn edit_history_before_optional_verify_or_revision_stays_valid_in_every_grammar(
         EditMode::Replace,
         EditMode::Patch,
         EditMode::ApplyPatch,
-        EditMode::Sloppy,
     ] {
         let current = crate::tools::schema("edit", mode).unwrap();
         let mut additive = vec![("verify", "array")];
@@ -988,6 +986,13 @@ fn eval_history_recorded_before_python_language_stays_valid() {
     let old = identities(&[before.clone()], &Registry::new())["eval"].clone();
     let history = vec![json!({"role":"assistant","dial_tool_contracts":{"c1":old}})];
     validate_history(&history, std::slice::from_ref(&current), &registry).unwrap();
+    for languages in [json!(["js"]), json!(["py", "js"]), json!(["js", "py"])] {
+        let mut prior = current.clone();
+        prior["function"]["parameters"]["properties"]["language"]["enum"] = languages;
+        let old = identities(&[prior], &registry)["eval"].clone();
+        let history = vec![json!({"role":"assistant","dial_tool_contracts":{"c1":old}})];
+        validate_history(&history, std::slice::from_ref(&current), &registry).unwrap();
+    }
 
     let mut changed = before;
     changed["function"]["parameters"]["properties"]["code"]["type"] = json!("integer");
@@ -1218,7 +1223,14 @@ fn registry_contracts_accept_each_intermediate_additive_release_shape() {
                 .iter()
                 .filter(|(tool, ..)| *tool == owner)
                 .collect();
-            for index in (0..=groups.len()).rev() {
+            // Properties and enum values narrow independently, so walk the enum steps only at
+            // the full and the oldest property set.
+            let enum_steps = if remaining == 0 || remaining == properties.len() {
+                groups.len()
+            } else {
+                0
+            };
+            for index in (groups.len() - enum_steps..=groups.len()).rev() {
                 if index < groups.len() {
                     let (_, property, values) = groups[index];
                     if let Some(options) = narrowed["function"]["parameters"]["properties"]

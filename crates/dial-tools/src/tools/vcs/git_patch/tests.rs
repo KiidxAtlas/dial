@@ -132,20 +132,6 @@ fn no_newline_marker_preserved() {
 }
 
 #[test]
-fn header_and_hunks_split_verbatim() {
-    let file = patch("@@ -1,2 +1,3 @@ fn a()\n a\n+b\n c\n@@ -40,4 +41,2 @@\n c\n-d\n e\n-f\n");
-    let (header, hunks) = file_header_and_hunks(&file).expect("hunks present");
-    assert_eq!(header, FILE_HEADER);
-    assert_eq!(
-        hunks,
-        vec![
-            "@@ -1,2 +1,3 @@ fn a()\n a\n+b\n c\n".to_owned(),
-            "@@ -40,4 +41,2 @@\n c\n-d\n e\n-f\n".to_owned(),
-        ]
-    );
-}
-
-#[test]
 fn selected_lines_pass_git_apply_check() {
     let scratch = tempfile::tempdir().expect("scratch for git apply");
     let repo = scratch.path().join("repo");

@@ -1,18 +1,49 @@
 //! Canonical cross-platform capability probe contract shared by Engine, CLI/TUI, and Desktop.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
-/// Whether a host capability is ready, degraded, unsupported, or missing prerequisites.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Whether a capability is ready, degraded, unsupported, missing prerequisites, or not yet known.
+///
+/// Unknown capabilities stay `Unknown` until established by a probe or explicit declaration.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CapabilityState {
     Available,
     Degraded,
     RequiresSetup,
     Unsupported,
+    #[default]
+    Unknown,
 }
 
-/// Structured status of one platform capability, with optional backend name and remediation.
+/// Execution environment to which a capability probe or resolution applies.
+///
+/// Availability on `Host` does not establish availability inside `Sandbox`, `Container`,
+/// `Remote`, `GuestVm`, or a specific `Worker`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentScope {
+    Host,
+    Sandbox,
+    Container,
+    Remote,
+    GuestVm,
+    Worker,
+}
+
+/// Declared or probed model capabilities. Every field defaults to [`CapabilityState::Unknown`];
+/// model names never silently promote a field to [`CapabilityState::Available`].
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelCapabilities {
+    pub supports_tools: CapabilityState,
+    pub supports_parallel_calls: CapabilityState,
+    pub supports_images: CapabilityState,
+    pub supports_reasoning_control: CapabilityState,
+}
+
+/// Structured status of one platform or runtime capability, with optional backend and remediation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilityStatus {
     pub state: CapabilityState,
@@ -64,6 +95,28 @@ impl CapabilityStatus {
             remediation: None,
         }
     }
+
+    pub fn unknown(detail: Option<String>) -> Self {
+        Self {
+            state: CapabilityState::Unknown,
+            backend: None,
+            detail,
+            remediation: None,
+        }
+    }
+}
+
+/// Scoped capability resolution shared by tool availability, prompts, providers, setup, and benchmarks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedCapabilities {
+    pub scope: EnvironmentScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelCapabilities>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub runtimes: BTreeMap<String, CapabilityStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<PlatformCapabilities>,
 }
 
 /// Unified host capability snapshot exposed over `platform_capabilities` RPC and merged with

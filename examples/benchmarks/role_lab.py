@@ -122,31 +122,36 @@ def valid_reply(value):
             ((answer is None and not refs) or isinstance(answer, str) and 0 < len(answer) <= 160))
 
 
-def call(dial, route, prompt, timeout, *, output_schema=SCHEMA, system=SYSTEM, validate=valid_reply):
+def isolated_environment(root):
     # Disposable state and a small environment: do not pass hosted credentials (or proxies)
     # to the loopback model. Model-auth state is never copied out of the real home.
     env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR") if k in os.environ}
+    project, home = root / "project", root / "home"
+    state = home / ".dial"
+    project.mkdir()
+    state.mkdir(parents=True)
+    env.update(HOME=str(home), USERPROFILE=str(home), DIAL_HOME=str(state),
+               XDG_CONFIG_HOME=str(home / "config"), XDG_CACHE_HOME=str(home / "cache"),
+               XDG_DATA_HOME=str(home / "data"), XDG_STATE_HOME=str(home / "state"))
+    return project, state, env
+
+
+def call(dial, route, prompt, timeout, *, output_schema=SCHEMA, system=SYSTEM, validate=valid_reply):
     cmd = [dial, "-p", "--output-format", "json", "--approval", "readonly", "--no-tools",
            "--no-session", "--no-skills", "--no-rules", "--system-prompt", system, "-m", route["model"]]
     if route["provider"]:
         cmd += ["--provider", route["provider"]]
     if route["endpoint"]:
         cmd += ["--endpoint", route["endpoint"]]
-    if route["key_env"]:
-        key = route["key_env"]
-        env[key] = os.environ[key]
-        if route["endpoint"]:
-            cmd += ["--api-key-env", key]
     result, reply, error, returncode = {}, None, None, None
     with tempfile.TemporaryDirectory(prefix="dial-role-lab-") as tmp:
         root = Path(tmp)
-        project, home = root / "project", root / "home"
-        state = home / ".dial"
-        project.mkdir()
-        state.mkdir(parents=True)
-        env.update(HOME=str(home), USERPROFILE=str(home), DIAL_HOME=str(state),
-                   XDG_CONFIG_HOME=str(home / "config"), XDG_CACHE_HOME=str(home / "cache"),
-                   XDG_DATA_HOME=str(home / "data"), XDG_STATE_HOME=str(home / "state"))
+        project, state, env = isolated_environment(root)
+        if route["key_env"]:
+            key = route["key_env"]
+            env[key] = os.environ[key]
+            if route["endpoint"]:
+                cmd += ["--api-key-env", key]
         (state / "config.toml").write_text(
             '[memory]\nbackend = "off"\n[task]\nmax_schema_retries = 0\n', encoding="utf-8")
         schema = root / "reply.json"

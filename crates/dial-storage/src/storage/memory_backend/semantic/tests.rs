@@ -265,6 +265,139 @@ fn lexical_recall_works_without_any_embedder() {
     assert!(found.facts[0].content.contains("deploy vault"));
 }
 
+/// Run with `cargo test -p dial-storage synthetic_retrieval -- --ignored --nocapture`.
+/// Set DIAL_BENCH_EMBED_PORT and DIAL_BENCH_EMBED_MODEL together to compare a running
+/// OpenAI-compatible server on IPv4 loopback. No user configuration or saved memories.
+#[test]
+#[ignore = "manual retrieval comparison"]
+fn synthetic_retrieval() -> Result<()> {
+    // Each query has one relevant fact. Paraphrases mix shared vocabulary and synonyms.
+    let cases = [
+        (
+            "Database backups run nightly at midnight",
+            "database backups",
+            "when do we copy the database",
+        ),
+        (
+            "Backup archives expire after thirty days",
+            "backup archives",
+            "how long are snapshots kept",
+        ),
+        (
+            "Deploy production builds on Tuesdays",
+            "production builds",
+            "which weekday do releases go live",
+        ),
+        (
+            "Staging builds use synthetic customer data",
+            "staging builds",
+            "are staging records real",
+        ),
+        (
+            "Customer invoices are payable within fourteen days",
+            "customer invoices",
+            "payment deadline for bills",
+        ),
+        (
+            "Billing disputes go to the finance team",
+            "billing disputes",
+            "who handles contested charges",
+        ),
+        (
+            "Rotate database passwords quarterly",
+            "database passwords",
+            "password change frequency",
+        ),
+        (
+            "Password resets require email confirmation",
+            "password resets",
+            "how to verify a forgotten password",
+        ),
+        (
+            "Support tickets escalate after four hours",
+            "support tickets",
+            "when does support notify a supervisor",
+        ),
+        (
+            "Production outages page the on-call engineer",
+            "production outages",
+            "who gets alerted during downtime",
+        ),
+        (
+            "Archive logs in cold storage after one week",
+            "archive logs",
+            "where do old logs move",
+        ),
+        (
+            "Scrub email addresses from diagnostic logs",
+            "diagnostic logs",
+            "what personal information must be redacted",
+        ),
+    ];
+    let mut store = store();
+    for (fact, _, _) in cases {
+        store.retain(fact, "benchmark", 1)?;
+    }
+    let measure = |store: &Store, mut embedder: Option<&mut IndexedEmbedder>| -> Result<()> {
+        let mode = if embedder.is_some() {
+            "hybrid"
+        } else {
+            "lexical"
+        };
+        for kind in ["exact", "paraphrase"] {
+            let started = Instant::now();
+            let mut hits = 0;
+            let mut reciprocal = 0.0;
+            for (fact, exact, paraphrase) in cases {
+                let query = if kind == "exact" { exact } else { paraphrase };
+                // Retrieve the full ranking for MRR; only the first five count for recall.
+                let found = recall(store, embedder.as_deref_mut(), query, cases.len(), 1500)?;
+                assert_eq!(found.mode, mode, "{query}: {:?}", found.embedding_error);
+                if let Some(index) = found.facts.iter().position(|f| f.content == fact) {
+                    hits += usize::from(index < 5);
+                    reciprocal += 1.0 / (index + 1) as f64;
+                }
+            }
+            let count = cases.len();
+            println!(
+                "{mode} {kind}: recall@5={hits}/{count} MRR={:.4} elapsed={:?}",
+                reciprocal / count as f64,
+                started.elapsed()
+            );
+            if kind == "exact" && mode == "lexical" {
+                assert_eq!(hits, count);
+            }
+        }
+        Ok(())
+    };
+    measure(&store, None)?;
+    let (port, model) = (
+        std::env::var("DIAL_BENCH_EMBED_PORT"),
+        std::env::var("DIAL_BENCH_EMBED_MODEL"),
+    );
+    if matches!(
+        (&port, &model),
+        (
+            Err(std::env::VarError::NotPresent),
+            Err(std::env::VarError::NotPresent)
+        )
+    ) {
+        println!("hybrid skipped: no local endpoint requested");
+        return Ok(());
+    }
+    let port: u16 = port.context("set DIAL_BENCH_EMBED_PORT")?.parse()?;
+    let url = format!("http://127.0.0.1:{port}/v1/embeddings");
+    let mut http = http_embedder(&url, EmbeddingWire::OpenAi, None, Vec::new());
+    http.model = model.context("set DIAL_BENCH_EMBED_MODEL")?;
+    http.timeout_secs = 60;
+    let mut embedder = IndexedEmbedder::new(Box::new(http));
+    let started = Instant::now();
+    let report = embed_pending(&mut store, Some(&mut embedder), cases.len(), &no_check)?;
+    assert_eq!(report.embedded, cases.len(), "{report:?}");
+    println!("hybrid indexing elapsed={:?}", started.elapsed());
+    measure(&store, Some(&mut embedder))
+}
+
 #[test]
 fn hybrid_recall_surfaces_vector_neighbour_and_fuses_in_rank_order() {
     let mut store = store();
@@ -733,15 +866,6 @@ fn merge_keeps_the_older_fact_and_forgets_the_newer_near_copy() {
 }
 
 #[test]
-fn merge_ignores_facts_too_short_to_compare() {
-    let mut store = store();
-    store.retain("use pnpm", "test", 1).unwrap();
-    store.retain("use pnpm now", "test", 2).unwrap();
-    assert_eq!(merge_duplicates(&mut store, 3).unwrap(), 0);
-    assert_eq!(store.recent(10).unwrap().len(), 2);
-}
-
-#[test]
 fn consolidation_is_due_only_after_a_positive_interval() {
     assert!(consolidation_due(0, 3600, 3600));
     assert!(!consolidation_due(100, 3599, 3600));
@@ -765,15 +889,6 @@ fn extraction_keeps_only_well_formed_facts_with_scopes() {
 }
 
 #[test]
-fn merge_keeps_both_facts_when_their_numbers_differ() {
-    let mut store = store();
-    store.retain("API rate limit is 1 rps", "test", 1).unwrap();
-    store.retain("API rate limit is 2 rps", "test", 2).unwrap();
-    assert_eq!(merge_duplicates(&mut store, 3).unwrap(), 0);
-    assert_eq!(store.recent(10).unwrap().len(), 2);
-}
-
-#[test]
 fn extraction_accepts_one_markdown_fence_around_strict_json() {
     let fenced = "```json\n{\"facts\":[{\"content\":\"Use pnpm\"}]}\n```";
     assert_eq!(
@@ -794,12 +909,6 @@ fn malformed_extraction_yields_nothing_and_fact_count_is_capped() {
         .collect();
     let reply = format!(r#"{{"facts":[{}]}}"#, many.join(","));
     assert_eq!(parse_extracted(&reply).len(), MAX_FACTS_PER_TURN);
-}
-
-#[test]
-fn bounded_truncates_on_a_character_boundary() {
-    assert_eq!(bounded("ééé", 2), "éé");
-    assert_eq!(bounded("short", 10), "short");
 }
 
 #[test]

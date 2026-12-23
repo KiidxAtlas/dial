@@ -27,9 +27,6 @@ use crate::config::types::Config;
 use crate::storage::session::Session;
 use anyhow::Result;
 
-mod bridge;
-mod bridge_ui;
-mod clipboard;
 mod command_registry;
 #[cfg(test)]
 pub(crate) use command_registry::command_names;
@@ -44,26 +41,20 @@ pub(crate) use commands::session::{
     relocation_target,
 };
 pub(crate) use commands::workspace::{add_workspace_dir, remove_workspace_dir};
-pub(crate) use display::config_key;
-pub(crate) use print_attachments::{PreparedTurn, prepare_attached_turn};
 mod completions;
-mod core;
-mod discovery;
-mod display;
-mod drive;
-pub(crate) mod git;
+pub(crate) use display::config_key;
 pub(crate) mod improve_view;
-mod learning;
-mod notices;
 mod overlay;
-mod panel;
 pub(crate) mod presets;
 mod print_attachments;
-mod replay;
-mod resources;
+pub(crate) use print_attachments::{PreparedTurn, prepare_attached_turn};
 pub(crate) mod restore;
-mod selection;
-pub(crate) use selection::main_thinking_changes;
+mod runtime;
+use runtime::{bridge, core, drive, notices, panel, replay};
+mod support;
+pub(crate) use selection::{main_thinking_changes, model_settings_profile};
+pub(crate) use support::git;
+use support::{clipboard, discovery, display, learning, resources, selection};
 mod shell;
 pub(crate) use commands::extensions::tools_report;
 pub(crate) use commands::session_info_text;

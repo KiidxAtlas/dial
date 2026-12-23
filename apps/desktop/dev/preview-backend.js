@@ -2,6 +2,7 @@ import { appearancePreference } from '../src/appearancePrefs.ts';
 import { previewPiperVoices } from './piper-voices.ts';
 import { changePreviewCompanionChats } from './companion-chats.ts';
 import pkg from '../package.json' with { type: 'json' };
+import modelSettings from './model-settings.json' with { type: 'json' };
 const { version } = pkg;
 
 // Browser UI preview (`npm run preview:ui`): the real app with a stand-in for the Tauri backend,
@@ -16,6 +17,9 @@ const { version } = pkg;
 //   ?state=offline    the engine could not start
 //   ?state=empty      a new session
 //   ?state=question   the agent asking a question
+//   ?state=demo       every kind of row, outcome and card, all expanded (`&expand=0` to fold)
+//                     `&prompts` adds its docked approval and question, which cover the transcript
+//                     `&settled` drops the running turn, showing what appears once idle
 //   ?state=companion  the idle conversation as the Companion chat, with seeded memory, research and work
 //   &theme=light|dark  the theme (otherwise the system's)
 //   &turns=N           repeat the conversation until it has N turns, for speed work
@@ -30,12 +34,17 @@ export async function startPreview() {
   document.title = 'Dial UI preview';
   const params = new URLSearchParams(location.search);
   const state = params.get('state') || 'session';
-  const base = ['empty', 'question'].includes(state) ? state : 'session';
+  const base = ['empty', 'question', 'demo'].includes(state) ? state : 'session';
   const response = await fetch(`/.tmp/ui-preview/${base}.json`);
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
     throw new Error('No UI preview fixtures. Run npm run preview:ui -- --fixtures, then reload.');
   }
   let snap = await response.json();
+  if (state === 'demo' && !params.has('prompts')) Object.assign(snap, { approvals: [], question: null });
+  if (state === 'demo' && params.has('settled')) {
+    snap.entries = snap.entries.slice(0, snap.entries.findLastIndex((e) => e.kind === 'user'));
+    snap.turnRunning = false;
+  }
   snap.connection = { state: 'live', model: 'claude-sonnet-4-5', engineVersion: 'preview' };
   snap.engineId ??= 1;
   // Training fixtures supplement the real preview inventory on the same snapshot channel.
@@ -274,6 +283,7 @@ export async function startPreview() {
   if (params.has('companion-routes')) globalSettings.set('model_roles.companion', { model: 'shared-chat' });
   let settingsRevision = 0;
   let capturePaused = false;
+  let micTesting = false;
   const previewSchedules = [{ id: 'briefing', prompt: 'Read my email and tell me the important ones, then the top news for today.', at: ['08:00'], days: ['mon', 'tue', 'wed', 'thu', 'fri'], approval: 'readonly', allow: [] }];
   let routinesRunning = true;
   function projectLayer() {
@@ -362,8 +372,13 @@ export async function startPreview() {
         ] }),
         row('voice.tts.volume', 'Speech volume', 'Voice', 'Read-aloud', 100, 100,
           { type: 'number', auto: false, min: 0, max: 100, step: 5, integer: true, unit: '%' }),
-        row('voice.stt.input_device', 'Microphone', 'Voice', 'Dictation', '', '',
+        row('voice.stt.input_device', 'Microphone', 'Voice', 'Microphone', '', '',
           { type: 'text', hint: 'microphone', suggestions: [] }),
+        row('voice.stt.input_volume', 'Input volume (%)', 'Voice', 'Microphone', 100, 100,
+          { type: 'number', auto: false, min: 10, max: 200, step: 10, integer: true, unit: '%' }),
+        row('voice.stt.input_sensitivity', 'Input sensitivity (%)', 'Voice', 'Microphone', 50, 50,
+          { type: 'number', auto: false, min: 0, max: 100, step: 5, integer: true, unit: '%' }),
+        row('voice.stt.noise_suppression', 'Noise suppression', 'Voice', 'Microphone', false, false),
         row('experimental.workers', 'Background workers', 'Experimental', 'Experimental', true, false),
         row('runtime.threads', 'Runtime threads', 'Advanced', 'Runtime', 'auto', 'auto', pick('auto', '4', '8')),
       ],
@@ -382,6 +397,7 @@ export async function startPreview() {
       throw { code: 'scope_changed', message: 'The active session changed' };
     }
   }
+  let typeSaveIn = 'app';
   window.__dialDevInternals = {
     metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
     transformCallback(callback) { const id = nextCallback++; callbacks.set(id, callback); return id; },
@@ -389,6 +405,11 @@ export async function startPreview() {
     convertFileSrc(path) { return path; },
     async invoke(cmd, args) {
       window.__preview.calls.push(cmd);
+      // Where new Types are saved (TypeSettings); the native app answers with the saved location.
+      if (cmd === 'types_location' || cmd === 'types_set_location') {
+        if (cmd === 'types_set_location') typeSaveIn = args.saveIn;
+        return { saveIn: typeSaveIn, project: snap.workspace?.root ?? null };
+      }
       if (['scheduler_status', 'scheduler_start', 'scheduler_stop'].includes(cmd)) {
         if (cmd !== 'scheduler_status') routinesRunning = cmd === 'scheduler_start';
         return { root: args.workspaceRoot, phase: routinesRunning ? 'running' : 'stopped', background: routinesRunning,
@@ -625,6 +646,12 @@ export async function startPreview() {
       }
       if (cmd === 'engine_call') {
         if (args.expectSession) checkDestination(args);
+        if (args.method === 'mic_test') {
+          // Synthetic levels only: the preview never opens a microphone.
+          micTesting = args.params.action === 'start' || (micTesting && args.params.action === 'read');
+          return { listening: micTesting, source: micTesting ? 'Preview microphone' : null, level: micTesting ? 0.05 : null,
+            threshold: micTesting ? 0.008 : null, speech: micTesting, problem: null };
+        }
         if (args.method === 'replay_status') {
           // Synthetic status only: the preview never has access to the screen or microphone.
           const project = projectLayer();
@@ -682,6 +709,25 @@ export async function startPreview() {
           const role = globalSettings.get('model_roles.image');
           return role ? { ok: true, role, model: role.model, api: 'images', options: {} }
             : { ok: false, error: 'No image model assigned.', role: null, options: {} };
+        }
+        // Rows captured from the engine's get_model_settings; only the rules the popup shows are imitated.
+        if (args.method === 'get_model_settings' || args.method === 'set_model_setting') {
+          const { provider, model_id, path, value } = args.params;
+          const key = `preview.model_settings.${provider}/${model_id}`;
+          const saved = globalSettings.get(key) ?? {};
+          const rows = (modelSettings[provider] ?? modelSettings.anthropic).map(row => ({ ...row, value: saved[row.path] ?? row.value }));
+          if (args.method === 'get_model_settings') {
+            const at = name => rows.find(row => row.path === name)?.value;
+            return { profile: 'preview', settings: rows.map(row => {
+              const met = row.needs === 'thinking' ? at('thinking') === 'false' : ![null, undefined, 'false', 'none'].includes(at(row.needs));
+              return row.needs && met ? { ...row, unsupported: null, needs: null } : row;
+            }) };
+          }
+          const row = rows.find(row => row.path === path);
+          if (row?.range && value !== null && !(Number(value) >= row.range.min && Number(value) <= row.range.max))
+            throw new Error(`Enter ${row.range.min} to ${row.range.max}`);
+          globalSettings.set(key, { ...saved, [path]: value });
+          return { saved: true };
         }
         if (args.method === 'list_models' && args.params?.inventory && !params.has('legacy-inventory')) {
           const role = args.params.purpose;
@@ -960,10 +1006,31 @@ export async function startPreview() {
     return found.map((f) => f.what);
   };
   // Startup awaits the fixture and app imports, so the page load event may already have fired.
-  if (params.has('check')) return () => setTimeout(() => {
+  const expand = state === 'demo' && params.get('expand') !== '0';
+  if (expand || params.has('check')) return () => setTimeout(async () => {
+    if (expand) await expandTranscript();
+    if (!params.has('check')) return;
     const problems = window.__uiCheck(true);
     console[problems.length ? 'warn' : 'info'](`UI check: ${problems.length} overflowing element(s)`, problems);
   }, 800);
+}
+
+// Open every disclosure in the conversation by using its own control, so what shows is what a
+// reader would get. Opening one can mount more, hence the passes; each control is used once.
+async function expandTranscript() {
+  const used = new WeakSet();
+  const scope = ['.scroller .row', '.scroller .turn-summary', '.scroller .transcript-footer'];
+  const closed = scope.flatMap((root) => [`${root} [aria-expanded="false"]:not([aria-haspopup]):not(:disabled)`, `${root} details:not([open]) > summary`]).join(',');
+  for (let pass = 0; pass < 8; pass++) {
+    const controls = [...document.querySelectorAll(closed)].filter((el) => !used.has(el));
+    if (!controls.length) break;
+    for (const el of controls) {
+      used.add(el);
+      el.click();
+    }
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  document.documentElement.dataset.demoExpanded = 'true';
 }
 
 // Realistic Companion board contents in every state the tabs render, so layout work sees real

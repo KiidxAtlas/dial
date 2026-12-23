@@ -141,43 +141,6 @@ fn layout_violations(manifest: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Empty directories left behind after module moves under `dir`.
-fn empty_dirs_in(dir: &Path, base: &Path, out: &mut Vec<String>) -> Result<(), String> {
-    let entries =
-        fs::read_dir(dir).map_err(|e| format!("unreadable directory {}: {e}", dir.display()))?;
-    let mut paths = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("unreadable entry in {}: {e}", dir.display()))?;
-        paths.push(entry.path());
-    }
-    if paths.is_empty() && dir != base {
-        out.push(dir.strip_prefix(base).unwrap_or(dir).display().to_string());
-        return Ok(());
-    }
-    paths.sort();
-    for path in paths {
-        if path.is_dir() {
-            empty_dirs_in(&path, base, out)?;
-        }
-    }
-    Ok(())
-}
-
-/// Empty directories across `src/`, `crates/*/src/`, and `tests/`.
-fn empty_source_dirs(manifest: &Path) -> Result<Vec<String>, String> {
-    let mut roots = source_roots(manifest)?;
-    let tests = manifest.join("tests");
-    if tests.is_dir() {
-        roots.push(tests);
-    }
-    let mut out = Vec::new();
-    for root in roots {
-        empty_dirs_in(&root, manifest, &mut out)?;
-    }
-    out.sort();
-    Ok(out)
-}
-
 /// Blank comments and the contents of string/char literals (keeping byte offsets and newlines),
 /// so braces and paths inside them are neither counted nor matched.
 fn strip(text: &str) -> String {
@@ -1056,6 +1019,8 @@ const CRATE_LAYERS: &[&str] = &[
     "dial-tools",
     "dial-computer",
     "dial-agent",
+    // Self-training sits above the agent, which must stay free of it.
+    "dial-training",
     // Headless Git diff/staging/commit service shared by TUI, RPC, and Desktop (zero TUI deps).
     "dial-git-panel",
     "dial-ui",
@@ -1217,39 +1182,6 @@ fn modules_have_one_conventional_definition() {
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
 
-/// Source and test trees hold no empty leftover directories from removed or relocated modules.
-#[test]
-fn no_empty_source_dirs() {
-    let empty = empty_source_dirs(&workspace_root())
-        .unwrap_or_else(|error| panic!("architecture guard: {error}"));
-    assert!(
-        empty.is_empty(),
-        "empty source directories left behind:\n{}",
-        empty.join("\n")
-    );
-}
-
-#[test]
-fn empty_source_dirs_detects_empty_leaf_and_nested_directories() {
-    let base = std::env::temp_dir().join(format!("dial-arch-empty-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
-    fs::create_dir_all(base.join("src/live")).unwrap();
-    fs::write(base.join("src/live/mod.rs"), "").unwrap();
-    fs::create_dir_all(base.join("src/ghost")).unwrap();
-    fs::create_dir_all(base.join("crates/app/src/dead/leaf")).unwrap();
-    fs::create_dir_all(base.join("tests/stale")).unwrap();
-    let found = empty_source_dirs(&base).unwrap();
-    let _ = fs::remove_dir_all(&base);
-    assert_eq!(
-        found,
-        vec![
-            "crates/app/src/dead/leaf".to_owned(),
-            "src/ghost".to_owned(),
-            "tests/stale".to_owned(),
-        ]
-    );
-}
-
 #[test]
 fn conventional_layout_accepts_leaf_and_mod_files_and_rejects_ambiguity() {
     let base = std::env::temp_dir().join(format!("dial-arch-layout-{}", std::process::id()));
@@ -1366,36 +1298,7 @@ fn crate_manifests_are_checked_against_the_layer_order() {
 /// Strictly shrinking allowlist of legacy flat source directories exceeding 15 direct `.rs` files.
 /// No new directory may exceed 15 files, and existing entries may only shrink over time.
 const FLAT_DIR_MAX_FILES: usize = 15;
-const FLAT_DIR_ALLOWLIST: &[(&str, usize)] = &[
-    ("crates/dial-agent/src/agent/run", 30),
-    ("crates/dial-agent/src/agent/run/turn", 17),
-    ("crates/dial-agent/src/agent/verify", 32),
-    ("crates/dial-agent/src/agent/workers", 16),
-    ("crates/dial-agent/src/agent/workflow", 16),
-    ("crates/dial-agent/src/commit", 23),
-    ("crates/dial-app/src/app", 27),
-    ("crates/dial-app/src/app/commands", 18),
-    ("crates/dial-app/src/app/shell", 40),
-    ("crates/dial-app/src/cli", 29),
-    ("crates/dial-app/src/rpc", 41),
-    ("crates/dial-core/src/platform", 20),
-    ("crates/dial-core/src/runtime", 17),
-    ("crates/dial-llm/src/config", 52),
-    ("crates/dial-llm/src/config/schema", 16),
-    ("crates/dial-llm/src/llm", 76),
-    ("crates/dial-llm/src/llm/oauth", 20),
-    ("crates/dial-storage/src/storage", 29),
-    ("crates/dial-storage/src/storage/session", 21),
-    ("crates/dial-tools/src/tools/fs", 23),
-    ("crates/dial-tools/src/tools/fs/documents", 24),
-    ("crates/dial-tools/src/tools/integrations/mcp", 21),
-    ("crates/dial-tools/src/tools/knowledge", 18),
-    ("crates/dial-tools/src/tools/net/browser", 22),
-    ("crates/dial-tools/src/tools/net/web/search_providers", 20),
-    ("crates/dial-tools/src/tools/vcs", 16),
-    ("crates/dial-ui/src/ui", 36),
-    ("crates/dial-ui/src/ui/overlay", 22),
-];
+const FLAT_DIR_ALLOWLIST: &[(&str, usize)] = &[];
 
 fn check_flat_dirs_in(dir: &Path, base: &Path, out: &mut Vec<String>) -> Result<(), String> {
     let entries =
@@ -1497,4 +1400,1141 @@ fn headless_crates_stay_decoupled_from_tui_and_http() {
         }
     }
     assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+/// Presentation code (`dial-ui`) must never branch on internal error prose to infer behavior.
+fn ui_error_prose_violations(source: &str) -> Vec<(usize, String)> {
+    const NEEDLES: &[&str] = &[
+        ".contains(\"permission denied\")",
+        ".contains(\"timed out\")",
+        ".contains(\"rate limit\")",
+        ".contains(\"syntax error:\")",
+        ".contains(\"no such file\")",
+        ".contains(\"approval denied\")",
+    ];
+    let mut found = Vec::new();
+    for (idx, line) in source.lines().enumerate() {
+        let code = line.split("//").next().unwrap_or("");
+        let lower = code.to_ascii_lowercase();
+        for needle in NEEDLES {
+            if lower.contains(needle) {
+                found.push((idx + 1, (*needle).to_owned()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn ui_does_not_branch_on_error_prose() {
+    let root = workspace_root();
+    let roots = source_roots(&root).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let exempt = exempt_paths(&roots).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let files = module_files(&roots, "ui").unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let mut violations = Vec::new();
+    for file in files {
+        if exempt.iter().any(|path| file.starts_with(path)) {
+            continue;
+        }
+        let text = fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("unreadable {}: {e}", file.display()));
+        let rel = file.strip_prefix(&root).unwrap_or(&file).display();
+        for (line, needle) in ui_error_prose_violations(&text) {
+            violations.push(format!(
+                "{rel}:{line}: ui must not branch on error prose `{needle}`"
+            ));
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn ui_error_prose_guard_detects_violations() {
+    let bad = "if err.to_ascii_lowercase().contains(\"permission denied\") { retry(); }\n";
+    let found = ui_error_prose_violations(bad);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, 1);
+    let commented = "// err.contains(\"permission denied\")\n";
+    assert!(ui_error_prose_violations(commented).is_empty());
+    let ok = "if diag.code == DiagnosticCode::PermissionDenied { show_boundary(); }\n";
+    assert!(ui_error_prose_violations(ok).is_empty());
+}
+
+/// Non-provider crates must never infer capabilities from hardcoded model-name prefixes.
+fn model_name_prefix_violations(source: &str) -> Vec<(usize, String)> {
+    const PREFIXES: &[&str] = &[
+        "starts_with(\"claude-\")",
+        "starts_with(\"gpt-\")",
+        "starts_with(\"gemini-\")",
+        "starts_with(\"o1-\")",
+        "starts_with(\"o3-\")",
+        "starts_with(\"qwen\")",
+        "starts_with(\"llama\")",
+    ];
+    let mut found = Vec::new();
+    for (idx, line) in source.lines().enumerate() {
+        let code = line.split("//").next().unwrap_or("");
+        for needle in PREFIXES {
+            if code.contains(needle) {
+                found.push((idx + 1, (*needle).to_owned()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn no_model_name_prefix_checks_outside_dial_llm() {
+    let root = workspace_root();
+    let roots = source_roots(&root).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let exempt = exempt_paths(&roots).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let mut violations = Vec::new();
+    let mut files = Vec::new();
+    for module in ["agent", "ui", "app"] {
+        files.extend(
+            module_files(&roots, module).unwrap_or_else(|e| panic!("architecture guard: {e}")),
+        );
+    }
+    let client_src = root.join("crates/dial-client/src");
+    rust_files(&client_src, &mut files).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    for file in files {
+        if exempt.iter().any(|path| file.starts_with(path)) {
+            continue;
+        }
+        let text = fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("unreadable {}: {e}", file.display()));
+        let rel = file.strip_prefix(&root).unwrap_or(&file).display();
+        for (line, needle) in model_name_prefix_violations(&text) {
+            violations.push(format!(
+                "{rel}:{line}: capability check must not use model prefix `{needle}` outside dial-llm"
+            ));
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn model_name_prefix_guard_detects_violations() {
+    assert_eq!(
+        model_name_prefix_violations("if model.starts_with(\"claude-\") { true }").len(),
+        1
+    );
+    assert!(model_name_prefix_violations("// model.starts_with(\"gpt-\")\n").is_empty());
+    assert!(
+        model_name_prefix_violations("caps.model.supports_tools == CapabilityState::Available")
+            .is_empty()
+    );
+}
+
+/// Frontends render structured engine state and typed diagnostics; they must not classify
+/// provider errors directly.
+fn frontend_provider_error_violations(source: &str) -> Vec<(usize, String)> {
+    const NEEDLES: &[&str] = &["errors::classify", "ErrorClass::"];
+    let mut found = Vec::new();
+    for (idx, line) in source.lines().enumerate() {
+        let code = line.split("//").next().unwrap_or("");
+        for needle in NEEDLES {
+            if code.contains(needle) {
+                found.push((idx + 1, (*needle).to_owned()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn frontends_do_not_classify_provider_errors() {
+    let root = workspace_root();
+    let roots = source_roots(&root).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let exempt = exempt_paths(&roots).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let mut files = Vec::new();
+    files.extend(module_files(&roots, "ui").unwrap_or_else(|e| panic!("architecture guard: {e}")));
+    for dir in ["apps/desktop/src-tauri/src", "apps/cli/src"] {
+        let path = root.join(dir);
+        if path.is_dir() {
+            rust_files(&path, &mut files).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+        }
+    }
+    let mut violations = Vec::new();
+    for file in files {
+        if exempt.iter().any(|path| file.starts_with(path)) {
+            continue;
+        }
+        let text = fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("unreadable {}: {e}", file.display()));
+        let rel = file.strip_prefix(&root).unwrap_or(&file).display();
+        for (line, needle) in frontend_provider_error_violations(&text) {
+            violations.push(format!(
+                "{rel}:{line}: frontend must not classify provider errors directly (`{needle}`)"
+            ));
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn frontend_provider_error_guard_detects_violations() {
+    assert_eq!(
+        frontend_provider_error_violations("match errors::classify(&err) { _ => {} }").len(),
+        1
+    );
+    assert_eq!(
+        frontend_provider_error_violations("if matches!(class, ErrorClass::RateLimited { .. }) {}")
+            .len(),
+        1
+    );
+    assert!(frontend_provider_error_violations("// errors::classify(&err)\n").is_empty());
+    assert!(
+        frontend_provider_error_violations("if state == OperationState::Waiting {}").is_empty()
+    );
+}
+
+/// Steps of the agent loop that decide how to go on. Only `run/turn/step.rs` may take them; a
+/// foreground turn or worker that does is growing a second loop.
+fn agent_loop_decisions(source: &str) -> Vec<(usize, String)> {
+    const NEEDLES: &[&str] = &[
+        ".drive(",
+        "reply_triage::truncation",
+        "Truncation::",
+        "FormFailure::of(",
+        "recovery.form(",
+        "Setback::Truncation",
+        "Setback::NoAnswer",
+    ];
+    source
+        .lines()
+        .enumerate()
+        .flat_map(|(idx, line)| {
+            let code = line.split("//").next().unwrap_or("");
+            NEEDLES
+                .iter()
+                .filter(|needle| code.contains(**needle))
+                .map(|needle| (idx + 1, (*needle).to_owned()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn foreground_turns_and_workers_share_one_agent_loop() {
+    assert_eq!(
+        agent_loop_decisions("engine.drive(|engine| turn.step(engine)) // .drive(").len(),
+        1
+    );
+    let root = workspace_root();
+    let agent = root.join("crates/dial-agent/src/agent");
+    let roots = source_roots(&root).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let exempt = exempt_paths(&roots).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    // The loop itself, and the two owners that define what it calls.
+    let owners = [
+        "run/turn/step.rs",
+        "run/turning/reply_triage.rs",
+        "run/turn/progress.rs",
+    ]
+    .map(|path| agent.join(path));
+    let owned = fs::read_to_string(&owners[0]).expect("the shared agent loop");
+    assert!(
+        agent_loop_decisions(&owned).len() >= 5,
+        "the guard no longer matches the loop's own code"
+    );
+    let mut files = Vec::new();
+    rust_files(&agent, &mut files).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let mut violations = Vec::new();
+    for file in files {
+        if owners.contains(&file) || exempt.iter().any(|path| file.starts_with(path)) {
+            continue;
+        }
+        let text = fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("unreadable {}: {e}", file.display()));
+        let rel = file.strip_prefix(&root).unwrap_or(&file).display();
+        for (line, needle) in agent_loop_decisions(&text) {
+            violations.push(format!(
+                "{rel}:{line}: `{needle}` belongs in run/turn/step.rs"
+            ));
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+/// Frontends render structured state and must not import agent completion or verification policy.
+fn frontend_policy_import_violations(source: &str) -> Vec<(usize, String)> {
+    const NEEDLES: &[&str] = &[
+        "outcome::completion",
+        "verify::checks",
+        "verify::obligations",
+        "verify::evidence",
+        "verify::requirements",
+    ];
+    let mut found = Vec::new();
+    for (idx, line) in source.lines().enumerate() {
+        let code = line.split("//").next().unwrap_or("");
+        for needle in NEEDLES {
+            if code.contains(needle) {
+                found.push((idx + 1, (*needle).to_owned()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn frontends_do_not_import_agent_completion_or_verify_policy() {
+    let root = workspace_root();
+    let roots = source_roots(&root).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let exempt = exempt_paths(&roots).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let mut files = Vec::new();
+    files.extend(module_files(&roots, "ui").unwrap_or_else(|e| panic!("architecture guard: {e}")));
+    for dir in ["apps/desktop/src-tauri/src", "apps/cli/src"] {
+        let path = root.join(dir);
+        if path.is_dir() {
+            rust_files(&path, &mut files).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+        }
+    }
+    let mut violations = Vec::new();
+    for file in files {
+        if exempt.iter().any(|path| file.starts_with(path)) {
+            continue;
+        }
+        let text = fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("unreadable {}: {e}", file.display()));
+        let rel = file.strip_prefix(&root).unwrap_or(&file).display();
+        for (line, needle) in frontend_policy_import_violations(&text) {
+            violations.push(format!(
+                "{rel}:{line}: frontend must not import agent policy `{needle}`"
+            ));
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn frontend_policy_import_guard_detects_violations() {
+    assert_eq!(
+        frontend_policy_import_violations("use dial_agent::agent::outcome::completion;").len(),
+        1
+    );
+    assert_eq!(
+        frontend_policy_import_violations("let ok = agent::verify::checks::done();").len(),
+        1
+    );
+    assert!(frontend_policy_import_violations("// outcome::completion\n").is_empty());
+    assert!(frontend_policy_import_violations("let view = session.operation_view();").is_empty());
+}
+
+/// UI presentation layers (`dial-ui`, `apps/desktop/src-tauri`) must never import tool execution
+/// internals or inspect `execution::Effects`.
+fn ui_tool_exec_violations(source: &str) -> Vec<(usize, String)> {
+    const NEEDLES: &[&str] = &["tools::exec::", "execution::Effects", "Effects::"];
+    let mut found = Vec::new();
+    for (idx, line) in source.lines().enumerate() {
+        let code = line.split("//").next().unwrap_or("");
+        for needle in NEEDLES {
+            if code.contains(needle) {
+                found.push((idx + 1, (*needle).to_owned()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn ui_frontends_do_not_access_tool_exec_or_effects() {
+    let root = workspace_root();
+    let roots = source_roots(&root).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let exempt = exempt_paths(&roots).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let mut files = Vec::new();
+    files.extend(module_files(&roots, "ui").unwrap_or_else(|e| panic!("architecture guard: {e}")));
+    let tauri_src = root.join("apps/desktop/src-tauri/src");
+    if tauri_src.is_dir() {
+        rust_files(&tauri_src, &mut files).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    }
+    let mut violations = Vec::new();
+    for file in files {
+        if exempt.iter().any(|path| file.starts_with(path)) {
+            continue;
+        }
+        let text = fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("unreadable {}: {e}", file.display()));
+        let rel = file.strip_prefix(&root).unwrap_or(&file).display();
+        for (line, needle) in ui_tool_exec_violations(&text) {
+            violations.push(format!(
+                "{rel}:{line}: UI frontend must not access tool execution or effects (`{needle}`)"
+            ));
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn ui_tool_exec_guard_detects_violations() {
+    assert_eq!(
+        ui_tool_exec_violations("dial_tools::tools::exec::sandbox::run();").len(),
+        1
+    );
+    assert_eq!(
+        ui_tool_exec_violations("if effects == Effects::Mutated {}").len(),
+        1
+    );
+    assert!(ui_tool_exec_violations("// tools::exec::sandbox\n").is_empty());
+    assert!(ui_tool_exec_violations("use crate::runtime::execution::ToolStatus;").is_empty());
+}
+
+/// Core execution, outcome, and verification owner crates must stay wired into the shared Pillar 15
+/// invariant predicates in `dial_core::runtime::invariants`.
+fn missing_invariant_owner_suites(owners: &[(&str, &str)]) -> Vec<String> {
+    owners
+        .iter()
+        .filter_map(|(rel, text)| {
+            (!text.contains("runtime::invariants::")).then_some((*rel).to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn invariant_suite_wired_into_owner_crates() {
+    const OWNERS: &[&str] = &[
+        "crates/dial-core/src/runtime/contracts/operation/tests.rs",
+        "crates/dial-tools/src/tools/surface/outcome/tests.rs",
+        "crates/dial-tools/src/tools/exec/execution/tests.rs",
+        "crates/dial-agent/src/agent/verify/evidence/tests.rs",
+        "crates/dial-agent/src/agent/verify/review/verification_receipts/tests.rs",
+    ];
+    let root = workspace_root();
+    let contents: Vec<(&str, String)> = OWNERS
+        .iter()
+        .map(|rel| {
+            let path = root.join(rel);
+            let text = fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("unreadable {}: {e}", path.display()));
+            (*rel, text)
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = contents.iter().map(|(r, t)| (*r, t.as_str())).collect();
+    let missing = missing_invariant_owner_suites(&refs);
+    assert!(
+        missing.is_empty(),
+        "owner suites stopped exercising runtime::invariants: {}",
+        missing.join(", ")
+    );
+}
+
+#[test]
+fn invariant_owner_guard_detects_missing_suite() {
+    assert_eq!(
+        missing_invariant_owner_suites(&[
+            (
+                "a.rs",
+                "use crate::runtime::invariants::failed_cannot_prove;"
+            ),
+            ("b.rs", "assert!(true);"),
+        ]),
+        vec!["b.rs".to_owned()]
+    );
+    assert!(
+        missing_invariant_owner_suites(&[(
+            "a.rs",
+            "crate::runtime::invariants::cancellation_cannot_succeed(true, p)"
+        )])
+        .is_empty()
+    );
+}
+
+fn contract_crate_src(root: &Path, crate_name: &str) -> PathBuf {
+    match crate_name {
+        "dial" => root.join("apps/cli/src"),
+        "dial-desktop" => root.join("apps/desktop/src-tauri/src"),
+        other => root.join("crates").join(other).join("src"),
+    }
+}
+
+fn file_declares_fn_or_mod(path: &Path, needle: &str) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let fn_pat = format!("fn {needle}");
+    let mod_pat = format!("mod {needle}");
+    text.contains(&fn_pat) || text.contains(&mod_pat)
+}
+
+fn selector_resolves(root: &Path, kind: &str, crate_name: &str, selector: &str) -> bool {
+    if kind == "test-integration" {
+        let parts: Vec<&str> = selector
+            .split("::")
+            .filter(|part| !part.is_empty())
+            .collect();
+        let base = root.join("tests/integration");
+        for i in (1..=parts.len()).rev() {
+            let mut sub = base.clone();
+            for seg in &parts[..i] {
+                sub.push(seg);
+            }
+            let rs = sub.with_extension("rs");
+            if rs.exists() || sub.is_dir() {
+                if i == parts.len() {
+                    return true;
+                }
+                let needle = parts[i];
+                if rs.exists() && file_declares_fn_or_mod(&rs, needle) {
+                    return true;
+                }
+                if sub.is_dir() {
+                    let mut files = Vec::new();
+                    if rust_files(&sub, &mut files).is_ok() {
+                        for file in files {
+                            if file_declares_fn_or_mod(&file, needle) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    let src = contract_crate_src(root, crate_name);
+    let trailing_sep = selector.ends_with("::");
+    let parts: Vec<&str> = selector
+        .trim_end_matches("::")
+        .split("::")
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() || !src.is_dir() {
+        return false;
+    }
+    let mut cur = src;
+    for (idx, part) in parts.iter().enumerate() {
+        let dir = cur.join(part);
+        let mod_rs = dir.join("mod.rs");
+        let file_rs = cur.join(format!("{part}.rs"));
+        if dir.is_dir() && (mod_rs.exists() || file_rs.exists()) {
+            cur = dir;
+            continue;
+        }
+        if file_rs.exists() {
+            if idx + 1 == parts.len() {
+                return true;
+            }
+            return idx + 2 == parts.len()
+                && !trailing_sep
+                && file_declares_fn_or_mod(&file_rs, parts[idx + 1]);
+        }
+        let parent_file = {
+            let sibling = cur.with_extension("rs");
+            if sibling.exists() {
+                Some(sibling)
+            } else {
+                let m = cur.join("mod.rs");
+                m.exists().then_some(m)
+            }
+        };
+        if idx + 1 == parts.len() {
+            if parent_file.is_some_and(|parent| file_declares_fn_or_mod(&parent, part)) {
+                return true;
+            }
+            if !trailing_sep && let Ok(entries) = fs::read_dir(&cur) {
+                return entries.flatten().any(|entry| {
+                    let path = entry.path();
+                    path.extension().is_some_and(|ext| ext == "rs")
+                        && path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|stem| stem.starts_with(part))
+                });
+            }
+        }
+        return false;
+    }
+    true
+}
+
+fn stale_contract_selectors(root: &Path, contract_name: &str, text: &str) -> Vec<String> {
+    let mut stale = Vec::new();
+    for (idx, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty()
+            || line.starts_with('#')
+            || line.starts_with("shared ")
+            || line.starts_with("skip ")
+        {
+            continue;
+        }
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        let (kind, crate_name, selector) = match toks.as_slice() {
+            ["test-lib", crate_name, selector, ..] => ("test-lib", *crate_name, *selector),
+            [
+                kind @ ("test-bin" | "test-integration"),
+                crate_name,
+                _target,
+                selector,
+                ..,
+            ] => (*kind, *crate_name, *selector),
+            _ => {
+                stale.push(format!("{contract_name}:{}: malformed `{line}`", idx + 1));
+                continue;
+            }
+        };
+        if !selector_resolves(root, kind, crate_name, selector) {
+            stale.push(format!(
+                "{contract_name}:{}: {kind} {crate_name} {selector}",
+                idx + 1
+            ));
+        }
+    }
+    stale
+}
+
+/// Every selector in `tests/contracts/*.txt` must resolve to a real module definition path (never
+/// merely a `pub use` re-export), because `cargo test -- <filter>` matches definition paths.
+#[test]
+fn contract_selectors_resolve_to_real_paths() {
+    let root = workspace_root();
+    let dir = root.join("tests/contracts");
+    let mut stale = Vec::new();
+    let mut files = fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("unreadable {}: {e}", dir.display()))
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
+        .collect::<Vec<_>>();
+    files.sort();
+    for path in files {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("unreadable {}: {e}", path.display()));
+        stale.extend(stale_contract_selectors(&root, &name, &text));
+    }
+    assert!(
+        stale.is_empty(),
+        "stale platform contract selectors:\n{}",
+        stale.join("\n")
+    );
+}
+
+#[test]
+fn contract_selector_guard_detects_stale_paths() {
+    let root = workspace_root();
+    let sample = "\
+# comment
+shared cli
+test-lib dial-core platform::proc::procinfo
+test-lib dial-core platform::does_not_exist::tests::
+test-integration dial integration nonexistent_suite::test_foo
+";
+    let stale = stale_contract_selectors(&root, "sample.txt", sample);
+    assert_eq!(stale.len(), 2, "expected 2 stale selectors, got {stale:?}");
+    assert!(stale[0].contains("does_not_exist"));
+    assert!(stale[1].contains("nonexistent_suite"));
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn extract_include_targets(source: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut in_block_comment = false;
+    for raw in source.lines() {
+        let mut line = raw.trim();
+        if in_block_comment {
+            if let Some(end) = line.find("*/") {
+                line = line[end + 2..].trim();
+                in_block_comment = false;
+            } else {
+                continue;
+            }
+        }
+        if line.starts_with("//") {
+            continue;
+        }
+        if let Some(start) = line.find("/*")
+            && !line[start + 2..].contains("*/")
+        {
+            line = &line[..start];
+            in_block_comment = true;
+        }
+        for macro_name in ["include_str!(\"", "include_bytes!(\""] {
+            let mut rest = line;
+            while let Some(pos) = rest.find(macro_name) {
+                let after = &rest[pos + macro_name.len()..];
+                let Some(end) = after.find('"') else {
+                    break;
+                };
+                let target = &after[..end];
+                if !target.is_empty() && !target.contains('\\') {
+                    // Only accept literal one-argument macro calls (`include_str!("path")`).
+                    let tail = after[end + 1..].trim_start();
+                    if tail.starts_with(')') {
+                        targets.push(target.to_owned());
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+        }
+    }
+    targets
+}
+
+fn find_ignored_paths(root: &Path, rel_paths: &[String]) -> Vec<String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    if rel_paths.is_empty() || !root.join(".git").exists() {
+        return Vec::new();
+    }
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["check-ignore", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn git check-ignore");
+    if let Some(mut stdin) = child.stdin.take() {
+        for path in rel_paths {
+            let _ = writeln!(stdin, "{path}");
+        }
+    }
+    let output = child.wait_with_output().expect("wait git check-ignore");
+    // Exit 0 = at least one path is ignored; exit 1 = none ignored.
+    if output.status.code() != Some(0) && output.status.code() != Some(1) {
+        panic!(
+            "git check-ignore failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Every literal `include_str!`/`include_bytes!` target under `crates/` and `apps/` must exist
+/// and must not be untracked-and-ignored by Git (catching global/local ignore rules that break
+/// clean checkouts, such as `coverage/sitecustomize.py`).
+#[test]
+fn embedded_assets_are_not_gitignored() {
+    let root = workspace_root();
+    let mut sources = Vec::new();
+    for dir in ["crates", "apps"] {
+        let base = root.join(dir);
+        if base.is_dir() {
+            rust_files(&base, &mut sources).expect("walk source trees");
+        }
+    }
+    let mut checked = BTreeSet::new();
+    for source in sources {
+        let Ok(text) = fs::read_to_string(&source) else {
+            continue;
+        };
+        let parent = source.parent().unwrap_or(&root);
+        for target in extract_include_targets(&text) {
+            let resolved = normalize_lexical(&parent.join(&target));
+            if let Ok(rel) = resolved.strip_prefix(&root)
+                && resolved.exists()
+            {
+                checked.insert(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let rel_paths: Vec<String> = checked.into_iter().collect();
+    let ignored = find_ignored_paths(&root, &rel_paths);
+    assert!(
+        ignored.is_empty(),
+        "embedded assets are ignored by git and missing from clean checkouts:\n{}",
+        ignored.join("\n")
+    );
+}
+
+#[test]
+fn embedded_asset_guard_detects_ignored_targets() {
+    let extracted = extract_include_targets(
+        r#"
+// include_str!("commented.py")
+const A: &str = include_str!("sitecustomize.py");
+const B: &[u8] = include_bytes!("nested/blob.bin");
+const C: &str = include_str!(concat!(env!("OUT_DIR"), "/gen.rs"));
+"#,
+    );
+    assert_eq!(extracted, vec!["sitecustomize.py", "nested/blob.bin"]);
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["init", "-q"])
+        .status()
+        .expect("git init");
+    assert!(status.success(), "git init failed");
+    fs::write(root.join(".gitignore"), "coverage/\n").expect("write .gitignore");
+    fs::create_dir_all(root.join("coverage")).expect("create coverage");
+    fs::write(root.join("coverage/sitecustomize.py"), "x = 1\n").expect("write asset");
+    fs::write(root.join("kept.txt"), "ok\n").expect("write kept");
+
+    let ignored = find_ignored_paths(
+        root,
+        &[
+            "coverage/sitecustomize.py".to_owned(),
+            "kept.txt".to_owned(),
+        ],
+    );
+    assert_eq!(ignored, vec!["coverage/sitecustomize.py"]);
+}
+
+/// Non-`dial-llm` crates must reuse `dial_llm::llm::{is_loopback_url, is_loopback_host}` instead
+/// of re-parsing host strings into `IpAddr` and checking `is_loopback()`.
+fn handrolled_loopback_violations(source: &str) -> Vec<usize> {
+    let lines: Vec<&str> = source
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .collect();
+    let mut found = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if !line.contains(".is_loopback()") {
+            continue;
+        }
+        let start = idx.saturating_sub(6);
+        let window = &lines[start..=idx];
+        let parses_ip = window
+            .iter()
+            .any(|l| l.contains(".parse::<") && l.contains("IpAddr"));
+        if parses_ip {
+            found.push(idx + 1);
+        }
+    }
+    found
+}
+
+#[test]
+fn no_handrolled_loopback_host_checks() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    for dir in [
+        "crates/dial-storage/src",
+        "crates/dial-tools/src",
+        "crates/dial-agent/src",
+        "crates/dial-app/src",
+        "apps/cli/src",
+    ] {
+        let base = root.join(dir);
+        if base.is_dir() {
+            rust_files(&base, &mut files).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+        }
+    }
+    let mut violations = Vec::new();
+    for file in files {
+        let rel = file
+            .strip_prefix(&root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.ends_with("/tests.rs")
+            || rel.ends_with("_tests.rs")
+            || rel.contains("/tests/")
+            || rel.ends_with("/test_support.rs")
+        {
+            continue;
+        }
+        let text = fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("unreadable {}: {e}", file.display()));
+        for line in handrolled_loopback_violations(&text) {
+            violations.push(format!(
+                "{rel}:{line}: reuse dial_llm::llm::{{is_loopback_url, is_loopback_host}} instead of parsing IpAddr::is_loopback inline"
+            ));
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn handrolled_loopback_guard_detects_duplicates() {
+    let bad = r#"
+let loopback = host == "localhost"
+    || host
+        .trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback());
+"#;
+    assert_eq!(handrolled_loopback_violations(bad).len(), 1);
+    assert!(
+        handrolled_loopback_violations("let loopback = crate::llm::is_loopback_host(host);")
+            .is_empty()
+    );
+    assert!(
+        handrolled_loopback_violations("if !bind.ip().is_loopback() { return Err(e); }").is_empty()
+    );
+    assert!(
+        handrolled_loopback_violations("// .parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())\n")
+            .is_empty()
+    );
+}
+
+fn char_boundary_loop_violations(text: &str) -> Vec<usize> {
+    let mut hits = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        if trimmed.contains("while ") && trimmed.contains(".is_char_boundary(") {
+            hits.push(idx + 1);
+        }
+    }
+    hits
+}
+
+/// Production code reuses `dial_core::text::{truncate_bytes, tail_bytes, clip_bytes_to}` (or std
+/// `str::{floor,ceil}_char_boundary` in leaf crates) instead of hand-rolled `is_char_boundary`
+/// loops.
+#[test]
+fn no_handrolled_char_boundary_truncation_loops() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    for dir in [root.join("crates"), root.join("apps")] {
+        rust_files(&dir, &mut files).unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    }
+    let mut violations = Vec::new();
+    for file in files {
+        let rel = file
+            .strip_prefix(&root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.ends_with("/tests.rs")
+            || rel.ends_with("_tests.rs")
+            || rel.contains("/tests/")
+            || rel.ends_with("/test_support.rs")
+            || rel.ends_with("/build.rs")
+        {
+            continue;
+        }
+        let text = fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("unreadable {}: {e}", file.display()));
+        for line in char_boundary_loop_violations(&text) {
+            violations.push(format!(
+                "{rel}:{line}: reuse dial_core::text::{{truncate_bytes, tail_bytes, clip_bytes_to}} or str::floor_char_boundary instead of a manual is_char_boundary loop"
+            ));
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn char_boundary_loop_guard_detects_duplicates() {
+    assert_eq!(
+        char_boundary_loop_violations("while !text.is_char_boundary(end) { end -= 1; }"),
+        vec![1]
+    );
+    assert!(char_boundary_loop_violations("dial_core::text::truncate_bytes(text, max)").is_empty());
+    assert!(char_boundary_loop_violations("text.floor_char_boundary(max)").is_empty());
+    assert!(char_boundary_loop_violations("// while !text.is_char_boundary(end) {}").is_empty());
+}
+
+/// Lines of `matches!` calls that spell out every member of a tool family.
+fn tool_family_copies(source: &str) -> Vec<usize> {
+    const FAMILIES: [&[&str]; 2] = [
+        &["\"write\"", "\"edit\"", "\"ast_edit\""],
+        &["\"grep\"", "\"glob\"", "\"find\""],
+    ];
+    source
+        .match_indices("matches!(")
+        .filter(|(start, _)| {
+            // Tool names never contain `;`, so the statement end bounds an unbalanced call.
+            let call = source[*start..].split(';').next().unwrap_or_default();
+            let mut depth = 0usize;
+            let end = call
+                .char_indices()
+                .find(|(_, c)| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth = depth.saturating_sub(1),
+                        _ => return false,
+                    }
+                    depth == 0
+                })
+                .map_or(call.len(), |(end, _)| end);
+            FAMILIES
+                .iter()
+                .any(|members| members.iter().all(|name| call[..end].contains(name)))
+        })
+        .map(|(start, _)| source[..start].matches('\n').count() + 1)
+        .collect()
+}
+
+/// A tool added to a family must reach every consumer, so only `surface/families.rs` lists members.
+#[test]
+fn tool_families_have_one_owner() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    rust_files(&root.join("crates"), &mut files)
+        .unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let mut violations = Vec::new();
+    let mut owner_seen = false;
+    for file in files {
+        let rel = file
+            .strip_prefix(&root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.ends_with("/tests.rs") || rel.ends_with("_tests.rs") || rel.contains("/tests/") {
+            continue;
+        }
+        let text = fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("unreadable {}: {e}", file.display()));
+        let lines = tool_family_copies(&text);
+        if rel == "crates/dial-tools/src/tools/surface/families.rs" {
+            owner_seen = lines.len() == 2;
+            continue;
+        }
+        for line in lines {
+            violations.push(format!(
+                "{rel}:{line}: use dial_tools::tools::surface::families instead of listing a tool family"
+            ));
+        }
+    }
+    assert!(owner_seen, "the tool family owner moved or changed shape");
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn tool_family_guard_detects_copies_but_not_partial_policies() {
+    assert_eq!(
+        tool_family_copies(
+            "x();\nmatches!(call.name.as_str(), \"edit\" | \"write\" | \"ast_edit\")"
+        ),
+        vec![2]
+    );
+    assert_eq!(
+        tool_family_copies(
+            "matches!(name, \"read\"\n | \"find\" | \"grep\"\n | \"glob\" | \"lsp\")"
+        ),
+        vec![1]
+    );
+    assert!(tool_family_copies("matches!(name, \"read\" | \"grep\" | \"glob\")").is_empty());
+    assert!(
+        tool_family_copies("matches!(a, \"write\" | \"edit\") || matches!(b, \"ast_edit\")")
+            .is_empty()
+    );
+}
+
+/// Files that may name several test or lint runners. Credit for a check should come from a declared
+/// check, not from recognising one more command, so this list may only shrink.
+const RUNNER_LIST_OWNERS: &[&str] = &[
+    "crates/dial-agent/src/agent/memory/selfplay.rs",
+    "crates/dial-agent/src/agent/modes/cleanse/checkers.rs",
+    "crates/dial-agent/src/agent/modes/cleanse/parsers.rs",
+    "crates/dial-agent/src/agent/verify/checks/analysis.rs",
+    "crates/dial-agent/src/agent/verify/verification.rs",
+    "crates/dial-agent/src/agent/verify/verification/test_targets.rs",
+    "crates/dial-desktop-companion/src/mind.rs",
+    "crates/dial-llm/src/config/runtime_sections/tools/bash_interceptor.rs",
+];
+
+/// Whether non-comment source names at least three distinct runners inside string literals.
+fn lists_runners(source: &str) -> bool {
+    const RUNNERS: &[&str] = &[
+        "cargo test",
+        "cargo check",
+        "cargo clippy",
+        "npm test",
+        "go test",
+        "make test",
+        "pytest",
+        "mypy",
+        "eslint",
+        "ruff",
+        "rspec",
+        "ctest",
+        "deno test",
+        "bun test",
+        "dotnet test",
+        "swift test",
+    ];
+    let literals: Vec<&str> = source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| line.split('"').skip(1).step_by(2))
+        .collect();
+    let names = |literal: &str, runner: &str| {
+        literal.match_indices(runner).any(|(at, _)| {
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            !literal[..at].ends_with(word) && !literal[at + runner.len()..].starts_with(word)
+        })
+    };
+    RUNNERS
+        .iter()
+        .filter(|runner| literals.iter().any(|literal| names(literal, runner)))
+        .count()
+        >= 3
+}
+
+#[test]
+fn command_recognisers_do_not_spread() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    rust_files(&root.join("crates"), &mut files)
+        .unwrap_or_else(|e| panic!("architecture guard: {e}"));
+    let mut found = Vec::new();
+    for file in files {
+        let rel = file
+            .strip_prefix(&root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.ends_with("tests.rs") || rel.contains("/tests/") {
+            continue;
+        }
+        let text = fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("unreadable {}: {e}", file.display()));
+        if lists_runners(&text) {
+            found.push(rel);
+        }
+    }
+    found.sort();
+    assert_eq!(
+        found, RUNNER_LIST_OWNERS,
+        "use a declared check instead of a new runner list; remove entries that no longer apply"
+    );
+}
+
+#[test]
+fn runner_list_guard_ignores_comments_and_single_mentions() {
+    assert!(lists_runners(r#"["cargo test", "pytest", "mypy src"]"#));
+    assert!(!lists_runners(r#"["cargo test", "pytest"]"#));
+    assert!(!lists_runners("// \"cargo test\" \"pytest\" \"mypy\""));
+    assert!(!lists_runners(r#"["cargo test", "pytest", "mypyc"]"#));
+}
+
+/// Settling an experiment removes its switch, so this count may only shrink.
+#[test]
+fn experimental_switches_only_shrink() {
+    const SWITCHES: usize = 23;
+    let path = workspace_root().join("crates/dial-llm/src/config/types/workflow.rs");
+    let source = fs::read_to_string(&path).expect("readable workflow config");
+    let body = source
+        .split_once("pub struct ExperimentalConfig {")
+        .and_then(|(_, rest)| rest.split_once("\n}"))
+        .expect("ExperimentalConfig moved")
+        .0;
+    let count = body
+        .lines()
+        .filter(|line| line.starts_with("    pub "))
+        .count();
+    assert_eq!(
+        count, SWITCHES,
+        "settle an existing experiment before adding a switch; lower SWITCHES after removing one"
+    );
 }

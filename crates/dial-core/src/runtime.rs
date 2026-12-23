@@ -1,21 +1,22 @@
 //! Shared execution state. Views observe result bodies; snapshots are journal records, never model text.
-pub mod arguments;
 pub mod cancellation;
 pub mod clock;
+pub mod contracts;
 pub mod evidence;
 pub mod execution;
 pub mod fingerprint;
 pub mod integration;
-pub mod json_transport;
-pub mod presentation;
+
+pub use contracts::{artifact, invariants, operation};
 pub mod process;
-pub mod schema;
 pub mod stream_journal;
 pub mod structural;
 pub mod supervisor;
 pub mod template;
 pub mod terminal;
 pub mod tool_output;
+mod wire;
+pub use wire::{arguments, json_transport, presentation, schema};
 
 use clock::unix_millis as now_ms;
 use serde::{Deserialize, Serialize};

@@ -4,6 +4,7 @@ use crate::agent::safety::approval::Denial;
 use crate::llm::ToolCall;
 use crate::tools::integrations::ext::Registry;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -28,7 +29,7 @@ pub(in crate::agent) fn rebase_text(text: &str, from: &str, to: &str) -> Option<
         return None;
     }
     let name_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
-    let mut out = String::with_capacity(text.len());
+    let mut out = None;
     let mut last = 0;
     for (start, _) in text.match_indices(from) {
         let end = start + from.len();
@@ -38,11 +39,12 @@ pub(in crate::agent) fn rebase_text(text: &str, from: &str, to: &str) -> Option<
         if starts_name || continues_name {
             continue;
         }
+        let out = out.get_or_insert_with(|| String::with_capacity(text.len()));
         out.push_str(&text[last..start]);
         out.push_str(to);
         last = end;
     }
-    (last > 0).then(|| {
+    out.map(|mut out| {
         out.push_str(&text[last..]);
         out
     })
@@ -61,15 +63,24 @@ fn rebase_value(value: &mut Value, from: &str, to: &str) {
     }
 }
 
-impl Approver for Rebase<'_> {
-    fn tool_signals(
-        &mut self,
-        call: &ToolCall,
-        registry: &Registry,
-    ) -> Option<crate::tools::exec::signals::CallSignals> {
-        self.inner.tool_signals(call, registry)
+impl Rebase<'_> {
+    fn project_call<'a>(&self, call: &'a ToolCall) -> Cow<'a, ToolCall> {
+        // Descendant labels can wrap an unchanged root. Compare exact spellings, not
+        // normalized path components: the rewrite operates on text.
+        if self.from.as_os_str() == self.to.as_os_str() {
+            return Cow::Borrowed(call);
+        }
+        let mut call = call.clone();
+        rebase_value(
+            &mut call.arguments,
+            &self.from.to_string_lossy(),
+            &self.to.to_string_lossy(),
+        );
+        Cow::Owned(call)
     }
+}
 
+impl Approver for Rebase<'_> {
     fn model_route(&mut self, route: &Value) {
         if let Some(label) = self.descendant {
             self.inner.notice(&format!(
@@ -94,12 +105,7 @@ impl Approver for Rebase<'_> {
         summary: &str,
         needs_approval: bool,
     ) -> Result<(), Denial> {
-        let mut call = call.clone();
-        rebase_value(
-            &mut call.arguments,
-            &self.from.to_string_lossy(),
-            &self.to.to_string_lossy(),
-        );
+        let call = self.project_call(call);
         let summary = format!("[{}] {summary}", self.descendant.unwrap_or("isolated copy"));
         self.inner.authorize(&call, &summary, needs_approval)
     }
@@ -129,12 +135,7 @@ impl Approver for Rebase<'_> {
         if cancel.load(Ordering::SeqCst) {
             return Err(Denial::User);
         }
-        let mut call = call.clone();
-        rebase_value(
-            &mut call.arguments,
-            &self.from.to_string_lossy(),
-            &self.to.to_string_lossy(),
-        );
+        let call = self.project_call(call);
         let summary = format!("[{}] {summary}", self.descendant.unwrap_or("isolated copy"));
         self.inner
             .authorize_from(&call, &summary, needs_approval, provenance, cancel)
@@ -172,12 +173,7 @@ impl Approver for Rebase<'_> {
                 Ok(self.to.join(relative))
             })
             .collect::<Result<_, String>>()?;
-        let mut original = original.clone();
-        rebase_value(
-            &mut original.arguments,
-            &self.from.to_string_lossy(),
-            &self.to.to_string_lossy(),
-        );
+        let original = self.project_call(original);
         self.inner
             .authorize_mutation(&original, tool, &paths, unbounded, cancel, scope)
     }

@@ -18,22 +18,18 @@
 //! interior lines, and entries whose parent is missing, are skipped and reported through
 //! `Session::take_recovery_diagnostics`. Loading never rewrites or truncates the file.
 mod context;
-mod exploration;
-mod fork_journal;
+mod history;
+use history::{exploration, fork_journal, listing, relocate};
 mod journal;
 mod lifecycle;
-mod listing;
 mod message;
-mod metrics;
-mod relocate;
+mod query;
+pub use query::session_search_tool;
+use query::{metrics, search, transcript};
 mod repack;
 pub use repack::RepackReport;
-mod rewind;
 mod run;
 mod runtime_state;
-mod search;
-pub mod session_search_tool;
-mod transcript;
 
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -267,9 +263,8 @@ pub fn timestamp_now() -> String {
 }
 
 pub(super) fn random_hex(bytes: usize) -> String {
-    (0..bytes)
-        .map(|_| format!("{:02x}", rand::random::<u8>()))
-        .collect()
+    let raw: Vec<u8> = (0..bytes).map(|_| rand::random::<u8>()).collect();
+    dial_core::hex(&raw)
 }
 
 impl Session {

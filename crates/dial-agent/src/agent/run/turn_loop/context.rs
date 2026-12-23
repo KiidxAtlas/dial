@@ -188,6 +188,10 @@ impl Agent<'_> {
                 json!(admitted),
                 crate::agent::run::intent::Kind::Turn,
             );
+        }
+        // An owner's assignment is the worker's request, so compaction must carry it, but it is
+        // never recorded above as something the user said.
+        if matches!(origin, TurnOrigin::User | TurnOrigin::Owner) {
             state["current_instruction_entry_id"] = json!(admitted);
             if state["original_goal"].is_null() {
                 state["original_goal"] = json!(crate::agent::window::prompt::truncate_chars(

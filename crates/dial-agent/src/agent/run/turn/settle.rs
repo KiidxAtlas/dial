@@ -27,12 +27,12 @@ impl Agent<'_> {
             ..
         } = round;
         let ToolOutcome {
-            narration_warning,
             short_circuited,
             form_kinds,
             rejected_calls,
             execution_failed,
             observed_check_failure,
+            committed: _,
             checked: round_checked,
             failing_tests: round_failing_tests,
             unnamed_failures: round_unnamed_failures,
@@ -201,10 +201,8 @@ impl Agent<'_> {
             super::progress_machine::RoundSignals {
                 raw_progress: progress,
                 short_circuited,
-                narration_warning,
                 round_succeeded,
                 tool_calls: &reply.tool_calls,
-                repeat_streak: repeat_streak.as_ref(),
                 form_kinds: &form_kinds,
                 execution_failed,
                 edit_failed,
@@ -224,12 +222,6 @@ impl Agent<'_> {
             &mut turn.reliability,
             &mut self.step_checks.outcome_gradient,
         );
-        if let Some(advice) = eval.narration_event {
-            ui.event(&crate::agent::ui::ui_event::UiEvent::new(
-                crate::agent::ui::ui_event::EventKind::Recovery,
-                advice.as_str(),
-            ));
-        }
         for (priority, advice) in eval.advisories {
             turn.notices.push_advisory(priority, advice);
         }

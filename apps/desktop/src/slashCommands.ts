@@ -135,6 +135,20 @@ function localCommands(c: SlashContext): SlashCommand[] {
 
 /** Fallback when the engine list is not loaded: the core terminal commands. */
 const CORE = ["model", "new", "compact", "undo", "mode", "retry", "fork", "plan", "usage", "skills", "memory", "checks"];
+const CORE_DESCRIPTIONS: Record<string, string> = {
+  model: "Switch model for this conversation",
+  new: "Start a new conversation",
+  compact: "Summarize older turns to free context",
+  undo: "Undo the last turn",
+  mode: "Change how Dial works in this conversation",
+  retry: "Retry the last turn",
+  fork: "Branch this conversation",
+  plan: "View or update the plan",
+  usage: "Inspect token usage and limits",
+  skills: "Browse available skills",
+  memory: "Inspect saved memory",
+  checks: "Show verification checks",
+};
 
 // Presentation only: keep engine discovery intact for typed dispatch and explicit /commands help.
 const MANUAL_BUILTINS = new Set([
@@ -177,17 +191,17 @@ export function slashCommands(c: SlashContext, engineList: EngineCommand[]): Sla
     if (MANUAL_BUILTINS.has(cmd.name)) continue;
     const action = desktopAction(cmd.name, c);
     if (action === null) continue;
-    if (action) out.push({ name, detail: capital(cmd.description) || name, usage: cmd.usage, kind: "desktop", run: action });
+    if (action) out.push({ name, detail: capital(cmd.description) || CORE_DESCRIPTIONS[cmd.name] || "", usage: cmd.usage, kind: "desktop", run: action });
     else if (cmd.rpc.surface === "terminal" && !hasHandler(cmd.name))
       terminal.push({
-        name, detail: capital(cmd.description), usage: cmd.usage, kind: "terminal",
+        name, detail: capital(cmd.description) || CORE_DESCRIPTIONS[cmd.name] || "", usage: cmd.usage, kind: "terminal",
         reason: "Runs in the terminal panel",
         run: cmd.usage ? undefined : () => runInTerminal(name),
         insert: !!cmd.usage,
       });
     else if (hasHandler(cmd.name) || cmd.rpc.surface === "method")
       out.push({
-        name, detail: capital(cmd.description) || name, usage: cmd.usage, kind: "desktop",
+        name, detail: capital(cmd.description) || CORE_DESCRIPTIONS[cmd.name] || "", usage: cmd.usage, kind: "desktop",
         run: () => runTyped(c.snap, cmd.name, "", engineList),
         // Commands that need their arguments go into the box to finish.
         insert: /^</.test(cmd.usage.trim()),

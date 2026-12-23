@@ -290,11 +290,7 @@ pub fn last_lines(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_owned();
     }
-    let mut start = text.len() - limit;
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    let tail = &text[start..];
+    let tail = dial_core::text::tail_bytes(text, limit);
     tail.split_once('\n')
         .map_or(tail, |(_, rest)| rest)
         .to_owned()

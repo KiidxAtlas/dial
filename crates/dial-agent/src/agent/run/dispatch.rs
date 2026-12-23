@@ -13,11 +13,13 @@ pub(in crate::agent) mod result_budget;
 pub(in crate::agent::run) mod search_index;
 #[cfg(test)]
 mod search_tests;
+mod turn_control;
 mod working_state;
 #[cfg(test)]
 mod working_state_tests;
 
 mod background;
+mod discovery;
 pub(in crate::agent) mod ranked_search;
 #[derive(Clone)]
 enum DispatchMode {
@@ -88,164 +90,11 @@ pub(in crate::agent) fn prepare_provider_request(
     Ok(rewritten.or(projected))
 }
 
-/// Zero-based page size of the eligible-tool listing that `tool_search` serves for query `*`
-/// (page 0) and `*:N` (page N). Listing only reports descriptions and status; it enables nothing.
-const TOOL_LIST_PAGE: usize = 16;
-/// Listing descriptions are cut to this many characters so every page stays bounded.
-const TOOL_LIST_DESCRIPTION_CHARS: usize = 240;
-
-/// `Ok(None)` for an ordinary capability query. `Ok(Some(page))` for the listing forms `*` and
-/// `*:N`. A malformed or non-numeric page is refused rather than searched as a capability query.
-fn listing_request(query: &str) -> Result<Option<usize>, String> {
-    let query = query.trim();
-    if query == "*" {
-        return Ok(Some(0));
-    }
-    let Some(cursor) = query.strip_prefix("*:") else {
-        return Ok(None);
-    };
-    if cursor.is_empty() || !cursor.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(format!(
-            "invalid tool listing cursor `{query}`: use `*` for page 0 or `*:N` with a zero-based page number from next_query"
-        ));
-    }
-    cursor
-        .parse::<usize>()
-        .map(Some)
-        .map_err(|_| format!("invalid tool listing cursor `{query}`: page number is out of range"))
-}
-
-/// Status and the exact next action for one discovery entry. Discovery never grants permission.
-/// `offered_before` says whether the tool was already in the offer before this call changed it:
-/// `None` for read-only listings, which cannot tell a tool loaded earlier in this request apart
-/// from one the current request already offers.
-fn activation_status(loaded: bool, offered_before: Option<bool>) -> (&'static str, &'static str) {
-    match (loaded, offered_before) {
-        (false, _) => (
-            "not_loaded",
-            "tools action:load names:[this exact name]; callable next request",
-        ),
-        (true, Some(true)) => ("already_offered", "call by exact name now"),
-        (true, Some(false)) => (
-            "loaded_next_request",
-            "call by exact name on the next request",
-        ),
-        (true, None) => (
-            "offered",
-            "call by exact name; new loads take effect next request",
-        ),
-    }
-}
-
-/// Share identical sibling help only inside one independently readable page or match set.
-/// Never replace action-specific arguments, availability, permissions or recovery instructions.
-fn share_discovery_help(rows: &mut [Value]) {
-    let mut first = std::collections::HashMap::new();
-    for row in rows {
-        let (Some(tool), Some(description)) = (row["tool"].as_str(), row["description"].as_str())
-        else {
-            continue;
-        };
-        if description.len() < 80 {
-            continue;
-        }
-        let name = first
-            .entry((tool.to_owned(), description.to_owned()))
-            .or_insert_with(|| row["name"].as_str().unwrap_or_default().to_owned());
-        if row["name"] != *name {
-            let reference = format!("Same description as {name}");
-            if reference.len() < description.len() {
-                row["description"] = reference.into();
-            }
-        }
-    }
-}
-
-/// One zero-based page over the same eligible public entries ranked by discovery.
-fn listing_output(
-    page: usize,
-    entries: &std::collections::BTreeMap<String, super::tool_exposure::public_discovery::Entry>,
-    offered: &[String],
-    entry: impl Fn(&str, &super::tool_exposure::public_discovery::Entry, bool, Option<bool>) -> Value,
-) -> Result<ToolOutput, String> {
-    let total = entries.len();
-    if page > 0 && page.saturating_mul(TOOL_LIST_PAGE) >= total {
-        return Err(format!(
-            "invalid tool listing cursor `*:{page}`: only {} page(s) of eligible tools exist; start from `*`",
-            total.div_ceil(TOOL_LIST_PAGE).max(1)
-        ));
-    }
-    let start = page * TOOL_LIST_PAGE;
-    let end = (start + TOOL_LIST_PAGE).min(total);
-    let mut tools: Vec<Value> = entries
-        .iter()
-        .skip(start)
-        .take(TOOL_LIST_PAGE)
-        .map(|(name, item)| entry(name, item, offered.contains(&item.owner), None))
-        .collect();
-    share_discovery_help(&mut tools);
-    let next_query = if end < total {
-        json!(format!("*:{}", page + 1))
-    } else {
-        Value::Null
-    };
-    Ok(ToolOutput {
-        execution: Default::default(),
-        data: None,
-        text: json!({"listing":true,"page":page,"page_size":TOOL_LIST_PAGE,"total":total,"next_query":next_query,"tools":tools}).to_string(),
-        is_error: false,
-    })
-}
-/// Attach advisory prerequisites without changing eligibility, activation or approval.
-fn discovery_entry(
-    name: &str,
-    item: &super::tool_exposure::public_discovery::Entry,
-    loaded: bool,
-    before: Option<bool>,
-    workspace: &std::path::Path,
-    config: &Config,
-    registry: &crate::tools::integrations::ext::Registry,
-) -> Value {
-    let (status, default_next) = activation_status(loaded, before);
-    let next = if loaded && item.operation.is_some() {
-        "use operation arguments; new loads take effect next request".into()
-    } else if !loaded && item.shares_owner() {
-        format!(
-            "tools action:load names:[\"{name}\"]; enables `{}` eligible siblings next request",
-            item.owner
-        )
-    } else {
-        default_next.into()
-    };
-    let description: String = if before.is_some() {
-        item.description.clone()
-    } else {
-        item.description
-            .chars()
-            .take(TOOL_LIST_DESCRIPTION_CHARS)
-            .collect()
-    };
-    let mut entry = json!({"name":name,"description":description,"status":status,"enabled_next_round":loaded,"next":next});
-    item.label(name).add_operation(&mut entry);
-    discovery_owner_readiness(&mut entry, &item.owner, workspace, config, registry);
-    entry
-}
-
-fn discovery_owner_readiness(
-    entry: &mut Value,
-    name: &str,
-    workspace: &std::path::Path,
-    config: &Config,
-    registry: &crate::tools::integrations::ext::Registry,
-) {
-    let readiness = json!(crate::tools::surface::catalog::readiness_at(
-        name, workspace, config, registry
-    ));
-    let operations = json!(crate::tools::surface::catalog::operation_readiness(
-        name, config
-    ));
-    entry["readiness"] = readiness;
-    entry["operation_readiness"] = operations;
+/// A call Dial refused before running it: blocked, with no effects.
+fn refused(why: &str) -> ToolOutput {
+    ToolOutput::err(why.to_owned())
+        .with_status(tools::ToolStatus::Blocked)
+        .with_effects(crate::tools::surface::outcome::Effects::None)
 }
 
 /// The raw envelope that must be retained before announcing a tool image (or audio) to clients.
@@ -472,6 +321,31 @@ pub(in crate::agent) fn custom_tool_output(
     args: &Value,
     cancel: &AtomicBool,
 ) -> ToolOutput {
+    watched_custom_tool(tool, args, cancel, None)
+}
+
+/// [`custom_tool_output`] that hands the call to the background job owner once the tool looks stuck.
+pub(in crate::agent) fn custom_tool_until_stuck(
+    registry: &Registry,
+    name: &str,
+    tool: crate::config::types::ToolConfig,
+    args: Value,
+    cancel: &AtomicBool,
+) -> ToolOutput {
+    crate::tools::exec::background::handoff::run_until_stuck(
+        registry,
+        name,
+        cancel,
+        Box::new(move |stop, activity| watched_custom_tool(&tool, &args, stop, Some(activity))),
+    )
+}
+
+fn watched_custom_tool(
+    tool: &crate::config::types::ToolConfig,
+    args: &Value,
+    cancel: &AtomicBool,
+    activity: Option<&crate::tools::exec::background::handoff::Activity>,
+) -> ToolOutput {
     let input = match custom_tool_stdin(tool, args) {
         Ok(input) => input,
         Err(error) => {
@@ -479,7 +353,14 @@ pub(in crate::agent) fn custom_tool_output(
                 .with_effects(crate::tools::surface::outcome::Effects::None);
         }
     };
-    match worker::run_tool_command(&tool.program, &tool.args, &input, tool.timeout_secs, cancel) {
+    match worker::run_tool_command(
+        &tool.program,
+        &tool.args,
+        &input,
+        tool.timeout_secs,
+        cancel,
+        activity,
+    ) {
         Ok(text) => ToolOutput {
             text,
             is_error: false,
@@ -563,8 +444,47 @@ pub(in crate::agent) fn code_batch_calls(
 
 pub(in crate::agent) use crate::tools::exec::eval::callback_unavailable;
 
+/// Admit one code-cell callback against the offer its cell was given. Parent and worker cells use
+/// this same path; each supplies its own offered `names`, projected `wire` schemas (`None` skips
+/// compatibility handling) and the lookup for the resolved tool's native schema.
+pub(in crate::agent) fn admit_callback<'s>(
+    call: &mut ToolCall,
+    names: &[String],
+    wire: Option<&[Value]>,
+    registry: &crate::tools::integrations::ext::Registry,
+    workspace: &Workspace,
+    schemas: impl FnOnce(&str) -> std::result::Result<&'s [Value], String>,
+) -> std::result::Result<(), String> {
+    if call.name == crate::tools::exec::eval::BATCH_CALLBACK {
+        return Err("tool.batch entries cannot nest tool.batch".into());
+    }
+    if let Some(wire) = wire {
+        super::public_tools::decode(call, wire)?;
+    }
+    // A folded member may run only as its offered successor, under the successor's policy.
+    if registry.is_folded(&call.name)
+        && let Some((successor, arguments)) =
+            crate::tools::surface::facade::successor_call(&call.name, &call.arguments)
+        && names.iter().any(|name| name == successor)
+    {
+        call.name = successor.to_owned();
+        call.arguments = arguments;
+    } else if wire.is_some() {
+        call.name = super::tool_compat::canonical_name(&call.name, names).into_owned();
+    }
+    if !names.contains(&call.name) {
+        return Err(callback_unavailable(&call.name));
+    }
+    let schemas = schemas(&call.name)?;
+    prepare_callback_arguments(call, schemas, names, workspace, wire.is_some())?;
+    if let Some(wire) = wire {
+        super::public_tools::verify_native_offer(call, wire)?;
+    }
+    Ok(())
+}
+
 /// Make validation, rule matching, grouping and approval see the same executable arguments.
-pub(in crate::agent) fn prepare_callback_arguments(
+fn prepare_callback_arguments(
     call: &mut ToolCall,
     schemas: &[Value],
     names: &[String],
@@ -1012,7 +932,7 @@ impl<'a> Agent<'a> {
                     memory.id() == crate::config::memory_backend::MemoryBackendId::Local
                 });
         let contract_approval = if self.config.contract.is_active()
-            && crate::agent::safety::contract::is_mutating_path_call(call)
+            && crate::tools::surface::families::changes_named_files(&call.name, &call.arguments)
         {
             let paths =
                 crate::agent::safety::approval::call_project_paths(call, self.workspace.root());
@@ -1062,6 +982,34 @@ impl<'a> Agent<'a> {
                 crate::agent::safety::approval::PolicyReason::PlanMode,
             );
             Err(crate::agent::safety::approval::Denial::ReadOnly)
+        } else if ui.owner().is_some() {
+            // A worker's own rules and approval mode grant nothing; its owner decides. A repo
+            // contract that asks for this path makes the call need approval, whatever its kind.
+            let needs_approval = local_memory_write
+                || matches!(
+                    &contract_approval,
+                    Some((crate::config::types::ContractApproval::Ask, _))
+                )
+                || (!crate::agent::workers::child::private_control(&call.name)
+                    && crate::agent::safety::approval::needs_approval_for_shell(
+                        &self.ext, call, shell,
+                    ));
+            // A read-only worker cannot request approval, so its owner is never asked. Delegation
+            // is the exception: its spawn policy already limits it to read-only descendants.
+            if needs_approval && self.read_only_worker() && call.name != "task" {
+                return Err(crate::agent::safety::approval::Denial::ReadOnly);
+            }
+            let summary = self.worker_summary(&describe(call));
+            let Some(crate::agent::ui::surface::Owner(owner)) = ui.owner() else {
+                return Err(crate::agent::safety::approval::Denial::User);
+            };
+            owner.authorize_from(
+                call,
+                &summary,
+                (needs_approval, shell),
+                provenance,
+                &self.interrupt,
+            )
         } else if let Some((crate::config::types::ContractApproval::Ask, rules)) =
             &contract_approval
         {
@@ -1196,7 +1144,7 @@ impl<'a> Agent<'a> {
             return false;
         }
         if self.config.contract.is_active()
-            && crate::agent::safety::contract::is_mutating_path_call(call)
+            && crate::tools::surface::families::changes_named_files(&call.name, &call.arguments)
         {
             let paths = approval::call_project_paths(call, self.workspace.root());
             match crate::agent::safety::contract::effective_approval(&self.config.contract, &paths)
@@ -1242,25 +1190,56 @@ impl<'a> Agent<'a> {
         }
     }
 
-    pub(in crate::agent) fn command_failure_source(&self, output: &ToolOutput) -> Option<String> {
-        use crate::agent::safety::{approval, hooks};
-        if !self.tool_eligible("read")
-            || ["pre_tool_use", "post_tool_use"]
-                .into_iter()
-                .any(|event| hooks::wanted_for_tool(self.tool_hooks(), event, "read"))
-        {
+    /// What a failed `command` needs next: the source it stopped at, the functions named there with
+    /// this turn's changes, and how the same command stood before those changes.
+    pub(in crate::agent) fn command_failure_source(
+        &self,
+        output: &ToolOutput,
+        command: &str,
+        ui: &mut dyn Ui,
+    ) -> Option<String> {
+        use crate::agent::verify::{coverage, verification::CheckStatus};
+        /// Changed files and bytes compared for one failure.
+        const FILES: usize = 64;
+        const BYTES: u64 = 4 * 1024 * 1024;
+        output.data.as_ref()?.get("failure_source")?;
+        if !self.tool_eligible("read") || self.read_hooked("read") {
             return None;
         }
-        tools::code::diagnostics::failure_source(&self.workspace, output, |path| {
-            let read = ToolCall {
-                id: String::new(),
-                name: "read".into(),
-                arguments: json!({"path":path}),
-                malformed_arguments: false,
+        let versions = self
+            .checkpoints
+            .as_ref()
+            .zip(self.step_checks.turn)
+            .and_then(|(saved, turn)| saved.turn_versions_bounded(turn, FILES, BYTES).ok())
+            .unwrap_or_default();
+        let changed: Vec<_> = versions
+            .into_iter()
+            .filter_map(|version| {
+                let before = version.before.map(String::from_utf8).transpose().ok()?;
+                let text = String::from_utf8(version.after?).ok()?;
+                Some(tools::code::diagnostics::ChangedFile {
+                    path: self.workspace.root().join(version.path),
+                    lines: coverage::changed_lines(before.as_deref(), &text),
+                    text,
+                })
+            })
+            .collect();
+        let mut source =
+            tools::code::diagnostics::failure_packet(&self.workspace, output, &changed, |path| {
+                self.unasked_read_allowed(path, "Show the source a failed command points to", ui)
+            })?;
+        let evidence = &self.step_checks.evidence;
+        if self.step_checks.revision() != [0; 3] && evidence.latest_status(command).is_some() {
+            let before = match evidence.baseline_status(command) {
+                Some(CheckStatus::Passed) => "passed",
+                Some(CheckStatus::CodeFailed) => "failed",
+                _ => "unknown",
             };
-            !approval::denied_by_rule(&self.always, &read, self.workspace.root())
-                && approval::asked_by_rule(&self.always, &read, self.workspace.root()).is_none()
-        })
+            source.push_str(&format!(
+                "\n[this check before this turn's changes: {before}]"
+            ));
+        }
+        Some(source)
     }
 
     /// `before_provider_request` for one model call made by this agent. Hook notices reach `ui`;
@@ -1565,6 +1544,14 @@ impl<'a> Agent<'a> {
         let arguments_changed = rewritten
             .as_ref()
             .is_some_and(|arguments| arguments != &call.arguments);
+        if arguments_changed && self.grant.is_some() && call.name == "task" {
+            return (
+                ToolOutput::err(
+                    "A spawn hook changed the task; submit revised arguments for a fresh policy check.",
+                ),
+                None,
+            );
+        }
         // A rewritten call still runs through schemas and approvals inside `dispatch_inner`.
         let effective = match rewritten {
             Some(arguments) => ToolCall {
@@ -1593,6 +1580,7 @@ impl<'a> Agent<'a> {
                 action: &mut action,
             },
         );
+        self.step_checks.permission_prompt_closed |= approval_denied;
         if call.name != "exit_plan"
             && !approval_denied
             && crate::agent::safety::hooks::wanted(self.tool_hooks(), "post_tool_use")
@@ -1625,6 +1613,8 @@ impl<'a> Agent<'a> {
             .get_or_insert_with(crate::runtime::execution::Invocation::fresh);
         self.settle_mutation_output(call, &mut out);
         self.post_mutation_verification(call, &mut out, ui);
+        self.track_durable_job(call, &out);
+        self.suggest_work_on_launch(call, &mut out);
         (out, action)
     }
 
@@ -1686,6 +1676,7 @@ impl<'a> Agent<'a> {
                     );
                 }
             }
+            self.advise_acceptance_rerun(out);
         }
     }
 
@@ -1740,19 +1731,13 @@ impl<'a> Agent<'a> {
                 ui.notice("Repeating a slow check with no intervening native source edit observed. Prefer the retained output or a scoped check; external input changes may still require a rerun.");
             }
         }
-        let denied = |why: &str| {
-            ToolOutput {
-                execution: Default::default(),
-                data: None,
-                text: why.to_owned(),
-                is_error: true,
-            }
-            .with_status(tools::ToolStatus::Blocked)
-            .with_effects(crate::tools::surface::outcome::Effects::None)
-        };
+        if let Some(refusal) = self.outside_worker_grant(&policy_call.name) {
+            *approval_denied = true;
+            return refused(&refusal);
+        }
         if !self.scope_allows_call(call) {
             *approval_denied = true;
-            return denied("action withheld by the configured tool selection");
+            return refused("action withheld by the configured tool selection");
         }
         if matches!(
             expanded.name.as_str(),
@@ -1770,7 +1755,7 @@ impl<'a> Agent<'a> {
                 | "edit_preview"
         ) && !self.controller_operation_available(&expanded.name)
         {
-            return denied(
+            return refused(
                 "this controller operation is unavailable under the current mode or tool allowlist",
             );
         }
@@ -1788,10 +1773,12 @@ impl<'a> Agent<'a> {
                             .any(|name| matches!(name.as_str(), "memory" | "codebase_memory"))
                     }))
         {
-            return denied("saved codebase memory is unavailable under the current tool allowlist");
+            return refused(
+                "saved codebase memory is unavailable under the current tool allowlist",
+            );
         }
         if self.edit_preview_intercepted {
-            return denied(
+            return refused(
                 "This callback was not executed: an earlier authorized edit preview failed in this assistant batch.",
             );
         }
@@ -1801,10 +1788,10 @@ impl<'a> Agent<'a> {
             let names = std::slice::from_ref(&call.name);
             let schemas = match self.schemas(names) {
                 Ok(schemas) => schemas,
-                Err(error) => return denied(&format!("resolving tool schema: {error:#}")),
+                Err(error) => return refused(&format!("resolving tool schema: {error:#}")),
             };
             if let Some((_, why)) = call_form_error(call, &schemas, names) {
-                return denied(&format!("invalid tool call: {why}"));
+                return refused(&format!("invalid tool call: {why}"));
             }
         }
         if matches!(mode, DispatchMode::Background { .. })
@@ -1814,15 +1801,15 @@ impl<'a> Agent<'a> {
                     && !tool.supports_tool_dispatch()
             })
         {
-            return denied(
+            return refused(
                 "this tool operation does not support background execution; run it in the foreground",
             );
         }
         if let Some(refusal) = self.mutation_check_refusal(call) {
-            return denied(&refusal);
+            return refused(&refusal);
         }
         if self.repro_first_fires(call, crate::config::types::ReproFirst::Gate) {
-            return denied(crate::agent::verify::repro_first::GATE);
+            return refused(crate::agent::verify::repro_first::GATE);
         }
         // These control tools have their own execution branch; recovered text must still
         // pass the same one-shot human boundary before entering it.
@@ -1831,7 +1818,7 @@ impl<'a> Agent<'a> {
             && let Err(denial) = self.authorize_call_from(&policy_call, provenance, ui)
         {
             *approval_denied = true;
-            return denied(denial.message_in(self.plan_mode));
+            return refused(denial.message_in(self.plan_mode));
         }
         if crate::agent::safety::approval::denied_by_rule(
             &self.always,
@@ -1839,7 +1826,7 @@ impl<'a> Agent<'a> {
             self.workspace.root(),
         ) {
             *approval_denied = true;
-            return denied("denied by permission rule");
+            return refused("denied by permission rule");
         }
         let public_action = || {
             // Controller facades retain the normalized selector even when their internal member
@@ -1850,6 +1837,7 @@ impl<'a> Agent<'a> {
         if call.name == "request_directory" {
             // This owner resolves its own approval. Only a successful grant proves execution.
             let output = self.request_directory(call, ui);
+            self.step_checks.permission_prompt_closed |= output.is_error;
             if !output.is_error {
                 *action = public_action();
             }
@@ -1860,7 +1848,7 @@ impl<'a> Agent<'a> {
                 .as_str()
                 .filter(|p| !p.trim().is_empty())
             else {
-                return denied("exit_plan requires a nonempty plan");
+                return refused("exit_plan requires a nonempty plan");
             };
             self.latest_plan = Some(plan.to_owned());
             match ui.approve("exit_plan", plan) {
@@ -1876,7 +1864,7 @@ impl<'a> Agent<'a> {
                     } else {
                         ui.approval_reason()
                     };
-                    return denied(&format!(
+                    return refused(&format!(
                         "Plan rejected; remain in plan mode. {}",
                         feedback.unwrap_or_else(|| "Ask the user what to revise.".into())
                     ));
@@ -1889,7 +1877,12 @@ impl<'a> Agent<'a> {
             {
                 ui.notice(&format!("tool denial was not journaled: {error:#}"));
             }
-            return denied(denial.message_in(self.plan_mode));
+            if matches!(denial, crate::agent::safety::approval::Denial::ReadOnly)
+                && self.read_only_worker()
+            {
+                return refused(&crate::agent::workers::child::read_only_refusal(&call.name));
+            }
+            return refused(denial.message_in(self.plan_mode));
         }
         if self.interrupt.load(Ordering::SeqCst) {
             return interrupted_tool();
@@ -1912,7 +1905,7 @@ impl<'a> Agent<'a> {
             && let Err(error) = self.approve_pending_directories(backend, call, ui)
         {
             *approval_denied = true;
-            return denied(&format!(
+            return refused(&format!(
                 "{error:#}; the pending {} call was not executed",
                 call.name
             ));
@@ -1950,37 +1943,12 @@ impl<'a> Agent<'a> {
             return self.dispatch_exploration(call);
         }
         if self.exploration.busy() && matches!(name, "new_context" | "finish") {
-            return denied(
+            return refused(
                 "An investigation checkpoint is active or pending. Complete rewind before new_context or finish; actual effects, notebook and unfinished work remain intact.",
             );
         }
         if name == "ask" {
-            let request = match crate::agent::workflow::questions::prepare(
-                args,
-                self.config,
-                self.plan_mode,
-                self.session.id(),
-            ) {
-                Ok(request) => request,
-                Err(error) => return ToolOutput::err(error),
-            };
-            match self.completion_decision(
-                TurnOutcome::NeedsInput,
-                crate::agent::outcome::completion::ReplyChannel::Explicit,
-                ui,
-            ) {
-                crate::agent::outcome::completion::Decision::Continue(note)
-                | crate::agent::outcome::completion::Decision::Incomplete(note) => {
-                    return ToolOutput::err(note);
-                }
-                crate::agent::outcome::completion::Decision::Accept(_) => {}
-            }
-            let outcome = ui.ask_questions(&request, self.interrupt.as_ref());
-            return crate::agent::workflow::questions::output(
-                &request,
-                outcome,
-                self.interrupt.as_ref(),
-            );
+            return self.ask_tool(args, ui);
         }
         if crate::agent::window::context_notes::TOOL_NAMES.contains(&name) {
             let owner = self.session.id().to_owned();
@@ -2044,7 +2012,7 @@ impl<'a> Agent<'a> {
         }
         if let Some((path, reference)) = supplied_image {
             if args["offset"].as_u64().is_some() {
-                return denied("images do not support line offsets");
+                return refused("images do not support line offsets");
             }
             return match llm::images::verified_bytes(&reference) {
                 Ok((bytes, _)) => ToolOutput {
@@ -2056,7 +2024,7 @@ impl<'a> Agent<'a> {
                     ),
                     is_error: false,
                 },
-                Err(error) => denied(&format!("Cannot read supplied image: {error:#}")),
+                Err(error) => refused(&format!("Cannot read supplied image: {error:#}")),
             };
         }
         if name == "experience" {
@@ -2090,7 +2058,7 @@ impl<'a> Agent<'a> {
         if name == crate::agent::run::public_tools::memory::SEARCH_OWNER {
             if !self.tool_eligible(name) || !self.catalog_owners().iter().any(|owner| owner == name)
             {
-                return denied(
+                return refused(
                     "project memory search is unavailable under the current tool allowlist",
                 );
             }
@@ -2114,7 +2082,7 @@ impl<'a> Agent<'a> {
             };
         }
         if name == "bash"
-            && let Some(shared) = self.shared_run_before(call)
+            && let Some(shared) = self.shared_run_before(call, ui)
         {
             // A peer's result is not this session's verification: no note_verification.
             backend.release();
@@ -2124,7 +2092,7 @@ impl<'a> Agent<'a> {
             self.run_background_tool_from(name, args, ui, Some(backend), provenance, read_reuse)
         {
             if name == "bash" {
-                self.shared_run_after(&out);
+                self.shared_run_after(&out, ui);
                 self.note_verification(call, &out, ui);
             }
             return out;
@@ -2210,37 +2178,7 @@ impl<'a> Agent<'a> {
             return output;
         }
         match name {
-            "todo" => {
-                if let Some(legacy) = crate::agent::workflow::todo::state_call(args) {
-                    let contract = crate::agent::workflow::evidence::working_schema();
-                    if let Err(error) =
-                        crate::tools::surface::catalog::validate_arguments(&contract, &legacy)
-                    {
-                        return ToolOutput::err(format!(
-                            "todo {}: {error}\nState contract: {}",
-                            args["op"].as_str().unwrap_or_default(),
-                            contract["function"]["description"]
-                                .as_str()
-                                .unwrap_or_default()
-                        ));
-                    }
-                    return self.working_state_tool(&legacy, ui);
-                }
-                let mut state = self.session.control_state();
-                let mut next = self.todo.clone();
-                let output =
-                    next.call_for_instruction(args, state["current_instruction_entry_id"].as_str());
-                if output.is_error || next == self.todo {
-                    return output;
-                }
-                crate::agent::workflow::task_ledger::TaskLedger::store_todos(&next, &mut state);
-                if let Err(error) = self.session.set_control_state(state) {
-                    return denied(&format!("could not persist todos: {error:#}"));
-                }
-                self.todo = next;
-                ui.todo(&self.todo);
-                output
-            }
+            "todo" => self.todo_tool(args, ui),
             "goal" => match self.goal_tool(args) {
                 Ok(text) => ToolOutput {
                     execution: Default::default(),
@@ -2248,544 +2186,15 @@ impl<'a> Agent<'a> {
                     is_error: false,
                     data: None,
                 },
-                Err(error) => denied(&error),
+                Err(error) => refused(&error),
             },
             crate::agent::verify::verify_tool::NAME => self.verify_tool(args, ui),
             "revert_edit" => self.revert_edit_tool(call),
-            "finish" => {
-                let finish = match crate::agent::outcome::completion::Finish::parse(args) {
-                    Ok(finish) => finish,
-                    Err(error) => return denied(&error),
-                };
-                if finish.outcome == TurnOutcome::Completed && !self.hermetic {
-                    match self.wait_for_background_event(ui) {
-                        Ok(true) => {
-                            return ToolOutput::ok("Completion deferred: running work produced an event, new input arrived, or a stop boundary was reached. Incorporate worker findings and current user direction; fetch background job output or its artifact if only a terminal notice was delivered. Waiting does not establish success.".into())
-                                .with_effects(crate::tools::surface::outcome::Effects::None);
-                        }
-                        Ok(false) => {}
-                        Err(error) => {
-                            return ToolOutput::err(format!("waiting for running work: {error:#}"))
-                                .with_effects(crate::tools::surface::outcome::Effects::None);
-                        }
-                    }
-                }
-
-                match self.completion_decision(
-                    finish.outcome,
-                    crate::agent::outcome::completion::ReplyChannel::Explicit,
-                    ui,
-                ) {
-                    crate::agent::outcome::completion::Decision::Continue(note) => {
-                        return ToolOutput::ok(note)
-                            .with_effects(crate::tools::surface::outcome::Effects::None);
-                    }
-                    crate::agent::outcome::completion::Decision::Incomplete(reason) => {
-                        self.step_checks.finish_accepted = true;
-                        return ToolOutput::structured(json!({
-                            "accepted_outcome": "incomplete", "candidate_summary":finish.summary,
-                            "reason":reason,
-                        }));
-                    }
-                    crate::agent::outcome::completion::Decision::Accept(_) => {}
-                }
-                if finish.outcome == TurnOutcome::NeedsInput {
-                    let question = finish.question.as_deref().unwrap_or_default();
-                    return match ui.ask_user(&finish.summary, question, &finish.options) {
-                        Some(answer) if !answer.trim().is_empty() => ToolOutput {
-                            execution: Default::default(),
-                            data: None,
-                            text: format!("User response: {answer}"),
-                            is_error: false,
-                        },
-                        _ if !ui.interactive_input() => {
-                            self.step_checks.finish_accepted = true;
-                            ToolOutput {
-                                execution: Default::default(),
-                                data: None,
-                                text: finish.text,
-                                is_error: false,
-                            }
-                        }
-                        _ => denied(
-                            "The input request was cancelled; continue without it or ask again interactively.",
-                        ),
-                    };
-                }
-
-                self.step_checks.finish_accepted = true;
-                ToolOutput {
-                    execution: Default::default(),
-                    data: None,
-                    text: "Turn outcome accepted.".into(),
-                    is_error: false,
-                }
-            }
-            "tool_search" => {
-                let query = match crate::tools::req_str(args, "query") {
-                    Ok(query) => query,
-                    Err(error) => return denied(&error),
-                };
-                let load = args.get("load").and_then(Value::as_bool) == Some(true);
-                let can_load = self.controller_operation_available("tool_load");
-                if load && !can_load {
-                    return denied(
-                        "tools.load is unavailable under the current mode or tool allowlist",
-                    );
-                }
-                // `select:a,b` names exact tools: no ranking, every eligible name is a match.
-                let selected: Option<Vec<String>> =
-                    query.trim().strip_prefix("select:").map(|names| {
-                        let mut names: Vec<String> = names
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|name| !name.is_empty())
-                            .map(str::to_owned)
-                            .collect();
-                        let mut seen = std::collections::HashSet::new();
-                        names.retain(|name| seen.insert(name.clone()));
-                        names
-                    });
-                if selected
-                    .as_ref()
-                    .is_some_and(|names| names.is_empty() || names.len() > 32)
-                {
-                    return denied("`select:` takes 1 to 32 comma-separated exact tool names");
-                }
-                let listing = match selected {
-                    Some(_) => None,
-                    None => match listing_request(query) {
-                        Ok(listing) => listing,
-                        Err(error) => return denied(&error),
-                    },
-                };
-                // Discovery covers every configured server, so it waits for any still connecting.
-                self.ext.adopt_mcp(true);
-                let entries = self.public_discovery(selected.is_none() && listing.is_none());
-                let render = |agent: &Self,
-                              name: &str,
-                              item: &super::tool_exposure::public_discovery::Entry,
-                              loaded,
-                              before| {
-                    let mut entry = discovery_entry(
-                        name,
-                        item,
-                        loaded,
-                        before,
-                        agent.workspace.root(),
-                        agent.config,
-                        &agent.ext,
-                    );
-                    if !loaded && !can_load {
-                        entry["next"] = "not offered; loading is unavailable under the current mode or tool allowlist".into();
-                    } else if !loaded && agent.advertise_direct_calls() {
-                        entry["next"] = "call now by exact name; no load needed".into();
-                    }
-                    entry
-                };
-                if let Some(page) = listing {
-                    return listing_output(
-                        page,
-                        &entries,
-                        &self.offered(),
-                        |name, item, loaded, before| render(self, name, item, loaded, before),
-                    )
-                    .unwrap_or_else(|error| denied(&error));
-                }
-                let candidates: Vec<_> = entries
-                    .iter()
-                    .map(|(name, item)| (name.clone(), item.indexed.clone()))
-                    .collect();
-                let priority =
-                    |name: &str| self.tool_readiness(&entries[name].owner).routing_priority();
-                let mut unknown = Vec::new();
-                let mut exact = Vec::new();
-                for selector in selected
-                    .iter()
-                    .flatten()
-                    .map(String::as_str)
-                    .chain(selected.is_none().then_some(query.trim()))
-                {
-                    let matched: Vec<_> = entries
-                        .iter()
-                        .filter(|(name, item)| {
-                            (selected.is_none()
-                                || !matches!(item.owner.as_str(), "tool_search" | "tool_load"))
-                                && item.label(name).matches(selector)
-                        })
-                        .collect();
-                    if matched.is_empty() && selected.is_some() {
-                        unknown.push(selector.to_owned());
-                    }
-                    for (name, _) in matched {
-                        if !exact.iter().any(|(known, _, _)| known == name) {
-                            exact.push((name.clone(), String::new(), true));
-                        }
-                    }
-                }
-                if selected.is_none()
-                    && exact.is_empty()
-                    && super::public_tools::is_qualified_selector(query.trim())
-                {
-                    return denied(
-                        "That operation is unavailable under the current mode, registration or tool allowlist; no selection changed",
-                    );
-                }
-                let exact_lookup = selected.is_some() || !exact.is_empty();
-                let matches = if exact_lookup {
-                    exact
-                } else if search_index::is_conversation_lookup(query) {
-                    entries
-                        .iter()
-                        .filter(|(_, entry)| entry.owner == "session_search")
-                        .map(|(name, item)| (name.clone(), item.indexed.clone(), true))
-                        .collect()
-                } else {
-                    crate::agent::model::assistance::discover_with_priority(
-                        query,
-                        candidates.clone(),
-                        &priority,
-                    )
-                };
-                if matches.is_empty() && selected.is_none() {
-                    // A ranking miss is not evidence that the capability is absent. Return the
-                    // closest partial matches and the same bounded eligible catalog page as `*`,
-                    // without activating anything.
-                    let partial = crate::agent::model::assistance::partial_matches(
-                        query, candidates, &priority,
-                    );
-                    let offered = self.offered();
-                    let mut partial: Vec<Value> = partial
-                        .into_iter()
-                        .map(|name| {
-                            let item = &entries[&name];
-                            render(self, &name, item, offered.contains(&item.owner), None)
-                        })
-                        .collect();
-                    share_discovery_help(&mut partial);
-                    let reason = if partial.is_empty() {
-                        "No ranked match; inspect the eligible catalog before concluding a capability is unavailable. Listing grants no permission and loads no tools."
-                    } else {
-                        "No tool matched most query terms; `search_matches` are the closest partial matches. Inspect the eligible catalog, use `tools` action=load with the exact match in names, or search again with fewer, specific words. Matches and listing grant no permission and load no tools."
-                    };
-                    return match listing_output(
-                        0,
-                        &entries,
-                        &offered,
-                        |name, item, loaded, before| render(self, name, item, loaded, before),
-                    ) {
-                        Ok(mut output) => {
-                            let mut page: Value = serde_json::from_str(&output.text)
-                                .expect("listing_output serializes a JSON object");
-                            page["search_matches"] = json!(partial);
-                            page["fallback_reason"] = json!(reason);
-                            output.text = page.to_string();
-                            output
-                        }
-                        Err(error) => denied(&error),
-                    };
-                }
-                let offered_before = self.offered();
-                let mut pending: Vec<String> = Vec::new();
-                for (name, _, activate) in &matches {
-                    if *activate {
-                        let owner = &entries[name].owner;
-                        if !offered_before.contains(owner) && !pending.contains(owner) {
-                            pending.push(owner.clone());
-                        }
-                    }
-                }
-                // A discovery load is atomic: an unavailable selector must not leave an
-                // unrelated match activated. Eligible dotted matches resolve to their owners.
-                if load && unknown.is_empty() {
-                    if !pending.is_empty()
-                        && let Err(error) = self.select_tools(&pending, &[])
-                    {
-                        return denied(&error);
-                    }
-                } else if args.get("load").is_none()
-                    && !self.stable_tool_offer()
-                    && selected.is_none()
-                {
-                    // Only older native discovery can omit `load` and retain the working set.
-                    // Public discovery always supplies an explicit flag before dispatch.
-                    if let Err(error) = self.activate_tools(&pending) {
-                        return denied(&format!("persisting discovered tools: {error:#}"));
-                    }
-                }
-                let offered = self.offered();
-                let mut matches: Vec<Value> = matches
-                    .into_iter()
-                    .map(|(name, _, _)| {
-                        let item = &entries[&name];
-                        let mut entry = render(
-                            self,
-                            &name,
-                            item,
-                            offered.contains(&item.owner),
-                            Some(offered_before.contains(&item.owner)),
-                        );
-                        entry["parameters"] = item.parameters.clone().into();
-                        if !load
-                            && selected.is_none()
-                            && name.eq_ignore_ascii_case(query.trim())
-                            && offered_before.contains(&item.owner)
-                            && let Some(call) = item.call_hint()
-                        {
-                            entry["call"] = call;
-                        }
-                        entry
-                    })
-                    .collect();
-                share_discovery_help(&mut matches);
-                // Record native owners for the internal deferred surface. Provider projection
-                // removes references to owners that are replaced by grouped definitions.
-                let mut shown: Vec<String> = matches
-                    .iter()
-                    .filter_map(|entry| Some(entries.get(entry["name"].as_str()?)?.owner.clone()))
-                    .collect();
-                shown.sort();
-                shown.dedup();
-                if load
-                    && unknown.is_empty()
-                    && matches
-                        .iter()
-                        .all(|entry| entry["enabled_next_round"] == true)
-                    && let Err(error) = self.note_tool_references(&call.id, &shown)
-                {
-                    return denied(&format!("persisting tool references: {error:#}"));
-                }
-                matches.extend(unknown.into_iter().map(|name| {
-                    json!({"name":name,"status":"unavailable","enabled_next_round":false,"next":"not an eligible tool name; search by capability or list the catalog with `*`"})
-                }));
-                ToolOutput {
-                    execution: Default::default(),
-                    data: None,
-                    text: json!(matches).to_string(),
-                    is_error: false,
-                }
-            }
-            "tool_load" => {
-                let mut requested: Vec<String> = args["names"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect();
-                let mut unload: Vec<String> = args["unload"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect();
-                if requested
-                    .iter()
-                    .chain(&unload)
-                    .any(|name| !self.ext.contains(name) && self.ext.mcp_connecting().is_some())
-                {
-                    self.ext.adopt_mcp(true);
-                }
-                requested = match self.load_owners(&requested) {
-                    Ok(owners) => owners,
-                    Err(error) => return denied(&error),
-                };
-                unload = match self.selection_owners(&unload) {
-                    Ok(owners) => owners,
-                    Err(error) => return denied(&error),
-                };
-                // Fuzzy-resolve unambiguous near-miss tool names (e.g. browser_evaluate -> browser_eval)
-                // against the available catalog before failing with "unavailable tool".
-                let catalog_names = self.catalog();
-                for name in &mut requested {
-                    if !catalog_names.contains(name) {
-                        let lower = name.to_ascii_lowercase();
-                        let candidates: Vec<&String> = catalog_names
-                            .iter()
-                            .filter(|cat| {
-                                let cat_l = cat.to_ascii_lowercase();
-                                let shorter = lower.len().min(cat_l.len());
-                                shorter >= 6
-                                    && (lower.starts_with(&cat_l)
-                                        || cat_l.starts_with(&lower)
-                                        || lower.ends_with(&cat_l)
-                                        || cat_l.ends_with(&lower))
-                            })
-                            .collect();
-                        if candidates.len() == 1 {
-                            *name = candidates[0].clone();
-                        }
-                    }
-                }
-                requested.sort();
-                requested.dedup();
-                unload.sort();
-                unload.dedup();
-                let offered_before = self.offered();
-                if let Err(error) = self.select_tools(&requested, &unload) {
-                    if error.contains("unavailable tool") {
-                        let catalog = self.catalog();
-                        let missing: Vec<&str> = requested
-                            .iter()
-                            .chain(&unload)
-                            .filter(|name| !catalog.contains(*name))
-                            .map(String::as_str)
-                            .collect();
-                        let search_query = missing.join(" ");
-                        let available = self.public_discovery(false);
-                        let candidates: Vec<_> = available
-                            .iter()
-                            .map(|(name, item)| (name.clone(), item.indexed.clone()))
-                            .collect();
-                        let priority = |name: &str| {
-                            self.tool_readiness(&available[name].owner)
-                                .routing_priority()
-                        };
-                        let ranked = crate::agent::model::assistance::discover_with_priority(
-                            &search_query,
-                            candidates.clone(),
-                            &priority,
-                        );
-                        let names: Vec<_> = if ranked.is_empty() {
-                            crate::agent::model::assistance::partial_matches(
-                                &search_query,
-                                candidates,
-                                &priority,
-                            )
-                        } else {
-                            ranked.into_iter().map(|(name, _, _)| name).collect()
-                        };
-                        let suggestions: Vec<_> = names
-                            .into_iter()
-                            .take(5)
-                            .map(|name| {
-                                let description: String =
-                                    available[&name].description.chars().take(120).collect();
-                                format!("{name}: {description}")
-                            })
-                            .collect();
-                        if !suggestions.is_empty() {
-                            return denied(&format!(
-                                "{error}. Unknown: [{}]. Closest available tools:\n- {}",
-                                missing.join(", "),
-                                suggestions.join("\n- ")
-                            ));
-                        }
-                    }
-                    return denied(&error);
-                }
-                let offered = self.offered();
-                let mut entries = Vec::new();
-                let mut effective = Vec::new();
-                let mut deferred = Vec::new();
-                let available = self.public_discovery(false);
-                for (names, action) in [(&requested, "load"), (&unload, "unload")] {
-                    for name in names {
-                        let loaded = offered.contains(name);
-                        let (status, next) =
-                            activation_status(loaded, Some(offered_before.contains(name)));
-                        let eligible = self.tool_eligible(name);
-                        let next = if eligible {
-                            next
-                        } else {
-                            "unavailable under the current mode or tool allowlist; loading cannot bypass this boundary"
-                        };
-                        if !eligible {
-                            // An explicit unload can clear a stale backend pin without making
-                            // any of its currently withheld operations appear in discovery.
-                            entries.push(json!({"name": name, "action": action, "eligible": false,
-                                "status": status, "enabled_next_round": loaded,
-                                "retained_by_policy": false, "next": next}));
-                            deferred.push(name.as_str());
-                            continue;
-                        }
-                        for (label, item) in
-                            available.iter().filter(|(_, item)| &item.owner == name)
-                        {
-                            let mut entry = json!({
-                                "name": label,
-                                "action": action,
-                                "eligible": eligible,
-                                "status": status,
-                                "enabled_next_round": loaded,
-                                "retained_by_policy": action == "unload" && loaded,
-                                "next": next,
-                            });
-                            item.label(label).add_operation(&mut entry);
-                            discovery_owner_readiness(
-                                &mut entry,
-                                name,
-                                self.workspace.root(),
-                                self.config,
-                                &self.ext,
-                            );
-                            entries.push(entry);
-                            if loaded {
-                                effective.push(label.as_str());
-                            } else {
-                                deferred.push(label.as_str());
-                            }
-                        }
-                    }
-                }
-                // A load that made every requested tool callable can be shown as the loaded
-                // definitions on a route that defers tools; any unload keeps the text.
-                if unload.is_empty()
-                    && deferred.is_empty()
-                    && let Err(error) = self.note_tool_references(&call.id, &requested)
-                {
-                    return denied(&format!("persisting tool references: {error:#}"));
-                }
-                let mut readiness_notes: Vec<String> = Vec::new();
-                let mut call_hints: Vec<String> = Vec::new();
-                for entry in &entries {
-                    let label = entry["name"].as_str().unwrap_or_default();
-                    if entry["enabled_next_round"] == true
-                        && let Some(tool) = entry["tool"].as_str()
-                        && let Some(op) = entry.pointer("/operation/action").and_then(Value::as_str)
-                    {
-                        let hint = format!("{tool} action={op}");
-                        if call_hints.len() < 8 && !call_hints.contains(&hint) {
-                            call_hints.push(hint);
-                        }
-                    }
-                    if let Some(state) = entry.pointer("/readiness/state").and_then(Value::as_str)
-                        && matches!(state, "missing_prerequisite" | "unsupported")
-                    {
-                        let reason = entry
-                            .pointer("/readiness/reason")
-                            .and_then(Value::as_str)
-                            .unwrap_or(state);
-                        let note = format!("{label}: {reason}");
-                        if !readiness_notes.contains(&note) {
-                            readiness_notes.push(note);
-                        }
-                    }
-                }
-                let mut summary = format!(
-                    "Selection persisted. Next request: offered [{}]; not offered [{}]. Unload removes explicit activation, but policy retains core tools. Loading grants no permission and does not enable calls in this batch.",
-                    effective.join(", "),
-                    deferred.join(", ")
-                );
-                if !call_hints.is_empty() {
-                    summary.push_str(&format!("\nCall shapes: {}.", call_hints.join(", ")));
-                }
-                if !readiness_notes.is_empty() {
-                    summary.push_str(&format!(
-                        "\nReadiness notes: {}.",
-                        readiness_notes.join("; ")
-                    ));
-                }
-                ToolOutput {
-                    execution: Default::default(),
-                    data: Some(json!({"selection_persisted": true, "tools": entries})),
-                    text: summary,
-                    is_error: false,
-                }
-            }
+            "finish" => self.finish_tool(args, ui),
+            "tool_search" => self.search_tools(call),
+            "tool_load" => self.load_tools(call),
             "skill" | "skill_manage" | "session_search" => match &self.layout {
-                None => denied("unavailable here"),
+                None => refused("unavailable here"),
                 Some(layout) => match name {
                     "skill"
                         if args
@@ -2806,7 +2215,7 @@ impl<'a> Agent<'a> {
                         || crate::tools::present(args, "entry_id")
                         || crate::tools::present(args, "all_branches") =>
                     {
-                        denied(
+                        refused(
                             "raw session history requires the experimental durable session owner",
                         )
                     }
@@ -2817,8 +2226,12 @@ impl<'a> Agent<'a> {
                     ),
                 },
             },
+            "task" if self.grant.is_some() => self.worker_task(backend, args, ui),
             "task" => self.run_task(backend, args, ui),
             "side_request" => self.side_question_with_input(args, &mut || ui.pending_input()),
+            "message" if self.grant.is_some() => {
+                crate::agent::workers::child::worker_message(args, ui)
+            }
             "message" => self.message_tool(args),
             "peers" => self.peer_coordination(args),
             "solve" => self.run_solve(backend, args, ui),
@@ -2848,10 +2261,10 @@ impl<'a> Agent<'a> {
             }
             other => match self.config.tools.get(other) {
                 Some(tool) => custom_tool_output(tool, args, &self.interrupt),
-                None if self.ext.is_retired_mcp(other) => denied(&format!(
+                None if self.ext.is_retired_mcp(other) => refused(&format!(
                     "MCP tool `{other}` was removed by its server; use the tools currently offered"
                 )),
-                None => denied(&format!("unknown tool: {other}")),
+                None => refused(&format!("unknown tool: {other}")),
             },
         }
     }
@@ -2997,41 +2410,29 @@ impl<'a> Agent<'a> {
         names: &[String],
         definitions: &mut HashMap<String, Vec<Value>>,
     ) -> std::result::Result<(), String> {
-        if call.name == crate::tools::exec::eval::BATCH_CALLBACK {
-            return Err("tool.batch entries cannot nest tool.batch".into());
-        }
         let wire = (!self.hermetic)
             .then(|| self.callback_schemas(names))
             .transpose()
             .map_err(|error| format!("resolving authorized code-mode tool schemas: {error:#}"))?;
-        if let Some(wire) = &wire {
-            super::public_tools::decode(call, wire)?;
-        }
-        // A folded member may run only as its offered successor, under the successor's policy.
-        if self.ext.is_folded(&call.name)
-            && let Some((successor, arguments)) =
-                crate::tools::surface::facade::successor_call(&call.name, &call.arguments)
-            && names.iter().any(|name| name == successor)
-        {
-            call.name = successor.to_owned();
-            call.arguments = arguments;
-        } else if !self.hermetic {
-            call.name = super::tool_compat::canonical_name(&call.name, names).into_owned();
-        }
-        if !names.contains(&call.name) {
-            return Err(callback_unavailable(&call.name));
-        }
-        let schemas = match definitions.entry(call.name.clone()) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
-                self.schemas(std::slice::from_ref(&call.name))
-                    .map_err(|error| format!("resolving code-mode tool schema: {error:#}"))?,
-            ),
-        };
-        prepare_callback_arguments(call, schemas, names, &self.workspace, !self.hermetic)?;
-        if let Some(wire) = &wire {
-            super::public_tools::verify_native_offer(call, wire)?;
-        }
+        admit_callback(
+            call,
+            names,
+            wire.as_deref(),
+            &self.ext,
+            &self.workspace,
+            |name| match definitions.entry(name.to_owned()) {
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    Ok(entry.into_mut().as_slice())
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    Ok(entry
+                        .insert(self.schemas(&[name.to_owned()]).map_err(|error| {
+                            format!("resolving code-mode tool schema: {error:#}")
+                        })?)
+                        .as_slice())
+                }
+            },
+        )?;
         if !self.scope_allows_call(call) {
             return Err("action withheld by the configured tool selection".into());
         }
@@ -3205,7 +2606,7 @@ impl<'a> Agent<'a> {
                 None,
                 None,
             );
-            self.pending_tool_steering.extend(steering);
+            self.steering.pending_tool.extend(steering);
             let flushed = self.session.flush_runtime();
             for ((call, (mut output, _)), position) in admitted.iter().zip(results).zip(positions) {
                 modes::lifecycle::Lifecycle::dispatched(self, call, &output);
@@ -3397,29 +2798,29 @@ impl<'a> Agent<'a> {
         self.pump_subagents(ui);
         let questions = self.side_questions.running_ids();
         if !questions.is_empty() && !self.interrupt.load(Ordering::Relaxed) {
-            self.background_notices.push(format!("[Side questions still running]\n{}\nDo independent work first. Use `agent` action=question_wait when blocked.", questions.join("\n")));
+            self.background.notices.push(format!("[Side questions still running]\n{}\nDo independent work first. Use `agent` action=question_wait when blocked.", questions.join("\n")));
         }
         let workers = self.live_tasks.running_ids();
         if !self.interrupt.load(Ordering::Relaxed) {
             if !jobs.is_empty() {
-                self.background_notices.push(format!(
+                self.background.notices.push(format!(
                     "[Background work is still running]\n{}\nExits arrive automatically. Do independent work first without changing running inputs. When blocked use `jobs` action=wait; check exit and output before claiming success.",
                     jobs.join("\n")
                 ));
             }
             // Live workers are awaited like background jobs: the turn waits for their results rather than ending.
             if !workers.is_empty() {
-                self.background_notices.push(format!(
+                self.background.notices.push(format!(
                     "[Live workers are still running]\n{}\nDo independent work first. If blocked, use `agent` action=wait if offered, selecting the worker that unblocks you without a status preflight.",
                     workers.join("\n")
                 ));
             }
             if let Some(notice) = self.exit_bound_jobs_notice() {
-                self.background_notices.push(notice);
+                self.background.notices.push(notice);
             }
         }
         // Finished worker results are queued for the next request: the turn continues to incorporate them.
-        !self.background_notices.is_empty()
+        !self.background.notices.is_empty()
             || !self.live_tasks.undelivered().is_empty()
             || self.side_questions.has_undelivered()
     }
@@ -3432,7 +2833,7 @@ impl<'a> Agent<'a> {
             return None;
         }
         let mut jobs = self.exit_bound_session_jobs();
-        jobs.retain(|job| self.exit_bound_jobs_noticed.insert(job.clone()));
+        jobs.retain(|job| self.background.exit_bound_noticed.insert(job.clone()));
         (!jobs.is_empty()).then(|| format!(
             "[Background jobs end with this run]\n{}\nThis is an unattended run: when it ends, Dial kills these session jobs. If the task needs one afterwards, use `jobs` action=kill to stop it, start again with action=start persist=true name=<name> (without ready; it survives until lifetime, default 3600 s), confirm it serves, then finish. Otherwise stop jobs you no longer need. Never report a session job as running after the run.",
             jobs.join("\n")

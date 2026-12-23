@@ -41,68 +41,6 @@ fn failing(name: &str) -> ToolCall {
 }
 
 #[test]
-fn probe_convergence_is_advisory_and_preserves_actual_results() {
-    let dir = tempfile::tempdir().unwrap();
-    let workspace = Workspace::new(dir.path()).unwrap();
-    let mut engine = Engine::default();
-    let mut notices = Vec::new();
-    for n in 0..6 {
-        let mut call = failing("eval");
-        call.id = format!("probe-{n}");
-        call.arguments = serde_json::json!({"code":format!("// diagnostic {n}\nconsole.log( decode('sample.bin') )")});
-        let mut result = ToolOutput::structured(serde_json::json!({
-            "backend":"quickjs", "stdout":"mismatch: expected 42, got 41\n", "stderr":"", "error":null, "checks":[]
-        })).with_observation(crate::runtime::execution::ObservationKind::Wait, true);
-        let original = result.text.clone();
-        let (replace, repeat, stop) =
-            engine.settle(&workspace, &call, &mut result, Default::default(), |_| true);
-        assert_eq!((replace, repeat, stop), (None, None, None));
-        assert!(result.text.starts_with(&original) && !result.is_error);
-        assert!(engine.rejection_at(&workspace, &call).is_none());
-        if result.text.contains("probe_stall") {
-            notices.push(n + 1);
-        }
-    }
-    assert_eq!(notices, [3]);
-}
-
-#[test]
-fn probe_streak_resets_on_shell_context_change_and_guard_opt_out() {
-    let mut guard = guard::ProbeGuard::default();
-    let mut call = failing("bash");
-    let mut out = process_error("mismatch: expected 9 got 8", 0);
-    out.is_error = false;
-    for (cwd, flag, warn) in [
-        ("a", "", false),
-        ("a", "--quiet", false),
-        ("b", "", false),
-        ("b", "--verbose", false),
-        ("b", "--quiet", true),
-    ] {
-        call.arguments =
-            serde_json::json!({"command":format!("decoder sample.bin {flag}"),"cwd":cwd});
-        assert_eq!(guard.observe(&call, &out).is_some(), warn);
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let workspace = Workspace::new(dir.path()).unwrap();
-    let mut engine = Engine::default();
-    for n in 0..5 {
-        let mut result = out.clone();
-        engine.settle(
-            &workspace,
-            &call,
-            &mut result,
-            Settlement {
-                disable_probe_advice: n == 2,
-                ..Default::default()
-            },
-            |_| false,
-        );
-        assert!(!result.text.contains("probe_stall"));
-    }
-}
-
-#[test]
 fn different_inputs_and_mixed_rounds_reset_repeat_guard() {
     let mut ledger = super::super::turn::progress::ProgressLedger::default();
     for keys in [
@@ -763,7 +701,6 @@ fn no_recovery_transition_releases_an_uncertain_effect_barrier() {
     };
     for reason in [
         RecoveryTransition::Steering,
-        RecoveryTransition::Coordination,
         RecoveryTransition::AutomaticContinue,
         RecoveryTransition::DirectedContinue,
     ] {
@@ -1374,6 +1311,30 @@ fn a_job_lifecycle_change_releases_only_failures_that_named_that_job() {
     let kill_all = edits.call("bg", serde_json::json!({"action":"kill","all":true}));
     edits.settle(&kill_all, vec![], ToolOutput::ok("killed 1 job".into()));
     assert!(!barred(&mut edits, &other));
+}
+
+#[test]
+fn a_later_success_on_the_same_browser_releases_its_blocked_click() {
+    let mut edits = Edits::new();
+    let click = edits.call(
+        "mcp__dial_desktop__browser_click",
+        serde_json::json!({"selector":"b"}),
+    );
+    let other = edits.call(
+        "mcp__playwright__browser_click",
+        serde_json::json!({"target":"b"}),
+    );
+    for call in [&click, &other] {
+        edits.settle(call, vec![], ToolOutput::err("covers its center"));
+        assert!(barred(&mut edits, call));
+    }
+    let snapshot = edits.call("mcp__dial_desktop__browser_snapshot", serde_json::json!({}));
+    edits.settle(&snapshot, vec![], ToolOutput::ok("page".into()));
+    assert!(!barred(&mut edits, &click), "the page may have changed");
+    assert!(
+        barred(&mut edits, &other),
+        "a different browser saw nothing new"
+    );
 }
 
 #[test]
@@ -2241,11 +2202,11 @@ fn a_successful_state_changing_shell_command_releases_unknown_dependency_shell_b
 fn native_reset_repairs_only_the_matching_eval_namespace_and_never_unknown_effects() {
     use crate::runtime::execution::EvalNamespace;
     let mut edits = Edits::new();
-    let js = edits.call("eval", serde_json::json!({"code":"const value = 1"}));
-    let py = edits.call(
+    let js = edits.call(
         "eval",
-        serde_json::json!({"language":"py","code":"read_state()"}),
+        serde_json::json!({"language":"js","code":"const value = 1"}),
     );
+    let py = edits.call("eval", serde_json::json!({"code":"read_state()"}));
     for call in [&js, &py] {
         edits.settle(call, vec![], ToolOutput::err("namespace conflict"));
     }
@@ -2438,6 +2399,37 @@ fn process_error(message: &str, code: i32) -> ToolOutput {
         cancelled: false,
         output_complete: true,
     })
+}
+
+#[test]
+fn failure_evidence_install_pivots_once_across_targets_and_masked_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path()).unwrap();
+    let mut engine = Engine::default();
+    for (command, code, pivot) in [
+        ("pip install --target a pkg", 1, false),
+        ("pip install --target b other", 1, false),
+        ("python3 -m pip install -t c other 2>&1 | tail", 0, true),
+        ("pip3 install other --target=d", 1, false),
+        ("pip install other", 0, false),
+        ("pip install other -t e | tail", 0, false),
+        ("pip install --target=f other | tail", 0, true),
+    ] {
+        let mut call = failing("bash");
+        call.arguments = serde_json::json!({"command":command});
+        assert!(engine.rejection_at(&ws, &call).is_none(), "{command}");
+        let mut out = process_error("diagnostic", code);
+        out.is_error = code != 0;
+        engine.settle(&ws, &call, &mut out, Default::default(), |_| false);
+        assert_eq!(out.is_error, code != 0);
+        assert!(out.text.starts_with("diagnostic"));
+        assert_eq!(
+            out.text.contains("standard library"),
+            pivot,
+            "{command}: {}",
+            out.text
+        );
+    }
 }
 
 #[test]

@@ -525,12 +525,26 @@ fn approval_preview(frame: &Value) -> Option<(String, ApprovalPreview)> {
     Some((id, preview))
 }
 
+fn approval_operation(
+    frame: &Value,
+) -> Option<(String, dial_core::runtime::operation::OperationView)> {
+    let id = frame["approval_id"].as_str()?.to_owned();
+    let operation = serde_json::from_value(frame.get("operation")?.clone()).ok()?;
+    Some((id, operation))
+}
+
+fn question_operation(frame: &Value) -> Option<dial_core::runtime::operation::OperationView> {
+    serde_json::from_value(frame.get("operation")?.clone()).ok()
+}
+
 /// Everything the UI shows that comes from the engine.
 #[derive(Debug, Default)]
 pub struct Model {
     pub connection: Option<Connection>,
     pub conversation: Conversation,
     pub(crate) approval_previews: HashMap<String, ApprovalPreview>,
+    pub(crate) approval_operations: HashMap<String, dial_core::runtime::operation::OperationView>,
+    pub(crate) question_operation: Option<dial_core::runtime::operation::OperationView>,
     /// Senders of delivery notices and controller-authored journal records, with whether the
     /// record came from the session journal (`true`) or a live arrival notice (`false`).
     /// The wire client retains the text but not its provenance. Index only rows it actually appended.
@@ -635,6 +649,8 @@ pub struct Model {
     /// Merged telemetry from the latest turn/step (decode tok/s, prompt cache hits), retained
     /// briefly after `model_progress` clears so local users can see speed and cache efficiency.
     pub last_inference: Option<ModelProgress>,
+    /// Output tokens reported since the latest prompt, across every model call that answered it.
+    pub turn_output_tokens: Option<u64>,
     /// Hands-free voice mode.
     pub voice: Voice,
     /// Whether the engine reads saved sessions without opening them (`session_messages`).
@@ -691,6 +707,12 @@ pub struct ModelProgress {
     pub output_tokens: Option<u64>,
     #[serde(default)]
     pub tokens_per_second: Option<f64>,
+    pub rate_source: Option<RateSource>,
+    pub first_output_ms: Option<u64>,
+    pub load_secs: Option<f64>,
+    pub request_secs: Option<f64>,
+    pub prefill_tokens_per_second: Option<f64>,
+    pub request_tokens_per_second: Option<f64>,
     #[serde(default)]
     pub cached_tokens: Option<u64>,
     #[serde(default)]
@@ -698,6 +720,17 @@ pub struct ModelProgress {
     #[serde(default)]
     pub estimated: bool,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RateSource {
+    Native,
+    Observed,
+    Estimated,
+    Request,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InferencePhase {
@@ -1160,14 +1193,15 @@ impl Model {
             .unwrap_or_else(|| "New chat".to_owned())
     }
 
-    /// Paths changed by settled tool calls, first change first, with a per-file revision.
+    /// Paths changed by settled tool calls, or seen to change while a command ran, first change
+    /// first, with a per-file revision.
     pub fn changed_paths(&self) -> Vec<(String, usize)> {
         let mut paths: Vec<(String, usize)> = Vec::new();
         for entry in self.conversation.entries() {
             if let Entry::Tool(tool) = entry
                 && let Some(result) = &tool.result
             {
-                for path in &result.changed_paths {
+                for path in result.changed_paths.iter().chain(&result.observed_paths) {
                     if let Some((_, revision)) = paths.iter_mut().find(|(name, _)| name == path) {
                         *revision += 1;
                     } else {
@@ -1289,6 +1323,7 @@ impl Model {
                     self.compacting = false;
                     self.background_compacting = false;
                     self.last_inference = None;
+                    self.turn_output_tokens = None;
                 }
                 match &command {
                     Command::Steer { text, .. } => {
@@ -1518,6 +1553,13 @@ impl Model {
             .flatten()
             .filter_map(approval_preview)
             .collect();
+        self.approval_operations = snapshot["pending_approvals"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(approval_operation)
+            .collect();
+        self.question_operation = snapshot.get("question").and_then(question_operation);
         (self.received_from, self.turn_files) = snapshot["messages"]
             .as_array()
             .map(|rows| replay_metadata(rows))
@@ -1535,6 +1577,8 @@ impl Model {
         self.conversation.new_connection(ready);
         self.action_prompts.clear();
         self.approval_previews.clear();
+        self.approval_operations.clear();
+        self.question_operation = None;
         if self.conversation.entries().is_empty() {
             self.received_from.clear();
             self.voice_prompts.clear();
@@ -1605,13 +1649,27 @@ impl Model {
                     if let Some((id, preview)) = approval_preview(&event.body) {
                         self.approval_previews.insert(id, preview);
                     }
+                    if let Some((id, operation)) = approval_operation(&event.body) {
+                        self.approval_operations.insert(id, operation);
+                    }
                 }
                 "approval_resolved" => {
                     if let Some(id) = event.body["approval_id"].as_str() {
                         self.approval_previews.remove(id);
+                        self.approval_operations.remove(id);
                     }
                 }
-                "active_session" => self.approval_previews.clear(),
+                "question" => {
+                    self.question_operation = question_operation(&event.body);
+                }
+                "question_closed" => {
+                    self.question_operation = None;
+                }
+                "active_session" => {
+                    self.approval_previews.clear();
+                    self.approval_operations.clear();
+                    self.question_operation = None;
+                }
                 _ => {}
             }
         }
@@ -2118,19 +2176,12 @@ impl Model {
                         {
                             follow.push(Command::LiveSpeak(Some(text.to_owned())));
                         }
-                        follow.push(self.turn_refresh(result));
                         if method == "retry" && self.identity_context_supported {
                             // A retry may replace the journaled prompt or append a continuation.
                             // Reload that turn's attribution instead of relabeling the old prompt.
                             follow.push(Command::Recover);
                         }
-                        // Keep the session's preview copy current.
-                        if self.session_messages_supported
-                            && let Some(id) = self.conversation.session_id()
-                        {
-                            follow.push(Command::SessionMessages(id.to_owned()));
-                        }
-                        self.apply_after_turn(follow);
+                        self.after_turn(Some(result), follow);
                     }
 
                     (
@@ -2141,10 +2192,7 @@ impl Model {
                         Ok(_),
                     ) => {}
                     // The conversation already shows a failed turn as an error row.
-                    (Purpose::Turn, Err(_)) => {
-                        follow.push(Command::ListSessions);
-                        self.apply_after_turn(follow);
-                    }
+                    (Purpose::Turn, Err(_)) => self.after_turn(None, follow),
                     (Purpose::ApplySettings, Err(error))
                         if error.code.as_deref() == Some("busy")
                             && self.conversation.turn_running() =>
@@ -2213,6 +2261,13 @@ impl Model {
                         self.extension_progress = Some(next);
                     }
                 }
+                // A turn the engine started itself settles with this event, not with a response.
+                "collaboration_turn"
+                    if self.live_event_here(&event.body) && !self.conversation.turn_running() =>
+                {
+                    let result = &event.body["result"];
+                    self.after_turn(result.is_object().then_some(result), follow);
+                }
                 "turn_files"
                     if event.body["session_id"]
                         .as_str()
@@ -2235,15 +2290,7 @@ impl Model {
                         event.body["message"].get("changeset"),
                     );
                 }
-                "model_progress"
-                    if self.conversation.turn_running()
-                        && event.body["session_id"]
-                            .as_str()
-                            .is_none_or(|s| Some(s) == self.conversation.session_id())
-                        && event.request_id().is_some_and(|id| {
-                            matches!(self.pending.get(&id), Some(Purpose::Turn | Purpose::Listen))
-                        }) =>
-                {
+                "model_progress" if self.reports_running_turn(event) => {
                     // A single compaction can span several inference and retry boundaries.
                     if let Some(active) = event.body["compacting"].as_bool() {
                         self.compacting = active;
@@ -2268,83 +2315,72 @@ impl Model {
                         }
                         (_, next) => next,
                     };
-                    if let Some(p) = next {
-                        let merged = match self.last_inference {
-                            Some(prev) => ModelProgress {
-                                phase: p.phase,
-                                processed_tokens: p.processed_tokens.or(prev.processed_tokens),
-                                prompt_tokens: p.prompt_tokens.or(prev.prompt_tokens),
-                                output_tokens: p.output_tokens.or(prev.output_tokens),
-                                tokens_per_second: p.tokens_per_second.or(prev.tokens_per_second),
-                                cached_tokens: p.cached_tokens.or(prev.cached_tokens),
-                                eta_secs: p.eta_secs,
-                                estimated: p.estimated,
-                            },
-                            None => p,
-                        };
-                        if merged.tokens_per_second.is_some()
-                            || merged.cached_tokens.is_some()
-                            || merged.output_tokens.is_some()
-                        {
-                            self.last_inference = Some(merged);
-                        }
+                    if event.body.get("progress").is_some() {
+                        // Null is an explicit attempt boundary. Preserve cache evidence, but
+                        // never reuse a prefill rate or an estimate after an exact correction.
+                        self.last_inference = next.map(|mut p| {
+                            if let Some(prev) = self.model_progress {
+                                p.prompt_tokens = p.prompt_tokens.or(prev.prompt_tokens);
+                                p.cached_tokens = p.cached_tokens.or(prev.cached_tokens);
+                            }
+                            p
+                        });
                     }
                     self.model_progress = next;
                 }
-                "usage"
-                    if self.conversation.turn_running()
-                        && event.body["session_id"]
-                            .as_str()
-                            .is_none_or(|s| Some(s) == self.conversation.session_id())
-                        && event.request_id().is_some_and(|id| {
-                            matches!(self.pending.get(&id), Some(Purpose::Turn | Purpose::Listen))
-                        }) =>
-                {
+                "usage" if self.reports_running_turn(event) => {
                     let prompt_tokens = event.body["prompt_tokens"].as_u64();
                     let output_tokens = event.body["output_tokens"].as_u64();
+                    if let Some(output) = output_tokens {
+                        let total = self.turn_output_tokens.unwrap_or(0);
+                        self.turn_output_tokens = Some(total.saturating_add(output));
+                    }
                     let seconds = event.body["seconds"].as_f64();
-                    let fallback_tps = match (output_tokens, seconds) {
-                        (Some(out), Some(secs)) if out >= 8 && secs > 0.05 => {
-                            Some(out as f64 / secs)
-                        }
-                        _ => None,
+                    let rate = |key: &str| {
+                        event.body[key]
+                            .as_f64()
+                            .filter(|r| r.is_finite() && *r > 0.0)
                     };
-                    let prev = self.last_inference;
-                    let from_live_progress = self.model_progress.is_some();
-                    let next = ModelProgress {
-                        phase: prev.map_or(InferencePhase::Generating, |p| p.phase),
+                    let request_rate = rate("request_tokens_per_second").or_else(|| {
+                        // Older servers reported only counts and elapsed time.
+                        let (out, secs) = (output_tokens?, seconds?);
+                        (out >= 8 && secs > 0.05).then(|| out as f64 / secs)
+                    });
+                    // Inference completion clears live presentation before usage arrives.
+                    let prev = self.last_inference.filter(|p| p.request_secs.is_none());
+                    let decode = prev.filter(|p| p.phase == InferencePhase::Generating);
+                    let (tokens_per_second, rate_source) =
+                        if let Some(native) = rate("decode_tokens_per_second") {
+                            (Some(native), Some(RateSource::Native))
+                        } else if let Some(p) = decode.filter(|p| {
+                            p.tokens_per_second.is_some()
+                                && (!p.estimated
+                                    || p.rate_source == Some(RateSource::Native)
+                                    || request_rate.is_none())
+                        }) {
+                            (p.tokens_per_second, p.rate_source)
+                        } else {
+                            (request_rate, request_rate.map(|_| RateSource::Request))
+                        };
+                    self.last_inference = Some(ModelProgress {
+                        phase: InferencePhase::Generating,
                         processed_tokens: prev.and_then(|p| p.processed_tokens),
                         prompt_tokens: prompt_tokens.or_else(|| prev.and_then(|p| p.prompt_tokens)),
-                        output_tokens: output_tokens.or_else(|| prev.and_then(|p| p.output_tokens)),
-                        tokens_per_second: if from_live_progress {
-                            prev.and_then(|p| p.tokens_per_second).or(fallback_tps)
-                        } else {
-                            fallback_tps
-                        },
-                        cached_tokens: if from_live_progress {
-                            prev.and_then(|p| p.cached_tokens)
-                        } else {
-                            None
-                        },
+                        output_tokens: output_tokens
+                            .or_else(|| decode.and_then(|p| p.output_tokens)),
+                        tokens_per_second,
+                        rate_source,
+                        first_output_ms: event.body["first_output_ms"].as_u64(),
+                        load_secs: event.body["load_secs"].as_f64(),
+                        request_secs: seconds,
+                        prefill_tokens_per_second: rate("prefill_tokens_per_second"),
+                        request_tokens_per_second: request_rate,
+                        cached_tokens: prev.and_then(|p| p.cached_tokens),
                         eta_secs: None,
-                        estimated: false,
-                    };
-                    if next.prompt_tokens.is_some()
-                        || next.tokens_per_second.is_some()
-                        || next.output_tokens.is_some()
-                    {
-                        self.last_inference = Some(next);
-                    }
+                        estimated: output_tokens.is_none() && decode.is_some_and(|p| p.estimated),
+                    });
                 }
-                "cached_usage"
-                    if self.conversation.turn_running()
-                        && event.body["session_id"]
-                            .as_str()
-                            .is_none_or(|s| Some(s) == self.conversation.session_id())
-                        && event.request_id().is_some_and(|id| {
-                            matches!(self.pending.get(&id), Some(Purpose::Turn | Purpose::Listen))
-                        }) =>
-                {
+                "cached_usage" if self.reports_running_turn(event) => {
                     if let Some(read_tokens) = event.body["read_tokens"].as_u64() {
                         let mut next = self.last_inference.unwrap_or(ModelProgress {
                             phase: InferencePhase::Generating,
@@ -2352,6 +2388,12 @@ impl Model {
                             prompt_tokens: None,
                             output_tokens: None,
                             tokens_per_second: None,
+                            rate_source: None,
+                            first_output_ms: None,
+                            load_secs: None,
+                            request_secs: None,
+                            prefill_tokens_per_second: None,
+                            request_tokens_per_second: None,
                             cached_tokens: None,
                             eta_secs: None,
                             estimated: false,
@@ -2398,6 +2440,7 @@ impl Model {
                     self.current_model = None;
                     self.model_progress = None;
                     self.last_inference = None;
+                    self.turn_output_tokens = None;
                     self.reset_history_pages();
                     if self.spoken_replies_supported {
                         follow.push(Command::LiveMute(!self.spoken_replies()));
@@ -2625,6 +2668,38 @@ impl Model {
 
     pub fn applying_saved_settings(&self) -> bool {
         self.apply_pending || self.applying_settings
+    }
+
+    /// Whether a progress or usage event belongs to the turn this view shows as running. Turns
+    /// started by the engine have no request of ours to match.
+    fn reports_running_turn(&self, event: &dial_client::Event) -> bool {
+        self.conversation.turn_running()
+            && event.body["session_id"]
+                .as_str()
+                .is_none_or(|id| Some(id) == self.conversation.session_id())
+            && match event.request_id() {
+                Some(id) => {
+                    matches!(self.pending.get(&id), Some(Purpose::Turn | Purpose::Listen))
+                }
+                None => self.conversation.engine_turn(),
+            }
+    }
+
+    /// Refresh what a settled turn changed. `None` when it failed.
+    fn after_turn(&mut self, result: Option<&Value>, follow: &mut Vec<Command>) {
+        match result {
+            Some(result) => {
+                follow.push(self.turn_refresh(result));
+                // Keep the session's preview copy current.
+                if self.session_messages_supported
+                    && let Some(id) = self.conversation.session_id()
+                {
+                    follow.push(Command::SessionMessages(id.to_owned()));
+                }
+            }
+            None => follow.push(Command::ListSessions),
+        }
+        self.apply_after_turn(follow);
     }
 
     fn apply_after_turn(&mut self, follow: &mut Vec<Command>) {

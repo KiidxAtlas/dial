@@ -4,6 +4,7 @@ import type { Entry } from "../types";
 import { toggle, ui } from "../ui";
 import { copyText } from "../sessionActions";
 import Icon from "./Icon.vue";
+import Reveal from './Reveal.vue';
 import FindText from "./FindText.vue";
 import type { TextMatch } from "../chatFind";
 
@@ -30,12 +31,14 @@ const copyLabel = computed(() => `Copy ${content.value.toLowerCase()}`);
       <span class="sender mono" :class="{ truncate: !open }"><FindText v-if="occurrence?.field === 'sender'" :text="entry.sender" :match="occurrence" /><template v-else>{{ entry.sender }}</template></span>
       <Icon class="chevron" name="chevronRight" :size="12" />
     </button>
+    <Reveal>
     <div v-if="open" class="received-detail">
       <small v-if="entry.source === 'peerNotice'">Arrival notice · Dial did not include the message body.</small>
       <small v-else-if="entry.source === 'workerNotice'">Worker message preview</small>
       <div class="text"><FindText v-if="occurrence?.field === 'text'" :text="entry.text" :match="occurrence" /><template v-else>{{ entry.text }}</template></div>
       <button class="act" :title="copyLabel" :aria-label="copyLabel" @click="copyText(entry.text)"><Icon name="copy" :size="14" /></button>
     </div>
+    </Reveal>
   </div>
 </template>
 
@@ -87,7 +90,6 @@ const copyLabel = computed(() => `Copy ${content.value.toLowerCase()}`);
   padding-left: var(--space-md);
   border-left: 1px solid var(--border);
   font-size: var(--text-sm);
-  animation: rise var(--dur-slow) var(--ease) both;
 }
 .received-detail small { display: block; margin-bottom: var(--space-xs-sm); color: var(--text-muted); }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
@@ -103,6 +105,5 @@ const copyLabel = computed(() => `Copy ${content.value.toLowerCase()}`);
 }
 .act:hover { background: var(--hover); color: var(--text); }
 @media (prefers-reduced-motion: reduce) {
-  .received-detail { animation: none; }
 }
 </style>

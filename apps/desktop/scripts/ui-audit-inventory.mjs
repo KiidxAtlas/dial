@@ -65,8 +65,8 @@ function templateSites(file, text) {
   function visit(node) {
     if (!node.tag) return;
     const attrs = node.props.map(p => p.loc.source);
-    const cues = attrs.filter(a => /^(v-(if|else|show|for|html)|@|:?role=|:?aria-label=|:?title=|:?tabindex=)/.test(a));
-    if (cues.length || /^(button|a|input|textarea|select|summary|video|iframe|dialog|canvas)$/.test(node.tag)) {
+    const cues = attrs.filter(a => /^(v-(if|else|show|for|html|on:|model)|@|:?(is|to|sandbox)=|:?role=|:?aria-label=|:?title=|:?tabindex=)/.test(a));
+    if (cues.length || /^(button|a|input|textarea|select|summary|video|iframe|dialog|canvas|teleport|component)$/i.test(node.tag)) {
       sites.push({ line: node.loc.start.line, tag: node.tag, cues });
     }
     node.children.forEach(visit);
@@ -75,10 +75,31 @@ function templateSites(file, text) {
   return sites;
 }
 
-function scriptSources(files) {
-  const sources = { listen: new Map(), devicePreference: new Map(), command: new Map() };
+// A native file can own multiple independent surfaces. Keep every call site for review,
+// but gate only the owner/kind pairs: line shifts and repeated calls aren't new surfaces.
+const nativePatterns = {
+  dialog: /\.dialog\s*\(/g,
+  window: /\bWebviewWindowBuilder::new\s*\(/g,
+  webview: /\bWebviewBuilder::new\s*\(/g,
+  menu: /\b(?:MenuBuilder::new|Menu::default|MenuItem::with_id|TrayIconBuilder::new)\s*\(/g,
+  notification: /\.notification\s*\(/g,
+  macNotification: /\bmac_usernotifications::Notification::new\s*\(/g,
+  windowsToast: /\bToast::new\s*\(/g,
+  notificationBuilder: /(?<!::)\bNotification::new\s*\(/g,
+};
+export function nativeSites(text) {
+  const sites = [];
+  for (const [kind, pattern] of Object.entries(nativePatterns)) {
+    for (const match of text.matchAll(pattern)) {
+      sites.push({ kind, line: text.slice(0, match.index).split('\n').length, call: match[0].trim() });
+    }
+  }
+  return sites.sort((a, b) => a.line - b.line);
+}
+
+export function scriptSources(files) {
+  const sources = { menu: new Map(), event: new Map(), listen: new Map(), devicePreference: new Map(), command: new Map() };
   for (const [file, text] of files) {
-    if (file !== 'commands.ts' && !/devicePreference|\blisten\b/.test(text)) continue;
     const descriptor = file.endsWith('.vue') ? parse(text).descriptor : null;
     const blocks = descriptor ? [descriptor.script, descriptor.scriptSetup].filter(Boolean) : [{ content: text }];
     for (const block of blocks) {
@@ -88,11 +109,31 @@ function scriptSources(files) {
         paths.add(`src/${file}`);
         sources[domain].set(value, paths);
       }
+      // Include providers of MenuItem arrays and template-only openers, not just script calls.
+      const helpers = new Map();
+      for (const statement of source.statements.filter(ts.isImportDeclaration)) {
+        const bindings = statement.importClause?.namedBindings;
+        if (!bindings || !ts.isNamedImports(bindings)) continue;
+        const module = statement.moduleSpecifier.text;
+        for (const item of bindings.elements) {
+          const name = (item.propertyName ?? item.name).text;
+          if (/\/ui(?:\.ts)?$/.test(module) && ['openMenu', 'MenuItem'].includes(name)) record('menu', file);
+          if ((module === '@tauri-apps/api/event' && name === 'listen') ||
+              (/\/devicePreference(?:\.ts)?$/.test(module) && name === 'devicePreference')) {
+            helpers.set(item.name.text, name);
+          }
+        }
+      }
       function visit(node) {
-        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
-          const name = node.expression.text;
-          const arg = node.arguments[0];
-          if ((name === 'listen' || name === 'devicePreference') && arg && ts.isStringLiteralLike(arg)) record(name, arg.text);
+        if (ts.isCallExpression(node)) {
+          const callee = node.expression;
+          const name = ts.isIdentifier(callee) ? helpers.get(callee.text) :
+            ts.isPropertyAccessExpression(callee) && callee.name.text === 'addEventListener' ? 'event' : null;
+          if (name) {
+            const arg = node.arguments[0];
+            assert(arg && ts.isStringLiteralLike(arg), `Review dynamic ${name} key in src/${file}`);
+            record(name, arg.text);
+          }
         }
         if (file === 'commands.ts' && ts.isPropertyAssignment(node) && node.name.getText(source) === 'id') {
           const id = node.initializer;
@@ -136,9 +177,29 @@ export function inventory() {
   for (const entry of entries) entry.sites = templateSites(entry.path, files.get(entry.path.slice(4)));
   group('window', readdirSync(root).filter(f => f.endsWith('.html')), scope.windows, '', '.html');
   group('dialog', src.filter(f => files.get(f).includes('@tauri-apps/plugin-dialog')), scope.dialogs, 'src/');
-  const native = walk('src-tauri/src').filter(f => f.endsWith('.rs') && !f.endsWith('tests.rs') &&
-    /\.dialog\(\)|WebviewWindowBuilder::new|\.notification\(\)|MenuBuilder::new/.test(read(`src-tauri/src/${f}`)));
-  group('native', native, scope.native, 'src-tauri/src/', '.rs');
+  // Reuse the component's primary pass for each dynamic rendering boundary.
+  for (const [kind, matches] of Object.entries({
+    teleport: site => site.tag.toLowerCase() === 'teleport',
+    iframe: site => site.tag === 'iframe',
+    html: site => site.cues.some(cue => cue.startsWith('v-html')),
+    component: site => site.tag === 'component',
+  })) {
+    const owners = entries.filter(entry => entry.id.startsWith('vue:') && entry.sites.some(matches));
+    reconcile(kind, owners.map(entry => entry.path.slice(4)), scope.dynamic[kind]);
+    for (const { pass, path, sites } of owners) add(`${kind}:${path.slice(4)}`, pass, { path, sites: sites.filter(matches) });
+  }
+  const native = new Map();
+  for (const file of walk('src-tauri/src')) {
+    if (!file.endsWith('.rs') || file.endsWith('tests.rs')) continue;
+    const sites = nativeSites(read(`src-tauri/src/${file}`));
+    if (sites.length) native.set(file, sites);
+  }
+  reconcile('native', [...native.keys()], Object.keys(scope.native));
+  for (const [file, sites] of native) {
+    const [pass, kinds] = scope.native[file];
+    reconcile(`native:${file}`, [...new Set(sites.map(site => site.kind))], words(kinds));
+    add(`native:${file}`, pass, { path: `src-tauri/src/${file}`, sites });
+  }
   const discovered = states();
   reconcile('domains', Object.keys(discovered), Object.keys(scope.states));
   for (const [domain, values] of Object.entries(discovered)) {
@@ -146,7 +207,7 @@ export function inventory() {
     reconcile(domain, values, words(names));
     for (const value of values) add(`${domain}:${value}`, pass);
   }
-  const sourcePass = { listen: 28, devicePreference: 24, command: 21 };
+  const sourcePass = { menu: 21, event: 28, listen: 28, devicePreference: 24, command: 21 };
   for (const [domain, sites] of Object.entries(scriptSources(files))) {
     reconcile(domain, [...sites.keys()], words(scope.sources[domain]));
     for (const [value, paths] of sites) add(`${domain}:${value}`, sourcePass[domain], { paths: [...paths] });
@@ -154,10 +215,33 @@ export function inventory() {
   return entries;
 }
 
+// Join the hand-reviewed requirements to discovery, without copying pass outcomes to children.
+export function reviewMatrix(entries) {
+  const rows = read('docs/ui-audit/coverage.md').split('\n').filter(line => /^\| \[.\] \d\d /.test(line));
+  reconcile('review passes', rows.map(line => line.slice(6, 8)),
+    Array.from({ length: 30 }, (_, i) => String(i + 1).padStart(2, '0')));
+  const lines = ['# Desktop review queue', '',
+    'Generated candidates, not results. Check applicability per ID, including the cross-cutting passes 27–30.',
+    'Record decisions and evidence in [coverage](../../docs/ui-audit/coverage.md), not here. See inventory.json for sites.', ''];
+  for (const row of rows) {
+    const [, heading, scope, check] = row.split('|').map(cell => cell.trim());
+    assert(scope && check, `Missing review requirements: ${heading}`);
+    const pass = Number(row.slice(6, 8));
+    lines.push(`## ${heading.slice(4)}`, '', `States and interactions: ${scope}`, '', `Required check: ${check}`, '');
+    for (const item of entries.filter(item => item.pass === pass)) {
+      const owners = item.paths ?? (item.path ? [item.path] : []);
+      lines.push(`- \`${item.id}\` ${owners.map(file => `[${file}](../../${file})`).join(', ')}`);
+    }
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const entries = inventory();
   const dir = resolve(root, '.tmp/ui-audit');
   mkdirSync(dir, { recursive: true });
   writeFileSync(resolve(dir, 'inventory.json'), JSON.stringify(entries, null, 2) + '\n');
-  console.log(`${entries.length} classified IDs, ${entries.reduce((n,e) => n + (e.sites?.length ?? 0), 0)} template sites. Discovery only; no verification credit.`);
+  writeFileSync(resolve(dir, 'review.md'), reviewMatrix(entries));
+  console.log(`${entries.length} classified IDs, ${entries.filter(e => e.id.startsWith('vue:')).reduce((n, e) => n + e.sites.length, 0)} template sites. Discovery only; no verification credit.`);
 }

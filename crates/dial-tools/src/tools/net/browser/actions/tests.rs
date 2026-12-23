@@ -8,52 +8,70 @@ fn only_new_actions_and_conditioned_waits_are_owned_here() {
     assert!(!is_page_action("wait", &json!({"selector": "#ready"})));
     assert!(!is_page_action("click", &json!({"selector": "#go"})));
     assert!(!is_page_action("wait", &json!({"url": null})));
+    assert!(is_page_action("wait", &json!({"duration": 500})));
 }
 
 #[test]
-fn coordinates_must_be_finite_numbers_within_limit() {
-    assert!(validate("mouse_move", &json!({"x": 10, "y": -5.5})).is_ok());
-    assert!(validate("click_at", &json!({"x": 10})).is_err());
-    assert!(validate("click_at", &json!({"x": "10", "y": 1})).is_err());
-    assert!(validate("click_at", &json!({"x": 100001, "y": 1})).is_err());
-    assert!(validate("click_at", &json!({"x": 1, "y": -100000})).is_ok());
-}
-
-#[test]
-fn wheel_and_scroll_require_a_delta_and_accept_zero() {
-    assert!(validate("wheel", &json!({})).is_err());
-    assert!(validate("wheel", &json!({"dy": 0})).is_ok());
-    assert!(validate("scroll", &json!({"selector": "#list"})).is_err());
-    assert!(validate("scroll", &json!({"selector": "#list", "dx": 3})).is_ok());
-}
-
-#[test]
-fn button_accepts_only_playwright_button_names() {
-    assert!(validate("mouse_down", &json!({})).is_ok());
-    assert!(validate("mouse_up", &json!({"button": "right"})).is_ok());
-    assert!(validate("click_at", &json!({"x": 1, "y": 1, "button": "back"})).is_err());
-}
-
-#[test]
-fn selector_is_required_for_element_actions_but_optional_for_text() {
-    assert!(validate("dblclick", &json!({})).is_err());
-    assert!(validate("dblclick", &json!({"selector": ""})).is_err());
-    assert!(validate("count", &json!({"selector": "li"})).is_ok());
-    assert!(validate("text", &json!({})).is_ok());
-    let long = "a".repeat(SELECTOR_MAX_BYTES + 1);
-    assert!(validate("html", &json!({"selector": long})).is_err());
-}
-
-#[test]
-fn drag_needs_source_and_target_selectors() {
-    assert!(validate("drag", &json!({"selector": "#a"})).is_err());
-    assert!(validate("drag", &json!({"selector": "#a", "target": "#b"})).is_ok());
-}
-
-#[test]
-fn attr_requires_a_name() {
-    assert!(validate("attr", &json!({"selector": "a"})).is_err());
-    assert!(validate("attr", &json!({"selector": "a", "name": "href"})).is_ok());
+fn action_arguments_are_validated() {
+    let long_selector = "a".repeat(SELECTOR_MAX_BYTES + 1);
+    let long_key = "k".repeat(KEY_MAX_BYTES + 1);
+    for (action, args, accepted) in [
+        ("mouse_move", json!({"x": 10, "y": -5.5}), true),
+        ("click_at", json!({"x": 10}), false),
+        ("click_at", json!({"x": "10", "y": 1}), false),
+        ("click_at", json!({"x": 100001, "y": 1}), false),
+        ("click_at", json!({"x": 1, "y": -100000}), true),
+        ("wheel", json!({}), false),
+        ("wheel", json!({"dy": 0}), true),
+        ("scroll", json!({"selector": "#list"}), false),
+        ("scroll", json!({"selector": "#list", "dx": 3}), true),
+        ("mouse_down", json!({}), true),
+        ("mouse_up", json!({"button": "right"}), true),
+        ("click_at", json!({"x": 1, "y": 1, "button": "back"}), false),
+        ("dblclick", json!({}), false),
+        ("dblclick", json!({"selector": ""}), false),
+        ("count", json!({"selector": "li"}), true),
+        ("text", json!({}), true),
+        ("html", json!({"selector": long_selector}), false),
+        ("drag", json!({"selector": "#a"}), false),
+        ("drag", json!({"selector": "#a", "target": "#b"}), true),
+        ("attr", json!({"selector": "a"}), false),
+        ("attr", json!({"selector": "a", "name": "href"}), true),
+        ("highlight", json!({"selector": "p"}), true),
+        (
+            "highlight",
+            json!({"selector": "p", "duration": 10000}),
+            true,
+        ),
+        (
+            "highlight",
+            json!({"selector": "p", "duration": 10001}),
+            false,
+        ),
+        ("highlight", json!({"selector": "p", "duration": -1}), false),
+        ("key_down", json!({"key": "Shift"}), true),
+        ("key_up", json!({}), false),
+        ("key_down", json!({"key": long_key}), false),
+        ("wait", json!({"url": "/dashboard"}), true),
+        ("wait", json!({"response": "/api/save"}), true),
+        (
+            "wait",
+            json!({"text": "Saved", "selector": "#status"}),
+            true,
+        ),
+        ("wait", json!({"url": "/a", "response": "/b"}), false),
+        ("wait", json!({"url": "/a", "selector": "#x"}), false),
+        ("wait", json!({"response": "/b", "text": "x"}), false),
+        ("wait", json!({"url": ""}), false),
+        ("wait", json!({"text": "Saved", "state": "visible"}), false),
+        ("wait", json!({"duration": 6000}), true),
+        ("wait", json!({"duration": 10001}), false),
+        ("wait", json!({"duration": -1}), false),
+        ("wait", json!({"duration": 100, "selector": "#x"}), false),
+        ("wait", json!({"duration": 100, "text": "x"}), false),
+    ] {
+        assert_eq!(validate(action, &args).is_ok(), accepted, "{action} {args}");
+    }
 }
 
 #[test]
@@ -66,42 +84,4 @@ fn styles_props_are_bounded_css_names() {
         .map(|i| format!("p{i}"))
         .collect();
     assert!(validate("styles", &json!({"selector": "p", "props": too_many})).is_err());
-}
-
-#[test]
-fn highlight_duration_is_bounded() {
-    assert!(validate("highlight", &json!({"selector": "p"})).is_ok());
-    assert!(validate("highlight", &json!({"selector": "p", "duration": 10000})).is_ok());
-    assert!(validate("highlight", &json!({"selector": "p", "duration": 10001})).is_err());
-    assert!(validate("highlight", &json!({"selector": "p", "duration": -1})).is_err());
-}
-
-#[test]
-fn key_actions_bound_key_names() {
-    assert!(validate("key_down", &json!({"key": "Shift"})).is_ok());
-    assert!(validate("key_up", &json!({})).is_err());
-    let long = "k".repeat(KEY_MAX_BYTES + 1);
-    assert!(validate("key_down", &json!({"key": long})).is_err());
-}
-
-#[test]
-fn wait_conditions_are_exclusive_and_scoped() {
-    assert!(validate("wait", &json!({"url": "/dashboard"})).is_ok());
-    assert!(validate("wait", &json!({"response": "/api/save"})).is_ok());
-    assert!(validate("wait", &json!({"text": "Saved", "selector": "#status"})).is_ok());
-    assert!(validate("wait", &json!({"url": "/a", "response": "/b"})).is_err());
-    assert!(validate("wait", &json!({"url": "/a", "selector": "#x"})).is_err());
-    assert!(validate("wait", &json!({"response": "/b", "text": "x"})).is_err());
-    assert!(validate("wait", &json!({"url": ""})).is_err());
-    assert!(validate("wait", &json!({"text": "Saved", "state": "visible"})).is_err());
-}
-
-#[test]
-fn wait_duration_is_a_bounded_plain_pause() {
-    assert!(is_page_action("wait", &json!({"duration": 500})));
-    assert!(validate("wait", &json!({"duration": 6000})).is_ok());
-    assert!(validate("wait", &json!({"duration": 10001})).is_err());
-    assert!(validate("wait", &json!({"duration": -1})).is_err());
-    assert!(validate("wait", &json!({"duration": 100, "selector": "#x"})).is_err());
-    assert!(validate("wait", &json!({"duration": 100, "text": "x"})).is_err());
 }

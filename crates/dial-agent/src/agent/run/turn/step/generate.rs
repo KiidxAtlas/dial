@@ -5,17 +5,16 @@ impl Agent<'_> {
     pub(super) fn generate_step(
         &mut self,
         context: &mut StepContext<'_, '_>,
+        engine: &mut crate::agent::run::engine::Engine,
         prepared: PreparedRequest,
     ) -> Result<Phase<Generation>> {
         let StepContext {
             turn,
-            engine,
             backend,
             schemas: _,
             ui,
         } = context;
         let turn = &mut **turn;
-        let engine = &mut **engine;
         let backend = &mut **backend;
         let ui = &mut **ui;
         let PreparedRequest {
@@ -33,6 +32,15 @@ impl Agent<'_> {
             single_call,
             repeat_streak,
         } = prepared;
+        // Workers share a provider's request slots; the foreground turn never queues behind them.
+        let worker_slot = if self.grant.is_some() {
+            let Some(slot) = self.worker_request_slot(ui) else {
+                return Ok(self.withdraw_request(turn, step));
+            };
+            Some(slot)
+        } else {
+            None
+        };
         // One-shot notes stay queued until a reply proves delivery (`TurnState::reply_received`):
         // every path below that discards this request before a reply resends them.
         self.efficiency_metrics
@@ -160,11 +168,7 @@ impl Agent<'_> {
                 )
             });
             let inference_controls = if self.auth_config.selection().provider == "anthropic" {
-                let controls = crate::llm::provider::anthropic_request_controls(
-                    &self.auth_config.selection().model,
-                    &request,
-                    profile.as_ref(),
-                )?;
+                let controls = backend.anthropic_request_controls(&request, profile.as_ref())?;
                 self.record(step, "inference_controls", controls.clone())?;
                 Some(controls)
             } else {
@@ -264,6 +268,10 @@ impl Agent<'_> {
         let request_max_tokens = request.max_tokens;
         let request_seed = request.seed;
         let mut provider_request = self.provider_request_with(&request, ui)?.unwrap_or(request);
+        // Request hooks can wait, so mail that arrived meanwhile still replaces this request.
+        if worker_slot.is_some() && !self.worker_request_current(ui) {
+            return Ok(self.withdraw_request(turn, step));
+        }
         // Validate/project native contracts and run provider hooks first. The wire facade is
         // derived afterwards from a trusted, request-scoped native offer, never hook metadata.
         if !self.hermetic {
@@ -554,7 +562,8 @@ impl Agent<'_> {
                         .for_purpose(crate::llm::usage::Purpose::Auxiliary),
                 ));
                 let started = Instant::now();
-                let advisor_cancel = Arc::new(AtomicBool::new(false));
+                let advisor_scope = generation_scope.child();
+                let advisor_cancel = advisor_scope.flag();
                 let timeout = match self.request_timeout() {
                     0 => TIMEOUT_SECS,
                     remaining => remaining.min(TIMEOUT_SECS),
@@ -577,12 +586,9 @@ impl Agent<'_> {
                             on_idle: &mut |ui| {
                                 self.pump_subagents(ui);
                                 deadline_cancelled |= self.modes.launch.expired();
-                                generation_scope.sync();
-                                if deadline_cancelled
-                                    || generation_cancel.load(Ordering::SeqCst)
-                                    || started.elapsed().as_secs() >= timeout
-                                {
-                                    advisor_cancel.store(true, Ordering::SeqCst);
+                                advisor_scope.sync();
+                                if deadline_cancelled || started.elapsed().as_secs() >= timeout {
+                                    advisor_scope.cancel();
                                 }
                             },
                         },
@@ -612,6 +618,7 @@ impl Agent<'_> {
                 }
             }
         }
+        drop(worker_slot);
         self.observe_cost_warnings(&mut turn.turn_cost_warn, ui);
         // The projected request is not reused after inference: move its history instead of
         // deep-copying it each iteration. Recovery and training still see the exact bytes sent.
@@ -719,6 +726,7 @@ impl Agent<'_> {
                 warm_request,
                 repeat_streak,
                 streamed,
+                plain: PlainReply::default(),
             },
         }))
     }
@@ -764,6 +772,17 @@ fn classify_generation_discard(
 }
 
 impl Agent<'_> {
+    /// Ends a step whose request was never sent, without charging it.
+    fn withdraw_request<T>(&self, turn: &mut TurnState<'_>, step: u32) -> Phase<T> {
+        use crate::agent::run::engine::Tick;
+        ControlFlow::Break(if self.interrupt.load(Ordering::SeqCst) {
+            Tick::Finished(TurnReport::interrupted(step))
+        } else {
+            turn.budget.give_back();
+            Tick::Again
+        })
+    }
+
     fn apply_generation_discard(
         &mut self,
         turn: &mut TurnState<'_>,

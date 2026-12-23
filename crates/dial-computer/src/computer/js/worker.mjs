@@ -392,6 +392,22 @@ function guardRun(context, method) {
 	throwIfAborted(context.signal);
 }
 
+/**
+ * Keys follow focus, so a mis-aimed click makes later typing land in Dial's own composer and
+ * submit it. `ownPids` are the Dial processes hosting this run.
+ */
+async function guardKeyboard(session, context, target, pid) {
+	const own = context.snapshot.ownPids;
+	if (!own?.length) return;
+	let owner = pid;
+	if (target === "desktop" || target.startsWith("display:")) {
+		owner = (await nativeCall(context.signal, () => session.listWindows())).find(window => window.focused)?.pid;
+	}
+	if (own.includes(owner)) {
+		throw new ToolError("Keyboard input refused: it would go to Dial's own window. Nothing was typed. Target the intended app's window: const w = await desktop.window({ app: '...' }).");
+	}
+}
+
 function frameBytes(data) {
 	return typeof data === "string" ? Buffer.from(data, "base64") : Buffer.from(data);
 }
@@ -1459,6 +1475,8 @@ async function emitScreenshot(context, frame, options, window) {
 		sourceHeight: frame.sourceHeight,
 	});
 	if (!options?.silent) {
+		// A full frame of the input target (or the desktop) means the script looked at the result.
+		if (!frame.region && (frame.target === context.pendingInput || frame.target === "desktop")) context.pendingInput = undefined;
 		const dimensions = `${frame.width}×${frame.height}${scaled ? ` (scaled from ${frame.sourceWidth}×${frame.sourceHeight})` : ""}`;
 		const coordinates = `coordinateWidth=${frame.coordinateWidth} coordinateHeight=${frame.coordinateHeight}`;
 		const label = window && window.id === frame.target && window.id !== "desktop" && !window.id.startsWith("display:")
@@ -1817,6 +1835,7 @@ class Win {
 		guardRun(context, "click");
 		[x, y, options] = pointerArgs("click", this.id, x, y, options);
 		await nativeCall(context.signal, () => this.#session.click(this.id, x, y, pointerOptions(options)));
+		context.pendingInput = this.id;
 	}
 
 	async doubleClick(x, y, options) {
@@ -1824,6 +1843,7 @@ class Win {
 		guardRun(context, "doubleClick");
 		[x, y, options] = pointerArgs("doubleClick", this.id, x, y, options);
 		await nativeCall(context.signal, () => this.#session.click(this.id, x, y, pointerOptions({ ...options, count: 2 })));
+		context.pendingInput = this.id;
 	}
 
 	async move(x, y) {
@@ -1852,6 +1872,7 @@ class Win {
 				pointerOptions(options),
 			),
 		);
+		context.pendingInput = this.id;
 	}
 
 	async scroll(x, y, options) {
@@ -1866,13 +1887,17 @@ class Win {
 	async type(text, options) {
 		const context = this.#getContext();
 		guardRun(context, "type");
+		await guardKeyboard(this.#session, context, this.id, this.pid);
 		await nativeCall(context.signal, () => this.#session.typeText(this.id, text, pointerOptions(options)));
+		context.pendingInput = this.id;
 	}
 
 	async press(chord, options) {
 		const context = this.#getContext();
 		guardRun(context, "press");
+		await guardKeyboard(this.#session, context, this.id, this.pid);
 		await nativeCall(context.signal, () => this.#session.keyChord(this.id, chordKeys(chord), pointerOptions(options)));
+		context.pendingInput = this.id;
 	}
 
 	async holdKeys(keys, options) {
@@ -1880,7 +1905,9 @@ class Win {
 		guardRun(context, "holdKeys");
 		validateHold(options);
 		validateKeys(keys, "keys");
+		await guardKeyboard(this.#session, context, this.id, this.pid);
 		await nativeCall(context.signal, () => this.#session.holdKeys(this.id, keys, options));
+		context.pendingInput = this.id;
 	}
 
 	async holdMouse(x, y, options) {
@@ -1890,6 +1917,7 @@ class Win {
 		validateHold(options);
 		if (options.keys !== undefined) validateKeys(options.keys, "keys");
 		await nativeCall(context.signal, () => this.#session.holdMouse(this.id, x, y, options));
+		context.pendingInput = this.id;
 	}
 
 	async observe(options) {
@@ -2195,21 +2223,24 @@ class ComputerWorkerCore {
 			throwIfAborted(signal);
 			const desktop = this.#createDesktopScope(session);
 			this.#desktop = desktop;
+			const wait = (msOrPredicate, options) => {
+				const resolved =
+					typeof msOrPredicate === "number"
+						? undefined
+						: {
+								timeout: resolvePredicateTimeout(message.timeoutMs, options?.timeout),
+								interval: options?.interval,
+							};
+				return waitForRun(msOrPredicate, signal, resolved);
+			};
+			// Scripts reach for `desktop.wait` as often as the bare `wait`.
+			desktop.wait = wait;
 			this.#runtime.setRunScope({
 				desktop: bindRunFacade(desktop, signal),
 				assert: (condition, text) => {
 					if (!condition) throw new ToolError(text ?? "Assertion failed");
 				},
-				wait: (msOrPredicate, options) => {
-					const resolved =
-						typeof msOrPredicate === "number"
-							? undefined
-							: {
-									timeout: resolvePredicateTimeout(message.timeoutMs, options?.timeout),
-									interval: options?.interval,
-								};
-					return waitForRun(msOrPredicate, signal, resolved);
-				},
+				wait,
 			});
 			let rejectCancel;
 			const cancelRejection = new Promise((_resolve, reject) => {
@@ -2236,6 +2267,7 @@ class ComputerWorkerCore {
 					cancelRejection,
 				]);
 				completed = true;
+				await runContexts.run(runContext, () => this.#showInputResult(session, runContext));
 				if (typeof returnValue === "function") {
 					completed = false;
 					throw new ToolError(
@@ -2264,7 +2296,9 @@ class ComputerWorkerCore {
 			}
 		}
 		if (failure !== undefined) {
-			this.#transport.send({ type: "result", id: message.id, ok: false, error: errorPayload(failure.error) });
+			const payload = errorPayload(failure.error);
+			if (runContext.pendingInput) payload.message += " (Input was already sent before this failure; take a screenshot before retrying.)";
+			this.#transport.send({ type: "result", id: message.id, ok: false, error: payload });
 			return;
 		}
 		if (completed) {
@@ -2282,6 +2316,22 @@ class ComputerWorkerCore {
 				payload: { displays: output.finish(), returnValue: cloneSafe(returnValue), screenshots, capabilities },
 			});
 		}
+	}
+
+	/** Raw input reports no effect, so show the target unless the script already looked. */
+	async #showInputResult(session, context) {
+		const target = context.pendingInput;
+		if (!target) return;
+		try {
+			await sleep(400, context.signal);
+			const frame = await nativeCall(context.signal, () => session.capture(target, captureCaps(context)));
+			context.output.push({ type: "text", text: "Input was sent, not verified. Check this automatic screenshot shows the intended result before reporting success." });
+			await emitScreenshot(context, frame);
+		} catch (error) {
+			throwIfAborted(context.signal);
+			context.output.push({ type: "text", text: `Input was sent, not verified, and the automatic screenshot failed (${error.message}). Do not report success without observing the result.` });
+		}
+		context.pendingInput = undefined;
 	}
 
 	/** Runs `code`. A function value is called with the same scope object `fn` receives, so `code` holding `async ({ desktop }) => …` still runs. */

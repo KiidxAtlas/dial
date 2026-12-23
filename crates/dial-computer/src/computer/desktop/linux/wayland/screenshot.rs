@@ -1,6 +1,10 @@
 //! Read-only desktop capture when the optional PipeWire client is not linked.
 use std::{
-    fs::OpenOptions, io::BufReader, os::unix::fs::OpenOptionsExt, path::Path, time::Duration,
+    fs::OpenOptions,
+    io::BufReader,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    time::Duration,
 };
 
 use ashpd::desktop::screenshot::Screenshot;
@@ -25,12 +29,19 @@ pub(super) fn capture() -> CoreResult<RgbaImage> {
         .map_err(|_| DesktopError::capture_failed("Wayland Screenshot portal timed out"))?
         .map_err(|e| DesktopError::capture_failed(format!("Wayland Screenshot portal: {e}")))
     })?;
-    let path = shot.uri().to_file_path().map_err(|_| {
-        DesktopError::capture_failed("Wayland Screenshot portal returned a non-local URI")
-    })?;
+    let path = local_path(shot.uri().as_str())?;
     // This is the portal's result, not a caller-supplied path. Do not remove a file
     // managed by the portal/compositor or chosen by the user in its consent dialog.
     load_image(&path)
+}
+
+fn local_path(uri: &str) -> CoreResult<PathBuf> {
+    url::Url::parse(uri)
+        .ok()
+        .and_then(|uri| uri.to_file_path().ok())
+        .ok_or_else(|| {
+            DesktopError::capture_failed("Wayland Screenshot portal returned a non-local URI")
+        })
 }
 
 fn load_image(path: &Path) -> CoreResult<RgbaImage> {

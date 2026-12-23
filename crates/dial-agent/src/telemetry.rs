@@ -696,9 +696,9 @@ fn record_stats(db: &mut crate::stats::Db, event: &Event) -> Result<()> {
             error: r.error,
             wire: r.wire.as_ref().map(|w| crate::stats::WireRecord {
                 transport: if w.chained {
-                    format!("{}_chained", w.transport)
+                    format!("{}_chained", w.route.unwrap_or(w.transport))
                 } else {
-                    w.transport.into()
+                    w.route.unwrap_or(w.transport).into()
                 },
                 invalidation: w.invalidation.into(),
                 common_prompt_bytes: w.common_prompt_bytes as u64,

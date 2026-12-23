@@ -2,9 +2,9 @@
 
 ## Release-readiness checklist
 
-- Review and commit the intended source changes before running `make preflight`: it validates
-  a clean snapshot of the selected commit, not uncommitted work. Do not discard unrelated work
-  to obtain a clean status. Review version-specific release notes before tagging.
+- Review and commit intended changes before running `make preflight` in a clean checkout.
+  It checks the current files, including uncommitted work. Use another worktree rather than
+  discarding unrelated edits. Review version-specific release notes before tagging.
 - Keep the source scaffold separate from local state. `apps/`, `crates/`, `packages/`, `runtimes/`
   and `assets/` contain implementation and bundled resources; `tests/` and `examples/` contain
   regression coverage and runnable examples; `scripts/`, `.github/` and `Formula/` own release
@@ -135,7 +135,7 @@ historical report pass counts do not establish current release readiness.
 ### Dependency reproducibility
 
 `scripts/requirements-ci.txt` owns direct portable test dependencies. CI installs the generated
-`scripts/requirements-ci.lock` with `pip --require-hashes`; local preflight consumes the same lock.
+`scripts/requirements-ci.lock` with `pip --require-hashes`; use that lock to prepare local Python.
 Regenerate intentionally with:
 
 ```sh
@@ -329,6 +329,8 @@ For Desktop and the CLI together on macOS, use `brew install --cask dial-desktop
 
 After a release is published, the release workflow verifies the signed `SHA256SUMS`, regenerates `Formula/dial.rb` and the AUR `dial-bin` metadata with `scripts/update-formula.py`, and opens a `release-packaging/<tag>` pull request. With the optional `RELEASE_PACKAGING_TOKEN` repository secret (a fine-grained personal access token or GitHub App token with **Contents** and **Pull requests** write access to this repository), CI starts normally and the release job requests GitHub auto-merge. The repository must have **Allow auto-merge** enabled. GitHub merges only when `main`'s required checks and other branch rules are satisfied; the release job links to the PR without waiting for CI. Without the secret, the job opens the PR and reports the manual steps: approve the waiting CI run, then merge once the checks pass. If the checks fail, the PR stays open; the published binaries are unaffected.
 
+When the optional `DISCORD_RELEASE_WEBHOOK` repository secret holds a Discord webhook URL (created under the server's #change-logs channel › Edit Channel › Integrations › Webhooks), each newest stable release is also announced there with its CHANGELOG notes, trimmed to Discord's embed limit with a link to the full release page. A missing webhook or a Discord error only skips the announcement with a warning; it never fails the release. To announce a release that is already published (one from before the webhook existed, or whose post failed), run the **Announce release on Discord** workflow from the Actions tab with its tag, or `gh workflow run announce-release.yml -f tag=v0.4.12`; it refuses drafts and pre-releases. `scripts/announce-release.py <tag> --dry-run` prints the message without sending it.
+
 Submission-ready definitions for the AUR (`dial-bin`) and homebrew-core are in [`infra/packaging/`](../infra/packaging/README.md). The Nix flake is `flake.nix`; the Docker image is built from `Dockerfile` and published to `ghcr.io/kiidxatlas/dial` on releases. Pin versions or image digests for reproducible deployment. The container runs interactively or one-shot; mount the project directory and persistent Dial state explicitly. [`docs/docker.md`](docker.md) has the `docker run` and Compose recipes, the sandbox options Bubblewrap needs, and Docker Model Runner setup.
 
 To build the container locally, pass the source revision explicitly because `.dockerignore`
@@ -425,7 +427,7 @@ python3 scripts/benchmark-release.py --target aarch64-apple-darwin --lto off --o
 
 Each variant has a separate target directory. Use a new `--target-dir` for each cold measurement;
 reusing it measures a cached build. Do not clear someone else's caches or benchmark during other
-builds. Local preflight already reuses a successful unchanged tree; its result does not replace
+builds. Local preflight can reuse successful stages; its result does not replace
 the exact-commit hosted main-CI publication gate.
 
 ## Build from source
@@ -842,38 +844,32 @@ the site picks up a new release when its cached copy of GitHub's latest release 
 
 #### Checking a commit locally before pushing
 
-`make preflight` runs CI's checks on a clean snapshot of `HEAD` (`REV=<commit>` for another), so
-uncommitted edits in the checkout neither hide nor cause failures. The snapshot is a detached
-worktree in `.tmp/preflight/wt` with a persistent target directory, so repeat runs are incremental,
-and a tree that passed is recorded and not checked again. It covers, in CI's terms:
+`make preflight` checks the working directory, not a separate snapshot of a pushed ref.
+Use `DIAL_PYTHON` to select Python 3.11+ with the CI dependencies. The runner checks Python
+imports and both Cargo locks before expensive compilation. Contracts must pass first. Rust,
+web and Python logic then run concurrently, followed by CLI behavior, Desktop behavior and
+native builds in order. After a failure, rerun the same command to retry unfinished or failed
+stages. Native builds and the CLI artifact check always run on a full pass.
 
-- the lint job: `cargo fmt --check`, clippy with `-D warnings` for the host **and** for
-  `x86_64-unknown-linux-gnu` (so `cfg(target_os = "linux")` code is linted, as on CI's Ubuntu
-  runner), and `cargo deny`;
-- the musl job: `cargo check` for both musl release targets;
-- a Windows compile check (`x86_64-pc-windows-gnu`, which type-checks the same `cfg(windows)` code
-  as CI's MSVC build) and the slim build;
-- the installer, build, Windows-contract-runner, packaging, driver and Python contracts (Python 3.12
-  with CI's packages, in a throwaway `uv` environment);
-- the workspace tests under `cargo-nextest`, as CI runs them (`brew install cargo-nextest`;
-  without it `cargo test` runs the same tests one binary at a time, several minutes slower), in the
-  system temp directory (on macOS this sits behind the `/var` -> `/private/var` symlink, as on CI
-  runners, so path-comparison bugs surface locally), then the installed binary's artifact smoke
-  test and the real-terminal smoke scripts.
+Successful stages leave local digests under `dial-preflight` in the worktree's Git directory.
+Keys include tracked and nonignored untracked file contents, tool versions, Python package
+versions and selected environment variables. Shared or unknown changes invalidate all stages;
+isolated Python and Desktop test edits invalidate their respective suites. Concurrent runs
+in the same worktree are refused. A failed stage doesn't stop the later ones, except `contracts`.
+Editing during a run (for example to fix a reported failure) doesn't stop it either, but a stage
+whose inputs changed earns no receipt and the run fails at the end, so rerun it.
 
-Cross targets compile their C dependencies with `zig` (`scripts/zig-cc`); install it
-(`brew install zig`) and the rustup targets, or those steps are reported as not covered.
-Tests run only on the host, so Linux-only tests (sandbox enforcement) and the native Windows suite
-still run only in CI; they are compile-checked locally. `make preflight-quick` first runs cheap
-readiness and formatting, then the compile/lint gates. Full preflight also runs portable contracts
-before expensive workspace compilation. Cheap failures are collected together and stop the run
-before compile/lint work, even with `PREFLIGHT_KEEP_GOING=1`; that flag otherwise keeps collecting
-failures in the expensive phase. Logs are in `.tmp/preflight/logs/`.
+- `make preflight-fresh` ignores prior successes. Use it after changing system dependencies,
+  ignored files or environment settings not captured by the keys, or to investigate flakes.
+  It does not clear compiler caches or replace hosted CI.
+- `make check-affected` selects development checks for changes relative to `HEAD`, including
+  staged and untracked files. Use `BASE=origin/main` to include committed differences.
+  For example, Rust source edits generally select contracts and Rust tests, not behavior
+  or native builds. This shortcut is not a release gate.
+- `make preflight-quick` runs contracts, architecture tests and a workspace check without receipts.
 
-`make hooks` points `core.hooksPath` at `.githooks`, whose `pre-push` hook runs `make preflight`
-on every commit pushed to a branch and refuses the push if it fails. `DIAL_PREFLIGHT=quick git
-push` runs only the compile and lint gates; `DIAL_PREFLIGHT=skip git push` (or `--no-verify`)
-bypasses it. Runs in one checkout are serialized.
+`make hooks` enables the quick check by default for branch pushes. Set `DIAL_PREFLIGHT=full`
+for the local full checks or `DIAL_PREFLIGHT=skip` to skip the hook for one push.
 
 CI runs on main pushes and pull requests. Release candidates are built only on main while the
 workspace version is untagged; documentation-only updates after a tag do not rebuild candidates.

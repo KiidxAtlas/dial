@@ -1,17 +1,21 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import { liveActivity, progressCounts, progressCountsLabel, progressFraction, routineGroups, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, structuredSummary, turnSummary, type RunItem, type ToolRun } from "../toolFolds";
+import { computed, ref, watch } from "vue";
+import { liveHeadline, progressCounts, progressCountsLabel, progressFraction, routineGroups, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, structuredSummary, toolTarget, turnSummary, type RunItem, type ToolRun } from "../toolFolds";
 import FileChips from "./FileChips.vue";
 import { reviewGroups, type Review } from '../turnReview';
 import { relativeTo } from '../paths';
 import { reviewSelection, showDiff } from '../workspace';
 import { runItemKey, toggle, ui } from "../ui";
 import ReceivedRow from "./ReceivedRow.vue";
-import FindText from "./FindText.vue";
+import WorkNotice from './WorkNotice.vue';
+import { linkedPath } from '../linkedPath';
 import Icon from "./Icon.vue";
+import Reveal from './Reveal.vue';
 import ToolRow from "./ToolRow.vue";
+import CommandFailure from './CommandFailure.vue';
 import GeneratedImage from "./GeneratedImage.vue";
 import type { TextMatch } from '../chatFind';
+import type { ToolEntry } from '../types';
 import ReasoningDisclosure from './ReasoningDisclosure.vue';
 
 /** A burst of tool calls on one line, with the coordination messages and status lines that
@@ -40,8 +44,38 @@ const activity = computed(() => (interrupted.value ? { ...raw.value, running: fa
 const drafts = computed(() => activity.value.running
   ? props.run.tools.filter(tool => tool.state === 'running' && tool.editPreview)
   : []);
+/** A draft's lines with their diff role, so additions and removals read at a glance. The marker
+ *  and the rest of each line render separately, but their text (newlines included) still joins
+ *  to exactly the engine's preview. */
+function draftLines(text: string) {
+  const lines = text.split('\n');
+  return lines.map((line, i) => {
+    const tone = line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : '';
+    const mark = tone === 'add' || tone === 'del' || line.startsWith(' ') ? line[0] : '';
+    return { tone, mark, text: line.slice(mark.length) + (i < lines.length - 1 ? '\n' : '') };
+  });
+}
+/** "src/a/File.vue" → name "File.vue", dir "src/a". */
+const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1) || path;
+const dirName = (path: string) => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+/** Follow the newest drafted lines unless the reader scrolled up to look at earlier ones. */
+const draftView = ref<HTMLElement | null>(null);
+let followDraft = true;
+function onDraftScroll() {
+  const el = draftView.value;
+  if (el) followDraft = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+}
+watch(() => [draftView.value, drafts.value.map(tool => tool.editPreview).join('\0')], () => {
+  if (!drafts.value.length) followDraft = true;
+  else if (followDraft && draftView.value) draftView.value.scrollTop = draftView.value.scrollHeight;
+}, { flush: 'post' });
 const summary = computed(() => runSummary(props.run));
-const outcomes = computed(() => runOutcomes(props.run));
+// Never push a failure behind a success when the line wraps.
+const outcomes = computed(() => runOutcomes(props.run).sort((a, b) =>
+  Number(b.tone === 'failed') - Number(a.tone === 'failed')));
+/** A closed run answers for its calls when one of their files is under the pointer. */
+const linked = computed(() => linkedPath.value !== null && !props.open
+  && props.run.tools.some(tool => tool.changedPaths.some(path => relativeTo(props.root, path) === linkedPath.value)));
 const images = computed(() => runImages(props.run));
 const files = computed(() => runFiles(props.run, props.root));
 /** While calls run, the line names the phase ("Reading…", "Editing…"); once done, what was done, weightiest
@@ -49,7 +83,7 @@ const files = computed(() => runFiles(props.run, props.root));
 const headline = computed(() => {
   if (interrupted.value) return `Interrupted · ${runHeadline(props.run)}`;
   if (!activity.value.running) return runHeadline(props.run);
-  return activity.value.current.editPreview ? 'Drafting changes…' : liveActivity(activity.value.current);
+  return liveHeadline(props.run, activity.value.current);
 });
 const progress = computed(() => {
   const line = activity.value.running && activity.value.current.progress;
@@ -60,7 +94,10 @@ const fraction = computed(() => progressFraction(progress.value));
 /** Test results in that line, so the bar shows passed and failed apart from what is still to run. */
 const counts = computed(() => (activity.value.running && activity.value.current.check ? progressCounts(progress.value) : null));
 const pct = (n: number, total: number) => `${(n / total) * 100}%`;
-const tone = computed(() => (interrupted.value ? "unknown" : activity.value.running ? "running" : outcomes.value.some(o => o.tone === "failed") ? "mixed" : activity.value.unknown || outcomes.value.some(o => o.tone === "neutral") ? "unknown" : "succeeded"));
+/** A command or check that returned without a recorded result (see ToolRow's `unrecorded`). */
+const unrecorded = (tool: ToolEntry) => (tool.activity === "run" || tool.activity === "verify") && tool.state === "succeeded" && !tool.outcome;
+const tone = computed(() => (interrupted.value ? "unknown" : activity.value.running ? "running" : outcomes.value.some(o => o.tone === "failed") ? "mixed"
+  : activity.value.unknown || outcomes.value.some(o => o.tone === "neutral") || props.run.tools.some(unrecorded) ? "unknown" : "succeeded"));
 const only = computed(() => (props.run.items.length === 1 ? props.run.items[0] : null));
 const messages = computed(() => props.run.items.filter((item) => item.entry.kind === "received").length);
 const reasoning = computed(() => props.run.items.filter(({ entry }) => entry.kind === "assistant" && entry.reasoning).length);
@@ -112,11 +149,11 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
       :standalone="!keyPrefix"
       :open-key="rowKey(only)"
       :rerun="run.reruns.has(only.entry.key)"
+      :recovered="run.recovered.has(only.entry.key)"
       :occurrence="hit(only)"
       :data-entry="run.start"
       :class="{ 'current-match': match === run.start }"
     />
-    <FileChips v-if="files.length" class="previews" :files="files" :turn="turn" :inspect="inspect" :root="root" />
   </template>
   <ReceivedRow
     v-else-if="only?.entry.kind === 'received'"
@@ -127,15 +164,16 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
     :data-entry="run.start"
     :class="{ 'current-match': match === run.start }"
   />
-  <div v-else class="run" :class="[tone, { open }]">
+  <div v-else class="run" :class="[tone, { open, linked }]">
     <button
       class="line"
+      :class="{ command: activity.running && ['run', 'verify'].includes(activity.current.activity) }"
       :aria-expanded="open"
       :title="`${open ? 'Hide' : 'Show'} ${contents} (⌥-click: all)`"
       @click="emit('toggle', run, $event)"
     >
       <span class="status" aria-hidden="true">
-        <span v-if="activity.running" class="spinner" />
+        <span v-if="activity.running" class="live" />
         <Icon v-else-if="tone === 'succeeded'" name="check" :size="12" />
         <Icon v-else-if="tone === 'mixed'" name="cross" :size="12" />
         <span v-else class="dot" />
@@ -149,61 +187,82 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
         </span>
         <span v-else-if="activity.running && fraction !== null" class="meter" aria-hidden="true"><span :style="{ width: `${Math.round(fraction * 100)}%` }" /></span>
         <span v-if="activity.running && counts" class="current truncate" :class="{ failing: counts.failed > 0 }" :title="activity.current.progress ?? undefined">{{ progressCountsLabel(counts) }}</span>
-        <span v-else-if="progress" class="current truncate">{{ progress }}</span>
-        <span v-if="reasoning || activity.unknown || outcomes.length" class="outcomes">
-          <span v-if="reasoning" class="badge">Reasoning</span>
-          <span v-if="activity.unknown" class="badge">{{ activity.unknown }} unknown</span>
+        <span v-else-if="progress" class="current truncate" :title="progress">{{ progress }}</span>
+        <span v-if="activity.unknown || outcomes.length" class="outcomes">
           <span v-for="outcome in outcomes" :key="outcome.kind" class="badge" :class="outcome.tone">{{ outcome.label }}</span>
+          <span v-if="activity.unknown" class="badge">{{ activity.unknown }} unknown</span>
         </span>
       </span>
       <Icon class="chevron" name="chevronRight" :size="12" />
     </button>
+    <CommandFailure v-if="!open && outcomes.some(outcome => outcome.tone === 'failed')" :tools="run.tools" :recovered="run.recovered" />
 
-    <div v-if="drafts.length" class="drafts" role="region" aria-label="Draft changes, not applied" tabindex="0">
-      <small>Draft · not applied</small>
-      <pre v-for="tool in drafts" :key="tool.key" class="mono">{{ tool.editPreview }}</pre>
-    </div>
-
-    <div v-if="files.length || (!open && images.length)" class="previews">
-      <FileChips v-if="files.length" :files="files" :turn="turn" :inspect="inspect" :root="root" />
-      <div v-if="!open && images.length" class="thumbs">
-        <GeneratedImage v-for="path in images" :key="path" :path="path" compact />
+    <div v-if="drafts.length" ref="draftView" class="drafts" role="region" aria-label="Draft changes, not applied" tabindex="0" @scroll.passive="onDraftScroll">
+      <div v-for="tool in drafts" :key="tool.key" class="draft">
+        <div class="draft-head">
+          <span class="draft-live" aria-hidden="true" />
+          <span v-if="toolTarget(tool)" class="draft-path" :title="toolTarget(tool)">
+            <span class="name">{{ fileName(toolTarget(tool)) }}</span>
+            <span v-if="dirName(toolTarget(tool))" class="dir">{{ dirName(toolTarget(tool)) }}</span>
+          </span>
+          <span v-else class="draft-path"><span class="name">Draft</span></span>
+          <span class="draft-note">Not applied yet</span>
+        </div>
+        <pre class="mono"><span v-for="(line, i) in draftLines(tool.editPreview ?? '')" :key="i" :class="line.tone"><span class="mark">{{ line.mark }}</span>{{ line.text }}</span></pre>
       </div>
     </div>
 
-    <Transition name="expand">
+    <!-- The turn summary lists changed files; a run repeats its own only when opened. -->
+    <Reveal>
+      <div v-if="open && files.length" class="previews">
+        <FileChips :files="files" :turn="turn" :inspect="inspect" :root="root" />
+      </div>
+    </Reveal>
+    <Reveal>
+      <div v-if="!open && images.length" class="previews">
+        <div class="thumbs">
+          <GeneratedImage v-for="path in images" :key="path" :path="path" compact />
+        </div>
+      </div>
+    </Reveal>
+
+    <Reveal>
       <div v-if="open" class="body">
         <div class="calls">
           <template v-for="group in groups" :key="group.key">
             <button v-if="group.label" class="routine" :aria-expanded="group.open" :disabled="group.matched" @click="toggleGroup(group)">
               <Icon name="chevronRight" :size="12" />{{ group.label }}
             </button>
-            <div
-              v-for="(item, i) in group.items"
-              :key="item.entry.kind === 'tool' ? item.entry.key : item.index"
-              class="call"
-              :class="{ 'current-match': match === item.index, batched: inBatch(group.start + i), 'batch-link': i + 1 < group.items.length && batched.has(group.start + i) }"
-              :data-entry="item.index"
-            >
-              <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :turn="turn" @inspect="inspect" @toggle="toggle(rowKey(item))" :open-key="rowKey(item)" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
-              <ReceivedRow
-                v-else-if="item.entry.kind === 'received'"
-                :entry="item.entry"
-                :open-key="rowKey(item)"
-                :highlighted="match === item.index"
-                :occurrence="hit(item)"
-              />
-              <div v-else-if="item.entry.kind === 'assistant'" class="work-note" :class="{ abandoned: item.entry.abandoned }">
-                <ReasoningDisclosure v-if="item.entry.reasoning" :text="item.entry.reasoning"
-                  :open="reasoningOpen(item.index)" :preview="previewReasoning"
-                  :match="hit(item)?.field === 'reasoning' ? hit(item) : undefined" @toggle="emit('toggleThought', item.index)" />
+            <Reveal>
+              <div v-if="group.open" class="group">
+                <div
+                  v-for="(item, i) in group.items"
+                  :key="item.entry.kind === 'tool' ? item.entry.key : item.index"
+                  class="call"
+                  :class="{ 'current-match': match === item.index, batched: inBatch(group.start + i), 'batch-link': i + 1 < group.items.length && batched.has(group.start + i) }"
+                  :data-entry="item.index"
+                >
+                  <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :turn="turn" @inspect="inspect" @toggle="toggle(rowKey(item))" :open-key="rowKey(item)" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
+                  <ReceivedRow
+                    v-else-if="item.entry.kind === 'received'"
+                    :entry="item.entry"
+                    :open-key="rowKey(item)"
+                    :highlighted="match === item.index"
+                    :occurrence="hit(item)"
+                  />
+                  <div v-else-if="item.entry.kind === 'assistant'" class="work-note" :class="{ abandoned: item.entry.abandoned }">
+                    <ReasoningDisclosure v-if="item.entry.reasoning" :text="item.entry.reasoning"
+                      :open="reasoningOpen(item.index)" :preview="previewReasoning"
+                      :match="hit(item)?.field === 'reasoning' ? hit(item) : undefined" @toggle="emit('toggleThought', item.index)" />
+                  </div>
+                  <WorkNotice v-else class="note" :message="item.entry.message" :kind="item.entry.noticeKind" :match="hit(item)" />
+                </div>
               </div>
-              <p v-else class="note"><FindText v-if="hit(item)" :text="item.entry.message" :match="hit(item)!" /><template v-else>{{ item.entry.message }}</template></p>
-            </div>
+            </Reveal>
           </template>
         </div>
       </div>
-    </Transition>
+    </Reveal>
   </div>
 </template>
 
@@ -215,6 +274,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 .run.unknown { --tone: var(--text-faint); }
 .run.running { --tone: var(--accent); }
 .line {
+  position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start;
@@ -228,23 +288,30 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   text-align: left;
   transition: background var(--dur-base) var(--ease), color var(--dur-base) var(--ease);
 }
-.run.open > .line { background: color-mix(in srgb, var(--hover) 70%, transparent); }
-.run.mixed > .line { background: color-mix(in srgb, var(--danger) 6%, transparent); }
+.run.open > .line { color: var(--text); }
+.run.linked > .line { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--text); }
+.run.linked > .line .status { color: var(--accent); }
 .run > .line:hover { background: var(--hover); color: var(--text); }
 .line:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
 .status {
   display: grid;
-  margin-top: max(0px, (1lh - 16px) / 2);
+  margin-top: max(0px, (1lh - 15px) / 2);
   place-items: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
+  /* Odd, like the 5px dot and the 1px thread, so all three share a whole-pixel centre. */
+  width: 15px;
+  height: 15px;
+  margin-inline-end: -1px;
   color: var(--tone);
-  background: color-mix(in srgb, var(--tone) 14%, transparent);
-  transition: background var(--dur-slow) var(--ease), color var(--dur-slow) var(--ease);
+  transition: color var(--dur-slow) var(--ease);
 }
-.status .spinner { width: 10px; height: 10px; }
-.status .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tone); }
+.status .live {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pulse 1.5s ease-in-out infinite;
+}
+.status .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--tone); }
 /* Only the labels wrap; status and disclosure stay beside the first line. */
 .details {
   display: flex;
@@ -257,7 +324,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   min-width: 0;
   overflow-wrap: anywhere;
   color: var(--text);
-  font-weight: 560;
+  font-weight: 500;
 }
 /* Work that went through is the quiet line between answers; work still running, failed or
    interrupted keeps the weight. */
@@ -268,22 +335,18 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 .outcomes { display: flex; flex-wrap: wrap; gap: 3px 6px; min-width: 0; }
 .badge {
   overflow-wrap: anywhere;
-  padding: 0 var(--space-xs-sm);
-  border-radius: 999px;
+  padding: 1px 0;
   font-size: var(--text-xs);
-  line-height: 17px;
+  line-height: 16px;
   color: var(--text-muted);
-  background: var(--hover);
   font-variant-numeric: tabular-nums;
 }
 .badge.failed {
+  padding-inline: 6px;
+  border-radius: var(--radius-sm);
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 10%, transparent);
-  font-weight: 600;
-}
-.badge.passed {
-  color: var(--success);
-  background: color-mix(in srgb, var(--success) 10%, transparent);
+  font-weight: 500;
 }
 .current {
   flex: 0 1 auto;
@@ -292,6 +355,10 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
 }
+/* A changing progress string must not move the disclosure or reflow the command. */
+.command { width: 100%; }
+.command .summary, .command .outcomes { flex-basis: 100%; }
+.command .current { flex: 1 1 0; color: var(--text-muted); }
 .current.failing { color: var(--danger); }
 /* Show a bar only when the call reports measurable progress. */
 .meter {
@@ -322,91 +389,142 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 .line:hover .chevron, .line:focus-visible .chevron, .run.open > .line .chevron { opacity: 1; }
 .run.open > .line .chevron { transform: rotate(90deg); }
 
+/* A live, quiet code card: one solid surface, a pinned header naming the file, and a diff
+ *  gutter that carries the colour so the code itself stays calm and readable. */
 .drafts {
-  margin: var(--space-xs) 0 var(--space-xs) var(--space-lg);
-  padding: var(--space-xs) var(--space-sm);
-  border-left: 2px solid var(--accent);
-  background: var(--hover);
-  font-size: var(--text-sm);
-  max-height: 10lh;
+  --draft-bg: color-mix(in srgb, var(--bg) 55%, var(--surface));
+  margin: var(--space-xs-sm) 0 var(--space-xs) var(--space-lg);
+  max-height: 240px;
   overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--draft-bg);
+  scrollbar-width: thin;
 }
-.drafts:focus-visible { outline: 1px solid var(--focus-border); }
-.drafts small { color: var(--text-muted); }
-.drafts pre { margin: var(--space-xs) 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.drafts:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 2px; }
+.draft + .draft { border-top: 1px solid var(--border); }
+.draft-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: 8px var(--space-sm-md) 6px;
+  background: var(--draft-bg);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+.draft-live {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: draft-pulse 1.4s var(--ease-in-out, ease-in-out) infinite;
+}
+@keyframes draft-pulse { 50% { opacity: 0.35; } }
+.draft-path { display: flex; min-width: 0; gap: 0; }
+.draft-path .name { flex: none; color: var(--text); font-weight: 500; }
+.draft-path .dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); margin-left: var(--space-xs-sm); }
+.draft-note { flex: none; margin-left: auto; color: var(--text-faint); }
+.drafts pre {
+  margin: 0;
+  padding: 2px 0 var(--space-sm);
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+}
+.drafts pre > span { display: block; padding: 0 var(--space-sm-md) 0 0; }
+.drafts .mark { display: inline-block; width: 2.4ch; padding-left: 0.9ch; color: var(--text-faint); user-select: none; }
+.drafts pre > .add { color: var(--text); background: linear-gradient(90deg, color-mix(in srgb, var(--success) 10%, transparent), color-mix(in srgb, var(--success) 3%, transparent) 40%, transparent); }
+.drafts pre > .add .mark { color: var(--success); }
+.drafts pre > .del { background: linear-gradient(90deg, color-mix(in srgb, var(--danger) 10%, transparent), color-mix(in srgb, var(--danger) 3%, transparent) 40%, transparent); }
+.drafts pre > .del .mark { color: var(--danger); }
+.drafts pre > .hunk { color: var(--text-faint); margin: var(--space-xs) 0 2px; }
 
 .previews {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-sm);
-  margin: var(--space-xs-sm) 0 var(--space-xxs) var(--space-lg);
-  animation: rise var(--dur-slow) var(--ease) both;
+  gap: 8px 12px;
+  position: relative;
+  margin: 6px 0 4px calc(14px + var(--space-sm));
 }
-.thumbs { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
+.thumbs { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 2px; }
 .routine {
   color: var(--text-muted);
   font-size: var(--text-sm);
   display: inline-flex;
   align-self: flex-start;
   align-items: center;
-  gap: var(--space-sm);
-  padding: var(--space-xs) var(--space-sm);
+  gap: 10px;
+  margin-left: -8px;
+  padding: 3px var(--space-sm) 3px 9px;
   border-radius: var(--radius-sm);
 }
+.routine::before { left: 15px; }
+.routine:focus-visible { outline: 1px solid var(--focus-border); }
 .routine:hover { background: var(--hover); color: var(--text); }
 .routine[aria-expanded="true"] :deep(svg) { transform: rotate(90deg); }
 
-.body {
-  display: grid;
-  grid-template-rows: 1fr;
-}
+/* One thread runs from the run's mark through the mark of every call. Each piece stops short of
+   the marks it joins, so nothing is struck through. Marks are 15px wide: their centre is 7.5px. */
 .calls {
-  min-height: 0;
-  overflow: hidden;
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--space-xs);
-  margin: 4px 0 0 7px;
-  padding: var(--space-xs) 0 var(--space-xxs) var(--space-md-lg);
-  border-left: 1px solid var(--border-strong);
+  gap: 1px;
+  padding: var(--space-xxs) 0;
 }
-.run.running .calls { border-left-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
-/* Batches join dots with a neutral line until the run succeeds. The dot sits
-   8px in (head margin -8px, padding 8px, half the 16px status) and is centered in the head's
-   first line (4px padding, then the taller of the status and one label line); the line runs
-   from this dot to the next call's dot, past the 4px gap between calls. */
-.call.batched { position: relative; }
-.call.batched :deep(.head) { position: relative; z-index: 1; }
-.call.batch-link::before {
+.run.open > .line::after, .run.open > .previews::before, .calls::before, .call::before, .routine::before {
   content: "";
   position: absolute;
   left: 7px;
-  top: calc(4px + max(16px, 1lh) / 2);
-  font-size: var(--text-ui);
-  width: 2px;
-  height: calc(100% + 4px);
-  background: var(--border-strong);
-  border-radius: 1px;
+  width: 1px;
+  background: var(--thread);
+  transform-origin: top;
   pointer-events: none;
 }
-.run.succeeded .batch-link::before { background: var(--success); }
+.run { --thread: color-mix(in srgb, var(--text-faint) 45%, transparent); }
+.run.open > .line::after { left: 15px; top: calc(var(--space-xs) + (1lh + 15px) / 2 + 2px); bottom: 0; }
+.run.open > .previews::before { left: calc(7px - 14px - var(--space-sm)); inset-block: -6px -4px; }
+.calls::before { top: 0; font-size: var(--text-sm); height: calc(var(--space-xxs) + 3px + 1lh / 2 - 8px); }
+.group { display: flex; flex-direction: column; gap: 1px; }
+/* From this call's mark to the next one's: 3px of head padding, then half its line, and the 1px gap. */
+.call, .routine { position: relative; }
+.call::before, .routine::before {
+  top: calc(3px + 1lh / 2);
+  font-size: var(--text-sm);
+  height: calc(100% + 1px);
+  mask-image: linear-gradient(transparent 8px, #000 8px calc(100% - 8px), transparent calc(100% - 8px));
+}
+.calls > .routine:last-child::before, .calls > .group:last-child > :last-child::before { content: none; }
+.call :deep(.head) { position: relative; z-index: 1; }
+/* Calls sent together share a brighter stretch. */
+.call.batch-link::before { background: color-mix(in srgb, var(--success) 60%, var(--text-faint)); }
+/* An open call's evidence hangs from the same thread; only the last call needs its own. */
+.calls > .group:not(:last-child) > .call :deep(.details::before), .call:not(:last-child) :deep(.details::before) { content: none; }
 .note {
   margin: 0;
   padding: var(--space-xxs) 0;
-  font-size: var(--text-sm);
-  color: var(--text-faint);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
 }
 /* Reasoning-only disclosure between calls. */
 .work-note {
-  padding: var(--space-xxs) 0 var(--space-xs);
+  padding: 0;
   color: var(--text-muted);
   font-size: var(--text-sm);
   user-select: text;
   -webkit-user-select: text;
 }
+.work-note :deep(.reasoning) { margin-bottom: 0; }
 .work-note.abandoned { opacity: .6; }
 .call.current-match,
 .tool.current-match,
@@ -415,13 +533,18 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   box-shadow: inset 0 0 0 1px var(--accent);
   background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
-.expand-enter-active, .expand-leave-active {
-  transition: grid-template-rows var(--dur-slow) var(--ease-in-out), opacity var(--dur-base) var(--ease);
-}
-.expand-enter-from, .expand-leave-to { grid-template-rows: 0fr; opacity: 0; }
+/* Reveal moves the height; the thread and its calls follow it down. */
+.body.revealing .group > .call::before, .group.revealing > .call::before, .body.revealing .calls::before { animation: grow-thread 300ms var(--ease) both; }
+.body.revealing .group > .call, .body.revealing .routine, .group.revealing > .call { animation: join-thread var(--dur-slow) var(--ease) both; animation-delay: var(--join, 0ms); }
+.group > :nth-child(2) { --join: 30ms; }
+.group > :nth-child(3) { --join: 60ms; }
+.group > :nth-child(4) { --join: 90ms; }
+.group > :nth-child(5) { --join: 120ms; }
+.group > :nth-child(n + 6) { --join: 150ms; }
+@keyframes grow-thread { from { transform: scaleY(0); } }
+@keyframes join-thread { from { opacity: 0; transform: translateY(-5px); } }
 @media (prefers-reduced-motion: reduce) {
-  .status .spinner { animation: none; }
-  .previews { animation: none; }
-  .expand-enter-active, .expand-leave-active { transition: none; }
+  .status .live { animation: none; }
+  .draft-live { animation: none; }
 }
 </style>

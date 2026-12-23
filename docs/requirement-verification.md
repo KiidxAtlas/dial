@@ -11,6 +11,22 @@ failed. Refused launches are not evidence of a code failure. A skipped check sti
 verification obligation. Completion receipts distinguish the observed result from its
 current relevance after later changes.
 
+A check counts only when it is declared, and its exit status decides. Declare one with foreground
+shell `check:true`, a configured command, `verify`, or `dial.check` with the relevant read in Eval.
+Anything else, including an unmarked test runner or a bare assertion in an Eval cell, produces a
+process result and no verification credit. Declaring a check does not bypass masking, freshness,
+coverage or required verification rules. In unattended runs, a check the model attached to its own
+edit (`acceptance`) is treated like any other check it wrote: if no check reads the inputs the
+request names, Dial asks once for a comparison with raw records. When the input was read and a
+check passed, an unattended run gets a [result review](#result-review) instead.
+When an unattended run saves a result derived from inputs the request names, and no check has passed,
+Dial asks once for a check that recomputes values from the raw records and includes a near miss. This
+applies to files written by shell, Eval or an extension, and displaying the result does not replace
+it. After that request the answer is accepted with the gap stated; set
+`verification.completion_evidence = true` to withhold completion instead.
+The former `verification.explicit_checks_only` setting is
+now the only behavior and is dropped from saved configuration.
+
 ## Match the evidence to the claim
 
 - **File contents:** Read the current saved file to verify what it says. For generated data, assert
@@ -20,14 +36,11 @@ current relevance after later changes.
   checks a saved 70:30 split of ten units and rejects an inverted split. Python uses the same
   arguments without `await`. Supply a pure boolean predicate and a same-format near miss. Both
   verdicts must be explicit; exceptions aren't rejections. This is one optional local `dial.check`,
-  not independent proof of the chosen rule. Implicit Eval assertions require an observed whole-file
-  Dial read matching current bytes; native reads alone don't establish that binding.
-- **Shell checks:** A foreground command naming a changed file can count without `check:true`
-  when it fails on mismatch. Examples include `grep --quiet '^ok$' result.txt`,
-  `jq -e '.count == 4' result.json`, and direct Python or Node snippets that assert or choose
-  between zero and nonzero exit codes. Dial inspects literal inline code, not the contents of
-  external scripts. Printed assertions and `console.assert` aren't checks. Don't hide a failure
-  with `|| true` or a trailing display command.
+  not independent proof of the chosen rule.
+- **Shell checks:** Mark the command with `check:true` and make it fail on a mismatch, for example
+  `grep -q '^ok$' result.txt`, `jq -e '.count == 4' result.json` or an inline script that raises.
+  `console.assert` only logs, so it never fails a check. Preserve upstream failures too: `|| true`
+  or a trailing display command can hide a failed check.
 - **Live behavior:** Observe the real service response and check the status and fields that matter.
   An HTTP success alone does not prove the body or side effects are correct. To record a passing
   check, use a configured check or a foreground shell check that exits nonzero on a mismatch.
@@ -72,14 +85,14 @@ to its recorded SHA-256 and mark its freshness `current`, `stale`, or `unavailab
 A matching digest means the same bytes were observed, not that the assertion ran again or that
 its logic was correct. Editing another file does not invalidate this observation. Missing files
 or lost read access leave freshness unknown. These receipts never satisfy a declared requirement.
+Each receipt's `observation` gives the helper used and its outcome, such as example counts for
+`dial.cases` or whether `dial.contrast` rejected the near miss. The cell reports these details; they
+do not show that the expectations were independent.
 After a validation command exits 127, a successful Eval cell may settle the missing-check reminder
 for standalone artifacts: bind a passing assertion to **each** checkpointed changed file in that
 cell, using its whole-file `dial.read` receipt. Dial rechecks those digests before completion. An
 unbound assertion or a check of an unrelated file does not cover an edit. This does not turn Eval
 into a passing shell test; disclose any intended consumer you could not run.
-For an explicit single-runtime check request such as “Verify with Python” or “Test in Node.js”,
-Dial matches the actual Eval backend. QuickJS observations remain visible but do not settle
-either request. Runtime matching alone does not establish which library or API was exercised.
 The same evidence is requested for newly created CSV/TSV, JSON/JSONL, regex, and shell/Python/JS
 outputs without an applicable focused check, even when no shell command has failed.
 
@@ -318,14 +331,36 @@ or certify the full patch. Findings remain unverified suggestions; local executa
 authoritative, and unresolved findings stay disclosed. Self-review creates no passing evidence.
 This is bounded judgment, not measured proof of better real-model outcomes.
 
-## Explicit output endings
+## Result review
 
-For requests such as “Save the value to summary.csv, followed by a single newline.”
-the existing request review checks the first recognized output's saved text, not
-the input or the model's answer. One LF or CRLF counts; a literal `\n` does not.
-This is bounded advice, not a passing check or an authorization to write. Ambiguous
-wording, unavailable files and non-text or over-64-KiB outputs can go unchecked.
-Use an exact acceptance check for byte-specific formats or multiple outputs.
+A model that misreads its input tends to repeat the mistake in its own check. When an unattended
+run changes something, names readable record files (`csv`, `tsv`, `jsonl`, `ndjson`, `log`, `txt`)
+and only its own checks have passed, Dial sends one extra request to the session's model before
+delivering. The request has no tools and none of the conversation's reasoning. It contains:
+
+- the user's request;
+- the first five lines, and up to eight with the least common layouts, from each of up to six
+  input files;
+- the commands that ran and their output, clipped to the newest 40 KB.
+
+Files that a permission rule denies or asks about are not sampled. If the review reports an error,
+Dial sends the record and its counterexample back once and asks the agent to test them. The finding
+counts as tested only when a fresh passing check (shell `check:true`, Eval `dial.check` or `verify`)
+asserts on the flagged record itself, or uses both the flagged input and the saved result. Printing
+either file, or checking them in separate commands, does not count. This shows that the comparison
+ran, not that it was a good one. Otherwise the answer states the finding as untested. There is no
+second review. A review that times out (120 seconds) or returns no verdict is skipped and recorded in
+the session. A review never counts as a passing check. Completion evidence reports it as
+`checks.result_review_status`: `not_run`, `skipped`, `no_finding`, `unresolved` or `tested`.
+
+It is skipped when a project test or configured check passed, in attended, hermetic and plan-mode
+runs, and past a deadline or cost cap. It is on by default and has its own setting, independent of
+`verification.review`:
+
+```toml
+[verification]
+result_review = false
+```
 
 ## Quality review before finishing
 

@@ -67,6 +67,10 @@ export function readinessLabel(readiness?: Readiness): string {
   if (!readiness) return "";
   return { ready: "Ready", needs_setup: "Needs setup", unverified: "" }[readiness.state] ?? "";
 }
+/** Unlike a saved role name, a picker row reports even inconclusive evidence. */
+export function pickerReadinessLabel(readiness?: Readiness): string {
+  return readiness?.state === "unverified" ? "Unverified" : readinessLabel(readiness);
+}
 export function roleOptionLabel(row: RoleModel, role: ModelRole, label = modelRowName(row)): string {
   const state = readinessLabel(row.role_readiness?.[role]);
   return state ? `${label} · ${state}` : !row.role_readiness && row.enabled === false ? `${label} · Needs setup` : label;

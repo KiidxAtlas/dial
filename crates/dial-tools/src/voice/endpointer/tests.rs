@@ -64,33 +64,43 @@ fn one_utterance_between_pauses_is_one_segment_with_pre_roll_and_short_tail() {
 }
 
 #[test]
-fn two_utterances_split_at_the_pause() {
-    let mut e = Endpointer::new(EndpointerConfig::default());
-    let mut signal = silence(300);
-    signal.extend(tone(500));
-    signal.extend(silence(800));
-    signal.extend(tone(700));
-    signal.extend(silence(800));
-    assert_eq!(segments(&feed(&mut e, &signal, 1000)).len(), 2);
-}
-
-#[test]
-fn short_pause_does_not_split() {
-    let mut e = Endpointer::new(EndpointerConfig::default());
-    let mut signal = tone(400);
-    signal.extend(silence(300));
-    signal.extend(tone(400));
-    signal.extend(silence(800));
-    assert_eq!(segments(&feed(&mut e, &signal, 320)).len(), 1);
-}
-
-#[test]
-fn clicks_shorter_than_min_speech_are_dropped() {
-    let mut e = Endpointer::new(EndpointerConfig::default());
-    let mut signal = silence(500);
-    signal.extend(tone(60));
-    signal.extend(silence(1000));
-    assert!(segments(&feed(&mut e, &signal, 160)).is_empty());
+fn segment_counts_follow_pause_length_speech_length_and_room_noise() {
+    for (label, parts, chunk, expected) in [
+        (
+            "two utterances split at the pause",
+            vec![
+                silence(300),
+                tone(500),
+                silence(800),
+                tone(700),
+                silence(800),
+            ],
+            1000,
+            2,
+        ),
+        (
+            "a short pause does not split",
+            vec![tone(400), silence(300), tone(400), silence(800)],
+            320,
+            1,
+        ),
+        (
+            "a click shorter than the minimum speech is dropped",
+            vec![silence(500), tone(60), silence(1000)],
+            160,
+            0,
+        ),
+        (
+            "speech in a loud room is one segment",
+            vec![room(0.03, 800), tone(900), room(0.03, 1200)],
+            480,
+            1,
+        ),
+    ] {
+        let mut e = Endpointer::new(EndpointerConfig::default());
+        let events = feed(&mut e, &parts.concat(), chunk);
+        assert_eq!(segments(&events).len(), expected, "{label}");
+    }
 }
 
 #[test]
@@ -163,15 +173,6 @@ fn a_room_louder_than_the_starting_threshold_is_measured_not_heard_as_speech() {
     let mut events = feed(&mut e, &room(0.03, 15_000), 480);
     events.extend(e.flush());
     assert!(events.is_empty(), "{:?}", segments(&events));
-}
-
-#[test]
-fn speech_in_a_loud_room_is_still_one_segment() {
-    let mut e = Endpointer::new(EndpointerConfig::default());
-    let mut signal = room(0.03, 800);
-    signal.extend(tone(900));
-    signal.extend(room(0.03, 1200));
-    assert_eq!(segments(&feed(&mut e, &signal, 480)).len(), 1);
 }
 
 #[test]
@@ -329,5 +330,24 @@ fn partial_frame_defers_a_result_for_soft_speech_not_hiss() {
         e.push(&silence(1800));
         e.push(&partial);
         assert_eq!(e.pending_voice(), pending);
+    }
+}
+
+#[test]
+fn threshold_scale_moves_every_speech_limit_and_one_changes_nothing() {
+    let default = EndpointerConfig::default();
+    let limits = |cfg: &EndpointerConfig| {
+        [
+            cfg.min_threshold,
+            cfg.energy_ratio - 1.0,
+            cfg.quiet_speech(),
+            cfg.soft_continuation(),
+        ]
+    };
+    let same = EndpointerConfig::default().scaled(1.0);
+    assert_eq!(limits(&same), limits(&default));
+    let strict = EndpointerConfig::default().scaled(4.0);
+    for (scaled, usual) in limits(&strict).into_iter().zip(limits(&default)) {
+        assert!((scaled - usual * 4.0).abs() < 1e-6, "{scaled} vs {usual}");
     }
 }

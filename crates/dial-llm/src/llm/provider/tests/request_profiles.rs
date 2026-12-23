@@ -1,5 +1,78 @@
 use super::*;
 
+fn strict_request() -> Chat {
+    let mut req = request();
+    req.tools.push(
+        json!({"type":"function","function":{"name":"weather","parameters":{
+            "type":"object","properties":{"city":{"type":"string"}},"additionalProperties":false
+        }}}),
+    );
+    req
+}
+
+#[test]
+fn automatic_strict_tools_require_local_support_and_a_native_offer() {
+    let req = strict_request();
+    let mut local = backend(endpoint("http://localhost:8000/v1"));
+    assert!(!local.auto_strict_tools(&req, None));
+    local.metadata.strict_tools = Some(true);
+    assert!(local.auto_strict_tools(&req, None));
+    assert!(!local.auto_strict_tools(&request(), None));
+    let mut profile = llm::profiles::ModelProfile::minimal("endpoint", "gpt-x");
+    profile.tool_repair = true;
+    assert!(!local.auto_strict_tools(&req, Some(&profile)));
+    profile.tool_repair = false;
+    local = local.with_profile(profile);
+    assert!(!local.auto_strict_tools(&req, None));
+    let mut hosted = backend(endpoint("https://example.org/v1"));
+    hosted.metadata.strict_tools = Some(true);
+    assert!(!hosted.auto_strict_tools(&req, None));
+}
+
+#[test]
+fn local_strict_rejection_restores_authored_schema_for_retry_and_next_turn() {
+    let server = fake::serve(vec![
+        fake::json(422, &json!({"error":"unsupported function.strict"})),
+        ok("done"),
+        ok("again"),
+    ]);
+    let mut local = backend(endpoint(&server.url));
+    local.metadata.strict_tools = Some(true);
+    let req = strict_request();
+    local.chat(None, &req, 5, None).unwrap();
+    local.chat(None, &req, 5, None).unwrap();
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    let first = fake::body(&requests[0]);
+    assert!(first.get("response_format").is_none());
+    let function = &first["tools"][0]["function"];
+    assert_eq!(function["strict"], true);
+    assert_eq!(function["parameters"]["required"], json!(["city"]));
+    for request in &requests[1..] {
+        assert_eq!(fake::body(request)["tools"][0], req.tools[0]);
+    }
+}
+
+#[test]
+fn strict_tools_do_not_retry_unrelated_errors_or_downgrade_pins() {
+    for (pinned, message) in [
+        (false, "unsupported model in restricted mode"),
+        (true, "unsupported function.strict"),
+    ] {
+        let server = fake::serve(vec![fake::json(400, &json!({"error":message}))]);
+        let mut local = backend(endpoint(&server.url));
+        local.metadata.strict_tools = Some(true);
+        if pinned {
+            let mut profile = llm::profiles::ModelProfile::minimal("endpoint", "gpt-x");
+            profile.capabilities.strict_tools = true;
+            local = local.with_profile(profile);
+        }
+        assert!(local.chat(None, &strict_request(), 5, None).is_err());
+        assert!(!local.local_strict_rejected);
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
 #[test]
 fn diagnostic_controls_match_native_wire_and_never_include_prompt_or_tools() {
     let model = "claude-sonnet-4-6";
@@ -22,6 +95,32 @@ fn diagnostic_controls_match_native_wire_and_never_include_prompt_or_tools() {
     assert!(controls.get("messages").is_none());
     assert!(controls.get("tools").is_none());
     assert!(controls.get("system").is_none());
+}
+
+#[test]
+fn an_unlisted_claude_release_thinks_as_declared_and_records_what_it_sent() {
+    let model = "claude-newfamily-9";
+    assert!(llm::catalog::bundled_model("anthropic", model).is_none());
+    let server = fake::serve(vec![fake::json(
+        200,
+        &json!({"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":1}}),
+    )]);
+    let mut remote = backend(ProviderKind::AnthropicEndpoint {
+        base_url: format!("{}/v1", server.url),
+        model: model.into(),
+        api_key: Some("anth-secret".into()),
+    });
+    remote.metadata.declared_reasoning =
+        Some(serde_json::from_value(json!({"mode":"anthropic-adaptive","efforts":31})).unwrap());
+    let req = request();
+    let controls = remote.anthropic_request_controls(&req, None).unwrap();
+    assert_eq!(remote.chat(None, &req, 5, None).unwrap().text, "ok");
+    let body = fake::body(&server.requests()[0]);
+    assert_eq!(body["thinking"], json!({"type":"adaptive"}));
+    assert_eq!(controls["thinking"], body["thinking"]);
+    assert_eq!(controls["max_tokens"], body["max_tokens"]);
+    // Newer Claude models reject sampling controls, so neither place may claim one.
+    assert!(body.get("temperature").is_none() && controls.get("temperature").is_none());
 }
 
 #[test]
@@ -355,7 +454,46 @@ fn thinking_off_follows_each_models_documented_control_and_drops_removed_samplin
     assert_eq!(haiku["temperature"], 0.0);
     let unknown = body("claude-test", None);
     assert_eq!(unknown["thinking"], json!({"type":"disabled"}));
-    assert_eq!(unknown["temperature"], 0.0);
+    assert!(unknown.get("temperature").is_none());
+}
+
+#[test]
+fn claude_sampling_requires_positive_support() {
+    for (model, sampling) in [
+        ("claude-opus-5-6", false),
+        ("anthropic/claude-opus-5.6", false),
+        ("claude-opus-6-0", false),
+        ("claude-opus-4-6", true),
+        ("claude-sonnet-4-6", true),
+        ("claude-sonnet-5-6", false),
+        ("claude-haiku-6", false),
+        ("claude-opus-custom", false),
+        ("claude-future", false),
+        ("custom-model", true),
+    ] {
+        let mut profile = thinking_off(model);
+        profile.capabilities.top_p = true;
+        profile.temperature = Some(0.3);
+        profile.top_p = Some(0.9);
+        let body = anthropic_request_body(model, &request(), false, Some(&profile)).unwrap();
+        for key in ["temperature", "top_p"] {
+            assert_eq!(body.get(key).is_some(), sampling, "{model}: {key}");
+        }
+    }
+}
+
+#[test]
+fn unknown_claude_gateway_omits_implicit_sampling() {
+    let server = fake::serve(vec![ok("done")]);
+    let mut remote = backend(ProviderKind::Endpoint {
+        base_url: server.url.clone(),
+        model: "anthropic/claude-sonnet-5.6".into(),
+        api_key: None,
+    });
+    remote.chat(None, &request(), 5, None).unwrap();
+    let body = fake::body(&server.requests()[0]);
+    assert!(body.get("temperature").is_none() && body.get("top_p").is_none());
+    assert_eq!(body["max_tokens"], 16);
 }
 
 #[test]

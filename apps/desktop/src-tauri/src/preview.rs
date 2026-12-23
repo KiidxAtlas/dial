@@ -9,6 +9,7 @@ use crate::time;
 use dial_client::Event;
 use serde_json::{Value, json};
 
+mod demo;
 #[cfg(test)]
 mod tests;
 
@@ -42,6 +43,10 @@ pub fn model(kind: Preview, workspace: &str) -> Model {
         kind: "ready".into(),
         body: json!({"event": "ready", "session_id": SESSION}),
     });
+    if kind == Preview::Demo {
+        demo::fill(&mut model, workspace);
+        return model;
+    }
     model
         .conversation
         .push_user("Add rate limiting to the public API.", 0);

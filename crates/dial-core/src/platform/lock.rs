@@ -1,12 +1,10 @@
-//! Shared owner-only file locking and locked read-modify-write document updates.
+//! Shared owner-only file locking.
 //!
-//! Consolidates the lock-file openers and locked JSON/document update patterns across
-//! settings, Ollama server leases, process capture, training compute locks, and Desktop
+//! Consolidates the lock-file openers across settings, Ollama server leases, process capture, training compute locks, and Desktop
 //! preference stores.
 
 use crate::platform::{atomic, fs as platform_fs};
 use anyhow::{Context, Result, bail};
-use serde::{Serialize, de::DeserializeOwned};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -80,49 +78,6 @@ pub fn locked_for(path: &Path, cancel: Option<&AtomicBool>, timeout: Duration) -
             }
         }
     }
-}
-
-/// Read-modify-write a serialized document under an exclusive companion lock, publishing the
-/// result durably with [`atomic::write_durable`].
-pub fn update_document<T, F>(
-    path: &Path,
-    load: impl FnOnce(&[u8]) -> Result<T>,
-    encode: impl FnOnce(&T) -> Result<Vec<u8>>,
-    default: impl FnOnce() -> T,
-    update: F,
-) -> Result<T>
-where
-    F: FnOnce(&mut T) -> Result<()>,
-{
-    let _guard = locked(&companion_lock_path(path))?;
-    let mut doc = match fs::read(path) {
-        Ok(bytes) => load(&bytes)?,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => default(),
-        Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
-    };
-    update(&mut doc)?;
-    let bytes = encode(&doc)?;
-    atomic::write_durable(path, &bytes)?;
-    Ok(doc)
-}
-
-/// Read-modify-write a JSON document under an exclusive companion lock and publish durably.
-pub fn update_json_document<T, F>(path: &Path, update: F) -> Result<T>
-where
-    T: Default + Serialize + DeserializeOwned,
-    F: FnOnce(&mut T) -> Result<()>,
-{
-    update_document(
-        path,
-        |bytes| {
-            serde_json::from_slice(bytes).with_context(|| format!("parsing {}", path.display()))
-        },
-        |doc| {
-            serde_json::to_vec_pretty(doc).with_context(|| format!("encoding {}", path.display()))
-        },
-        T::default,
-        update,
-    )
 }
 
 #[cfg(test)]

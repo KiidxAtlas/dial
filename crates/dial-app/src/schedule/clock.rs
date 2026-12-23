@@ -179,13 +179,17 @@ fn slots_on<'a>(
     at.iter()
         .filter(move |_| open)
         .filter_map(|time| canonical_time(time))
-        .filter_map(move |(hour, minute)| date.at(hour, minute, 0, 0).to_zoned(tz.clone()).ok())
+        .filter_map(move |(hour, minute)| {
+            date.at(hour, minute, 0, 0)
+                .to_zoned_datetime(tz.clone())
+                .ok()
+        })
         .filter_map(|zoned| u64::try_from(zoned.timestamp().as_second()).ok())
 }
 
 fn local_date(secs: u64, tz: &TimeZone) -> Option<Date> {
     let stamp = Timestamp::from_second(i64::try_from(secs).ok()?).ok()?;
-    Some(stamp.to_zoned(tz.clone()).date())
+    Some(stamp.to_zoned_datetime(tz.clone()).date())
 }
 
 /// The latest slot in `(since, now]` that is at most `CATCH_UP_SECS` old: the time a run is due

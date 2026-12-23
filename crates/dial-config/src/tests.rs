@@ -28,3 +28,21 @@ fn plugin_paths_resolves_dial_learn_binary() {
     fs::write(&bin, b"#!/bin/sh\n").unwrap();
     assert_eq!(paths.resolve("learn").as_deref(), Some(bin.as_path()));
 }
+
+#[test]
+fn schema_metadata_helpers_cover_pairs_sensitivity_and_widgets() {
+    assert_eq!(
+        schema::pair_partner("memory.semantic.embedding_base_url"),
+        Some("memory.semantic.embedding_model")
+    );
+    assert_eq!(schema::pair_partner("ui.theme"), None);
+    assert!(schema::is_sensitive("secrets.values"));
+    assert!(schema::is_sensitive("providers"));
+    assert!(!schema::is_sensitive("ui.theme"));
+    assert!(schema::search_terms("memory.local.enabled").contains("recall"));
+    assert_eq!(schema::search_terms("unknown.path"), "");
+    assert_eq!(Kind::Bool.name(), KindName::Bool);
+    assert_eq!(Kind::Bool.widget(), "toggle");
+    assert_eq!(Kind::Enum(&[("a", "A")]).choices(), Some(&[("a", "A")][..]));
+    assert_eq!(Kind::Text.choices(), None);
+}

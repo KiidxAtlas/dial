@@ -115,6 +115,20 @@ pub enum ToolCallback {
     Call { name: String, arguments: Value },
 }
 
+impl ToolCallback {
+    /// How many calls this request counts as against a cell's callback limit.
+    pub fn entries(&self) -> usize {
+        match self {
+            Self::Call { name, arguments } if name == crate::tools::exec::eval::BATCH_CALLBACK => {
+                arguments["calls"]
+                    .as_array()
+                    .map_or(1, |calls| calls.len().max(1))
+            }
+            _ => 1,
+        }
+    }
+}
+
 /// How a call may be scheduled within one assistant batch. Shared calls between exclusive
 /// barriers run concurrently; an exclusive call waits for everything before it and blocks
 /// everything after it until it finishes.
@@ -319,6 +333,11 @@ pub trait Tool: Send + Sync {
     fn take_live_job_failures(&self) -> Vec<(String, String)> {
         Vec::new()
     }
+    /// Commands expected to finish that have gone idle, with what was observed. Advisory: a job can
+    /// be idle because its work happens elsewhere.
+    fn take_live_job_stalls(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
     /// Names of `bash`-started jobs this session still awaits. A turn ending while any remain
     /// waits for them (see `await_work`), and `finish completed` is refused.
     fn awaited_work(&self) -> Vec<String> {
@@ -446,6 +465,9 @@ pub struct JobEntry {
     pub instance: u64,
     pub command: String,
     pub status: String,
+    pub elapsed_secs: u64,
+    pub activity: Option<String>,
+    pub typical_secs: Option<u64>,
     /// Optional native owner receipt; absent for older/custom job-view providers.
     pub process_outcome: Option<crate::runtime::execution::ProcessOutcome>,
     pub running: bool,

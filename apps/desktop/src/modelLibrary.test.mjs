@@ -329,6 +329,29 @@ test('chat model selection needs runtime setup consent and stays with the origin
   }
 });
 
+test('the picker can replace a queued model before the running turn finishes', async t => {
+  const server = await bridgeServer(t, { appType: 'custom' });
+  const { useConversationModelChoice } = await server.ssrLoadModule('/src/conversationModelChoice.ts');
+  const snap = { workspace: { root: '/fixture' }, sessionId: 'chat', engineId: 1, connection: { state: 'live' },
+    turnRunning: true, model: { provider: 'fixture', modelId: 'current' } };
+  const picker = useConversationModelChoice(() => snap);
+  const calls = [];
+  const reply = Promise.withResolvers();
+  fakeIpc(t, (command, args) => {
+    assert.equal(command, 'set_model');
+    calls.push(args.modelId);
+    return calls.length === 1 ? reply.promise : true;
+  });
+  let closed = 0;
+  const close = () => { closed++; };
+  const first = picker.choose({ provider: 'fixture', modelId: 'next' }, close);
+  const second = picker.choose(snap.model, close);
+  reply.resolve(false);
+  assert.deepEqual(await Promise.all([first, second]), [false, true]);
+  assert.deepEqual(calls, ['next', 'current']);
+  assert.equal(closed, 2);
+});
+
 test('a dispatched model pick waits for the original worker reply after navigation', async t => {
   const server = await bridgeServer(t, { appType: 'custom' });
   const { useConversationModelChoice } = await server.ssrLoadModule('/src/conversationModelChoice.ts');

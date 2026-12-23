@@ -24,7 +24,7 @@ if (process.argv.includes("--fixtures")) process.exit(0);
 
 const url = "http://localhost:1420/dev/ui-preview.html";
 console.log(`\nUI preview: ${url}`);
-console.log("  ?state=session|idle|approvals|long|offline|empty|question  &theme=light|dark  &check\n");
+console.log("  ?state=demo|session|idle|approvals|long|offline|empty|question  &theme=light|dark  &check\n");
 const vite = spawn(join(root, "node_modules", ".bin", "vite"), [], { cwd: root, stdio: "inherit" });
 vite.on("exit", (code) => process.exit(code ?? 0));
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => vite.kill(signal));

@@ -96,6 +96,13 @@ const LONG = 150;
   border-radius: 5px;
   color: var(--text-faint);
   flex: none;
+  opacity: 0.45;
+  transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.s-row:hover .reset,
+.s-row:focus-within .reset,
+.reset:focus-visible {
+  opacity: 1;
 }
 .reset:hover {
   background: var(--hover);

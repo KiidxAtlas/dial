@@ -17,7 +17,8 @@
     ".": "./src/index.ts",
     "./protocol": "./generated/protocol.ts",
     "./capabilities": "./generated/capabilities.ts",
-    "./commands": "./generated/commands.ts"
+    "./commands": "./generated/commands.ts",
+    "./operation": "./generated/operation.ts"
   },
   "files": [
     "src",

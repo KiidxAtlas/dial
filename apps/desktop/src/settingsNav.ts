@@ -109,7 +109,7 @@ const TAB_PAGE: Record<string, string> = {
   Advanced: "advanced",
   Experimental: "experimental",
 };
-const VOICE_SECTIONS = ["Read-aloud", "Dictation", "Live voice"];
+const VOICE_SECTIONS = ["Read-aloud", "Microphone", "Dictation", "Live voice"];
 
 /** The page an engine setting is shown on. */
 export function pageOfSetting(s: { tab: string; section?: string; key: string }): string {

@@ -182,6 +182,16 @@ var dial = (() => {
     }, rest);
     return result;
   };
+  const report = async (name, passed, source, observation) => {
+    if (source === undefined) return __dial_check__(name, passed, undefined, observation);
+    if (!source || typeof source !== 'object' || ['offset','lines','next_offset'].some(key => key in source)
+        || !['text','base64'].includes(source.encoding) || typeof source.content !== 'string'
+        || !Number.isSafeInteger(source.bytes) || source.bytes < 0
+        || typeof source.path !== 'string' || typeof source.sha256 !== 'string') {
+      throw new TypeError('check source must be a whole-file dial.read receipt');
+    }
+    return __dial_check__(name, passed, {path:source.path, sha256:source.sha256}, observation);
+  };
   return Object.freeze({
     hex: (...args) => __dial_binary__.hex(...args),
     pack: (...args) => __dial_binary__.pack(...args),
@@ -214,21 +224,12 @@ var dial = (() => {
     writeBytes: async (path, bytes) => guardedWrite(path, {path, content:encode(bytes), encoding:'base64'}),
     run: async (command, options = {}) => tool.bash({...options, command}),
     batch,
-    check: async (name, passed, source) => {
-      if (source === undefined) return __dial_check__(name, passed);
-      if (!source || typeof source !== 'object' || ['offset','lines','next_offset'].some(key => key in source)
-          || !['text','base64'].includes(source.encoding) || typeof source.content !== 'string'
-          || !Number.isSafeInteger(source.bytes) || source.bytes < 0
-          || typeof source.path !== 'string' || typeof source.sha256 !== 'string') {
-        throw new TypeError('check source must be a whole-file dial.read receipt');
-      }
-      return __dial_check__(name, passed, {path:source.path, sha256:source.sha256});
-    },
+    check: (name, passed, source) => report(name, passed, source, {kind:'check'}),
     async cases(name, predicate, yes, no, source) {
       if (typeof predicate !== 'function' || ![yes, no].every(xs => Array.isArray(xs) && xs.length)) {
         throw new TypeError('cases needs a predicate and nonempty yes and no arrays');
       }
-      const total = yes.length + no.length;
+      const positive = yes.length, negative = no.length;
       const failures = [];
       let count = 0;
       for (const [label, examples, expected] of [['yes', [...yes], true], ['no', [...no], false]]) {
@@ -240,20 +241,39 @@ var dial = (() => {
           }
         }
       }
-      await this.check(count ? `${count} failed: ${failures.join(', ')}` : name, count === 0, source);
-      return total;
+      await report(count ? `${count} failed: ${failures.join(', ')}` : name, count === 0, source,
+        {kind:'cases', positive, negative, failed:count});
+      return positive + negative;
     },
     async contrast(name, path, accepts, nearMiss) {
       if (typeof nearMiss !== 'string' || typeof accepts !== 'function') throw new TypeError('contrast needs a predicate and near-miss text');
       const source = await read(path);
       const matches = await accepts(source.content) === true;
-      const separates = matches && nearMiss !== source.content && await accepts(nearMiss) === false;
+      const outcome = !matches ? 'saved_mismatch' : nearMiss === source.content ? 'identical'
+        : await accepts(nearMiss) === false ? 'rejected' : 'not_rejected';
+      const separates = outcome === 'rejected';
       const label = !matches ? 'Saved result mismatch: ' : 'Near miss not rejected: ';
-      return this.check(separates ? name : label + name, separates, source);
+      return report(separates ? name : label + name, separates, source, {kind:'contrast', outcome});
     },
     gen,
     search,
     compare,
+    async regression(invariant, examples, options = {}) {
+      if (typeof invariant !== 'function' || !Array.isArray(examples) || !examples.length) {
+        throw new TypeError('regression needs a boolean invariant and nonempty examples');
+      }
+      const cases = [...examples];
+      const run = predicate => search(async x => (await predicate(x)) === true, {...options, cases});
+      const result = await run(invariant);
+      // Keep both witnesses even if the generator changes after the repair.
+      if (!result.passed) cases.push(result.original, result.counterexample);
+      const test = async (name, repaired = invariant, source) => {
+        const replay = await run(repaired);
+        await report(name, replay.passed && !replay.stopped, source, {kind:'regression', runs:replay.runs});
+        return replay.runs;
+      };
+      return {...result, passed:result.passed && !result.stopped, test};
+    },
     fresh: async receipt => (await read(receipt.path, {encoding:'base64'})).sha256 === receipt.sha256,
     restore: async (receipt, path = receipt.path) => {
       const original = await read(receipt.artifact, {encoding:'base64'});

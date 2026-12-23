@@ -618,11 +618,7 @@ fn parse_mistral(after: &str, index: usize) -> (Vec<ToolCall>, usize) {
 
 /// Longest part of a harmony header that is scanned for `<|message|>`.
 fn harmony_window(s: &str) -> &str {
-    let mut end = HEADER_MAX.min(s.len());
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
+    &s[..s.floor_char_boundary(HEADER_MAX.min(s.len()))]
 }
 
 /// A harmony header that names a function: `s` starts at a harmony marker, and

@@ -19,12 +19,6 @@ export function requestOutline(entries: Entry[]) {
   return requests;
 }
 
-/** A streaming tail isn't a read reply until it finishes. */
-export function readBoundary(entries: Entry[]) {
-  const tail = entries.at(-1);
-  return entries.length - Number(tail?.kind === 'assistant' && tail.streaming === true);
-}
-
 /** The entry at the top of the view and its offset from the viewport's top (px). */
 export interface ScrollAnchor {
   entry: number;

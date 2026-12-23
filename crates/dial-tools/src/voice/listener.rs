@@ -9,7 +9,7 @@
 use super::{
     VoiceEnv,
     barge_in::{BargeTrigger, FRAME, Onset, PlaybackEnvelope},
-    capture::Capture,
+    capture::{Capture, denoise::Denoiser},
     dictation::{LEVEL_INTERVAL, Level},
     endpointer::{Endpointer, EndpointerConfig, EndpointerEvent},
     stt::{self, SttBackend},
@@ -31,7 +31,7 @@ use std::{
 /// Room echo outlasts the player process by a little; keep gating for this long after it ends.
 const ECHO_TAIL: Duration = Duration::from_millis(250);
 const RESIDUAL_GATE: f32 = 0.012;
-const CAPTURE_STALL: Duration = Duration::from_secs(5);
+const CAPTURE_STALL: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
 /// Keep fragments together until speech is confirmed. Model checks don't
 /// need this acoustic-only padding: they can hold without consuming audio.
 const FRAGMENT_PAUSE_MS: u32 = 1800;
@@ -199,6 +199,8 @@ pub(super) struct Pipeline {
     endpointer: Endpointer,
     /// Talk-over detection while our audio plays and no utterance is in progress.
     onset: Option<Onset>,
+    /// Runs after echo subtraction, which needs the unfiltered waveform.
+    denoiser: Option<Denoiser>,
     pieces: Vec<Vec<f32>>,
     hearing: bool,
     samples: usize,
@@ -218,10 +220,11 @@ impl Pipeline {
             min_speech_ms: stt.min_speech_ms.clamp(50, 5000),
             // Pause-free speech commits a segment at least once per recording cap.
             max_segment_ms: EndpointerConfig::default().max_segment_ms.min(limit_ms),
-            ..Default::default()
+            ..EndpointerConfig::default().scaled(stt.speech_threshold_scale())
         };
         Self {
             config,
+            denoiser: stt.noise_suppression.then(Denoiser::new),
             check_pause_ms: stt.end_silence_ms.clamp(100, 5000),
             endpointer: Endpointer::live(config),
             onset: None,
@@ -241,7 +244,9 @@ impl Pipeline {
         self.standby = true;
         // Quiet wake phrases can fall below the dictation floor. Keep the adaptive
         // room threshold and minimum voiced duration to reject noise and taps.
-        self.config.min_threshold = 0.004;
+        self.config.min_threshold = 0.004 * self.config.threshold_scale;
+        // The wake phrase model is tuned on plain microphone audio and runs all day.
+        self.denoiser = None;
         self.endpointer = Endpointer::live(self.config);
     }
 
@@ -297,17 +302,18 @@ impl Pipeline {
             let frame_at = at.checked_sub(age).unwrap_or(at);
             let references = playback.echo(frame_at);
             if references.iter().all(Option::is_none) {
-                steps.extend(self.push(frame, Gate::Open));
+                steps.extend(self.admit(frame, Gate::Open));
                 continue;
             }
             if self.standby {
                 // No talk-over in standby. Never give the recognizer playback or echo audio,
                 // even when the waveform reference would allow estimation of near-end speech.
                 frame.fill(0.0);
-                steps.extend(self.push(frame, Gate::Open));
+                steps.extend(self.admit(frame, Gate::Open));
                 continue;
             }
-            let mut threshold = RESIDUAL_GATE;
+            // Never relax the echo gate: a sensitive microphone would hear Dial itself.
+            let mut threshold = RESIDUAL_GATE * self.config.threshold_scale.max(1.0);
             let mut voice = true;
             for reference in references.iter().flatten() {
                 match reference.subtract_echo(frame, frame_at) {
@@ -320,9 +326,19 @@ impl Pipeline {
             if !voice || wav::rms(frame) < threshold {
                 frame.fill(0.0);
             }
-            steps.extend(self.push(frame, Gate::Playback { threshold, voice }));
+            steps.extend(self.admit(frame, Gate::Playback { threshold, voice }));
         }
         steps
+    }
+
+    fn admit(&mut self, frame: &[f32], gate: Gate) -> Vec<Step> {
+        match &mut self.denoiser {
+            Some(denoiser) => {
+                let cleaned = denoiser.process(frame);
+                self.push(&cleaned, gate)
+            }
+            None => self.push(frame, gate),
+        }
     }
 
     pub(super) fn push(&mut self, samples: &[f32], gate: Gate) -> Vec<Step> {
@@ -392,6 +408,10 @@ impl Pipeline {
     /// The capture is closing: commit speech in progress.
     pub(super) fn flush(&mut self) -> Vec<Step> {
         let mut steps = Vec::new();
+        if let Some(denoiser) = &mut self.denoiser {
+            let tail = denoiser.finish();
+            self.feed(&tail, &mut steps);
+        }
         for EndpointerEvent::Segment(segment) in self.endpointer.flush() {
             self.pieces.push(segment);
         }

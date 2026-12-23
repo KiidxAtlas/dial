@@ -1,31 +1,23 @@
 //! Read-only rich documents. Parsers never extract archive members to disk or execute notebook cells.
 mod analysis;
-mod archives;
-mod layout;
-mod table;
-mod workbook;
 pub use analysis::analysis_tools;
 mod cache;
-mod epub;
+mod formats;
+#[cfg(feature = "data-formats")]
+use formats::executable;
+use formats::{
+    archives, binary_data, certificate, epub, mail, office, opendocument, property_list,
+};
 mod isolate;
 use isolate::Job;
 pub use isolate::{WORKER_ARG as DOCUMENT_WORKER_ARG, worker_main as document_worker_main};
-mod binary_data;
-mod certificate;
-#[cfg(feature = "data-formats")]
-mod columnar;
-mod delimited;
-#[cfg(feature = "data-formats")]
-mod executable;
-mod json;
-mod mail;
-mod office;
-mod opendocument;
+mod layout;
 mod pdf;
-mod property_list;
-mod spreadsheet;
 mod sqlite;
-mod table_view;
+mod tabular;
+#[cfg(feature = "data-formats")]
+use tabular::columnar;
+use tabular::{delimited, json, spreadsheet, table, table_view, workbook};
 #[cfg(test)]
 mod tests;
 use super::select::{self, MAX_READ_LINES, MAX_READ_OUTPUT, Selector, plan_spans};
@@ -313,10 +305,10 @@ fn read_streaming_impl(
         }
         let opened = cache::Opened::open(ws, &path)?;
         let mut notice = String::new();
-        let text: Arc<String> = if format == "sqlite" {
+        let text: Arc<str> = if format == "sqlite" {
             let (report, text) = sqlite::snapshot(ws, base, &opened, member, cancel)?;
             notice = report;
-            Arc::new(text)
+            Arc::from(text)
         } else {
             cache::extracted(&opened, ws, format, member, || {
                 if format == "pdf" {

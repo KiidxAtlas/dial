@@ -1,6 +1,9 @@
 //! Host capability probing (`PlatformCapabilities`) shared by CLI/TUI, RPC, and Desktop.
 
-use dial_protocol::{CapabilityStatus, PlatformCapabilities};
+pub use dial_protocol::{
+    CapabilityState, CapabilityStatus, EnvironmentScope, ModelCapabilities, PlatformCapabilities,
+    ResolvedCapabilities,
+};
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -265,5 +268,24 @@ pub fn probe() -> PlatformCapabilities {
         service_manager: probe_service_manager(),
         notifications: probe_notifications(),
         learn: probe_learn_plugin(&plugin_dirs),
+    }
+}
+
+/// Resolve capabilities for an explicit execution scope.
+///
+/// Only `EnvironmentScope::Host` attaches host platform probes automatically. Non-host scopes
+/// (`Sandbox`, `Container`, `Remote`, `GuestVm`, `Worker`) keep platform and unprobed runtimes
+/// unknown until explicitly established in that target environment.
+pub fn resolve(
+    scope: dial_protocol::EnvironmentScope,
+    model: Option<dial_protocol::ModelCapabilities>,
+    runtimes: std::collections::BTreeMap<String, CapabilityStatus>,
+) -> dial_protocol::ResolvedCapabilities {
+    let platform = matches!(scope, dial_protocol::EnvironmentScope::Host).then(probe);
+    dial_protocol::ResolvedCapabilities {
+        scope,
+        model,
+        runtimes,
+        platform,
     }
 }

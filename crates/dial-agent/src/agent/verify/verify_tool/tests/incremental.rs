@@ -42,6 +42,7 @@ fn complete_inputs_reuse_across_unrelated_edits_in_check_and_gate_without_fabric
     let first = agent.verify_tool(&json!({}), &mut NullUi);
     assert!(!first.is_error, "{}", first.text);
     assert_eq!(first.data.as_ref().unwrap()["results"][0]["ran"], true);
+    assert!(first.text.contains(command));
     assert_eq!(agent.verifications.len(), 1);
     let first_ref = first.data.as_ref().unwrap()["results"][0]["evidence_ref"]
         .as_str()
@@ -58,6 +59,13 @@ fn complete_inputs_reuse_across_unrelated_edits_in_check_and_gate_without_fabric
     assert!(!reused.is_error, "{}", reused.text);
     assert_eq!(reused.data.as_ref().unwrap()["results"][0]["reused"], true);
     assert_eq!(reused.data.as_ref().unwrap()["results"][0]["ran"], false);
+    assert!(reused.text.contains("contract"));
+    assert!(reused.text.contains("not rerun"));
+    assert!(!reused.text.contains(command), "{}", reused.text);
+    assert_eq!(
+        reused.data.as_ref().unwrap()["results"][0]["command"],
+        command
+    );
     assert_eq!(agent.verifications.len(), 1);
     assert_eq!(
         reused.data.as_ref().unwrap()["results"][0]["evidence_ref"],
@@ -97,6 +105,7 @@ fn complete_inputs_reuse_across_unrelated_edits_in_check_and_gate_without_fabric
     );
     let explicit_data = explicit.data.as_ref().unwrap();
     assert_eq!(explicit_data["results"][0]["ran"], true);
+    assert!(explicit.text.contains(command));
     assert_eq!(explicit_data["results"][0]["reused"], false);
     let new_ref = explicit_data["results"][0]["evidence_ref"]
         .as_str()
@@ -161,10 +170,10 @@ fn opaque_effects_and_missing_inputs_force_execution() {
     let mut agent = hermetic_agent(&config, root.path());
     agent.step_checks.mutations = 1;
     assert!(!agent.verify_tool(&json!({}), &mut NullUi).is_error);
-    agent.step_checks.uncheckpointed_shell_commands += 1;
+    agent.step_checks.effects.uncheckpointed_shell_commands += 1;
     assert!(!agent.verify_tool(&json!({}), &mut NullUi).is_error);
     assert_eq!(agent.verifications.len(), 2);
-    agent.step_checks.uncheckpointed_extension_calls += 1;
+    agent.step_checks.effects.uncheckpointed_extension_calls += 1;
     assert!(!agent.verify_tool(&json!({}), &mut NullUi).is_error);
     assert_eq!(agent.verifications.len(), 3);
     std::fs::remove_dir(root.path().join("inputs")).unwrap();

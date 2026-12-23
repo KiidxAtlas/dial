@@ -9,6 +9,7 @@ pub(in crate::agent) struct State {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Action {
+    LocalPreload,
     LocalPrefix,
     Lsp(String),
     Cargo,
@@ -16,6 +17,7 @@ enum Action {
 impl Action {
     fn key(&self) -> String {
         match self {
+            Self::LocalPreload => "local-preload".into(),
             Self::LocalPrefix => "local-prefix".into(),
             Self::Lsp(path) => format!("lsp:{path}"),
             Self::Cargo => "cargo-check".into(),
@@ -23,7 +25,7 @@ impl Action {
     }
     fn call(&self, timeout: u64) -> Option<ToolCall> {
         let (name, arguments) = match self {
-            Self::LocalPrefix => return None,
+            Self::LocalPreload | Self::LocalPrefix => return None,
             Self::Lsp(path) => ("lsp", json!({"action":"document_symbols","path":path})),
             Self::Cargo => (
                 "bash",
@@ -75,6 +77,13 @@ impl Agent<'_> {
         if config.local_prefix && pending(&Action::LocalPrefix) {
             return Some(Action::LocalPrefix);
         }
+        if config.local_preload
+            && !config.local_prefix
+            && pending(&Action::LocalPreload)
+            && self.local_preload_available()
+        {
+            return Some(Action::LocalPreload);
+        }
         for path in &config.lsp_paths {
             let action = Action::Lsp(path.clone());
             if pending(&action) {
@@ -84,9 +93,24 @@ impl Agent<'_> {
         (config.cargo_check && pending(&Action::Cargo)).then_some(Action::Cargo)
     }
 
-    pub(in crate::agent) fn preparation_local_pending(&self, busy: bool) -> bool {
-        matches!(self.preparation_action(busy), Some(Action::LocalPrefix))
+    pub fn preparation_local_pending(&self, busy: bool) -> bool {
+        let config = &self.effective_config().preparation;
+        (config.local_preload || config.local_prefix)
             && self.backend.as_ref().is_some_and(Backend::local_inference)
+            && matches!(
+                self.preparation_action(busy),
+                Some(Action::LocalPreload | Action::LocalPrefix)
+            )
+    }
+
+    /// RPC startup must not run general project maintenance on empty chats.
+    pub fn prepare_local_idle(&mut self, ui: &mut dyn Ui) -> Result<()> {
+        if let Some(action @ (Action::LocalPreload | Action::LocalPrefix)) =
+            self.preparation_action(!ui.maintenance_ready())
+        {
+            self.run_preparation_action(action, ui)?;
+        }
+        Ok(())
     }
 
     /// Run one action per idle boundary. The app/RPC owner already holds the local compute lease.
@@ -95,6 +119,11 @@ impl Agent<'_> {
         let Some(action) = self.preparation_action(!ui.maintenance_ready()) else {
             return Ok(false);
         };
+        self.run_preparation_action(action, ui)?;
+        Ok(true)
+    }
+
+    fn run_preparation_action(&mut self, action: Action, ui: &mut dyn Ui) -> Result<()> {
         let identity = self.preparation_identity();
         if self.preparation.identity != identity {
             self.preparation = State {
@@ -113,6 +142,7 @@ impl Agent<'_> {
             self.session.branch_leaf().map(str::to_owned),
         );
         let result = match &action {
+            Action::LocalPreload => self.preload_local(ui, &normal_interrupt),
             Action::LocalPrefix => self.prepare_local_prefix(ui, &normal_interrupt),
             _ => self.prepare_startup_tool(&action, timeout, ui),
         };
@@ -142,7 +172,7 @@ impl Agent<'_> {
         ui.background_notice(&detail);
         drop(guard);
         // Preparation failure is observable, but never fails the next user turn or retries itself.
-        Ok(true)
+        Ok(())
     }
 
     fn prepare_startup_tool(
@@ -169,7 +199,9 @@ impl Agent<'_> {
                     "No workspace Cargo.toml; Rust preparation skipped"
                 );
             }
-            Action::LocalPrefix => bail!("local prefix warming is not a tool action"),
+            Action::LocalPreload | Action::LocalPrefix => {
+                bail!("local warming is not a tool action")
+            }
         }
         let call = action
             .call(timeout)
@@ -203,13 +235,33 @@ impl Agent<'_> {
         ))
     }
 
+    fn preload_local(&mut self, ui: &mut dyn Ui, normal_interrupt: &AtomicBool) -> Result<String> {
+        let backend = self.backend.as_mut().context("session backend is busy")?;
+        let cancel = self.interrupt.clone();
+        // Keep pumping terminal events while startup waits for server readiness.
+        let warmed = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| backend.warm_local_server(cancel.clone()));
+            while !worker.is_finished() {
+                if normal_interrupt.load(Ordering::SeqCst) || !ui.maintenance_ready() {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("local preload worker panicked"))?
+        })?;
+        ensure!(warmed, "Local model unavailable; no weights downloaded");
+        Ok("Local model ready; no project prefix sent".into())
+    }
+
     fn prepare_local_prefix(
         &mut self,
         ui: &mut dyn Ui,
         normal_interrupt: &Arc<AtomicBool>,
     ) -> Result<String> {
         let mut backend = self.backend.take().context("session backend is busy")?;
-        if !backend.local_inference() {
+        if !backend.allows_local_recovery_advisor() {
             self.backend = Some(backend);
             bail!("Local prefix warming skips hosted backends; no remote request was made");
         }

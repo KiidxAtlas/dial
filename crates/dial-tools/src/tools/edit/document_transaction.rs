@@ -180,7 +180,7 @@ fn edits(base: &str, next: &str) -> Vec<Edit> {
             Edit {
                 start: old.start,
                 end: old.end,
-                text: diff.new_slices()[new].concat(),
+                text: new.filter_map(|line| diff.new_slice(line)).collect(),
             }
         })
         .collect()

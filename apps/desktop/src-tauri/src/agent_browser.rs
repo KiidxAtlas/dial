@@ -799,12 +799,7 @@ pub fn format_snapshot(value: &Value) -> String {
 }
 
 fn clip(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_owned();
-    }
-    let mut out: String = text.chars().take(limit).collect();
-    out.push('…');
-    out
+    dial_core::text::truncate_chars(text, limit)
 }
 
 /// A short line for the panel about what the agent does.
@@ -885,7 +880,7 @@ pub fn new_token() -> String {
     if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
         let mut bytes = [0u8; 32];
         if file.read_exact(&mut bytes).is_ok() {
-            return bytes.iter().map(|b| format!("{b:02x}")).collect();
+            return dial_core::hex(&bytes);
         }
     }
     use std::hash::{BuildHasher, Hasher};

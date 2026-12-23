@@ -539,31 +539,6 @@ impl SubagentViewer {
         self.agent = agent;
     }
 
-    pub fn reset_shared_conversation(&mut self, entry: Option<usize>) {
-        self.pending_entry = entry;
-        self.scroll = Scroll::default();
-        self.conversation = Conversation::default();
-        self.cache = None;
-    }
-
-    pub fn set_shared_page(
-        &mut self,
-        messages: &[Value],
-        pending: &str,
-        live: Vec<crate::agent::workers::child_transcript::LiveTool>,
-    ) {
-        self.conversation.live = live;
-        for message in messages {
-            self.conversation
-                .record_value(&serde_json::json!({"type":"message","message":message}));
-        }
-        self.conversation.streaming = Transcript::new();
-        if !pending.is_empty() {
-            self.conversation.streaming.assistant_delta(pending);
-        }
-        self.conversation.revision += 1;
-    }
-
     /// Refreshes the worker's status (about once a second) and its transcript (about four times a
     /// second). Cheap when nothing is due; call it from the app's periodic tick, never from draw.
     pub fn refresh(

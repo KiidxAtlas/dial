@@ -41,8 +41,14 @@ they add real value. Skip them for short factual replies, code changes and revie
 user wants plain text.";
 
 const DIAGRAMS: &str = "Diagrams and charts: use a fenced mermaid block (flowchart, sequenceDiagram, \
-stateDiagram-v2, classDiagram, erDiagram, timeline, or xychart-beta for charts). A Mermaid diagram \
-is static. For a flowchart, start with one clear reading direction and aim for 4–7 nodes. Use short \
+stateDiagram-v2, classDiagram, erDiagram, or xychart-beta for bars and trends). For chronology \
+use timeline (period : event per line), for hierarchies use mindmap (one root and space-indented \
+plain labels), and for parts of a known total use pie (up to eight unique \"label\" : number lines). \
+Use gantt for schedules, gitGraph for branches, quadrantChart for two-axis trade-offs, \
+sankey-beta for weighted flows, and treemap-beta for hierarchical sizes. Use plain diagram \
+syntax without directives, links or HTML. \
+Never invent values. A Mermaid diagram is static. For a flowchart, start with one clear reading \
+direction and aim for 4–7 nodes. Use short \
 node labels and label edges only when their meaning is otherwise unclear. Avoid parallel arrows \
 in opposite directions between the same two nodes: show the main flow and explain the return path \
 in text, or use a sequence diagram if the exchange itself matters. Use flowchart TD for longer \

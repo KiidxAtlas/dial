@@ -152,59 +152,6 @@ fn guarded_and_errexit_checks_count_despite_pipes_and_a_trailing_display() {
 }
 
 #[test]
-fn reference_tools_are_the_ones_the_request_calls_ground_truth() {
-    let dna = "Design primers.\n * The output of primer3's oligotm tool should be considered the ground truth for melting temperatures with the following flags: `-tp 1 -sc 1`\n * Output the minimum number of pairs.";
-    assert_eq!(reference_tools(dna), ["oligotm"]);
-    assert_eq!(
-        reference_tools("Treat `jq` as the source of truth for the output."),
-        ["jq"]
-    );
-    assert!(reference_tools("Use the oligotm tool to check primers.").is_empty());
-    assert!(reference_tools("Write a CLI tool in Rust.").is_empty());
-    assert!(names_word("cd /app; oligotm -tp 1 ACGT", "oligotm"));
-    assert!(!names_word("python3 my_oligotm_clone.py", "oligotm"));
-}
-
-#[test]
-fn requested_speed_is_how_the_request_asks_for_it() {
-    let query = "I implemented a sql query but it is not optimized. Please make the query as efficient as possible while ensuring that the same output is produced.";
-    assert_eq!(requested_speed(query).as_deref(), Some("optimized"));
-    assert_eq!(
-        requested_speed("Speed up the parser").as_deref(),
-        Some("speed up")
-    );
-    assert_eq!(
-        requested_speed("Make it faster than numpy").as_deref(),
-        Some("faster")
-    );
-    for plain in [
-        "Fix the failing test",
-        "Report the Python runtime version",
-        "Write the token count to answer.txt",
-    ] {
-        assert_eq!(requested_speed(plain), None, "{plain}");
-    }
-}
-
-#[test]
-fn requested_functions_are_names_the_request_asks_for() {
-    let ars = "The primary input should be a function (many of the \"d\" functions in R, such as \"dnorm\").\n- Include a primary function named \"ars\" that implements the sampler\n- Include a test function named \"test\" that performs formal testing\n- The \"ars\" function must validate inputs";
-    assert_eq!(requested_functions(ars), vec!["ars", "test"]);
-    assert_eq!(
-        requested_functions("Add a `parse_args()` function and a method called `run`."),
-        vec!["parse_args", "run"]
-    );
-    assert!(requested_functions("Write a function that sorts the list.").is_empty());
-    assert!(requested_functions("the \"d\" function family").is_empty());
-    assert!(
-        requested_functions(
-            "Implement a Python function `async def run_tasks(tasks)` that cancels on error."
-        )
-        .is_empty()
-    );
-    assert!(requested_functions("Write a function `async` or method `static`.").is_empty());
-}
-#[test]
 fn display_only_and_test_excluding_checks_are_not_counted() {
     let none = std::collections::BTreeSet::new();
     for command in [
@@ -244,186 +191,6 @@ fn display_only_and_test_excluding_checks_are_not_counted() {
     assert!(uncounted_pass_note(full, &none, "").is_none());
     assert!(uncounted_pass_note(full, &failed, "skip test_reconstructed_space_curve").is_none());
     assert!(uncounted_pass_note("python -m pytest tests -q", &failed, "").is_none());
-}
-
-#[test]
-fn explicit_consumer_checks_reject_surrogates_not_incidental_mentions() {
-    let none = std::collections::BTreeSet::new();
-    for (request, command, surrogate) in [
-        (
-            "Verify with Python and report gaps.",
-            "cd app && env MODE=test node check.js",
-            true,
-        ),
-        ("Test in Node.js", "qjs test.js", true),
-        ("Test in Node.js", "bun test.js", true),
-        ("Test in Node.js", "nodejs test.js", false),
-        ("Verify with Python", "grep -q x out.csv", true),
-        ("Verify with Python", "python3 -V && node check.js", true),
-        (
-            "Verify with Python",
-            "node check.js || python3 check.py",
-            true,
-        ),
-        ("Check it with `python3`", "/bin/python3 check.py", false),
-        ("Write a Python module.", "node test.js", false),
-        ("Do not run with Python.", "node test.js", false),
-        ("Test with Python or Node.js.", "node test.js", false),
-        ("Test with Python 3 or Node.js.", "node test.js", false),
-        ("Verify in Python 3.", "python3.12 check.py", false),
-    ] {
-        assert_eq!(
-            uncounted_pass_note(command, &none, request).is_some(),
-            surrogate,
-            "{request}: {command}"
-        );
-    }
-}
-
-#[test]
-fn repeated_substitute_guidance_is_quiet_until_the_backend_changes() {
-    let mut history = verify::eval_checks::History::default();
-    assert!(history.substitute_notice("python", None).is_none());
-    assert!(
-        history
-            .substitute_notice("quickjs", Some("python"))
-            .unwrap()
-            .contains("same input")
-    );
-    assert!(
-        history
-            .substitute_notice("quickjs", Some("python"))
-            .is_none()
-    );
-    assert!(history.substitute_notice("node", Some("python")).is_some());
-}
-
-#[test]
-fn self_confirming_values_are_expected_numbers_only_this_run_printed() {
-    let printed: std::collections::BTreeSet<String> =
-        super::distinctive_numbers("frame 55 dx 0.873 area 1203\nlanded 61 (t2.py v1_2)")
-            .into_iter()
-            .map(|(_, value)| value)
-            .collect();
-    assert!(
-        !printed.contains("2") && !printed.contains("1_2"),
-        "{printed:?}"
-    );
-    let check = "python3 jump.py v.mp4 && grep -Eq '^takeoff = 55$' out.toml && grep -q 'land = 61' out.toml 2>&1";
-    assert_eq!(
-        self_confirming_values(check, &printed, "Find takeoff and landing frames."),
-        Some(vec!["55".to_owned(), "61".to_owned()])
-    );
-    // A value the request states is an independent expectation.
-    assert_eq!(
-        self_confirming_values(check, &printed, "The example lands at frame 61."),
-        None
-    );
-    // One expected value the run never printed is not a snapshot of its output.
-    let mixed = "python3 -c 'assert f(3)==55 and g()==0.874'";
-    assert_eq!(self_confirming_values(mixed, &printed, ""), None);
-    assert_eq!(
-        self_confirming_values("test $(wc -l < out) -eq 1203", &printed, ""),
-        Some(vec!["1203".to_owned()])
-    );
-    // Options, ports, paths and call keyword arguments are inputs, not expectations.
-    for check in [
-        "python3 train.py --epochs=55 && pytest -q",
-        "python3 -c 'from datetime import timedelta; assert len(x) >= 1 and timedelta(days=55)'",
-        "python3 -c 'check(limit=1203, offset=55)'",
-        "curl -sf localhost:1203/health",
-        "cargo test",
-    ] {
-        assert_eq!(self_confirming_values(check, &printed, ""), None, "{check}");
-    }
-    // A kwarg on the left does not hide a real comparison literal on the right.
-    assert_eq!(
-        self_confirming_values("python3 -c 'assert f(days=55)==1203'", &printed, ""),
-        Some(vec!["1203".to_owned()])
-    );
-    // Inequality bounds, compound date/time/ratio tokens, options, ports, paths, and kwargs
-    // are not standalone equality snapshots.
-    let printed_regex: std::collections::BTreeSet<String> = ["255", "2023", "2022", "12", "100"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    for check in [
-        "python3 -c 'assert all(0 <= int(o) <= 255 for o in parts)'",
-        "python3 -c 'assert len(rows) >= 12 and code != 255 and n < 255 and n > 12'",
-        "test \"$n\" -le 255 && test \"$n\" -ge 12 && test \"$n\" -lt 255 && test \"$n\" -gt 12 && test \"$n\" -ne 255",
-        "python3 -c 'assert match == \"2023-05-01\" and prev == \"2022-03-04\"'",
-        "python3 -c 'assert ts == \"12:30:00\" and d == \"2023/05/01\" and r == 100/2'",
-    ] {
-        assert_eq!(
-            self_confirming_values(check, &printed_regex, "Validate log lines."),
-            None,
-            "{check}"
-        );
-    }
-    // Non-adjacent duplicate equality literals are deduplicated in first-seen order.
-    assert_eq!(
-        self_confirming_values(
-            "python3 -c 'assert a == 55 and b == 61 and c == 55'",
-            &printed,
-            ""
-        ),
-        Some(vec!["55".to_owned(), "61".to_owned()])
-    );
-    // The completion reminder names check:true, and only asks to enumerate candidates on
-    // exhaustive requests.
-    let non_exhaustive = super::self_confirming_reason(&["370".to_owned()], "Validate regex.");
-    assert!(
-        non_exhaustive.contains("one short check:true")
-            && !non_exhaustive.to_ascii_lowercase().contains("enumerate")
-            && !non_exhaustive.contains("full set"),
-        "{non_exhaustive}"
-    );
-    let exhaustive_reason =
-        super::self_confirming_reason(&["amber".to_owned()], "Write all matching labels.");
-    assert!(
-        exhaustive_reason.contains("check:true")
-            && exhaustive_reason.contains("independent evidence")
-            && exhaustive_reason.contains("compare the full set"),
-        "{exhaustive_reason}"
-    );
-}
-
-#[test]
-fn membership_only_checks_are_flagged_for_exhaustive_requests() {
-    let printed = std::collections::BTreeSet::new();
-    let exhaustive = "If several labels match, print them all.";
-    assert_eq!(
-        self_confirming_values("grep -qx 'amber' out.txt", &printed, exhaustive),
-        Some(vec!["amber".into()]),
-    );
-    assert_eq!(
-        self_confirming_values("test \"$(cat /app/move.txt)\" = g2g4", &printed, exhaustive),
-        Some(vec!["g2g4".into()]),
-    );
-    assert_eq!(
-        self_confirming_values(
-            "[ \"$(cat /app/move.txt)\" = 'g2g4' ]",
-            &printed,
-            exhaustive
-        ),
-        Some(vec!["g2g4".into()]),
-    );
-    assert_eq!(
-        self_confirming_values("[[ $(cat /app/move.txt) == g2g4 ]]", &printed, exhaustive),
-        Some(vec!["g2g4".into()]),
-    );
-    assert_eq!(
-        self_confirming_values(
-            "grep -qx amber out.txt",
-            &printed,
-            "Check that amber exists."
-        ),
-        None,
-    );
-    assert_eq!(
-        self_confirming_values("diff -u expected.txt out.txt", &printed, exhaustive),
-        None,
-    );
 }
 
 #[test]
@@ -520,7 +287,7 @@ fn write_after_missing_helper(agent: &mut Agent<'_>, command: &str, contents: &s
         id: "helper".into(),
         name: "bash".into(),
         malformed_arguments: false,
-        arguments: json!({"command":command}),
+        arguments: json!({"command":command,"check":true}),
     };
     agent.note_verification(
         &call,
@@ -578,6 +345,25 @@ fn standalone_output(agent: &mut Agent<'_>, state: &Path) -> PathBuf {
 }
 
 #[test]
+fn saved_check_guidance_uses_the_configured_language() {
+    use crate::config::tools::eval::EvalLanguage::{Both, JavaScript, Python};
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("out.csv"), "value\n5").unwrap();
+    for (language, example) in [
+        (Both, "actual == expected"),
+        (Python, "actual == expected"),
+        (JavaScript, "await dial.check"),
+    ] {
+        let mut config = evidence_config();
+        config.eval.default_language = language;
+        let agent = hermetic_agent(&config, root.path());
+        let hint = agent.saved_check_hint(&["out.csv".into()]);
+        assert!(hint.contains("shell check:true"), "{hint}");
+        assert!(hint.contains(example), "{hint}");
+    }
+}
+
+#[test]
 fn unrelated_eval_receipt_cannot_clear_a_validation_launch_gap() {
     let root = tempfile::tempdir().unwrap();
     let config = evidence_config();
@@ -602,9 +388,10 @@ fn unrelated_eval_receipt_cannot_clear_a_validation_launch_gap() {
         .unbound_eval_check_note()
         .expect("a passing two-argument check does not bind the edited file");
     assert!(
-        note.contains("out.csv") && note.contains("dial.read"),
+        note.contains(r#"dial.read("out.csv")"#) && note.contains("actual == expected, src)"),
         "{note}"
     );
+    assert!(note.contains("shell check:true"), "{note}");
     observe(&mut agent, "reference.txt", true);
     assert!(
         agent.artifact_check_reminder().is_some(),
@@ -630,7 +417,47 @@ fn unrelated_eval_receipt_cannot_clear_a_validation_launch_gap() {
 }
 
 #[test]
-fn docs_read_back_and_environment_probes_satisfy_unattended_verification() {
+fn only_declared_shell_calls_reach_the_evidence_ledger() {
+    use crate::agent::verify::verification::CheckStatus;
+    let root = tempfile::tempdir().unwrap();
+    let config = evidence_config();
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    let status = |agent: &Agent<'_>| agent.step_checks.evidence.latest_status("cargo test");
+    let mut call = ToolCall {
+        id: "run".into(),
+        name: "bash".into(),
+        arguments: json!({"command":"cargo test"}),
+        malformed_arguments: false,
+    };
+    let failure = ToolOutput::err("test result: FAILED").with_process(completed_process(1));
+    let pass = ToolOutput::ok("passed".into()).with_process(completed_process(0));
+    let missing = ToolOutput::err("not found").with_process(completed_process(127));
+
+    agent.note_verification(&call, &failure, &mut NullUi);
+    assert_eq!(status(&agent), None, "an ordinary test run is not a check");
+    agent.note_verification(&call, &missing, &mut NullUi);
+    assert!(!agent.step_checks.validation_launch_gap);
+
+    call.arguments["check"] = json!(true);
+    agent.note_verification(&call, &failure, &mut NullUi);
+    assert_eq!(status(&agent), Some(CheckStatus::FailedUnknownCause));
+    call.arguments["check"] = json!(false);
+    agent.note_verification(&call, &pass, &mut NullUi);
+    assert_eq!(
+        status(&agent),
+        Some(CheckStatus::FailedUnknownCause),
+        "an undeclared pass does not clear a declared failure"
+    );
+    call.arguments["check"] = json!(true);
+    agent.note_verification(&call, &pass, &mut NullUi);
+    assert_eq!(status(&agent), Some(CheckStatus::Passed));
+    agent.note_verification(&call, &missing, &mut NullUi);
+    assert!(agent.step_checks.validation_launch_gap);
+}
+
+#[test]
+fn docs_read_back_satisfies_unattended_verification() {
     let root = tempfile::tempdir().unwrap();
     let config = evidence_config();
     let off = Config::default();
@@ -644,37 +471,13 @@ fn docs_read_back_and_environment_probes_satisfy_unattended_verification() {
     );
     agent.step_checks.turn = Some(checkpoints.begin_turn("docs").unwrap());
     agent.checkpoints = Some(checkpoints.clone());
-    // Environment-only effects: no file changed, so an assertion on the environment counts.
-    agent.step_checks.uncheckpointed_shell_commands = 1;
+    agent.step_checks.effects.uncheckpointed_shell_commands = 1;
     assert!(agent.unattended_verification_gap().is_some());
-    assert_eq!(
-        agent.implicit_shell_check("command -v jq && test \"$(jq --version)\" = jq-1.7"),
-        Some(Vec::new())
-    );
-    assert_eq!(agent.implicit_shell_check("jq --version"), None);
     // A documentation-only edit is verified by reading it back on the final state.
     let readme = agent.workspace.root().join("README.md");
     checkpoints.before_write(&readme).unwrap();
     std::fs::write(&readme, "# Title\n").unwrap();
     agent.step_checks.mutations = 1;
-    assert_eq!(agent.implicit_shell_check("test -s other.txt"), None);
-    for command in [
-        "python3 -c 'import sys; sys.exit(0 if open(\"README.md\").read().strip() == \"# Title\" else 1)'",
-        "node -e 'process.exit(require(\"fs\").readFileSync(\"README.md\", \"utf8\").trim() === \"# Title\" ? 0 : 1)'",
-        "grep --quiet '^# Title$' README.md",
-    ] {
-        assert_eq!(
-            agent.implicit_shell_check(command),
-            Some(vec!["README.md".into()]),
-            "{command}"
-        );
-        assert!(super::masked_check_reason(&format!("{command} || true")).is_some());
-        assert_eq!(
-            agent.implicit_shell_check(&command.replace("README.md", "other.md")),
-            None
-        );
-    }
-    assert!(agent.implicit_shell_check("pytest -q").is_some());
     assert!(agent.unattended_verification_gap().is_some());
     agent.step_checks.inspection = Some((
         agent.step_checks.revision(),
@@ -690,37 +493,6 @@ fn docs_read_back_and_environment_probes_satisfy_unattended_verification() {
     agent.config = &off;
     assert!(agent.unattended_verification_gap().is_none());
     assert!(agent.artifact_check_reminder().is_none());
-}
-
-#[test]
-fn implicit_assertions_distinguish_executable_checks_from_diagnostics() {
-    for command in [
-        "python3 -c 'import sys; sys.exit(0 if open(\"out\").read() == \"ok\" else 1)'",
-        "python - <<'PY'\nimport sys\nsys.exit(int(n != 4))\nPY",
-        "node -e 'process.exit(rows.length === 4 ? 0 : 1)'",
-        "node -e 'require(\"node:assert/strict\").deepStrictEqual(rows, expected)'",
-        "grep --quiet '^ok$' out",
-        "jq -e '.count == 4' out.json",
-    ] {
-        assert!(super::asserts_on_mismatch(command), "{command}");
-    }
-    for command in [
-        "node -e 'process.exit(true ? 0 : 1)'",
-        "python -c 'try: assert False\nexcept AssertionError: pass'",
-        "grep --quiet --help",
-        "python3 -c 'print(\"assert n == 4\")'",
-        "python3 -c 'print(n) # raise SystemExit(1)'",
-        "python - <<'PY'\nprint('assert n == 4')\nPY",
-        "node -e 'console.log(\"throw new Error()\")'",
-        "node -e 'console.assert(rows.length === 4)'",
-        "node -e 'process.exit(rows.length === 4 ? 0 : 0)'",
-        "python3 -c 'import sys; sys.exit(0 if n == 4 else 0)'",
-        "node -e 'function unused() { throw Error() }'",
-        "jq '.count == 4' out.json",
-        "echo 'grep --quiet ok out'",
-    ] {
-        assert!(!super::asserts_on_mismatch(command), "{command}");
-    }
 }
 
 #[test]
@@ -749,6 +521,8 @@ fn assertions_that_fail_on_mismatch_name_whole_paths() {
         "pytest -q tests/",
         "cd app && npm test",
         "python3 test_regex.py",
+        r#"python3 /app/check_cert.py && echo "EXIT_OK""#,
+        "cd /app && python3 check_cert.py",
         "./check_output.sh",
         "go test ./...",
         "npx vitest run",
@@ -760,6 +534,12 @@ fn assertions_that_fail_on_mismatch_name_whole_paths() {
         "pytest --collect-only",
         "cargo build",
         "python3 solve.py",
+        "python3 solve.py && echo EXIT_OK",
+        "python3 check_cert.py || echo EXIT_OK",
+        "python3 check_cert.py; echo EXIT_OK",
+        "python3 check_cert.py && touch result.csv",
+        "echo 'python3 check_cert.py && echo EXIT_OK'",
+        "cat check_cert.py && echo EXIT_OK",
         "cat tests/test_x.py",
     ] {
         assert!(!runs_tests(command), "{command}");
@@ -801,89 +581,6 @@ fn assertions_that_fail_on_mismatch_name_whole_paths() {
 }
 
 #[test]
-fn an_eval_recompute_naming_the_output_clears_a_validation_launch_gap() {
-    let root = tempfile::tempdir().unwrap();
-    let config = evidence_config();
-    let mut agent = hermetic_agent(&config, root.path());
-    let state = tempfile::tempdir().unwrap();
-    let output = standalone_output(&mut agent, state.path());
-    assert!(agent.artifact_check_reminder().is_some());
-    let code = "const rows = (await dial.readText('out.csv')).split(',');\nif (rows.length !== 2) throw new Error('rows');";
-    let mut done = ToolOutput::structured(json!({"backend":"quickjs"}))
-        .with_observation(crate::runtime::execution::ObservationKind::Wait, true);
-    for cell in [
-        "assert amount > 0; dial.writeJson('out.csv', amount)",
-        "await dial.writeText('out.csv', data); if (!data.length) throw Error()",
-    ] {
-        assert!(agent.implicit_check_paths(cell, &done).is_empty(), "{cell}");
-    }
-    done.execution.eval_reads.insert(
-        "out.csv".into(),
-        crate::tools::exec::eval::check_source_digest(&agent.workspace, "out.csv").unwrap(),
-    );
-    for cell in [
-        "console.log(await dial.readText('out.csv'))",
-        "dial.readText('out.csv') # assert correct",
-        "print('assert valid', dial.readText('out.csv'))",
-    ] {
-        assert!(agent.implicit_check_paths(cell, &done).is_empty(), "{cell}");
-    }
-    assert_eq!(
-        agent.implicit_check_paths(
-            "dial.writeText('out.csv', data); assert dial.readText('out.csv') == expected",
-            &done
-        ),
-        ["out.csv"]
-    );
-    let paths = agent.implicit_check_paths(code, &done);
-    assert_eq!(paths, vec!["out.csv".to_owned()]);
-    let mut stale = done.clone();
-    stale
-        .execution
-        .eval_reads
-        .insert("out.csv".into(), "0".repeat(64));
-    let mut raised = done.clone();
-    raised.is_error = true;
-    let args = json!({"code": code});
-    for (case, result, expected) in [
-        ("stale digest", &stale, 0),
-        ("cell raised", &raised, 0),
-        ("current successful cell", &done, 1),
-    ] {
-        assert_eq!(
-            agent.step_checks.eval_checks.observe_implicit(
-                &agent.workspace,
-                &args,
-                result,
-                false,
-                &paths
-            ),
-            expected,
-            "{case}"
-        );
-    }
-    // This is a valid generic artifact check, not a Node.js check.
-    assert!(agent.artifact_check_reminder().is_none());
-    let mut control = agent.session.control_state();
-    control["current_instruction"] = json!("Verify with Node.js.");
-    agent.session.set_control_state(control).unwrap();
-    assert!(agent.artifact_check_reminder().is_some());
-    let history = &mut agent.step_checks.eval_checks;
-    assert_eq!(
-        history.snapshot(&agent.workspace)["receipts"][0]["runtime"],
-        "quickjs"
-    );
-    done.data = Some(json!({"backend":"node"}));
-    history.observe_implicit(&agent.workspace, &args, &done, false, &paths);
-    assert!(agent.artifact_check_reminder().is_none());
-    std::fs::write(&output, "x,y").unwrap();
-    assert!(
-        agent.artifact_check_reminder().is_some(),
-        "a later rewrite stales the implicit receipt"
-    );
-}
-
-#[test]
 fn an_examined_output_is_accepted_with_a_disclosed_gap_after_one_reminder() {
     let root = tempfile::tempdir().unwrap();
     let config = evidence_config();
@@ -916,36 +613,29 @@ fn an_examined_output_is_accepted_with_a_disclosed_gap_after_one_reminder() {
 }
 
 #[test]
-fn missing_optional_programs_and_printed_status_are_not_validation_obligations() {
-    let mut call = ToolCall {
+fn only_a_complete_exit_127_means_the_check_could_not_launch() {
+    let call = ToolCall {
         id: "probe".into(),
         name: "bash".into(),
-        arguments: json!({}),
+        arguments: json!({"command":"project-validator", "check":true}),
         malformed_arguments: false,
     };
-    let missing = ToolOutput::err("not found").with_process(completed_process(127));
-    for command in [
-        "python3 --version",
-        "echo test_output.py",
-        "node tools/generate.js",
-    ] {
-        call.arguments = json!({"command":command});
-        assert!(!validation_launch_gap(&call, &missing), "{command}");
-    }
-    call.arguments = json!({"command":"node './format.test.js'"});
-    assert!(validation_launch_gap(&call, &missing));
-    assert!(!validation_launch_gap(
-        &call,
-        &ToolOutput::err("[exit code: 127]")
-    ));
-    call.arguments = json!({"command":"project-validator", "check":true});
-    assert!(validation_launch_gap(&call, &missing));
     let mut incomplete = completed_process(127);
     incomplete.output_complete = false;
-    assert!(!validation_launch_gap(
-        &call,
-        &ToolOutput::err("partial").with_process(incomplete)
-    ));
+    for (output, expected) in [
+        (
+            ToolOutput::err("not found").with_process(completed_process(127)),
+            true,
+        ),
+        (
+            ToolOutput::err("failed").with_process(completed_process(1)),
+            false,
+        ),
+        (ToolOutput::err("partial").with_process(incomplete), false),
+        (ToolOutput::err("[exit code: 127]"), false),
+    ] {
+        assert_eq!(launch_failed(&call, &output), expected, "{}", output.text);
+    }
 }
 
 #[test]
@@ -960,7 +650,7 @@ fn adaptive_artifact_repair_uses_current_failure_until_superseded() {
             id: "case".into(),
             name: "bash".into(),
             malformed_arguments: false,
-            arguments: json!({"command":"pytest test_output.py"}),
+            arguments: json!({"command":"pytest test_output.py","check":true}),
         };
         let failure = ToolOutput::err("AssertionError: input A expected B actual C")
             .with_process(completed_process(1));
@@ -996,7 +686,7 @@ fn local_repair_brief_tracks_checked_revision_and_drops_superseded_evidence() {
     let call = ToolCall {
         id: "score-run".into(),
         name: "bash".into(),
-        arguments: json!({"command":command}),
+        arguments: json!({"command":command,"check":true}),
         malformed_arguments: false,
     };
     let failed = ToolOutput::err("score.rs:19\nAssertionError: expected 5, got 4")
@@ -2308,6 +1998,62 @@ fn background_check_slots_run_configured_checks_side_by_side() {
 }
 
 #[test]
+fn background_checks_report_only_changed_results_and_only_once() {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("input");
+    let (mut config, _) = input_contract_config("sh input");
+    config.experimental.background_checks = true;
+    config.verification.automatic_checks = true;
+    config.experimental.fault_witness = false;
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.set_approval(crate::config::types::Approval::Auto);
+    let mut run = |text: &str| {
+        std::fs::write(&input, text).unwrap();
+        agent.start_background_check(&mut NullUi);
+        assert!(agent.pending_check.is_some(), "{text}");
+        agent.drain_background_check(&mut NullUi, true);
+        let report = agent.take_background_changes();
+        assert!(agent.take_background_changes().is_none(), "delivered once");
+        report
+    };
+    assert_eq!(run("exit 0\n"), None, "a first pass is not a change");
+    let broke = run("echo 'test a ... FAILED'; exit 1\n").unwrap();
+    assert!(broke.contains("contract: fails: a"), "{broke}");
+    assert_eq!(
+        run("echo 'test a ... FAILED'; exit 1\n\n"),
+        None,
+        "the same failure"
+    );
+    let moved = run("echo 'test b ... FAILED'; exit 1\n").unwrap();
+    assert!(
+        moved.contains("contract: still fails; newly failing: b; no longer failing: a"),
+        "{moved}"
+    );
+    let fixed = run("exit 0\n\n").unwrap();
+    assert!(fixed.contains("contract: now passes"), "{fixed}");
+}
+
+#[test]
+fn background_change_reports_unusable_results_but_not_cancellation() {
+    use verify::verification::CheckStatus;
+    let none = Default::default();
+    let change = |before, now| super::background_change(before, &none, now, &none);
+    assert_eq!(
+        change(Some(CheckStatus::Passed), CheckStatus::TimedOut).as_deref(),
+        Some("gave no usable result (timed_out)")
+    );
+    assert_eq!(
+        change(Some(CheckStatus::TimedOut), CheckStatus::TimedOut),
+        None
+    );
+    assert_eq!(
+        change(Some(CheckStatus::Passed), CheckStatus::Cancelled),
+        None
+    );
+}
+
+#[test]
 fn background_check_denial_never_starts_a_process() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("input"), "before").unwrap();
@@ -2330,15 +2076,13 @@ fn background_check_denial_never_starts_a_process() {
 }
 
 fn set_deliverables(agent: &mut Agent<'_>, deliverables: Value) {
-    let state = crate::agent::workflow::working_state::apply(
+    let mut control = agent.session.control_state();
+    control["working_state"] = crate::agent::workflow::working_state::apply(
         &Value::Null,
         &json!({"action":"update","deliverables":deliverables}),
     )
     .unwrap();
-    agent
-        .session_mut()
-        .set_control_state(json!({"working_state": state}))
-        .unwrap();
+    agent.session_mut().set_control_state(control).unwrap();
 }
 
 fn satisfied_by(id: &str, reference: &str) -> Value {
@@ -2527,13 +2271,152 @@ fn malformed_stored_deliverables_block_completion_without_panicking() {
     let root = tempfile::tempdir().unwrap();
     let config = Config::default();
     let mut agent = hermetic_agent(&config, root.path());
+    for (deliverables, expected_fragment) in [
+        (json!("oops"), "invalid"),
+        (
+            json!([{"id": "bad", "description": "d", "status": "bogus"}]),
+            "invalid",
+        ),
+    ] {
+        agent
+            .session_mut()
+            .set_control_state(json!({"working_state": {"deliverables": deliverables}}))
+            .unwrap();
+        let blocker = agent.completion_blockers().unwrap_err();
+        assert!(blocker.contains(expected_fragment), "{blocker}");
+        let evidence = agent.completion_evidence(TurnOutcome::Completed);
+        assert_eq!(evidence["deliverable_coverage"], "open_obligations");
+        assert_eq!(evidence["outstanding_deliverables"], json!([]));
+    }
+}
+
+#[test]
+fn current_shell_pass_does_not_satisfy_unobserved_or_stale_named_check() {
+    use crate::agent::verify::verification::CheckStatus;
+    let root = tempfile::tempdir().unwrap();
+    let config = requirement_config("boundary", command("contract", "echo contract"));
+    let mut agent = hermetic_agent(&config, root.path());
+    let rev = agent.step_checks.revision();
+    agent.step_checks.shell_check_passed = Some(rev);
+
+    // Unobserved named requirement stays uncovered despite a current shell pass.
+    let unobserved = agent.completion_evidence(TurnOutcome::Completed);
+    assert_eq!(unobserved["checks"]["current_shell_pass"], true);
+    assert_eq!(unobserved["deliverable_coverage"], "requirements_uncovered");
+
+    // Linked named check also stays open after a shell pass when stale.
+    set_deliverables(&mut agent, json!([satisfied_by("ship", "check:contract")]));
+    observe_at(&mut agent, "echo contract", CheckStatus::Passed);
+    agent.step_checks.mutations += 1;
+    let rev = agent.step_checks.revision();
+    agent.step_checks.shell_check_passed = Some(rev);
+    let stale = agent.completion_evidence(TurnOutcome::Completed);
+    assert_eq!(stale["checks"]["current_shell_pass"], true);
+    assert_eq!(stale["deliverable_coverage"], "open_obligations");
+    assert_eq!(
+        stale["unpassed_check_links"],
+        json!(["ship -> check:contract (stale)"])
+    );
+    assert!(agent.completion_blockers().is_err());
+
+    // Satisfying the named check leaves requirements covered and removes the blocker.
+    observe_at(&mut agent, "echo contract", CheckStatus::Passed);
+    assert!(agent.completion_blockers().is_ok());
+    let current = agent.completion_evidence(TurnOutcome::Completed);
+    assert_eq!(current["checks"]["current_shell_pass"], true);
+    assert_eq!(
+        current["deliverable_coverage"],
+        "declared_requirements_observed"
+    );
+    assert_eq!(current["unpassed_check_links"], json!([]));
+}
+
+#[test]
+fn retained_task_blocked_step_and_follow_up_separate_reporting_from_blockers() {
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut agent = hermetic_agent(&config, root.path());
     agent
         .session_mut()
-        .set_control_state(json!({"working_state": {"deliverables": "oops"}}))
+        .set_control_state(json!({
+            "current_instruction_entry_id": "first",
+            "working_state": {
+                "deliverables": [
+                    {"id": "first-out", "description": "first", "status": "open"},
+                    {"id": "second-out", "description": "second", "status": "blocked"}
+                ]
+            }
+        }))
         .unwrap();
+    assert!(
+        !agent
+            .todo
+            .call_for_instruction(
+                &json!({"op": "set", "tasks": [
+                    {"content": "Old instruction step"},
+                    {"content": "Optional follow-up", "kind": "follow_up"}
+                ]}),
+                Some("first"),
+            )
+            .is_error
+    );
+    assert!(
+        !agent
+            .todo
+            .call_for_instruction(
+                &json!({"op": "block", "index": 1, "reason": "needs old key"}),
+                Some("first"),
+            )
+            .is_error
+    );
+    // Advance to a new instruction: the old step is retained, not gating step obligations.
+    let mut control = agent.session.control_state();
+    control["current_instruction_entry_id"] = json!("second");
+    agent.session_mut().set_control_state(control).unwrap();
+
+    let evidence = agent.completion_evidence(TurnOutcome::Incomplete);
+    assert_eq!(evidence["outstanding_tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(evidence["optional_follow_ups"].as_array().unwrap().len(), 1);
+    assert_eq!(evidence["deliverable_coverage"], "open_obligations");
+    assert_eq!(evidence["outstanding_deliverables"][0]["id"], "first-out");
+    assert_eq!(evidence["outstanding_deliverables"][1]["id"], "second-out");
+    assert_eq!(agent.completion_rejection_outcome(), TurnOutcome::Blocked);
+
+    // Clearing deliverables shows retained + follow-up tasks alone do not block completion.
+    set_deliverables(&mut agent, json!([]));
+    assert!(agent.completion_blockers().is_ok());
+    let cleared = agent.completion_evidence(TurnOutcome::Completed);
+    assert_eq!(cleared["outstanding_tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(cleared["optional_follow_ups"].as_array().unwrap().len(), 1);
+    assert_eq!(cleared["outstanding_deliverables"], json!([]));
+    assert_ne!(cleared["deliverable_coverage"], "open_obligations");
+
+    // Adding a blocked step on the current instruction triggers open_obligations and Blocked.
+    assert!(
+        !agent
+            .todo
+            .call_for_instruction(
+                &json!({"op": "append", "tasks": [{"content": "Current blocked step"}]}),
+                Some("second"),
+            )
+            .is_error
+    );
+    assert!(
+        !agent
+            .todo
+            .call_for_instruction(
+                &json!({"op": "block", "index": 3, "reason": "waiting on external input"}),
+                Some("second"),
+            )
+            .is_error
+    );
     let blocker = agent.completion_blockers().unwrap_err();
-    assert!(blocker.contains("invalid"), "{blocker}");
-    let _ = agent.completion_evidence(TurnOutcome::Completed);
+    assert!(blocker.contains("Current blocked step"), "{blocker}");
+    let blocked = agent.completion_evidence(TurnOutcome::Blocked);
+    assert_eq!(blocked["outstanding_tasks"].as_array().unwrap().len(), 3);
+    assert_eq!(blocked["optional_follow_ups"].as_array().unwrap().len(), 1);
+    assert_eq!(blocked["deliverable_coverage"], "open_obligations");
+    assert_eq!(agent.completion_rejection_outcome(), TurnOutcome::Blocked);
 }
 
 #[test]
@@ -2578,6 +2461,74 @@ fn reconciliation_distinguishes_claims_current_checks_and_stale_evidence() {
         stale["reconciliation"]["deliverables"][0]["checks"][0]["status"],
         "stale"
     );
+}
+
+#[test]
+fn completion_evidence_reconciliation_matches_direct_across_link_states() {
+    use crate::agent::verify::verification::CheckStatus;
+    let root = tempfile::tempdir().unwrap();
+    let mut config = requirement_config("boundary", command("contract", "echo contract"));
+    config.verification.commands.push(command("dup", "echo a"));
+    config.verification.commands.push(command("dup", "echo b"));
+    // A repeated command must not undo ambiguity from a different one.
+    config.verification.commands.push(command("dup", "echo a"));
+    let mut agent = hermetic_agent(&config, root.path());
+    set_deliverables(
+        &mut agent,
+        json!([
+            satisfied_by("req", "check:contract"),
+            satisfied_by("amb", "check:dup"),
+        ]),
+    );
+    let assert_matches = |agent: &Agent<'_>, expected_links: Value, expected_coverage: &str| {
+        let working = agent.session.control_state();
+        let evidence = agent.completion_evidence(TurnOutcome::Completed);
+        assert_eq!(evidence["unpassed_check_links"], expected_links);
+        assert_eq!(evidence["deliverable_coverage"], expected_coverage);
+        assert_eq!(
+            evidence["requirements"],
+            verify::requirements::snapshot(
+                &agent.config.verification,
+                &agent.step_checks.evidence,
+                agent.step_checks.revision(),
+                &agent.step_checks.visual,
+            )
+        );
+        assert_eq!(
+            evidence["reconciliation"],
+            agent.deliverable_reconciliation(&working["working_state"])
+        );
+    };
+    // Unobserved + ambiguous
+    assert_matches(
+        &agent,
+        json!([
+            "req -> check:contract (not_observed)",
+            "amb -> check:dup (ambiguous_check)"
+        ]),
+        "open_obligations",
+    );
+    // Passed + ambiguous
+    observe_at(&mut agent, "echo contract", CheckStatus::Passed);
+    assert_matches(
+        &agent,
+        json!(["amb -> check:dup (ambiguous_check)"]),
+        "open_obligations",
+    );
+    // Stale + ambiguous
+    agent.step_checks.mutations += 1;
+    assert_matches(
+        &agent,
+        json!([
+            "req -> check:contract (stale)",
+            "amb -> check:dup (ambiguous_check)"
+        ]),
+        "open_obligations",
+    );
+    // All passed
+    set_deliverables(&mut agent, json!([satisfied_by("req", "check:contract")]));
+    observe_at(&mut agent, "echo contract", CheckStatus::Passed);
+    assert_matches(&agent, json!([]), "declared_requirements_observed");
 }
 
 #[test]
@@ -2973,61 +2924,47 @@ fn identical_clipped_presentations_cannot_hide_a_changed_baseline_failure() {
 }
 
 #[test]
-fn classify_check_source_distinguishes_explicit_receipts_from_heuristic_shell_commands() {
-    let configured = vec![crate::config::types::VerificationCommand {
+fn a_shell_call_is_a_check_only_when_declared() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = evidence_config();
+    config.verification.commands = vec![crate::config::types::VerificationCommand {
         name: "lint".into(),
         command: "custom-lint --strict".into(),
         file_extensions: vec![],
         timeout_secs: 0,
     }];
-    let focused = ToolCall {
-        id: "focused-check:unit".into(),
-        name: "bash".into(),
-        arguments: json!({"command": "echo ok"}),
-        malformed_arguments: false,
-    };
-    let explicit = ToolCall {
-        id: "c1".into(),
-        name: "bash".into(),
-        arguments: json!({"command": "my-validator", "check": true}),
-        malformed_arguments: false,
-    };
-    let configured_call = ToolCall {
-        id: "c2".into(),
-        name: "bash".into(),
-        arguments: json!({"command": "custom-lint --strict"}),
-        malformed_arguments: false,
-    };
-    let heuristic = ToolCall {
-        id: "c3".into(),
-        name: "bash".into(),
-        arguments: json!({"command": "cargo test"}),
-        malformed_arguments: false,
-    };
-    let plain = ToolCall {
-        id: "c4".into(),
-        name: "bash".into(),
-        arguments: json!({"command": "ls -la"}),
-        malformed_arguments: false,
-    };
-
-    let f = classify_check_source(&focused, &configured).unwrap();
-    assert_eq!(f, CheckReceiptSource::FocusedCheck);
-    assert!(f.is_explicit_receipt());
-
-    let e = classify_check_source(&explicit, &configured).unwrap();
-    assert_eq!(e, CheckReceiptSource::ExplicitBashCheck);
-    assert!(e.is_explicit_receipt());
-
-    let c = classify_check_source(&configured_call, &configured).unwrap();
-    assert_eq!(c, CheckReceiptSource::ConfiguredCommand);
-    assert!(c.is_explicit_receipt());
-
-    let h = classify_check_source(&heuristic, &configured).unwrap();
-    assert_eq!(h, CheckReceiptSource::HeuristicShellCommand);
-    assert!(!h.is_explicit_receipt());
-
-    assert!(classify_check_source(&plain, &configured).is_none());
+    let agent = hermetic_agent(&config, root.path());
+    for (id, arguments, expected) in [
+        (
+            "focused-check:unit",
+            json!({"command":"echo ok"}),
+            Some(CheckReceiptSource::FocusedCheck),
+        ),
+        (
+            "run",
+            json!({"command":"custom-lint --strict"}),
+            Some(CheckReceiptSource::ConfiguredCommand),
+        ),
+        (
+            "run",
+            json!({"command":"my-validator","check":true}),
+            Some(CheckReceiptSource::ExplicitBashCheck),
+        ),
+        ("run", json!({"command":"cargo test"}), None),
+        (
+            "run",
+            json!({"command":"grep -q ok out","check":false}),
+            None,
+        ),
+    ] {
+        let call = ToolCall {
+            id: id.into(),
+            name: "bash".into(),
+            arguments,
+            malformed_arguments: false,
+        };
+        assert_eq!(agent.shell_check_source(&call), expected, "{call:?}");
+    }
 }
 
 #[test]
@@ -3087,9 +3024,6 @@ fn unattended_eval_evidence_must_be_bound_to_a_file_this_turn_changed() {
     std::fs::write(&output, "result\n1\n").unwrap();
     agent.checkpoints = Some(checkpoints);
     std::fs::write(root.path().join("input.txt"), "data").unwrap();
-    let mut control = agent.session.control_state();
-    control["current_instruction"] = json!("Verify the saved file with Python 3.");
-    agent.session.set_control_state(control).unwrap();
     let observe = |agent: &mut Agent<'_>, path: &str, runtime: &str| {
         let digest = crate::tools::exec::eval::check_source_digest(&agent.workspace, path).unwrap();
         agent.step_checks.eval_checks.observe(&json!({"code":"..."}), &ToolOutput::structured(json!({
@@ -3097,25 +3031,11 @@ fn unattended_eval_evidence_must_be_bound_to_a_file_this_turn_changed() {
         })).with_observation(crate::runtime::execution::ObservationKind::Wait, true));
     };
     assert!(agent.unattended_verification_gap().is_some());
-    agent.step_checks.evidence.observe(
-        "node check.js",
-        "focused-check:acceptance: rows",
-        verify::verification::CheckStatus::Passed,
-        agent.step_checks.revision(),
-        false,
-    );
-    assert!(agent.unattended_verification_gap().is_some());
-    assert!(agent.artifact_check_reminder().is_some());
     observe(&mut agent, "input.txt", "python");
     assert!(
         agent.unattended_verification_gap().is_some(),
         "a passing assertion about an unchanged input is not evidence for the delivered file"
     );
-    for surrogate in ["quickjs", "node"] {
-        observe(&mut agent, "results.csv", surrogate);
-        assert!(agent.unattended_verification_gap().is_some(), "{surrogate}");
-        assert!(agent.artifact_check_reminder().is_some(), "{surrogate}");
-    }
     observe(&mut agent, "results.csv", "python");
     assert!(agent.artifact_check_reminder().is_none());
     assert!(agent.unattended_verification_gap().is_none());
@@ -3214,7 +3134,7 @@ fn unread_input_with_zero_checks_samples_only_bounded_visible_text() {
     agent.session.set_control_state(control).unwrap();
     agent.capture_requested_inputs();
     std::fs::write(logs.join(".hidden.log"), "[]").unwrap();
-    agent.step_checks.uncheckpointed_extension_calls = 1;
+    agent.step_checks.effects.uncheckpointed_extension_calls = 1;
     let unread = agent
         .unread_input_gap()
         .expect("unread named input should fire even with zero checks");
@@ -3248,7 +3168,7 @@ fn unread_input_with_zero_checks_samples_only_bounded_visible_text() {
 }
 
 #[test]
-fn artifact_decision_waits_for_the_named_data_output() {
+fn missing_evidence_leaves_the_corrective_review_available() {
     let root = tempfile::tempdir().unwrap();
     let config = Config::default();
     let mut agent = hermetic_agent(&config, root.path());
@@ -3260,21 +3180,23 @@ fn artifact_decision_waits_for_the_named_data_output() {
     agent
         .journal_steering(json!({"role":"user", "content":request}), request)
         .unwrap();
-    agent.step_checks.uncheckpointed_shell_commands = 1;
+    agent.step_checks.effects.uncheckpointed_shell_commands = 1;
     std::fs::write(root.path().join("scratch.db"), "work").unwrap();
-    assert!(agent.artifact_decision(request).is_none());
-    std::fs::write(root.path().join("totals.csv"), "42").unwrap();
-    let (id, note) = agent.artifact_decision(request).unwrap();
-    assert_eq!(id, "check_pending");
-    assert!(note.contains("line 2") && note.contains("source"), "{note}");
     assert!(
-        note.contains("check:true") && note.contains("short"),
-        "{note}"
+        !agent
+            .evidence_files()
+            .iter()
+            .any(|path| path == "totals.csv")
     );
-    // Once delivered, mid-turn check_pending does not repeat or spend unattended_check_noted.
-    agent.step_checks.check_pending_noted = true;
-    assert!(!agent.step_checks.unattended_check_noted);
-    assert!(agent.artifact_decision(request).is_none());
+    std::fs::write(root.path().join("totals.csv"), "42").unwrap();
+    assert!(
+        agent
+            .evidence_files()
+            .iter()
+            .any(|path| path == "totals.csv")
+    );
+    assert!(!agent.step_checks.once.unattended_check_noted);
+    assert!(agent.unattended_evidence_gap().is_some());
 }
 
 #[test]
@@ -3303,7 +3225,7 @@ fn unread_input_excludes_shell_outputs_even_without_checkpoints() {
             .journal_steering(json!({"role":"user", "content":instruction}), instruction)
             .unwrap();
         std::fs::write(root.path().join(output), "generated,123").unwrap();
-        agent.step_checks.uncheckpointed_shell_commands = 1;
+        agent.step_checks.effects.uncheckpointed_shell_commands = 1;
         for checked in [false, true] {
             if checked {
                 let revision = agent.step_checks.revision();
@@ -3349,4 +3271,61 @@ fn unread_input_preserves_in_place_transformation_without_sampling_new_content()
         reason.contains("records.csv") && !reason.contains("word,#"),
         "{reason}"
     );
+}
+
+#[test]
+fn contract_completion_blocker_tracks_missing_shell_and_evidence_status() {
+    use crate::config::types::ContractRule;
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.contract.rules.push(ContractRule {
+        name: "sql".into(),
+        paths: vec!["*.sql".into()],
+        approval: None,
+        required_checks: vec!["schema_check".into()],
+    });
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    let checkpoints = Arc::new(
+        Checkpoints::new(state.path().join("session"), agent.workspace.root().into()).unwrap(),
+    );
+    agent.step_checks.turn = Some(checkpoints.begin_turn("sql").unwrap());
+    let path = agent.workspace.root().join("schema.sql");
+    checkpoints.before_write(&path).unwrap();
+    std::fs::write(&path, "select 1;\n").unwrap();
+    agent.checkpoints = Some(checkpoints);
+
+    let missing = agent.contract_completion_blocker().unwrap();
+    assert!(
+        missing.contains("schema_check") && missing.contains("sql"),
+        "{missing}"
+    );
+    assert!(missing.contains("not_observed"), "{missing}");
+
+    // A matching shell pass on the current revision clears the contract gate.
+    let rev = agent.step_checks.revision();
+    agent
+        .step_checks
+        .shell_check_runs
+        .push(("schema_check".into(), true, rev));
+    assert!(agent.contract_completion_blocker().is_none());
+
+    // A newer edit invalidates the prior shell pass until evidence or shell passes again.
+    agent.step_checks.mutations += 1;
+    let stale = agent.contract_completion_blocker().unwrap();
+    assert!(
+        stale.contains("schema_check") && stale.contains("not_observed"),
+        "{stale}"
+    );
+
+    let current_rev = agent.step_checks.revision();
+    agent.step_checks.evidence.observe(
+        "schema_check",
+        "c1",
+        verify::verification::CheckStatus::Passed,
+        current_rev,
+        false,
+    );
+    assert!(agent.contract_completion_blocker().is_none());
 }

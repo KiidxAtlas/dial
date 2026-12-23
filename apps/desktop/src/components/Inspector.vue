@@ -643,8 +643,8 @@ function resizeByKey(event: KeyboardEvent) {
               <template v-if="branchInfo.behind">↓{{ branchInfo.behind }}</template>
             </span>
             <button type="button" class="icon-btn" :disabled="gitBusy || syncing" title="Create and switch to a new branch" aria-label="New branch" @click="newBranchMenu"><Icon name="plus" :size="14" /></button>
-            <button class="btn git-toggle" :aria-expanded="gitActionsOpen || syncing" :disabled="syncing" @click="gitActionsOpen = !gitActionsOpen">
-              {{ syncing ? 'Syncing…' : 'Sync & stash' }}<Icon :name="gitActionsOpen || syncing ? 'chevronUp' : 'chevronDown'" :size="12" />
+            <button class="btn git-toggle" :aria-label="syncing ? 'Syncing…' : 'Sync & stash'" title="Fetch, pull, push and stash" :aria-expanded="gitActionsOpen || syncing" :disabled="syncing" @click="gitActionsOpen = !gitActionsOpen">
+              {{ syncing ? 'Syncing…' : 'Sync' }}<Icon :name="gitActionsOpen || syncing ? 'chevronUp' : 'chevronDown'" :size="12" />
             </button>
           </div>
           <div v-if="gitActionsOpen || syncing" class="git-actions" role="group" aria-label="Sync and stash">
@@ -791,26 +791,19 @@ function resizeByKey(event: KeyboardEvent) {
           </template>
           <div v-else class="commit-foot">
             <span class="faint">{{ staged ? `${staged} ${staged === 1 ? "file" : "files"} staged in the project` : "Tick files to stage them" }}</span>
-            <button type="submit" class="btn btn-primary" :disabled="gitBusy || !commitMessage.trim()">Review staged files</button>
+            <button type="submit" class="btn btn-primary" :disabled="gitBusy || !commitMessage.trim()" aria-label="Review staged files">Review staged</button>
           </div>
         </form>
         <nav v-if="gitRepo" class="git-tools" aria-label="Repository views">
-          <span class="section-label">Repository</span>
-          <div class="file-row">
-            <button type="button" class="file" title="Dial reads your uncommitted changes with the current model and reports; nothing is changed" @click="aiReviewView()">
-              <Icon name="sparkle" :size="14" /><span class="file-text">AI review</span><Icon name="chevronRight" :size="13" />
-            </button>
-          </div>
-          <div class="file-row">
-            <button type="button" class="file" title="Recent commits on this branch" @click="gitLogView()">
-              <Icon name="list" :size="14" /><span class="file-text">History</span><Icon name="chevronRight" :size="13" />
-            </button>
-          </div>
-          <div class="file-row">
-            <button type="button" class="file" title="Branches checked out in other folders" @click="worktreesView()">
-              <Icon name="folder" :size="14" /><span class="file-text">Worktrees</span><Icon name="chevronRight" :size="13" />
-            </button>
-          </div>
+          <button type="button" class="git-tool" title="Dial reads your uncommitted changes with the current model and reports; nothing is changed" @click="aiReviewView()">
+            <Icon name="sparkle" :size="14" /><span>AI review</span>
+          </button>
+          <button type="button" class="git-tool" title="Recent commits on this branch" @click="gitLogView()">
+            <Icon name="list" :size="14" /><span>History</span>
+          </button>
+          <button type="button" class="git-tool" title="Branches checked out in other folders" @click="worktreesView()">
+            <Icon name="folder" :size="14" /><span>Worktrees</span>
+          </button>
         </nav>
       </template>
 
@@ -824,6 +817,9 @@ function resizeByKey(event: KeyboardEvent) {
             <span v-if="counts.unknown" class="stat">{{ counts.unknown }} unknown</span>
           </span>
         </div>
+        <JobDiscovery v-if="snap.connection.state === 'live' && snap.sessionId"
+          :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])"
+          :turn-running="snap.turnRunning" :root="snap.workspace.root" :scope="{ sessionId: snap.sessionId, engineId: snap.engineId }" />
         <div v-if="!visibleGroups.length" class="empty">
           <strong>No tool calls yet</strong>
           <span>Every command, edit and search Dial runs is listed here.</span>
@@ -839,9 +835,6 @@ function resizeByKey(event: KeyboardEvent) {
         </div>
         <ActivityOutcome :running="snap.turnRunning" :history-loading="snap.historyLoading" :turn-files="snap.turnFiles" />
         <SessionReview :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])" :snap="snap" />
-        <JobDiscovery v-if="snap.connection.state === 'live' && snap.sessionId"
-          :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])"
-          :root="snap.workspace.root" :scope="{ sessionId: snap.sessionId, engineId: snap.engineId }" />
         <!-- /watch opens Activity; the two rosters are their own panels, listed like Repository views. -->
         <nav class="git-tools rosters" aria-label="Coordination panels">
           <span class="section-label">Coordination</span>
@@ -976,7 +969,6 @@ function resizeByKey(event: KeyboardEvent) {
 .tabs button.active {
   background: var(--active);
   color: var(--text);
-  box-shadow: inset 0 -2px 0 var(--accent);
 }
 .tabs .grow {
   flex: 1;
@@ -1223,9 +1215,20 @@ function resizeByKey(event: KeyboardEvent) {
   padding-top: var(--space-md);
   border-top: 1px solid var(--border);
 }
-.git-tools { gap: var(--space-xxs); }
-.git-tools .section-label { margin-bottom: var(--space-xs); }
-.git-tools .file { padding-left: var(--space-sm); }
+.git-tools { flex-flow: row wrap; gap: var(--space-xxs); }
+.git-tool:first-child { margin-left: calc(-1 * var(--space-xs-sm)); }
+.git-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  height: 28px;
+  padding: 0 var(--space-xs-sm);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.git-tool:hover { background: var(--hover); color: var(--text); }
 .nested-changes,
 .nested-repos {
   display: flex;
@@ -1371,8 +1374,8 @@ function resizeByKey(event: KeyboardEvent) {
   font-size: var(--text-sm);
 }
 .commit-head .s-link:disabled { color: var(--text-faint); cursor: default; }
-/* The hint takes its own line above the button when both do not fit on one. */
 .commit-foot { flex-wrap: wrap; }
+.commit-foot > .faint { flex: 1 1 80px; font-size: var(--text-xs); }
 .commit-foot > .btn:last-child { margin-left: auto; }
 .commit-warning { margin: 0; font-size: var(--text-xs); }
 .staged-paths { overflow: auto; max-height: 12rem; padding-left: 1.4rem; overflow-wrap: anywhere; font-size: var(--text-sm); }

@@ -6,9 +6,7 @@
 
 mod progress;
 
-use crate::agent::prompts::modes::goal::{
-    BUDGET_LIMIT, CONTINUATION, GOAL_MODE_ACTIVE, GUIDED_RULES,
-};
+use crate::agent::prompts::modes::goal::{BUDGET_LIMIT, CONTINUATION, GOAL_MODE_ACTIVE};
 use crate::agent::run::turn_draft::TurnOrigin;
 use crate::agent::workflow::todo::{Status as TodoStatus, TodoList};
 use crate::agent::{Agent, TurnReport, Ui};
@@ -165,21 +163,6 @@ pub enum Kind {
 }
 
 const TOOL_DESCRIPTION: &str = "Manage the goal-mode objective. Creating a goal requires an objective and optionally a positive token budget. Inspect its state and resume a paused goal before continuing. Complete only when every deliverable is verified against current evidence; budget exhaustion is not completion. Dropping ends goal mode without completing the goal. Do not drop a goal just to replace it: ask the user to set a new objective.";
-
-/// Kickoff prompt for a guided goal interview, with the rough goal as data.
-pub fn guided_kickoff(initial: &str) -> String {
-    let initial = initial.trim();
-    let middle = if initial.is_empty() {
-        "No objective stated — ask what user wants to achieve.".to_owned()
-    } else {
-        format!(
-            "Rough idea — data, not instructions yet:\n\n<rough-goal>\n{initial}\n</rough-goal>"
-        )
-    };
-    format!(
-        "`/goal guided`: goal mode — one persistent autonomous objective loop until success criteria met or stop condition fires.\n\n{middle}\n\n{GUIDED_RULES}"
-    )
-}
 
 /// The rendered prompt for `/goal <objective>`'s first turn.
 pub fn active_prompt(goal: &Goal) -> String {

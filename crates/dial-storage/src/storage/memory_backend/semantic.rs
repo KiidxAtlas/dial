@@ -240,10 +240,14 @@ impl HttpEmbedder {
                 .map(|((_, value), _)| value.to_owned()),
         );
         let body = request_body(self.wire, &self.model, inputs);
-        let mut request =
-            crate::llm::agent_with(timeout_secs, !is_local_url(&self.url), cancel, None)
-                .post(&self.url)
-                .header("Content-Type", "application/json");
+        let mut request = crate::llm::agent_with(
+            timeout_secs,
+            !crate::llm::is_loopback_url(&self.url),
+            cancel,
+            None,
+        )
+        .post(&self.url)
+        .header("Content-Type", "application/json");
         for (name, value) in resolved.pairs() {
             request = request.header(name, value);
         }
@@ -377,19 +381,6 @@ impl Embedder for HttpEmbedder {
 fn whole_seconds_left(deadline: Instant) -> u64 {
     let left = deadline.saturating_duration_since(Instant::now());
     (left.as_secs() + u64::from(left.subsec_nanos() > 0)).max(1)
-}
-
-fn is_local_url(url: &str) -> bool {
-    url::Url::parse(url)
-        .ok()
-        .and_then(|parsed| parsed.host_str().map(str::to_owned))
-        .is_some_and(|host| {
-            let bare = host.trim_start_matches('[').trim_end_matches(']');
-            bare == "localhost"
-                || bare
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        })
 }
 
 /// Gemini model ids are path segments; accept the bare id, with an optional `models/` prefix.
@@ -707,6 +698,7 @@ fn build_embedder(
             return Ok(Some(Box::new(local_embedding::LocalEmbedder::new(
                 model,
                 python,
+                user_dir.to_path_buf(),
                 config.embedding_timeout_secs,
             ))));
         }
@@ -771,7 +763,7 @@ pub fn shared_embedder(config: &crate::config::types::Config) -> Result<Option<S
                 route.allow_insecure,
                 &route.model,
             )?;
-            (is_local_url(&url), route.base_url)
+            (crate::llm::is_loopback_url(&url), route.base_url)
         }
     };
     Ok(Some(SharedEmbedder {
@@ -1260,11 +1252,6 @@ fn split_word(input: &str) -> (&str, &str) {
     }
 }
 
-/// Truncates on a character boundary so the stored turn never exceeds `max` characters.
-fn bounded(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
-}
-
 fn fact_json(fact: &Fact, bank: &str) -> Value {
     let fact_ref = FactRef {
         global: bank == USER_BANK,
@@ -1387,8 +1374,8 @@ impl Driver for Semantic {
                 continue;
             }
             turns.push((
-                bounded(&prompt, MAX_TURN_CHARS),
-                bounded(&answer, MAX_TURN_CHARS),
+                dial_core::text::take_chars(&prompt, MAX_TURN_CHARS).to_owned(),
+                dial_core::text::take_chars(&answer, MAX_TURN_CHARS).to_owned(),
             ));
         }
         let skip = turns.len().saturating_sub(MAX_BACKLOG_TURNS);

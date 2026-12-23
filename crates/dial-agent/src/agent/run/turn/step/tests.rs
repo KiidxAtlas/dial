@@ -448,11 +448,11 @@ fn prepare(
         .prepare_step_request(
             &mut StepContext {
                 turn,
-                engine: &mut engine,
                 backend,
                 schemas: &mut schemas,
                 ui: &mut ui,
             },
+            &mut engine,
             step,
         )
         .unwrap();
@@ -520,7 +520,7 @@ fn worker_progress_accompanies_the_next_admitted_request_once() {
             .unwrap();
         agent.live_tasks.bind(agent.session.runtime());
         let team = agent.live_tasks.team();
-        team.enlist("task-1", "scout", Box::new(|| {})).unwrap();
+        team.enlist("task-1", "scout").unwrap();
         for n in 0..5 {
             live_tasks::route(
                 team,
@@ -536,7 +536,7 @@ fn worker_progress_accompanies_the_next_admitted_request_once() {
         )
         .unwrap();
         agent.pump_subagents(&mut NullUi);
-        assert!(agent.background_notices.is_empty());
+        assert!(agent.background.notices.is_empty());
 
         let count = |prepared: PreparedRequest| {
             prepared
@@ -726,7 +726,7 @@ fn local_repair_brief_survives_preemption_and_discard_but_not_a_kept_reply() {
             id: "score-run".into(),
             name: "bash".into(),
             malformed_arguments: false,
-            arguments: json!({"command":"cargo test score"}),
+            arguments: json!({"command":"cargo test score","check":true}),
         };
         let output = ToolOutput::err("AssertionError: expected 5, got 4").with_process(
             crate::runtime::execution::ProcessOutcome {

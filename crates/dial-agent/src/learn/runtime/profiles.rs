@@ -1,8 +1,8 @@
 //! Task-specific selection between the current accepted version and its known-good parent.
 //! Routes are scoped to the active version; admission or rollback invalidates old routes.
 use super::{
+    measure::{Attempt, Metrics},
     task_policy::Kind,
-    workflow::{Attempt, Metrics},
 };
 use crate::{config::types::Version, storage::store::Store};
 use anyhow::Result;
@@ -71,7 +71,7 @@ pub fn measure(
             && p.baseline_passed == p.samples
             && p.candidate_passed == p.samples
             && p.parent_wins >= 6
-            && super::gate::sign_test_p(p.parent_wins, p.candidate_wins) <= 0.01
+            && super::measure::sign_test_p(p.parent_wins, p.candidate_wins) <= 0.01
             && p.baseline.tool_errors <= p.candidate.tool_errors
             && p.baseline.tool_calls < p.candidate.tool_calls;
     }
@@ -109,7 +109,7 @@ pub fn select(store: &Store, active: Version, prompt: &str) -> Result<Version> {
     if parent.status != "known_good" {
         return Ok(active);
     }
-    super::improve::verify_adapter(store, &parent)?;
+    super::adapter::verify_adapter(store, &parent)?;
     Ok(parent)
 }
 

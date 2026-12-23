@@ -10,18 +10,27 @@ use std::{
 
 pub(super) struct RetryState {
     pub profile: Option<llm::profiles::ModelProfile>,
+    pub auto_strict: bool,
     pub reasoning_stripped: bool,
-    pub oauth_retry: OAuthRetry,
+    oauth_retry: OAuthRetry,
     pub active_account: Option<String>,
-    pub tried_accounts: BTreeSet<String>,
+    tried_accounts: BTreeSet<String>,
     /// The ChatGPT sign-in was renewed once for this request after a plan or credential refusal.
-    pub chatgpt_renewed: bool,
+    chatgpt_renewed: bool,
     /// An explicit retry-now skips the shared deadline only for this request's next dispatch.
     pub skip_cooldown_for: Option<llm::retry::CooldownRoute>,
-    pub last_failure: Option<llm::errors::ErrorClass>,
+    last_failure: Option<llm::errors::ErrorClass>,
+    /// Start of the elapsed-time budget: first dispatch until an attempt fails, then that first
+    /// failure. Time spent streaming a reply that later drops is not retry time.
+    budget_started: Instant,
 }
 
 impl RetryState {
+    /// Time charged against `retry.max_elapsed_secs` so far.
+    pub(super) fn budget_elapsed(&self) -> std::time::Duration {
+        self.budget_started.elapsed()
+    }
+
     pub(super) fn elapsed_exhausted(&self) -> anyhow::Error {
         llm::errors::Classified::new(
             self.last_failure
@@ -42,12 +51,11 @@ pub(super) struct FailedAttempt<'a> {
     pub route: llm::retry::CooldownRoute,
     pub retry_policy: &'a llm::retry::Policy,
     pub attempt_started: Instant,
-    pub request_started: Instant,
     pub interrupt: &'a Arc<AtomicBool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum OAuthRetry {
+enum OAuthRetry {
     NotRequested,
     Pending,
     Refreshed,
@@ -85,7 +93,68 @@ enum AccountFailover {
     Rebound,
 }
 
+#[derive(Default)]
+pub(super) struct SubscriptionAccess {
+    pub account: Option<String>,
+    token: Option<llm::auth::SecretToken>,
+}
+
+impl SubscriptionAccess {
+    pub(super) fn token(&self) -> Option<&str> {
+        self.token.as_ref().map(llm::auth::SecretToken::as_str)
+    }
+}
+
 impl Backend {
+    pub(super) fn subscription_access(
+        &self,
+        interrupt: &Arc<AtomicBool>,
+    ) -> Result<SubscriptionAccess> {
+        let (account, token) = match &self.kind {
+            ProviderKind::ChatGpt { user_dir, .. } => {
+                let (account, token) = llm::chatgpt::scoped_account_access(
+                    user_dir,
+                    self.account_id()
+                        .context("ChatGPT backend has no pinned account")?,
+                    Arc::clone(interrupt),
+                )?;
+                (Some(account), token)
+            }
+            ProviderKind::AnthropicSubscription { user_dir, .. } => (
+                None,
+                llm::anthropic_oauth::access_token(user_dir, Arc::clone(interrupt))?,
+            ),
+            _ => return Ok(SubscriptionAccess::default()),
+        };
+        Ok(SubscriptionAccess {
+            account,
+            token: Some(token),
+        })
+    }
+
+    pub(super) fn retry_policy(&self) -> llm::retry::Policy {
+        let config = self
+            .retry_override
+            .as_ref()
+            .or_else(|| self.steering_config.as_ref().map(|config| &config.retry));
+        llm::retry::Policy::new(config.unwrap_or(&Default::default()), self.retry_backoff)
+    }
+
+    pub(super) fn retry_state(&self, profile: Option<llm::profiles::ModelProfile>) -> RetryState {
+        RetryState {
+            profile,
+            auto_strict: false,
+            reasoning_stripped: false,
+            oauth_retry: OAuthRetry::NotRequested,
+            active_account: self.account_id.clone(),
+            tried_accounts: self.account_id.iter().cloned().collect(),
+            chatgpt_renewed: false,
+            skip_cooldown_for: None,
+            last_failure: None,
+            budget_started: Instant::now(),
+        }
+    }
+
     pub(super) fn prepare_remote_auth<'a>(
         &mut self,
         state: &mut RetryState,
@@ -181,11 +250,12 @@ impl Backend {
             route,
             retry_policy,
             attempt_started,
-            request_started,
             interrupt,
         } = failure;
         let class = llm::errors::classify(&error);
-        state.last_failure = Some(class.clone());
+        if state.last_failure.replace(class.clone()).is_none() {
+            state.budget_started = Instant::now();
+        }
         let hinted = error
             .downcast_ref::<llm::HttpError>()
             .and_then(|http| http.retry_after);
@@ -193,12 +263,41 @@ impl Backend {
             route.record(delay);
         }
         if retry_policy
-            .remaining(request_started.elapsed())
+            .remaining(state.budget_elapsed())
             .is_some_and(|left| left.is_zero())
         {
             return Err(error.context(
                 "provider retry elapsed-time budget exhausted; the request was not replayed",
             ));
+        }
+        if state.auto_strict
+            && attempt < retry_policy.attempts(&class)
+            && error.downcast_ref::<llm::HttpError>().is_some_and(|http| {
+                if !matches!(http.status, 400 | 422) {
+                    return false;
+                }
+                let message = http.excerpt.to_ascii_lowercase();
+                message
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|word| word == "strict")
+                    && [
+                        "unsupported",
+                        "not supported",
+                        "unknown field",
+                        "not permitted",
+                        "unrecognized",
+                        "does not support",
+                    ]
+                    .iter()
+                    .any(|reason| message.contains(reason))
+            })
+            && let Some(profile) = state.profile.as_mut()
+        {
+            profile.capabilities.strict_tools = false;
+            state.auto_strict = false;
+            self.local_strict_rejected = true;
+            on_notice("Local server rejected strict tools; retrying with native tools");
+            return Ok(());
         }
         if !state.reasoning_stripped
             && attempt < retry_policy.attempts(&class)
@@ -394,7 +493,7 @@ impl Backend {
         };
         // Waiting out this budget cannot produce a useful retry or help a ready fallback.
         if retry_policy
-            .remaining(request_started.elapsed())
+            .remaining(state.budget_elapsed())
             .is_some_and(|left| delay >= left)
         {
             return Err(error.context(
@@ -428,14 +527,14 @@ impl Backend {
             return Err(llm::Interrupted.into());
         }
         let bounded_wait = retry_policy
-            .remaining(request_started.elapsed())
+            .remaining(state.budget_elapsed())
             .map_or(delay, |left| delay.min(left));
         pending.wait(bounded_wait, interrupt)?;
         if pending.requested() {
             state.skip_cooldown_for = Some(route);
         }
         if retry_policy
-            .remaining(request_started.elapsed())
+            .remaining(state.budget_elapsed())
             .is_some_and(|left| left.is_zero())
         {
             return Err(error.context(

@@ -553,21 +553,30 @@ impl Ledger {
     /// declared-check receipt; conventional runner names alone can inform diagnostics but cannot
     /// satisfy unattended verification.
     pub fn current_focused_behavior_pass(&self, revision: Revision) -> bool {
-        self.current_focused_behavior_matching(revision, |_| true)
-    }
-
-    pub fn current_focused_behavior_matching(
-        &self,
-        revision: Revision,
-        matches: impl Fn(&str) -> bool,
-    ) -> bool {
-        self.latest.iter().any(|(command, o)| {
+        self.latest.values().any(|o| {
             o.call_id.starts_with(FOCUSED_CHECK_CALL)
                 && !o.syntax_only()
                 && o.current(revision)
                 && o.status == CheckStatus::Passed
-                && matches(command)
         })
+    }
+    /// Commands the model attached to its own edits (`acceptance`) that pass at `revision`. When
+    /// these are the only focused passes, nothing the project wrote has judged the result.
+    pub fn only_acceptance_passes(&self, revision: Revision) -> Option<Vec<&str>> {
+        self.latest
+            .iter()
+            .filter(|(_, o)| {
+                o.call_id.starts_with(FOCUSED_CHECK_CALL)
+                    && !o.syntax_only()
+                    && o.current(revision)
+                    && o.status == CheckStatus::Passed
+            })
+            .map(|(command, o)| {
+                o.call_id[FOCUSED_CHECK_CALL.len()..]
+                    .starts_with(super::verify_tool::ACCEPTANCE_PREFIX)
+                    .then_some(command.as_str())
+            })
+            .collect()
     }
     pub fn snapshot(&self, revision: Revision) -> serde_json::Value {
         let current: Vec<_> = self

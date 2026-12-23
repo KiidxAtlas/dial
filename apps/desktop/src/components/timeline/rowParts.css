@@ -8,56 +8,49 @@
   flex-direction: column;
   align-items: flex-end;
   max-width: min(88%, 62ch);
+  min-width: 0;
 }
 .bubble {
   max-width: 100%;
-  padding: var(--space-sm) var(--space-md);
-  border-radius: 13px 13px 4px 13px;
-  background: var(--user-bubble);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent);
-  font-size: var(--reading-size, 15px);
+  padding: 10px 16px;
+  border-radius: 18px 18px 5px 18px;
+  background: color-mix(in srgb, var(--user-bubble) 91%, var(--accent));
+  font-size: var(--reading-size, 16px);
+  line-height: 1.5;
   user-select: text;
   -webkit-user-select: text;
   cursor: text;
 }
-.speaker {
+.speaker, .id-mark {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--space-xs-sm);
   margin-bottom: var(--space-xs);
-  color: var(--text);
-  font: 600 13px / 1.4 var(--font-ui);
+  color: var(--text-muted);
+  font: 600 12px / 1.5 var(--font-ui);
+  overflow-wrap: anywhere;
 }
 .user-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: var(--reading-size, 15px);
+  font-size: var(--reading-size, 16px);
   line-height: 1.5;
 }
-/* Old actions surface on hover or keyboard focus; keep the latest and touch controls visible. */
+/* Reserve the action strip so revealing it never shifts text or the scroll anchor. */
 .actions {
   display: flex;
   gap: var(--space-xxs);
   margin-top: var(--space-xs);
-  opacity: 0;
   transition: opacity var(--dur-fast) var(--ease);
 }
-/* A note between tool calls keeps its actions out of sight until it is pointed at or tabbed
-   into; a turn's answer shows where they are. The row keeps their room (the next row closes
-   up to it), so nothing moves when they appear. */
-.actions.mid {
-  margin-top: 0;
-  opacity: 0;
+@media (hover: hover) and (pointer: fine) {
+  .actions { opacity: 0; }
+  .row:hover .actions, .row:focus-within .actions,
+  .actions.reading { opacity: 1; }
 }
-@media (hover: none), (any-pointer: coarse) {
-  .actions, .actions.mid { opacity: 1; }
+@media (any-pointer: coarse) {
+  .actions { opacity: 1; }
   .actions .act { min-width: 32px; min-height: 32px; }
-}
-.row:hover .actions,
-.row:focus-within .actions,
-.actions:focus-within,
-.actions.shown {
-  opacity: 1;
 }
 .act {
   display: grid;
@@ -70,12 +63,6 @@
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
 }
-@media (hover: hover) and (pointer: fine) {
-  .row:not(:hover, :focus-within) .actions.shown .secondary { opacity: 0; }
-}
-@media (any-pointer: coarse) {
-  .row:not(:hover, :focus-within) .actions.shown .secondary { opacity: 1; }
-}
 .act:hover, .act:focus-visible {
   background: var(--hover);
   color: var(--accent);
@@ -83,20 +70,7 @@
 .act.off {
   opacity: 0.45;
 }
-/* An Identity's answer: its name above, the resources it drew on below. */
-.id-mark {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs-sm);
-  margin-bottom: var(--space-xs-sm);
-  font-family: var(--font-label);
-  font-size: 11.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-}
-.id-mark:hover { color: var(--text); }
+.id-mark:hover, .id-mark:focus-visible { color: var(--text); }
 .id-mark .glyph { font-size: 13px; color: color-mix(in srgb, var(--id-accent), var(--ink) var(--glyph-shade)); letter-spacing: 0; }
 @media (prefers-reduced-motion: reduce) {
   .actions { transition: none; }

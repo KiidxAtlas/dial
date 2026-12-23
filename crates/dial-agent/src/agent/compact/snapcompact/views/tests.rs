@@ -204,20 +204,6 @@ fn projection_is_idempotent_and_leaves_untagged_messages_alone() {
 }
 
 #[test]
-fn projecting_a_copy_never_mutates_the_original_history() {
-    let original = vec![
-        tagged_tool("c1", "one", layer_args("L1")),
-        tagged_tool("c2", "two", layer_args("L2")),
-        tagged_tool("c3", "three", layer_args("L3")),
-    ];
-    let mut copy = original.clone();
-    project(&mut copy);
-    assert!(is_retired(&copy[0]));
-    assert_eq!(original[0]["content"], "one");
-    assert!(!is_retired(&original[0]));
-}
-
-#[test]
 fn legacy_overlay_guidance_changes_only_in_the_request_copy() {
     let mut original = layered_history();
     let overlay = original

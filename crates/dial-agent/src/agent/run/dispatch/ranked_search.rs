@@ -51,7 +51,7 @@ impl Agent<'_> {
         }
         let memory = sources
             .project_memory()
-            .then(|| self.ranked_project_memory(call, sources, provenance, memory_offered));
+            .then(|| self.ranked_project_memory(call, sources, provenance, memory_offered, ui));
         if self.interrupt.load(std::sync::atomic::Ordering::SeqCst) {
             return crate::agent::interrupted_tool();
         }
@@ -100,6 +100,7 @@ impl Agent<'_> {
         sources: RankedSources,
         provenance: CallProvenance,
         memory_offered: bool,
+        ui: &mut dyn Ui,
     ) -> SourceResult {
         if !memory_offered
             || !self.tool_eligible("memory")
@@ -134,6 +135,22 @@ impl Agent<'_> {
             return Err(Failure::refused(
                 "project memory requires an explicit call under current hook policy",
             ));
+        }
+        // A worker holds no rules of its own: its owner's rules decide about the extra source.
+        if let Some(crate::agent::ui::surface::Owner(owner)) = ui.owner() {
+            for permission in [&recall, &search] {
+                owner
+                    .authorize_from(
+                        permission,
+                        "Read saved facts from the current project only",
+                        (false, self.workspace.shell_policy()),
+                        CallProvenance::AuxiliaryRead,
+                        &self.interrupt,
+                    )
+                    .map_err(|_| {
+                        Failure::refused("project memory is denied or requires separate approval")
+                    })?;
+            }
         }
         let result = self.search_project_memory(&search.arguments);
         result.data.ok_or_else(|| Failure::failed(result.text))

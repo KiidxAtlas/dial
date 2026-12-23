@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::NullUi;
+use crate::agent::prompts::modes::goal::GUIDED_RULES;
 use crate::config::types::{Config, Version};
 use crate::llm::fake::{self, Script};
 use crate::llm::provider::{Backend, ProviderKind};
@@ -206,7 +207,7 @@ fn accepted_finish_skips_live_advice_but_keeps_completion_review() {
         }
         // Spare malformed coach replies let a redundant live review run and fail visibly instead
         // of waiting on a closed server. Unused scripts are never awaited by this test.
-        let server = fake::serve(vec![
+        let server = fake::serve_chat_with_optional_probes(vec![
             sse_tool_call("finish", args),
             sse_reply("not JSON"),
             sse_reply("not JSON"),

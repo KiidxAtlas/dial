@@ -37,7 +37,7 @@ pub(crate) struct Io<'a> {
     pub name: &'a str,
     /// Shell working directory; relative paths resolve against it.
     pub cwd: &'a Path,
-    /// Exported shell variables, for commands that spawn programs.
+    /// Exported shell variables, only populated for [`Runner::WithEnv`].
     pub env: &'a [(String, String)],
     /// One-line usage, printed for `--help` and usage errors.
     pub synopsis: &'a str,
@@ -46,9 +46,6 @@ pub(crate) struct Io<'a> {
     pub stderr: &'a mut (dyn Write + Send),
     /// Set by [`Io::decline`]: why the arguments are outside this command's supported subset.
     pub declined: Option<String>,
-    /// True when executing inside the main Dial process (`shell.backend = "inprocess"`).
-    /// Used on Unix to avoid opening/closing files that may hold process-wide POSIX `fcntl` locks.
-    pub in_process: bool,
 }
 
 /// Normalizes MSYS (`/c`, `/c/foo`) and WSL (`/mnt/c`, `/mnt/c/foo`) drive-letter paths to
@@ -84,25 +81,6 @@ fn parse_drive_prefix(s: &str) -> Option<(char, &str)> {
     }
 }
 
-/// Whether `path` looks like a SQLite database, WAL/SHM/journal sidecar, or `.lock` file that
-/// may carry a POSIX advisory `fcntl` lock held by this process. Closing any descriptor to such a
-/// file from inside the same Unix process drops the advisory lock across all descriptors.
-pub(crate) fn is_posix_lock_sensitive(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    let lower = name.to_ascii_lowercase();
-    let stem = lower
-        .strip_suffix("-wal")
-        .or_else(|| lower.strip_suffix("-shm"))
-        .or_else(|| lower.strip_suffix("-journal"))
-        .unwrap_or(&lower);
-    stem.ends_with(".sqlite")
-        || stem.ends_with(".sqlite3")
-        || stem.ends_with(".db")
-        || lower.ends_with(".lock")
-}
-
 impl Io<'_> {
     /// Resolves an argument against the shell working directory. On Windows, MSYS (`/c/foo`) and
     /// WSL (`/mnt/c/foo`) drive prefixes are normalized to `C:/foo` first.
@@ -116,17 +94,6 @@ impl Io<'_> {
             path.to_path_buf()
         } else {
             self.cwd.join(path)
-        }
-    }
-
-    /// Declines opening `path` inside the Dial process on Unix when it may hold a POSIX `fcntl`
-    /// advisory lock, so the dispatcher delegates to a child `PATH` process with its own fd table.
-    pub(crate) fn guard_inprocess_lock_file(&mut self, path: &Path) -> bool {
-        if self.in_process && cfg!(unix) && is_posix_lock_sensitive(path) {
-            self.decline("file may hold in-process POSIX advisory locks");
-            true
-        } else {
-            false
         }
     }
 
@@ -166,6 +133,8 @@ pub(crate) type RunFn = fn(&mut Io<'_>, &[String]) -> i32;
 pub(crate) enum Runner {
     /// Runs to completion over [`Io`] without starting other commands.
     Sync(RunFn),
+    /// A synchronous command that reads exported shell variables.
+    WithEnv(RunFn),
     /// `xargs`: starts commands through the shell engine.
     Xargs,
     /// `find`: with `-exec`, starts commands through the shell engine.
@@ -244,7 +213,7 @@ pub(crate) const UTILS: &[Util] = &[
     Util {
         name: "mktemp",
         synopsis: "mktemp [-d] [-p DIR] [TEMPLATE]",
-        run: Runner::Sync(system::mktemp),
+        run: Runner::WithEnv(system::mktemp),
     },
     Util {
         name: "mv",
@@ -310,7 +279,7 @@ pub(crate) const UTILS: &[Util] = &[
     Util {
         name: "env",
         synopsis: "env",
-        run: Runner::Sync(text::env),
+        run: Runner::WithEnv(text::env),
     },
     Util {
         name: "grep",
@@ -340,7 +309,7 @@ pub(crate) const UTILS: &[Util] = &[
     Util {
         name: "which",
         synopsis: "which [-a] NAME...",
-        run: Runner::Sync(system::which),
+        run: Runner::WithEnv(system::which),
     },
     Util {
         name: "wait",
@@ -357,32 +326,13 @@ pub(crate) const UTILS: &[Util] = &[
 /// Registrations for every command, keyed by name, for `ShellBuilder::builtins`.
 pub(crate) fn registrations()
 -> std::collections::HashMap<String, Registration<DefaultShellExtensions>> {
-    registrations_for(false)
-}
-
-/// Registrations for the in-process shell (`shell.backend = "inprocess"`), enabling the Unix
-/// POSIX advisory-lock guard so builtins never close descriptors to lock-sensitive files inside
-/// the Dial process.
-pub(crate) fn registrations_in_process()
--> std::collections::HashMap<String, Registration<DefaultShellExtensions>> {
-    registrations_for(true)
-}
-
-fn registrations_for(
-    in_process: bool,
-) -> std::collections::HashMap<String, Registration<DefaultShellExtensions>> {
-    let execute_func = if in_process {
-        execute::<true>
-    } else {
-        execute::<false>
-    };
     UTILS
         .iter()
         .map(|util| {
             (
                 util.name.to_owned(),
                 Registration {
-                    execute_func,
+                    execute_func: execute,
                     content_func: content,
                     disabled: false,
                     special_builtin: false,
@@ -397,7 +347,7 @@ fn util_named(name: &str) -> Option<&'static Util> {
     UTILS.iter().find(|util| util.name == name)
 }
 
-fn execute<const IN_PROCESS: bool>(
+fn execute(
     mut context: ExecutionContext<'_>,
     args: Vec<CommandArg>,
 ) -> BoxFuture<'_, Result<ExecutionResult, Error>> {
@@ -408,17 +358,23 @@ fn execute<const IN_PROCESS: bool>(
         // Brush passes the command name as args[0].
         let argv: Vec<String> = args.iter().skip(1).map(ToString::to_string).collect();
         let cwd = context.shell.working_dir().to_path_buf();
-        let env: Vec<(String, String)> = context
-            .shell
-            .env()
-            .iter_exported()
-            .map(|(name, var)| {
-                (
-                    name.clone(),
-                    var.value().to_cow_str(context.shell).into_owned(),
-                )
-            })
-            .collect();
+        // Most utilities need no environment. Commands that spawn through brush already
+        // use its live execution context, not this snapshot.
+        let env: Vec<_> = if matches!(util.run, Runner::WithEnv(_)) {
+            context
+                .shell
+                .env()
+                .iter_exported()
+                .map(|(name, var)| {
+                    (
+                        name.clone(),
+                        var.value().to_cow_str(context.shell).into_owned(),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut stdin = context.stdin();
         let mut stdout = context.stdout();
         let mut stderr = context.stderr();
@@ -431,14 +387,13 @@ fn execute<const IN_PROCESS: bool>(
             stdout: &mut stdout,
             stderr: &mut stderr,
             declined: None,
-            in_process: IN_PROCESS,
         };
         let code = if argv.first().map(String::as_str) == Some("--help") {
             let _ = writeln!(io.stdout, "usage: {}", util.synopsis);
             0
         } else {
             match util.run {
-                Runner::Sync(run) => run(&mut io, &argv),
+                Runner::Sync(run) | Runner::WithEnv(run) => run(&mut io, &argv),
                 Runner::Xargs => commands::xargs(&mut io, &mut context, &argv).await,
                 Runner::Find => commands::find(&mut io, &mut context, &argv).await,
                 Runner::Wait => wait::wait(&mut io, &mut context, &argv).await,

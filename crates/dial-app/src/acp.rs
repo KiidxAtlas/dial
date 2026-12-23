@@ -191,14 +191,17 @@ fn plan_entry(task: &Value) -> Value {
     entry
 }
 fn tool_kind(name: &str) -> &'static str {
+    use crate::tools::surface::families::{is_file_edit, is_file_search};
     match name {
         "read" => "read",
-        "edit" | "write" => "edit",
+        "revert_edit" => "edit",
         "bash" | "eval" => "execute",
-        "grep" | "glob" | "find" => "search",
+        "ast_search" => "search",
         "web_search" | "web_fetch" => "fetch",
         "todo" => "think",
         "exit_plan" => "switch_mode",
+        name if is_file_edit(name) => "edit",
+        name if is_file_search(name) => "search",
         _ => "other",
     }
 }

@@ -18,9 +18,14 @@ impl RemotePath {
     /// One POSIX shell word that expands to this path on the remote side.
     pub fn shell_word(&self) -> String {
         match self {
-            RemotePath::Absolute(path) => sh_quote(path),
+            RemotePath::Absolute(path) => crate::tools::exec::kernel::shell_quote(path),
             RemotePath::Home(rest) if rest.is_empty() => "\"$HOME\"".to_owned(),
-            RemotePath::Home(rest) => format!("\"$HOME\"/{}", sh_quote(rest)),
+            RemotePath::Home(rest) => {
+                format!(
+                    "\"$HOME\"/{}",
+                    crate::tools::exec::kernel::shell_quote(rest)
+                )
+            }
         }
     }
 }
@@ -252,14 +257,6 @@ pub fn percent_decode(input: &str) -> Result<String, String> {
         }
     }
     String::from_utf8(out).map_err(|_| "percent-escapes decode to invalid UTF-8".to_owned())
-}
-
-/// Single-quote `value` for a POSIX shell.
-pub fn sh_quote(value: &str) -> String {
-    if value.is_empty() {
-        return "''".to_owned();
-    }
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 //! the dashboard without reading every result. Only the newest [`MAX_RUNS`] are kept.
 use super::{directory, render, stored};
 use crate::config::types::Config;
-use crate::learn::improve::now;
+use crate::learn::control::now;
 use crate::platform::atomic::{private_dir, write_private};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};

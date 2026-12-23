@@ -486,7 +486,7 @@ impl Agent<'_> {
                 call.arguments.get("dry_run"),
                 None | Some(Value::Null) | Some(Value::Bool(true))
             );
-        if matches!(call.name.as_str(), "write" | "edit" | "ast_edit") && !ast_edit_dry_run {
+        if crate::tools::surface::families::is_file_edit(&call.name) && !ast_edit_dry_run {
             self.assistance.mutated = true;
             self.assistance.checks.clear();
             for (path, hash) in &sources {
@@ -555,12 +555,7 @@ impl Agent<'_> {
             return;
         };
         let reused = self.assistance.reused.clone();
-        let requirements = crate::agent::verify::requirements::snapshot(
-            &self.config.verification,
-            &self.step_checks.evidence,
-            self.step_checks.revision(),
-            &self.step_checks.visual,
-        );
+        let requirements = self.requirement_coverage();
         let verified = !self.assistance.checks.is_empty()
             && requirements["declared"] == requirements["observed"];
         let credit_store = store.clone();

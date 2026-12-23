@@ -50,6 +50,10 @@ watch([() => questionOwner(props.snap), () => props.snap.question?.id, () => pro
 const chatLive = ref<InstanceType<typeof ChatLive> | null>(null);
 const sharing = computed(() => !!chatLive.value?.active);
 const input = ref<HTMLTextAreaElement | null>(null);
+const addButton = ref<HTMLButtonElement | null>(null);
+const identityPicker = ref<InstanceType<typeof IdentityPicker> | null>(null);
+const contextMeter = ref<InstanceType<typeof ContextMeter> | null>(null);
+const privacy = ref<InstanceType<typeof PrivacyIndicator> | null>(null);
 const draft = computed(() => draftFor(props.snap));
 /** Tools the attached video or audio needs that aren't installed. */
 const mediaMissing = computed(() => missingMediaTools(draft.value.attachments.map((a) => a.name), mediaTools.report));
@@ -186,6 +190,15 @@ watch(
   },
 );
 const approval = computed(() => props.snap.approvals[0] ?? null);
+// Respect engine-emitted available_actions when present; fall back on legacy snapshots lacking `operation`.
+const canApproveOnce = computed(() => {
+  const actions = approval.value?.operation?.available_actions;
+  return !actions || actions.includes("approve_once");
+});
+const canDeny = computed(() => {
+  const actions = approval.value?.operation?.available_actions;
+  return !actions || actions.includes("deny");
+});
 /** The built-in command a typed `/name args` will run (shown in the key hint), else `""`. */
 const typedName = computed(() => {
   const text = draft.value.text;
@@ -264,6 +277,11 @@ const canNote = computed(
 /** Enter sends typed text to the running turn as a note. */
 const steering = computed(() => canNote.value && !queuesFirst.value);
 const voiceActive = computed(() => props.snap.voice.phase !== "off");
+const voiceBlocked = computed(() => sharing.value && !chatLive.value?.speech && !voiceActive.value);
+function toggleVoice() {
+  if (voiceActive.value) engine.voiceStop();
+  else engine.voiceStart();
+}
 const wakeStatus = computed(() => {
   const voice = props.snap.voice;
   const state = voice.wakeWord && voice.listening ? (voice.wakeActive ? 'active' : 'standby') : voice.companionWake;
@@ -383,6 +401,31 @@ if (!globalThis.CSS?.supports?.('field-sizing', 'content')) {
   onUnmounted(() => observer?.disconnect());
 }
 
+// Ease only the painted edge. Animating layout would resize the transcript on
+// every frame; scaling the editor itself would also move the caret and Stop.
+const surface = ref<HTMLElement | null>(null);
+let surfaceObserver: ResizeObserver | undefined;
+onMounted(() => {
+  const el = surface.value;
+  if (!el || typeof ResizeObserver === 'undefined' || !el.animate) return;
+  const motion = globalThis.matchMedia?.('(prefers-reduced-motion: no-preference)');
+  let previous: DOMRectReadOnly | undefined;
+  surfaceObserver = new ResizeObserver(([entry]) => {
+    if (!entry) return;
+    const before = previous;
+    previous = entry.contentRect;
+    const { width, height } = previous;
+    if (!motion?.matches || !before || before.width !== width || !height || before.height === height) return;
+    // Bound travel to the prompt's padding, even for a multi-page paste.
+    const offset = Math.max(-10, Math.min(10, before.height - height));
+    el.animate([{ transform: `scaleY(${1 + offset / height})` }, { transform: 'none' }], {
+      duration: 140, easing: 'cubic-bezier(.2,.8,.2,1)',
+    });
+  });
+  surfaceObserver.observe(el);
+});
+onUnmounted(() => surfaceObserver?.disconnect());
+
 function focus() {
   nextTick(() => input.value?.focus());
 }
@@ -472,19 +515,27 @@ async function paste(action: ReturnType<typeof clipboardAction>) {
   if (!unmounted && target === draft.value && target.attachments.length > before) focus();
 }
 
-function attachmentMenu(event: MouseEvent | KeyboardEvent) {
-  if (!mac.value) return;
-  if (event instanceof KeyboardEvent) {
-    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
-    event.preventDefault();
-    event.stopPropagation();
-    (event.currentTarget as HTMLElement).dispatchEvent(new MouseEvent('contextmenu', { cancelable: true }));
-    return;
+/** Everything beyond the prompt, model, approval mode and Send. Controls in use also show in the bar. */
+function addMenu(event: MouseEvent) {
+  const live = props.snap.connection.state === 'live';
+  const spoken = !!props.snap.voice.spokenReplies;
+  const items: MenuItem[] = [{ label: 'Attach files…', icon: 'file', run: chooseFiles }];
+  if (mac.value) items.push({ label: 'Paste files or image', icon: 'copy', run: () => paste({ kind: 'nativeFiles' }) });
+  if (chatLive.value?.canStart && !chatLive.value.open) {
+    items.push({ label: 'Share a screen…', icon: 'monitor', run: () => chatLive.value?.toggle() });
   }
-  openMenu(event, [
-    { label: 'Choose files…', run: chooseFiles },
-    { label: 'Paste files or image from clipboard', run: () => paste({ kind: 'nativeFiles' }) },
-  ], event.currentTarget as HTMLElement);
+  if (live || voiceActive.value) {
+    items.push({ divider: true }, {
+      label: voiceActive.value ? 'End voice mode' : 'Talk to Dial', icon: 'mic', disabled: voiceBlocked.value, run: toggleVoice,
+    }, {
+      label: spoken ? 'Stop reading replies aloud' : 'Read replies aloud', icon: spoken ? 'volumeOff' : 'volume',
+      run: () => engine.voiceMute(props.snap, spoken),
+    });
+  }
+  items.push({ divider: true }, { label: 'Identity…', icon: 'identity', run: () => identityPicker.value?.show() });
+  if (live) items.push({ label: 'Context window…', icon: 'list', run: () => contextMeter.value?.show() });
+  items.push({ label: 'Capture privacy…', icon: 'privacy', run: () => privacy.value?.show() });
+  openMenu(event, items, addButton.value);
 }
 
 /** Only intercept file pastes in the composer or transcript. Text keeps its normal behavior. */
@@ -671,7 +722,9 @@ const card = ref<HTMLElement | null>(null);
 function answer(event: Event, decision: Decision, all = false) {
   const snap = props.snap;
   const current = snapshot.value;
-  if (!approval.value || !sameSessionWorker(current, snap) || (all ? batchPending.value : pendingAnswer.value)) return;
+  // A decision cannot reach an engine that has ended or failed; the card stays visible so the
+  // request is not lost, but nothing is sent until Dial reconnects.
+  if (offline.value || !approval.value || !sameSessionWorker(current, snap) || (all ? batchPending.value : pendingAnswer.value)) return;
   // A detached control must never answer its replacement.
   if (event.currentTarget instanceof Element && !card.value?.contains(event.currentTarget)) return;
   if (current.approvals[0]?.approvalId !== approval.value.approvalId || (all &&
@@ -701,7 +754,7 @@ const scopeTarget = ref<string | null>(null);
 const scopeOpen = computed(() => !!scopeTarget.value && scopeTarget.value === approvalKey.value && !oneTime.value);
 watch([approvalKey, oneTime], () => { scopeTarget.value = null; });
 function toggleScope(event: Event) {
-  if (pendingAnswer.value || oneTime.value || !card.value?.contains(event.currentTarget as Node)) return;
+  if (offline.value || pendingAnswer.value || oneTime.value || !card.value?.contains(event.currentTarget as Node)) return;
   scopeTarget.value = scopeOpen.value ? null : approvalKey.value;
   // Expand above the trigger so a second click cannot grant a persistent permission.
   if (scopeOpen.value) void nextTick(() => scopeOptions.value?.focus());
@@ -779,6 +832,7 @@ onMounted(focus);
           </div>
           <pre v-if="approvalSummary" class="summary">{{ approvalSummary }}</pre>
           <p v-if="approval.preview?.unavailableReason" class="once-note">{{ approval.preview.unavailableReason }}</p>
+          <p v-if="offline" class="once-note" role="status">Dial is not connected, so this request can’t be answered.</p>
           <!-- Only offer batch approval alongside the queue it applies to. -->
           <div v-if="!scopeOpen && snap.approvals.length > 1" class="waiting">
             <p class="waiting-head">{{ snap.approvals.length - 1 }} more waiting</p>
@@ -791,27 +845,27 @@ onMounted(focus);
         </div>
         <div v-if="scopeOpen" ref="scopeOptions" tabindex="-1" class="actions scope-options" role="group" aria-label="Always allow">
           <p v-if="sharedMatch" class="once-note">Allow without asking: {{ sharedMatch }}</p>
-          <button v-if="scopes?.session" class="btn btn-secondary" @click="remember($event, 'always')">
+          <button v-if="scopes?.session" class="btn btn-secondary" :disabled="offline" @click="remember($event, 'always')">
             For this session <small>Not saved</small>
             <span v-if="!sharedMatch">{{ sessionMatch }}</span>
           </button>
-          <button v-if="scopes?.project" class="btn btn-secondary" @click="remember($event, 'project')">
+          <button v-if="scopes?.project" class="btn btn-secondary" :disabled="offline" @click="remember($event, 'project')">
             For this project <small>Saved until revoked</small>
             <span v-if="!sharedMatch">{{ projectMatch }}</span>
           </button>
         </div>
         <div class="actions">
-          <button :disabled="pendingAnswer" class="btn btn-primary" title="Allow this request (Enter while the button has focus)" @click="answer($event, 'allow')">Allow once<kbd class="key" aria-hidden="true">↩</kbd></button>
-          <button class="btn btn-danger deny" :title="`Deny this request (${denyKey})`" :aria-keyshortcuts="mac ? 'Meta+Backspace' : 'Control+Backspace'" :disabled="pendingAnswer" @click="answer($event, 'deny')">Deny<kbd class="key" aria-hidden="true">{{ denyKey }}</kbd></button>
+          <button v-if="canApproveOnce" :disabled="pendingAnswer || offline" class="btn btn-primary" title="Allow this request (Enter while the button has focus)" @click="answer($event, 'allow')">Allow once<kbd class="key" aria-hidden="true">↩</kbd></button>
+          <button v-if="canDeny" class="btn btn-danger deny" :title="`Deny this request (${denyKey})`" :aria-keyshortcuts="mac ? 'Meta+Backspace' : 'Control+Backspace'" :disabled="pendingAnswer || offline" @click="answer($event, 'deny')">Deny<kbd class="key" aria-hidden="true">{{ denyKey }}</kbd></button>
           <div class="alternatives">
-            <button v-if="!scopeOpen && snap.approvals.length > 1" class="btn btn-secondary" :title="`Allow each of the ${snap.approvals.length} waiting requests once`" :key="batchKey" :disabled="batchPending" @click="answer($event, 'allow', true)">
+            <button v-if="!scopeOpen && snap.approvals.length > 1" class="btn btn-secondary" :title="`Allow each of the ${snap.approvals.length} waiting requests once`" :key="batchKey" :disabled="batchPending || offline" @click="answer($event, 'allow', true)">
               Allow all {{ snap.approvals.length }} once
             </button>
             <button
               v-if="!oneTime" ref="scopeToggle"
               class="btn btn-secondary"
               title="Choose how long to remember permission for matching requests"
-              :aria-expanded="scopeOpen" :disabled="pendingAnswer"
+              :aria-expanded="scopeOpen" :disabled="pendingAnswer || offline"
               @click="toggleScope"
             >
               {{ scopeOpen ? "Fewer options" : "Always allow…" }}
@@ -854,6 +908,7 @@ onMounted(focus);
         </div>
       </section>
       <div class="composer" :class="{ dropping, offline }" @click="input?.focus()">
+        <div ref="surface" class="composer-surface" aria-hidden="true"></div>
         <div v-if="dropping" class="drop-hint"><Icon name="file" :size="16" /> Drop files to attach</div>
         <ChatLive ref="chatLive" :snap="snap" :draft-busy="hasContent || !ready" :blocked="!!ui.typeOpen || !!typeIdFor(snap.sessionId) || snap.sessionId === snap.collabSessionId || !!queue.items.length || queue.sending" />
         <div v-if="sharing && draft.text.trimStart().startsWith('/')" class="caption">Stop Live to use slash commands.</div>
@@ -927,19 +982,21 @@ onMounted(focus);
         <div class="bar" @click.stop>
           <div class="setup-group" role="group" aria-label="Attachments and chat settings">
             <button
+              ref="addButton"
+              type="button"
               class="attach"
-              aria-label="Attach files"
-              :title="mac ? `${attachmentHelp} Right-click or press Shift+F10 for clipboard options.` : attachmentHelp"
-              :aria-keyshortcuts="mac ? 'Shift+F10' : undefined"
-              @click="chooseFiles"
-              @contextmenu="attachmentMenu"
-              @keydown="attachmentMenu"
+              aria-label="Add files and more"
+              aria-haspopup="menu"
+              :aria-expanded="!!ui.menu && ui.menu.anchor === addButton"
+              :title="`Add files, voice, screen sharing and more. ${attachmentHelp}`"
+              @click="addMenu"
+              @contextmenu="addMenu"
             >
               <Icon name="plus" :size="17" />
             </button>
             <ModelPicker ref="modelPicker" :snap="snap" />
             <ApprovalMenu ref="approvalMenu" :snap="snap" @modes="modelPicker?.showModes()" />
-            <IdentityPicker :snap="snap" />
+            <IdentityPicker ref="identityPicker" :snap="snap" />
           </div>
           <!-- One short hint in leftover room (the rest is in its tooltip and the ⌘/ sheet); when it doesn't fit it wraps out of sight instead of pushing the send button onto its own row. -->
           <span class="hint-slot">
@@ -949,6 +1006,7 @@ onMounted(focus);
           </span>
           <div class="action-group" role="group" aria-label="Context, capture and sending">
             <ContextMeter
+              ref="contextMeter"
               v-if="snap.context || snap.connection.state === 'live'"
               :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.model?.modelId, snap.model?.provider])"
               :context="snap.context"
@@ -958,11 +1016,7 @@ onMounted(focus);
               :local="snap.model?.local ?? false"
               @compact="engine.compact(snap)"
             />
-            <PrivacyIndicator :snap="snap" />
-            <button v-if="chatLive?.canStart && !chatLive.open" type="button" class="attach live-trigger" aria-label="Live"
-              @click="chatLive?.toggle()" title="Share a screen with Dial">
-              <Icon name="monitor" :size="15" /><span>Live</span>
-            </button>
+            <PrivacyIndicator ref="privacy" :snap="snap" />
             <div v-if="replay?.enabled && !replay.capture_paused" class="replay-control" :class="{ dismissed: replayHintDismissed }"
               @mouseenter="revealReplayHint" @focusin="revealReplayHint">
               <button type="button" class="attach action-label replay" aria-label="Attach screen replay"
@@ -982,21 +1036,21 @@ onMounted(focus);
               </div>
             </div>
             <button
-              v-if="voiceActive || snap.connection.state === 'live'"
-              :disabled="sharing && !chatLive?.speech && !voiceActive"
+              v-if="snap.connection.state === 'live' || voiceActive || wakeStatus"
+              :disabled="voiceBlocked"
               type="button"
-              class="attach action-label mic"
+              class="attach mic"
               :class="{ 'wake-listening': wakeStatus }"
               :aria-description="wakeStatus || undefined"
               aria-label="Voice mode"
               :aria-pressed="voiceActive"
               :title="[wakeStatus, voiceActive ? 'End voice mode' : 'Talk to Dial using the microphone'].filter(Boolean).join(' — ')"
-              @click="voiceActive ? engine.voiceStop() : engine.voiceStart()"
+              @click="toggleVoice"
             >
-              <Icon name="mic" :size="16" /><span>Voice</span>
+              <Icon name="mic" :size="16" />
             </button>
             <button
-              v-if="voiceActive || snap.connection.state === 'live'"
+              v-if="snap.connection.state === 'live' || snap.voice.spokenReplies"
               type="button"
               class="attach speech-toggle"
               aria-label="Speak replies in this chat"
@@ -1104,7 +1158,9 @@ onMounted(focus);
   container: approval / inline-size;
   display: flex;
   flex-direction: column;
-  max-height: min(56vh, max(250px, 100vh - 270px));
+  /* At least 160px, so the decision stays readable; below about 520px of window height (200% zoom
+     of a laptop window) a 250px floor left the conversation a sliver too short to scroll to. */
+  max-height: min(56vh, max(160px, 100vh - 270px));
   overflow-wrap: anywhere;
   border-color: color-mix(in srgb, var(--warning) 45%, var(--border-strong));
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 10%, transparent), 0 8px 28px rgb(0 0 0 / 22%);
@@ -1120,20 +1176,17 @@ onMounted(focus);
   border-bottom-right-radius: 0;
   box-shadow: none;
 }
-.card.approval + .composer,
-.card.question + .composer {
+.card:is(.approval, .question) + .composer { padding-top: var(--space-sm-md); }
+/* Keep the joined edge neutral when focus moves between the card and prompt. */
+.card:is(.approval, .question) + .composer .composer-surface {
+  border-color: var(--border-strong);
   border-top-color: var(--border);
   border-top-left-radius: 0;
   border-top-right-radius: 0;
-  padding-top: var(--space-sm-md);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 8%);
 }
-.card.approval + .composer {
+.card.approval + .composer .composer-surface {
   border-color: color-mix(in srgb, var(--warning) 45%, var(--border-strong));
-  border-top-color: var(--border);
-}
-.card.approval + .composer:focus-within,
-.card.question + .composer:focus-within {
-  border-color: var(--focus-border);
   border-top-color: var(--border);
 }
 .request-details { overflow: auto; min-height: 64px; }
@@ -1236,23 +1289,33 @@ onMounted(focus);
 }
 .composer {
   position: relative;
+  isolation: isolate;
   padding: var(--space-md) var(--space-sm-md) var(--space-sm) var(--space-md-lg);
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-lg);
+  cursor: text;
+  transition: opacity var(--dur-base) var(--ease);
+}
+.composer-surface {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  transform-origin: center bottom;
+  border-radius: inherit;
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  /* Keep the composer distinct without a solid black frame in Light mode. */
   border: 1px solid var(--border-strong);
-  cursor: text;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 6%);
   transition:
     border-color var(--dur-base) var(--ease),
-    opacity var(--dur-base) var(--ease),
     box-shadow var(--dur-base) var(--ease);
 }
-.composer.offline {
-  opacity: 0.6;
-  border-style: dashed;
+@media (prefers-contrast: more) {
+  .composer-surface { background: var(--bg); }
 }
+.composer.offline { opacity: 0.6; }
+.composer.offline .composer-surface { border-style: dashed; }
 .drop-hint {
   position: absolute;
   inset: 0;
@@ -1291,10 +1354,10 @@ onMounted(focus);
   gap: var(--space-xs-sm);
   max-width: min(100%, 220px);
   padding: 3px 4px 3px 8px;
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
-  background: var(--bg);
+  background: var(--hover);
 }
 .thumb > svg { flex: none; color: var(--text-muted); }
 .thumb:has(.preview-thumb) { padding-left: 3px; }
@@ -1323,9 +1386,9 @@ onMounted(focus);
 .media-toggle input { margin: 0; accent-color: var(--accent); }
 .thumb img {
   flex: none;
-  width: 40px;
-  height: 40px;
-  object-fit: contain;
+  width: 44px;
+  height: 34px;
+  object-fit: cover;
   border-radius: var(--radius-sm);
 }
 .remove {
@@ -1334,7 +1397,7 @@ onMounted(focus);
   place-items: center;
   width: 26px;
   height: 26px;
-  border-radius: var(--radius-sm);
+  border-radius: 50%;
   color: var(--text-muted);
 }
 .remove:is(:hover, :focus-visible) {
@@ -1360,12 +1423,23 @@ onMounted(focus);
   opacity: 0.4;
 }
 .replay-control { display: flex; }
+/* Recording states read from the icon and a small live dot, not a glowing slab. */
 .replay-control .replay, .composer .mic.wake-listening {
+  position: relative;
   color: var(--warning);
-  background: color-mix(in srgb, var(--warning) 12%, transparent);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--warning) 30%, transparent);
 }
-.replay-control .replay:hover { background: color-mix(in srgb, var(--warning) 22%, transparent); }
+.replay-control .replay::after, .composer .mic.wake-listening::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--warning);
+  box-shadow: 0 0 0 2px var(--glass, var(--surface));
+}
+.replay-control .replay:hover { background: color-mix(in srgb, var(--warning) 12%, transparent); }
 .replay[aria-disabled="true"] { cursor: default; }
 .replay-hint {
   visibility: hidden;
@@ -1386,33 +1460,28 @@ onMounted(focus);
 .replay-control:not(.dismissed):is(:hover, :focus-within) .replay-hint { visibility: visible; }
 .replay-hint ul { margin: var(--space-xs) 0; padding-inline-start: 1.25em; list-style: disc; }
 .replay-hint span { display: block; color: var(--text-muted); }
-.action-label, .live-trigger { display: flex; justify-content: center; gap: 4px; padding: 0 7px; width: auto; font-size: var(--text-sm); }
-/* Keep all controls in tab order. Drop secondary labels before splitting the bar. */
+.action-label { display: flex; justify-content: center; gap: 4px; padding: 0 7px; width: auto; font-size: var(--text-sm); }
 @container composer-bar (max-width: 900px) {
-  .live-trigger span, .replay span, .action-group:has(.split) .mic span { display: none; }
-  .live-trigger, .replay, .action-group:has(.split) .mic { width: 28px; padding: 0; }
-}
-@container composer-bar (max-width: 640px) {
-  .mic span { display: none; }
-  .mic { width: 28px; padding: 0; }
+  .replay span { display: none; }
+  .replay { width: 28px; padding: 0; }
 }
 .submitting { color: var(--text-muted); font-size: var(--text-sm); }
-.mic, .speech-toggle { background: var(--hover); }
-.mic { border-radius: var(--radius-md) 0 0 var(--radius-md); }
-.speech-toggle { margin-inline-start: calc(-1 * var(--space-xxs)); border-radius: 0 var(--radius-md) var(--radius-md) 0; }
 .mic[aria-pressed="true"], .speech-toggle[aria-pressed="true"] {
   color: var(--accent);
   background: var(--active);
 }
 .slash {
   position: absolute;
-  left: 8px;
-  right: 8px;
+  left: 4px;
+  right: 4px;
   bottom: calc(100% + var(--pop-gap));
   z-index: 20;
   padding: var(--space-xs-sm);
-  border-radius: var(--radius-md);
-  background: var(--raised);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--raised) 92%, transparent);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
   box-shadow: var(--shadow-pop);
 }
 .slash-head {
@@ -1464,7 +1533,7 @@ onMounted(focus);
   color: var(--text-faint);
   white-space: nowrap;
 }
-.turn-state { margin-left: auto; font-size: var(--text-sm); }
+.turn-state { display: flex; margin-left: auto; font-size: var(--text-sm); }
 .turn-state [role="status"] {
   position: absolute;
   width: 1px;
@@ -1473,26 +1542,35 @@ onMounted(focus);
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.composer:focus-within .keyhint, .keyhint.always { display: inline-flex; }
-.slash, .queue { max-height: 30vh; overflow-y: auto; }
+.composer:has(textarea:focus) .keyhint, .keyhint.always { display: inline-flex; }
+.slash {
+  max-height: min(352px, 44vh);
+  overflow-y: auto;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent 100%);
+  padding-bottom: 14px;
+}
+.queue { max-height: 30vh; overflow-y: auto; }
 .queue-recovery { margin: 3px 0 6px; }
 .queue-row { display: flex; align-items: center; gap: var(--space-xs-sm); }
 .queue-row span { flex: 1; }
 .slash-row {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-md);
   width: 100%;
-  padding: 7px 10px;
-  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
   text-align: left;
+  transition: background var(--dur-fast) var(--ease);
 }
 .slash-row.active,
 .slash-row:hover {
-  background: var(--hover);
+  background: var(--active);
 }
 .slash-row .mono {
-  color: var(--text);
+  color: var(--text-strong);
+  font-weight: 500;
 }
 .slash-detail {
   flex: 1;
@@ -1524,11 +1602,12 @@ onMounted(focus);
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
-.composer:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 58%, var(--border-strong));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 10%, transparent);
+.composer:where(:focus-within) .composer-surface { border-color: var(--composer-focus); }
+.composer:where(:has(textarea:focus)) .composer-surface {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--composer-focus));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 7%, transparent), 0 4px 16px rgb(0 0 0 / 8%);
 }
-.composer.dropping {
+.composer.dropping .composer-surface {
   border-color: var(--accent);
   border-style: dashed;
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent);
@@ -1547,7 +1626,10 @@ textarea {
   background: none;
   color: var(--text);
   caret-color: var(--accent);
-  font: 14.5px/1.55 var(--font-ui);
+  font: 15px/1.5 var(--font-ui);
+}
+@media (forced-colors: active) {
+  textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 }
 /* While a decision is open, even a long note must leave room for the conversation and Stop. */
 .card:is(.question, .approval) ~ .composer textarea[data-prompt] { max-height: 3lh; }
@@ -1574,24 +1656,22 @@ textarea::placeholder {
   gap: var(--space-xxs);
   max-width: 100%;
 }
-.setup-group, .action-group { flex-wrap: wrap; }
-.setup-group { flex: 1 1 288px; min-width: 0; max-width: min(100%, 530px); }
-.setup-group > .picker { flex: 1 1 104px; }
-.setup-group > .picker:has(.mode-chip) { flex-basis: 250px; max-width: 100%; }
+.action-group { flex-wrap: wrap; }
+.setup-group { flex: 0 1 auto; min-width: 0; max-width: min(100%, 530px); }
+/* Pickers keep their natural width so the mode sits beside the model, not mid-bar. */
+.setup-group > .picker { flex: 0 1 auto; min-width: 0; }
 @container composer-bar (max-width: 280px) {
+  .setup-group { flex-wrap: wrap; }
   .setup-group > .picker { flex-wrap: wrap; }
 }
 .action-group { margin-left: auto; justify-content: flex-end; }
-.send-group { margin-left: auto; padding-inline-start: var(--space-xs); gap: var(--space-xs-sm); }
+.send-group { flex-wrap: wrap; justify-content: flex-end; margin-left: auto; padding-inline-start: var(--space-xs); gap: var(--space-xs-sm); }
 @container composer-bar (max-width: 640px) {
   .hint-slot { display: none; }
-  .setup-group, .action-group { flex-basis: 100%; max-width: 100%; }
-  .action-group { justify-content: flex-start; }
+  .action-group { flex: 1 1 auto; justify-content: flex-start; }
   .action-group > .privacy, .setup-group > .id-picker { position: static; }
   .action-group :deep(.privacy-panel) { left: 0; right: auto; max-width: 100%; }
   .setup-group :deep(.id-picker .popover) { right: 0; left: auto; max-width: 100%; }
-  .card:is(.question, .approval) ~ .composer .setup-group { flex-basis: 236px; }
-  .card:is(.question, .approval) ~ .composer .action-group { flex-basis: auto; }
 }
 .send {
   display: grid;
@@ -1642,12 +1722,13 @@ textarea::placeholder {
   gap: var(--space-xs);
   padding: 0 var(--space-sm);
   height: 32px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background: var(--hover);
+  border-radius: 999px;
+  white-space: nowrap;
+  background: var(--active);
   color: var(--text);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.stop:hover:not(:disabled) {
+.stop:is(:hover, :focus-visible):not(:disabled) {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
@@ -1688,6 +1769,6 @@ textarea::placeholder {
 .pop-enter-from,
 .pop-leave-to {
   opacity: 0;
-  transform: translateY(6px);
+  transform: translateY(6px) scale(0.985);
 }
 </style>

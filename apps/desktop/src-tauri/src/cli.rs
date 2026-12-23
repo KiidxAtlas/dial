@@ -19,7 +19,7 @@ Options:
                       PATH or in the usual installation folders, else the engine shipped
                       inside the app)
   --preview[=KIND]    Show the design preview without an engine; KIND is `session` (default),
-                      `question` or `empty`
+                      `demo` (every kind of chat row), `question` or `empty`
   -h, --help          Show this help
 
 Chats use a private stdio engine.
@@ -34,6 +34,8 @@ pub enum Preview {
     Empty,
     /// The session waiting on a question from the agent instead of an approval.
     Question,
+    /// A catalog of every row, outcome and card, for changing and checking the transcript.
+    Demo,
 }
 
 /// Parsed options.
@@ -60,6 +62,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
             "-h" | "--help" => cli.help = true,
             "--preview" | "--preview=session" => cli.preview = Some(Preview::Session),
             "--preview=empty" => cli.preview = Some(Preview::Empty),
+            "--preview=demo" => cli.preview = Some(Preview::Demo),
             "--preview=question" => cli.preview = Some(Preview::Question),
             "--dial" => {
                 cli.dial = Some(args.next().ok_or("--dial needs a path")?);

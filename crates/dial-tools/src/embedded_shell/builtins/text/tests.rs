@@ -35,7 +35,6 @@ fn run_with(
             stdout: &mut out,
             stderr: &mut err,
             declined: None,
-            in_process: false,
         };
         let code = f(&mut io, &args);
         // As the dispatcher reports a declined command when `PATH` has no program of its name.

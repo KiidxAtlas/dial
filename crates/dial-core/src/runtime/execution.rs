@@ -46,6 +46,11 @@ pub struct Execution {
     pub effects: Effects,
     #[serde(default)]
     pub changed_paths: Vec<std::path::PathBuf>,
+    /// Project files that differed after a shell command from just before it, by comparison. Unlike
+    /// `changed_paths` no transaction owner reported them: another process may have written them
+    /// meanwhile. For display only; edit guards and verification credit must not read them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observed_paths: Vec<std::path::PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation: Option<Observation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,6 +67,88 @@ pub struct Execution {
     /// Native source-witness prerequisites for retry, never inferred from diagnostic text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_edit_retry: Option<NativeEditRetry>,
+    /// Typed internal diagnostic paired with human-readable text so policy never parses prose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<Diagnostic>,
+}
+
+/// Typed internal failure/refusal classification owned by the producer, never parsed from prose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticCode {
+    Retryable,
+    RateLimited,
+    AuthRequired,
+    PermissionDenied,
+    EnvironmentUnavailable,
+    NotFound,
+    InvalidInput,
+    Conflict,
+    Busy,
+    Timeout,
+    Cancelled,
+    UnknownEffect,
+    SyntaxError,
+    ContextOverflow,
+    InternalFault,
+    Other,
+}
+
+impl DiagnosticCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Retryable => "retryable",
+            Self::RateLimited => "rate_limited",
+            Self::AuthRequired => "auth_required",
+            Self::PermissionDenied => "permission_denied",
+            Self::EnvironmentUnavailable => "environment_unavailable",
+            Self::NotFound => "not_found",
+            Self::InvalidInput => "invalid_input",
+            Self::Conflict => "conflict",
+            Self::Busy => "busy",
+            Self::Timeout => "timeout",
+            Self::Cancelled => "cancelled",
+            Self::UnknownEffect => "unknown_effect",
+            Self::SyntaxError => "syntax_error",
+            Self::ContextOverflow => "context_overflow",
+            Self::InternalFault => "internal_fault",
+            Self::Other => "other",
+        }
+    }
+
+    /// Whether an unchanged retry can reasonably succeed once backoff or contention clears.
+    pub const fn is_retryable(self) -> bool {
+        matches!(self, Self::Retryable | Self::RateLimited | Self::Busy)
+    }
+}
+
+/// Structured internal diagnostic alongside a human-readable message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Diagnostic {
+    pub code: DiagnosticCode,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+impl Diagnostic {
+    pub fn new(code: DiagnosticCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    pub fn with_source(mut self, source: impl Into<String>) -> Self {
+        self.source = Some(source.into());
+        self
+    }
+
+    pub const fn is_retryable(&self) -> bool {
+        self.code.is_retryable()
+    }
 }
 
 /// Why the controller answered a call without executing it. Typed history records are decided by

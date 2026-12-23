@@ -190,7 +190,7 @@ fn stop_cleans_descendants_after_group_leader_exits() {
 sleep 30 <&0 &
 echo $! > descendant
 printf 'Content-Length: %s\r\n\r\n%s' '{}' '{}'
-while [ ! -f release ]; do sleep 0.01; done
+while [ ! -f release ]; do kill -0 "$PPID" 2>/dev/null || exit 0; sleep 0.01; done
 exit 0
 "#,
         reply.len(),

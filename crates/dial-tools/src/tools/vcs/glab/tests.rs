@@ -175,18 +175,6 @@ fn mr_diff_retries_without_raw_when_raw_endpoint_is_missing() {
 }
 
 #[test]
-fn mr_diff_reports_old_glab_without_raw_flag() {
-    let _fake = FakeGlab::new("", "unknown flag: --raw\n", 1);
-    let (_dir, ws) = workspace();
-    let out = quiet(&ws, &json!({"op": "mr_diff", "mr": "3"}));
-    assert!(out.is_error);
-    assert_eq!(
-        out.text,
-        "GitLab CLI is too old for `glab mr diff --raw`; upgrade glab."
-    );
-}
-
-#[test]
 fn mr_create_builds_flags_and_fill_is_exclusive_with_title() {
     let fake = FakeGlab::new("https://gitlab.com/g/p/-/merge_requests/4\n", "", 0);
     let (_dir, ws) = workspace();
@@ -291,24 +279,30 @@ fn invalid_arguments_are_rejected_before_spawning() {
 }
 
 #[test]
-fn nonzero_exit_surfaces_glab_message() {
-    let _fake = FakeGlab::new("", "404 Project Not Found\n", 1);
-    let (_dir, ws) = workspace();
-    let out = quiet(&ws, &json!({"op": "mr_view", "mr": "1"}));
-    assert!(out.is_error);
-    assert_eq!(out.text, "404 Project Not Found");
-}
-
-#[test]
-fn authentication_failure_gets_login_guidance() {
-    let _fake = FakeGlab::new("", "To get started, run glab auth login\n", 1);
-    let (_dir, ws) = workspace();
-    let out = quiet(&ws, &json!({"op": "mr_approve", "mr": "1"}));
-    assert!(out.is_error);
-    assert_eq!(
-        out.text,
-        "GitLab CLI is not authenticated. Run `glab auth login`."
-    );
+fn nonzero_exit_surfaces_the_message_or_its_remedy() {
+    for (args, stderr, expected) in [
+        (
+            json!({"op": "mr_view", "mr": "1"}),
+            "404 Project Not Found\n",
+            "404 Project Not Found",
+        ),
+        (
+            json!({"op": "mr_approve", "mr": "1"}),
+            "To get started, run glab auth login\n",
+            "GitLab CLI is not authenticated. Run `glab auth login`.",
+        ),
+        (
+            json!({"op": "mr_diff", "mr": "3"}),
+            "unknown flag: --raw\n",
+            "GitLab CLI is too old for `glab mr diff --raw`; upgrade glab.",
+        ),
+    ] {
+        let _fake = FakeGlab::new("", stderr, 1);
+        let (_dir, ws) = workspace();
+        let out = quiet(&ws, &args);
+        assert!(out.is_error, "{args}");
+        assert_eq!(out.text, expected, "{args}");
+    }
 }
 
 #[test]

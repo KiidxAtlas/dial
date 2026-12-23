@@ -41,17 +41,3 @@ fn settings_publication_aliases_retain_the_canonical_private_write_contract() {
         b"canonical"
     );
 }
-
-#[test]
-#[expect(
-    deprecated,
-    reason = "exercise the intentionally retained migration path"
-)]
-fn acquisition_alias_keeps_canonical_types_and_offline_behavior() {
-    use dial::{learn::download as legacy, llm::download};
-
-    let family: download::Family = legacy::default_family_for(false);
-    assert_eq!(family, download::default_family_for(false));
-    let legacy_family: legacy::Family = download::default_family_for(true);
-    assert_eq!(legacy_family, download::default_family_for(true));
-}

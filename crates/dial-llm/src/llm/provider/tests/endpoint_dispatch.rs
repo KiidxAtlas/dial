@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn extended_protocols_are_exactly_the_new_transports() {
+    for p in [
+        ApiProtocol::ChatCompletions,
+        ApiProtocol::Responses,
+        ApiProtocol::Anthropic,
+        ApiProtocol::Gemini,
+        ApiProtocol::Ollama,
+    ] {
+        assert_ne!(Wire::of(p), Wire::Transport, "{}", p.as_str());
+    }
+    for p in [
+        ApiProtocol::Bedrock,
+        ApiProtocol::Vertex,
+        ApiProtocol::VertexAnthropic,
+        ApiProtocol::AzureResponses,
+        ApiProtocol::Copilot,
+        ApiProtocol::GitlabDuo,
+        ApiProtocol::FactoryDroid,
+        ApiProtocol::DevinAgent,
+        ApiProtocol::Cursor,
+        ApiProtocol::GitlabDuoAgent,
+        ApiProtocol::AgyAcp,
+    ] {
+        assert_eq!(Wire::of(p), Wire::Transport, "{}", p.as_str());
+    }
+}
+
+#[test]
 fn non_chat_model_kinds_are_rejected_before_any_request() {
     use llm::catalog::ModelKind;
     for kind in [

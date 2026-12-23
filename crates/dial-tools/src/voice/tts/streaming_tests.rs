@@ -152,7 +152,7 @@ fn openai_pcm_reaches_player_before_eof_and_a_stalled_stream_can_be_stopped() {
                     cancel.store(true, Ordering::SeqCst);
                 })
             });
-            let result = stream.play(&cancel, Some(&envelope));
+            let result = stream.play(&cancel, Some(&envelope), Duration::ZERO);
             finished.store(true, Ordering::SeqCst);
             assert_eq!(result.is_err(), abort);
             if let Some(monitor) = monitor {

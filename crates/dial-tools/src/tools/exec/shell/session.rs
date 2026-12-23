@@ -91,6 +91,31 @@ pub(crate) fn admit(
     Ok(())
 }
 
+/// Borrow the already-locked session map until the foreground capture has settled.
+pub(super) struct ForegroundSession<'a> {
+    pub name: &'a str,
+    pub sessions: &'a mut BTreeMap<String, State>,
+    pub exchange: &'a Exchange,
+}
+
+impl ForegroundSession<'_> {
+    pub(super) fn publish(
+        &mut self,
+        ws: &Workspace,
+        clean: bool,
+        text: &mut String,
+    ) -> Result<(), String> {
+        self.sessions.remove(self.name);
+        if !clean {
+            text.push_str("[shell state invalidated by incomplete execution]\n");
+            return Ok(());
+        }
+        let state = read_published(ws, self.exchange)?;
+        self.sessions.insert(self.name.to_owned(), state);
+        Ok(())
+    }
+}
+
 /// The state a completed foreground or background command published, if it is usable: its cwd must
 /// stay inside the workspace.
 pub(crate) fn read_published(ws: &Workspace, exchange: &Exchange) -> Result<State, String> {

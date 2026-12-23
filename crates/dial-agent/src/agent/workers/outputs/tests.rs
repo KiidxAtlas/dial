@@ -256,3 +256,21 @@ fn oversized_and_ambiguous_publications_do_not_spend_revisions() {
         "task-1/spec@1"
     );
 }
+
+#[test]
+fn pipeline_reserves_a_bounded_result_even_when_other_names_are_full() {
+    let ledger = Outputs::default();
+    ledger.register_step("task-1", &[]).unwrap();
+    for index in 1..MAX_NAMES {
+        publish(&ledger, "task-1", &format!("draft{index}"), json!(index)).unwrap();
+    }
+    assert!(publish(&ledger, "task-1", "extra", json!(null)).is_err());
+    let receipt = ledger
+        .finish_step("task-1", &json!({"result":"\u{1}".repeat(MAX_DATA_BYTES)}))
+        .unwrap();
+    let output = consume(&ledger, PARENT, receipt["ref"].as_str().unwrap()).unwrap();
+    assert_eq!(output["data"]["truncated"], true);
+    assert!(publish(&ledger, "task-1", "draft1", json!(false)).is_err());
+    register(&ledger, "task-2", &[]);
+    publish(&ledger, "task-2", "result", json!(true)).unwrap();
+}

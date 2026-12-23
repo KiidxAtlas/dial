@@ -111,16 +111,14 @@ pub fn render(response: &Response, raw: bool) -> Result<String, String> {
 
 /// Cut `text` to at most `max` characters, appending a marker that says how much was dropped.
 pub fn truncate_chars(text: String, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        None => text,
-        Some((cut, _)) => {
-            let total = text.chars().count();
-            format!(
-                "{}\n[truncated: showing {max} of {total} characters; pass a larger max_chars or fetch a more specific URL]",
-                &text[..cut]
-            )
-        }
+    let prefix = dial_core::text::take_chars(&text, max);
+    if prefix.len() == text.len() {
+        return text;
     }
+    let total = text.chars().count();
+    format!(
+        "{prefix}\n[truncated: showing {max} of {total} characters; pass a larger max_chars or fetch a more specific URL]"
+    )
 }
 
 #[cfg(test)]

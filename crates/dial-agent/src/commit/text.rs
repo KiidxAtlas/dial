@@ -5,20 +5,8 @@ pub(crate) fn cp_len(text: &str) -> usize {
     text.chars().count()
 }
 
-/// Longest prefix of `text` that fits in `max_bytes`, cut on a char boundary.
-pub(crate) fn truncate_bytes(text: &str, max_bytes: usize) -> &str {
-    dial_core::text::truncate_bytes(text, max_bytes)
-}
-
-/// First `count` code points of `text`.
-pub(crate) fn take_chars(text: &str, count: usize) -> &str {
-    dial_core::text::take_chars(text, count)
-}
-
-/// Collapse every whitespace run to one space and trim.
-pub(crate) fn collapse_ws(text: &str) -> String {
-    dial_core::text::collapse_whitespace(text)
-}
+/// Re-exported canonical UTF-8 text helpers from `dial_core::text`.
+pub(crate) use dial_core::text::{collapse_whitespace as collapse_ws, take_chars, truncate_bytes};
 
 /// First whitespace-delimited word.
 pub(crate) fn first_word(text: &str) -> &str {

@@ -530,40 +530,23 @@ fn revise(
 /// Completion blocker for declared deliverables. Open, in_progress and blocked block. Cancelled
 /// blocks unless a confirmed cancel receipt exists. Satisfied blocks only without evidence refs here;
 /// check links are resolved by the completion owner. Unreadable historical state fails closed.
-pub(in crate::agent) fn completion_blocker(state: &Value) -> Option<String> {
+pub(in crate::agent) fn completion_blocker(state: &Value, open: &[&Value]) -> Option<String> {
     if let Err(error) = validate_deliverables(state) {
         return Some(format!(
             "Declared deliverables are invalid: {error}; restore the todo state before completing."
         ));
     }
-    let items = match state.get("deliverables").filter(|value| !value.is_null()) {
-        None => return None,
-        Some(Value::Array(items)) => items,
-        Some(_) => {
-            return Some(
-                "Working-state deliverables are unreadable; restore them with plan.update op=state_update before completing.".into(),
-            );
-        }
-    };
-    let open: Vec<String> = items
+    // Validation above rejects malformed records and unsupported satisfaction claims. The
+    // remaining blockers are exactly the items reported as open, in declaration order.
+    let open: Vec<_> = open
         .iter()
-        .filter_map(|item| {
-            let id = item["id"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .unwrap_or("<unnamed>");
-            match item["status"].as_str() {
-                Some("cancelled") if cancel_confirmed(item) => None,
-                Some("cancelled") => Some(format!("{id} (cancelled without user confirmation)")),
-                Some("satisfied") if deliverable_refs(item).is_ok_and(|refs| !refs.is_empty()) => {
-                    None
-                }
-                Some("satisfied") => Some(format!("{id} (satisfied without evidence_refs)")),
-                Some(status @ ("open" | "in_progress" | "blocked")) => {
-                    Some(format!("{id} ({status})"))
-                }
-                _ => Some(format!("{id} (unreadable status)")),
-            }
+        .map(|item| {
+            let id = item["id"].as_str().unwrap_or_default();
+            let status = match item["status"].as_str() {
+                Some("cancelled") => "cancelled without user confirmation",
+                other => other.unwrap_or_default(),
+            };
+            format!("{id} ({status})")
         })
         .collect();
     (!open.is_empty()).then(|| {
@@ -574,9 +557,8 @@ pub(in crate::agent) fn completion_blocker(state: &Value) -> Option<String> {
     })
 }
 
-/// Deliverables still open, in progress or blocked, plus cancellations no user confirmed, as stored.
-/// Used for informational evidence.
-pub(in crate::agent) fn open_deliverables(state: &Value) -> Vec<Value> {
+/// Report recognizable open items even when another item fails validation.
+pub(in crate::agent) fn open_deliverables(state: &Value) -> impl Iterator<Item = &Value> {
     state["deliverables"]
         .as_array()
         .into_iter()
@@ -586,26 +568,23 @@ pub(in crate::agent) fn open_deliverables(state: &Value) -> Vec<Value> {
             Some("cancelled") => !cancel_confirmed(item),
             _ => false,
         })
-        .cloned()
-        .collect()
 }
 
 /// `(deliverable id, check name)` for each `check:<name>` reference on a satisfied deliverable.
 /// Other references are never resolved here.
-pub(in crate::agent) fn check_references(state: &Value) -> Vec<(String, String)> {
+pub(in crate::agent) fn check_references(state: &Value) -> Vec<(&str, &str)> {
     state["deliverables"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|item| item["status"] == "satisfied")
         .flat_map(|item| {
-            let id = item["id"].as_str().unwrap_or("<unnamed>").to_owned();
+            let id = item["id"].as_str().unwrap_or("<unnamed>");
             deliverable_refs(item)
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|reference| reference.strip_prefix(CHECK_REF_PREFIX))
-                .map(|name| (id.clone(), name.trim().to_owned()))
-                .collect::<Vec<_>>()
+                .map(move |name| (id, name.trim()))
         })
         .collect()
 }

@@ -33,7 +33,10 @@ pub(super) static FAILURE_LINE: LazyLock<Regex> = LazyLock::new(|| {
         r"|(?i:error(?:\[E[0-9]{4}\])?:|fatal(?: error)?:|panic:)",
         r"|\[(?:ERROR|FATAL)\]|ERROR[\t ]|Traceback \(most recent call last\)",
         r"|(?:Uncaught )?[A-Z][A-Za-z0-9_.]*(?:Error|Exception):|Exception in thread\b",
-        r"|npm (?:ERR!|error\b)|\u{2009}?(?:ERR_PNPM_|ELIFECYCLE\b))",
+        r"|npm (?:ERR!|error\b)|\u{2009}?(?:ERR_PNPM_|ELIFECYCLE\b)",
+        // Node's test reporters. A duration separates a failed test from ESLint's `✖ N problems`,
+        // and a trailing `# TODO` or `# SKIP` marks a TAP failure that is expected.
+        r"|✖ [^\n]*\([0-9.]+ms\)[\t ]*\r?$|not ok [0-9]+\b[^#\n]*$)",
         r"|\.\.\. FAILED\b|\b[1-9][0-9]* failed\b|\bpanicked at\b",
         r"|\*\*\* \[[^\]\n]*\] Error [0-9]+",
         r"|: (?:fatal )?error:|\berror (?:TS|CS|MSB)[0-9]+:",
@@ -43,15 +46,18 @@ pub(super) static FAILURE_LINE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("failure-line pattern")
 });
 
+pub(super) const PROMPT: &str =
+    r"(?i)\b(?:ok to proceed\? \(y\)|press enter to continue\b)|\? *\[y/n\]";
+
 // Application logs also have severity labels, less structured messages and interactive
 // prompts. A prompt can wake a watch, but isn't evidence of a failed command.
 static DEFAULT_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    let logs = concat!(
-        r"(?i)\b(?:error|exception|traceback|panic|fatal|failed|failure)\b",
-        r"|\b(?:ok to proceed\? \(y\)|press enter to continue\b)|\? *\[y/n\]",
-    );
-    Regex::new(&format!("(?:{})|(?:{logs})", FAILURE_LINE.as_str()))
-        .expect("default monitor pattern")
+    let logs = r"(?i)\b(?:error|exception|traceback|panic|fatal|failed|failure)\b";
+    Regex::new(&format!(
+        "(?:{})|(?:{logs})|(?:{PROMPT})",
+        FAILURE_LINE.as_str()
+    ))
+    .expect("default monitor pattern")
 });
 
 fn default_match(text: &str) -> Option<regex::Match<'_>> {
@@ -75,6 +81,8 @@ mod saved;
 pub(super) struct Monitor {
     background: Option<Arc<Background>>,
     watches: Mutex<Vec<Watch>>,
+    /// Reports of watches that expired, until the next poll delivers them.
+    expired: Mutex<Vec<String>>,
 }
 
 struct Watch {
@@ -137,7 +145,27 @@ impl Monitor {
         Self {
             background,
             watches: Mutex::new(Vec::new()),
+            expired: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The armed watches. Whoever relied on an expired one is told it ended without a match.
+    fn armed(&self) -> std::sync::MutexGuard<'_, Vec<Watch>> {
+        let mut watches = lock(&self.watches);
+        let now = Instant::now();
+        watches.retain(|watch| {
+            let armed = watch.expires > now;
+            if !armed {
+                let outcome = if matches!(watch.source, Source::Timer { .. }) {
+                    "timer elapsed, but could not be delivered before it expired."
+                } else {
+                    "watch expired without a match. That is not evidence that the source is healthy or finished; check it directly."
+                };
+                lock(&self.expired).push(watch.diagnostic(outcome, "Watch disarmed."));
+            }
+            armed
+        });
+        watches
     }
 
     fn start(&self, workspace: &Workspace, args: &Value) -> Result<String, String> {
@@ -222,8 +250,7 @@ impl Monitor {
         if after.is_some_and(|secs| !(1..=86400).contains(&secs)) {
             return Err("after_secs must be in 1..=86400".into());
         }
-        let mut watches = lock(&self.watches);
-        watches.retain(|watch| watch.expires > Instant::now());
+        let mut watches = self.armed();
         let name = match requested {
             Some(name) if watches.iter().any(|watch| watch.name == name) => {
                 return Err(format!(
@@ -387,9 +414,8 @@ impl Monitor {
                 Ok(format!("Monitor {name:?} stopped. No process was stopped."))
             }
             "list" => {
-                let mut watches = lock(&self.watches);
+                let watches = self.armed();
                 let now = Instant::now();
-                watches.retain(|watch| watch.expires > now);
                 if watches.is_empty() {
                     return Ok("No armed monitors.".into());
                 }
@@ -708,16 +734,13 @@ impl Tool for Monitor {
     }
 
     fn has_monitors(&self) -> bool {
-        let mut watches = lock(&self.watches);
-        watches.retain(|watch| watch.expires > Instant::now());
-        !watches.is_empty()
+        !self.armed().is_empty() || !lock(&self.expired).is_empty()
     }
 
     fn poll_monitors(&self) -> Vec<String> {
-        let mut watches = lock(&self.watches);
-        let mut events = Vec::new();
+        let mut watches = self.armed();
+        let mut events = std::mem::take(&mut *lock(&self.expired));
         watches.retain_mut(|watch| {
-            if watch.expires <= Instant::now() { return false; }
             if let Source::GitHub(source) = &mut watch.source {
                 let result = source.poll();
                 return match result {
@@ -758,6 +781,7 @@ impl Tool for Monitor {
 
     fn stop_monitors(&self) {
         lock(&self.watches).clear();
+        lock(&self.expired).clear();
     }
 
     fn fork_session(&self) -> Option<Arc<dyn Tool>> {

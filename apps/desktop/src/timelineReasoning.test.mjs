@@ -19,7 +19,7 @@ test('reported reasoning stays discoverable in a compact disclosure across a too
   } }) }));
   for (const [entries, running] of [[[{ ...thought, streaming: false }, tool], true], [[thought], true], [[{ ...thought, streaming: false }, tool, answer], false]]) {
     if (entries.includes(tool)) {
-      assert.match(await render(entries, true, running), /class="badge"[^>]*>Reasoning</);
+      assert.match(await render(entries, true, running), /title="Show 1 tool call, reasoning /, 'the collapsed run says it holds reasoning');
       ui.expanded.add('fold:s:note:0');
     }
     const on = await render(entries, true, running);

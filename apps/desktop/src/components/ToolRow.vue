@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import CommandLens from './CommandLens.vue';
+import CommandFailure from './CommandFailure.vue';
 import { computed } from "vue";
 import type { ToolEntry } from "../types";
 import { ui } from "../ui";
+import { linkedPath } from '../linkedPath';
+import Reveal from './Reveal.vue';
 import { snapshot } from "../bridge";
 import { addToPrompt, showFile } from "../workspace";
 import { relativeTo } from "../paths";
@@ -13,7 +16,7 @@ import GeneratedImage from "./GeneratedImage.vue";
 import FindText from './FindText.vue';
 import type { TextMatch } from '../chatFind';
 
-const props = defineProps<{ tool: ToolEntry; turn?: number | null; openKey: string; standalone?: boolean; rerun?: boolean; occurrence?: TextMatch; stalled?: boolean }>();
+const props = defineProps<{ tool: ToolEntry; turn?: number | null; openKey: string; standalone?: boolean; rerun?: boolean; recovered?: boolean; occurrence?: TextMatch; stalled?: boolean }>();
 const interrupted = computed(() => props.stalled && props.tool.state === 'running');
 const open = computed(() => !!props.occurrence || ui.expanded.has(props.openKey));
 // A progress message isn't the outcome of a call lost during replay.
@@ -23,6 +26,25 @@ const outcome = computed(() => props.tool.state === 'unknown'
 const target = computed(() => toolTarget(props.tool));
 // Keep the same disclosure for a single call: opening it goes straight to the evidence.
 const compact = computed(() => props.standalone && !open.value && compactCommand(props.tool));
+/** A command or check whose call returned but whose own result was not recorded (older
+ *  transcripts): the dot stays neutral, as the icon does, so it is not read as a pass. */
+const unrecorded = computed(() => (props.tool.activity === 'run' || props.tool.activity === 'verify')
+  && props.tool.state === 'succeeded' && !props.tool.outcome);
+/** `{"path": "src/a.rs"}` under a row that already reads "Read src/a.rs" says nothing new. */
+const showInput = computed(() => {
+  const { input, output, target: named } = props.tool;
+  if (!input || !output || props.occurrence?.field === 'input') return !!input;
+  try {
+    const args = JSON.parse(input.text);
+    const values = args && typeof args === 'object' && !Array.isArray(args) ? Object.values(args) : [];
+    return !(values.length === 1 && values[0] === named);
+  } catch { return true; }
+});
+const statusLabel = computed(() => interrupted.value ? 'Interrupted'
+  : unrecorded.value ? 'Finished, result not recorded' : outcome.value?.label ?? props.tool.state);
+/** A file chip for something this call changed is under the pointer. */
+const linked = computed(() => linkedPath.value !== null
+  && props.tool.changedPaths.some(path => relativeTo(snapshot.value?.workspace?.root ?? '', path) === linkedPath.value));
 const emit = defineEmits<{ inspect: [path: string]; toggle: [event: MouseEvent] }>();
 function askAboutFailure() {
   const t = props.tool;
@@ -39,27 +61,28 @@ const file = computed(() => {
   return path && !/\s/.test(path) && !/^(?:[\\/]|[a-z]:[\\/])/i.test(path) && /[./\\]/.test(path) ? path : null;
 });
 
-/** The one-line result under the call, as a terminal agent prints it. Failures stay tucked
- *  into the pill on the header and open with the call details. */
+/** Retire progress after success, keeping changes visible and the receipt intact. */
 const result = computed(() => {
   const t = props.tool;
   if (interrupted.value) return 'Interrupted';
   if (t.state === 'failed' || t.state === 'unknown') return null;
-  if (t.progress && !structuredSummary(t.progress)) return t.progress;
-  if (t.changedPaths.length === 1) return t.changedPaths[0] === t.target ? null : `Updated ${t.changedPaths[0]}`;
-  if (t.changedPaths.length > 1) return `Updated ${t.changedPaths.length} files`;
+  const passed = t.outcome === 'commandSucceeded' || t.outcome === 'checkPassed';
+  if (t.progress && !structuredSummary(t.progress) && (open.value || !passed)) return t.progress;
+  const verb = t.pathsObserved ? 'Changed' : 'Updated';
+  if (t.changedPaths.length === 1) return t.changedPaths[0] === t.target ? null : `${verb} ${t.changedPaths[0]}`;
+  if (t.changedPaths.length > 1) return `${verb} ${t.changedPaths.length} files`;
   return null;
 });
 </script>
 
 <template>
-  <div class="tool" :class="[interrupted ? 'unknown' : tool.state, outcome?.tone, { open, compact }]" :data-tool="tool.key">
+  <div class="tool" :class="[interrupted ? 'unknown' : tool.state, outcome?.tone, { open, compact, unrecorded, linked }]" :data-tool="tool.key">
     <button class="head" :aria-expanded="open" @click="emit('toggle', $event)">
-      <span class="status" role="img" :aria-hidden="!!outcome" :aria-label="interrupted ? 'Interrupted' : tool.state"
-        :title="interrupted ? 'Interrupted' : outcome?.label ?? tool.state">
+      <span class="status" role="img" :aria-hidden="!!outcome" :aria-label="unrecorded || interrupted ? statusLabel : tool.state"
+        :title="statusLabel">
         <span v-if="tool.state === 'running' && !interrupted" class="spinner run-spin" />
         <Icon v-else-if="outcome?.tone === 'failed'" name="cross" :size="12" />
-        <Icon v-else-if="(tool.state === 'succeeded' && tool.outcome === 'commandSucceeded') || compact" name="check" :size="12" />
+        <Icon v-else-if="tool.state === 'succeeded' && (tool.outcome === 'commandSucceeded' || tool.outcome === 'checkPassed')" name="check" :size="12" />
         <span v-else class="dot" />
       </span>
       <span v-if="compact" class="label" :title="target">{{ tool.activity === 'verify' ? 'Ran a check' : 'Ran a command' }}</span>
@@ -70,6 +93,7 @@ const result = computed(() => {
       <span v-if="outcome" class="badge" :class="outcome.tone">{{ outcome.label }}</span>
       <Icon class="chevron" name="chevronRight" :size="12" />
     </button>
+    <CommandFailure v-if="!open && !recovered && outcome?.tone === 'failed'" :tools="[tool]" />
     <div v-if="result && !compact" class="result">
       <span class="elbow">⎿</span>
       <span class="truncate">{{ result }}</span>
@@ -77,14 +101,15 @@ const result = computed(() => {
     <div v-if="tool.images.length" class="images">
       <GeneratedImage v-for="path in tool.images" :key="path" :path="path" />
     </div>
+    <Reveal>
     <div v-if="open" class="details">
       <div v-if="occurrence?.field === 'target'" class="search-block"><small>target</small><pre><FindText :text="tool.target" :match="occurrence" /></pre></div>
       <CodeBlock v-else-if="tool.target !== tool.input?.text && (structuredSummary(tool.target) || compactCommand(tool))" caption="target" :text="tool.target" :lang="structuredSummary(tool.target) ? 'json' : ''" :max-height="200" />
       <CodeBlock v-if="tool.progress && (structuredSummary(tool.progress) || tool.state === 'unknown')" caption="progress"
         :text="tool.progress" :lang="structuredSummary(tool.progress) ? 'json' : ''" :max-height="200" />
-      <div v-if="tool.input && occurrence?.field === 'input'" class="search-block"><small>{{ tool.input.caption }}</small><pre><FindText :text="tool.input.text" :match="occurrence" /></pre></div>
+      <div v-if="showInput && tool.input && occurrence?.field === 'input'" class="search-block"><small>{{ tool.input.caption }}</small><pre><FindText :text="tool.input.text" :match="occurrence" /></pre></div>
       <CodeBlock
-        v-else-if="tool.input"
+        v-else-if="showInput && tool.input"
         :caption="tool.input.caption"
         :text="tool.input.text"
         :lang="tool.input.caption === 'arguments' ? 'json' : ''"
@@ -96,7 +121,7 @@ const result = computed(() => {
           :caption="tool.output.caption"
           :text="tool.output.text"
           :lang="tool.output.caption === 'diff' ? 'diff' : ''"
-          :max-height="280"
+          :max-height="240"
         />
       </CommandLens>
       <div v-if="tool.state === 'failed' || file || tool.changedPaths.length" class="tool-actions">
@@ -106,6 +131,7 @@ const result = computed(() => {
       </div>
       <div v-if="tool.facts.length" class="facts" :class="{ failed: tool.state === 'failed' }">{{ tool.facts.join(" · ") }}</div>
     </div>
+    </Reveal>
   </div>
 </template>
 
@@ -120,6 +146,7 @@ const result = computed(() => {
 .tool.failed { --tone: var(--danger); }
 .tool.neutral { --tone: var(--text-faint); }
 .tool.passed { --tone: var(--success); }
+.tool.unrecorded { --tone: var(--text-faint); }
 .tool.compact { --tone: var(--text-muted); }
 .compact .label { color: var(--tone); font-size: var(--text-sm); font-weight: 450; }
 .head {
@@ -128,16 +155,17 @@ const result = computed(() => {
   gap: var(--space-sm);
   max-width: 100%;
   margin-left: -8px;
-  padding: var(--space-xs) var(--space-sm-md) var(--space-xs) var(--space-sm);
+  padding: 3px var(--space-sm-md) 3px var(--space-sm);
   border-radius: var(--radius-sm);
   text-align: left;
   transition: background var(--dur-base) var(--ease);
 }
 .tool:where(.open) > .head { background: color-mix(in srgb, var(--hover) 70%, transparent); }
-.tool:where(.failed:not(.neutral)) > .head { background: color-mix(in srgb, var(--danger) 6%, transparent); }
 .tool > .head:hover {
   background: var(--hover);
 }
+.tool.linked > .head { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.tool.linked > .head .status { color: var(--accent); }
 .head:focus-visible {
   outline: 1px solid var(--focus-border);
   outline-offset: 1px;
@@ -146,8 +174,9 @@ const result = computed(() => {
   display: grid;
   flex: none;
   place-items: center;
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
+  margin-inline-end: -1px;
   color: var(--tone);
   transition: color var(--dur-base) var(--ease);
 }
@@ -157,11 +186,10 @@ const result = computed(() => {
   color: var(--accent);
 }
 .dot {
-  width: 7px;
-  height: 7px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: var(--tone);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone) 16%, transparent);
 }
 .unknown .dot {
   background: none;
@@ -170,36 +198,38 @@ const result = computed(() => {
 .label {
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: var(--text-ui);
-  font-weight: 560;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text);
 }
+/* Recorded calls can carry the raw tool name ("bash"); show it like a card label. */
+.label::first-letter { text-transform: uppercase; }
 .target {
   /* Give the target only the space left after the label and status. */
   flex: 1 1 0;
   min-width: 0;
-  font-size: var(--text-sm);
-  color: var(--text-muted);
+  font-size: var(--text-mono, 12px);
+  color: var(--text-faint);
 }
+.head:hover .target, .tool.open .target { color: var(--text-muted); }
 .badge {
   flex: 0 0 auto;
   max-width: 50%;
   overflow-wrap: anywhere;
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-xs);
   line-height: 16px;
   color: var(--text-muted);
-  background: var(--hover);
   font-variant-numeric: tabular-nums;
 }
 .badge.failed {
   color: var(--danger);
-  font-weight: 600;
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  font-weight: 550;
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
 }
 .badge.passed {
   color: var(--success);
-  background: color-mix(in srgb, var(--success) 10%, transparent);
 }
 .chevron {
   flex: none;
@@ -218,7 +248,7 @@ const result = computed(() => {
 .result {
   display: flex;
   gap: var(--space-sm);
-  padding-left: var(--space-lg);
+  padding-left: calc(14px + var(--space-sm));
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
@@ -226,13 +256,37 @@ const result = computed(() => {
   flex: none;
   color: var(--text-faint);
 }
+/* Evidence hangs from its call: the line drops from the status mark as the details open. */
 .details {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
-  margin: var(--space-xs-sm) 0 var(--space-xs-sm) var(--space-lg);
-  animation: rise var(--dur-base) var(--ease) both;
+  margin: var(--space-xs-sm) 0 var(--space-sm-md) calc(14px + var(--space-sm));
 }
+.details::before {
+  content: "";
+  position: absolute;
+  inset-block: calc(-1 * var(--space-xs)) 0;
+  inset-inline-start: calc(7px - 14px - var(--space-sm));
+  width: 1px;
+  background: color-mix(in srgb, var(--text-faint) 45%, transparent);
+  transform-origin: top;
+  animation: drop-line var(--dur-slow) var(--ease) both;
+}
+@keyframes drop-line { from { transform: scaleY(0); } }
+.details :deep(.detail-code) { border-radius: var(--radius-md); background: var(--surface); }
+.details :deep(.detail-code:has(+ .detail-code)) { border-bottom: none; border-end-start-radius: 0; border-end-end-radius: 0; }
+.details :deep(.detail-code + .detail-code) { margin-top: calc(-1 * var(--space-sm)); border-start-start-radius: 0; border-start-end-radius: 0; }
+.details :deep(.code-head) {
+  height: 30px; padding-inline: var(--space-md) var(--space-xs); background: transparent;
+  font: 550 var(--text-xs)/1 var(--font-ui); color: var(--text-muted);
+}
+.details :deep(.code-head > span::before) { content: none; }
+.details :deep(.code-head > span::first-letter) { text-transform: uppercase; }
+.details :deep(.code-head .copy) { font: inherit; text-transform: none; }
+.details :deep(.code-block pre) { padding: var(--space-sm-md) var(--space-md); font-size: var(--text-xs); line-height: 1.55; }
+.details :deep(.code-block pre.plain) { color: var(--text); }
 .tool-actions {
   display: flex;
   flex-wrap: wrap;
@@ -247,7 +301,7 @@ const result = computed(() => {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-sm-md);
-  margin: var(--space-sm) 0 var(--space-xs) var(--space-lg);
+  margin: var(--space-sm) 0 var(--space-xs) calc(14px + var(--space-sm));
 }
 .facts {
   overflow-wrap: anywhere;
@@ -258,6 +312,6 @@ const result = computed(() => {
   color: var(--danger);
 }
 @media (prefers-reduced-motion: reduce) {
-  .run-spin, .details { animation: none; }
+  .run-spin, .details::before { animation: none; }
 }
 </style>

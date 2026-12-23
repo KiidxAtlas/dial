@@ -7,8 +7,8 @@ pub struct ToolConfig {
     pub program: PathBuf,
     #[serde(default)]
     pub args: Vec<String>,
-    /// Zero disables the execution deadline.
-    #[serde(default)]
+    /// Stops a call that runs longer, so a stuck tool cannot hold the agent. Zero disables it.
+    #[serde(default = "default_tool_timeout_secs")]
     pub timeout_secs: u64,
     /// What the tool does, shown to the model. Empty uses a generic description.
     #[serde(default)]
@@ -20,21 +20,23 @@ pub struct ToolConfig {
     pub parameters: Option<serde_json::Value>,
 }
 
+fn default_tool_timeout_secs() -> u64 {
+    1800
+}
+
 /// Which shell runs `bash` commands. `auto` uses Dial's built-in Bash-compatible shell on every OS.
 /// Builds without `embedded-shell` fall back to system bash (Git for Windows, never WSL's launcher),
-/// then PowerShell on Windows. `system` explicitly requires bash. `inprocess` runs the built-in
-/// shell inside Dial itself and is refused unless `sandbox.mode` is `off`.
+/// then PowerShell on Windows. `system` explicitly requires bash.
 /// `powershell` runs PowerShell on Windows only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShellBackend {
+    /// Also read for the removed `inprocess` backend, so saved settings keep loading.
     #[default]
+    #[serde(alias = "inprocess")]
     Auto,
     System,
     Embedded,
-    /// The built-in shell run inside the Dial process. Allowed only with `sandbox.mode = "off"`.
-    #[serde(rename = "inprocess")]
-    InProcess,
     PowerShell,
 }
 
@@ -49,7 +51,7 @@ pub struct ShellConfig {
     pub auto_background_secs: u64,
     /// `--no-pty`: background commands run without a pseudo-terminal.
     pub no_pty: bool,
-    /// Shell that runs `bash` commands: `auto`, `system`, `embedded` (built-in POSIX shell), or `inprocess` (built-in shell inside Dial; sandbox off only).
+    /// Shell that runs `bash` commands: `auto`, `system`, `embedded` (built-in POSIX shell), or `powershell` (Windows only).
     pub backend: ShellBackend,
     /// Shrink the output of recognised noisy commands (cargo, git, npm, pytest, go test) before the model sees it.
     /// The complete raw output stays in the command's output artifact.
@@ -154,22 +156,6 @@ impl LiveApproval {
 
     pub fn get(&self) -> Approval {
         *self.0.read()
-    }
-
-    /// Keep the current policy stable through a checked publication. The callback must not
-    /// acquire the same approval lock again.
-    pub fn with_current<T>(&self, check: impl FnOnce(Approval) -> T) -> T {
-        let current = self.0.read();
-        check(*current)
-    }
-
-    pub fn replace_if_current(&self, expected: Approval, next: Approval) -> bool {
-        let mut current = self.0.write();
-        if *current != expected {
-            return false;
-        }
-        *current = next;
-        true
     }
 
     pub fn set(&self, mode: Approval) {

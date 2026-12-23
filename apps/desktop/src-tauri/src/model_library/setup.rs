@@ -172,9 +172,7 @@ fn install(root: &Path, report: impl Fn(Progress)) -> Result<(), Error> {
         total_bytes: None,
     });
     // Reuse the updater's ring provider, including when setup happens before an update check.
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    }
+    dial_core::install_tls_provider();
     let response = Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())

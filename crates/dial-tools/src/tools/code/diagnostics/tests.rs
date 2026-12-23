@@ -74,6 +74,11 @@ fn first_error_location_skips_unassociated_locations() {
         ("src/main.c:3:5: error: missing token", "src/main.c", 3),
         ("thread 'test' panicked at src/lib.rs:9:5:", "src/lib.rs", 9),
         (
+            "thread 'test' (786441523) panicked at src/lib.rs:9:5:",
+            "src/lib.rs",
+            9,
+        ),
+        (
             "tests/test_app.py:12: AssertionError",
             "tests/test_app.py",
             12,
@@ -136,4 +141,177 @@ fn failure_source_obeys_read_admission_and_workspace_boundaries() {
             "{diagnostic}"
         );
     }
+}
+
+#[test]
+fn failure_source_includes_enclosing_test_and_python_tracebacks_with_edit_witness() {
+    use crate::tools::{ToolOutput, Workspace};
+    let root = tempfile::tempdir().unwrap();
+    let rust_src = "\
+fn retry_backoff(attempt: u32) -> u64 {
+    let base = 100u64;
+    let raw = base.saturating_mul(1u64 << attempt);
+    raw
+}
+
+#[test]
+fn retry_exponential_overflow() {
+    let actual = retry_backoff(10);
+    let expected = 30_000;
+    assert_eq!(actual, expected);
+}
+";
+    let py_src = "\
+def test_retry():
+    expected = 30000
+    actual = 60000
+    assert actual == expected
+";
+    std::fs::write(root.path().join("retry.rs"), rust_src).unwrap();
+    std::fs::write(root.path().join("test_retry.py"), py_src).unwrap();
+    let workspace = Workspace::new(root.path()).unwrap();
+
+    let rust_diag = "thread 'retry_exponential_overflow' panicked at retry.rs:11:5:\nassertion `left == right` failed\n  left: 102400\n right: 30000\n";
+    let mut rust_out = ToolOutput::err(rust_diag);
+    attach_failure_source(
+        &mut rust_out,
+        failure_source_pointer(workspace.root(), rust_diag),
+    );
+    let rust_excerpt = failure_source(&workspace, &rust_out, |_| true).unwrap();
+    assert!(
+        rust_excerpt.contains("8:fn retry_exponential_overflow() {"),
+        "failure source should include enclosing test declaration: {rust_excerpt}"
+    );
+    assert!(
+        rust_excerpt.contains("11:    assert_eq!(actual, expected);"),
+        "failure source must include the failing assertion line: {rust_excerpt}"
+    );
+    let tag = crate::tools::edit::hashline::tag_of(rust_src);
+    assert!(
+        crate::tools::edit::hashline::edit(
+            &workspace,
+            &format!("[retry.rs#{tag}]\nPUT 10.=10:\n+    let expected = 102_400;\n")
+        )
+        .is_ok(),
+        "failure source excerpt should grant edit authority for shown rows"
+    );
+
+    let py_diag = "Traceback (most recent call last):\n  File \"test_retry.py\", line 4, in test_retry\n    assert actual == expected\nAssertionError\n";
+    assert_eq!(
+        first_error_location(py_diag),
+        Some(("test_retry.py", 4, "AssertionError"))
+    );
+    let mut py_out = ToolOutput::err(py_diag);
+    attach_failure_source(
+        &mut py_out,
+        failure_source_pointer(workspace.root(), py_diag),
+    );
+    let py_excerpt = failure_source(&workspace, &py_out, |_| true).unwrap();
+    assert!(
+        py_excerpt.contains("1:def test_retry():")
+            && py_excerpt.contains("4:    assert actual == expected"),
+        "python traceback failure source should enclose the failing test: {py_excerpt}"
+    );
+}
+
+#[test]
+fn printed_source_is_an_editable_read_only_while_it_matches_the_output() {
+    use crate::tools::{Workspace, exec::sandbox::Policy};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("a.rs");
+    let text: String = (1..=2000)
+        .map(|n| format!("let line_{n} = {n};\n"))
+        .collect();
+    std::fs::write(&path, &text).unwrap();
+    let workspace = Workspace::new(root.path()).unwrap();
+    let candidate = path.to_str().unwrap();
+    let printed = "let line_3 = 3;\nlet line_4 = 4;\n";
+    let show = |ws: &Workspace, range, printed: &str, budget| {
+        printed_source(ws, candidate, range, printed, budget, |_| true)
+    };
+
+    let view = show(&workspace, (3, Some(4)), printed, 48_000).unwrap();
+    assert!(view.starts_with("[a.rs#"), "{view}");
+    assert!(
+        view.contains("\n3:let line_3 = 3;\n4:let line_4 = 4;\n"),
+        "{view}"
+    );
+    assert!(!view.contains("\n5:"), "{view}");
+
+    // More than the shell's 16 KiB window arrives whole, without its clipped middle.
+    let whole = show(&workspace, (1, None), &text, 64_000).unwrap();
+    assert!(whole.contains("\n1000:let line_1000 = 1000;\n"));
+    assert!(whole.contains("\n2000:let line_2000 = 2000;\n"));
+
+    assert!(show(&workspace, (3, Some(4)), "something else\n", 48_000).is_none());
+    assert!(show(&workspace, (5000, None), "", 48_000).is_none());
+    assert!(
+        printed_source(&workspace, candidate, (3, Some(4)), printed, 48_000, |_| {
+            false
+        })
+        .is_none()
+    );
+    let hidden = workspace.clone().with_policy(Policy::Strict {
+        deny_read: vec![path.clone()],
+        extra_write: vec![],
+        allow_network: false,
+        serial_ports: false,
+    });
+    assert!(show(&hidden, (3, Some(4)), printed, 48_000).is_none());
+
+    std::fs::write(&path, text.replace("line_3 ", "changed ")).unwrap();
+    assert!(show(&workspace, (3, Some(4)), printed, 48_000).is_none());
+}
+
+#[test]
+fn failure_source_shows_the_functions_the_failing_test_names() {
+    use crate::tools::{ToolOutput, Workspace};
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let test = "#[test]\nfn doubles() {\n    helper();\n    assert_eq!(double(2), 4);\n    twice();\n}\nfn helper() {}\n";
+    let code = "pub fn double(n: u32) -> u32 {\n    n * 3\n}\nfn unrelated() {}\n";
+    for (name, text) in [
+        ("t.rs", test),
+        ("code.rs", code),
+        ("a.rs", "fn twice() {}\n"),
+    ] {
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    std::fs::write(root.join("b.rs"), "fn twice() {}\n").unwrap();
+    let workspace = Workspace::new(&root).unwrap();
+    let diagnostic = "thread 'doubles' (7) panicked at t.rs:4:5:\n";
+    let mut output = ToolOutput::err(diagnostic);
+    attach_failure_source(&mut output, failure_source_pointer(&root, diagnostic));
+    let file = |name: &str, lines: &[usize]| ChangedFile {
+        path: root.join(name),
+        text: std::fs::read_to_string(root.join(name)).unwrap(),
+        lines: lines.iter().copied().collect(),
+    };
+    let changed = [
+        file("code.rs", &[2]),
+        file("a.rs", &[1]),
+        file("b.rs", &[1]),
+    ];
+
+    let shown = failure_packet(&workspace, &output, &changed, |_| true).unwrap();
+    assert!(
+        shown.contains("[`double`, named in the failing code; changed this turn at 2]\n[code.rs#"),
+        "{shown}"
+    );
+    assert!(shown.contains("\n2:    n * 3\n"), "{shown}");
+    assert!(!shown.contains("unrelated"), "{shown}");
+    assert!(
+        shown.contains("[`helper`, named in the failing code]\n"),
+        "{shown}"
+    );
+    // Two declarations share this name, so neither is presented as the one under test.
+    assert!(!shown.contains("`twice`"), "{shown}");
+
+    let refused = failure_packet(&workspace, &output, &changed, |path| {
+        !path.ends_with("code.rs")
+    })
+    .unwrap();
+    assert!(!refused.contains("n * 3"), "{refused}");
+    let unchanged = failure_source(&workspace, &output, |_| true).unwrap();
+    assert!(!unchanged.contains("changed this turn"), "{unchanged}");
 }

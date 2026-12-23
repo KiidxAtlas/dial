@@ -8,6 +8,12 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-12-22
+
+- **Activity → Background jobs** shows live session job progress and timing when available. Expand a job for recent output, or confirm Stop for that exact process.
+
+- **Settings → Voice → Microphone** has input volume, input sensitivity and noise suppression. **Test microphone** shows your level against the speech threshold without recording anything.
+
 ## [0.4.11] - 2026-12-17
 
 - **Live** in the main chat and Companion: share a picker preview or an App guest, choose Guide, Act or Collaborate, and stop sharing from either place. Suggested targets are pointed out without moving the mouse.
@@ -404,7 +410,8 @@ engine are released separately; the engine's notes are in its own
 - Browser, files and terminal panels; self-updating app and Dial engine management; Windows
   signing; release workflow.
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.11...main
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/desktop-v0.4.13...main
+[0.4.13]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.13
 [0.4.11]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.11
 [0.4.10]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.10
 [0.4.9]: https://github.com/KiidxAtlas/dial/releases/tag/desktop-v0.4.9

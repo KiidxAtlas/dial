@@ -4,20 +4,14 @@ use super::*;
 
 pub(super) static DECLARATIONS: &[SettingDef] = &[
     field!(
-        "web.timeout_secs",
         web.timeout_secs,
         TO,
         "Web",
         "Request timeout",
         "Seconds one web_search request or `read` fetch=true page fetch may take in total, redirects included. Raise it for slow documentation hosts; reading a URL through `read` without fetch keeps the 30-second default.",
-        Kind::Int {
-            min: 1,
-            max: 600,
-            step: 5
-        },
+        numeric!(Int, 1..=600, step = 5),
     ),
     field!(
-        "web.search_provider",
         web.search_provider,
         TO,
         "Web",
@@ -26,7 +20,6 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         Kind::Text,
     ),
     field!(
-        "web.jina_reader",
         web.jina_reader,
         TO,
         "Web",

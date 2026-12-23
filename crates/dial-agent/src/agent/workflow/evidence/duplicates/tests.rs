@@ -176,7 +176,10 @@ fn growing_grep_page_preserves_new_witnesses_and_trailing_rows() {
     let mut history = exchange("first", "grep");
     history.extend(exchange("repeat", "grep"));
     let common = format!("[a#ABCD]\na:1:{}\n", "needle".repeat(300));
-    let added = "[b#FFFF]\nb:2:needle\nc:3:new\n[coverage: complete]";
+    let added = format!(
+        "[b#FFFF]\nb:2:needle\nc:3:{}\n[coverage: complete]",
+        "new".repeat(1500)
+    );
     history[1]["content"] = json!(format!(
         "{common}[b#1234]\nb:2:needle\n[coverage: complete]"
     ));
@@ -188,6 +191,8 @@ fn growing_grep_page_preserves_new_witnesses_and_trailing_rows() {
         delta.ends_with(&format!("[a#ABCD]\n[1 unchanged rows]\n{added}")),
         "{delta}"
     );
+    assert!(delta.contains("artifact://repeat"));
+    assert!(delta.len() + 1600 < history[3]["content"].as_str().unwrap().len());
     assert!(estimate(&projected[3]) < estimate(&history[3]));
     assert_eq!(project_early(&history, &mut memo), projected);
     let restored = project_early(&history[2..], &mut memo);

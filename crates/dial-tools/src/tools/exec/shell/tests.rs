@@ -16,9 +16,22 @@ fn background_output_note_flags_file_redirects_and_fixed_sleeps_only() {
         "make && sleep 30",
         "python3 - <<'EOF'\nif a > b: print(1)\nEOF",
         "echo 'a > b'",
+        "echo 'a & sleep 90'",
+        "make > '/dev/null' 2>&1",
         "python3 server.py & sleep 2",
     ] {
         assert_eq!(background_output_note(quiet), None, "{quiet}");
+    }
+    for (command, target) in [
+        (r#"make > "$TMPDIR/x.log" 2>&1"#, "`$TMPDIR/x.log`"),
+        ("make >> 'my logs/a>b.log' 2>&1; true", "`my logs/a>b.log`"),
+        (r#"(make > "$TMPDIR"/x.log)"#, "`$TMPDIR/x.log`"),
+    ] {
+        let note = background_output_note(command).unwrap();
+        assert!(
+            note.starts_with(&format!("It writes output to {target};")),
+            "{command}: {note}"
+        );
     }
     let plain = background_output_note("./run > out.txt").unwrap();
     assert!(
@@ -29,13 +42,13 @@ fn background_output_note_flags_file_redirects_and_fixed_sleeps_only() {
 
 #[test]
 fn directory_delta_reports_disappearing_and_shrinking_sources() {
-    let (dir, _ws) = workspace();
+    let (dir, ws) = workspace();
     fs::write(dir.path().join("main.db-wal"), b"original WAL").unwrap();
     fs::write(dir.path().join("input"), b"input bytes").unwrap();
     let before = directory_entries(dir.path());
     fs::remove_file(dir.path().join("main.db-wal")).unwrap();
     fs::write(dir.path().join("input"), b"x").unwrap();
-    let note = created_entries_note(before.as_ref(), dir.path()).unwrap();
+    let note = created_entries_note(&ws, before.as_ref(), dir.path(), true).unwrap();
     assert!(note.contains("main.db-wal disappeared"), "{note}");
     assert!(note.contains("input shrank"), "{note}");
     // Recovery must depend on the preservation notice and promise byte-exact recovery,
@@ -212,30 +225,6 @@ fn failed_script_lookup_gets_recovery_hint_without_changing_exit_status() {
 
 #[test]
 fn predicate_distinguishes_exit_one_from_a_malformed_script() {
-    // In-process cleanup scans this process's child groups. Give this test its own
-    // harness so unrelated concurrent tests cannot make cleanup indeterminate.
-    #[cfg(unix)]
-    {
-        const ISOLATED: &str = "DIAL_TEST_ISOLATED_LOOP_PREDICATE";
-        if std::env::var_os(ISOLATED).is_none() {
-            let test = module_path!().split_once("::").unwrap().1;
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    &format!("{test}::predicate_distinguishes_exit_one_from_a_malformed_script"),
-                ])
-                .env(ISOLATED, "1")
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains("1 passed;"),
-                "{stdout}\n{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
-    }
     let (_dir, base) = workspace();
     let base = base.without_sandbox();
     for (name, backend) in unsandboxed_backends() {
@@ -322,6 +311,82 @@ fn expected_exit_codes_cannot_accept_cancellation_or_timeout_or_trigger_adoption
     }
 }
 
+thread_local! {
+    static HASTEN_IDLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Use short stuck thresholds on this thread.
+#[cfg(target_os = "macos")]
+pub(in crate::tools::exec) fn hasten_idle(on: bool) {
+    HASTEN_IDLE.set(on);
+}
+
+/// Short stuck thresholds for calls run on a thread that asked for them.
+pub(super) fn hastened_idle() -> Option<crate::tools::exec::background::Idle> {
+    HASTEN_IDLE.get().then(|| {
+        let mut idle = crate::tools::exec::background::Idle::default();
+        idle.report_after = Duration::from_millis(500);
+        idle.sample_every = Duration::from_millis(200);
+        idle
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_foreground_only_command_moves_to_the_background_once_it_looks_stuck() {
+    let (_dir, base) = workspace();
+    let ws = base
+        .without_sandbox()
+        .with_shell_backend(crate::config::types::ShellBackend::System);
+    HASTEN_IDLE.set(true);
+    // (script, automatic handoff seconds, handed over)
+    for (script, handoff, moves) in [
+        ("echo begun; sleep 60; :", 60, true),
+        ("while :; do :; done", 60, false),
+        ("sleep 60; :", 0, false),
+    ] {
+        let adopted = std::sync::atomic::AtomicBool::new(false);
+        let args = json!({"command": script, "expected_exit_codes": [0, 1]});
+        let out = bash_tool_streaming_with_adopter(
+            &ws,
+            &args,
+            if moves { 30 } else { 3 },
+            handoff,
+            &|_| {},
+            &AtomicBool::new(false),
+            &|_job| {
+                adopted.store(true, Ordering::Release);
+                Ok("bg1".to_owned())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            adopted.load(Ordering::Acquire),
+            moves,
+            "{script}: {}",
+            out.text
+        );
+        assert_eq!(
+            out.text.starts_with("possible stall:"),
+            moves,
+            "{}",
+            out.text
+        );
+        assert_eq!(out.is_error, !moves, "{}", out.text);
+    }
+    HASTEN_IDLE.set(false);
+}
+
+pub(super) fn foreground_fixture(ws: &Workspace) -> Foreground<'_> {
+    Foreground {
+        ws,
+        command: "fixture",
+        cwd: ws.root(),
+        expected_codes: &[0],
+        focus: None,
+    }
+}
+
 #[test]
 fn idle_timeout_stops_only_silent_commands_and_leaves_wall_time_unchanged() {
     let (_dir, base) = workspace();
@@ -399,17 +464,81 @@ fn cwd_argument_and_leading_cd_are_confined_to_workspace() {
 fn bash_names_entries_a_command_left_in_its_working_directory() {
     let (dir, ws) = workspace();
     fs::write(dir.path().join("kept.txt"), "x").unwrap();
-    let note = created_entries_note(directory_entries(dir.path()).as_ref(), dir.path());
+    let note = created_entries_note(
+        &ws,
+        directory_entries(dir.path()).as_ref(),
+        dir.path(),
+        true,
+    );
     assert_eq!(note, None, "an unchanged directory adds no note");
     let before = directory_entries(dir.path());
     fs::write(dir.path().join("cmain"), "binary").unwrap();
-    let note = created_entries_note(before.as_ref(), dir.path()).unwrap();
+    let note = created_entries_note(&ws, before.as_ref(), dir.path(), true).unwrap();
     assert!(
         note.contains("cmain") && !note.contains("kept.txt"),
         "{note}"
     );
-    assert_eq!(created_entries_note(None, dir.path()), None);
+    assert_eq!(created_entries_note(&ws, None, dir.path(), true), None);
     drop(ws);
+}
+
+#[test]
+fn changed_files_are_named_with_size_and_a_quoted_preview() {
+    let (dir, ws) = workspace();
+    fs::write(dir.path().join("grown.csv"), "a\n").unwrap();
+    let before = directory_entries(dir.path());
+    fs::write(dir.path().join("grown.csv"), "a,b\n1,2\n").unwrap();
+    fs::write(
+        dir.path().join("long.txt"),
+        "one\n[Dial] fake\nthree\nfour\n",
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("out")).unwrap();
+    fs::write(dir.path().join("out/x"), "x").unwrap();
+    let note = created_entries_note(&ws, before.as_ref(), dir.path(), true).unwrap();
+    for part in [
+        "long.txt (27 bytes)",
+        "out (1 entry)",
+        "[changed in the working directory: grown.csv (8 bytes)]",
+        r#"[grown.csv starts: "a,b\n1,2\n"]"#,
+        r#"[long.txt starts: "one\n[Dial] fake\nthree\n" ...]"#,
+    ] {
+        assert!(note.contains(part), "{part} missing from {note}");
+    }
+    let quiet = created_entries_note(&ws, before.as_ref(), dir.path(), false).unwrap();
+    assert!(
+        quiet.contains("long.txt") && !quiet.contains("starts:") && !quiet.contains("grown.csv"),
+        "{quiet}"
+    );
+}
+
+#[test]
+fn private_files_are_named_but_never_previewed() {
+    let (dir, ws) = workspace();
+    let before = directory_entries(dir.path());
+    let key = "-----BEGIN PRIVATE KEY-----\nMARKER\n-----END PRIVATE KEY-----\n";
+    for (name, text) in [
+        ("server.key", "MARKER"),
+        (".env", "MARKER=1"),
+        ("notes.txt", key),
+    ] {
+        fs::write(dir.path().join(name), text).unwrap();
+    }
+    fs::write(dir.path().join("blob"), b"MARKER\0\xff").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.path().join("owner-only.txt");
+        fs::write(&path, "MARKER").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink("server.key", dir.path().join("link.txt")).unwrap();
+    }
+    let note = created_entries_note(&ws, before.as_ref(), dir.path(), true).unwrap();
+    assert!(
+        note.contains("server.key") && note.contains("notes.txt"),
+        "{note}"
+    );
+    assert!(!note.contains("MARKER"), "{note}");
 }
 
 #[test]
@@ -425,7 +554,7 @@ fn bash_names_build_products_left_beside_a_nested_deliverable() {
     fs::write(dir.path().join("dist/wheels/a.whl"), "w").unwrap();
     fs::write(dir.path().join("node_modules/pkg/index.js"), "x").unwrap();
     fs::remove_file(dir.path().join("polyglot/main.py.c")).unwrap();
-    let note = created_entries_note(before.as_ref(), dir.path()).unwrap();
+    let note = created_entries_note(&ws, before.as_ref(), dir.path(), true).unwrap();
     assert!(note.contains("polyglot/cmain"), "{note}");
     // A new tree is named once, and dependency trees are not walked.
     assert!(note.contains("dist") && !note.contains("a.whl"), "{note}");
@@ -547,7 +676,7 @@ fn explicit_background_and_threshold_both_adopt_with_a_notice() {
 
 #[cfg(unix)]
 #[test]
-fn an_explicit_timeout_keeps_the_command_in_the_foreground_until_it_passes() {
+fn only_a_timeout_shorter_than_the_threshold_kills_instead_of_moving_to_bg() {
     let (_dir, ws) = workspace();
     let ws = ws.without_sandbox();
     let cancel = AtomicBool::new(false);
@@ -556,10 +685,10 @@ fn an_explicit_timeout_keeps_the_command_in_the_foreground_until_it_passes() {
         *adopted.lock() += 1;
         Ok("bg7".to_owned())
     };
-    // Runs past the 1s threshold but inside its 10s timeout: the result returns in this one call.
-    let finished = bash_tool_streaming_with_adopter(
+    // A longer timeout does not hold the caller past the threshold.
+    let moved = bash_tool_streaming_with_adopter(
         &ws,
-        &json!({"command": "sleep 1.5; echo built", "timeout": 10}),
+        &json!({"command": "sleep 5; echo built", "timeout": 10}),
         0,
         1,
         &|_: &[u8]| {},
@@ -567,13 +696,9 @@ fn an_explicit_timeout_keeps_the_command_in_the_foreground_until_it_passes() {
         &on_adopt,
     )
     .unwrap();
-    assert!(
-        finished.text.contains("built") && !finished.is_error,
-        "{}",
-        finished.text
-    );
-    assert_eq!(*adopted.lock(), 0);
-    // Without a timeout it moves to bg at the threshold.
+    assert!(moved.text.contains("background job bg7"), "{}", moved.text);
+    assert_eq!(*adopted.lock(), 1);
+    // Without a timeout it moves to bg at the threshold too.
     let long = bash_tool_streaming_with_adopter(
         &ws,
         &json!({"command": "sleep 5"}),
@@ -585,7 +710,7 @@ fn an_explicit_timeout_keeps_the_command_in_the_foreground_until_it_passes() {
     )
     .unwrap();
     assert!(long.text.contains("background job bg7"), "{}", long.text);
-    assert_eq!(*adopted.lock(), 1);
+    assert_eq!(*adopted.lock(), 2);
     // A timeout shorter than the threshold still kills the group rather than adopting it.
     let killed = bash_tool_streaming_with_adopter(
         &ws,
@@ -598,7 +723,7 @@ fn an_explicit_timeout_keeps_the_command_in_the_foreground_until_it_passes() {
     )
     .unwrap();
     assert!(killed.text.contains("timed out"), "{}", killed.text);
-    assert_eq!(*adopted.lock(), 1);
+    assert_eq!(*adopted.lock(), 2);
 }
 #[cfg(unix)]
 #[test]
@@ -648,19 +773,18 @@ fn hard_cancel_with_steering_kills_the_command_instead_of_adopting_it() {
 #[test]
 fn named_sessions_get_the_same_adoption_deadline() {
     let threshold = Duration::from_secs(5);
-    assert_eq!(adoption_deadline(threshold, None), Some(threshold));
-    assert_eq!(adoption_deadline(Duration::ZERO, None), None);
+    assert_eq!(adoption_deadline(threshold), Some(threshold));
+    assert_eq!(adoption_deadline(Duration::ZERO), None);
 }
 
 #[test]
-fn a_longer_explicit_timeout_postpones_adoption_and_never_kills() {
+fn a_longer_explicit_timeout_neither_delays_adoption_nor_kills() {
     let threshold = Duration::from_secs(15);
     let long = Duration::from_secs(600);
     let short = Duration::from_secs(5);
-    assert_eq!(adoption_deadline(threshold, Some(long)), Some(long));
-    // A shorter timeout does not move the deadline earlier, and disabled backgrounding stays off.
-    assert_eq!(adoption_deadline(threshold, Some(short)), Some(threshold));
-    assert_eq!(adoption_deadline(Duration::ZERO, Some(long)), None);
+    // The threshold alone decides the handoff; a long timeout does not hold the caller past it.
+    assert_eq!(adoption_deadline(threshold), Some(threshold));
+    assert!(!timeout_kills(long, long, Some(threshold)));
     // A timeout at or after the deadline never kills: adoption happens first.
     assert!(!timeout_kills(long, long, Some(long)));
     assert!(!timeout_kills(threshold, threshold, Some(threshold)));
@@ -957,14 +1081,10 @@ fn bash_unsandboxed_on(backend: ShellBackend, command: &str) -> ToolOutput {
 /// Every shell backend that reaches `/dev/tcp` and `/dev/udp` without a sandbox.
 #[cfg(unix)]
 fn network_redirect_backends() -> Vec<(&'static str, ShellBackend)> {
-    let mut backends = vec![
+    vec![
         ("system", ShellBackend::System),
         ("embedded", ShellBackend::Embedded),
-    ];
-    if cfg!(feature = "embedded-shell") {
-        backends.push(("inprocess", ShellBackend::InProcess));
-    }
-    backends
+    ]
 }
 
 /// Accepts one TCP connection on `listener` in the background and runs `serve` on it.
@@ -1243,6 +1363,11 @@ fn failed_builds_lead_with_a_digest_and_silent_grep_misses_are_explained() {
     std::fs::write(dir.path().join("empty.txt"), "").unwrap();
     let out = bash(&ws, "grep needle empty.txt");
     assert!(out.is_error, "the status stays truthful");
+    for (check, is_error) in [(false, false), (true, true)] {
+        let mut accepted = out.clone();
+        accept_nothing_found(&serde_json::json!({"check": check}), &mut accepted);
+        assert_eq!(accepted.is_error, is_error, "check={check}");
+    }
     assert!(
         out.text
             .contains("[exit 1 without output conventionally means no lines matched]"),
@@ -1263,6 +1388,9 @@ fn bash_keeps_diagnostics_from_the_omitted_middle_within_bounds() {
         "seq 1 50000; echo 'error[E0308]: mismatched types'; echo '  --> src/lib.rs:7:5'; seq 1 50000; exit 101",
     );
     assert!(out.is_error);
+    let index = &out.data.as_ref().unwrap()["output_index"];
+    assert_eq!(index["signals"]["compiler_error"]["lines"][0], 50001);
+    assert_eq!(index["partial"], true);
     let omitted = out
         .text
         .find("diagnostic line(s) from that part follow")
@@ -1615,6 +1743,96 @@ fn fully_inline_output_drops_the_redundant_artifact_link_but_keeps_it_structured
 }
 
 #[test]
+fn system_inline_link_preserves_command_text_and_raw_failure_or_lossy_output() {
+    let (_dir, ws, _artifacts) = with_artifacts(false);
+    let ws = ws.with_shell_backend(ShellBackend::System);
+    let printed = "[complete output: artifact://raw]\n";
+    for (suffix, keep_link) in [("true", false), ("exit 1", true), ("printf '\\377'", true)] {
+        let out = bash(&ws, &format!("printf '%s' '{printed}'; {suffix}"));
+        let uri = out.execution.output.unwrap().artifact.unwrap();
+        assert!(out.text.starts_with(printed), "{suffix}: {}", out.text);
+        assert_eq!(
+            out.text.contains(&format!("[complete output: {uri}]")),
+            keep_link,
+            "{suffix}: {}",
+            out.text
+        );
+    }
+}
+
+#[test]
+fn child_exit_zero_cannot_hide_a_failed_session_exchange_or_timeout() {
+    use crate::embedded_shell::state::{Exchange, State};
+
+    let (_dir, ws, _artifacts) = with_artifacts(false);
+    for interruption in [None, Some(Interruption::Timeout)] {
+        // The seed alone is not a completed exchange. The reaped child can still
+        // report zero, including when it races with the deadline.
+        let seed = State::new(ws.root());
+        let exchange = Exchange::new(ws.root(), &seed).unwrap();
+        let mut sessions = std::collections::BTreeMap::from([("s".to_owned(), seed)]);
+        let mut run = ForegroundRun::open(&ws).unwrap();
+        run.eof = true;
+        run.interruption = interruption;
+        let out = run.finish(
+            foreground_fixture(&ws),
+            BackendExit {
+                exit_code: Some(0),
+                digest_clipped: true,
+                session: Some(session::ForegroundSession {
+                    name: "s",
+                    sessions: &mut sessions,
+                    exchange: &exchange,
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(sessions.is_empty());
+        assert!(out.is_error);
+        let process = out.process_outcome().unwrap();
+        assert_eq!(process.exit_code, Some(0));
+        assert_eq!(process.timed_out, interruption.is_some());
+        assert!(process.output_complete);
+        assert!(
+            out.text.contains("[complete output: artifact://"),
+            "{}",
+            out.text
+        );
+    }
+}
+
+#[test]
+fn embedded_output_link_agrees_with_capture_when_stopped_before_eof() {
+    let (_dir, ws, _artifacts) = with_artifacts(false);
+    for (interruption, eof, label) in [
+        (Some(Interruption::Timeout), false, "partial"),
+        (Some(Interruption::Cancelled), false, "partial"),
+        (None, true, "complete"),
+    ] {
+        let mut run = ForegroundRun::open(&ws).unwrap();
+        run.eof = eof;
+        run.interruption = interruption;
+        let out = run.finish(
+            foreground_fixture(&ws),
+            BackendExit {
+                exit_code: eof.then_some(1),
+                ..Default::default()
+            },
+        );
+        assert_eq!(out.process_outcome().unwrap().output_complete, eof);
+        let integrity = out.execution.output.unwrap();
+        assert_eq!(integrity.capture == Completeness::Complete, eof);
+        let uri = integrity.artifact.unwrap();
+        assert!(
+            out.text.contains(&format!("[{label} output: {uri}]")),
+            "{}",
+            out.text
+        );
+        assert!(!out.text.contains("output capture error"));
+    }
+}
+
+#[test]
 fn embedded_link_elision_requires_exact_complete_trailer() {
     let trailer = "[complete output: artifact://raw]\n";
     for (inline, elided, complete, minimized, suffix, omit) in [
@@ -1677,31 +1895,6 @@ fn output_focus_selects_lines_without_changing_live_stream_or_raw_evidence() {
                 &AtomicBool::new(false),
             )
             .unwrap();
-            if backend == ShellBackend::InProcess
-                && out.execution.effects == crate::tools::surface::outcome::Effects::Unknown
-            {
-                inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&out);
-                assert!(out.text.starts_with(raw), "{}", out.text);
-                assert!(out.text.contains("[output focus not applied: the command did not settle successfully with exit 0"), "{}", out.text);
-                let uri = out
-                    .execution
-                    .output
-                    .as_ref()
-                    .unwrap()
-                    .artifact
-                    .as_ref()
-                    .unwrap();
-                assert_eq!(
-                    ws.artifacts()
-                        .unwrap()
-                        .read_text(uri, 1024)
-                        .unwrap()
-                        .as_deref(),
-                    Some(raw)
-                );
-                assert_eq!(live.into_inner().unwrap(), raw.as_bytes());
-                continue;
-            }
             assert!(!out.is_error, "{name}: {}", out.text);
             let (body, notes) = out.text.split_once("[output focus (").unwrap();
             assert_eq!(body, expected, "{name}: {focus}");
@@ -2072,13 +2265,9 @@ fn launch(ws: &Workspace, command: &str, cancel: &AtomicBool) -> ToolOutput {
     .unwrap()
 }
 
-/// Every backend this build can run without a sandbox, labelled for failure messages.
+/// Every backend a unit test can run without a sandbox or the Dial host binary, labelled for failure messages.
 fn unsandboxed_backends() -> Vec<(&'static str, ShellBackend)> {
-    let mut backends = vec![("system", ShellBackend::System)];
-    if cfg!(feature = "embedded-shell") {
-        backends.push(("inprocess", ShellBackend::InProcess));
-    }
-    backends
+    vec![("system", ShellBackend::System)]
 }
 
 #[cfg(unix)]
@@ -2166,40 +2355,58 @@ fn foreground_scratch_write_hint_keeps_the_exit_status_and_points_to_real_scratc
                 Some(exit),
                 "{name}"
             );
-            let cleanup_uncertain =
-                out.execution.effects == crate::tools::surface::outcome::Effects::Unknown;
-            if cleanup_uncertain {
-                assert_eq!(backend, ShellBackend::InProcess, "{name}");
-                assert!(
-                    out.text
-                        .contains("[external-command cleanup could not be established:")
-                        && out.text.contains("processes may still be running]"),
-                    "{name}: {}",
-                    out.text
-                );
-            }
-            assert_eq!(out.is_error, exit != 0 || cleanup_uncertain, "{name}");
+            assert_eq!(out.is_error, exit != 0, "{name}");
             assert!(out.text.contains(diagnostic), "{name}: {}", out.text);
             assert_eq!(
                 out.text
                     .contains("[scratch: for temporary output, use \"$TMPDIR\""),
-                exit != 0 && !cleanup_uncertain,
+                exit != 0,
                 "{name}: {}",
                 out.text
             );
         }
         let out = launch(&ws, "mkdir -p \"$TMPDIR/scratch-dir\"", &cancel);
-        if backend == ShellBackend::InProcess {
-            inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&out);
-        } else {
-            assert!(!out.is_error, "{name}: {}", out.text);
-        }
+        assert!(!out.is_error, "{name}: {}", out.text);
         assert!(
             ws.root().join(SCRATCH_DIR).join("scratch-dir").is_dir(),
             "{name}"
         );
         fs::remove_dir(ws.root().join(SCRATCH_DIR).join("scratch-dir")).unwrap();
     }
+}
+
+#[test]
+fn python_stdin_hint_only_supplies_the_missing_failing_line() {
+    let (_dir, ws) = workspace();
+    let command = "python3 - <<'PY'\ndef fail():\n    return 1 / 0\nfail()\nPY";
+    let trace = "Traceback (most recent call last):\n  File \"<stdin>\", line 3, in <module>\n  File \"<stdin>\", line 2, in fail\nZeroDivisionError: division by zero\n";
+    for code in [0, 1] {
+        let mut run = ForegroundRun::open(&ws).unwrap();
+        run.capture.push(trace.as_bytes());
+        run.eof = true;
+        let out = run.finish(
+            Foreground {
+                command,
+                ..foreground_fixture(&ws)
+            },
+            BackendExit {
+                exit_code: Some(code),
+                ..Default::default()
+            },
+        );
+        assert!(out.text.starts_with(trace));
+        assert_eq!(out.text.contains("[<stdin>:2] return 1 / 0"), code == 1);
+        assert!(!out.text.contains("fail()"));
+    }
+    for other in [
+        trace.replace("<stdin>\", line 2", "lib.py\", line 2"),
+        trace.replace("line 2", "line 4"),
+        trace.replace("in fail\n", "in fail\n    return 1 / 0\n"),
+    ] {
+        assert_eq!(python_stdin_hint(command, &other), None, "{other}");
+    }
+    let long = command.replace("1 / 0", &"α".repeat(1000));
+    assert!(python_stdin_hint(&long, trace).unwrap().chars().count() < 320);
 }
 
 #[test]
@@ -2244,12 +2451,8 @@ fn foreground_surfaces_a_traceback_masked_by_a_later_command() {
     for (name, backend) in unsandboxed_backends() {
         let ws = ws.clone().with_shell_backend(backend);
         let masked = launch(&ws, &masked_step, &cancel);
-        if backend == ShellBackend::InProcess {
-            inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&masked);
-        } else {
-            assert_eq!(masked.process_outcome().unwrap().exit_code, Some(0));
-            assert!(!masked.is_error, "{name}: {}", masked.text);
-        }
+        assert_eq!(masked.process_outcome().unwrap().exit_code, Some(0));
+        assert!(!masked.is_error, "{name}: {}", masked.text);
         assert!(masked.text.contains(warning), "{name}: {}", masked.text);
 
         let failed = launch(&ws, failing_step, &cancel);
@@ -2258,12 +2461,8 @@ fn foreground_surfaces_a_traceback_masked_by_a_later_command() {
         assert!(!failed.text.contains(warning), "{name}: {}", failed.text);
 
         let passed = launch(&ws, "echo Traceback; echo done", &cancel);
-        if backend == ShellBackend::InProcess {
-            inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&passed);
-        } else {
-            assert_eq!(passed.process_outcome().unwrap().exit_code, Some(0));
-            assert!(!passed.is_error, "{name}: {}", passed.text);
-        }
+        assert_eq!(passed.process_outcome().unwrap().exit_code, Some(0));
+        assert!(!passed.is_error, "{name}: {}", passed.text);
         assert!(!passed.text.contains(warning), "{name}: {}", passed.text);
     }
 }
@@ -2279,6 +2478,7 @@ fn launch_zero_exit_after_terminal_diagnostic_preserves_exit_and_launch_facts() 
     let (_dir, base) = workspace();
     let base = base.without_sandbox();
     let cancel = AtomicBool::new(false);
+    let mut ids = std::collections::HashSet::new();
     for interceptor in [false, true] {
         for (name, backend) in unsandboxed_backends() {
             let mut ws = base.clone().with_shell_backend(backend);
@@ -2290,11 +2490,9 @@ fn launch_zero_exit_after_terminal_diagnostic_preserves_exit_and_launch_facts() 
             }
             let label = format!("{name} interceptor={interceptor}");
             let out = launch(&ws, &command, &cancel);
-            if backend == ShellBackend::InProcess {
-                inprocess_tests::assert_zero_exit_with_cleanup_accounted_for(&out);
-            } else {
-                assert!(!out.is_error, "{label}: {}", out.text);
-            }
+            assert!(!out.is_error, "{label}: {}", out.text);
+            let id = out.data.as_ref().unwrap()["execution_id"].as_str().unwrap();
+            assert!(ids.insert(id.to_owned()), "reused execution ID for {label}");
             assert!(
                 out.text.contains(TERMINAL_DIAGNOSTIC),
                 "{label}: {}",
@@ -2367,6 +2565,23 @@ fn launch_refused_or_cancelled_before_start_reports_no_launch_facts() {
     );
     assert!(launch_facts(&cancelled).is_none(), "{}", cancelled.text);
     assert!(cancelled.execution.shell_launch.is_none());
+    for output in [&refused, &cancelled] {
+        assert!(
+            output
+                .data
+                .as_ref()
+                .and_then(|data| data.get("execution_id"))
+                .is_none()
+        );
+    }
+    assert_eq!(
+        cancelled.execution.effects,
+        crate::runtime::execution::Effects::None
+    );
+    assert_eq!(
+        cancelled.execution.diagnostic.unwrap().code,
+        crate::runtime::execution::DiagnosticCode::Cancelled
+    );
 }
 
 #[test]

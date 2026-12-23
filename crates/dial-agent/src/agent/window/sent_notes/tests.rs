@@ -94,7 +94,8 @@ fn run(model: &str) -> Vec<Value> {
         agent.plan_mode = true;
         for turn in 0..3 {
             agent
-                .background_notices
+                .background
+                .notices
                 .push(format!("background notice {turn}"));
             agent
                 .turn(&format!("question {turn}"), &mut NullUi)
@@ -234,7 +235,7 @@ fn a_tool_loop_keeps_each_request_an_extension_of_the_previous_one() {
             5,
         ));
         agent.plan_mode = true;
-        agent.background_notices.push("background notice".into());
+        agent.background.notices.push("background notice".into());
         agent.turn("list the docs", &mut NullUi).unwrap();
     });
     let bodies: Vec<Value> = server

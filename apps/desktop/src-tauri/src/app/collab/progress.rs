@@ -411,11 +411,8 @@ impl JournalProgress {
 }
 
 fn clip(text: &str, limit: usize) -> String {
-    let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match plain.char_indices().nth(limit) {
-        Some((end, _)) => format!("{}…", &plain[..end]),
-        None => plain,
-    }
+    let plain = dial_core::text::collapse_whitespace(text);
+    dial_core::text::truncate_chars(&plain, limit)
 }
 
 /// Words that make a shell command a check, test or build.

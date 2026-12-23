@@ -711,6 +711,23 @@ fn ports(cancel: &AtomicBool) -> Result<String, String> {
     Err("sys://ports is unavailable on this platform".into())
 }
 
+/// Whether any of `pids` has a listening TCP socket. False when the sockets cannot be read.
+pub(crate) fn listens(pids: &[u32]) -> bool {
+    let sockets = if cfg!(target_os = "linux") && proc_root().join("net").exists() {
+        linux_ports()
+    } else if cfg!(unix) {
+        lsof_ports(&AtomicBool::new(false)).unwrap_or_default()
+    } else {
+        #[cfg(windows)]
+        return win::listens(pids);
+        #[cfg(not(windows))]
+        Vec::new()
+    };
+    sockets.iter().any(|socket| {
+        socket.protocol.starts_with("tcp") && socket.pid.is_some_and(|pid| pids.contains(&pid))
+    })
+}
+
 fn process(pid: u32, cancel: &AtomicBool) -> Result<String, String> {
     if cfg!(target_os = "linux") && proc_root().join("self").exists() {
         return linux_process(pid);

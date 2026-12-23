@@ -106,6 +106,38 @@ fn verify_shows_editable_source_for_a_failed_check() {
     );
 }
 
+#[test]
+fn a_failed_check_reports_its_status_before_this_turns_changes() {
+    for (before, expected) in [
+        (Some(CheckStatus::Passed), "passed"),
+        (Some(CheckStatus::CodeFailed), "failed"),
+        (None, "unknown"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("lint.rs"), "fn broken() {}\n").unwrap();
+        let mut config = config();
+        config.verification.commands[1].command =
+            "echo 'lint.rs:1: error: lint rule broken'; exit 7".into();
+        let command = config.verification.commands[1].command.clone();
+        let mut agent = hermetic_agent(&config, root.path());
+        if let Some(status) = before {
+            agent
+                .step_checks
+                .evidence
+                .observe(&command, "earlier", status, [0; 3], false);
+        }
+        agent.step_checks.mutations = 1;
+        let out = agent.verify_tool(&json!({"targets":["lint"]}), &mut NullUi);
+        assert!(
+            out.text.contains(&format!(
+                "[this check before this turn's changes: {expected}]"
+            )),
+            "{}",
+            out.text
+        );
+    }
+}
+
 fn hermetic_agent<'a>(config: &'a Config, root: &Path) -> Agent<'a> {
     let backend = Backend::new(
         ProviderKind::Endpoint {
@@ -1070,7 +1102,7 @@ fn reproductions_take_the_shell_approval_path_not_the_generated_check_boundary()
     assert_eq!(ran.data.as_ref().unwrap()["results"][0]["ran"], true);
     assert!(marker.exists());
     // Its run is an opaque, disclosed shell effect and stales earlier evidence.
-    assert_eq!(agent.step_checks.uncheckpointed_shell_commands, 1);
+    assert_eq!(agent.step_checks.effects.uncheckpointed_shell_commands, 1);
     assert!(!agent.step_checks.uncheckpointed_pending());
     assert_eq!(agent.step_checks.revision(), [1, 1, 0]);
     // Deny rules and read-only mode hold.

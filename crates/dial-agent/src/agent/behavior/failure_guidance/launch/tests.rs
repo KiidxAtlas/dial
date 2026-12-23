@@ -240,29 +240,16 @@ fn existing_running_jobs_and_failed_observations_are_not_relaunch_instructions()
 }
 
 #[test]
-fn parent_and_child_share_recovery_without_widening_child_allowlists() {
+fn launch_recovery_follows_the_offered_tools_and_plan_mode() {
     with_agent("", |agent| {
         let names = vec!["bash".into(), "bg".into()];
         let parent = agent.launch_recovery_capabilities(&names);
-        let child = LaunchCapabilities::child(&names, agent.config, &agent.ext);
-        assert_eq!(
-            shell_launch_recovery(&call(), &mut output(TERMINAL, 1), &parent),
-            shell_launch_recovery(&call(), &mut output(TERMINAL, 1), &child)
-        );
+        assert!(parent.terminal_available());
         assert_eq!(
             agent
                 .launch_recovery_capabilities(&["bash".into(), "tool_search".into()])
                 .bg,
             Capability::Loadable
-        );
-        assert_eq!(
-            LaunchCapabilities::child(
-                &["bash".into(), "tool_search".into()],
-                agent.config,
-                &agent.ext
-            )
-            .bg,
-            Capability::Prohibited
         );
         agent.set_plan_mode(true);
         assert!(
@@ -401,7 +388,7 @@ fn structured_launch_candidates_are_schema_valid_and_do_not_execute() {
 }
 
 #[test]
-fn shell_tool_coaching_distinguishes_parent_loader_from_fixed_worker_surface() {
+fn shell_tool_coaching_names_the_loader_only_when_it_is_offered() {
     with_agent("", |agent| {
         let names = vec!["bash".into(), "tool_search".into()];
         let call = ToolCall {
@@ -413,29 +400,10 @@ fn shell_tool_coaching_distinguishes_parent_loader_from_fixed_worker_surface() {
             agent.recovery_capability(name, &names)
         })
         .unwrap();
-        let worker = shell_tool_recovery(&call, &mut failure(), |name| {
-            LaunchCapabilities::child_tool(name, &names, agent.config, &agent.ext)
-        })
-        .unwrap();
         assert!(parent.contains("tools action=load"));
-        assert!(worker.contains("prohibited") && !worker.contains("tools action=load"));
         assert_eq!(agent.recovery_capability("not-a-dial-tool", &names), None);
-        assert_eq!(
-            LaunchCapabilities::child_tool("not-a-dial-tool", &names, agent.config, &agent.ext),
-            None
-        );
         let without_loader = agent.recovery_capability("bg", &["bash".into()]);
         assert_eq!(without_loader, Some(Capability::Unavailable));
-        let offered = vec!["bash".into(), "bg".into()];
-        assert_eq!(
-            shell_tool_recovery(&call, &mut failure(), |name| agent
-                .recovery_capability(name, &offered)),
-            shell_tool_recovery(
-                &call,
-                &mut failure(),
-                |name| LaunchCapabilities::child_tool(name, &offered, agent.config, &agent.ext)
-            )
-        );
     });
 }
 

@@ -112,7 +112,7 @@ pub(super) fn intent_trail(control: &Value, budget: usize) -> Option<Value> {
 /// execution completion and arbitrary prose never imply acceptance coverage. With the parent's
 /// `workspace`, cited evidence is checked (`evidence_audit`); a `met` claim whose only cited
 /// evidence does not exist or changed since the worker read it is downgraded, and the audit never
-/// upgrades a claim. `controller` carries controller-owned `acceptance` and `read_receipts` only.
+/// upgrades a claim. Only `controller`, never worker output, supplies execution receipts.
 pub(super) fn project(
     report: &str,
     payload: Option<&Value>,
@@ -197,6 +197,9 @@ pub(super) fn project(
         }
     }
     envelope["controller_acceptance"] = controller_acceptance(controller);
+    if let Some(evidence) = controller.and_then(|job| job.get("child_evidence")) {
+        envelope["child_evidence"] = evidence.clone();
+    }
     if let (Some(workspace), Some(source)) = (workspace, source) {
         let receipts = controller
             .and_then(|controller| controller.get("read_receipts"))

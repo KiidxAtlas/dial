@@ -744,5 +744,61 @@ class ContainerStagingTests(unittest.TestCase):
         self.assertNotIn("cargo", release)
 
 
+ANNOUNCE = SCRIPT.with_name("announce-release.py")
+announce_spec = importlib.util.spec_from_file_location("announce_release", ANNOUNCE)
+announce = importlib.util.module_from_spec(announce_spec)
+announce_spec.loader.exec_module(announce)
+
+
+class DiscordAnnouncementTests(unittest.TestCase):
+    def test_short_notes_are_posted_whole_without_pinging_anyone(self):
+        payload = announce.announcement("v1.2.3", "- Fixed @everyone things\n", "o/r")
+        embed = payload["embeds"][0]
+        self.assertEqual(payload["allowed_mentions"], {"parse": []})
+        self.assertEqual(embed["title"], "Dial v1.2.3 is out")
+        self.assertEqual(embed["url"], "https://github.com/o/r/releases/tag/v1.2.3")
+        self.assertEqual(embed["description"], "- Fixed @everyone things")
+
+    def test_long_notes_stop_at_a_line_inside_discords_limit_and_link_the_release(self):
+        lines = [f"- change {index:04d} " + "x" * 80 for index in range(200)]
+        description = announce.announcement("v1.2.3", "\n".join(lines), "o/r")["embeds"][0]["description"]
+        self.assertLessEqual(len(description), 4096)
+        body, link = description.split("\n\n…", 1)
+        self.assertEqual(link, "[full release notes](https://github.com/o/r/releases/tag/v1.2.3)")
+        self.assertTrue(set(body.splitlines()) <= set(lines), "a note line was cut mid-line")
+        # Exactly at the limit keeps everything.
+        exact = "y" * announce.DESCRIPTION_LIMIT
+        self.assertEqual(announce.announcement("v1.2.3", exact, "o/r")["embeds"][0]["description"], exact)
+
+    def test_cli_selects_the_tag_section_and_refuses_bad_webhooks_without_sending(self):
+        changelog = "## [Unreleased]\n\n- next\n\n## [1.2.3] - 2026-01-01\n\n- shipped\n\n## [1.2.2]\n\n- old\n"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "CHANGELOG.md")
+            path.write_text(changelog)
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                self.assertEqual(announce.main(["v1.2.3", "--changelog", str(path), "--repo", "o/r", "--dry-run"]), 0)
+            self.assertEqual(json.loads(out.getvalue())["embeds"][0]["description"], "- shipped")
+            for label, webhook in [("missing", ""), ("not discord", "https://example.com/api/webhooks/1/t")]:
+                with self.subTest(label), mock.patch.dict(os.environ, {"DISCORD_RELEASE_WEBHOOK": webhook}), \
+                        mock.patch.object(announce.sys.stdin, "isatty", return_value=False), \
+                        mock.patch.object(announce, "send") as send, mock.patch("sys.stderr", io.StringIO()):
+                    self.assertEqual(announce.main(["v1.2.3", "--changelog", str(path)]), 2)
+                    send.assert_not_called()
+            # From a terminal, a missing variable is asked for without echo and then used.
+            hook = "https://discord.com/api/webhooks/1/token"
+            with mock.patch.dict(os.environ, {"DISCORD_RELEASE_WEBHOOK": ""}), \
+                    mock.patch.object(announce.sys.stdin, "isatty", return_value=True), \
+                    mock.patch.object(announce.getpass, "getpass", return_value=f" {hook}\n") as ask, \
+                    mock.patch.object(announce, "send", return_value=204) as send, \
+                    mock.patch("sys.stdout", io.StringIO()) as out:
+                self.assertEqual(announce.main(["v1.2.3", "--changelog", str(path)]), 0)
+            ask.assert_called_once()
+            self.assertEqual(send.call_args.args[0], hook)
+            self.assertNotIn("token", out.getvalue())
+            with self.assertRaises(SystemExit), mock.patch("sys.stderr", io.StringIO()):
+                announce.main(["v9.9.9", "--changelog", str(path), "--dry-run"])
+
+
 if __name__ == "__main__":
     unittest.main()

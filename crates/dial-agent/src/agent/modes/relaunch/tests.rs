@@ -5,49 +5,38 @@ fn os(args: &[&str]) -> Vec<OsString> {
 }
 
 #[test]
-fn keeps_launch_flags_and_resumes_the_current_session() {
-    let launch = os(&["--model", "fast", "--no-session"]);
-    assert_eq!(
-        relaunch_args(&launch, Some("abc123")),
-        os(&["--model", "fast", "--no-session", "--resume", "abc123"])
-    );
-}
-
-#[test]
-fn omits_resume_when_the_session_is_not_on_disk() {
-    let launch = os(&["--model", "fast"]);
-    assert_eq!(relaunch_args(&launch, None), os(&["--model", "fast"]));
-}
-
-#[test]
-fn drops_existing_session_selectors_so_the_relaunch_does_not_conflict() {
-    let launch = os(&["-c", "--model", "fast"]);
-    assert_eq!(
-        relaunch_args(&launch, Some("x")),
-        os(&["--model", "fast", "--resume", "x"])
-    );
-
-    let launch = os(&["--resume", "old", "--print"]);
-    assert_eq!(
-        relaunch_args(&launch, Some("new")),
-        os(&["--print", "--resume", "new"])
-    );
-
-    let launch = os(&["-r", "--print"]);
-    assert_eq!(relaunch_args(&launch, None), os(&["--print"]));
-
-    let launch = os(&["--session=old"]);
-    assert_eq!(
-        relaunch_args(&launch, Some("new")),
-        os(&["--resume", "new"])
-    );
-}
-
-#[test]
-fn drops_attached_resume_values() {
-    let launch = os(&["-rabc", "--print"]);
-    assert_eq!(
-        relaunch_args(&launch, Some("new")),
-        os(&["--print", "--resume", "new"])
-    );
+fn relaunch_keeps_launch_flags_and_replaces_session_selectors() {
+    for (launch, session, expected) in [
+        (
+            &["--model", "fast", "--no-session"][..],
+            Some("abc123"),
+            &["--model", "fast", "--no-session", "--resume", "abc123"][..],
+        ),
+        // The session is not on disk, so there is nothing to resume.
+        (&["--model", "fast"], None, &["--model", "fast"]),
+        // Existing selectors would conflict with the new one.
+        (
+            &["-c", "--model", "fast"],
+            Some("x"),
+            &["--model", "fast", "--resume", "x"],
+        ),
+        (
+            &["--resume", "old", "--print"],
+            Some("new"),
+            &["--print", "--resume", "new"],
+        ),
+        (&["-r", "--print"], None, &["--print"]),
+        (&["--session=old"], Some("new"), &["--resume", "new"]),
+        (
+            &["-rabc", "--print"],
+            Some("new"),
+            &["--print", "--resume", "new"],
+        ),
+    ] {
+        assert_eq!(
+            relaunch_args(&os(launch), session),
+            os(expected),
+            "{launch:?}"
+        );
+    }
 }

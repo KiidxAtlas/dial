@@ -35,7 +35,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 pub use summary::{BranchSummary, summarize_branch};
-pub(in crate::agent) use summary::{EditedFile, edited_this_turn};
+pub(in crate::agent) use summary::{EditedFile, add_next_step_files, edited_this_turn};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -134,16 +134,19 @@ pub struct PreparedCompaction {
     pub method: CompactionMethod,
     pub outcome: CompactionOutcome,
 }
+
+/// Count, price and copy the same messages even when fixed notes lie inside a retained group.
+pub(in crate::agent) fn history_messages(messages: &[Value]) -> impl Iterator<Item = &Value> {
+    messages.iter().filter(|m| is_history(m))
+}
+
 impl PreparedCompaction {
     pub fn history(&self, source: &Chat) -> Vec<Value> {
-        let mut history = self.prefix.clone();
-        history.extend(
-            source.messages[self.first_kept..]
-                .iter()
-                .filter(|m| is_history(m))
-                .cloned(),
-        );
-        history
+        self.prefix
+            .iter()
+            .chain(history_messages(&source.messages[self.first_kept..]))
+            .cloned()
+            .collect()
     }
 }
 /// The native compaction capability of the active route. Every site that chooses a compaction
@@ -180,7 +183,7 @@ pub fn prompt_budget(policy: &CompactionConfig, window: u32, output: u32) -> u64
 
 /// Retain whole assistant/tool groups, including the newest group when it alone exceeds the budget.
 pub fn cut(messages: &[Value], budget: u64) -> Option<usize> {
-    cut_with(messages, budget, estimate)
+    cut_with(messages, budget, estimate).map(|tail| tail.at)
 }
 
 /// The last assistant step has not had a model reply to its results yet. A user-role
@@ -202,7 +205,24 @@ fn unread_tool_group(messages: &[Value]) -> Option<usize> {
         .then_some(assistant)
 }
 
-fn cut_with(messages: &[Value], budget: u64, weigh: impl Fn(&Value) -> u64) -> Option<usize> {
+/// The priced history suffix at a complete boundary. Fixed messages can be interleaved
+/// anywhere in the source, so their cost is always tracked separately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::agent) struct HistoryTail {
+    pub at: usize,
+    tokens: u64,
+}
+
+impl HistoryTail {
+    fn empty(messages: &[Value]) -> Self {
+        Self {
+            at: messages.len(),
+            tokens: 0,
+        }
+    }
+}
+
+fn cut_with(messages: &[Value], budget: u64, weigh: impl Fn(&Value) -> u64) -> Option<HistoryTail> {
     let mut boundaries = Vec::new();
     let mut pending = std::collections::BTreeSet::new();
     let last_boundary = unread_tool_group(messages).unwrap_or(messages.len());
@@ -225,26 +245,17 @@ fn cut_with(messages: &[Value], budget: u64, weigh: impl Fn(&Value) -> u64) -> O
             pending.remove(id);
         }
     }
-    let &newest = boundaries.last()?;
-    let mut keep = newest;
-    let mut total: u64 = messages[newest..]
-        .iter()
-        .filter(|m| is_history(m))
-        .map(&weigh)
-        .sum();
-    for pair in boundaries.windows(2).rev() {
-        let next: u64 = messages[pair[0]..pair[1]]
-            .iter()
-            .filter(|m| is_history(m))
-            .map(&weigh)
-            .sum();
-        if total.saturating_add(next) > budget {
+    let mut tail = HistoryTail::empty(messages);
+    for at in boundaries.into_iter().rev() {
+        let group = history_messages(&messages[at..tail.at]).map(&weigh).sum();
+        let tokens = tail.tokens.saturating_add(group);
+        // Always keep the newest complete group, even if it alone exceeds the budget.
+        if tail.at < messages.len() && tokens > budget {
             break;
         }
-        total = total.saturating_add(next);
-        keep = pair[0];
+        tail = HistoryTail { at, tokens };
     }
-    messages[..keep].iter().any(is_history).then_some(keep)
+    (tail.at < messages.len() && messages[..tail.at].iter().any(is_history)).then_some(tail)
 }
 
 /// Use the same image policy for selecting a tail as for validating the candidate request.
@@ -253,7 +264,7 @@ pub(in crate::agent) fn cut_with_policy(
     budget: u64,
     policy: &CompactionConfig,
     identity: CompactionIdentity<'_>,
-) -> Option<usize> {
+) -> Option<HistoryTail> {
     let billing = billing_for(policy, identity);
     cut_with(messages, budget, |message| {
         message_accounting(message, billing, identity).0
@@ -343,11 +354,7 @@ pub struct CompactionSnapshot {
 impl CompactionSnapshot {
     pub fn context(&self) -> CompactionContext<'_> {
         CompactionContext {
-            identity: CompactionIdentity {
-                provider: &self.model_selection.provider,
-                model: &self.model_selection.model,
-                agent: None,
-            },
+            identity: main_identity(&self.model_selection),
             window: self.window,
             summary_window: self.summary_window,
             summary_output_limit: self.summary_output_limit,
@@ -360,6 +367,17 @@ impl CompactionSnapshot {
     }
 }
 
+/// The parent route is selected by provider and model, never by a delegated agent name.
+pub(in crate::agent) fn main_identity(
+    selection: &crate::llm::model_config::ModelSelection,
+) -> CompactionIdentity<'_> {
+    CompactionIdentity {
+        provider: &selection.provider,
+        model: &selection.model,
+        agent: None,
+    }
+}
+
 /// Estimate archived image input from its actual PNG geometry and explicitly declared model policy.
 /// Metadata alone never authorizes a lower token estimate for an externally supplied image.
 pub fn request_tokens_with_policy(
@@ -367,15 +385,35 @@ pub fn request_tokens_with_policy(
     policy: &CompactionConfig,
     identity: CompactionIdentity<'_>,
 ) -> u64 {
+    request_tokens(request.messages.iter(), &request.tools, policy, identity)
+}
+
+/// Cost of the system, schemas and request-local context that survive every possible cut.
+pub(in crate::agent) fn fixed_request_tokens(
+    request: &Chat,
+    policy: &CompactionConfig,
+    identity: CompactionIdentity<'_>,
+) -> u64 {
+    request_tokens(
+        request.messages.iter().filter(|m| !is_history(m)),
+        &request.tools,
+        policy,
+        identity,
+    )
+}
+
+fn request_tokens<'a>(
+    messages: impl Iterator<Item = &'a Value>,
+    tools: &[Value],
+    policy: &CompactionConfig,
+    identity: CompactionIdentity<'_>,
+) -> u64 {
     let billing = billing_for(policy, identity);
-    request
-        .messages
-        .iter()
+    messages
         .map(|message| message_accounting(message, billing, identity).0)
         .sum::<u64>()
         .saturating_add(
-            request
-                .tools
+            tools
                 .iter()
                 .map(|tool| schema_tokens(tool, identity))
                 .sum::<u64>(),
@@ -432,7 +470,7 @@ impl RequestAccounting {
         if system {
             self.system_tokens = self.system_tokens.saturating_add(tokens);
         }
-        if system || !is_history(message) {
+        if !is_history(message) {
             self.fixed_tokens = self.fixed_tokens.saturating_add(tokens);
         }
         self.messages.push(parts);
@@ -480,7 +518,7 @@ fn message_accounting(
 
 /// Same rounding as `llm::wire::estimate`, computed from already-measured parts.
 fn wire_tokens(message: &Value, parts: WireParts) -> u64 {
-    (parts.total().div_ceil(4) as u64).max(
+    dial_core::text::estimate_tokens_from_bytes(parts.total() as u64).max(
         message["dial_compaction_output_tokens"]
             .as_u64()
             .unwrap_or(0),
@@ -531,22 +569,14 @@ fn snapcompact_image_tokens(message: &Value, billing: &ImageTokenization) -> Opt
 }
 
 pub fn replacement_request(source: &Chat, history: &[Value]) -> Chat {
-    let mut messages: Vec<Value> = source
-        .messages
-        .iter()
-        .filter(|m| matches!(m["role"].as_str(), Some("system" | "developer")))
+    let fixed = || source.messages.iter().filter(|m| !is_history(m));
+    let system = |m: &Value| matches!(m["role"].as_str(), Some("system" | "developer"));
+    let messages = fixed()
+        .filter(|m| system(m))
+        .chain(history)
+        .chain(fixed().filter(|m| !system(m)))
         .cloned()
         .collect();
-    messages.extend_from_slice(history);
-    messages.extend(
-        source
-            .messages
-            .iter()
-            .filter(|m| {
-                !is_history(m) && !matches!(m["role"].as_str(), Some("system" | "developer"))
-            })
-            .cloned(),
-    );
     Chat {
         messages,
         tools: source.tools.clone(),
@@ -605,8 +635,7 @@ pub(in crate::agent) fn compact_history_with_execution(
         backend.output_budget(request.max_tokens),
     );
     let budget = safe_budget.saturating_sub(context.retained_overhead_tokens);
-    let fixed = replacement_request(request, &[]);
-    let fixed_tokens = request_tokens_with_policy(&fixed, policy, context.identity);
+    let fixed_tokens = fixed_request_tokens(request, policy, context.identity);
     // Adaptive budgeting reserves room for a future summary. With a large fixed prompt it can
     // shrink to zero even when today's tiny history is already safe and needs no summary.
     if options.reason == CompactionReason::Manual
@@ -636,8 +665,16 @@ pub(in crate::agent) fn compact_history_with_execution(
             fixed_tokens.saturating_add(context.retained_overhead_tokens),
         )?,
     };
-    let original_cut = cut_with_policy(&request.messages, keep_budget, policy, context.identity)
-        .ok_or_else(|| anyhow::Error::new(NothingToCompact))?;
+    let select_tail = |budget| cut_with_policy(&request.messages, budget, policy, context.identity);
+    let original_tail =
+        select_tail(keep_budget).ok_or_else(|| anyhow::Error::new(NothingToCompact))?;
+    let no_tail = HistoryTail::empty(&request.messages);
+    // Price only newly generated messages. Tail selection already priced the exact retained
+    // groups with this policy, and the immutable part of the request does not change.
+    let billing = billing_for(policy, context.identity);
+    let weigh = |message: &Value| message_accounting(message, billing, context.identity).0;
+    let prefix_cost =
+        |prefix: &[Value]| fixed_tokens.saturating_add(prefix.iter().map(weigh).sum());
     let non_summary = matches!(
         options.method,
         Some(CompactionMethod::Snapcompact | CompactionMethod::Shake)
@@ -683,7 +720,7 @@ pub(in crate::agent) fn compact_history_with_execution(
             continue;
         }
         let result = (|| -> Result<PreparedCompaction> {
-            let (summary, prefix, first_kept, usage) = match method {
+            let (summary, prefix, tail, usage) = match method {
                 CompactionMethod::Remote if !policy.remote_enabled => {
                     bail!("remote compaction is disabled")
                 }
@@ -788,12 +825,7 @@ pub(in crate::agent) fn compact_history_with_execution(
                             message["dial_compaction_output_tokens"] = json!(tokens);
                         }
                     }
-                    (
-                        response.summary,
-                        prefix,
-                        request.messages.len(),
-                        Some(usage),
-                    )
+                    (response.summary, prefix, no_tail, Some(usage))
                 }
                 CompactionMethod::Remote | CompactionMethod::Soft | CompactionMethod::Handoff => {
                     // Reserve the expected summary before selecting a complete retained tail.
@@ -801,40 +833,22 @@ pub(in crate::agent) fn compact_history_with_execution(
                     let tail_budget = budget
                         .saturating_sub(fixed_tokens)
                         .saturating_sub(u64::from(summary_output(policy, &context)));
-                    let mut keep = cut_with_policy(
-                        &request.messages,
-                        keep_budget.min(tail_budget),
-                        policy,
-                        context.identity,
-                    )
-                    .ok_or_else(|| anyhow::Error::new(NothingToCompact))?;
-                    let tail = replacement_request(
-                        request,
-                        &request.messages[keep..]
-                            .iter()
-                            .filter(|m| is_history(m))
-                            .cloned()
-                            .collect::<Vec<_>>(),
-                    );
-                    let tail_tokens = request_tokens_with_policy(&tail, policy, context.identity);
+                    let mut tail = if tail_budget >= keep_budget {
+                        original_tail
+                    } else {
+                        select_tail(tail_budget)
+                            .ok_or_else(|| anyhow::Error::new(NothingToCompact))?
+                    };
+                    let tail_tokens = fixed_tokens.saturating_add(tail.tokens);
                     ensure!(
                         tail_tokens < budget,
                         "newest complete history group and retained context leave no room for a summary; no summary was requested"
                     );
-                    let history_tokens = request_tokens_with_policy(
-                        &replacement_request(
-                            request,
-                            &request
-                                .messages
-                                .iter()
-                                .filter(|m| is_history(m))
-                                .cloned()
-                                .collect::<Vec<_>>(),
-                        ),
-                        policy,
-                        context.identity,
-                    );
-                    let replaceable = history_tokens.saturating_sub(tail_tokens);
+                    // The immutable archive can differ from the projected native request used
+                    // for `before`; measure the source groups this summary would actually replace.
+                    let replaceable: u64 = history_messages(&request.messages[..tail.at])
+                        .map(weigh)
+                        .sum();
                     if replaceable < MIN_SUMMARY_GAIN_TOKENS {
                         return Err(unprofitable(format!(
                             "{method:?} would replace only {replaceable} history tokens, too few for a summary to shrink; no summary was requested"
@@ -848,10 +862,7 @@ pub(in crate::agent) fn compact_history_with_execution(
                         CompactionMethod::Handoff | CompactionMethod::Soft
                     ) && execution.live_prefix
                     {
-                        let retained = request.messages[keep..]
-                            .iter()
-                            .filter(|m| is_history(m))
-                            .count();
+                        let retained = history_messages(&request.messages[tail.at..]).count();
                         let live_focus = format!(
                             "{focus}\n\nThe newest {retained} history messages will remain verbatim after this summary. Use them to orient the summary; prioritize facts from the earlier context being replaced, and avoid needlessly repeating the retained tail."
                         );
@@ -870,19 +881,20 @@ pub(in crate::agent) fn compact_history_with_execution(
                     } else {
                         None
                     };
+                    let summary_options = summary::SummaryOptions {
+                        policy,
+                        context: &context,
+                        method,
+                        focus: &focus,
+                        interrupt: &interrupt,
+                    };
                     let mut summary = match live {
                         Some(summary) => summary::finish_handoff(&request.messages, &summary),
                         None => summary::summarize_prefix_with_worker(
                             backend,
                             &request.messages,
-                            keep,
-                            summary::SummaryOptions {
-                                policy,
-                                context: &context,
-                                method,
-                                focus: &focus,
-                                interrupt: &interrupt,
-                            },
+                            tail.at,
+                            summary_options,
                             ui,
                             complete,
                             summary::SummaryRoute {
@@ -892,58 +904,23 @@ pub(in crate::agent) fn compact_history_with_execution(
                         )?,
                     };
                     let mut prefix = vec![Session::compaction_message(&summary)];
-                    let history = prefix
-                        .iter()
-                        .cloned()
-                        .chain(
-                            request.messages[keep..]
-                                .iter()
-                                .filter(|m| is_history(m))
-                                .cloned(),
-                        )
-                        .collect::<Vec<_>>();
-                    if request_tokens_with_policy(
-                        &replacement_request(request, &history),
-                        policy,
-                        context.identity,
-                    ) > budget
-                    {
-                        // The replacement includes immutable system/tools as well as the summary.
-                        let prefix_tokens = request_tokens_with_policy(
-                            &replacement_request(request, &prefix),
-                            policy,
-                            context.identity,
-                        );
+                    let prefix_tokens = prefix_cost(&prefix);
+                    if prefix_tokens.saturating_add(tail.tokens) > budget {
                         let harder_budget = keep_budget.min(budget.saturating_sub(prefix_tokens));
-                        if let Some(harder_cut) = cut_with_policy(
-                            &request.messages,
-                            harder_budget,
-                            policy,
-                            context.identity,
-                        )
-                        .filter(|cut| *cut > keep)
+                        if let Some(harder) =
+                            select_tail(harder_budget).filter(|next| next.at > tail.at)
                         {
                             // Fold only the newly hidden groups into the summary just produced
                             // instead of re-reading the whole prefix a second time.
-                            let increment = std::iter::once(Session::compaction_message(&summary))
-                                .chain(
-                                    request.messages[keep..harder_cut]
-                                        .iter()
-                                        .filter(|m| is_history(m))
-                                        .cloned(),
-                                )
-                                .collect::<Vec<_>>();
+                            let mut increment = prefix;
+                            increment.extend(
+                                history_messages(&request.messages[tail.at..harder.at]).cloned(),
+                            );
                             summary = summary::summarize_prefix(
                                 backend,
                                 &increment,
                                 increment.len(),
-                                summary::SummaryOptions {
-                                    policy,
-                                    context: &context,
-                                    method,
-                                    focus: &focus,
-                                    interrupt: &interrupt,
-                                },
+                                summary_options,
                                 ui,
                                 &mut |backend, request, ui| {
                                     complete(backend, request, ui, interrupt.clone())
@@ -951,23 +928,16 @@ pub(in crate::agent) fn compact_history_with_execution(
                                 &mut remote_observer,
                             )?;
                             prefix = vec![Session::compaction_message(&summary)];
-                            keep = harder_cut;
+                            tail = harder;
                         }
                     }
-                    (summary, prefix, keep, None)
+                    (summary, prefix, tail, None)
                 }
                 CompactionMethod::Shake => {
-                    let mut history: Vec<_> = request
-                        .messages
-                        .iter()
-                        .filter(|m| is_history(m))
-                        .cloned()
-                        .collect();
-                    let protected_count = request.messages[original_cut..]
-                        .iter()
-                        .filter(|m| is_history(m))
-                        .count();
-                    let unprotected = history.len().saturating_sub(protected_count);
+                    let mut history: Vec<_> =
+                        history_messages(&request.messages).cloned().collect();
+                    let unprotected =
+                        history_messages(&request.messages[..original_tail.at]).count();
                     let mut elided = 0usize;
                     let mut stripped_reasoning = 0usize;
                     for message in &mut history[..unprotected] {
@@ -1013,7 +983,7 @@ pub(in crate::agent) fn compact_history_with_execution(
                             "Fast-compacted history without model inference: elided {elided} older tool results (archived as artifact://) and stripped {stripped_reasoning} stale reasoning blocks."
                         ),
                         history,
-                        request.messages.len(),
+                        no_tail,
                         None,
                     )
                 }
@@ -1057,7 +1027,7 @@ pub(in crate::agent) fn compact_history_with_execution(
                         match_selector(&policy.snapcompact_models, context.identity)
                     {
                         crate::agent::compact::snapcompact::archive_with_billing(
-                            &request.messages[..original_cut],
+                            &request.messages[..original_tail.at],
                             &renderer,
                             max_frames,
                             &interrupt,
@@ -1065,7 +1035,7 @@ pub(in crate::agent) fn compact_history_with_execution(
                         )?
                     } else {
                         crate::agent::compact::snapcompact::archive_with_options(
-                            &request.messages[..original_cut],
+                            &request.messages[..original_tail.at],
                             &renderer,
                             max_frames,
                             &interrupt,
@@ -1078,63 +1048,13 @@ pub(in crate::agent) fn compact_history_with_execution(
                             archive.frames.len()
                         ),
                         archive.messages,
-                        original_cut,
+                        original_tail,
                         None,
                     )
                 }
             };
             interrupted(&interrupt)?;
-            let retained = if method == CompactionMethod::Shake {
-                prefix.len()
-            } else {
-                usage
-                    .as_ref()
-                    .and_then(|usage| usage["retained_messages"].as_u64())
-                    .map_or_else(
-                        || {
-                            request.messages[first_kept..]
-                                .iter()
-                                .filter(|m| is_history(m))
-                                .count()
-                        },
-                        |n| n as usize,
-                    )
-            };
-            let mut prepared = PreparedCompaction {
-                summary,
-                prefix,
-                first_kept,
-                method,
-                outcome: CompactionOutcome {
-                    kind: CompactionOutcomeKind::Compaction,
-                    method: Some(method),
-                    tokens_before: before,
-                    tokens_after: 0,
-                    retained_messages: retained,
-                    summarized_messages: if matches!(
-                        method,
-                        CompactionMethod::Shake | CompactionMethod::Snapcompact
-                    ) {
-                        0
-                    } else {
-                        request
-                            .messages
-                            .iter()
-                            .filter(|m| is_history(m))
-                            .count()
-                            .saturating_sub(retained)
-                    },
-                    continue_allowed: false,
-                    native_usage: usage,
-                    handoff_path: None,
-                    handoff_error: None,
-                    reset_entry_id: None,
-                    reset_digest: None,
-                    journal_warning: None,
-                },
-            };
-            let candidate = replacement_request(request, &prepared.history(request));
-            let after = request_tokens_with_policy(&candidate, policy, context.identity);
+            let after = prefix_cost(&prefix).saturating_add(tail.tokens);
             ensure!(
                 after <= budget,
                 "{method:?} leaves {after} prompt tokens above safe next-request budget {budget}; no compaction was committed"
@@ -1144,13 +1064,51 @@ pub(in crate::agent) fn compact_history_with_execution(
                     "{method:?} does not reduce the next request; no compaction was committed"
                 )));
             }
-            prepared.outcome.tokens_after = after;
             let threshold = policy.effective_threshold(context.identity, context.window)?;
-            prepared.outcome.continue_allowed = after <= continue_band(threshold)
-                && policy.auto_continue
-                && !options.suppress_continuation
-                && options.reason != CompactionReason::Idle;
-            Ok(prepared)
+            let retained = if method == CompactionMethod::Shake {
+                prefix.len()
+            } else {
+                usage
+                    .as_ref()
+                    .and_then(|usage| usage["retained_messages"].as_u64())
+                    .map_or_else(
+                        || history_messages(&request.messages[tail.at..]).count(),
+                        |n| n as usize,
+                    )
+            };
+            Ok(PreparedCompaction {
+                summary,
+                prefix,
+                first_kept: tail.at,
+                method,
+                outcome: CompactionOutcome {
+                    kind: CompactionOutcomeKind::Compaction,
+                    method: Some(method),
+                    tokens_before: before,
+                    tokens_after: after,
+                    retained_messages: retained,
+                    summarized_messages: if matches!(
+                        method,
+                        CompactionMethod::Shake | CompactionMethod::Snapcompact
+                    ) {
+                        0
+                    } else {
+                        history_messages(&request.messages)
+                            .count()
+                            .saturating_sub(retained)
+                    },
+                    continue_allowed: after <= continue_band(threshold)
+                        && policy.auto_continue
+                        && !options.suppress_continuation
+                        && options.reason != CompactionReason::Idle,
+                    native_usage: usage,
+                    handoff_path: None,
+                    handoff_error: None,
+                    reset_entry_id: None,
+                    reset_digest: None,
+                    journal_warning: None,
+                },
+            })
         })();
         match result {
             Ok(prepared) => return Ok(prepared),

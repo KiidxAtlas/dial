@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { showToast, snapshot } from "../../bridge";
 import { openMenu, ui } from "../../ui";
 import {
@@ -20,12 +20,6 @@ import {
 } from "../../identities";
 import Icon from "../Icon.vue";
 
-// Folded or open survives restarts, however it changed (the heading, or + opening it).
-const open = ref(localStorage.getItem("dial.sidebar-identities") !== "closed");
-watch(open, (value) => localStorage.setItem("dial.sidebar-identities", value ? "open" : "closed"));
-function toggle() {
-  open.value = !open.value;
-}
 
 const activeId = computed(() => activeIdentityId());
 const hasWorkspace = computed(() => !!snapshot.value?.workspace);
@@ -47,6 +41,10 @@ const draft = ref('');
 const vSelectName = { mounted(input: HTMLInputElement) { input.focus(); input.select(); } };
 const busy = ref(false);
 const locking = ref(false);
+/** Until preferences load, `agentLocked` is only the client default, so don't state it. */
+const lockUnknown = computed(() => !identities.preferencesLoaded && !identities.preferencesError);
+const lockLabel = computed(() => identities.preferencesError ? 'Retry lock'
+  : lockUnknown.value ? 'Agent lock' : identities.agentLocked ? 'Agents locked' : 'Agents unlocked');
 
 async function toggleAgentLock() {
   locking.value = true;
@@ -64,7 +62,6 @@ async function toggleAgentLock() {
 let opener: HTMLElement | null = null;
 
 function startNaming(id: string | null = null, before = "") {
-  open.value = true;
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   draft.value = before;
   naming.value = { id, before };
@@ -182,27 +179,25 @@ function menu(event: MouseEvent, item: IdentitySummary) {
 <template>
   <section class="identities" aria-label="Identities">
     <div class="head">
-      <button class="fold rail-head" :aria-expanded="open" @click="toggle">
-        Identities
-        <Icon :name="open ? 'chevronDown' : 'chevronRight'" :size="11" />
-      </button>
+      <span class="rail-head">Identities</span>
       <button
         type="button"
         class="agent-lock"
-        :aria-pressed="identities.agentLocked"
-        :aria-label="identities.preferencesError ? 'Retry lock' : identities.agentLocked ? 'Agents locked' : 'Agents unlocked'"
-        :disabled="locking || (!identities.preferencesLoaded && !identities.preferencesError)"
-        :title="identities.preferencesError || (identities.agentLocked ? 'Agents cannot edit or switch Identities. Click to unlock.' : 'Agents can request Identity changes. Click to lock.')"
+        :aria-pressed="lockUnknown ? undefined : identities.agentLocked"
+        :aria-label="lockLabel"
+        :disabled="locking || lockUnknown"
+        :title="identities.preferencesError || (lockUnknown ? 'The Identity lock setting has not loaded yet.'
+          : identities.agentLocked ? 'Agents cannot edit or switch Identities. Click to unlock.' : 'Agents can request Identity changes. Click to lock.')"
         @click="toggleAgentLock"
       >
         <Icon class="lock-icon" name="shield" :size="12" />
-        <span class="lock-label">{{ identities.preferencesError ? 'Retry lock' : identities.agentLocked ? 'Agents locked' : 'Agents unlocked' }}</span>
+        <span class="lock-label">{{ lockLabel }}</span>
       </button>
       <button class="add" title="New Identity" aria-label="New Identity" @click="startNaming()">
         <Icon name="plus" :size="13" />
       </button>
     </div>
-    <div v-if="open" class="rows">
+    <div class="rows">
       <button v-if="identities.listError" class="row" @click="refreshIdentities">Couldn’t load Identities · Retry</button>
       <div v-if="naming && !naming.id" class="row naming">
         <span class="glyph">✦</span>
@@ -311,7 +306,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   border-radius: 6px;
   color: var(--text-muted);
   /* The UI face, not the mono label face: "Agents unlocked" has to fit beside the heading. */
-  font: var(--text-xs) / 1 var(--font-ui);
+  font: var(--text-xs) / 1.4 var(--font-ui);
   white-space: nowrap;
 }
 .lock-icon { display: none; flex: none; }

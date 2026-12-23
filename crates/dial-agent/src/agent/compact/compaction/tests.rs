@@ -399,12 +399,14 @@ fn summary_planning_reserves_commit_overhead_and_keeps_complete_tool_groups() {
         .unwrap_or_else(|error| panic!("window {window}, overhead {overhead}: {error:#}"));
         let history = prepared.history(&request);
         let candidate = replacement_request(&request, &history);
+        let after = request_tokens_with_policy(&candidate, &policy, identity);
+        assert_eq!(prepared.outcome.tokens_after, after);
         assert!(
             calls > 0,
             "window {window}: the summary route was exercised"
         );
         assert!(
-            request_tokens_with_policy(&candidate, &policy, identity) + overhead
+            after + overhead
                 <= prompt_budget(&policy, window, backend.output_budget(request.max_tokens)),
             "window {window}: the summary and tail must leave room for commit-time context"
         );
@@ -873,7 +875,8 @@ fn cut_with_known_model_counts_tokens_and_never_splits_a_tool_pair() {
         m.push(json!({"role":"tool","tool_call_id":format!("c{i}"),"content":"lorem ipsum dolor ".repeat(400)}));
     }
     let boundary = cut_with_policy(&m, 3_000, &policy, openai)
-        .expect("a long single turn must be compactable");
+        .expect("a long single turn must be compactable")
+        .at;
     assert!(
         boundary > 0 && boundary < m.len() - 1,
         "cut {boundary} of {}",
@@ -1323,6 +1326,19 @@ fn request_accounting_fixed_tokens_matches_replacement_request_across_policies()
         let mut accounting = request_accounting_with_policy(&request, &policy, identity);
         let expected_before =
             request_tokens_with_policy(&replacement_request(&request, &[]), &policy, identity);
+        assert_eq!(
+            fixed_request_tokens(&request, &policy, identity),
+            expected_before
+        );
+        // A forced cut must keep the newest complete tool group. Its price, plus the
+        // immutable portion, must match an actual replacement including transient notes.
+        let tail = cut_with_policy(&request.messages, 0, &policy, identity).unwrap();
+        assert_eq!(tail.at, 3);
+        let replacement = replacement_request(&request, &request.messages[3..5]);
+        assert_eq!(
+            expected_before + tail.tokens,
+            request_tokens_with_policy(&replacement, &policy, identity)
+        );
         assert_eq!(
             accounting.fixed_tokens, expected_before,
             "fixed_tokens mismatch before push_message for {}/{}",

@@ -4,7 +4,7 @@ import { devicePreference } from "./devicePreference.ts";
 
 export { PALETTES, type PaletteInfo };
 export const ZOOM_STEPS = [0.8, 0.9, 1, 1.1, 1.2, 1.35, 1.5];
-export const TRANSCRIPT_SIZE = { min: 12, max: 24, default: 15 } as const;
+export const TRANSCRIPT_SIZE = { min: 12, max: 24, default: 16 } as const;
 export type Theme = "system" | "light" | "dark";
 export type PerformanceProfile = "economy" | "balanced" | "performance";
 

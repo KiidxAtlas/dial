@@ -100,6 +100,37 @@ fn platform_capabilities_and_command_descriptor_round_trip() {
     let decoded: PlatformCapabilities = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, caps);
 
+    let model = ModelCapabilities::default();
+    assert_eq!(model.supports_tools, CapabilityState::Unknown);
+    assert_eq!(model.supports_parallel_calls, CapabilityState::Unknown);
+    assert_eq!(model.supports_images, CapabilityState::Unknown);
+    assert_eq!(model.supports_reasoning_control, CapabilityState::Unknown);
+    let mut runtimes = std::collections::BTreeMap::new();
+    runtimes.insert("python".into(), CapabilityStatus::unknown(None));
+    let resolved = ResolvedCapabilities {
+        scope: EnvironmentScope::Sandbox,
+        model: Some(model),
+        runtimes,
+        platform: Some(caps),
+    };
+    let rjson = serde_json::to_string(&resolved).unwrap();
+    let rdecoded: ResolvedCapabilities = serde_json::from_str(&rjson).unwrap();
+    assert_eq!(rdecoded, resolved);
+
+    let view = OperationView {
+        state: OperationState::Waiting,
+        reason: Some(WaitingReason::ApprovalRequired),
+        available_actions: vec![
+            OperationAction::ApproveOnce,
+            OperationAction::Deny,
+            OperationAction::Cancel,
+        ],
+    };
+    let vjson = serde_json::to_string(&view).unwrap();
+    let vdecoded: OperationView = serde_json::from_str(&vjson).unwrap();
+    assert_eq!(vdecoded, view);
+    assert!(serde_json::from_str::<OperationView>(r#"{"state":"waiting","extra":true}"#).is_err());
+
     let cmd = CommandDescriptor {
         name: "model".into(),
         usage: "/model [name]".into(),

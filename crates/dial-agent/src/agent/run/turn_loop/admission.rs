@@ -22,7 +22,11 @@ impl Agent<'_> {
         let mut prompt_rewrite: Option<String> = None;
         if !matches!(
             origin,
-            TurnOrigin::Peer | TurnOrigin::Monitor | TurnOrigin::CompanionNotice
+            TurnOrigin::Owner
+                | TurnOrigin::Peer
+                | TurnOrigin::Monitor
+                | TurnOrigin::Work
+                | TurnOrigin::CompanionNotice
         ) && crate::agent::safety::hooks::wanted(self.tool_hooks(), "user_prompt_submit")
         {
             let configured_hooks = self.tool_hooks();
@@ -81,8 +85,10 @@ impl Agent<'_> {
             match origin {
                 TurnOrigin::User => self.draft_turn_text(typed_text, ui)?,
                 TurnOrigin::Harness
+                | TurnOrigin::Owner
                 | TurnOrigin::Peer
                 | TurnOrigin::Monitor
+                | TurnOrigin::Work
                 | TurnOrigin::CompanionNotice => None,
             }
         } else {
@@ -301,7 +307,10 @@ impl Agent<'_> {
         self.last_trajectory = self.trajectory.as_ref().map(|(id, _, _)| *id);
         // Companion notice turns share the configured budget: they get tools to check a
         // delegated job's real state, which a one-step cap would cut off after the first call.
-        let max_steps = if !self.hermetic && self.config.harness.max_steps == 0 {
+        let max_steps = if let Some(grant) = &self.grant {
+            // The operator's limit sizes the owner's turn; the assignment sizes this one.
+            grant.job.max_steps
+        } else if !self.hermetic && self.config.harness.max_steps == 0 {
             0
         } else {
             self.version.harness.max_steps

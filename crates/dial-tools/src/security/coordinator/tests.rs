@@ -20,18 +20,6 @@ fn assignment(batches: &[Vec<String>]) -> String {
 }
 
 #[test]
-fn coordinator_prompt_is_the_native_body() {
-    assert!(
-        COORDINATOR_PROMPT
-            .starts_with("Coordinate a software-security scan with this session's native tools.")
-    );
-    assert!(
-        COORDINATOR_PROMPT
-            .ends_with("NEVER return final success before it accepts canonical result.")
-    );
-}
-
-#[test]
 fn assign_chunks_batches_to_batch_size_and_keeps_order() {
     let inventory = paths(45);
     let (batches, unassigned) =

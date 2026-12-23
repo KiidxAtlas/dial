@@ -164,7 +164,6 @@ fn head_bytes_stops_reading_an_endless_input() {
             stdout: &mut out,
             stderr: &mut err,
             declined: None,
-            in_process: false,
         },
         &["-c".to_owned(), "1000000".to_owned()],
     );
@@ -188,7 +187,6 @@ fn head_bytes_leaves_the_rest_of_stdin_unread() {
             stdout: &mut out,
             stderr: &mut err,
             declined: None,
-            in_process: false,
         },
         &["-c".to_owned(), "2".to_owned()],
     );

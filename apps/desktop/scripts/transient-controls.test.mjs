@@ -79,6 +79,12 @@ test(`${browserName}: narrow navigation keeps chat width, Escape priority and th
   const show = page.getByRole('button', { name: 'Show sidebar' });
   const sidebar = page.locator('.sidebar');
   const width = async () => (await page.locator('.scroller').boundingBox()).width;
+  // The question can mount before first paint. Compare the two painted layouts,
+  // not an intermediate startup width against the settled drawer.
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
   const before = await width();
   assert.ok(before >= 540);
   await show.press('Enter');

@@ -1,54 +1,26 @@
 use super::*;
 use serde_json::json;
 
+impl InvestigationGuard {
+    fn observe(&mut self, call: &ToolCall, text: &str, is_error: bool) -> Option<String> {
+        self.observe_output(
+            call,
+            &ToolOutput {
+                text: text.into(),
+                is_error,
+                data: None,
+                execution: Default::default(),
+            },
+        )
+    }
+}
+
 fn call(name: &str, args: serde_json::Value) -> ToolCall {
     ToolCall {
         id: "first-read".into(),
         name: name.into(),
         arguments: args,
         malformed_arguments: false,
-    }
-}
-
-#[test]
-fn text_pictures_and_service_writes_are_recognized() {
-    let art = (0..10)
-        .map(|row| format!("{}######   ###  #####", " ".repeat(row)))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(text_picture_hint(&art).unwrap().contains("`read` the PNG"));
-    let prose = "test result: ok. 12 passed\n".repeat(20);
-    let rule = format!("{}\n", "-".repeat(40)).repeat(12);
-    assert!(text_picture_hint(&prose).is_none());
-    assert!(text_picture_hint(&rule).is_none());
-
-    for command in [
-        "cd /tmp/t && git push origin main dev",
-        "git -C /tmp/t push -q",
-        "curl -sk -X POST https://localhost/api -d '{}'",
-        "curl -XPUT localhost:8080/x",
-        "curl --json '{\"a\":1}' localhost:9000",
-        "wget --post-data=a=1 http://localhost/form",
-        "psql -c \"INSERT INTO users VALUES (1)\"",
-        "sqlite3 db.sqlite << 'EOF'\nINSERT INTO users VALUES (1);\nEOF",
-        "sqlite3 db.sqlite <<< 'DELETE FROM users'",
-        "redis-cli SET key value",
-    ] {
-        assert!(writes_service_state(command), "{command}");
-    }
-    for command in [
-        "curl -sfk https://localhost:8443/index.html",
-        "curl -sk -o out.html https://localhost/",
-        "git log --oneline; git status",
-        "git commit -m 'push'",
-        "psql -c 'SELECT count(*) FROM users'",
-        "echo push",
-        "cd /app; set -o pipefail; sqlite3 db.sqlite < query.sql > out.txt",
-        "python3 << 'EOF'\nimport subprocess\n# update the DB header salts to match the WAL\nsubprocess.run(['sqlite3', 'db.sqlite', 'SELECT * FROM items ORDER BY id;'])\nEOF",
-        "sqlite3 db.sqlite 'SELECT * FROM items'\npython3 << 'EOF'\n# update the header\nEOF",
-        "set -e; redis-cli GET key",
-    ] {
-        assert!(!writes_service_state(command), "{command}");
     }
 }
 
@@ -87,6 +59,21 @@ fn repeated_successful_shell_checks_escalate_even_when_timeout_and_artifact_chan
         assert_eq!(guard.observe(&check, &text, false).is_some(), attempt > 0);
         assert_eq!(guard.escalation().is_some(), attempt == 4);
     }
+}
+
+#[test]
+fn a_new_execution_id_is_not_a_new_shell_observation() {
+    let mut guard = InvestigationGuard::default();
+    let check = call("bash", json!({"command":"cat version.txt"}));
+    let mut observe = |id: &str, exit_code: i32| {
+        let mut output =
+            ToolOutput::structured(json!({"execution_id":id, "process":{"exit_code":exit_code}}));
+        output.text = "0.3.31".into();
+        guard.observe_output(&check, &output).is_some()
+    };
+    assert!(!observe("run:1", 0));
+    assert!(observe("run:2", 0));
+    assert!(!observe("run:3", 1), "other fields still count");
 }
 
 #[test]
@@ -1107,4 +1094,50 @@ fn find_progress_follows_shown_evidence_and_complete_scopes_not_wording() {
         ),
         vec![observation_key(&grep, "rendered rows")]
     );
+}
+
+#[test]
+fn same_short_tag_does_not_hide_a_different_revision_or_path() {
+    let mut returned = ReturnedReads::default();
+    let text = anchored("a.rs#AB12", 1..=50);
+    returned.pointer(&read_call("first", "a.rs"), &text, false, |_| true);
+    for (path, changed) in [
+        ("a.rs", text.replace(&"a".repeat(64), &"b".repeat(64))),
+        ("b.rs", text.replace("a.rs", "b.rs")),
+    ] {
+        assert!(
+            returned
+                .pointer(&read_call("next", path), &changed, false, |_| true)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn matching_shell_output_does_not_replace_checks_or_partial_captures() {
+    let mut guard = InvestigationGuard::default();
+    let mut output = ToolOutput::structured(json!({"result":"ok"}));
+    for args in [
+        json!({"command":"cargo test"}),
+        json!({"command":"custom", "check":true}),
+    ] {
+        for _ in 0..2 {
+            assert!(
+                guard
+                    .observe_output(&call("bash", args.clone()), &output)
+                    .is_none()
+            );
+        }
+    }
+    output.execution.output = Some(crate::runtime::execution::OutputIntegrity {
+        presentation: Completeness::Partial,
+        ..Default::default()
+    });
+    for _ in 0..2 {
+        assert!(
+            guard
+                .observe_output(&call("bash", json!({"command":"cat file"})), &output)
+                .is_none()
+        );
+    }
 }

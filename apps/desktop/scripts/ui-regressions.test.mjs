@@ -27,6 +27,14 @@ after(async () => {
   finally { await server?.close(); }
 });
 
+/** Identities and Types open from the sidebar's foot. */
+const openTray = (page, name) => page.locator('.rail-foot').getByRole('button', { name, exact: true }).click();
+/** Controls beyond the prompt, model, approval mode and Send live in the composer's + menu. */
+async function composerMenu(page, label) {
+  await page.getByRole('button', { name: 'Add files and more', exact: true }).press('Enter');
+  await page.getByRole('menuitem', { name: label, exact: true }).press('Enter');
+}
+
 test(`${browserName}: long notes leave room for a question, its transcript and Stop`, async t => {
   const page = await browser.newPage({ viewport: { width: 840, height: 580 }, reducedMotion: 'reduce' });
   t.after(() => page.close());
@@ -68,6 +76,10 @@ test(`${browserName}: failed turns offer Retry, never Regenerate or Stats on dis
   const final = transcript.locator('.k-assistant').filter({ hasText: 'Complete answer' });
   await final.getByRole('button', { name: 'Regenerate answer' }).waitFor();
   assert.equal(await transcript.getByRole('button', { name: /Retry/ }).count(), 0);
+  await page.evaluate(() => window.__preview.patch({ turnOutputTokens: 1840,
+    lastInference: { phase: 'generating', tokensPerSecond: 42, rateSource: 'request' } }));
+  await final.getByText('42 tok/s · 1,840 output tokens', { exact: true }).waitFor();
+  assert.equal(await transcript.locator('.inference').count(), 1);
   const guards = await page.evaluate(async () => {
     const { snapshot, engine } = await import('/src/bridge.ts');
     const { regenerateBlocker, regenerateLast } = await import('/src/sessionActions.ts');
@@ -87,6 +99,106 @@ test(`${browserName}: failed turns offer Retry, never Regenerate or Stats on dis
   });
   assert.deepEqual(guards, { before: '', after: 'There is no completed answer to regenerate', undoCalls: 0 });
   assert.equal(await transcript.getByRole('button', { name: 'Regenerate answer' }).count(), 0);
+});
+
+test(`${browserName}: Edit and Regenerate wait once for a loading draft and recheck the chat`, async t => {
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
+  t.after(() => page.close());
+  page.setDefaultTimeout(8000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.locator('textarea[data-prompt]').waitFor();
+  const result = await page.evaluate(async () => {
+    const { snapshot, engine, toasts } = await import('/src/bridge.ts');
+    const { editLastPrompt, regenerateLast } = await import('/src/sessionActions.ts');
+    const { draftFor } = await import('/src/drafts.ts');
+    const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const p = window.__preview;
+    const prompt = { kind: 'user', text: 'Explain the limiter', images: 0 };
+    p.patch({ turnRunning: false, turnFiles: {}, entries: [prompt, { kind: 'assistant', streaming: false, reasoning: '', text: 'Answer' }] });
+    await frame();
+    const draft = draftFor(snapshot.value);
+    let undos = 0;
+    const undo = engine.undoTurn;
+    engine.undoTurn = async () => { undos++; return null; };
+    const toastsNow = () => toasts.value.map(t => t.message);
+    const clearToasts = () => { toasts.value = []; };
+    const out = {};
+    try {
+      // Loads in time: two clicks during the wait run the action once.
+      draft.text = ''; draft.attachments = []; draft.loading = true; clearToasts();
+      const first = editLastPrompt(snapshot.value);
+      const second = editLastPrompt(snapshot.value);
+      draft.loading = false;
+      await Promise.all([first, second]);
+      out.loaded = { undos, toasts: toastsNow() };
+      // Loads with unsent text: refused with the draft's reason, nothing undone.
+      undos = 0; draft.loading = true; clearToasts();
+      const withText = editLastPrompt(snapshot.value);
+      draft.text = 'unsent'; draft.loading = false;
+      await withText;
+      out.unsent = { undos, toasts: toastsNow() };
+      draft.text = '';
+      // The last turn changes during the wait: silent, nothing undone.
+      undos = 0; draft.loading = true; clearToasts();
+      const changed = regenerateLast(snapshot.value);
+      p.patch({ entries: [...p.snap.entries, { kind: 'user', text: 'Newer prompt', images: 0 }, { kind: 'assistant', streaming: false, reasoning: '', text: 'Newer answer' }] });
+      await frame();
+      draft.loading = false;
+      await changed;
+      out.changed = { undos, toasts: toastsNow() };
+      // Never loads: after the bounded wait, ask to wait, nothing undone.
+      undos = 0; draft.loading = true; clearToasts();
+      await editLastPrompt(snapshot.value);
+      out.timeout = { undos, toasts: toastsNow() };
+    } finally {
+      engine.undoTurn = undo;
+      draft.loading = false;
+    }
+    return out;
+  });
+  assert.deepEqual(result, {
+    loaded: { undos: 1, toasts: [] },
+    unsent: { undos: 0, toasts: ['Send or clear your current draft before editing the last prompt'] },
+    changed: { undos: 0, toasts: [] },
+    timeout: { undos: 0, toasts: ['Wait for your draft and attachments to finish preparing or sending'] },
+  });
+});
+
+test(`${browserName}: a short window says how many question options are cut off and keeps the offline banner slim`, async t => {
+  const page = await browser.newPage({ viewport: { width: 640, height: 400 }, reducedMotion: 'reduce' });
+  t.after(() => page.close());
+  page.setDefaultTimeout(8000);
+  await page.goto(origin + '/dev/ui-preview.html?state=question');
+  const card = page.locator('.card.question');
+  await card.waitFor();
+  const more = card.getByRole('button', { name: /more options?$/ });
+  const hidden = () => card.locator('.items').evaluate(box => {
+    const bottom = box.getBoundingClientRect().bottom;
+    return [...box.querySelectorAll('.option')].filter(o => o.getBoundingClientRect().bottom > bottom + 1).length;
+  });
+  const before = await hidden();
+  assert.ok(before > 0, 'the 640×400 question card cuts off options');
+  assert.equal(await more.innerText(), `${before} more ${before === 1 ? 'option' : 'options'}`);
+  await more.click();
+  await page.waitForFunction(n => {
+    const box = document.querySelector('.card.question .items'), bottom = box.getBoundingClientRect().bottom;
+    return [...box.querySelectorAll('.option')].filter(o => o.getBoundingClientRect().bottom > bottom + 1).length < n;
+  }, before);
+  const after = await hidden();
+  // The label follows the scroll event that comes after the jump.
+  if (after) await card.getByRole('button', { name: `${after} more ${after === 1 ? 'option' : 'options'}` }).waitFor();
+  else await more.waitFor({ state: 'detached' });
+  // Every option fits in a tall window, so there is no cue.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.waitForFunction(() => !document.querySelector('.card.question .more'));
+
+  await page.setViewportSize({ width: 640, height: 400 });
+  await page.evaluate(() => window.__preview.patch({ turnRunning: false, connection: { state: 'failed', problem: 'other', error: 'dial rpc exited with status 1' } }));
+  const banner = page.locator('.disconnect');
+  await banner.getByRole('button', { name: /Reconnect/ }).waitFor();
+  const height = await banner.evaluate(el => el.getBoundingClientRect().height);
+  assert.ok(height <= 72, `offline banner is ${height}px tall at 640×400`);
+  assert.match(await banner.innerText(), /dial rpc exited with status 1/);
 });
 
 test(`${browserName}: session branches compare historical results without navigating and preserve search focus`, async () => {
@@ -666,7 +778,8 @@ test(`${browserName}: Screen replay icon lists what Dial can access`, async () =
     await settings.getByText(/Screen replay is recording/).waitFor();
     await closeSettings();
     await replay.waitFor();
-    assert.notEqual(await replay.evaluate(el => getComputedStyle(el).boxShadow), 'none');
+    // Recording shows as a live dot on the icon.
+    assert.notEqual(await replay.evaluate(el => getComputedStyle(el, '::after').content), 'none');
     await replay.hover();
     await expectItems(['Screen history: Available', 'System audio: Off', 'Microphone: Off']);
     await page.getByRole('textbox', { name: 'Prompt' }).hover();
@@ -1184,7 +1297,7 @@ test(`${browserName}: duplicate an idle saved chat while the viewed chat is work
   } finally { await page.close(); }
 });
 
-test(`${browserName}: chat header icons stay visible next to New chat`, async () => {
+test(`${browserName}: New chat leads the sidebar and chat header icons stay visible`, async () => {
   const page = await browser.newPage();
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
@@ -1192,19 +1305,17 @@ test(`${browserName}: chat header icons stay visible next to New chat`, async ()
     const header = page.locator('.chats-head');
     const search = header.getByRole('button', { name: 'Search chats', exact: true });
     const folder = header.getByRole('button', { name: 'New chat folder', exact: true });
-    const newChat = header.getByRole('button', { name: 'New chat', exact: true });
+    const newChat = page.locator('.sidebar').getByRole('button', { name: 'New chat', exact: true }).first();
     for (const button of [search, folder]) {
       assert.equal(await button.evaluate(el => getComputedStyle(el).opacity), '1');
     }
     const [searchBox, folderBox, newChatBox] = await Promise.all(
       [search, folder, newChat].map(button => button.boundingBox()),
     );
-    assert.equal(searchBox.y, newChatBox.y);
-    assert.equal(folderBox.y, newChatBox.y);
+    assert.equal(searchBox.y, folderBox.y);
+    assert.ok(newChatBox.y + newChatBox.height <= searchBox.y, 'New chat sits above the list');
     const searchGap = folderBox.x - (searchBox.x + searchBox.width);
-    const folderGap = newChatBox.x - (folderBox.x + folderBox.width);
     assert.ok(searchGap >= 0 && searchGap <= 8, `Search-to-folder gap: ${searchGap}px`);
-    assert.ok(folderGap >= 0 && folderGap <= 8, `Folder-to-New chat gap: ${folderGap}px`);
   } finally { await page.close(); }
 });
 
@@ -1390,7 +1501,7 @@ test(`${browserName}: /clear moves only the current chat to Recently Deleted`, a
 
     await oldChat.click();
     await page.waitForFunction(id => window.__preview.snap.sessionId === id, current.id);
-    await page.getByRole('button', { name: 'New chat', exact: true }).click();
+    await page.getByRole('button', { name: 'New chat', exact: true }).first().click();
     await page.waitForFunction(() => window.__preview.snap.sessionId === null);
     await oldChat.waitFor({ timeout: 3000 });
     assert.equal(await page.evaluate(key => localStorage.getItem(key), current.key), null);
@@ -1728,6 +1839,33 @@ test(`${browserName}: command lens filters evidence, preserves raw output and dr
   } finally { await page.close(); }
 });
 
+test(`${browserName}: standalone work notices keep paths and verification details behind summaries`, async () => {
+  const page = await browser.newPage({ viewport: { width: 420, height: 900 } });
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.k-assistant').first().waitFor();
+    const paths = `Changed files this turn: 48\n${'src/components/Example.vue\n'.repeat(20)}... and 28 more`;
+    const deferred = `Completion deferred: Current edits have no passing applicable check: cargo check (unverified). Files changed in this turn: ${paths}`;
+    await page.evaluate(messages => {
+      const preview = window.__preview;
+      preview.snap = { ...preview.snap, entries: messages.map(message => ({ kind: 'notice', lane: 'divider', message })) };
+    }, [paths, 'Verification cargo check not run: Unverified', deferred, 'Steering received; continuing with the new instruction.']);
+    await page.getByText('Instruction received', { exact: true }).waitFor();
+    const rows = page.locator('.k-notice details');
+    assert.deepEqual(await rows.locator('summary').allTextContents(), [
+      '48 files changed this turn', 'Check not run · cargo check', 'Completion deferred · No passing check: cargo check (unverified)',
+    ]);
+    for (const [index, text] of [[0, paths], [2, deferred]]) {
+      const row = rows.nth(index);
+      assert.ok(await row.locator('div').isHidden());
+      assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      await row.locator('summary').press('Enter');
+      assert.equal(await row.locator('div').innerText(), text);
+      await row.locator('summary').press('Enter');
+    }
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: turn summary opens the turn's work timeline with actions on the same row`, async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   page.setDefaultTimeout(5000);
@@ -1756,11 +1894,12 @@ test(`${browserName}: turn summary opens the turn's work timeline with actions o
     const card = page.getByRole('region', { name: 'Turn summary' });
     const toggle = card.getByRole('button', { name: /15 files changed/ });
     await toggle.waitFor();
-    const chips = page.locator('.k-run .file-pill');
+    const chips = card.locator('.file-pill');
     assert.equal(await chips.count(), 3);
-    const more = page.locator('.k-run').getByRole('button', { name: /Show 12 more files.*1 overlapping/ });
+    assert.equal(await page.locator('.k-run .file-pill').count(), 0, 'files are listed once');
+    const more = card.getByRole('button', { name: /Show 12 more files.*1 overlapping/ });
     await more.press('Enter');
-    assert.equal(await page.locator('.k-run .files button[aria-expanded=true]').count(), 1);
+    assert.equal(await card.locator('.files button[aria-expanded=true]').count(), 1);
     assert.equal(await chips.count(), 15);
     assert.ok(await chips.last().isVisible());
     assert.match(await chips.first().textContent(), /file-0\.ts\+0−1/);
@@ -1772,14 +1911,17 @@ test(`${browserName}: turn summary opens the turn's work timeline with actions o
       const rect = button.getBoundingClientRect();
       return rect.y + rect.height / 2;
     }));
-    assert.equal(header.length, 4, 'summary, checks, review and undo');
-    assert.ok(Math.max(...header) - Math.min(...header) < 2, 'summary and both actions share one row');
+    assert.equal(header.length, 3, 'summary, checks and review');
+    assert.ok(Math.max(...header) - Math.min(...header) < 2, 'summary and its actions share one row');
+    assert.equal(await page.getByRole('button', { name: 'Undo this turn', exact: true }).count(), 1, 'one Undo, beside the prompt');
     await toggle.press('Enter');
     assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
     assert.equal(await card.getByRole('region', { name: 'Tool calls' }).count(), 0, 'no separate flat call list');
     const worked = page.locator('.k-run .run > .line').last();
     assert.equal(await worked.getAttribute('aria-expanded'), 'true');
-    assert.ok(await chips.first().isVisible());
+    assert.ok(await page.locator('.k-run .file-pill').first().isVisible());
+    // The opened summary groups the files instead; the chips leave once they have closed.
+    await card.locator('.changed').waitFor({ state: 'detached' });
     const run = page.locator('.k-run').filter({ hasText: 'src/inputs.ts' });
     await run.getByText('src/inputs.ts', { exact: true }).waitFor();
     await run.getByText('pnpm test', { exact: true }).waitFor();
@@ -1815,6 +1957,36 @@ test(`${browserName}: turn summary opens the turn's work timeline with actions o
     await card.getByRole('button', { name: /Show receipt · pnpm test/ }).press('Enter');
     await run.getByText('pnpm test output', { exact: true }).waitFor();
     assert.equal(await worked.getAttribute('aria-expanded'), 'true');
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: notifications stay in the top middle whichever panels are open`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 }, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.topbar').waitFor();
+    await page.evaluate(async () => {
+      const { showToast } = await import('/src/bridge.ts');
+      showToast('Follow-ups stay with their conversation.', { ms: 30000 });
+    });
+    const toast = page.locator('.toast');
+    await toast.waitFor();
+    for (const [inspectorOpen, settingsOpen] of [[false, false], [true, false], [false, true], [true, true]]) {
+      for (const width of [1200, 480]) {
+        await page.setViewportSize({ width, height: 800 });
+        const box = await page.evaluate(async open => {
+          const { ui } = await import('/src/ui.ts');
+          Object.assign(ui, open);
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const { left, right, top } = document.querySelector('.toast').getBoundingClientRect();
+          return { left, right, top };
+        }, { inspectorOpen, settingsOpen });
+        const where = JSON.stringify({ inspectorOpen, settingsOpen, width, ...box });
+        assert.ok(Math.abs((box.left + box.right) / 2 - width / 2) <= 1, where);
+        assert.ok(box.top >= 48 && box.top < 80 && box.left >= 0, where);
+      }
+    }
   } finally { await page.close(); }
 });
 
@@ -1906,6 +2078,7 @@ test(`${browserName}: sidebar Identity row toggles selection and pencil only edi
       identities.list = [item];
     });
 
+    await openTray(page, 'Identities');
     const sidebar = page.getByRole('region', { name: 'Identities' });
     const row = sidebar.getByRole('button', { name: /^◈ Reviewer( On)?$/ });
     const pencil = sidebar.getByRole('button', { name: 'Edit Identity' });
@@ -1949,6 +2122,7 @@ test(`${browserName}: Identity pencil saves separate title and name without swit
       identities.list = [{ ...item }];
     });
 
+    await openTray(page, 'Identities');
     const sidebar = page.getByRole('region', { name: 'Identities' });
     const row = sidebar.getByRole('button', { name: '◈ Reviewer', exact: true, pressed: false });
     const pencil = (title) => page.getByRole('button', { name: `Customize Companion Identity: ${title}`, exact: true });
@@ -2019,6 +2193,7 @@ test(`${browserName}: Identity context menu shows it only in this project and ba
       return here;
     });
 
+    await openTray(page, 'Identities');
     const sidebar = page.getByRole('region', { name: 'Identities' });
     const row = sidebar.getByRole('button', { name: '◈ Reviewer', exact: true });
     await row.waitFor();
@@ -2125,6 +2300,7 @@ test(`${browserName}: Identity actions are edited in a modal and move between ma
       const { identities } = await import('/src/identities.ts');
       identities.list = [item];
     });
+    await openTray(page, 'Identities');
     const sidebar = page.getByRole('region', { name: 'Identities' });
     await sidebar.getByRole('button', { name: '◈ Reviewer', exact: true }).click();
     await sidebar.getByRole('button', { name: 'Edit Identity' }).click();
@@ -2220,6 +2396,7 @@ test(`${browserName}: automatic Identity actions wait for a user activation and 
       identities.list = [item];
       window.__preview.emit('identity-preferences-changed', null);
     });
+    await openTray(page, 'Identities');
     const row = page.getByRole('region', { name: 'Identities' }).getByRole('button', { name: /Reviewer/ }).and(page.locator('[aria-pressed]'));
     await row.and(page.getByRole('button', { pressed: true })).waitFor();
     await page.clock.fastForward(61_000);
@@ -2347,7 +2524,8 @@ test(`${browserName}: goal and mode hubs work without standalone shortcuts`, asy
       { mode: 'skillful', enabled: true },
     ]);
     assert.equal(await modes.getByRole('switch', { name: /Advisor|Private thinking|Plan.Yolo/ }).count(), 0);
-    await modes.getByRole('button', { name: 'Close picker' }).click();
+    await page.keyboard.press('Escape');
+    await modes.waitFor({ state: 'hidden' });
 
     const mod = await page.evaluate(() => window.__preview.snap.platform === 'macos' ? 'Meta' : 'Control');
     await page.keyboard.press(`${mod}+k`);
@@ -2678,7 +2856,9 @@ test(`${browserName}: Context stays open across chat updates`, async () => {
     await page.goto(origin + '/dev/ui-preview.html?state=session');
     const trigger = page.getByRole('button', { name: /Open context controls/ });
     const panel = page.getByRole('region', { name: 'Context window' });
-    await trigger.click();
+    assert.equal(await trigger.count(), 0, 'plenty of room shows no meter');
+    await composerMenu(page, 'Context window…');
+    await trigger.waitFor();
     await panel.waitFor({ state: 'visible' });
     await panel.getByText('Model context', { exact: true }).waitFor();
     await panel.getByRole('radiogroup', { name: 'Compaction trigger mode' }).waitFor();
@@ -2801,13 +2981,14 @@ test(`${browserName}: composer mic shows confirmed Companion wake capture across
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
     const mic = page.locator('button.mic');
-    await mic.waitFor();
-    const glow = () => mic.evaluate(el => getComputedStyle(el).boxShadow !== 'none');
+    await page.getByRole('button', { name: 'Add files and more', exact: true }).waitFor();
+    assert.equal(await mic.isVisible(), true);
+    // Confirmed wake capture shows as a live dot on the mic.
+    const glow = () => mic.evaluate(el => getComputedStyle(el, '::after').content !== 'none');
     const update = fields => page.evaluate(fields => {
       const p = window.__preview;
       p.patch({ voice: { ...p.snap.voice, ...fields } });
     }, fields);
-    assert.equal(await glow(), false);
     await update({ companionWake: 'standby' });
     assert.match(await mic.getAttribute('title'), /Hey Dial/);
     assert.equal(await glow(), true);
@@ -2828,9 +3009,9 @@ test(`${browserName}: composer mic shows confirmed Companion wake capture across
     assert.equal(await panel.locator('button:enabled').count(), 0);
     await update({ companionWake: null, wakeEnabled: true, wakePreview: null });
     assert.match(await panel.innerText(), /Not listening/);
-    assert.equal(await glow(), false);
+    assert.equal(await glow(), false, 'no capture, no listening dot');
     await update({ wakeEnabled: false });
-    assert.equal(await glow(), false);
+    assert.equal(await mic.getAttribute('aria-pressed'), 'false');
     await panel.waitFor({ state: 'hidden' });
     await update({ phase: 'listening', listening: true, wakeWord: true, wakeActive: true, wakePreview: 'first words' });
     await panel.getByText('first words').waitFor();
@@ -2931,18 +3112,15 @@ test(`${browserName}: the composer microphone toggles voice mode during a turn`,
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
     const mic = page.locator('button.mic');
-    await page.locator('.composer').hover();
-    await mic.waitFor({ timeout: 3000 });
-    assert.equal(await mic.getAttribute('aria-pressed'), 'false');
-    const initial = await mic.elementHandle();
+    await page.locator('textarea[data-prompt]').waitFor();
     await page.evaluate(() => window.__preview.patch({ turnRunning: true }));
-    await mic.click({ timeout: 3000 });
+    await mic.click();
     await page.waitForFunction(() => window.__preview.calls.includes('voice_start'));
     await page.evaluate(() => {
       const p = window.__preview;
       p.patch({ voice: { ...p.snap.voice, phase: 'starting' } });
     });
-    await page.waitForFunction(el => el.isConnected && el.getAttribute('aria-pressed') === 'true', initial);
+    await mic.and(page.locator('[aria-pressed="true"]')).waitFor();
     await page.evaluate(() => {
       const p = window.__preview;
       p.patch({ voice: { ...p.snap.voice, phase: 'thinking' } });
@@ -2953,29 +3131,33 @@ test(`${browserName}: the composer microphone toggles voice mode during a turn`,
       const p = window.__preview;
       p.patch({ voice: { ...p.snap.voice, phase: 'off' } });
     });
-    await page.waitForFunction(el => el.isConnected && !el.disabled && el.getAttribute('aria-pressed') === 'false', initial);
+    await mic.and(page.locator('[aria-pressed="false"]')).waitFor();
     assert.deepEqual(await page.evaluate(() => window.__preview.calls.filter(cmd => /^voice_/.test(cmd))), ['voice_setup', 'voice_start', 'voice_stop']);
   } finally { await page.close(); }
 });
 
 test(`${browserName}: spoken replies are an independent chat toggle next to the mic`, async () => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ viewport: { width: 360, height: 760 } });
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
     const mic = page.getByRole('button', { name: 'Voice mode', exact: true });
     const speaker = page.getByRole('button', { name: 'Speak replies in this chat' });
-    await speaker.waitFor();
+    await page.locator('textarea[data-prompt]').waitFor();
+    assert.ok(await mic.isVisible() && await speaker.isVisible());
     assert.equal(await speaker.getAttribute('aria-pressed'), 'false');
-    assert.ok((await speaker.boundingBox()).x >= (await mic.boundingBox()).x + (await mic.boundingBox()).width);
-    await speaker.click();
+    await mic.focus();
+    await page.keyboard.press('Tab');
+    assert.ok(await speaker.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Space');
     await speaker.and(page.locator('[aria-pressed="true"]')).waitFor();
-    assert.equal(await mic.getAttribute('aria-pressed'), 'false');
+    assert.equal(await mic.getAttribute('aria-pressed'), 'false', 'reading aloud does not open the mic');
     assert.deepEqual(await page.evaluate(() => window.__preview.calls.filter(cmd => /^voice_/.test(cmd))), ['voice_setup', 'voice_mute']);
     await page.evaluate(() => {
       const p = window.__preview;
       p.patch({ voice: { ...p.snap.voice, phase: 'listening', listening: true } });
     });
     await mic.and(page.locator('[aria-pressed="true"]')).waitFor();
+    assert.ok((await speaker.boundingBox()).x >= (await mic.boundingBox()).x + (await mic.boundingBox()).width);
     await speaker.click();
     await speaker.and(page.locator('[aria-pressed="false"]')).waitFor();
     assert.equal(await mic.getAttribute('aria-pressed'), 'true');
@@ -3122,8 +3304,7 @@ test(`${browserName}: the composer keeps voice images until the engine accepts t
     });
     const tray = page.getByRole('button', { name: 'Preview voice.png' });
     await tray.waitFor();
-    await page.locator('.composer').hover();
-    await page.locator('button.mic').click();
+    await composerMenu(page, 'Talk to Dial');
     await page.waitForFunction(() => window.voiceArgs?.images?.length === 1);
     const { id, data } = await page.evaluate(() => window.voiceArgs.images[0]);
     assert.ok(id && data.startsWith('iVBORw0'));
@@ -3145,7 +3326,7 @@ test(`${browserName}: the composer keeps voice images until the engine accepts t
   } finally { await page.close(); }
 });
 
-test(`${browserName}: reading above live output stays put until Return to live`, async () => {
+test(`${browserName}: reading above live output stays put until jumping to the latest`, async () => {
   const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1100, height: 640 } });
   page.setDefaultTimeout(5000);
   try {
@@ -3165,7 +3346,7 @@ test(`${browserName}: reading above live output stays put until Return to live`,
     await atEnd();
     await page.evaluate(() => document.fonts.ready);
     await view.evaluate(el => { el.scrollTop -= 400; });
-    const jump = view.getByRole('button', { name: 'Return to live' });
+    const jump = view.getByRole('button', { name: 'Jump to the latest message' });
     await jump.waitFor();
     // WebKit compensates for row resizes above the reader by changing scrollTop.
     // Measure the line being read, not the scrollbar's absolute offset.
@@ -3588,6 +3769,7 @@ test(`${browserName}: sidebar context actions and folder Identity defaults`, { t
     await folder.getByText(oldTitle, { exact: true }).waitFor();
     await oldChat.click();
     await page.waitForFunction(() => window.__preview.snap.sessionId === 'preview-2');
+    await openTray(page, 'Identities');
     await identity(/Writer/, false).click();
     await identity(/Writer/, true).waitFor();
 
@@ -3609,6 +3791,7 @@ test(`${browserName}: sidebar context actions and folder Identity defaults`, { t
     await identity(/Reviewer/, true).waitFor();
     await page.reload();
     await installFixture('after-reload');
+    await openTray(page, 'Identities');
     await openDefaults('Writer');
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
@@ -3909,7 +4092,7 @@ test(`${browserName}: rich transcript playback and demo isolation`, async () => 
   let requests = 0;
   await page.route(probe, route => { requests++; return route.fulfill({ body: 'network reachable' }); });
   try {
-    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.goto(origin + '/dev/ui-preview.html?state=idle&theme=dark');
     await page.locator('.k-assistant .prose').first().waitFor();
     const row = await page.evaluate(({ gif, mp4, probe }) => {
       const backend = window.__dialDevInternals;
@@ -3979,6 +4162,7 @@ test(`${browserName}: rich transcript playback and demo isolation`, async () => 
     await answer.getByRole('button', { name: 'Run demo' }).click();
     const frame = answer.frameLocator('iframe[title="Sandbox example"]');
     await frame.getByText('blocked, no bridge, blocked').waitFor();
+    assert.equal(await frame.locator('html').evaluate(el => getComputedStyle(el).colorScheme), 'dark');
     await frame.getByRole('button', { name: 'Count: 0' }).click();
     await frame.getByRole('button', { name: 'Count: 1' }).waitFor();
     assert.equal(requests, 0);
@@ -4500,7 +4684,7 @@ test(`${browserName}: direct attachment, running send alternatives and editable 
         return invoke(cmd, args);
       };
     });
-    await page.getByRole('button', { name: 'Attach files', exact: true }).press('Enter');
+    await composerMenu(page, 'Attach files…');
     await page.waitForFunction(() => window.picks === 1);
     await page.evaluate(() => window.__preview.patch({ turnRunning: true }));
     const more = page.getByRole('button', { name: 'More ways to send' });
@@ -4535,7 +4719,8 @@ test(`${browserName}: checkpoint shortcuts only preview unambiguous retained tur
       ipc.invoke = async (cmd, args) => {
         if (cmd === 'engine_call') {
           if (args.method === 'evidence') return { session_id: state.snap.sessionId, turns: [7, 6].map(turn => ({
-            id: String(turn), label: `Turn ${turn}`, turn, outcome: 'complete', details: [], files: turn === 7 ? files : ['both.ts'],
+            id: String(turn), label: `Turn ${turn}`, turn, outcome: 'complete', files: turn === 7 ? files : ['both.ts'],
+            details: ['Checks: passed', `Main model attempts: ${turn}`],
           })) };
           if (args.method.includes('checkpoint')) {
             const { turn, path } = args.params;
@@ -4557,12 +4742,18 @@ test(`${browserName}: checkpoint shortcuts only preview unambiguous retained tur
     };
     await open('one.ts');
     await panel.getByText(/preview 7/).waitFor();
+    assert.ok(await panel.getByText('Checks: passed').isVisible());
+    const details = panel.getByText('Main model attempts: 7');
+    assert.ok(await details.isHidden());
+    await panel.locator('.receipt summary').press('Enter');
+    await details.waitFor();
     assert.equal(await panel.locator('select').count(), 0);
     await open('both.ts');
     assert.equal(await panel.locator('select').inputValue(), '');
     assert.deepEqual(await page.evaluate(() => window.actions), [['checkpoint_diff', 7, 'one.ts']]);
     await panel.locator('select').selectOption('6');
     await panel.getByText(/preview 6/).waitFor();
+    assert.ok(await panel.getByText('Main model attempts: 6').isHidden());
     assert.deepEqual(await page.evaluate(() => window.actions.slice(1)), [['checkpoint_diff', 6, 'both.ts']]);
   } finally { await page.close(); }
 });
@@ -5691,6 +5882,36 @@ test(`${browserName}: Piper voice setup in Health retries an offline download an
   } finally { await page.close(); }
 });
 
+test(`${browserName}: model picker exposes session overrides and route setup by keyboard`, async t => {
+  const page = await browser.newPage({ viewport: { width: 430, height: 740 }, reducedMotion: 'reduce' });
+  t.after(() => page.close());
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  const trigger = page.locator('.picker .trigger');
+  await trigger.waitFor();
+  await page.evaluate(() => {
+    const route = { provider: 'fixture', modelId: 'shared', label: 'Shared' };
+    window.__preview.patch({
+      model: { ...route, thinking: 'medium', defaultThinking: 'medium', thinkingSettable: true, levels: ['low', 'medium'] },
+      context: { tokens: 200, window: 4096, loadedWindow: 4096, requestedWindow: 8192 },
+      models: [
+        { ...route, listed: true, roleReadiness: { chat: { state: 'unverified' } } },
+        { ...route, provider: 'other', listed: true, roleReadiness: { chat: { state: 'needs_setup', detail: 'Connect this account' } } },
+      ],
+    });
+  });
+  await trigger.press('Enter');
+  const dialog = page.locator('dialog.menu');
+  await dialog.locator('summary').press('Enter');
+  assert.match(await dialog.locator('details').innerText(), /medium · Conversation override/);
+  assert.match(await dialog.locator('details').innerText(), /loaded.*requested/s);
+  assert.equal(await dialog.getByRole('button', { name: 'medium', exact: true, pressed: true }).count(), 1);
+  await dialog.getByRole('button', { name: /Shared.*Unverified/ }).focus();
+  await dialog.getByRole('button', { name: /Shared.*Needs setup/ }).focus();
+  assert.ok(await dialog.getByText('Connect this account', { exact: false }).isVisible());
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight));
+  if (process.env.DIAL_MODEL_PICKER_SCREENSHOT) await page.screenshot({ path: process.env.DIAL_MODEL_PICKER_SCREENSHOT, animations: 'disabled' });
+});
+
 test(`${browserName}: model picker sorts newest across providers and keeps filters`, async () => {
   const page = await browser.newPage();
   try {
@@ -5833,6 +6054,64 @@ test(`${browserName}: Voice settings offers explicit Piper downloads and allows 
     });
     assert.equal(await picker.inputValue(), 'piper:jarvis');
     assert.equal(await download.count(), 0);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: Voice settings has microphone sliders and a test that never starts by itself`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      window.micCalls = [];
+      window.savedMic = [];
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'engine_call' && args.method === 'mic_test') {
+          window.micCalls.push(args.params.action);
+          if (window.micProblem) return { listening: false, source: null, level: null, threshold: null, speech: false, problem: window.micProblem };
+        }
+        if (cmd === 'write_setting') window.savedMic.push([args.write.key, args.write.value]);
+        return invoke(cmd, args);
+      };
+    });
+    const dialog = page.getByRole('dialog', { name: 'Settings' });
+    const open = async () => {
+      await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
+      await openSettingsTab(dialog, 'Features', 'Voice');
+    };
+    await open();
+    const sensitivity = dialog.getByRole('slider', { name: /Input sensitivity/ });
+    await dialog.getByRole('slider', { name: /Input volume/ }).waitFor();
+    await sensitivity.focus();
+    await page.keyboard.press('ArrowRight');
+    await page.waitForFunction(() => window.savedMic.some(([key, value]) => key === 'voice.stt.input_sensitivity' && value === 55));
+    await dialog.getByRole('switch', { name: /Noise suppression/ }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.micCalls), [], 'opening settings leaves the microphone closed');
+
+    await dialog.getByRole('button', { name: 'Test microphone' }).click();
+    await dialog.getByText('Speech detected', { exact: true }).waitFor();
+    await dialog.getByRole('meter', { name: 'Microphone test level' }).waitFor();
+    if (process.env.DIAL_UI_SHOTS) {
+      await dialog.getByRole('button', { name: 'Stop test' }).scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${process.env.DIAL_UI_SHOTS}/mic-test.png` });
+      await sensitivity.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${process.env.DIAL_UI_SHOTS}/mic-settings.png` });
+    }
+    await dialog.getByRole('button', { name: 'Stop test' }).click();
+    await page.waitForFunction(() => window.micCalls.at(-1) === 'stop');
+
+    await dialog.getByRole('button', { name: 'Test microphone' }).click();
+    await dialog.getByText('Speech detected', { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: 'Close settings' }).click();
+    await page.waitForFunction(() => window.micCalls.at(-1) === 'stop');
+
+    await page.evaluate(() => { window.micProblem = 'no microphone was found'; });
+    await open();
+    await dialog.getByRole('button', { name: 'Test microphone' }).click();
+    await dialog.getByRole('alert').getByText('no microphone was found').waitFor();
+    await dialog.getByRole('button', { name: 'Test microphone' }).waitFor();
   } finally { await page.close(); }
 });
 
@@ -6212,23 +6491,24 @@ test(`${browserName}: Companion chat shows how many of its sessions are working`
   } finally { await page.close(); }
 });
 
-test(`${browserName}: sidebar Types follows Identities and starts collapsed`, async () => {
+test(`${browserName}: Identities and Types open from the sidebar foot, one at a time`, async () => {
   const page = await browser.newPage();
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
     const sidebar = page.locator('.sidebar');
-    const types = sidebar.getByRole('region', { name: 'Types', exact: true });
-    const identities = sidebar.getByRole('region', { name: 'Identities', exact: true });
-    const toggle = types.getByRole('button', { name: 'Types', exact: true });
-    await toggle.waitFor();
-    await identities.waitFor();
-    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
-    assert.ok((await types.boundingBox()).y > (await identities.boundingBox()).y);
-    await toggle.click();
-    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
-    await page.reload();
-    await toggle.waitFor();
-    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    const foot = name => sidebar.locator('.rail-foot').getByRole('button', { name, exact: true });
+    const region = name => sidebar.getByRole('region', { name, exact: true });
+    await foot('Types').waitFor();
+    for (const name of ['Identities', 'Types']) assert.equal(await region(name).count(), 0, `${name} starts closed`);
+    await foot('Types').press('Enter');
+    await region('Types').waitFor();
+    assert.equal(await foot('Types').getAttribute('aria-expanded'), 'true');
+    await foot('Identities').press('Enter');
+    await region('Identities').waitFor();
+    assert.equal(await region('Types').count(), 0);
+    assert.equal(await foot('Types').getAttribute('aria-expanded'), 'false');
+    await foot('Identities').press('Enter');
+    assert.equal(await region('Identities').count(), 0);
   } finally { await page.close(); }
 });
 
@@ -6242,8 +6522,8 @@ test(`${browserName}: Settings sidebar sections stay hidden on reload and can be
   const close = () => settings.getByRole('button', { name: 'Close settings' }).click();
   const targets = [
     ['Companion', 'Companion chat', sidebar.getByRole('button', { name: 'Companion chat', exact: true })],
-    ['Types', 'Types', sidebar.getByRole('region', { name: 'Types', exact: true })],
-    ['Identities', 'Identities', sidebar.getByRole('region', { name: 'Identities', exact: true })],
+    ['Types', 'Types', sidebar.getByRole('button', { name: 'Types', exact: true })],
+    ['Identities', 'Identities', sidebar.getByRole('button', { name: 'Identities', exact: true })],
   ];
   const choose = async (tab, name, checked) => {
     await openSettingsTab(settings, 'Features', tab);
@@ -6270,7 +6550,7 @@ test(`${browserName}: Settings sidebar sections stay hidden on reload and can be
       await open();
     }
     await page.reload();
-    await sidebar.getByRole('button', { name: 'New chat', exact: true }).waitFor();
+    await sidebar.getByRole('button', { name: 'New chat', exact: true }).first().waitFor();
     for (const [, , row] of targets) assert.equal(await row.count(), 0);
     await open();
     for (const [tab, name, row] of targets) {
@@ -6880,15 +7160,19 @@ test(`${browserName}: reading layouts, replay chips, bookmarks and nested answer
     await button('Expand Details').press('Enter');
     await button('Collapse Evidence').press('Space');
     assert.doesNotMatch(await view.innerText(), /First observation/);
-    const menu = page.getByRole('button', { name: /^Workspace layout:/ });
-    await menu.press('Enter');
+    const openLayouts = async () => {
+      await button('View options').press('Enter');
+      await page.getByRole('menuitem', { name: /^Layout:/ }).press('Enter');
+    };
+    const normalSize = await view.locator('.prose').first().evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+    await openLayouts();
     await page.getByRole('menuitemradio', { name: /^Focus/ }).press('Enter');
     await page.locator('.reading-focus .scroller').waitFor();
-    await page.waitForFunction(() => {
+    await page.waitForFunction(size => {
       const answer = document.querySelector('.reading-focus .scroller .prose');
-      return answer && getComputedStyle(answer).fontSize === '17px';
-    });
-    await menu.press('Enter');
+      return answer && parseFloat(getComputedStyle(answer).fontSize) === size + 2;
+    }, normalSize);
+    await openLayouts();
     await page.getByRole('menuitem', { name: /^Restore previous layout/ }).press('Enter');
     assert.equal(await page.locator('.reading-focus').count(), 0);
     const find = await page.evaluate(() => window.__preview.snap.platform === 'macos' ? 'Meta+f' : 'Control+f');

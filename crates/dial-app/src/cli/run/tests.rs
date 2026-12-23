@@ -173,6 +173,9 @@ fn pty_wrapper_forwards_input_resize_ctrl_c_and_restores_terminal() {
     let received = until(b"received:hello", &mut master);
     let interrupted = master.write_all(&[3]).is_ok();
     let restored = until(b"wrapper-terminal-restored", &mut master);
+    // Read to the end of output: on macOS a session leader cannot exit while terminal output is
+    // unread. NUL never appears, so this returns when the terminal closes.
+    until(b"\0", &mut master);
     let exited = process::wait_exited(&child, Duration::from_secs(5)).unwrap();
     let _ = process::kill_group(child.id());
     drop(master);

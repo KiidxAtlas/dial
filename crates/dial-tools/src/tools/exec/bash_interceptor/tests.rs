@@ -102,6 +102,8 @@ fn default_rules_all_compile_and_match_count() {
             "rule failed to compile: {}",
             r.pattern
         );
+        // A hint is `[hint] ` plus this message, and must stay on one line.
+        assert!(!r.message.contains('\n'), "{}", r.message);
     }
 }
 
@@ -308,16 +310,12 @@ fn redirect_rule_negative_and_dev_null_exemption() {
         "echo x >&2",
         "echo hi > /dev/null && echo bye",
         "echo a && b",
+        // JS `\w` is ASCII-only without the `u` flag, so a non-ASCII target is not a redirect.
+        "echo hi > é.txt",
+        "echo hi > ébc",
     ] {
         assert_eq!(blocked_tool(c), None, "{c}");
     }
-}
-
-#[test]
-fn redirect_target_uses_js_ascii_word_class() {
-    // JS `\w` is ASCII-only without the `u` flag, so a non-ASCII target is not a redirect.
-    assert_eq!(blocked_tool("echo hi > é.txt"), None);
-    assert_eq!(blocked_tool("echo hi > ébc"), None);
 }
 
 #[test]
@@ -385,15 +383,11 @@ fn watch_rule() {
         "tsc --noEmit",
         "echo --watch",
         "pytest -q",
+        // JS `.` does not match `\r`, so `(?:.|\n)*` cannot span it.
+        "npm run build\r--watch",
     ] {
         assert_eq!(blocked_tool(c), None, "{c}");
     }
-}
-
-#[test]
-fn js_dot_excludes_carriage_return() {
-    // JS `.` does not match `\r`, so `(?:.|\n)*` cannot span it.
-    assert_eq!(blocked_tool("npm run build\r--watch"), None);
 }
 
 #[test]
@@ -652,24 +646,6 @@ fn lookup_batch_withheld_for_paths_outside_the_workspace() {
 }
 
 #[test]
-fn hint_is_one_line() {
-    for c in [
-        "grep -rn foo src",
-        "cat x",
-        "npm run dev",
-        "sed -i s/a/b/ f",
-    ] {
-        let Some(Verdict::Hint(line)) = check(&hint_mode(), TOOLS, c) else {
-            panic!("expected a hint for {c}");
-        };
-        assert!(
-            line.starts_with("[hint] ") && !line.contains('\n'),
-            "{line}"
-        );
-    }
-}
-
-#[test]
 fn trim_hint_flags_a_head_tail_over_a_plain_command_even_in_a_batch() {
     let config = hint_mode();
     for c in [
@@ -839,44 +815,27 @@ fn ci_poll_hint_ignores_finished_runs_logs_and_watches() {
 }
 
 #[test]
-fn flat_segments_split_pipes_and_lists() {
-    assert_eq!(
-        segments("a; b | c && d"),
-        vec![
-            ("a".to_owned(), false),
-            ("b".to_owned(), false),
-            ("c".to_owned(), true),
-            ("d".to_owned(), false),
-        ]
-    );
-}
-
-#[test]
-fn flat_segments_respect_quotes() {
-    assert_eq!(
-        segments("echo \"a;b\" && c"),
-        vec![("echo \"a;b\"".to_owned(), false), ("c".to_owned(), false)]
-    );
-}
-
-#[test]
-fn flat_segments_keep_fd_duplication_and_stderr_pipe() {
-    assert_eq!(
-        segments("a 2>&1 | cat"),
-        vec![("a 2>&1".to_owned(), false), ("cat".to_owned(), true)]
-    );
-    assert_eq!(
-        segments("a |& b"),
-        vec![("a".to_owned(), false), ("b".to_owned(), true)]
-    );
-}
-
-#[test]
-fn flat_segments_comment_is_a_boundary() {
-    assert_eq!(
-        segments("a # note\nb"),
-        vec![("a".to_owned(), false), ("b".to_owned(), false)]
-    );
+fn flat_segments_split_outside_quotes_comments_and_redirections() {
+    let cases: [(&str, &[(&str, bool)]); 5] = [
+        (
+            "a; b | c && d",
+            &[("a", false), ("b", false), ("c", true), ("d", false)],
+        ),
+        (
+            "echo \"a;b\" && c",
+            &[("echo \"a;b\"", false), ("c", false)],
+        ),
+        ("a 2>&1 | cat", &[("a 2>&1", false), ("cat", true)]),
+        ("a |& b", &[("a", false), ("b", true)]),
+        ("a # note\nb", &[("a", false), ("b", false)]),
+    ];
+    for (command, expected) in cases {
+        let expected: Vec<(String, bool)> = expected
+            .iter()
+            .map(|(text, piped)| ((*text).to_owned(), *piped))
+            .collect();
+        assert_eq!(segments(command), expected, "{command}");
+    }
 }
 
 #[test]

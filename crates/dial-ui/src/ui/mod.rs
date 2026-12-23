@@ -10,43 +10,27 @@
 //! - `transcript`  conversation blocks rendered to styled rows; `markdown`, `welcome`
 //! - `tasks`       the live todo panel pinned above the composer
 //! - `overlay`     settings, model selector, providers
-pub mod chrome;
-mod clipboard;
-pub mod command_surface;
-pub mod composer;
-pub mod editor;
-pub mod fx;
 pub mod images;
-pub mod input;
-pub mod keys;
-mod lanes;
 pub mod markdown;
-mod notice;
 pub mod overlay;
-pub mod questions;
-pub mod rail;
-pub mod recovery;
-pub mod session_picker;
-pub mod status;
-pub mod statusline;
-pub mod subagent_hub;
-pub mod subagent_model;
-pub mod tasks;
-pub mod term;
-pub mod term_links;
-pub mod term_state;
-pub mod termcaps;
+mod panels;
+pub use panels::{
+    questions, rail, recovery, session_picker, status, statusline, subagent_hub, subagent_model,
+};
+mod terminal;
+use terminal::clipboard;
+pub use terminal::{fx, term, term_links, term_state, termcaps};
 #[cfg(test)]
 pub(crate) mod testkit;
-pub mod text;
 pub mod theme;
-pub mod tool_cards;
-pub mod transcript;
-pub mod tree_picker;
-pub mod welcome;
-pub mod word_complete;
-pub mod work_panel;
-pub mod worker_pins;
+mod views;
+pub use views::{
+    tasks, text, tool_cards, transcript, tree_picker, welcome, word_complete, work_panel,
+    worker_pins,
+};
+mod widgets;
+pub use widgets::{chrome, command_surface, composer, editor, input, keys};
+use widgets::{lanes, notice};
 
 /// Styled terminal rows, one `Line` per physical row (already wrapped to the target width).
 pub type Rows = Vec<ratatui::text::Line<'static>>;

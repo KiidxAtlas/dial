@@ -8,6 +8,38 @@ use crate::tools::exec::preludes::PreludeCall;
 use crate::tools::fs::data_io::MAX_BYTES;
 use std::borrow::Cow;
 
+/// Keep only bounded, verdict-consistent helper details. These are cell-reported,
+/// not evidence of independent validation or of what inputs the predicate used.
+pub fn check_observation(check: &Value) -> Option<Value> {
+    let passed = check["passed"].as_bool()?;
+    let detail = &check["observation"];
+    match detail["kind"].as_str()? {
+        "check" => Some(json!({"kind":"check"})),
+        "cases" => {
+            let positive = detail["positive"].as_u64()?;
+            let negative = detail["negative"].as_u64()?;
+            let failed = detail["failed"].as_u64()?;
+            (positive > 0 && negative > 0 && failed <= positive.checked_add(negative)? && passed == (failed == 0))
+                .then(|| json!({"kind":"cases","positive":positive,"negative":negative,"failed":failed}))
+        }
+        "contrast" => {
+            let outcome = detail["outcome"].as_str()?;
+            let rejected = match outcome {
+                "rejected" => true,
+                "saved_mismatch" | "identical" | "not_rejected" => false,
+                _ => return None,
+            };
+            (check.get("source").is_some() && passed == rejected)
+                .then(|| json!({"kind":"contrast","outcome":outcome}))
+        }
+        "regression" => {
+            let runs = detail["runs"].as_u64()?;
+            (!passed || runs > 0).then(|| json!({"kind":"regression","runs":runs}))
+        }
+        _ => None,
+    }
+}
+
 /// Automated file observations never inherit an attached directory or a private-storage grant.
 fn source_workspace(ws: &Workspace) -> Cow<'_, Workspace> {
     if ws.additional_roots.is_empty()

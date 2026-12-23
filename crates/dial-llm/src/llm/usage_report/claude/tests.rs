@@ -6,17 +6,6 @@ use super::*;
 use crate::llm::usage_report::UsageStatus;
 
 #[test]
-fn iso_timestamps_parse_with_zone() {
-    assert_eq!(parse_iso_ms("1970-01-01T00:00:00Z"), Some(0));
-    assert_eq!(
-        parse_iso_ms("2026-01-01T00:00:00.500+01:00"),
-        Some(1_767_222_000_500)
-    );
-    assert_eq!(parse_iso_ms("2026-01-01T00:00:00"), None);
-    assert_eq!(parse_iso_ms("not a date"), None);
-}
-
-#[test]
 fn usage_payload_maps_windows_scoped_limits_and_spend() {
     let payload = json!({
         "five_hour": { "utilization": 42.5, "resets_at": "1970-01-01T05:00:00Z" },

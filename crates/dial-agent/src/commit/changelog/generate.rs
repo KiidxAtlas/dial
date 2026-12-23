@@ -1,4 +1,4 @@
-//! Legacy changelog generation: one model call per changelog target.
+//! Changelog generation: one model call per changelog target.
 
 use std::path::Path;
 
@@ -6,10 +6,8 @@ use serde_json::{Value as Json, json};
 
 use super::detect::ChangelogTarget;
 use super::parse::{CATEGORY_ORDER, normalize_items};
-use super::read_unreleased;
+use super::{ChangelogTargetProposal, read_unreleased};
 use crate::commit::CommitError;
-use crate::commit::agentic::state::ChangelogTargetProposal;
-use crate::commit::agentic::template::{Value, render};
 use crate::commit::backend::CommitBackend;
 use crate::commit::execute::git_output;
 use crate::config::types::Config;
@@ -120,20 +118,17 @@ pub(crate) fn generate_target(
 
     let existing = read_unreleased(cwd, &target.path).unwrap_or_default();
     let is_package = target.path != "CHANGELOG.md";
-    let user = render(
+    let user = crate::runtime::template::render_raw(
         USER_TEMPLATE,
-        &Value::map([
-            ("changelog_path", Value::text(&target.path)),
-            (
-                "is_package_changelog",
-                Value::text(if is_package { "true" } else { "" }),
-            ),
-            ("existing_entries", Value::text(render_existing(&existing))),
-            ("stat", Value::text(stat.trim())),
-            ("diff", Value::text(diff)),
-        ]),
+        &json!({
+            "changelog_path": target.path,
+            "is_package_changelog": if is_package { "true" } else { "" },
+            "existing_entries": render_existing(&existing),
+            "stat": stat.trim(),
+            "diff": diff,
+        }),
     )
-    .map_err(CommitError::Model)?;
+    .map_err(|error| CommitError::Model(error.to_string()))?;
 
     let request = Chat {
         messages: vec![
@@ -180,7 +175,6 @@ pub(crate) fn generate_target(
     Ok(Some(ChangelogTargetProposal {
         path: target.path.clone(),
         entries,
-        deletions: Vec::new(),
     }))
 }
 

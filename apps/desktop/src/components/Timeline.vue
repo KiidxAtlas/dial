@@ -16,6 +16,7 @@ import type { OpenSnapshot } from "../types";
 import ToolRun from "./ToolRun.vue";
 import EmptyState from "./EmptyState.vue";
 import Icon from "./Icon.vue";
+import { animateDetails } from '../disclosure';
 import WorkingIndicator from "./WorkingIndicator.vue";
 import { keepReviews, reviewsByRun, turnReviews, type Review } from "../turnReview";
 import RecordedTurns from './RecordedTurns.vue';
@@ -24,9 +25,10 @@ import { bookkeeping, keepRuns, toolRuns, type ToolRun as Run } from "../toolFol
 import { turnProgress } from "../turnProgress";
 import { timelineFinder, transcriptRows } from '../chatFind';
 import FindText from './FindText.vue';
+import WorkNotice from './WorkNotice.vue';
 import { identityTurnsFor, openIdentityEditor, identities } from "../identities";
 import { identityMarks, identityNames } from "../identityTurns";
-import { HISTORY_BATCH, readBoundary, readingOffsetChange, requestOutline, scrollKey, type ScrollAnchor } from "../chatScroll";
+import { HISTORY_BATCH, readingOffsetChange, requestOutline, scrollKey, type ScrollAnchor } from "../chatScroll";
 import { chatMoveProposal } from '../chatMoveProposal';
 import PlanCard from './PlanCard.vue';
 import SelectionActions from './SelectionActions.vue';
@@ -176,10 +178,33 @@ function stepMatch(step: number) {
   if (list.length) showMatch((activeMatch.value + step + list.length) % list.length);
 }
 
+/** Closes Find without moving what is being read. The bar sits above the scroller, and rows above
+ *  the reading point can relayout a frame or two later (a run row regains its summary), so the
+ *  current match (or the top row) is held at the same screen position while the column settles.
+ *  The hold ends at the first scroll the reader makes, or when the view follows the end. */
 function closeFind() {
+  const el = scroller.value;
+  const top = el && topAnchor(el);
+  const row = el?.querySelector<HTMLElement>('.row.current-match')
+    ?? (top ? el!.querySelector<HTMLElement>(`.row[data-entry="${top.entry}"], .row[data-run="${top.entry}"]`) : null);
+  const screenTop = row?.getBoundingClientRect().top;
   conversationFindOpen.value = false;
-  if (searchInput.value?.parentElement?.contains(document.activeElement)) scroller.value?.focus({ preventScroll: true });
-  onScroll();
+  if (searchInput.value?.parentElement?.contains(document.activeElement)) el?.focus({ preventScroll: true });
+  if (!el || !row || screenTop === undefined) return void nextTick(onScroll);
+  let held = -1;
+  const restore = () => {
+    if (el !== scroller.value || !row.isConnected || pinned.value || (held >= 0 && el.scrollTop !== held)) return release();
+    el.scrollTop += row.getBoundingClientRect().top - screenTop;
+    held = lastTop = el.scrollTop;
+  };
+  const settle = new ResizeObserver(restore);
+  const timer = setTimeout(() => release(), 300);
+  function release() { settle.disconnect(); clearTimeout(timer); }
+  nextTick(() => {
+    restore();
+    onScroll();
+    if (el.firstElementChild) settle.observe(el.firstElementChild);
+  });
 }
 
 function findKey(event: KeyboardEvent) {
@@ -349,6 +374,8 @@ function onScroll() {
   // (otherwise the next streamed update snaps them straight back down). Moving down near the
   // end: follow again. Moving down further up (a smooth jump to the end) keeps the current state.
   if (selecting.value || hasNewer.value) pinned.value = false;
+  // Holding a control in place also scrolls; that is not the reader returning to the end.
+  else if (holdFrame) { /* keep the current state */ }
   else if (distance <= 2) pinned.value = true;
   else if (el.scrollTop < lastTop - 1 && !reflow) pinned.value = false;
   else if (el.scrollTop > lastTop && distance < 48) pinned.value = true;
@@ -372,34 +399,69 @@ function onWheel(event: WheelEvent) {
 function onScrollKey(event: KeyboardEvent) {
   if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) revealVersion++;
   if (event.target instanceof HTMLElement && event.target.closest("input, textarea, [contenteditable]")) return;
-  if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) pinned.value = false;
+  if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) {
+    pinned.value = false;
+    stopFollowing();
+  }
 }
 
 // Opening a disclosure is reading, not incoming output. Keep its header under the pointer
 // rather than letting the content resize pull the reader to the new bottom.
 function onDisclosure(event: MouseEvent) {
-  if (event.target instanceof Element && event.target.closest('[aria-expanded="false"], details:not([open]) > summary')) {
+  const trigger = event.target instanceof Element && event.target.closest<HTMLElement>(
+    ':is(.row, .turn-summary, .transcript-footer) :is([aria-expanded], summary)');
+  const opening = event.target instanceof Element && event.target.closest('.row [aria-expanded="false"], .row details:not([open]) > summary, .turn-summary [aria-expanded="false"], .transcript-footer details:not([open]) > summary');
+  if (opening) {
     revealVersion++;
     pinned.value = false;
+    stopFollowing();
   }
+  if (trigger && !pinned.value) holdInPlace(trigger, !!opening);
 }
-
-/** Entries the reader has had in view; answers that arrived after scrolling up count as new. */
-const seen = ref(0);
-const unseen = computed(() => {
-  if (pinned.value) return 0;
-  let count = 0;
-  for (const index of closingAnswers.value) {
-    if (index < seen.value) break;
-    const entry = conversation.value[index];
-    if (entry.kind === 'assistant' && !entry.streaming && !entry.abandoned) count++;
+/** Longer than any disclosure takes to open or close (see disclosure.ts). */
+const HOLD_MS = 480;
+/** How much of what a control opened has to clear the prompt box. */
+const PEEK = 160;
+let holdFrame = 0;
+/** Keep a clicked control where it is while content above or below it changes height. One that opens
+ * at the foot of the view rises with its content instead of opening it behind the prompt box. */
+function holdInPlace(trigger: HTMLElement, opening: boolean) {
+  const el = scroller.value;
+  if (!el) return;
+  releaseHold();
+  const version = revealVersion;
+  let place = trigger.getBoundingClientRect().top;
+  const opened = opening && trigger.closest('details, .row, .turn-summary, .transcript-footer');
+  const until = performance.now() + HOLD_MS;
+  // The browser's own anchoring would answer the same height change a second time.
+  el.style.overflowAnchor = 'none';
+  function step(now: number) {
+    holdFrame = 0;
+    // Any scroll, key or press since the click means the reader has moved on.
+    if (scroller.value !== el || revealVersion !== version || pinned.value || !trigger.isConnected) return releaseHold();
+    const { top, bottom } = trigger.getBoundingClientRect();
+    if (opened) {
+      const shown = Math.min(opened.getBoundingClientRect().bottom - top, bottom - top + PEEK);
+      const floor = el!.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(el!).scrollPaddingBottom) || 0);
+      place = Math.min(place, floor - shown);
+    }
+    const shift = top - place;
+    if (Math.abs(shift) >= 0.5) setScrollTop(el!, el!.scrollTop + shift);
+    if (now < until) holdFrame = requestAnimationFrame(step);
+    else releaseHold();
   }
-  return count;
-});
+  holdFrame = requestAnimationFrame(step);
+}
+function releaseHold() {
+  cancelAnimationFrame(holdFrame);
+  holdFrame = 0;
+  if (scroller.value) scroller.value.style.overflowAnchor = '';
+}
+onBeforeUnmount(releaseHold);
+
 watch(pinned, (now) => {
   if (now) { requestedStart.value = null; return; }
   stopFollowing();
-  seen.value = readBoundary(source.value);
   requestedStart.value ??= windowStart.value;
 });
 
@@ -427,8 +489,14 @@ function followEnd(el: HTMLElement, immediate = false) {
     setScrollTop(el, followTarget);
     return;
   }
-  if (followTarget - el.scrollTop > el.clientHeight) setScrollTop(el, followTarget - el.clientHeight);
-  if (followFrame || Math.abs(followTarget - el.scrollTop) <= 1) return;
+  const distance = followTarget - el.scrollTop;
+  if (distance > el.clientHeight) setScrollTop(el, followTarget - el.clientHeight);
+  if (Math.abs(distance) <= 1) {
+    stopFollowing();
+    if (distance) setScrollTop(el, followTarget);
+    return;
+  }
+  if (followFrame) return;
   followTime = performance.now();
   function step(now: number) {
     followFrame = 0;
@@ -468,7 +536,7 @@ function keepPlace(changes: ResizeObserverEntry[]) {
   const el = scroller.value;
   if (!el) return;
   const shift = readingOffsetChange(el, changes, heights, pinned.value);
-  if (shift) {
+  if (shift && !holdFrame) {
     el.scrollTop += shift;
     lastTop = el.scrollTop;
   }
@@ -543,7 +611,7 @@ const liveTranscript = computed(() => !props.snap.historyLoading && props.snap.c
 const undoable = computed(() => liveTranscript.value && canUndo(props.snap));
 /** The last turn failed: its error row offers to send the prompt again. */
 const lastError = computed(() => (liveTranscript.value && canRetry(props.snap) ? lastIndex((e) => e.kind === "error") : -1));
-/** The latest finished answer keeps its actions in view; earlier ones show them on hover. */
+/** The latest finished answer owns regeneration and the last inference details. */
 const lastAnswer = computed(() => lastAnswerIndex({ entries: conversation.value, turnRunning: running.value }));
 const proposedMove = computed(() => {
   const index = lastAnswer.value;
@@ -608,7 +676,6 @@ watch(
       heldReply.value = undefined;
       selecting.value = false;
       pinned.value = true;
-      seen.value = props.snap.entries.length;
     }
     if (!switched && !reopened) return;
     revealVersion++;
@@ -926,7 +993,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
     <button v-if="candidates.length > 1" class="btn btn-secondary" @click="nextCandidate">{{ transcriptMatch < 0 ? 'Show first' : `Next (${candidates.indexOf(transcriptMatch) + 1}/${candidates.length})` }}</button>
     <button class="btn btn-secondary" @click="ui.transcriptJump = null">Dismiss</button>
   </div>
-  <div v-if="!empty" :key="positionKey ?? undefined" ref="scroller" class="scroller" :class="{ following: pinned, jumping: !pinned && !matches.length, 'voice-conversation': snap.voice.phase !== 'off' }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @mouseup="selectionActions?.check()" @keyup.shift="selectionActions?.check()">
+  <div v-if="!empty" :key="positionKey ?? undefined" ref="scroller" class="scroller" :class="{ following: pinned, jumping: !pinned && !matches.length, 'voice-conversation': snap.voice.phase !== 'off' }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @click="animateDetails" @mouseup="selectionActions?.check()" @keyup.shift="selectionActions?.check()">
     <div class="column">
       <div v-if="windowStart > 0 && !snap.historyLoading" ref="historyEdge" class="older-history"
         :role="drawingOlder ? 'status' : undefined">
@@ -947,6 +1014,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
             :card-scope="cardScope(index, entry.text)"
             :preview="snap.showThinking !== false"
             :inference="index === lastAnswer ? snap.lastInference : undefined"
+            :output-tokens="index === lastAnswer ? snap.turnOutputTokens : undefined"
             :entry="entry"
             :earlier-copy="copies.has(index) && highlighted !== index"
             :match="current?.entry === index ? current : undefined"
@@ -971,9 +1039,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
           <div v-else-if="entry.kind === 'notice' && entry.lane === 'alert'" class="alert">
             <FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template>
           </div>
-          <div v-else-if="entry.kind === 'notice'" class="divider">
-            <FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><span v-else>{{ entry.message }}</span>
-          </div>
+          <WorkNotice v-else-if="entry.kind === 'notice'" class="divider" :message="entry.message" :kind="entry.noticeKind" :match="current?.entry === index ? current : undefined" />
 
           <ErrorRow v-else-if="entry.kind === 'error'" :snapshot="snapshot" :entry="entry" :match="current?.entry === index ? current : undefined" :last="index === lastError" />
         </div>
@@ -984,11 +1050,9 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
           :review="review"
           :root="snap.workspace.root"
           :git="gitView"
-          :undoable="review.start === lastUser && undoable"
           :checkpoints="!!recorded && !snap.turnRunning"
           @evidence="evidence"
           @checkpoint="chooseCheckpoint($event, review.tracking?.changeset?.checkpoint_turn)"
-          @undo="engine.undoTurn(snap)"
           @work="showSummaryWork(review.start, $event)"
         />
       </template>
@@ -1003,11 +1067,8 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
       </div>
     </div>
     <div v-if="!pinned && !matches.length" class="jump">
-      <button v-if="!conversationFindOpen && !snap.historyLoading && lastUser >= 0" aria-label="Conversation outline" title="Conversation outline and bookmarks" @click="conversationFindOpen = true"><Icon name="list" :size="16" /></button>
-      <button :class="{ wide: unseen || snap.turnRunning }" :title="unseen ? 'Jump to the new replies' : 'Jump to the latest message'" :aria-label="snap.turnRunning ? 'Return to live' : 'Jump to the latest message'" @click="jumpToEnd">
+      <button title="Jump to the latest message" aria-label="Jump to the latest message" @click="jumpToEnd">
         <Icon name="arrowDown" :size="16" />
-        <span v-if="unseen">{{ unseen === 1 ? "1 new reply" : `${unseen} new replies` }}</span>
-        <span v-else-if="snap.turnRunning">Return to live</span>
       </button>
     </div>
   </div>
@@ -1075,32 +1136,24 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   overflow-y: auto;
   overscroll-behavior-y: none;
   scrollbar-gutter: stable both-edges;
-  scroll-padding-block: 8px;
+  scroll-padding-block: 12px;
   transition-property: none;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 16px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 16px), transparent 100%);
+}
+.has-backdrop .scroller {
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 .scroller.following { overflow-anchor: none; }
 /* Focused only from code (closing find), to keep arrow-key scrolling; no ring needed. */
 .scroller:focus { outline: none; }
-/* Text scrolling under the title bar fades out instead of being cut mid-line. At the very top
-   the fade lies over the column's own padding, so nothing changes there. Not over artwork,
-   where there is no flat colour to fade to. */
-.scroller::before {
-  content: "";
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: block;
-  height: var(--space-lg);
-  margin-bottom: calc(-1 * var(--space-lg));
-  background: linear-gradient(var(--bg), transparent);
-  pointer-events: none;
-}
-.has-backdrop .scroller::before { display: none; }
+/* Soft top/bottom fades are handled by mask-image on .scroller so they work over any surface. */
 .column {
   position: relative;
   max-width: var(--content);
   margin: 0 auto;
-  padding: var(--space-lg) var(--space-xl) var(--space-lg-xl);
+  padding: var(--space-xl) var(--space-xl) var(--space-lg);
 }
 .row {
   margin-top: var(--space-md);
@@ -1116,14 +1169,14 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   font-size: var(--text-sm);
   overflow-anchor: none;
 }
-.transcript-footer { display: flow-root; min-height: 56px; }
+.transcript-footer { display: flow-root; min-height: 44px; padding-top: 4px; }
 .row:first-child {
   margin-top: 0;
 }
 .row.k-run { position: relative; margin-top: var(--space-sm); padding-right: 30px; }
 .row.k-run + .row:not(.k-user, .closing) { margin-top: var(--space-sm-md); }
-.row.k-run + .row.closing { margin-top: var(--space-lg); }
-.row.k-user + .row.k-run { margin-top: var(--space-sm); }
+.row.k-run + .row.closing { margin-top: var(--space-lg-xl); }
+.row.k-user + .row.k-run { margin-top: var(--space-md); }
 .row.k-run:first-child { margin-top: 0; }
 .row.k-notice:has(.divider), .row.k-notice:has(.divider) + .k-run { margin-top: var(--space-xs); }
 .inspect {
@@ -1145,9 +1198,9 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 }
 .row.k-user:first-child { margin-top: 0; }
 .row.k-user + .row.k-user, .row.k-assistant + .row.k-assistant { margin-top: var(--space-sm); }
-.row.k-user + .row.k-assistant { margin-top: var(--space-lg); }
-.row.k-assistant:not(.closing) + .row.closing { margin-top: var(--space-md); }
-.voice-conversation, .reading-focus .scroller { --reading-size: calc(var(--transcript-size, 15px) + 2px); }
+.row.k-user + .row.k-assistant { margin-top: var(--space-xl); }
+.row.k-assistant:not(.closing) + .row.closing { margin-top: var(--space-lg); }
+.voice-conversation, .reading-focus .scroller { --reading-size: calc(var(--transcript-size, 16px) + 2px); }
 .row.k-assistant:has(.voice-state.active) {
   border-inline-start: 2px solid var(--accent);
   padding-inline-start: var(--space-md);
@@ -1159,7 +1212,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 /* A row whose actions wait out of sight keeps their room; the next row closes up to it, so
    nothing moves when they appear. */
 .row:has(.message-footer > .actions.mid) + .row:not(.k-user) {
-  margin-top: var(--space-xxs);
+  margin-top: 0;
 }
 /* Reserve a strip outside the scrolling viewport. The positioned transcript is
    the containing block, so controls stay reachable without covering a line. */
@@ -1168,14 +1221,8 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   position: absolute;
   inset: auto 0 8px;
   display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-  padding-right: max(var(--space-xl), calc((100% - var(--content)) / 2 - 20px));
-  pointer-events: none;
-}
-.jump:has(.wide) {
   justify-content: center;
-  padding-right: 0;
+  pointer-events: none;
 }
 .jump button {
   display: grid;
@@ -1190,40 +1237,43 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   animation: rise var(--dur-base) var(--ease) both;
   transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
-.jump button.wide {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs-sm);
-  width: auto;
-  padding: 0 var(--space-md-lg) 0 var(--space-sm-md);
-  border-radius: 999px;
-  font-size: var(--text-sm);
-}
 .jump button:hover {
   background: color-mix(in srgb, var(--raised) 88%, var(--text));
   transform: translateY(-1px);
 }
 .alert, .divider { overflow-wrap: anywhere; }
 .alert {
-  padding: var(--space-sm) var(--space-md);
+  padding: var(--space-xs-sm) var(--space-sm-md);
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--warning) 8%, transparent);
+  background: color-mix(in srgb, var(--warning) 6%, transparent);
   color: var(--warning);
-  font-size: var(--text-ui);
+  font-size: var(--text-sm);
   user-select: text;
   -webkit-user-select: text;
 }
-/* Engine notices ("Context compacted · 42k tokens freed"): a quiet centred note, not a rule
- * across the conversation. */
+/* Engine notices sit on the same rail as tool calls; neighbours join into one quiet thread. */
 .divider {
-  display: flex;
-  justify-content: center;
-  font-size: var(--text-xs);
-  color: var(--text-faint);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  padding-block: 2px;
 }
-.divider > span { min-width: 0; padding-block: 2px; }
+.row.k-notice:has(.divider) + .row.k-notice:has(.divider) { position: relative; margin-top: 0; }
+.row.k-notice:has(.divider) + .row.k-notice:has(.divider)::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 7px;
+  top: calc(-1lh / 2 + 9px);
+  height: calc(1lh - 14px);
+  width: 1px;
+  background: var(--border-strong);
+}
+/* A compaction is a real boundary: what came before is now a summary. */
+.divider.is-compaction { align-items: center; color: var(--text-faint); font-size: var(--text-xs); padding-block: var(--space-sm); }
+.divider.is-compaction::after { content: ""; flex: 1; height: 1px; background: var(--border-strong); }
 @media (prefers-reduced-motion: no-preference) {
-  .row.enter, .summary-enter { animation: row-enter var(--dur-base) var(--ease); }
-  @keyframes row-enter { from { opacity: .45; transform: translateY(4px); } }
+  .row.enter { animation: row-enter var(--dur-base) var(--ease); }
+  .summary-enter { animation: receipt-enter var(--dur-base) var(--ease); }
+  @keyframes row-enter { from { opacity: .55; transform: translateY(4px); } }
+  @keyframes receipt-enter { from { opacity: 0; } }
 }
 </style>

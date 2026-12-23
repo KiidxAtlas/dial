@@ -99,6 +99,7 @@ pub const METHODS: &[Method] = &[
     write("live_speak", "live_voice"),
     write("live_listen", "live_voice"),
     write("live_images", "live_voice"),
+    write("mic_test", "live_voice"),
     // Do not replay transient screen data across reconnects.
     write("live_screen_change", "live_voice"),
     write("live_identity", "live_voice"),
@@ -122,6 +123,8 @@ pub const METHODS: &[Method] = &[
     read("get_settings", "settings"),
     read("get_default_thinking", "settings"),
     write("set_default_thinking", "settings"),
+    read("get_model_settings", "settings"),
+    write("set_model_setting", "settings"),
     write("set_setting", "settings"),
     write("set_settings", "settings"),
     write("reset_setting", "settings"),

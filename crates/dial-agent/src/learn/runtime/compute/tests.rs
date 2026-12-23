@@ -92,7 +92,7 @@ fn request_cancellation_is_scoped_and_reaches_existing_generation() {
             assert!(Arc::ptr_eq(&flag, &cancel));
             flag.store(true, Ordering::SeqCst);
             assert!(
-                super::super::auto::check_stop(&config)
+                super::super::control::check_stop(&config)
                     .unwrap_err()
                     .is::<crate::llm::Interrupted>()
             );
@@ -144,7 +144,7 @@ fn background_generation_is_retried_after_foreground_handoff_without_scoring_a_p
             std::thread::sleep(Duration::from_millis(50));
             let request = Request::foreground(&config.user_dir).unwrap();
             let lock =
-                super::super::auto::lock_file(&config.user_dir.join("compute.lock")).unwrap();
+                super::super::control::lock_file(&config.user_dir.join("compute.lock")).unwrap();
             lock.lock().unwrap();
             drop(request);
             std::thread::sleep(Duration::from_millis(100));
@@ -204,7 +204,7 @@ fn stop_interrupts_a_paused_training_wait_and_releases_its_lease() {
     });
     assert!(!can_yield());
     drop(lease);
-    let lock = super::super::auto::lock_file(&config.user_dir.join("compute.lock")).unwrap();
+    let lock = super::super::control::lock_file(&config.user_dir.join("compute.lock")).unwrap();
     lock.try_lock().map_err(std::io::Error::from).unwrap();
 }
 
@@ -238,7 +238,7 @@ fn lease_clock_distinguishes_midnight_from_wall_clock_corrections() {
         let counted = lease_elapsed_today_secs_at(at);
         assert_eq!(counted, expected, "start={start}, at={at}");
         assert_eq!(
-            super::super::auto::check_compute_budget_at(&config, counted, at).is_err(),
+            super::super::control::check_compute_budget_at(&config, counted, at).is_err(),
             expected >= 60
         );
         settle_usage_at(root.path(), at).unwrap();
@@ -298,7 +298,7 @@ fn failed_settlement_survives_guard_teardown_and_blocks_new_admission_until_retr
             Background::acquire(&config)
                 .err()
                 .unwrap()
-                .is::<super::super::auto::BudgetReached>()
+                .is::<super::super::control::BudgetReached>()
         );
         assert_eq!(super::super::resources::used_today(&config.user_dir), 120);
         config.improve.daily_compute_minutes = 0;
@@ -322,14 +322,14 @@ fn unlimited_active_compute_ignores_corrupt_budget_ledger_but_honors_controls() 
     std::fs::create_dir_all(&config.user_dir).unwrap();
     let ledger = crate::config::paths::compute_usage_file(&config.user_dir);
     std::fs::write(&ledger, "corrupt").unwrap();
-    super::super::auto::check_stop(&config).unwrap();
+    super::super::control::check_stop(&config).unwrap();
     let cancel = std::sync::Arc::new(AtomicBool::new(true));
-    assert!(with_cancellation(cancel, || super::super::auto::check_stop(&config)).is_err());
+    assert!(with_cancellation(cancel, || super::super::control::check_stop(&config)).is_err());
     std::fs::write(config.user_dir.join("background.pause"), "").unwrap();
     assert!(should_yield(&config.user_dir).unwrap());
     std::fs::create_dir_all(&config.state_dir).unwrap();
     std::fs::write(config.state_dir.join("improvement.stop"), "").unwrap();
-    assert!(super::super::auto::check_stop(&config).is_err());
+    assert!(super::super::control::check_stop(&config).is_err());
     std::fs::remove_file(ledger).unwrap();
     drop(guard);
 }

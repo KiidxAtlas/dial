@@ -114,10 +114,7 @@ pub use surface::outcome::ToolStatus;
 use crate::config::types::EditMode;
 pub use edit::editing::{EditRepair, EditRepairRequest};
 pub use edit::editing::{declared_targets as declared_edit_targets, targets as editing_targets};
-pub use edit::editing::{
-    inline_payload as inline_edit_payload, instructions as editing_instructions,
-    schema as editing_schema,
-};
+pub use edit::editing::{instructions as editing_instructions, schema as editing_schema};
 
 /// Called with the canonical absolute path BEFORE any file is created,
 /// overwritten, moved or deleted by the file tools. An `Err` aborts the
@@ -240,7 +237,6 @@ pub struct Workspace {
     host_uris: Option<Arc<dyn integrations::host_uri::HostUriResolver>>,
     edit_repair: edit::editing::RepairSlot,
     edit_blackbox_dir: Option<PathBuf>,
-    native_edits: Arc<edit::edit_native::store::EditStore>,
     observer: ObserverSlot,
     /// ACP client file bridge (see [`ClientFileIo`]); `None` leaves reads and writes local.
     client_files: ClientFilesSlot,
@@ -254,10 +250,10 @@ pub struct Workspace {
     cargo_session: Option<String>,
     /// Shared ownership prevents maintenance while this workspace or its jobs can use the target.
     cargo_lease: Option<Arc<exec::cargo_target::TargetLease>>,
+    /// Workspace clones, including local workers, share build lanes but not job output.
+    schedule: Arc<exec::schedule::Schedule>,
     operations: Arc<AtomicBool>,
     shell_sessions: Arc<Mutex<BTreeMap<String, crate::embedded_shell::state::State>>>,
-    /// Persistent sandboxed embedded-shell worker, reused across stateless foreground commands.
-    shell_worker: Arc<Mutex<Option<exec::shell::worker::Worker>>>,
     /// Named sessions a background shell job holds, or settled since their last use.
     shell_busy: Arc<Mutex<BTreeMap<String, exec::shell::session::SessionBusy>>>,
     pub speculation: Arc<exec::speculation::Pool>,
@@ -307,7 +303,6 @@ impl Workspace {
             host_uris: None,
             edit_repair: edit::editing::RepairSlot::default(),
             edit_blackbox_dir: None,
-            native_edits: Arc::default(),
             observer: ObserverSlot::default(),
             client_files: ClientFilesSlot::default(),
             edits: Arc::default(),
@@ -316,9 +311,9 @@ impl Workspace {
             artifacts: None,
             cargo_session: None,
             cargo_lease: None,
+            schedule: Arc::default(),
             operations: Arc::default(),
             shell_sessions: Arc::default(),
-            shell_worker: Arc::default(),
             shell_busy: Arc::default(),
             speculation: Arc::default(),
         })
@@ -327,12 +322,10 @@ impl Workspace {
     pub(crate) fn speculative_workspace(&self) -> Self {
         let mut isolated = self.clone();
         isolated.speculation = Arc::default();
-        isolated.native_edits = Arc::default();
         isolated.edits = Arc::default();
         isolated.staged_rewrites = Arc::default();
         isolated.observer = ObserverSlot::default();
         isolated.client_files = ClientFilesSlot::default();
-        isolated.shell_worker = Arc::default();
         isolated.artifacts = None;
         isolated
     }
@@ -751,6 +744,7 @@ impl Workspace {
         copy.ssh = self.ssh.clone();
         copy.ssh_hosts = Arc::clone(&self.ssh_hosts);
         copy.artifacts = self.artifacts.clone();
+        copy.schedule = self.schedule.clone();
         if let Some(session) = &self.cargo_session {
             copy = copy.with_cargo_session(session)?;
         }
@@ -1188,7 +1182,8 @@ impl Workspace {
                         ""
                     };
                     io::Error::new(io::ErrorKind::PermissionDenied, format!(
-                        "path {input:?} is outside the workspace; call `ask` action=directory with path {:?} to ask for a yes/no access approval, then retry the tool. Normal directory access does not unlock protected Dial storage; that requires a separate sensitive request.{hint}",
+                        "path {input:?} is {} with path {:?} to ask for a yes/no access approval, then retry the tool. Normal directory access does not unlock protected Dial storage; that requires a separate sensitive request.{hint}",
+                        Self::OUTSIDE_WORKSPACE_ASK_HINT,
                         project.display()
                     ))
                 })?
@@ -1269,6 +1264,10 @@ impl Workspace {
         Ok(current)
     }
 
+    pub const OUTSIDE_WORKSPACE_ASK_HINT: &str =
+        "outside the workspace; call `ask` action=directory";
+    pub const PROTECTED_STORAGE_REFUSAL: &str = "enters protected Dial storage";
+
     /// The refusal for a path in protected Dial storage, judged by the requested `input` (the
     /// walk may stop at a protected ancestor). Session transcripts are the usual target, and
     /// `session_search` reads them under Dial's own authority.
@@ -1281,7 +1280,7 @@ impl Workspace {
                 "path {input:?} is a Dial session transcript in protected Dial storage; search past sessions with the session_search tool instead"
             )
         } else {
-            format!("path {input:?} enters protected Dial storage")
+            format!("path {input:?} {}", Self::PROTECTED_STORAGE_REFUSAL)
         }
     }
 
@@ -1467,7 +1466,10 @@ impl Workspace {
         {
             return None;
         }
-        if sensitive && !matches!(tool, "read" | "grep" | "glob" | "find" | "edit" | "write") {
+        if sensitive
+            && !(matches!(tool, "read" | "edit" | "write")
+                || surface::families::is_file_search(tool))
+        {
             return None;
         }
         // A symlink that points out of an existing root is not an invitation to attach its target.
@@ -1549,16 +1551,8 @@ impl Workspace {
         ))
     }
 
-    /// Read a complete small workspace file for local verification, without granting a read witness.
-    pub fn verification_text(&self, input: &Path) -> Option<String> {
-        let (_, data) = self.bounded_file(input, 64 * 1024)?;
-        String::from_utf8(data)
-            .ok()
-            .filter(|text| !text.contains('\0'))
-    }
-
-    /// Read at most 4 KiB for a record layout hint, never a witness or a passing check.
-    pub fn verification_prefix(&self, input: &Path) -> Option<String> {
+    /// Read at most `limit` bytes to sample record layouts, never a witness or a passing check.
+    pub fn verification_prefix(&self, input: &Path, limit: u64) -> Option<String> {
         use std::io::Read;
         let path = self.resolve_read(input.to_str()?).ok()?;
         if path != input || !path.starts_with(self.root()) {
@@ -1566,7 +1560,7 @@ impl Workspace {
         }
         let file = edit::edit_transaction::open_read(self, &path).ok()?;
         let mut data = Vec::new();
-        file.take(4096).read_to_end(&mut data).ok()?;
+        file.take(limit).read_to_end(&mut data).ok()?;
         let text = match std::str::from_utf8(&data) {
             Ok(text) => text,
             Err(error) if error.error_len().is_none() => {
@@ -1607,11 +1601,11 @@ impl Workspace {
     }
 }
 
-const READ_DESC: &str = "Read files or directories: `path` or up to 16 `paths`. Text, docs, data, read-only DBs, archives, media, binaries (else hex). Large files: start with `:outline`, `:sym=NAME` or `search`. 48 KiB cap; page with `offset`/`limit`. Suffixes: `:50-100`, `:50+20`, `:-30`, `:80~10`, `:outline=NAME`, `:bytes=O+N`, `:raw`, `:member`, `:table`, `:profile` (CSV/TSV/JSONL types and anomalies), `:rows=O+N`, `:sheet=N`, `?q=<jq>`, `:img`/`:page=N:img`. URIs: `ssh://`, `http(s)://`, `pr://N`, `issue://N`, `conflict://`, `artifact://H`, `sys://procs|ports|host`.";
+const READ_DESC: &str = "Read files or directories. Put all known targets in one call: `path`, or up to 16 `paths`. For a large file, use `:outline`, `:sym=NAME` or `search` first, then read only the ranges you need. Handles text, docs, data, read-only DBs, archives, media and binaries (else hex). 48 KiB cap; page with `offset`/`limit`. Suffixes: `:50-100`, `:50+20`, `:-30`, `:80~10`, `:outline=NAME`, `:bytes=O+N`, `:raw`, `:member`, `:table`, `:profile` (CSV/TSV/JSONL types and anomalies), `:rows=O+N`, `:sheet=N`, `?q=<jq>`, `:img`/`:page=N:img`. URIs: `ssh://`, `http(s)://`, `pr://N`, `issue://N`, `conflict://`, `artifact://H`, `sys://procs|ports|host`.";
 
-const HASHLINE_WRITE_DESC: &str = "Create files or replace nearly all content. For local changes use edit. Read existing files in full first. Pass path and content or source (artifact://SHA256 plus matching sha256); batch with files. Creates parents. Max 1 MiB/file, 8 MiB/batch. Use literal JSON for notebooks. Strips inline read prefixes, rejects partial projections and preserves artifact bytes. Optional: acceptance/verify. Returns [PATH#TAG] and receipts. SSH: path/content only.";
+const HASHLINE_WRITE_DESC: &str = "Create files or replace nearly all content; use edit for local changes. Read existing files in full first. Pass path and content or source (artifact://SHA256 plus matching sha256); batch with files. Creates parents. Max 1 MiB/file, 8 MiB/batch. Use literal JSON for notebooks. Strips inline read prefixes, rejects partial projections and preserves artifact bytes. Optional: acceptance/verify. Returns [PATH#TAG] and receipts. SSH: path/content only.";
 
-const HASHLINE_EDIT_DESC: &str = r#"Edit existing files via `input`; use write for whole files. Start each file with `[PATH#TAG]` from read/search/edit/write. Use complete numbered rows only (no outlines/clips). Lines are 1-based in that snapshot.
+const HASHLINE_EDIT_DESC: &str = r#"Change existing files via `input`; use write for whole files. Send all decided changes, across files, in one call. Start each file with `[PATH#TAG]` from read/search/edit/write. Use complete numbered rows, not outlines or clips. Lines are 1-based in that snapshot.
 PUT N.=M: replace lines N through M (N.=N for one); CUT N.=M deletes
 PUT <N: insert before N; PUT >N: after N (PUT <1: top, PUT >$: end)
 PUT N*: replace block at N (function/class, braces/brackets, indent, Markdown section); PUT >N*: append after; CUT N* deletes
@@ -1622,7 +1616,8 @@ Example:
 [src/main.rs#3FA9]
 PUT 4.=4:
 +    let total = a + b;
-Returns fresh header and changes. Unchanged rows stay usable. On conflict reuse complete diagnostic rows, read missing ranges and retry with the current header."#;
+Returns fresh header and changes. Unchanged rows stay usable, so don't reread them. On conflict, reuse the complete rows in the error, read only what is missing and retry with the current header.
+Also accepts {path,old_string,new_string,replace_all?,expected_sha256?} or *** Begin Patch."#;
 
 fn schema(name: &str, mode: EditMode) -> Option<Value> {
     let hashline = mode == EditMode::Hashline;
@@ -1665,7 +1660,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
         "edit" => edit::editing::schema(mode),
         "glob" => tool_schema(
             "glob",
-            "List matching paths, sorted, up to 500 per page. Resume with next_cursor. Bare patterns match names at any depth. Skips .git, scratch and symlinks. Use preview for editable excerpts.",
+            "Find files by name or path pattern. Set preview=true to get editable excerpts in the same call. Bare patterns match names at any depth. Skips .git, scratch and symlinks. Returns sorted paths, up to 500 per page; resume with next_cursor.",
             json!({
                 "pattern": {"type": "string", "description": "Glob such as `src/**/*.rs` or `*.py` (supports `;!exclude` negation)."},
                 "ignore_case": {"type": "boolean", "description": "Case-insensitive (default false)."},
@@ -1682,7 +1677,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
         ),
         "grep" => tool_schema(
             "grep",
-            "grep: search file contents with a Rust regex (no lookaround or backreferences). Set literal=true for exact text. Returns path:line:text, skipped or capped scopes and next_cursor.",
+            "grep: search file contents with a Rust regex (no lookaround or backreferences). Use it first for known names or text. Combine alternatives in one pattern (`a|b`) and narrow with path or glob. Set literal=true for exact text. Returns path:line:text, skipped or capped scopes and next_cursor.",
             json!({
                 "pattern": {"type": "string", "description": "Non-empty Rust regex such as `fn \\w+\\(` or `TODO|FIXME`; set literal for literal text."},
                 "ast": {"type":"boolean","description":"Structural ast-grep search: pattern is code; $VAR matches a node and $$$ARGS a node sequence (e.g. foo($A, $$$REST)). Only pattern/lang/path/limit apply. Preserves captures and source observations."},
@@ -1708,9 +1703,9 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
         "bash" => tool_schema(
             "bash",
             if cfg!(windows) {
-                "Run commands and tests (default embedded Bash; bundled utilities first). Resolve uncertainty with a small reversible test. Failed checks must exit nonzero. Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Windows dev sandbox uses Low integrity; strict or no network uses an AppContainer. Off uses your privileges."
+                "Run commands and tests (default embedded Bash; bundled utilities first). Settle doubts with one small reversible test. Make failed checks exit nonzero. Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Windows dev sandbox uses Low integrity; strict or no network uses an AppContainer. Off uses your privileges."
             } else {
-                "Run commands and tests (default embedded Bash; bundled utilities first). Resolve uncertainty with a small reversible test. Failed checks must exit nonzero. Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Sandbox may restrict writes and network; use $TMPDIR for temporary files."
+                "Run commands and tests (default embedded Bash; bundled utilities first). Settle doubts with one small reversible test. Make failed checks exit nonzero. Returns merged output and raw exit status. Use `cwd` for directory, `background` for jobs, `pty` for input. Sandbox may restrict writes and network; use $TMPDIR for temporary files."
             },
             json!({
                 "command": {"type": "string", "maxLength": 65536, "description": "Shell command to execute. For downloads, use a transfer deadline (curl --max-time) and check file growth before waiting again."},
@@ -1727,7 +1722,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                 "cwd": {"type": "string", "description": "Directory relative to workspace root or absolute in an added root; defaults to root."},
                 "session": {"type":"string", "description":"Embedded only: share cwd and exports by session name."},
                 "pty": {"type": "boolean", "description": "Start a terminal job; not with session, timeout, idle_timeout, check, expected_exit_codes, output or trace."},
-                "timeout": {"type": "integer", "minimum": 1, "description": "Seconds before kill (default 300). If shell.auto_background_secs is enabled and <= timeout, moves to `jobs` at max(timeout, auto_background_secs)."},
+                "timeout": {"type": "integer", "minimum": 1, "description": "Seconds before kill (default 300). A command still running at the automatic handoff (60s in interactive sessions) moves to `jobs` and is not killed."},
                 "idle_timeout": {"type": "integer", "minimum": 1, "description": "Kill after N quiet seconds (must be <= timeout); not with background, pty or session."},
                 "background": {"type": "boolean", "description": "Start a managed job immediately."},
                 "trace": {"type": "boolean", "description": "Linux foreground strace (requires shell.backend = \"system\"; not with background/pty/session/expected_exit_codes/output)."},
@@ -1884,7 +1879,6 @@ fn preview_edit_inner(ws: &Workspace, args: &Value, streaming: bool) -> ToolOutp
         Err(error) => return ToolOutput::err(error),
     };
     let mut preview = ws.clone();
-    preview.native_edits = Arc::new(edit::edit_native::store::EditStore::default());
     preview.edits = Arc::new(Mutex::new(ws.store().clone()));
     let no_change = std::cell::Cell::new(false);
     let execution = edit::editing::Execution {
@@ -1989,16 +1983,6 @@ pub fn edit_with_context(
     cancel: &std::sync::atomic::AtomicBool,
 ) -> ToolOutput {
     edit_for_workspace(ctx, ctx.workspace, args, repair, cancel)
-}
-/// Only the trusted terminal-recovery branch calls this; ordinary schemas stay configured.
-pub fn edit_recovered_with_context(
-    ctx: &integrations::ext::ToolContext<'_>,
-    args: &Value,
-    repair: Option<edit::syntax::RepairCallback<'_>>,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> ToolOutput {
-    let workspace = ctx.workspace.clone().with_edit_mode(EditMode::Sloppy);
-    edit_for_workspace(ctx, &workspace, args, repair, cancel)
 }
 fn repair_source_authority(
     ctx: &integrations::ext::ToolContext<'_>,

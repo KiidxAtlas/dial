@@ -1468,19 +1468,40 @@ fn ambient_finds_routing_claim(cache: &Codebase) -> bool {
 }
 
 #[test]
-fn ambient_finding_is_withheld_when_a_sibling_joins_its_cited_directory() {
-    let (_home, project, layout, ws) = fixture();
-    let cache = Codebase::open(&layout).unwrap();
-    cache.refresh(&ws, &AtomicBool::new(false)).unwrap();
-    remember_routing_claim(&cache);
-    assert!(ambient_finds_routing_claim(&cache));
-    // The cited file is byte-identical; only the directory's inventory changed.
-    fs::write(
-        project.path().join("src/sibling.rs"),
-        "pub fn sibling() {}\n",
-    )
-    .unwrap();
-    assert!(!ambient_finds_routing_claim(&cache));
+fn ambient_finding_is_withheld_only_when_its_scope_gains_or_changes_a_file() {
+    for (label, path, content, still_fresh) in [
+        // The cited file is byte-identical; only the directory's inventory changed.
+        (
+            "a sibling joins the cited directory",
+            "src/sibling.rs",
+            "pub fn sibling() {}\n",
+            false,
+        ),
+        // Manifests are scope dependencies even though the finding never cites them.
+        (
+            "a scope dependency manifest changes",
+            "Cargo.toml",
+            "[package]\nname = \"router\"\nversion = \"1.0.1\"\n",
+            false,
+        ),
+        // Negative control: files outside the cited directory and dependency set are not scope.
+        (
+            "an unrelated directory changes",
+            "tools/unrelated.rs",
+            "pub fn unrelated() {}\n",
+            true,
+        ),
+    ] {
+        let (_home, project, layout, ws) = fixture();
+        let cache = Codebase::open(&layout).unwrap();
+        cache.refresh(&ws, &AtomicBool::new(false)).unwrap();
+        remember_routing_claim(&cache);
+        assert!(ambient_finds_routing_claim(&cache), "{label}");
+        let path = project.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+        assert_eq!(ambient_finds_routing_claim(&cache), still_fresh, "{label}");
+    }
 }
 
 #[test]
@@ -1497,39 +1518,6 @@ fn ambient_finding_is_withheld_when_a_sibling_leaves_its_cited_directory() {
     assert!(ambient_finds_routing_claim(&cache));
     fs::remove_file(project.path().join("src/sibling.rs")).unwrap();
     assert!(!ambient_finds_routing_claim(&cache));
-}
-
-#[test]
-fn ambient_finding_is_withheld_when_a_scope_dependency_manifest_changes() {
-    let (_home, project, layout, ws) = fixture();
-    let cache = Codebase::open(&layout).unwrap();
-    cache.refresh(&ws, &AtomicBool::new(false)).unwrap();
-    remember_routing_claim(&cache);
-    assert!(ambient_finds_routing_claim(&cache));
-    // Manifests are scope dependencies even though the finding never cites them.
-    fs::write(
-        project.path().join("Cargo.toml"),
-        "[package]\nname = \"router\"\nversion = \"1.0.1\"\n",
-    )
-    .unwrap();
-    assert!(!ambient_finds_routing_claim(&cache));
-}
-
-#[test]
-fn ambient_finding_stays_fresh_when_unrelated_directories_change() {
-    let (_home, project, layout, ws) = fixture();
-    let cache = Codebase::open(&layout).unwrap();
-    cache.refresh(&ws, &AtomicBool::new(false)).unwrap();
-    remember_routing_claim(&cache);
-    assert!(ambient_finds_routing_claim(&cache));
-    // Negative control: files outside the cited directory and dependency set are not scope.
-    fs::create_dir(project.path().join("tools")).unwrap();
-    fs::write(
-        project.path().join("tools/unrelated.rs"),
-        "pub fn unrelated() {}\n",
-    )
-    .unwrap();
-    assert!(ambient_finds_routing_claim(&cache));
 }
 
 #[test]

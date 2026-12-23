@@ -157,3 +157,94 @@ fn configured_cargo_preparation_keeps_ordinary_shell_approval() {
     assert!(a.backend.is_some());
     assert_eq!(a.session.message_count(), 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn preload_requires_installed_managed_weights_and_never_sends_project_context() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // The automatic engine differs by platform. Pin one every Unix host supports, in a test
+    // subprocess rather than by modifying global env.
+    let Some(root) = std::env::var_os("DIAL_TEST_PRELOAD_ROOT").map(std::path::PathBuf::from)
+    else {
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agent::model::preparation::tests::preload_requires_installed_managed_weights_and_never_sends_project_context",
+                "--nocapture",
+            ])
+            .env("DIAL_TEST_PRELOAD_ROOT", root.path())
+            .env("DIAL_MISTRALRS_SERVER", root.path().join("launch-server"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+    let launcher = root.join("launch-server");
+    std::fs::write(
+        &launcher,
+        r#"#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+model = args[args.index('-m') + 1]
+port = args[args.index('--port') + 1]
+python = os.path.join(os.path.dirname(__file__), 'fake-python')
+os.execv(python, ['fake-python', '--model=' + model, '--host=127.0.0.1', '--port=' + port])
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = Config::default();
+    config.preparation.local_preload = true;
+    let mut a = agent(&config, &root);
+    assert!(!a.preparation_local_pending(false), "not for endpoints");
+    let model = root.join("model");
+    std::fs::create_dir(&model).unwrap();
+    a.backend = Some(
+        Backend::new(
+            ProviderKind::Local {
+                model_dir: model.to_string_lossy().into_owned(),
+            },
+            llm::server::fixtures::fake_python(&root),
+            5,
+        )
+        .with_local_engine(llm::local_runtime::LocalEngine::MistralRs),
+    );
+    assert!(!a.preparation_local_pending(false), "no weights");
+    std::fs::write(model.join("config.json"), "{}").unwrap();
+    std::fs::write(model.join("model.safetensors"), "fixture weights").unwrap();
+    a.agents_messages = vec![json!({"role":"system","content":"private project context"})];
+    assert!(a.preparation_local_pending(false));
+    assert!(!a.preparation_local_pending(true));
+    a.prepare_local_idle(&mut NullUi).unwrap();
+    assert!(a.local_model_resident());
+    assert!(!a.expire_idle_local_models());
+    assert!(!a.preparation_local_pending(false));
+    assert_eq!(a.session.message_count(), 0);
+    let info: Value =
+        serde_json::from_slice(&std::fs::read(model.join("info.json")).unwrap()).unwrap();
+    assert_eq!(info["requests"].as_array().unwrap().len(), 1);
+    assert!(
+        !info["requests"]
+            .to_string()
+            .contains("private project context")
+    );
+    // A role can still own compute even when the main backend has no resident server.
+    let main = a.backend.take().unwrap();
+    a.role_backends.insert("memory".into(), main);
+    assert!(!a.local_model_resident());
+    assert!(a.any_local_model_resident());
+    assert!(a.release_idle_local_models(Duration::ZERO));
+    assert!(!a.any_local_model_resident());
+    a.backend = a.role_backends.remove("memory");
+    assert!(
+        !a.preparation_local_pending(false),
+        "expiry must not trigger another preload"
+    );
+}

@@ -192,6 +192,40 @@ fn shell_call(
 
 #[cfg(unix)]
 #[test]
+fn foreground_bash_reports_running_test_totals() {
+    let (_dir, ws) = crate::tools::testkit::workspace();
+    let ws = ws.without_sandbox();
+    let config = crate::config::types::Config::default();
+    let progress = std::sync::Mutex::new(Vec::new());
+    let output = native(
+        &ToolContext {
+            workspace: &ws,
+            config: &config,
+            mutation_authorizer: None,
+            confirm: None,
+        },
+        &shell_registry(&config),
+        "bash",
+        &serde_json::json!({
+            "command":"printf 'running 2 tests\\ntest a ... ok\\n'; sleep 0.2; printf 'test b ... FAILED\\n'"
+        }),
+        &|event| {
+            if event.kind == "progress" {
+                progress.lock().unwrap().push(event.text);
+            }
+        },
+        &AtomicBool::new(false),
+    )
+    .expect("native tool");
+    assert!(!output.is_error, "{}", output.text);
+    assert_eq!(
+        progress.into_inner().unwrap().last().map(String::as_str),
+        Some("1 of 2 tests passed, 1 failed")
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn bash_pty_is_a_real_terminal_managed_by_bg() {
     use serde_json::json;
     let (dir, ws) = crate::tools::testkit::workspace();
@@ -519,4 +553,58 @@ fn bash_pty_dispatch_keeps_stdin_open_and_does_not_forward_bg_only_options() {
     .unwrap();
     assert!(!output.is_error, "{}", output.text);
     assert_eq!(output.data.as_ref().unwrap()["job"]["name"], "managed");
+}
+
+#[test]
+fn lifecycle_events_satisfy_shared_invariants_across_execution_outcomes() {
+    use crate::runtime::invariants::{
+        cancellation_cannot_succeed, failed_cannot_prove, operation_settles_only_once,
+    };
+    use crate::runtime::operation::{OperationEventKind, OperationState, project_view};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("committed");
+    let cancel_before = AtomicBool::new(true);
+    let pre_cancelled = run(&cancel_before, || panic!("must not execute"));
+    let ok = run(&AtomicBool::new(false), || ToolOutput::ok("ok".into()));
+    let panicked = run(&AtomicBool::new(false), || panic!("boom"));
+    let read_panic = contained(&AtomicBool::new(false), Effects::None, || {
+        panic!("read boom")
+    });
+    let commit_panic = run(&AtomicBool::new(false), || {
+        std::fs::write(&path, "data").unwrap();
+        committed([path.clone()]);
+        panic!("after commit");
+    });
+
+    for (label, cancelled, output, expected_state) in [
+        (
+            "pre_cancelled",
+            true,
+            pre_cancelled,
+            OperationState::Cancelled,
+        ),
+        ("ok", false, ok, OperationState::Completed),
+        ("panicked", false, panicked, OperationState::Failed),
+        ("read_panic", false, read_panic, OperationState::Failed),
+        ("commit_panic", false, commit_panic, OperationState::Failed),
+    ] {
+        let events = lifecycle_events(label, cancelled, &output);
+        operation_settles_only_once(&events).expect(label);
+        let settled_phase = match events.last().expect(label).kind {
+            OperationEventKind::Settled { phase, .. } => phase,
+            ref other => panic!("{label}: expected settled, got {other:?}"),
+        };
+        cancellation_cannot_succeed(cancelled, settled_phase).expect(label);
+        let grants_proof = settled_phase == crate::runtime::Phase::Completed
+            && !output.is_error
+            && output.execution.diagnostic.is_none();
+        failed_cannot_prove(
+            ToolStatus::from_output(&output),
+            outcome::effects(&output),
+            grants_proof,
+        )
+        .expect(label);
+        assert_eq!(project_view(&events).state, expected_state, "{label}");
+    }
 }

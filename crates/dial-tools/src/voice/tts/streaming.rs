@@ -10,6 +10,8 @@ use std::{
 };
 
 const POLL: Duration = Duration::from_millis(20);
+/// Sample rate of OpenAI's streamed PCM.
+const STREAM_RATE: u32 = 24_000;
 
 /// Piper's raw stdout is an unframed stream. Its output-directory mode instead produces
 /// one PCM WAV per clip without reloading the model between requests.
@@ -196,7 +198,7 @@ impl OpenAiStream {
             .arg("-f")
             .arg("s16le")
             .arg("-sample_rate")
-            .arg("24000")
+            .arg(STREAM_RATE.to_string())
             .arg("-i")
             .arg("pipe:0");
         Self::request(env, text, cancel, player).map(Some)
@@ -235,6 +237,7 @@ impl OpenAiStream {
         self,
         cancel: &Arc<AtomicBool>,
         envelope: Option<&PlaybackEnvelope>,
+        lead_in: Duration,
     ) -> Result<()> {
         let mut child = crate::platform::process::spawn_group(
             self.player
@@ -251,11 +254,13 @@ impl OpenAiStream {
             let (send, receive) = mpsc::sync_channel(1);
             scope.spawn(move || {
                 let mut reader = body.as_reader();
-                let result = if let Some(envelope) = envelope {
-                    super::super::barge_in::copy_pcm(&mut reader, &mut input, envelope)
-                } else {
-                    io::copy(&mut reader, &mut input)
-                };
+                let result = super::lead_in::write_silence(&mut input, STREAM_RATE, lead_in)
+                    .and_then(|()| match envelope {
+                        Some(envelope) => {
+                            super::super::barge_in::copy_pcm(&mut reader, &mut input, envelope)
+                        }
+                        None => io::copy(&mut reader, &mut input),
+                    });
                 drop(input);
                 let _ = send.send(result);
             });

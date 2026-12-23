@@ -248,7 +248,7 @@ fn config_file(path: &str) -> bool {
 }
 /// Environment, credential and key material is never expanded automatically, even when a symbol
 /// name matches; an explicit search or `read` remains the only way to look at such files.
-pub(super) fn sensitive_path(path: &str) -> bool {
+pub(in crate::tools) fn sensitive_path(path: &str) -> bool {
     path.split('/').any(|part| {
         let lower = part.to_ascii_lowercase();
         lower == ".env"

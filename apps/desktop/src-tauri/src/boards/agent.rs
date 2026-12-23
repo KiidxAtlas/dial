@@ -170,11 +170,7 @@ fn plain(bytes: &[u8]) -> String {
 
 /// The end of `text`, within what a reply carries.
 fn tail(text: &str) -> &str {
-    let mut cut = text.len().saturating_sub(TEXT_LIMIT);
-    while !text.is_char_boundary(cut) {
-        cut += 1;
-    }
-    &text[cut..]
+    dial_core::text::tail_bytes(text, TEXT_LIMIT)
 }
 
 fn millis(args: &Value, key: &str, default: u64) -> Duration {

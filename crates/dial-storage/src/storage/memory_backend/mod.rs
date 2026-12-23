@@ -1155,20 +1155,6 @@ impl MemoryRuntime {
             contextual: None,
         }
     }
-    /// Every fact already shown on this branch, newest first. Only context that is rebuilt on
-    /// every request (child agents) uses this; a root user message keeps its recall in history.
-    pub fn prompt_context(&self, authority: &MemoryAuthority) -> Result<Option<String>> {
-        self.operation(authority)?;
-        let items: Vec<Value> = self
-            .active
-            .lock()
-            .shown_items
-            .iter()
-            .rev()
-            .cloned()
-            .collect();
-        Ok(render_items(&items, self.context_bytes()).0)
-    }
     /// How many facts the model's `recall` tool returns.
     fn recall_limit(&self) -> usize {
         match self.id() {

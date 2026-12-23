@@ -5,17 +5,27 @@ use crate::runtime::{execution::ProcessOutcome, process};
 use crate::tools::Workspace;
 #[cfg(test)]
 use crate::tools::{self, exec::sandbox::Policy};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Component, Path, PathBuf},
     sync::atomic::AtomicBool,
     time::Duration,
 };
+
+#[derive(Debug, Clone)]
+pub struct Task {
+    pub family: &'static str,
+    pub prompt: String,
+    /// Seeded workspace: relative path -> content.
+    pub files: BTreeMap<String, String>,
+    pub check: Check,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -80,9 +90,7 @@ impl Check {
     /// there is no verdict; a command that runs and fails is `Ok(false)`.
     pub fn try_verify(&self, workspace: &Path, answer: &str) -> Result<bool> {
         Ok(match self {
-            Check::Repository { files, command } => {
-                super::repository::verify(workspace, files, command)?
-            }
+            Check::Repository { files, command } => repository(workspace, files, command)?,
             Check::AnswerExact { expected } => answer.trim() == expected.trim(),
             Check::AnswerContains { needle } => answer.contains(needle.as_str()),
             Check::AnswerJson { expected } => {
@@ -208,6 +216,52 @@ fn command_matches(
         && expect_stdout.is_none_or(|expected| {
             std::str::from_utf8(stdout).is_ok_and(|actual| actual.trim() == expected.trim())
         })
+}
+
+/// Restore sealed tests only after the agent finishes. A solver-written test cannot replace them.
+pub fn repository(root: &Path, files: &BTreeMap<String, String>, command: &str) -> Result<bool> {
+    let restore = || -> Result<()> {
+        // Validates `root` before any verification bytes are written.
+        Workspace::new(root)?;
+        for (path, content) in files {
+            ensure!(valid_path(path), "invalid verification path");
+            // Refuse all symlink components before writing any verification bytes.
+            let mut probe = root.to_path_buf();
+            for part in Path::new(path).components() {
+                probe.push(part);
+                ensure!(
+                    !fs::symlink_metadata(&probe).is_ok_and(|m| m.file_type().is_symlink()),
+                    "verification path contains a symlink"
+                );
+            }
+            if let Some(parent) = probe.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(probe, content)?;
+        }
+        Ok(())
+    };
+    // Unrestorable verification files fail the check, as before: a solver can make them unwritable.
+    // Only a command that cannot be launched is an error, so callers can tell it from a failure.
+    if restore().is_err() {
+        return Ok(false);
+    }
+    Check::Command {
+        command: command.into(),
+        expect_stdout: None,
+        expect_exit: 0,
+    }
+    .try_verify(root, "")
+}
+
+pub fn valid_path(path: &str) -> bool {
+    !path.is_empty()
+        && Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+        && !path
+            .split('/')
+            .any(|c| matches!(c, ".git" | ".env" | ".dial" | ".aws" | ".ssh"))
 }
 
 #[cfg(test)]

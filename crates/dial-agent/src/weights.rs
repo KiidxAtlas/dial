@@ -9,7 +9,7 @@
 //! generation asks for.
 use crate::config::paths::Layout;
 use crate::config::types::Config;
-use crate::learn::{auto, worker};
+use crate::learn::{control, worker};
 use crate::llm::local_format::{self, LocalFormat};
 use crate::platform::atomic::{private_dir, read_private, write_private};
 use anyhow::{Context, Result, bail, ensure};
@@ -699,7 +699,7 @@ impl Drop for JobLock {
 fn lock(config: &Config) -> Result<JobLock> {
     let dir = directory(config);
     private_dir(&dir)?;
-    let lock = auto::lock_file(&dir.join("job.lock"))?;
+    let lock = control::lock_file(&dir.join("job.lock"))?;
     std::fs::File::try_lock(&lock)
         .map_err(std::io::Error::from)
         .context("another weights job is running for this project")?;
@@ -717,7 +717,7 @@ fn job<T>(
     let _lock = lock(config)?;
     let _compute = match layout {
         Some(layout) if config.compute_locks => {
-            let lock = auto::compute_lock_cancellable(layout, || cancel.load(Ordering::SeqCst))?;
+            let lock = control::compute_lock_cancellable(layout, || cancel.load(Ordering::SeqCst))?;
             Some(lock.context("weights job cancelled while waiting for compute")?)
         }
         _ => None,
@@ -849,7 +849,7 @@ pub fn run(
             value = explained(config, &model, selection, explainer_config, value, cancel)?;
         }
         let mut value = bounded(value);
-        value["created_at"] = json!(crate::learn::improve::now());
+        value["created_at"] = json!(crate::learn::control::now());
         if let Some(charged) = charged {
             value["experiment"] = charged;
         }

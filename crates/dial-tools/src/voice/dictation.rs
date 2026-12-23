@@ -1,13 +1,14 @@
 //! Bounded microphone recording for held and automatically submitted dictation.
 use super::{
     VoiceEnv,
-    capture::{Capture, Chunk},
+    capture::{Capture, Chunk, denoise::Denoiser},
     endpointer::{Endpointer, EndpointerConfig, EndpointerEvent},
     stt::{self, SttBackend},
     turn::{self, Decision},
 };
 use anyhow::{Result, ensure};
 use std::{
+    borrow::Cow,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -257,8 +258,9 @@ fn capture_until_end(
         },
         end_silence_ms: config.end_silence_ms.clamp(100, 5000),
         min_speech_ms: config.min_speech_ms.clamp(50, 5000),
-        ..Default::default()
+        ..EndpointerConfig::default().scaled(config.speech_threshold_scale())
     };
+    let mut denoiser = config.noise_suppression.then(Denoiser::new);
     let automatic = end == EndRule::Silence;
     let mut endpointer = if automatic {
         let mut live = Endpointer::live(cfg);
@@ -351,7 +353,9 @@ fn capture_until_end(
                         &chunk.samples[..chunk.samples.len().min(sample_limit - sample_count)];
                     sample_count += samples.len();
                     loudest = loudest.max(super::wav::rms(samples));
-                    for EndpointerEvent::Segment(segment) in endpointer.push(samples) {
+                    for EndpointerEvent::Segment(segment) in
+                        endpointer.push(&denoise(&mut denoiser, samples))
+                    {
                         pending.push(segment);
                     }
                     if reported.elapsed() >= LEVEL_INTERVAL {
@@ -385,7 +389,7 @@ fn capture_until_end(
                 .samples;
             let samples = &samples[..samples.len().min(sample_limit - sample_count)];
             sample_count += samples.len();
-            for event in endpointer.push(samples) {
+            for event in endpointer.push(&denoise(&mut denoiser, samples)) {
                 let EndpointerEvent::Segment(segment) = event;
                 pending.push(segment);
             }
@@ -404,6 +408,11 @@ fn capture_until_end(
         );
         return Ok(text);
     }
+    if let Some(denoiser) = &mut denoiser {
+        for EndpointerEvent::Segment(segment) in endpointer.push(&denoiser.finish()) {
+            pending.push(segment);
+        }
+    }
     if endpointer.in_speech() {
         // Finishing only ends recording: trailing speech is still transcribed, not aborted.
         for event in endpointer.flush() {
@@ -418,6 +427,13 @@ fn capture_until_end(
     }
     ensure!(!abort.load(Ordering::SeqCst), "speech input was cancelled");
     segments.finish(sample_count, config.min_speech_ms.clamp(50, 5000), source)
+}
+
+fn denoise<'a>(denoiser: &mut Option<Denoiser>, samples: &'a [f32]) -> Cow<'a, [f32]> {
+    match denoiser {
+        Some(denoiser) => denoiser.process(samples).into(),
+        None => samples.into(),
+    }
 }
 
 /// Stop and join the producer before draining, retaining chunks queued during shutdown as well.
