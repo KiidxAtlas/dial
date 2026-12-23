@@ -121,6 +121,29 @@ sed -i s/a/b/ nofile 2>/dev/null; [ $? -eq 2 ] || exit 15"#;
     assert_eq!(run_script(dir.path(), script), 0);
 }
 
+/// A declined builtin in an earlier pipeline stage starts a program while a later stage blocks
+/// in `read`. The shell must still reap it and close the pipe. Runs the real host entry point,
+/// because the hang depends on its runtime.
+#[cfg(unix)]
+#[test]
+fn declined_program_feeding_a_read_loop_does_not_hang() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("script.sh");
+    std::fs::write(
+        &script,
+        "find /dev/null -iname zzz | while read -r f; do :; done\n",
+    )
+    .unwrap();
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        done.send(crate::embedded_shell::run_host_with_state(&script, None))
+    });
+    assert_eq!(
+        result.recv_timeout(std::time::Duration::from_secs(30)),
+        Ok(0)
+    );
+}
+
 /// Common options that the agent's own checks use: `grep -x/-w/-s`, `cp -f`, `mv -f`, `rm -R`,
 /// `tail -n +N`.
 #[test]
