@@ -2,6 +2,7 @@
 import type { TextMatch } from '../chatFind';
 import FindText from './FindText.vue';
 import Icon from './Icon.vue';
+import Reveal from './Reveal.vue';
 
 defineProps<{ text: string; open: boolean; active?: boolean; preview: boolean; match?: TextMatch }>();
 defineEmits<{ toggle: [] }>();
@@ -12,7 +13,8 @@ function words(text: string) {
 }
 function snippet(text: string) {
   const line = text.trim().split(/\n+/).map(s => s.trim()).filter(Boolean).at(-1) ?? '';
-  return line.length > 76 ? `${line.slice(0, 75)}…` : line;
+  // The row trims to its own width; this only bounds what a very long line puts in the page.
+  return line.length > 240 ? `${line.slice(0, 239)}…` : line;
 }
 </script>
 
@@ -24,11 +26,11 @@ function snippet(text: string) {
       <span v-if="!open && preview" class="thought-preview">{{ snippet(text) }}</span>
       <span v-if="!active && (open || !preview)" class="thought-count">{{ words(text) }}</span>
     </button>
-    <Transition name="thought-reveal">
+    <Reveal>
       <div v-if="open" class="thought-frame">
         <div class="thought"><FindText v-if="match" :text="text" :match="match" /><template v-else>{{ text }}</template></div>
       </div>
-    </Transition>
+    </Reveal>
   </div>
 </template>
 
@@ -61,21 +63,18 @@ function snippet(text: string) {
 .thinking[aria-expanded="true"] .thought-chevron { transform: rotate(90deg); }
 .thought-preview {
   min-width: 0;
-  max-width: 56ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-faint);
 }
-.thought-frame { display: grid; grid-template-rows: 1fr; }
-.thought-reveal-enter-active, .thought-reveal-leave-active { overflow: hidden; transition: grid-template-rows var(--dur-slow) var(--ease-in-out), opacity var(--dur-base) var(--ease); }
-.thought-reveal-enter-from, .thought-reveal-leave-to { grid-template-rows: 0fr; opacity: 0; }
+.thought-frame { display: flow-root; }
 .thought {
   min-height: 0;
   overflow: hidden;
-  margin: 5px 0 8px 12px;
-  padding: 3px 12px;
-  border-inline-start: 2px solid var(--border-strong);
+  margin: 5px 0 8px 7px;
+  padding: 3px 14px;
+  border-inline-start: 1px solid color-mix(in srgb, var(--text-faint) 45%, transparent);
   overflow-wrap: anywhere;
   font-size: var(--text-sm);
   line-height: 1.65;
@@ -86,6 +85,6 @@ function snippet(text: string) {
 }
 .is-thinking + .thought-frame .thought { border-inline-start-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
-  .thinking, .thought-chevron, .thought-reveal-enter-active, .thought-reveal-leave-active { transition: none; }
+  .thinking, .thought-chevron { transition: none; }
 }
 </style>

@@ -30,7 +30,9 @@ test(`${browserName}: Disabled — offline sidebar controls are unavailable with
   const page = await preview(t, { state: 'offline&theme=light', viewport: { width: 1280, height: 800 }, ready: '.composer.offline' });
   const sidebar = page.locator('.sidebar');
   for (const name of ['Companion chat', 'Routines', 'New chat']) {
-    assert.ok(await sidebar.getByRole('button', { name, exact: true }).isDisabled(), `${name} disabled offline`);
+    const controls = await sidebar.getByRole('button', { name, exact: true }).all();
+    assert.ok(controls.length, `${name} is shown`);
+    for (const control of controls) assert.ok(await control.isDisabled(), `${name} disabled offline`);
   }
   // The engine failure and its recovery are stated above the conversation.
   assert.ok(await page.getByRole('button', { name: 'Reconnect', exact: true }).first().isVisible());

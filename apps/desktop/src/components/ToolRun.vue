@@ -8,7 +8,9 @@ import { reviewSelection, showDiff } from '../workspace';
 import { runItemKey, toggle, ui } from "../ui";
 import ReceivedRow from "./ReceivedRow.vue";
 import WorkNotice from './WorkNotice.vue';
+import { linkedPath } from '../linkedPath';
 import Icon from "./Icon.vue";
+import Reveal from './Reveal.vue';
 import ToolRow from "./ToolRow.vue";
 import CommandFailure from './CommandFailure.vue';
 import GeneratedImage from "./GeneratedImage.vue";
@@ -71,6 +73,9 @@ const summary = computed(() => runSummary(props.run));
 // Never push a failure behind a success when the line wraps.
 const outcomes = computed(() => runOutcomes(props.run).sort((a, b) =>
   Number(b.tone === 'failed') - Number(a.tone === 'failed')));
+/** A closed run answers for its calls when one of their files is under the pointer. */
+const linked = computed(() => linkedPath.value !== null && !props.open
+  && props.run.tools.some(tool => tool.changedPaths.some(path => relativeTo(props.root, path) === linkedPath.value)));
 const images = computed(() => runImages(props.run));
 const files = computed(() => runFiles(props.run, props.root));
 /** While calls run, the line names the phase ("Reading…", "Editing…"); once done, what was done, weightiest
@@ -159,7 +164,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
     :data-entry="run.start"
     :class="{ 'current-match': match === run.start }"
   />
-  <div v-else class="run" :class="[tone, { open }]">
+  <div v-else class="run" :class="[tone, { open, linked }]">
     <button
       class="line"
       :class="{ command: activity.running && ['run', 'verify'].includes(activity.current.activity) }"
@@ -208,46 +213,56 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
     </div>
 
     <!-- The turn summary lists changed files; a run repeats its own only when opened. -->
-    <div v-if="open ? files.length : images.length" class="previews">
-      <FileChips v-if="open" :files="files" :turn="turn" :inspect="inspect" :root="root" />
-      <div v-if="!open && images.length" class="thumbs">
-        <GeneratedImage v-for="path in images" :key="path" :path="path" compact />
+    <Reveal>
+      <div v-if="open && files.length" class="previews">
+        <FileChips :files="files" :turn="turn" :inspect="inspect" :root="root" />
       </div>
-    </div>
+    </Reveal>
+    <Reveal>
+      <div v-if="!open && images.length" class="previews">
+        <div class="thumbs">
+          <GeneratedImage v-for="path in images" :key="path" :path="path" compact />
+        </div>
+      </div>
+    </Reveal>
 
-    <Transition name="expand">
+    <Reveal>
       <div v-if="open" class="body">
         <div class="calls">
           <template v-for="group in groups" :key="group.key">
             <button v-if="group.label" class="routine" :aria-expanded="group.open" :disabled="group.matched" @click="toggleGroup(group)">
               <Icon name="chevronRight" :size="12" />{{ group.label }}
             </button>
-            <div
-              v-for="(item, i) in group.items"
-              :key="item.entry.kind === 'tool' ? item.entry.key : item.index"
-              class="call"
-              :class="{ 'current-match': match === item.index, batched: inBatch(group.start + i), 'batch-link': i + 1 < group.items.length && batched.has(group.start + i) }"
-              :data-entry="item.index"
-            >
-              <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :turn="turn" @inspect="inspect" @toggle="toggle(rowKey(item))" :open-key="rowKey(item)" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
-              <ReceivedRow
-                v-else-if="item.entry.kind === 'received'"
-                :entry="item.entry"
-                :open-key="rowKey(item)"
-                :highlighted="match === item.index"
-                :occurrence="hit(item)"
-              />
-              <div v-else-if="item.entry.kind === 'assistant'" class="work-note" :class="{ abandoned: item.entry.abandoned }">
-                <ReasoningDisclosure v-if="item.entry.reasoning" :text="item.entry.reasoning"
-                  :open="reasoningOpen(item.index)" :preview="previewReasoning"
-                  :match="hit(item)?.field === 'reasoning' ? hit(item) : undefined" @toggle="emit('toggleThought', item.index)" />
+            <Reveal>
+              <div v-if="group.open" class="group">
+                <div
+                  v-for="(item, i) in group.items"
+                  :key="item.entry.kind === 'tool' ? item.entry.key : item.index"
+                  class="call"
+                  :class="{ 'current-match': match === item.index, batched: inBatch(group.start + i), 'batch-link': i + 1 < group.items.length && batched.has(group.start + i) }"
+                  :data-entry="item.index"
+                >
+                  <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :turn="turn" @inspect="inspect" @toggle="toggle(rowKey(item))" :open-key="rowKey(item)" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
+                  <ReceivedRow
+                    v-else-if="item.entry.kind === 'received'"
+                    :entry="item.entry"
+                    :open-key="rowKey(item)"
+                    :highlighted="match === item.index"
+                    :occurrence="hit(item)"
+                  />
+                  <div v-else-if="item.entry.kind === 'assistant'" class="work-note" :class="{ abandoned: item.entry.abandoned }">
+                    <ReasoningDisclosure v-if="item.entry.reasoning" :text="item.entry.reasoning"
+                      :open="reasoningOpen(item.index)" :preview="previewReasoning"
+                      :match="hit(item)?.field === 'reasoning' ? hit(item) : undefined" @toggle="emit('toggleThought', item.index)" />
+                  </div>
+                  <WorkNotice v-else class="note" :message="item.entry.message" :kind="item.entry.noticeKind" :match="hit(item)" />
+                </div>
               </div>
-              <WorkNotice v-else class="note" :message="item.entry.message" :match="hit(item)" />
-            </div>
+            </Reveal>
           </template>
         </div>
       </div>
-    </Transition>
+    </Reveal>
   </div>
 </template>
 
@@ -259,6 +274,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 .run.unknown { --tone: var(--text-faint); }
 .run.running { --tone: var(--accent); }
 .line {
+  position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start;
@@ -273,14 +289,18 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   transition: background var(--dur-base) var(--ease), color var(--dur-base) var(--ease);
 }
 .run.open > .line { color: var(--text); }
+.run.linked > .line { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--text); }
+.run.linked > .line .status { color: var(--accent); }
 .run > .line:hover { background: var(--hover); color: var(--text); }
 .line:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
 .status {
   display: grid;
-  margin-top: max(0px, (1lh - 14px) / 2);
+  margin-top: max(0px, (1lh - 15px) / 2);
   place-items: center;
-  width: 14px;
-  height: 14px;
+  /* Odd, like the 5px dot and the 1px thread, so all three share a whole-pixel centre. */
+  width: 15px;
+  height: 15px;
+  margin-inline-end: -1px;
   color: var(--tone);
   transition: color var(--dur-slow) var(--ease);
 }
@@ -430,8 +450,8 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   display: flex;
   flex-wrap: wrap;
   gap: 8px 12px;
-  margin: 6px 0 4px var(--space-lg);
-  animation: rise var(--dur-slow) var(--ease) both;
+  position: relative;
+  margin: 6px 0 4px calc(14px + var(--space-sm));
 }
 .thumbs { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 2px; }
 .routine {
@@ -440,39 +460,53 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   display: inline-flex;
   align-self: flex-start;
   align-items: center;
-  gap: var(--space-sm);
-  padding: var(--space-xs) var(--space-sm);
+  gap: 10px;
+  margin-left: -8px;
+  padding: 3px var(--space-sm) 3px 9px;
   border-radius: var(--radius-sm);
 }
+.routine::before { left: 15px; }
 .routine:focus-visible { outline: 1px solid var(--focus-border); }
 .routine:hover { background: var(--hover); color: var(--text); }
 .routine[aria-expanded="true"] :deep(svg) { transform: rotate(90deg); }
 
+/* One thread runs from the run's mark through the mark of every call. Each piece stops short of
+   the marks it joins, so nothing is struck through. Marks are 15px wide: their centre is 7.5px. */
 .calls {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 1px;
-  margin: 2px 0 0 6px;
-  border-inline-start: 1px solid var(--border);
-  padding: var(--space-xxs) 0 var(--space-xxs) var(--space-md);
+  padding: var(--space-xxs) 0;
 }
-/* Batches join dots with a hairline. The dot sits 8px in (head margin -8px, padding 8px, half
-   the 16px status) and is centered in the head's first line (3px padding, then the taller of
-   the status and one label line); the line runs from this dot to the next call's dot, past
-   the 1px gap between calls. */
-.call.batched { position: relative; }
-.call.batched :deep(.head) { position: relative; z-index: 1; }
-.call.batch-link::before {
+.run.open > .line::after, .run.open > .previews::before, .calls::before, .call::before, .routine::before {
   content: "";
   position: absolute;
-  left: 7.5px;
-  top: calc(3px + max(16px, 1lh) / 2);
-  font-size: var(--text-ui);
+  left: 7px;
   width: 1px;
-  height: calc(100% + 1px);
-  background: var(--border-strong);
+  background: var(--thread);
+  transform-origin: top;
   pointer-events: none;
 }
+.run { --thread: color-mix(in srgb, var(--text-faint) 45%, transparent); }
+.run.open > .line::after { left: 15px; top: calc(var(--space-xs) + (1lh + 15px) / 2 + 2px); bottom: 0; }
+.run.open > .previews::before { left: calc(7px - 14px - var(--space-sm)); inset-block: -6px -4px; }
+.calls::before { top: 0; font-size: var(--text-sm); height: calc(var(--space-xxs) + 3px + 1lh / 2 - 8px); }
+.group { display: flex; flex-direction: column; gap: 1px; }
+/* From this call's mark to the next one's: 3px of head padding, then half its line, and the 1px gap. */
+.call, .routine { position: relative; }
+.call::before, .routine::before {
+  top: calc(3px + 1lh / 2);
+  font-size: var(--text-sm);
+  height: calc(100% + 1px);
+  mask-image: linear-gradient(transparent 8px, #000 8px calc(100% - 8px), transparent calc(100% - 8px));
+}
+.calls > .routine:last-child::before, .calls > .group:last-child > :last-child::before { content: none; }
+.call :deep(.head) { position: relative; z-index: 1; }
+/* Calls sent together share a brighter stretch. */
+.call.batch-link::before { background: color-mix(in srgb, var(--success) 60%, var(--text-faint)); }
+/* An open call's evidence hangs from the same thread; only the last call needs its own. */
+.calls > .group:not(:last-child) > .call :deep(.details::before), .call:not(:last-child) :deep(.details::before) { content: none; }
 .note {
   margin: 0;
   padding: var(--space-xxs) 0;
@@ -499,13 +533,18 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   box-shadow: inset 0 0 0 1px var(--accent);
   background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
-/* Reserve the final height immediately, so following the transcript never chases an animation. */
-.expand-enter-active { transition: opacity var(--dur-base) var(--ease), transform var(--dur-base) var(--ease); }
-.expand-enter-from { opacity: 0; transform: translateY(-3px); }
+/* Reveal moves the height; the thread and its calls follow it down. */
+.body.revealing .group > .call::before, .group.revealing > .call::before, .body.revealing .calls::before { animation: grow-thread 300ms var(--ease) both; }
+.body.revealing .group > .call, .body.revealing .routine, .group.revealing > .call { animation: join-thread var(--dur-slow) var(--ease) both; animation-delay: var(--join, 0ms); }
+.group > :nth-child(2) { --join: 30ms; }
+.group > :nth-child(3) { --join: 60ms; }
+.group > :nth-child(4) { --join: 90ms; }
+.group > :nth-child(5) { --join: 120ms; }
+.group > :nth-child(n + 6) { --join: 150ms; }
+@keyframes grow-thread { from { transform: scaleY(0); } }
+@keyframes join-thread { from { opacity: 0; transform: translateY(-5px); } }
 @media (prefers-reduced-motion: reduce) {
   .status .live { animation: none; }
-  .previews { animation: none; }
   .draft-live { animation: none; }
-  .expand-enter-active { transition: none; }
 }
 </style>

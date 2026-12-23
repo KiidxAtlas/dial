@@ -31,9 +31,43 @@ function flatDecisions(): Plugin {
   };
 }
 
+/**
+ * When a cycle has no natural start, break it in the order the author wrote the nodes. ELK's default
+ * picks at random, which can put a state diagram's start below the states it leads to. Plain
+ * MODEL_ORDER is wrong here: it also turns around acyclic edges that point to an earlier node.
+ */
+function readingOrder(): Plugin {
+  const original = '"elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",';
+  return {
+    name: "dial:reading-order",
+    transform(code, id) {
+      if (!/beautiful-mermaid[\\/]dist[\\/]index\.js$/.test(id.split("?")[0])) return;
+      if (!code.includes(original)) {
+        throw new Error("beautiful-mermaid changed its layout options; update readingOrder in vite.config.ts");
+      }
+      return { code: code.replace(original, `${original}\n      "elk.layered.cycleBreaking.strategy": "GREEDY_MODEL_ORDER",`), map: null };
+    },
+  };
+}
+
+/** Let bars fill more of their band; the default cap leaves a short chart mostly empty. */
+function widerBars(): Plugin {
+  const original = "maxBarWidth: 40,";
+  return {
+    name: "dial:wider-bars",
+    transform(code, id) {
+      if (!/beautiful-mermaid[\\/]dist[\\/]index\.js$/.test(id.split("?")[0])) return;
+      if (!code.includes(original)) {
+        throw new Error("beautiful-mermaid changed its bar sizing; update widerBars in vite.config.ts");
+      }
+      return { code: code.replace(original, "maxBarWidth: 88,"), map: null };
+    },
+  };
+}
+
 // Tauri expects a fixed port and loads `dist/` in release builds.
 export default defineConfig({
-  plugins: [vue(), flatDecisions(), {
+  plugins: [vue(), flatDecisions(), readingOrder(), widerBars(), {
     name: "dial:dev-entry",
     apply: "serve",
     transformIndexHtml: { order: "pre", handler: html => html.replace('src="/src/main.ts"', 'src="/dev/start.js"') },

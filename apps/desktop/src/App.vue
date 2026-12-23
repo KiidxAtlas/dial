@@ -569,8 +569,8 @@ onBeforeUnmount(() => {
     <!-- Settings opens as a sheet over the conversation, which stays in view (and keeps its
          scroll and draft) but takes no input until the sheet closes. -->
     <main class="main" :inert="ui.settingsOpen || !!ui.identityEditorId" :class="{ 'has-backdrop': showBackdrop, conversing: showBackdrop && !empty, 'paper-art': showBackdrop && !showCafe && !!preset?.reactive, orb: !composerShown, 'dock-float': dockFloats }" :style="dockFloats && dockHeight ? { '--dock-h': `${dockHeight}px` } : undefined" @pointerdown="dismissDrawer" @focusin="dismissDrawerOnFocus">
-      <Backdrop v-if="showBackdrop" :dimmed="!empty" :snap="viewed" :paused="readingHistory">
-        <CafeArtwork v-if="showCafe" :animated="appearance.companionCafe === 'animated' && !readingHistory" />
+      <Backdrop v-if="showBackdrop" :dimmed="!empty" :snap="viewed">
+        <CafeArtwork v-if="showCafe" :animated="appearance.companionCafe === 'animated'" />
       </Backdrop>
       <TopBar :snap="viewed" :reading="readingHistory" />
       <UpdateBanner />

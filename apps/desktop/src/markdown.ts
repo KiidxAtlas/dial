@@ -143,6 +143,23 @@ const defaultValidateLink = md.validateLink;
 // letting `IMAGE_TEXT` turn the bare label (e.g. `[empty.png](file:///.../empty.png)`) into a
 // broken project-root image link. `main.ts` intercepts clicks and enforces project containment.
 md.validateLink = (url) => defaultValidateLink(url) || /^file:\/\/(?:localhost)?\//i.test(url.trim());
+/** `- [ ] item` and `- [x] item`: a drawn box in place of the brackets. It reports the state the
+ * author wrote; the reader cannot tick it. */
+md.core.ruler.after('inline', 'task-items', state => {
+  const { tokens } = state;
+  for (let i = 2; i < tokens.length; i++) {
+    if (tokens[i].type !== 'inline' || tokens[i - 1].type !== 'paragraph_open' || tokens[i - 2].type !== 'list_item_open') continue;
+    const first = tokens[i].children?.[0];
+    const mark = first?.type === 'text' ? /^\[([ xX])\]\s+/.exec(first.content) : null;
+    if (!first || !mark) continue;
+    const done = mark[1] !== ' ';
+    first.content = first.content.slice(mark[0].length);
+    const box = new state.Token('html_inline', '', 0);
+    box.content = `<span class="task-box${done ? ' done' : ''}" role="img" aria-label="${done ? 'Done' : 'Not done'}"></span>`;
+    tokens[i].children!.unshift(box);
+    tokens[i - 2].attrJoin('class', 'task-item');
+  }
+});
 const renderImage = md.renderer.rules.image!;
 md.renderer.rules.image = (tokens, idx, options, env: RenderEnv, renderer) => {
   const token = tokens[idx];

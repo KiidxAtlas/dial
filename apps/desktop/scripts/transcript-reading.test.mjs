@@ -31,9 +31,15 @@ test(`${browserName}: selecting the live reply survives streaming, completion an
     const r = el.getBoundingClientRect();
     return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
   }));
-  const jump = view.getByRole('button', { name: 'Return to live' });
+  const jump = view.getByRole('button', { name: 'Jump to the latest message' });
   await jump.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
-  // The composer floats over the transcript; the jump controls float just above it, never over it.
+  // One round button, centred above the composer that floats over the transcript.
+  assert.ok(await jump.evaluate(el => {
+    const button = el.getBoundingClientRect();
+    const column = document.querySelector('.transcript').getBoundingClientRect();
+    return el.parentElement.children.length === 1 && button.width === button.height
+      && Math.abs((button.left + button.right) - (column.left + column.right)) <= 2;
+  }));
   assert.ok(await jump.evaluate(el => el.getBoundingClientRect().bottom <= document.querySelector('.composer').getBoundingClientRect().top));
   await page.evaluate(() => window.__preview.patch({ entriesFrom: 80, entriesTail: [
     { kind: 'assistant', text: '**Reading** now', reasoning: '', streaming: true },

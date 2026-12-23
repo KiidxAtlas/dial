@@ -12,6 +12,7 @@ import type { Entry, OpenSnapshot } from "../../types";
 import { entryKey, toggle, ui } from "../../ui";
 import FindText from "../FindText.vue";
 import Icon from "../Icon.vue";
+import { resize } from "../../disclosure";
 import TranscriptMedia from "../TranscriptMedia.vue";
 
 const props = defineProps<{
@@ -105,7 +106,7 @@ function fork() {
     </div>
     <div class="bubble">
       <div v-if="caption" ref="promptText" class="user-text" :class="{ clamped: foldable && !expanded }"><FindText v-if="match && match.end <= caption.length" :text="caption" :match="match" /><template v-else>{{ caption }}</template></div>
-      <button v-if="foldable" class="more" :aria-expanded="expanded" @click="toggle(promptKey)">
+      <button v-if="foldable" class="more" :aria-expanded="expanded" @click="resize(promptText, () => toggle(promptKey))">
         {{ expanded ? "Show less" : "Show full prompt" }}
       </button>
       <template v-if="recording">
@@ -168,7 +169,7 @@ function fork() {
 .attachment code, .attachment p { display: block; margin: 0 8px 6px; font-size: var(--text-xs); }
 .chip-status { color: var(--text-muted); font-size: var(--text-xs); }
 .chevron { margin-inline-start: auto; }
-.attachment[open] .chevron { transform: rotate(90deg); }
+.attachment[open]:not([data-closing]) .chevron { transform: rotate(90deg); }
 .user-text.clamped {
   max-height: calc(1lh * v-bind(foldLines));
   overflow: hidden;

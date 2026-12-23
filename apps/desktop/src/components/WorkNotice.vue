@@ -2,10 +2,22 @@
 import { computed } from 'vue';
 import type { TextMatch } from '../chatFind';
 import FindText from './FindText.vue';
-import Icon from './Icon.vue';
+import Icon, { PATHS } from './Icon.vue';
 
-const props = defineProps<{ message: string; match?: TextMatch | null }>();
+type IconName = keyof typeof PATHS;
+
+const props = defineProps<{ message: string; kind?: string | null; match?: TextMatch | null }>();
 const steering = 'Steering received; continuing with the new instruction.';
+/** Fallbacks and outages change what the reader can rely on, so they stand apart from routine notes. */
+const attention = computed(() => props.kind === 'model' || props.kind === 'retry'
+  || (props.kind === 'omni' && /^Omni · (?:Offline|Strategy: unavailable)/.test(props.message)));
+const ICONS: Record<string, IconName> = {
+  omni: 'brain', skill: 'book', tools: 'gear', plan: 'list', coach: 'sparkle', hook: 'link', verification: 'check',
+  subagent: 'identity', learning: 'bookmark', compaction: 'compress', steering: 'pencil', wait: 'activity',
+};
+const icon = computed<IconName | null>(() => attention.value ? 'refresh' : ICONS[props.kind ?? ''] ?? null);
+/** Commands the engine quotes in backticks, set as code. */
+const parts = computed(() => (props.message === steering ? 'Instruction received' : props.message).split(/`([^`]+)`/));
 const summary = computed(() => {
   const text = props.message.trim();
   const files = /^Changed files this turn: (\d+)\b/.exec(text);
@@ -22,24 +34,31 @@ const summary = computed(() => {
 </script>
 
 <template>
-  <div class="work-notice">
+  <div class="work-notice" :class="[kind && `is-${kind}`, { attention }]">
+    <span class="mark" aria-hidden="true"><Icon v-if="icon" :name="icon" :size="12" /><i v-else /></span>
     <FindText v-if="match" :text="message" :match="match" />
     <details v-else-if="summary" :key="message" class="long-note">
       <summary><Icon name="chevronRight" :size="12" /><span class="truncate">{{ summary }}</span></summary>
       <div>{{ message }}</div>
     </details>
-    <span v-else>{{ message === steering ? 'Instruction received' : message }}</span>
+    <span v-else class="words"><template v-for="(part, i) in parts" :key="i"><code v-if="i % 2">{{ part }}</code><template v-else>{{ part }}</template></template></span>
   </div>
 </template>
 
 <style scoped>
-.work-notice { min-width: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.work-notice { display: flex; align-items: baseline; gap: var(--space-sm); min-width: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .long-note { min-width: 0; width: 100%; color: var(--text-muted); }
 summary { display: flex; align-items: center; gap: var(--space-xs-sm); cursor: pointer; list-style: none; min-height: 28px; width: fit-content; max-width: 100%; border-radius: var(--radius-sm); }
 summary::-webkit-details-marker { display: none; }
 summary:hover, details[open] summary { color: var(--text); }
 summary:focus-visible { outline: 1px solid var(--focus-border); }
 summary svg { flex: none; }
-details[open] svg { transform: rotate(90deg); }
+details[open]:not([data-closing]) svg { transform: rotate(90deg); }
 details > div { margin-block: var(--space-xs); padding: var(--space-sm) var(--space-md); background: var(--glass-soft); border-radius: var(--radius-sm); white-space: pre-wrap; }
+.mark { display: grid; flex: none; place-items: center; align-self: flex-start; width: 15px; margin-inline-end: -1px; height: 1lh; color: var(--text-faint); }
+.long-note + .mark, .work-notice:has(.long-note) .mark { height: 28px; }
+.mark i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .7; }
+.words { min-width: 0; }
+code { padding: 1px 5px; border-radius: 5px; background: var(--hover); color: var(--text); font: .95em var(--font-mono); }
+.work-notice.attention, .attention .mark { color: var(--warning); }
 </style>

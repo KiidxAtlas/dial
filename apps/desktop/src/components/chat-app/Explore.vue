@@ -121,7 +121,7 @@ function step(by: number) {
       </div>
     </div>
     <div v-else class="canvas">
-      <div ref="scroller" class="scroller scroll-x">
+      <div ref="scroller" class="viewport scroll-x">
         <div ref="stage" class="stage">
           <template v-for="box in boxes" :key="box.id">
             <button
@@ -154,7 +154,7 @@ function step(by: number) {
       </Transition>
     </div>
     <nav v-if="sequence || explorable.length > 1" class="nav" :aria-label="sequence ? 'Walkthrough controls' : 'Diagram parts'">
-      <button type="button" class="btn btn-secondary" :disabled="!!sequence && playIndex <= 0" @click="step(-1)"><span aria-hidden="true">←</span> Previous</button>
+      <button type="button" class="btn btn-secondary" :disabled="sequence ? playIndex <= 0 : !selected" @click="step(-1)"><span aria-hidden="true">←</span> Previous</button>
       <button v-if="sequence" type="button" class="btn btn-secondary play" @click="togglePlay">
         {{ playing ? 'Pause' : lastStep ? 'Replay' : playIndex < 0 ? 'Play walkthrough' : 'Resume' }}
       </button>
@@ -170,12 +170,11 @@ function step(by: number) {
 }
 /* Readable size first: a big diagram scrolls inside the card (both ways, edges fading) instead of
  * shrinking, and stays short enough that the explanation below remains in view. */
-.scroller {
+.viewport {
   max-height: min(62vh, 560px);
   overflow-y: auto;
   overscroll-behavior-y: contain;
   padding: var(--space-md-lg) var(--space-md);
-  background: radial-gradient(circle, var(--border-strong) 1px, transparent 1.4px) center / 18px 18px;
 }
 /* Shrink-wraps the diagram, so the hotspots' percentages match it as it scales or scrolls. */
 .stage { position: relative; width: fit-content; margin: 0 auto; }

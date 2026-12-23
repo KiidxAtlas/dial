@@ -74,12 +74,17 @@ watchEffect(() => emit('meta', `step ${index.value + 1} of ${total.value}${items
 
 <style scoped>
 .progress { display: flex; gap: var(--space-xs); margin: var(--space-sm) var(--space-lg) 0; padding: 0; list-style: none; }
+/* Prose spacing between list items would step the segments down. */
+.progress li, .checklist li { margin: 0; }
 .progress li { flex: 1; }
-.progress button { display: block; width: 100%; height: 14px; padding: 5px 0; background: none; }
-.progress button::before { content: ""; display: block; height: 4px; border-radius: 2px; background: var(--border-strong); transition: background var(--dur-slow) var(--ease); }
-.progress button.past::before { background: color-mix(in srgb, var(--accent) 50%, transparent); }
-.progress button.on::before { background: var(--accent); }
-.progress button:hover::before { background: color-mix(in srgb, var(--accent) 75%, transparent); }
+.progress button { position: relative; display: block; width: 100%; height: 24px; padding: 0; background: none; }
+/* A track, and a fill that runs along it as the reader reaches each step. */
+.progress button::before, .progress button::after { content: ""; position: absolute; inset-inline: 0; top: 10px; height: 4px; border-radius: 2px; }
+.progress button::before { background: var(--border-strong); transition: background var(--dur-fast) var(--ease); }
+.progress button::after { background: var(--accent); transform: scaleX(0); transform-origin: left; transition: transform var(--dur-slow) var(--ease-in-out), opacity var(--dur-slow) var(--ease); }
+.progress button:is(.past, .on)::after { transform: scaleX(1); }
+.progress button.past::after { opacity: .5; }
+.progress button:hover::before { background: color-mix(in srgb, var(--accent) 45%, var(--border-strong)); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .step { padding: var(--space-xs) var(--space-lg) var(--space-md-lg); }
 h4 { display: flex; align-items: baseline; gap: var(--space-sm-md); margin: 0 0 var(--space-xs-sm); font-size: 1em; font-weight: 600; }
@@ -96,7 +101,8 @@ h4 { display: flex; align-items: baseline; gap: var(--space-sm-md); margin: 0 0 
   transition: background var(--dur-base) var(--ease), color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }
 .checklist input:focus-visible + .box { outline: 2px solid var(--focus-border); outline-offset: 2px; }
-.ticked .box { color: var(--on-accent); background: var(--accent); box-shadow: none; }
+.ticked .box { color: var(--on-accent); background: var(--accent); box-shadow: none; animation: tick var(--dur-slow) var(--ease); }
+@keyframes tick { 40% { transform: scale(.82); } }
 .ticked span:last-child { color: var(--text-faint); text-decoration: line-through; text-decoration-color: var(--border-strong); }
 .nav { display: flex; gap: var(--space-sm); padding: var(--space-sm) var(--space-md); border-top: 1px solid var(--border); }
 .nav .btn { flex: none; min-width: 0; height: 28px; }
@@ -106,6 +112,7 @@ h4 { display: flex; align-items: baseline; gap: var(--space-sm-md); margin: 0 0 
 .swap-enter-from { opacity: 0; transform: translateX(6px); }
 .swap-leave-to { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
-  .swap-enter-active, .swap-leave-active, .box, .progress button::before { transition: none; }
+  .swap-enter-active, .swap-leave-active, .box, .progress button::before, .progress button::after { transition: none; }
+  .ticked .box { animation: none; }
 }
 </style>

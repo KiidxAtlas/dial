@@ -336,7 +336,7 @@ async function restoreHunk(hunkIndex: number) {
 .highlights p { margin: 0; }
 .blocker { order: -1; flex-basis: 100%; padding-inline-start: var(--space-sm); border-inline-start: 2px solid var(--warning); color: var(--text); font-size: var(--text-sm); }
 .receipt > summary { width: fit-content; }
-.receipt[open] > summary > .chevron { transform: rotate(90deg); }
+.receipt[open]:not([data-closing]) > summary > .chevron { transform: rotate(90deg); }
 summary { display: flex; align-items: center; gap: var(--space-xs); margin: 0 -8px; padding: 5px 8px; border-radius: var(--radius-sm); cursor: pointer; list-style: none; color: var(--text-muted); transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease); }
 summary::-webkit-details-marker { display: none; }
 summary:hover { background: var(--hover); color: var(--text-strong); }
@@ -355,7 +355,7 @@ select {
 }
 p { margin: var(--space-xs-sm) 0; }
 .btn { margin: 3px; max-width: calc(100% - 6px); overflow-wrap: anywhere; white-space: normal; height: auto; min-height: 28px; }
-.chevron { flex: none; margin-right: var(--space-xs-sm); color: var(--text-faint); transition: transform var(--dur-base) var(--ease); } .recorded[open] > summary > .chevron { transform: rotate(90deg); }
+.chevron { flex: none; margin-right: var(--space-xs-sm); color: var(--text-faint); transition: transform var(--dur-base) var(--ease); } .recorded[open]:not([data-closing]) > summary > .chevron { transform: rotate(90deg); }
 .status { margin-inline-start: auto; color: var(--text-muted); font-size: var(--text-xs); }
 .unusual .status { color: var(--warning); }
 .load-error { color: var(--text-faint); }

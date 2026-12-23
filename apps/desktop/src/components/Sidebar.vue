@@ -25,8 +25,24 @@ import CompanionChatControls from "../features/companion/CompanionChatControls.v
 import { sidebarTitle, type SidebarView } from '../sidebarView';
 import { chatFolders, deleteChatFolders, fileChats, reorderChatFolder, setChatFolderIdentity, toggleChatFolder, type ChatFolder } from "../chatFolders";
 import { identities } from "../identities";
+import { motionReduced } from '../autoplay';
 
 const props = defineProps<{ snap: SidebarView }>();
+/** The marker travels from the chat being left to the one being opened. Rows keep their own marker,
+ * so nothing here affects layout; long jumps and reduced motion simply switch. */
+const selectedChat = computed(() => (ui.settingsOpen || ui.typeOpen ? null : props.snap.sessions.find(s => s.selected)?.id ?? null));
+const markedRow = () => document.querySelector<HTMLElement>('.sidebar .session.selected:not(.collab-session)');
+watch(selectedChat, async (now, before) => {
+  if (!now || !before || motionReduced.value) return;
+  const from = markedRow()?.getBoundingClientRect().top;
+  await nextTick();
+  const row = markedRow();
+  if (from === undefined || !row) return;
+  const by = from - row.getBoundingClientRect().top;
+  if (!by || Math.abs(by) > 480) return;
+  row.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }],
+    { duration: 280, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', pseudoElement: '::before' });
+});
 
 const live = computed(() => props.snap.connection.state === "live");
 const openingId = computed(() => ui.opening?.root === props.snap.workspace.root ? ui.opening.id : null);

@@ -74,9 +74,10 @@ test("engine bookkeeping lines are hidden: never shown, folded or found", () => 
   const omni = status('Omni · Strategy: none', null, 'omni');
   assert.ok(bookkeeping(omni));
   assert.ok(bookkeeping({ ...omni, lane: 'context' }));
+  assert.ok(bookkeeping({ ...omni, lane: 'divider' }), 'the lane the engine sends');
   // Everything else still shows: other status lines, the same text in an alert or a steer, and messages.
   for (const entry of [
-    { ...omni, lane: 'alert' }, { ...omni, lane: 'divider' }, { ...omni, speechQueued: true },
+    { ...omni, lane: 'alert' }, { ...omni, lane: 'divider', message: 'Omni · Strategy: unavailable' }, { ...omni, speechQueued: true },
     { ...omni, message: 'Omni · Strategy: none available' }, status(omni.message),
     status("Context compacted · 42k tokens freed", "divider"),
     status("Retrying in 4 s"),
@@ -142,8 +143,8 @@ test("the summary counts distinct files and calls in the order the work happened
     tool("v", "verifyPlan", "succeeded", { label: "Verify" }),
   ]).get(0);
   assert.equal(runSummary(run), "Read 2 files, 1 search, edited 1 file, 1 check call, 1 job action, 1 check plan review");
-  assert.equal(runHeadline(run), "Edited 1 file, 1 check call · 4 more");
-  assert.equal(runHeadline(run, 9), "Edited 1 file, 1 check call, 1 job action, 1 check plan review, 1 search, read 2 files");
+  assert.equal(runHeadline(run), "Edited 1 file, 1 check call · 6 more");
+  assert.equal(runHeadline(run, 9), "Edited 1 file, 1 check call, 1 search, read 2 files, 1 job action, 1 check plan review");
 });
 
 test("progress lines that state a count read as a fraction", () => {

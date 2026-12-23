@@ -16,7 +16,8 @@ const current = computed(() => props.plan.find(t => t.status === 'in_progress') 
 
 <template>
   <details class="plan-card" @toggle="expanded = ($event.target as HTMLDetailsElement).open">
-    <summary>
+    <!-- Draw the list before the disclosure is measured; `toggle` arrives a task later. -->
+    <summary @click="expanded = true">
       <Icon name="chevronDown" :size="12" />
       <span class="title">{{ done === plan.length ? 'Plan complete' : 'Plan' }}</span>
       <span class="count">{{ done }} of {{ plan.length }}</span>
@@ -45,7 +46,7 @@ const current = computed(() => props.plan.find(t => t.status === 'in_progress') 
 summary { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-xs-sm) 0; cursor: pointer; }
 summary::-webkit-details-marker { display: none; }
 summary :deep(svg), .title, .count { flex: none; }
-details:not([open]) summary :deep(svg) { transform: rotate(-90deg); }
+details:is(:not([open]), [data-closing]) summary :deep(svg) { transform: rotate(-90deg); }
 .title { color: var(--text); font-weight: 560; }
 .count { color: var(--text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }

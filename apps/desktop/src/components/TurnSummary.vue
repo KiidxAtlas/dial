@@ -4,7 +4,7 @@
 // (where calls sent in one request stay joined) together with the recorded file details.
 import { computed, reactive, ref, useId } from "vue";
 import { rowOutcome, toolTarget, turnSummary } from "../toolFolds";
-import { reviewGroups, turnFilesLabel, verificationSummary, type Review } from "../turnReview";
+import { reviewGroups, turnFilesLabel, verificationParts, verificationSummary, type Review } from "../turnReview";
 import type { ProofState, ToolEntry } from "../types";
 import { changeRows, type GitStatusView } from "../workspaceGit";
 import { relativeTo } from "../paths";
@@ -12,6 +12,7 @@ import { reviewSelection, showDiff } from "../workspace";
 import CodeBlock from "./CodeBlock.vue";
 import FileChips from "./FileChips.vue";
 import Icon from "./Icon.vue";
+import Reveal from './Reveal.vue';
 
 const props = defineProps<{
   review: Review;
@@ -102,7 +103,8 @@ const receiptNotes = computed(() => {
   return notes;
 });
 // A tool reporting success is not a verified turn-end result.
-const shortChecksLabel = computed(() => verification.value.label.replace(/^Receipts only · /, 'Receipts · '));
+const checkParts = computed(() => verificationParts(props.review, summary.value)
+  .map(part => part.text === 'Receipts only' ? { ...part, text: 'Receipts' } : part));
 const hasFiles = computed(() => summary.value.files.length > 0 || (changeset.value?.groups.length ?? 0) > 0);
 
 const groups = computed(() => reviewGroups(props.review, summary.value.files));
@@ -138,15 +140,15 @@ function reviewChanges(path?: string) {
         <Icon class="chevron" name="chevronRight" :size="12" />
       </button>
       <button v-if="hasChecks" class="checks evidence" :class="verification.tone" :title="changeset ? `At turn end · ${verification.label}` : verification.label" :aria-label="`Check details: ${changeset ? 'At turn end · ' : ''}${verification.label}`" :aria-expanded="checksOpen" :aria-controls="checksId" @click="checksOpen = !checksOpen">
-        <span>{{ shortChecksLabel }}</span>
+        <span v-for="part in checkParts" :key="part.text" class="part" :class="part.tone">{{ part.text }}</span>
         <Icon class="chevron" name="chevronRight" :size="11" />
       </button>
       <div v-if="hasFiles" class="actions">
         <button class="review-btn" aria-label="Review changes" :title="turn != null ? `Compare before turn ${turn} with current files` : 'Open current Git changes for these files'" @click="reviewChanges()">Review</button>
       </div>
     </div>
-    <FileChips v-if="!receiptsOpen && summary.files.length" class="changed" :files="summary.files" :root="root" :turn="turn" :settled="turn == null ? settled : undefined" :inspect="reviewChanges" />
-    <Transition name="summary-expand">
+    <Reveal><FileChips v-if="!receiptsOpen && summary.files.length" class="changed" :files="summary.files" :root="root" :turn="turn" :settled="turn == null ? settled : undefined" :inspect="reviewChanges" /></Reveal>
+    <Reveal>
       <div v-if="hasChecks && checksOpen" :id="checksId" class="changeset">
         <div class="drawer-inner">
           <p class="source">{{ changeset ? 'Recorded checks · not rechecked' : 'No turn-end verification recorded · receipts only' }}</p>
@@ -169,15 +171,15 @@ function reviewChanges(path?: string) {
           </div>
           <div v-if="review.checks.length" class="proof-strip">
             <strong v-if="changeset" class="source">Tool receipts · individual attempts</strong>
-            <button v-for="call in receipts" :key="call.tool.key" class="evidence" :class="call.tool.state" @click="emit('evidence', call.index, call.tool.key)">
+            <button v-for="call in receipts" :key="call.tool.key" class="evidence" :class="rowOutcome(call.tool, false)?.tone ?? call.tool.state" @click="emit('evidence', call.index, call.tool.key)">
               <span class="attempt">Show receipt · <code>{{ toolTarget(call.tool) || call.tool.label }}</code></span>
               <span>{{ receiptResult(call.tool) }}</span>
             </button>
           </div>
         </div>
       </div>
-    </Transition>
-    <Transition name="summary-expand">
+    </Reveal>
+    <Reveal>
       <div v-show="receiptsOpen" :id="receiptsId" class="receipts">
         <div v-if="receiptsVisited" class="drawer-inner">
           <div v-if="receiptNotes.length" class="receipt-notes" aria-label="Turn receipt details">
@@ -191,7 +193,7 @@ function reviewChanges(path?: string) {
                 <button class="evidence" :aria-label="`Evidence for ${relative(path)}`" :aria-expanded="openFiles.has(path)" @click="toggleFile(path)">
                   Evidence <Icon class="chevron" name="chevronRight" :size="12" />
                 </button>
-                <div v-if="openFiles.has(path)" class="file-record">
+                <Reveal><div v-if="openFiles.has(path)" class="file-record">
                   <p v-if="!calls.get(path)?.length">No separate tool receipt for this file.</p>
                   <div v-for="call in calls.get(path)" :key="call.tool.key">
                     <CodeBlock v-if="call.tool.output?.caption === 'diff' && call.tool.changedPaths.length === 1" caption="Recorded change · this turn" :text="call.tool.output.text" lang="diff" :max-height="280" />
@@ -200,14 +202,14 @@ function reviewChanges(path?: string) {
                   </div>
                   <button v-if="checkpoints" class="btn btn-secondary" @click="emit('checkpoint', path)">Review retained checkpoint…</button>
                   <button v-if="turn != null" class="btn btn-secondary" @click="showDiff(path)">Open Git working-tree diff</button>
-                </div>
+                </div></Reveal>
               </FileChips>
             </div>
           </section>
           <button v-if="checkpoints" class="btn btn-secondary results" @click="emit('checkpoint', '')">Recorded results &amp; checkpoints…</button>
         </div>
       </div>
-    </Transition>
+    </Reveal>
   </section>
 </template>
 
@@ -277,8 +279,9 @@ function reviewChanges(path?: string) {
   display: grid;
   flex: none;
   place-items: center;
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
+  margin-inline-end: -1px;
   color: var(--tone);
   transition: color var(--dur-base) var(--ease);
 }
@@ -312,11 +315,14 @@ function reviewChanges(path?: string) {
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .checks:hover { background: var(--active); color: var(--text); }
-.checks.failed {
-  color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
-}
-.checks.partial { color: var(--warning); }
+.checks.evidence { flex-wrap: wrap; gap: 2px 12px; }
+.part { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
+.part::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.part.plain { color: var(--text-muted); }
+.part.plain::before { display: none; }
+.part.failed { color: var(--danger); font-weight: 550; }
+.part.partial { color: var(--warning); }
+.part.passed { color: var(--success); }
 .review-btn {
   display: inline-flex;
   align-items: center;
@@ -337,10 +343,20 @@ function reviewChanges(path?: string) {
   background: var(--active);
   color: var(--text-strong);
 }
+/* Each drawer hangs from the summary's status mark, as calls hang from their run. */
 .changeset, .receipts {
-  border-inline-start: 1px solid var(--border);
-  margin: var(--space-xs) 0 0 6px;
+  position: relative;
+  margin: var(--space-xs) 0 0 7px;
   overflow-wrap: anywhere;
+}
+.changeset::before, .receipts::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--text-faint) 45%, transparent);
+  transform-origin: top;
 }
 .drawer-inner {
   padding: var(--space-xs) 0 var(--space-xs) var(--space-md);
@@ -384,6 +400,7 @@ function reviewChanges(path?: string) {
 .proof-pill.regression, .proof-pill.new_failure { color: var(--danger); }
 .proof-pill.pre_existing_failure, .proof-pill.stale, .proof-pill.not_run { color: var(--warning); }
 .proof-state { font-weight: 600; }
+code { font-family: var(--font-mono); font-size: var(--text-xs); }
 .evidence {
   display: inline-flex;
   align-items: center;
@@ -422,8 +439,8 @@ p { margin: var(--space-xs) 0; }
   background: var(--active);
   color: var(--text);
 }
-.summary-expand-enter-active { transition: opacity var(--dur-base) var(--ease); }
-.summary-expand-enter-from { opacity: 0; }
+.revealing::before { animation: hang-rail var(--dur-slow) var(--ease); }
+@keyframes hang-rail { from { transform: scaleY(0); } }
 @container (max-width: 480px) {
   .what { flex-basis: 100%; }
   .actions { margin-inline-start: 0; justify-content: flex-start; }
@@ -436,6 +453,6 @@ p { margin: var(--space-xs) 0; }
   .proof-strip .evidence { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .chevron, .summary-expand-enter-active { transition: none; }
+  .chevron { transition: none; }
 }
 </style>

@@ -11,12 +11,12 @@
     "9": "ChatApp chat-app/Calculator chat-app/Choice chat-app/Compare chat-app/Demo chat-app/Explore chat-app/Guide chat-app/Screens",
     "10": "GeneratedImage ImageViewer TranscriptMedia",
     "11": "ToolRow ActivityOutcome",
-    "12": "ToolRun CommandLens",
+    "12": "ToolRun CommandLens CommandFailure",
     "13": "TurnSummary FileChips",
     "14": "WorkingIndicator LiveTimeline PlanCard GoalPill ActivityWatch JobDiscovery",
     "15": "ReceivedRow",
-    "16": "Timeline SelectionActions FindText WorkNotice",
-    "17": "Composer ContextMeter ModelPicker ApprovalMenu ModesMenu CommandPanel ModelReadiness",
+    "16": "Timeline Reveal SelectionActions FindText WorkNotice",
+    "17": "Composer ContextMeter ModelPicker ModelSettings ApprovalMenu ModesMenu CommandPanel ModelReadiness",
     "19": "Sidebar RecentlyDeleted SessionBranches SessionReview ProjectTools ProjectUnderstanding",
     "20": "TopBar",
     "21": "Toasts ContextMenu Overlay Shortcuts Palette",
@@ -50,7 +50,7 @@
   "dynamic": {
     "teleport": ["components/SelectionActions.vue", "components/Overlay.vue", "components/Sidebar.vue", "components/types/TypeTools.vue", "components/types/TypeHistory.vue"],
     "iframe": ["components/chat-app/Demo.vue", "components/types/AppFrame.vue"],
-    "html": ["components/CodeBlock.vue", "components/Markdown.vue", "components/MarkdownPart.vue", "features/companion/Widget.vue"],
+    "html": ["components/CodeBlock.vue", "components/Markdown.vue", "features/companion/Widget.vue"],
     "component": ["components/ChatApp.vue"]
   },
   "sources": {

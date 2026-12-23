@@ -11,7 +11,6 @@ import { LiveSignal, type SignalSource } from "../liveSignal";
 const props = defineProps<{
   /** A conversation is on screen; darken for legibility. */
   dimmed: boolean;
-  paused?: boolean;
   /** The session on screen, for backgrounds that react to it. */
   snap?: SignalSource | null;
 }>();
@@ -41,10 +40,10 @@ const feed = (now: number, still: boolean) => live.sample(now, windowTheme(), st
 const stillKey = computed(() => (observed.value, preset.value?.reactive && !(background.motion && motionAllowed()) ? live.still : ""));
 
 watch(
-  [canvas, preset, () => background.motion, motionChanged, resolvedTheme, stillKey, () => props.paused],
+  [canvas, preset, () => background.motion, motionChanged, resolvedTheme, stillKey],
   ([el, p]) => {
     stop();
-    stop = el && p ? show(el, p, props.paused, p.reactive ? feed : undefined) : () => {};
+    stop = el && p ? show(el, p, false, p.reactive ? feed : undefined) : () => {};
   },
   { flush: "post" },
 );
@@ -55,7 +54,7 @@ onBeforeUnmount(() => stop());
     <div class="artwork" :class="{ softened: blur > 0 }" :style="{ '--scene-blur': `${blur}px` }">
       <slot>
         <canvas v-if="preset" ref="canvas" />
-        <CafeArtwork v-else-if="background.id === CAFE.id" :animated="background.motion && !paused" />
+        <CafeArtwork v-else-if="background.id === CAFE.id" :animated="background.motion" />
         <img v-else-if="customUrl" :src="customUrl" alt="" />
       </slot>
     </div>

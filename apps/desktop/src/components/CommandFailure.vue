@@ -35,7 +35,7 @@ const failure = computed(() => {
   align-items: baseline;
   flex-wrap: wrap;
   gap: 0 var(--space-sm-md);
-  padding-left: var(--space-lg);
+  padding-left: calc(14px + var(--space-sm));
   font-size: var(--text-xs);
   line-height: 1.55;
 }

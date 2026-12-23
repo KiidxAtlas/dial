@@ -154,5 +154,6 @@ test('failed reads retry the selected checkpoint without exposing stale actions'
   await panel.getByRole('button', { name: 'Retry comparison' }).press('Enter');
   await panel.getByText(/Read only/).waitFor();
   assert.deepEqual(await page.evaluate(() => window.previews), [4, 4, 7, 7].map(turn => [turn, path]));
-  assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+  // Reduced motion still runs 0.01ms transitions, so the panel's padding can lag by a frame.
+  await page.waitForFunction(() => { const el = document.querySelector('.recorded'); return el.scrollWidth <= el.clientWidth; });
 });

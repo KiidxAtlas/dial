@@ -613,7 +613,7 @@ kbd {
   text-align: center;
   transition: transform var(--dur-base) var(--ease);
 }
-:where(details[open] > summary:not(:has(svg)))::before {
+:where(details[open]:not([data-closing]) > summary:not(:has(svg)))::before {
   transform: rotate(90deg);
 }
 
@@ -640,8 +640,8 @@ kbd {
   line-height: 1;
   transition: transform var(--dur-base) var(--ease);
 }
-.reply-app > details[open] > summary::before,
-.reply-diagram details[open] summary::before { transform: rotate(90deg); }
+.reply-app > details[open]:not([data-closing]) > summary::before,
+.reply-diagram details[open]:not([data-closing]) summary::before { transform: rotate(90deg); }
 .reply-app > details > summary:hover,
 .reply-diagram summary:hover { color: var(--accent); }
 .reply-app { margin-bottom: 1em; }
@@ -651,7 +651,7 @@ kbd {
 .reply-app > details:where(:not(:first-child)):not([open]) > summary { opacity: 0; transition: opacity var(--dur-base) var(--ease); }
 .reply-app:hover > details > summary,
 .reply-app > details > summary:focus-visible { opacity: 1; }
-/* Diagrams: a glass frame with a mono header; the diagram itself is transparent, on a faint dot grid. */
+/* Diagrams: one calm panel. The name and the source toggle stay quiet; the drawing is the content. */
 .reply-diagram {
   margin: 0.4em 0 1.1em;
   overflow: hidden;
@@ -663,31 +663,27 @@ kbd {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
-  padding: var(--space-sm) var(--space-md);
-  font: 500 var(--text-xs) / 1.4 var(--font-mono);
-  text-transform: lowercase;
-  color: var(--text-muted);
-  border-bottom: 1px solid var(--border);
+  padding: var(--space-sm-md) var(--space-lg) 0;
+  font: 500 var(--text-xs) / 1.4 var(--font-ui);
+  color: var(--text-faint);
 }
 .reply-diagram figcaption + details { border-top: 0; }
-.reply-diagram figcaption::before {
-  content: "●";
-  font-size: 8px;
-  color: var(--accent);
-}
 .reply-diagram:has(> button) figcaption::after {
-  content: "click to expand";
+  content: "Click to enlarge";
   margin-left: auto;
   font-weight: 400;
   color: var(--text-faint);
+  opacity: 0;
+  transition: opacity var(--dur-base) var(--ease);
 }
-.reply-diagram.wide:has(> button) figcaption::after { content: "scroll sideways · click to expand"; }
+.reply-diagram:is(:hover, :focus-within) figcaption::after, .reply-diagram.wide figcaption::after { opacity: 1; }
+.reply-diagram.wide:has(> button) figcaption::after { content: "Scroll sideways · click to enlarge"; }
 /* Diagrams keep a readable size (see `MIN_SCALE` in diagram.ts); wider ones scroll sideways. */
 .reply-diagram > button {
   display: block;
   width: 100%;
-  padding: var(--space-md-lg) var(--space-md);
-  background: radial-gradient(circle, var(--border-strong) 1px, transparent 1.4px) center / 18px 18px;
+  padding: var(--space-lg) var(--space-lg) var(--space-sm-md);
+  background: none;
   cursor: zoom-in;
 }
 .reply-diagram > button:focus-visible { outline-offset: -3px; }
@@ -744,9 +740,35 @@ kbd {
 :root[data-theme="light"] .reply-diagram img.diagram-dark { display: none; }
 :root[data-theme="light"] .has-backdrop:not(.conversing, .paper-art) .reply-diagram img.diagram-light { display: none; }
 :root[data-theme="light"] .has-backdrop:not(.conversing, .paper-art) .reply-diagram img.diagram-dark { display: block; }
-.reply-diagram details { border-top: 1px solid var(--border); }
-.reply-diagram summary { padding: 7px 12px; }
+.reply-diagram summary { padding: 6px var(--space-lg) 9px; font-family: var(--font-ui); text-transform: none; transition: opacity var(--dur-base) var(--ease), color var(--dur-fast) var(--ease); }
+/* Only a finished drawing can stand in for its source; without one the toggle stays in view. */
+@media (hover: hover) {
+  .reply-diagram:has(> button):not(:hover, :focus-within) > details:not([open]) > summary { opacity: 0; }
+}
 .reply-diagram .code-block { margin: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; }
+.prose li.task-item { list-style: none; }
+.prose .task-box {
+  position: relative;
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  margin: 0 8px 0 -1.4em;
+  vertical-align: -2px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1.5px var(--border-strong);
+}
+.prose .task-box.done { background: var(--accent); box-shadow: none; }
+.prose .task-box.done::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 3.5px;
+  width: 8px;
+  height: 4.5px;
+  border: solid var(--on-accent);
+  border-width: 0 0 1.75px 1.75px;
+  transform: rotate(-45deg);
+}
 .prose li > input[type="checkbox"] {
   margin: 0 0.4em 0 -1.2em;
   accent-color: var(--accent);
@@ -862,7 +884,8 @@ kbd {
 }
 :root[data-theme="light"] .shiki,
 :root[data-theme="light"] .shiki span {
-  color: var(--shiki-light);
+  /* github-light is tuned for white; code here sits on tinted and diff-coloured surfaces. */
+  color: color-mix(in srgb, var(--shiki-light) 80%, black);
 }
 :root[data-theme="light"] .has-backdrop:not(.conversing, .paper-art) .shiki,
 :root[data-theme="light"] .has-backdrop:not(.conversing, .paper-art) .shiki span {

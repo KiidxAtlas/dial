@@ -4,6 +4,8 @@ import CommandFailure from './CommandFailure.vue';
 import { computed } from "vue";
 import type { ToolEntry } from "../types";
 import { ui } from "../ui";
+import { linkedPath } from '../linkedPath';
+import Reveal from './Reveal.vue';
 import { snapshot } from "../bridge";
 import { addToPrompt, showFile } from "../workspace";
 import { relativeTo } from "../paths";
@@ -28,8 +30,21 @@ const compact = computed(() => props.standalone && !open.value && compactCommand
  *  transcripts): the dot stays neutral, as the icon does, so it is not read as a pass. */
 const unrecorded = computed(() => (props.tool.activity === 'run' || props.tool.activity === 'verify')
   && props.tool.state === 'succeeded' && !props.tool.outcome);
+/** `{"path": "src/a.rs"}` under a row that already reads "Read src/a.rs" says nothing new. */
+const showInput = computed(() => {
+  const { input, output, target: named } = props.tool;
+  if (!input || !output || props.occurrence?.field === 'input') return !!input;
+  try {
+    const args = JSON.parse(input.text);
+    const values = args && typeof args === 'object' && !Array.isArray(args) ? Object.values(args) : [];
+    return !(values.length === 1 && values[0] === named);
+  } catch { return true; }
+});
 const statusLabel = computed(() => interrupted.value ? 'Interrupted'
   : unrecorded.value ? 'Finished, result not recorded' : outcome.value?.label ?? props.tool.state);
+/** A file chip for something this call changed is under the pointer. */
+const linked = computed(() => linkedPath.value !== null
+  && props.tool.changedPaths.some(path => relativeTo(snapshot.value?.workspace?.root ?? '', path) === linkedPath.value));
 const emit = defineEmits<{ inspect: [path: string]; toggle: [event: MouseEvent] }>();
 function askAboutFailure() {
   const t = props.tool;
@@ -61,7 +76,7 @@ const result = computed(() => {
 </script>
 
 <template>
-  <div class="tool" :class="[interrupted ? 'unknown' : tool.state, outcome?.tone, { open, compact, unrecorded }]" :data-tool="tool.key">
+  <div class="tool" :class="[interrupted ? 'unknown' : tool.state, outcome?.tone, { open, compact, unrecorded, linked }]" :data-tool="tool.key">
     <button class="head" :aria-expanded="open" @click="emit('toggle', $event)">
       <span class="status" role="img" :aria-hidden="!!outcome" :aria-label="unrecorded || interrupted ? statusLabel : tool.state"
         :title="statusLabel">
@@ -86,14 +101,15 @@ const result = computed(() => {
     <div v-if="tool.images.length" class="images">
       <GeneratedImage v-for="path in tool.images" :key="path" :path="path" />
     </div>
+    <Reveal>
     <div v-if="open" class="details">
       <div v-if="occurrence?.field === 'target'" class="search-block"><small>target</small><pre><FindText :text="tool.target" :match="occurrence" /></pre></div>
       <CodeBlock v-else-if="tool.target !== tool.input?.text && (structuredSummary(tool.target) || compactCommand(tool))" caption="target" :text="tool.target" :lang="structuredSummary(tool.target) ? 'json' : ''" :max-height="200" />
       <CodeBlock v-if="tool.progress && (structuredSummary(tool.progress) || tool.state === 'unknown')" caption="progress"
         :text="tool.progress" :lang="structuredSummary(tool.progress) ? 'json' : ''" :max-height="200" />
-      <div v-if="tool.input && occurrence?.field === 'input'" class="search-block"><small>{{ tool.input.caption }}</small><pre><FindText :text="tool.input.text" :match="occurrence" /></pre></div>
+      <div v-if="showInput && tool.input && occurrence?.field === 'input'" class="search-block"><small>{{ tool.input.caption }}</small><pre><FindText :text="tool.input.text" :match="occurrence" /></pre></div>
       <CodeBlock
-        v-else-if="tool.input"
+        v-else-if="showInput && tool.input"
         :caption="tool.input.caption"
         :text="tool.input.text"
         :lang="tool.input.caption === 'arguments' ? 'json' : ''"
@@ -105,7 +121,7 @@ const result = computed(() => {
           :caption="tool.output.caption"
           :text="tool.output.text"
           :lang="tool.output.caption === 'diff' ? 'diff' : ''"
-          :max-height="280"
+          :max-height="240"
         />
       </CommandLens>
       <div v-if="tool.state === 'failed' || file || tool.changedPaths.length" class="tool-actions">
@@ -115,6 +131,7 @@ const result = computed(() => {
       </div>
       <div v-if="tool.facts.length" class="facts" :class="{ failed: tool.state === 'failed' }">{{ tool.facts.join(" · ") }}</div>
     </div>
+    </Reveal>
   </div>
 </template>
 
@@ -147,6 +164,8 @@ const result = computed(() => {
 .tool > .head:hover {
   background: var(--hover);
 }
+.tool.linked > .head { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.tool.linked > .head .status { color: var(--accent); }
 .head:focus-visible {
   outline: 1px solid var(--focus-border);
   outline-offset: 1px;
@@ -155,8 +174,9 @@ const result = computed(() => {
   display: grid;
   flex: none;
   place-items: center;
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
+  margin-inline-end: -1px;
   color: var(--tone);
   transition: color var(--dur-base) var(--ease);
 }
@@ -228,7 +248,7 @@ const result = computed(() => {
 .result {
   display: flex;
   gap: var(--space-sm);
-  padding-left: var(--space-lg);
+  padding-left: calc(14px + var(--space-sm));
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
@@ -236,13 +256,25 @@ const result = computed(() => {
   flex: none;
   color: var(--text-faint);
 }
+/* Evidence hangs from its call: the line drops from the status mark as the details open. */
 .details {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
-  margin: var(--space-xs-sm) 0 var(--space-xs-sm) var(--space-lg);
-  animation: rise var(--dur-base) var(--ease) both;
+  margin: var(--space-xs-sm) 0 var(--space-sm-md) calc(14px + var(--space-sm));
 }
+.details::before {
+  content: "";
+  position: absolute;
+  inset-block: calc(-1 * var(--space-xs)) 0;
+  inset-inline-start: calc(7px - 14px - var(--space-sm));
+  width: 1px;
+  background: color-mix(in srgb, var(--text-faint) 45%, transparent);
+  transform-origin: top;
+  animation: drop-line var(--dur-slow) var(--ease) both;
+}
+@keyframes drop-line { from { transform: scaleY(0); } }
 .details :deep(.detail-code) { border-radius: var(--radius-md); background: var(--surface); }
 .details :deep(.detail-code:has(+ .detail-code)) { border-bottom: none; border-end-start-radius: 0; border-end-end-radius: 0; }
 .details :deep(.detail-code + .detail-code) { margin-top: calc(-1 * var(--space-sm)); border-start-start-radius: 0; border-start-end-radius: 0; }
@@ -269,7 +301,7 @@ const result = computed(() => {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-sm-md);
-  margin: var(--space-sm) 0 var(--space-xs) var(--space-lg);
+  margin: var(--space-sm) 0 var(--space-xs) calc(14px + var(--space-sm));
 }
 .facts {
   overflow-wrap: anywhere;
@@ -280,6 +312,6 @@ const result = computed(() => {
   color: var(--danger);
 }
 @media (prefers-reduced-motion: reduce) {
-  .run-spin, .details { animation: none; }
+  .run-spin, .details::before { animation: none; }
 }
 </style>

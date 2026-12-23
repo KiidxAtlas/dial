@@ -1301,7 +1301,7 @@ test(`${browserName}: New chat leads the sidebar and chat header icons stay visi
     const header = page.locator('.chats-head');
     const search = header.getByRole('button', { name: 'Search chats', exact: true });
     const folder = header.getByRole('button', { name: 'New chat folder', exact: true });
-    const newChat = page.locator('.sidebar').getByRole('button', { name: 'New chat', exact: true });
+    const newChat = page.locator('.sidebar').getByRole('button', { name: 'New chat', exact: true }).first();
     for (const button of [search, folder]) {
       assert.equal(await button.evaluate(el => getComputedStyle(el).opacity), '1');
     }
@@ -1497,7 +1497,7 @@ test(`${browserName}: /clear moves only the current chat to Recently Deleted`, a
 
     await oldChat.click();
     await page.waitForFunction(id => window.__preview.snap.sessionId === id, current.id);
-    await page.getByRole('button', { name: 'New chat', exact: true }).click();
+    await page.getByRole('button', { name: 'New chat', exact: true }).first().click();
     await page.waitForFunction(() => window.__preview.snap.sessionId === null);
     await oldChat.waitFor({ timeout: 3000 });
     assert.equal(await page.evaluate(key => localStorage.getItem(key), current.key), null);
@@ -1916,7 +1916,8 @@ test(`${browserName}: turn summary opens the turn's work timeline with actions o
     const worked = page.locator('.k-run .run > .line').last();
     assert.equal(await worked.getAttribute('aria-expanded'), 'true');
     assert.ok(await page.locator('.k-run .file-pill').first().isVisible());
-    assert.equal(await card.locator('.changed').count(), 0, 'the opened summary groups the files instead');
+    // The opened summary groups the files instead; the chips leave once they have closed.
+    await card.locator('.changed').waitFor({ state: 'detached' });
     const run = page.locator('.k-run').filter({ hasText: 'src/inputs.ts' });
     await run.getByText('src/inputs.ts', { exact: true }).waitFor();
     await run.getByText('pnpm test', { exact: true }).waitFor();
@@ -3291,7 +3292,7 @@ test(`${browserName}: the composer keeps voice images until the engine accepts t
   } finally { await page.close(); }
 });
 
-test(`${browserName}: reading above live output stays put until Return to live`, async () => {
+test(`${browserName}: reading above live output stays put until jumping to the latest`, async () => {
   const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1100, height: 640 } });
   page.setDefaultTimeout(5000);
   try {
@@ -3311,7 +3312,7 @@ test(`${browserName}: reading above live output stays put until Return to live`,
     await atEnd();
     await page.evaluate(() => document.fonts.ready);
     await view.evaluate(el => { el.scrollTop -= 400; });
-    const jump = view.getByRole('button', { name: 'Return to live' });
+    const jump = view.getByRole('button', { name: 'Jump to the latest message' });
     await jump.waitFor();
     // WebKit compensates for row resizes above the reader by changing scrollTop.
     // Measure the line being read, not the scrollbar's absolute offset.
@@ -6515,7 +6516,7 @@ test(`${browserName}: Settings sidebar sections stay hidden on reload and can be
       await open();
     }
     await page.reload();
-    await sidebar.getByRole('button', { name: 'New chat', exact: true }).waitFor();
+    await sidebar.getByRole('button', { name: 'New chat', exact: true }).first().waitFor();
     for (const [, , row] of targets) assert.equal(await row.count(), 0);
     await open();
     for (const [tab, name, row] of targets) {
@@ -7129,13 +7130,14 @@ test(`${browserName}: reading layouts, replay chips, bookmarks and nested answer
       await button('View options').press('Enter');
       await page.getByRole('menuitem', { name: /^Layout:/ }).press('Enter');
     };
+    const normalSize = await view.locator('.prose').first().evaluate(el => parseFloat(getComputedStyle(el).fontSize));
     await openLayouts();
     await page.getByRole('menuitemradio', { name: /^Focus/ }).press('Enter');
     await page.locator('.reading-focus .scroller').waitFor();
-    await page.waitForFunction(() => {
+    await page.waitForFunction(size => {
       const answer = document.querySelector('.reading-focus .scroller .prose');
-      return answer && getComputedStyle(answer).fontSize === '17px';
-    });
+      return answer && parseFloat(getComputedStyle(answer).fontSize) === size + 2;
+    }, normalSize);
     await openLayouts();
     await page.getByRole('menuitem', { name: /^Restore previous layout/ }).press('Enter');
     assert.equal(await page.locator('.reading-focus').count(), 0);

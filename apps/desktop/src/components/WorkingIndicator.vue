@@ -66,13 +66,13 @@ const showMetrics = ref(false);
       aria-label="Model metrics" @click="showMetrics = !showMetrics">
       <Icon name="chevronRight" :size="13" />
     </button>
-    <span v-if="detail && (!metrics || showMetrics)" class="metric">{{ detail }}</span>
-    <span
+    <Transition name="metric"><span v-if="detail && (!metrics || showMetrics)" class="metric">{{ detail }}</span></Transition>
+    <Transition name="metric"><span
       v-if="meta && (!metrics || showMetrics)"
       class="meta"
       :class="cacheState ? `cache-${cacheState}` : undefined"
       :title="cacheState === 'low' ? 'Low KV cache hit — prompt prefix was rebuilt for this step' : cacheState === 'high' ? 'High KV cache reuse — prompt prefix stayed warm' : undefined"
-    >{{ meta }}</span>
+    >{{ meta }}</span></Transition>
     <button
       v-if="canWrapUp && !waiting"
       type="button"
@@ -124,6 +124,8 @@ const showMetrics = ref(false);
 }
 @media (prefers-reduced-motion: no-preference) {
   .show-metrics svg { transition: transform var(--dur-base) var(--ease); }
+  .metric-enter-active, .metric-leave-active { transition: opacity var(--dur-base) var(--ease), transform var(--dur-base) var(--ease); }
+  .metric-enter-from, .metric-leave-to { opacity: 0; transform: translateX(-6px); }
   .dots circle { animation: pulse-dot 1.5s ease-in-out infinite; }
   .dots circle:nth-child(2) { animation-delay: -1.3s; }
   .dots circle:nth-child(3) { animation-delay: -1.1s; }
