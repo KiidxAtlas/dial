@@ -195,7 +195,7 @@ jobs:
           DIAL_RELEASE_PUBLIC_KEY: ${{ vars.DIAL_RELEASE_PUBLIC_KEY_PEM }}
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} apps/desktop/packaging/engine/fetch.py "${{ matrix.target }}"
 
-      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+      - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         env:
           GITHUB_TOKEN: ${{ github.token }}
           AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
@@ -215,7 +215,7 @@ jobs:
             Terminal only? `curl -fsSL https://dial.rootatlas.dev/install | sh -s -- --cli`
           releaseDraft: true
           prerelease: false
-          includeUpdaterJson: true
+          uploadUpdaterJson: true
           args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json --config src-tauri/tauri.engine.conf.json${{ matrix.guest_config != '' && format(' --config {0}', matrix.guest_config) || '' }}
 
       - name: Check bundled virtual Mac helper
@@ -248,6 +248,23 @@ jobs:
           set -euo pipefail
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false and (.tag_name | startswith("desktop-"))) | .tag_name[8:]' |
             python3 apps/desktop/scripts/release-policy.py "${RELEASE_TAG#desktop-}" >> "$GITHUB_OUTPUT"
+      # tauri-action v1 puts the version in these names; the installers and the Homebrew cask
+      # download the unversioned ones. latest.json keeps pointing at the versioned files.
+      - name: Add unversioned macOS archive names
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          version=${RELEASE_TAG#desktop-v}
+          mkdir macos-archives
+          cd macos-archives
+          for arch in aarch64 x64; do
+            for ext in app.tar.gz app.tar.gz.sig; do
+              gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "Dial_${version}_${arch}.${ext}" --output "Dial_${arch}.${ext}"
+            done
+          done
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber Dial_*
       - name: Publish draft Desktop release
         env:
           GH_TOKEN: ${{ github.token }}
