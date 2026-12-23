@@ -855,7 +855,9 @@ Successful stages leave local digests under `dial-preflight` in the worktree's G
 Keys include tracked and nonignored untracked file contents, tool versions, Python package
 versions and selected environment variables. Shared or unknown changes invalidate all stages;
 isolated Python and Desktop test edits invalidate their respective suites. Concurrent runs
-in the same worktree are refused. Avoid editing inputs during a run.
+in the same worktree are refused. A failed stage doesn't stop the later ones, except `contracts`.
+Editing during a run (for example to fix a reported failure) doesn't stop it either, but a stage
+whose inputs changed earns no receipt and the run fails at the end, so rerun it.
 
 - `make preflight-fresh` ignores prior successes. Use it after changing system dependencies,
   ignored files or environment settings not captured by the keys, or to investigate flakes.

@@ -123,6 +123,9 @@ def schedule(exe, selected, cache, fresh=False):
         else:
             receipt.unlink(missing_ok=True)
     failures = []
+    # A failure is often fixed while later stages still run. Keep going; a stage whose inputs
+    # changed just earns no receipt, and the run as a whole cannot pass.
+    stale = []
     for wave in WAVES:
         with ThreadPoolExecutor(max_workers=len(wave)) as pool:
             jobs = {pool.submit(run_stage, exe, n): n for n in wave if n in pending}
@@ -132,16 +135,22 @@ def schedule(exe, selected, cache, fresh=False):
                     failures.append(name)
                 elif name != 'builds':
                     if fingerprints()[name] != before[name]:
-                        raise RuntimeError(f'{name} inputs changed during preflight; rerun')
+                        print(f'preflight: {name} inputs changed; result not recorded', flush=True)
+                        stale.append(name)
+                        continue
                     with tempfile.NamedTemporaryFile(dir=cache, delete=False) as tmp:
                         tmp.write(before[name].encode())
                     os.replace(tmp.name, cache / name)
         if 'contracts' in failures:
             break
-    if fingerprints() != before:
-        raise RuntimeError('inputs changed during preflight; rerun')
+    problems = []
     if failures:
-        raise RuntimeError('failed stages: ' + ', '.join(sorted(failures)))
+        problems.append('failed stages: ' + ', '.join(sorted(failures)))
+    if stale or fingerprints() != before:
+        names = f' ({", ".join(sorted(stale))})' if stale else ''
+        problems.append(f'inputs changed during preflight{names}; rerun')
+    if problems:
+        raise RuntimeError('; '.join(problems))
 
 
 def main():

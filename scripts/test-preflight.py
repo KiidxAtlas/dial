@@ -52,11 +52,48 @@ class Preflight(unittest.TestCase):
             pf.schedule('', names, self.cache)
 
     def test_input_change_during_execution_cannot_publish(self):
-        with patch.object(pf, 'fingerprints', side_effect=[{'rust': 'a'}, {'rust': 'b'}]), \
+        with patch.object(pf, 'fingerprints', side_effect=[{'rust': 'a'}, {'rust': 'b'}, {'rust': 'b'}]), \
                 patch.object(pf, 'run_stage', return_value=True):
             with self.assertRaisesRegex(RuntimeError, 'inputs changed'):
                 pf.schedule('', {'rust'}, self.cache)
         self.assertFalse((self.cache / 'rust').exists())
+
+    def test_fixing_during_a_run_keeps_the_remaining_stages_running(self):
+        keys = {name: name for name in pf.STAGES}
+        called = []
+
+        def run(_, name):
+            called.append(name)
+            if name == 'web':
+                keys['web'] = 'edited'  # a failure being fixed while the run continues
+                return False
+            return True
+
+        with patch.object(pf, 'fingerprints', lambda: dict(keys)), patch.object(pf, 'run_stage', run):
+            keys_before = set(keys)
+            keys['desktop'] = 'desktop'
+            with self.assertRaisesRegex(RuntimeError, 'failed stages: web'):
+                pf.schedule('', keys_before, self.cache)
+        self.assertCountEqual(called, keys_before)
+        self.assertFalse((self.cache / 'web').exists())
+        self.assertTrue((self.cache / 'rust').exists())
+
+    def test_stale_passing_stage_is_not_receipted_and_does_not_stop_the_run(self):
+        keys = {name: name for name in pf.STAGES}
+        called = []
+
+        def run(_, name):
+            called.append(name)
+            if name == 'contracts':
+                keys['contracts'] = 'edited'
+            return True
+
+        with patch.object(pf, 'fingerprints', lambda: dict(keys)), patch.object(pf, 'run_stage', run):
+            with self.assertRaisesRegex(RuntimeError, 'inputs changed.*contracts'):
+                pf.schedule('', set(keys), self.cache)
+        self.assertCountEqual(called, keys)
+        self.assertFalse((self.cache / 'contracts').exists())
+
 
     def test_real_git_inputs(self):
         # A pre-push hook can export an index or repository outside this fixture.
