@@ -49,8 +49,6 @@ pub use ui::surface::{Decision, NullUi, RequestPhase, Ui};
 pub use verify::repair_evidence::Tracker as RepairTracker;
 pub use workflow::todo;
 
-use crate::llm::model_config::ModelSelection;
-use crate::llm::profiles::ReasoningEffort;
 use base::helpers::*;
 use memory::selfplay::*;
 use model::backend::*;
@@ -547,8 +545,6 @@ pub struct Agent<'a> {
     pending_plan: Option<String>,
     /// Session-only model override set by `/switch`; the config on disk is never written.
     model_override: Option<Config>,
-    /// Model switch requested while a turn is running, applied at the next request boundary.
-    pending_model_switch: Option<(ModelSelection, Option<ReasoningEffort>)>,
     /// While plan mode applies the `plan` model role: the `model_override` in force before it, restored
     /// when plan mode ends. `None` when the plan model is not in force.
     plan_model_prior: Option<Option<Config>>,
