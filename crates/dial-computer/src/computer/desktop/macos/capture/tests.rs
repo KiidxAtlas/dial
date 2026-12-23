@@ -94,3 +94,24 @@ fn computer_explicit_window_lookup_bypasses_discovery_cap_and_rejects_other_ids(
     let (missing, _) = super::collect_windows(metadata(60), Some(61), None);
     assert!(missing.windows.is_empty());
 }
+
+/// Each desktop session lists displays on its own worker thread, so listing must not touch
+/// `AppKit` objects that are only safe on the main thread. A violation corrupts memory and kills
+/// this process instead of failing an assertion.
+#[test]
+fn displays_can_be_listed_from_many_worker_threads_at_once() {
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                start.wait();
+                for _ in 0..50 {
+                    // A machine without a display reports an error, which is fine here.
+                    if let Ok(displays) = super::list_displays() {
+                        assert!(displays.iter().all(|display| !display.name.is_empty()));
+                    }
+                }
+            });
+        }
+    });
+}
