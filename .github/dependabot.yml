@@ -12,6 +12,10 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
+    # Dial patches brush-core and brush-parser (vendor/*/DIAL.md); these move together by hand.
+    ignore:
+      - dependency-name: "brush-*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       cargo:
         update-types: [minor, patch]
