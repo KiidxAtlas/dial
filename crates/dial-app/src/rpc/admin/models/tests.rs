@@ -348,8 +348,39 @@ pub(super) fn save_entries(home: &Path, provider: &str, entries: &[catalog::Mode
     crate::platform::atomic::write_private(&path, &bytes).unwrap();
 }
 
+/// Local discovery reads the machine's real model stores. Rerun `test` in a child process whose
+/// home and Hugging Face cache are empty, so downloaded models cannot change its result. Returns
+/// false inside that child, where the test body should run.
+pub(super) fn rerun_without_local_models(test: &str) -> bool {
+    const CHILD: &str = "DIAL_TEST_NO_LOCAL_MODELS_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return false;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(CHILD, "1")
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("HF_HUB_CACHE", home.path().join("hub"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed;"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 #[test]
 fn desktop_default_repairs_bare_chatgpt_and_skips_ambiguous_or_unavailable_models() {
+    if rerun_without_local_models(
+        "rpc::admin::models::tests::desktop_default_repairs_bare_chatgpt_and_skips_ambiguous_or_unavailable_models",
+    ) {
+        return;
+    }
     use crate::config::{paths::Layout, settings_store};
     let project = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();

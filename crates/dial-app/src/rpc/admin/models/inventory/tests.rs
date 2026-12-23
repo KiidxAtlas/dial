@@ -185,6 +185,11 @@ fn verify(
 
 #[test]
 fn desktop_default_respects_route_consent_and_recent_chat_checks() {
+    if super::super::tests::rerun_without_local_models(
+        "rpc::admin::models::inventory::tests::desktop_default_respects_route_consent_and_recent_chat_checks",
+    ) {
+        return;
+    }
     let (_dir, layout, mut config, scan) = fixture();
     config.model.clear();
     let favorite = entry(&config, "first", Default::default());
