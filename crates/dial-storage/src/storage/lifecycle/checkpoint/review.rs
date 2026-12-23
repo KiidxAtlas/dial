@@ -413,18 +413,10 @@ impl Checkpoints {
         let old_end = last.old_range().end;
         let new_start = first.new_range().start;
         let new_end = last.new_range().end;
-        let before_lines = diff.old_slices();
-        let after_lines = diff.new_slices();
         let mut rebuilt = String::with_capacity(after.len().max(before.len()));
-        for line in &after_lines[..new_start] {
-            rebuilt.push_str(line);
-        }
-        for line in &before_lines[old_start..old_end] {
-            rebuilt.push_str(line);
-        }
-        for line in &after_lines[new_end..] {
-            rebuilt.push_str(line);
-        }
+        rebuilt.extend((0..new_start).filter_map(|line| diff.new_slice(line)));
+        rebuilt.extend((old_start..old_end).filter_map(|line| diff.old_slice(line)));
+        rebuilt.extend((new_end..diff.new_len()).filter_map(|line| diff.new_slice(line)));
 
         let revert = inner.next_turn;
         inner.next_turn += 1;

@@ -476,6 +476,21 @@ mod native {
 
     /// The microphone named `wanted` (exact, else the only case-insensitive substring match),
     /// or the system default when `wanted` is blank.
+    fn name_of(device: &cpal::Device) -> Option<String> {
+        Some(device.description().ok()?.name().to_owned())
+    }
+
+    /// Whether an error reported by a running stream means it stopped delivering audio. cpal also
+    /// reports glitches and automatic reroutes through the same callback.
+    pub(super) fn ends_stream(kind: cpal::ErrorKind) -> bool {
+        !matches!(
+            kind,
+            cpal::ErrorKind::Xrun
+                | cpal::ErrorKind::DeviceChanged
+                | cpal::ErrorKind::RealtimeDenied
+        )
+    }
+
     fn input_device(host: &cpal::Host, wanted: &str) -> Result<cpal::Device> {
         let wanted = wanted.trim();
         if wanted.is_empty() {
@@ -486,7 +501,7 @@ mod native {
         let devices: Vec<(String, cpal::Device)> = host
             .input_devices()
             .context("listing microphones")?
-            .map(|device| (device.name().unwrap_or_default(), device))
+            .map(|device| (name_of(&device).unwrap_or_default(), device))
             .collect();
         let names: Vec<String> = devices.iter().map(|(name, _)| name.clone()).collect();
         let index = super::pick_device(&names, wanted).with_context(|| {
@@ -512,7 +527,7 @@ mod native {
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if let Some(current) = cpal::default_host()
                             .default_input_device()
-                            .and_then(|device| device.name().ok())
+                            .and_then(|device| name_of(&device))
                             && current != opened
                         {
                             return Some("default microphone changed".into());
@@ -536,7 +551,7 @@ mod native {
         cancel: &AtomicBool,
         follow_default: bool,
     ) -> Result<(Capture, mpsc::Receiver<Chunk>)> {
-        let device_name = device_name.to_owned();
+        let wanted = device_name.to_owned();
         // Native callbacks are typically much shorter than recorder reads.
         let (tx, rx) = mpsc::sync_channel(1024);
         let (ready_tx, ready_rx) = mpsc::channel::<Result<String>>();
@@ -549,8 +564,8 @@ mod native {
             let mut watched = None;
             let stream = (|| -> Result<(cpal::Stream, String)> {
                 let host = cpal::default_host();
-                let device = input_device(&host, &device_name)?;
-                let name = device.name().ok();
+                let device = input_device(&host, &wanted)?;
+                let name = name_of(&device);
                 if follow_default {
                     watched = name.clone();
                 }
@@ -563,13 +578,16 @@ mod native {
                 let overflow = failure.clone();
                 let make = |tx: mpsc::SyncSender<Chunk>| Converter {
                     channels: config.channels.max(1) as usize,
-                    resampler: Resampler::new(config.sample_rate.0, SAMPLE_RATE),
+                    resampler: Resampler::new(config.sample_rate, SAMPLE_RATE),
                     gain,
                     mono: Vec::new(),
                     tx,
                     events: Some(overflow.clone()),
                 };
-                let on_error = move |error: cpal::StreamError| {
+                let on_error = move |error: cpal::Error| {
+                    if !ends_stream(error.kind()) {
+                        return;
+                    }
                     let _ = failure.try_send(NativeEvent::Failed(format!(
                         "microphone stream failed: {error}"
                     )));
@@ -578,7 +596,7 @@ mod native {
                     cpal::SampleFormat::F32 => {
                         let mut convert = make(tx.clone());
                         device.build_input_stream(
-                            &config,
+                            config,
                             move |data: &[f32], _: &cpal::InputCallbackInfo| convert.push(data),
                             on_error,
                             None,
@@ -588,7 +606,7 @@ mod native {
                         let mut convert = make(tx.clone());
                         let mut scratch = Vec::new();
                         device.build_input_stream(
-                            &config,
+                            config,
                             move |data: &[i16], _: &cpal::InputCallbackInfo| {
                                 scratch.clear();
                                 scratch.extend(data.iter().map(|&s| s as f32 / 32768.0));
@@ -602,7 +620,7 @@ mod native {
                         let mut convert = make(tx.clone());
                         let mut scratch = Vec::new();
                         device.build_input_stream(
-                            &config,
+                            config,
                             move |data: &[i32], _: &cpal::InputCallbackInfo| {
                                 scratch.clear();
                                 scratch.extend(
@@ -618,7 +636,7 @@ mod native {
                         let mut convert = make(tx.clone());
                         let mut scratch = Vec::new();
                         device.build_input_stream(
-                            &config,
+                            config,
                             move |data: &[u16], _: &cpal::InputCallbackInfo| {
                                 scratch.clear();
                                 scratch.extend(data.iter().map(|&s| (s as f32 - 32768.0) / 32768.0));

@@ -414,8 +414,12 @@ fn svg(ws: &Workspace, file: &str) -> Result<ToolOutput> {
 }
 
 fn rasterize_svg(bytes: &[u8]) -> Result<Vec<u8>> {
-    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default())
-        .context("SVG is not valid or cannot be parsed")?;
+    let tree = usvg::Tree::from_data(
+        bytes,
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .context("SVG is not valid or cannot be parsed")?;
     let size = tree.size();
     let longest = size.width().max(size.height());
     ensure!(

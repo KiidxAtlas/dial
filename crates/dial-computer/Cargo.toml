@@ -24,6 +24,7 @@ futures-util = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "time", "macros", "sync", "net"] }
 pipewire = { workspace = true, optional = true }
 ashpd = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
 atspi = { workspace = true, optional = true }
 reis = { workspace = true, optional = true }
 x11rb = { workspace = true, optional = true }
@@ -63,7 +64,7 @@ default = ["desktop"]
 # Native desktop capture, accessibility and input. Browser automation is independent.
 desktop = [
     "dep:futures-util", "dep:tokio",
-    "dep:xcap", "dep:ashpd", "dep:atspi", "dep:reis", "dep:x11rb", "dep:xkeysym", "dep:zbus",
+    "dep:xcap", "dep:ashpd", "dep:url", "dep:atspi", "dep:reis", "dep:x11rb", "dep:xkeysym", "dep:zbus",
     "dep:block2", "dep:objc2", "dep:objc2-app-kit",
     "dep:objc2-application-services", "dep:objc2-core-foundation", "dep:objc2-core-graphics",
     "dep:objc2-foundation", "dep:windows", "dep:enigo", "dep:uiautomation",

@@ -5,7 +5,7 @@ use std::{
 
 use ashpd::desktop::{
     PersistMode, Session,
-    remote_desktop::{DeviceType, RemoteDesktop},
+    remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions},
 };
 use futures_util::StreamExt;
 use reis::{
@@ -49,7 +49,7 @@ struct EiDevice {
     layout: Option<KeyboardLayout>,
 }
 
-type RemoteDesktopSession = Session<'static, RemoteDesktop<'static>>;
+type RemoteDesktopSession = Session<RemoteDesktop>;
 
 struct PortalSession {
     runtime: &'static tokio::runtime::Runtime,
@@ -243,32 +243,34 @@ impl Libei {
             let portal = cancellable(RemoteDesktop::new()).await?.map_err(|err| {
                 DesktopError::permission_denied(format!("RemoteDesktop portal unavailable: {err}"))
             })?;
-            let session = cancellable(portal.create_session()).await?.map_err(|err| {
-                DesktopError::permission_denied(format!("RemoteDesktop CreateSession: {err}"))
-            })?;
+            let session = cancellable(portal.create_session(Default::default()))
+                .await?
+                .map_err(|err| {
+                    DesktopError::permission_denied(format!("RemoteDesktop CreateSession: {err}"))
+                })?;
             let fd = cancellable(async {
                 portal
                     .select_devices(
                         &session,
-                        DeviceType::Keyboard | DeviceType::Pointer,
-                        None,
-                        PersistMode::DoNot,
+                        SelectDevicesOptions::default()
+                            .set_devices(DeviceType::KEYBOARD | DeviceType::POINTER)
+                            .set_persist_mode(PersistMode::DoNot),
                     )
                     .await
                     .map_err(|err| format!("RemoteDesktop SelectDevices: {err}"))?;
                 let response = portal
-                    .start(&session, None)
+                    .start(&session, None, Default::default())
                     .await
                     .map_err(|err| format!("RemoteDesktop Start: {err}"))?
                     .response()
                     .map_err(|err| format!("RemoteDesktop permission: {err}"))?;
                 let devices = response.devices();
                 let targets = DiscoveryTargets {
-                    pointer: devices.contains(DeviceType::Pointer),
-                    keyboard: devices.contains(DeviceType::Keyboard),
+                    pointer: devices.contains(DeviceType::POINTER),
+                    keyboard: devices.contains(DeviceType::KEYBOARD),
                 };
                 portal
-                    .connect_to_eis(&session)
+                    .connect_to_eis(&session, Default::default())
                     .await
                     .map(|fd| (fd, targets))
                     .map_err(|err| format!("RemoteDesktop ConnectToEIS: {err}"))
@@ -363,13 +365,13 @@ impl Libei {
     fn handle_event(&mut self, event: EiEvent) -> CoreResult<()> {
         match event {
             EiEvent::SeatAdded(event) => {
-                event.seat.bind_capabilities(&[
-                    DeviceCapability::PointerAbsolute,
-                    DeviceCapability::Pointer,
-                    DeviceCapability::Button,
-                    DeviceCapability::Scroll,
-                    DeviceCapability::Keyboard,
-                ]);
+                event.seat.bind_capabilities(
+                    DeviceCapability::PointerAbsolute
+                        | DeviceCapability::Pointer
+                        | DeviceCapability::Button
+                        | DeviceCapability::Scroll
+                        | DeviceCapability::Keyboard,
+                );
             }
             EiEvent::DeviceAdded(event) => {
                 let layout = event.device.keymap().and_then(read_keymap);
@@ -432,7 +434,7 @@ impl Libei {
                 self.disconnected = true;
                 return Err(DesktopError::input_failed(format!(
                     "libei disconnected: {}",
-                    event.explanation
+                    event.explanation.as_deref().unwrap_or("no reason given")
                 )));
             }
             _ => {}

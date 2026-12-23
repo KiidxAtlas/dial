@@ -37,6 +37,20 @@ fn portable_helpers_work_without_node_or_python_and_keep_partial_batch_receipts(
 }
 
 #[test]
+fn a_throwing_microtask_does_not_strand_the_jobs_queued_after_it() {
+    let frames = drive(&[
+        json!({"id":1,"code":"var ran = []; queueMicrotask(() => { throw new Error('boom'); }); queueMicrotask(() => ran.push('later')); await null; ran.length"}),
+        json!({"id":2,"code":"ran.join()"}),
+    ]);
+    let last = &frames.last().unwrap()["result"];
+    assert_eq!(last["error"], Value::Null, "{frames:?}");
+    assert!(
+        last["value"].as_str().unwrap().contains("later"),
+        "{frames:?}"
+    );
+}
+
+#[test]
 fn embedded_checks_forward_compact_read_receipts() {
     let source = json!({"path":"source.txt","sha256":"a".repeat(64)});
     let mut receipt = source.clone();

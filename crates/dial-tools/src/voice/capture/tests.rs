@@ -22,6 +22,22 @@ fn native_monitor_handles_terminal_events_without_audio_callbacks() {
 
 #[cfg(all(feature = "voice", any(target_os = "macos", windows)))]
 #[test]
+fn only_errors_that_stop_the_audio_end_a_capture() {
+    use cpal::ErrorKind;
+    for (kind, ends) in [
+        (ErrorKind::Xrun, false),
+        (ErrorKind::DeviceChanged, false),
+        (ErrorKind::RealtimeDenied, false),
+        (ErrorKind::DeviceNotAvailable, true),
+        (ErrorKind::StreamInvalidated, true),
+        (ErrorKind::BackendError, true),
+    ] {
+        assert_eq!(native::ends_stream(kind), ends, "{kind:?}");
+    }
+}
+
+#[cfg(all(feature = "voice", any(target_os = "macos", windows)))]
+#[test]
 fn dropping_capture_wakes_the_native_monitor_even_with_callbacks_alive() {
     let (tx, rx) = mpsc::sync_channel(1);
     let _callback = tx.clone();

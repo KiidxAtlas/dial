@@ -64,6 +64,8 @@ pub(super) fn document(markdown: &str) -> String {
                 Tag::Emphasis => out.push_str("<em>"),
                 Tag::Strong => out.push_str("<strong>"),
                 Tag::Strikethrough => out.push_str("<del>"),
+                Tag::Superscript => out.push_str("<sup>"),
+                Tag::Subscript => out.push_str("<sub>"),
                 Tag::Link { dest_url, .. } => {
                     out.push_str("<a href=\"");
                     escape(&mut out, &dest_url);
@@ -99,6 +101,8 @@ pub(super) fn document(markdown: &str) -> String {
                 TagEnd::Emphasis => out.push_str("</em>"),
                 TagEnd::Strong => out.push_str("</strong>"),
                 TagEnd::Strikethrough => out.push_str("</del>"),
+                TagEnd::Superscript => out.push_str("</sup>"),
+                TagEnd::Subscript => out.push_str("</sub>"),
                 TagEnd::Link => out.push_str("</a>"),
                 TagEnd::DefinitionList => out.push_str("</dl>"),
                 TagEnd::DefinitionListTitle => out.push_str("</dt>"),

@@ -9,7 +9,7 @@ use std::{
 
 use ashpd::desktop::{
     PersistMode, Session,
-    screencast::{CursorMode, Screencast, SourceType},
+    screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
 };
 use image::RgbaImage;
 use pipewire as pw;
@@ -30,7 +30,7 @@ struct ScreenCast {
     fd: OwnedFd,
     position: Option<(i32, i32)>,
     size: Option<(i32, i32)>,
-    session: Session<'static, Screencast<'static>>,
+    session: Session<Screencast>,
 }
 
 struct CapturedFrame {
@@ -55,7 +55,7 @@ async fn open_screencast() -> CoreResult<ScreenCast> {
     .await?;
     let session = portal_request(async {
         portal
-            .create_session()
+            .create_session(Default::default())
             .await
             .map_err(|err| format!("ScreenCast CreateSession: {err}"))
     })
@@ -65,16 +65,17 @@ async fn open_screencast() -> CoreResult<ScreenCast> {
         portal
             .select_sources(
                 &session,
-                CursorMode::Embedded,
-                SourceType::Monitor.into(),
-                true,
-                restore_token.as_deref(),
-                PersistMode::ExplicitlyRevoked,
+                SelectSourcesOptions::default()
+                    .set_cursor_mode(CursorMode::EMBEDDED)
+                    .set_sources(SourceType::MONITOR)
+                    .set_multiple(true)
+                    .set_restore_token(restore_token.as_deref())
+                    .set_persist_mode(PersistMode::ExplicitlyRevoked),
             )
             .await
             .map_err(|err| format!("ScreenCast SelectSources: {err}"))?;
         let response = portal
-            .start(&session, None)
+            .start(&session, None, Default::default())
             .await
             .map_err(|err| format!("ScreenCast Start: {err}"))?
             .response()
@@ -88,7 +89,7 @@ async fn open_screencast() -> CoreResult<ScreenCast> {
         let position = stream.position();
         let size = stream.size();
         let fd = portal
-            .open_pipe_wire_remote(&session)
+            .open_pipe_wire_remote(&session, Default::default())
             .await
             .map_err(|err| format!("ScreenCast OpenPipeWireRemote: {err}"))?;
         Ok((node, fd, position, size))

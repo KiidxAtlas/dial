@@ -904,6 +904,8 @@ impl<'a> Renderer<'a> {
             Tag::DefinitionList
             | Tag::DefinitionListTitle
             | Tag::DefinitionListDefinition
+            | Tag::Superscript
+            | Tag::Subscript
             | Tag::MetadataBlock(_) => {}
         }
     }
@@ -1006,6 +1008,8 @@ impl<'a> Renderer<'a> {
             TagEnd::DefinitionList
             | TagEnd::DefinitionListTitle
             | TagEnd::DefinitionListDefinition
+            | TagEnd::Superscript
+            | TagEnd::Subscript
             | TagEnd::MetadataBlock(_) => {}
         }
     }

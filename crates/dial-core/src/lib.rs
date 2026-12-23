@@ -43,8 +43,13 @@ pub fn exit_quietly_on_closed_stdout() {
 pub fn install_tls_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        #[expect(
+            deprecated,
+            reason = "rustls steers users to aws-lc-rs for post-quantum key exchange, but that needs a C build on every release target"
+        )]
+        let provider = rustls::crypto::ring::default_provider();
         // Err means another provider was installed first, which is equally usable.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = provider.install_default();
     });
 }
 

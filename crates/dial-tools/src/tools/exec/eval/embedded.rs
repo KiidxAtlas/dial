@@ -156,12 +156,10 @@ fn install<'js>(ctx: &Ctx<'js>, frames: &Shared) -> rquickjs::Result<()> {
 
     globals.set(
         "__dial_run_jobs",
-        Function::new(
-            ctx.clone(),
-            |ctx: Ctx<'js>| {
-                while ctx.execute_pending_job() {}
-            },
-        )?,
+        Function::new(ctx.clone(), |ctx: Ctx<'js>| {
+            // A job that throws ends one drain; the rest of the queue must still run.
+            while ctx.drain_jobs().is_err() {}
+        })?,
     )?;
 
     globals.set(

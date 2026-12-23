@@ -164,9 +164,7 @@ fn run_bounded(
 }
 
 fn hub_client() -> Result<reqwest::blocking::Client, String> {
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    }
+    dial_core::install_tls_provider();
     reqwest::blocking::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())

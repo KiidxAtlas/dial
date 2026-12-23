@@ -6,7 +6,7 @@ use webview2_com::{
     CapturePreviewCompletedHandler,
     Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
 };
-use windows::Win32::{
+use webview2_windows::Win32::{
     Foundation::E_OUTOFMEMORY,
     System::Com::IStream,
     UI::Shell::{IStream_Read, IStream_Reset, IStream_Size, SHCreateMemStream},

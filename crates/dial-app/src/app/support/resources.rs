@@ -187,7 +187,7 @@ pub(in crate::app) struct ResourceEvents {
 /// Watch the same inputs that `settings_fingerprint` and `resources_fingerprint` hash. Returns `None`
 /// only when the platform watcher cannot start; partial coverage still signals and keeps TTL polling.
 pub(in crate::app) fn resource_events(layout: &Layout) -> Option<ResourceEvents> {
-    use notify::{RecursiveMode, Watcher};
+    use notify::{PathOp, Watcher};
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -212,10 +212,10 @@ pub(in crate::app) fn resource_events(layout: &Layout) -> Option<ResourceEvents>
     );
     // Register every path in one batch: on macOS each separate `watch` call stops and restarts the
     // FSEvents stream, which made opening a shell take about a second.
-    let mut batch = watcher.paths_mut();
+    let mut batch = Vec::with_capacity(paths.len());
     for (path, is_dir) in paths {
-        let (target, mode) = if is_dir && path.is_dir() {
-            (path, RecursiveMode::Recursive)
+        let (target, recursive) = if is_dir && path.is_dir() {
+            (path, true)
         } else {
             // Missing directories are seen through their parent; their contents stay on the TTL fallback.
             complete &= !is_dir;
@@ -223,14 +223,23 @@ pub(in crate::app) fn resource_events(layout: &Layout) -> Option<ResourceEvents>
                 complete = false;
                 continue;
             };
-            (parent.to_path_buf(), RecursiveMode::NonRecursive)
+            (parent.to_path_buf(), false)
         };
-        if !target.is_dir() || batch.add(&target, mode).is_err() {
+        if !target.is_dir() {
             complete = false;
+        } else if recursive {
+            batch.push(PathOp::watch_recursive(target));
+        } else {
+            batch.push(PathOp::watch_non_recursive(target));
         }
     }
-    if batch.commit().is_err() {
+    // A batch stops at the first path it cannot watch; carry on with the rest.
+    while let Err(error) = watcher.update_paths(batch) {
         complete = false;
+        if error.origin.is_none() {
+            break;
+        }
+        batch = error.remaining;
     }
     Some(ResourceEvents {
         dirty,
