@@ -34,6 +34,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Computer scripts accept `desktop.wait`.
 - macOS: listing displays for computer use no longer risks crashing Dial. External monitors are now
   named by number, such as "Display 2", instead of by model.
+- Security: the private Python runtime uses `transformers` 5.25.0, which fixes GHSA-p9cj-vqc4-6qf6.
 
 - Background jobs: in the terminal, Dial Desktop and interactive RPC clients, a job or worker that finishes after the turn has ended now continues the task by itself, instead of waiting for your next message. At most eight automatic turns follow each prompt, and stopping a turn turns them off. The effect on task outcomes is unmeasured. [Results after the turn ends](docs/background-services.md#results-after-the-turn-ends)
 - Background jobs: resuming a session names jobs that were lost when Dial exited, and `persist` jobs report their result once when they finish. Explicitly backgrounded, interactive and `bg start` jobs, moved eval cells and foreground commands with `expected_exit_codes` or `output` are now also reported when they look stuck; servers are not. A stalled worker is reported to the agent. [Stuck jobs](docs/background-services.md#stuck-jobs)

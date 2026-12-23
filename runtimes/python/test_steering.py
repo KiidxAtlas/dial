@@ -366,7 +366,7 @@ class VisionMetalHooks(unittest.TestCase):
     def test_real_vision_server_thread_and_status_endpoint_confirm_use(self):
         import asyncio
 
-        import httpx
+        import httpx2 as httpx
         from fastapi import FastAPI
         from mlx_vlm.server import generation
         from PIL import Image
