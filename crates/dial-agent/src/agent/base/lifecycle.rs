@@ -573,6 +573,7 @@ impl<'a> Agent<'a> {
             session_cost: None,
             pending_plan: None,
             model_override: None,
+            pending_model_switch: None,
             plan_model_prior: None,
             latest_plan: None,
             callback_question_results: Vec::new(),

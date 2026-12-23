@@ -196,13 +196,26 @@ impl Agent<'_> {
     }
 
     /// Makes `selection` the session-only model for later turns. The config on disk is untouched.
-    /// Refused while a turn holds the backend.
+    /// When a turn is running, queues the switch for the next request boundary.
     pub fn switch_model(
         &mut self,
         selection: &ModelSelection,
         effort: Option<ReasoningEffort>,
     ) -> Result<()> {
+        // If a turn is in progress, queue the switch for the next request boundary.
+        if self.backend.is_none() {
+            self.pending_model_switch = Some((selection.clone(), effort));
+            return Ok(());
+        }
         self.switch_model_with_preparation(selection, effort, false, false, None)
+    }
+
+    /// Applies any pending model switch at the next request boundary.
+    pub(in crate::agent) fn apply_pending_model_switch(&mut self) -> Result<()> {
+        if let Some((selection, effort)) = self.pending_model_switch.take() {
+            self.switch_model_with_preparation(&selection, effort, false, false, None)?;
+        }
+        Ok(())
     }
 
     pub fn switch_model_with_preparation(

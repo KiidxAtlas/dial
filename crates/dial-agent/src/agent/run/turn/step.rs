@@ -125,6 +125,8 @@ impl Agent<'_> {
         schemas: &mut Vec<Value>,
         ui: &mut dyn Ui,
     ) -> Result<Tick<TurnReport>> {
+        // Apply any pending model switch at the request boundary.
+        self.apply_pending_model_switch()?;
         let mut context = StepContext {
             turn,
             backend,
