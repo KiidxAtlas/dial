@@ -115,7 +115,14 @@ pub(in crate::agent) fn result_key(call: &ToolCall, output: &ToolOutput) -> u64 
     let Some(data) = &output.data else { return key };
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     key.hash(&mut hash);
-    data.hash(&mut hash);
+    // Each run gets a new `execution_id`; it names the run, not what was observed.
+    match data.as_object() {
+        Some(fields) => fields
+            .iter()
+            .filter(|(name, _)| *name != "execution_id")
+            .for_each(|field| field.hash(&mut hash)),
+        None => data.hash(&mut hash),
+    }
     hash.finish()
 }
 

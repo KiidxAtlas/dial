@@ -62,6 +62,21 @@ fn repeated_successful_shell_checks_escalate_even_when_timeout_and_artifact_chan
 }
 
 #[test]
+fn a_new_execution_id_is_not_a_new_shell_observation() {
+    let mut guard = InvestigationGuard::default();
+    let check = call("bash", json!({"command":"cat version.txt"}));
+    let mut observe = |id: &str, exit_code: i32| {
+        let mut output =
+            ToolOutput::structured(json!({"execution_id":id, "process":{"exit_code":exit_code}}));
+        output.text = "0.3.31".into();
+        guard.observe_output(&check, &output).is_some()
+    };
+    assert!(!observe("run:1", 0));
+    assert!(observe("run:2", 0));
+    assert!(!observe("run:3", 1), "other fields still count");
+}
+
+#[test]
 fn shell_checks_allow_new_results_different_commands_and_verification_after_edits() {
     let mut guard = InvestigationGuard::default();
     let check = call("bash", json!({"command":"cat version.txt"}));
