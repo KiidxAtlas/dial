@@ -3381,6 +3381,28 @@
         },
         {
           "type": "object",
+          "description": "The per-model settings rows of one model. Each row has a kind (number, choice, toggle, switch, text, list or arguments), its options or range, whether it is optional, and, when it cannot take effect now, unsupported (the reason) and needs (the path of the row to change first). An arguments row takes named values: set its path plus a dot and the name.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "get_model_settings"},
+            "params": {"type": "object", "properties": {"provider": {"type": "string", "minLength": 1}, "model_id": {"type": "string", "minLength": 1}}, "additionalProperties": false, "required": ["provider", "model_id"]}
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Save or reset one per-model setting. Settings that depend on it may change with it, so read the rows again afterwards. Lists are comma-separated. Reload the running session separately with apply_settings.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "set_model_setting"},
+            "params": {"type": "object", "properties": {"provider": {"type": "string", "minLength": 1}, "model_id": {"type": "string", "minLength": 1}, "path": {"type": "string", "minLength": 1}, "value": {"type": ["string", "null"]}, "scope": {"enum": ["global", "project"], "default": "global"}}, "additionalProperties": false, "required": ["provider", "model_id", "path", "value"]}
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Save related settings atomically in one layer. Values are not echoed. Reload the running session separately with apply_settings.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},

@@ -52,7 +52,7 @@ pub(crate) mod restore;
 mod runtime;
 use runtime::{bridge, core, drive, notices, panel, replay};
 mod support;
-pub(crate) use selection::main_thinking_changes;
+pub(crate) use selection::{main_thinking_changes, model_settings_profile};
 pub(crate) use support::git;
 use support::{clipboard, discovery, display, learning, resources, selection};
 mod shell;

@@ -2,6 +2,7 @@ import { appearancePreference } from '../src/appearancePrefs.ts';
 import { previewPiperVoices } from './piper-voices.ts';
 import { changePreviewCompanionChats } from './companion-chats.ts';
 import pkg from '../package.json' with { type: 'json' };
+import modelSettings from './model-settings.json' with { type: 'json' };
 const { version } = pkg;
 
 // Browser UI preview (`npm run preview:ui`): the real app with a stand-in for the Tauri backend,
@@ -700,6 +701,25 @@ export async function startPreview() {
           const role = globalSettings.get('model_roles.image');
           return role ? { ok: true, role, model: role.model, api: 'images', options: {} }
             : { ok: false, error: 'No image model assigned.', role: null, options: {} };
+        }
+        // Rows captured from the engine's get_model_settings; only the rules the popup shows are imitated.
+        if (args.method === 'get_model_settings' || args.method === 'set_model_setting') {
+          const { provider, model_id, path, value } = args.params;
+          const key = `preview.model_settings.${provider}/${model_id}`;
+          const saved = globalSettings.get(key) ?? {};
+          const rows = (modelSettings[provider] ?? modelSettings.anthropic).map(row => ({ ...row, value: saved[row.path] ?? row.value }));
+          if (args.method === 'get_model_settings') {
+            const at = name => rows.find(row => row.path === name)?.value;
+            return { profile: 'preview', settings: rows.map(row => {
+              const met = row.needs === 'thinking' ? at('thinking') === 'false' : ![null, undefined, 'false', 'none'].includes(at(row.needs));
+              return row.needs && met ? { ...row, unsupported: null, needs: null } : row;
+            }) };
+          }
+          const row = rows.find(row => row.path === path);
+          if (row?.range && value !== null && !(Number(value) >= row.range.min && Number(value) <= row.range.max))
+            throw new Error(`Enter ${row.range.min} to ${row.range.max}`);
+          globalSettings.set(key, { ...saved, [path]: value });
+          return { saved: true };
         }
         if (args.method === 'list_models' && args.params?.inventory && !params.has('legacy-inventory')) {
           const role = args.params.purpose;

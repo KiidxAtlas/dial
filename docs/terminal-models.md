@@ -73,6 +73,11 @@ chat template reads (for example `enable_thinking`) gets its own row: flags togg
 cycle through those values, and other options take typed text. **All template arguments** still edits the whole table as TOML.
 MLX models also get **MLX server** rows: a draft model for speculative decoding (←/→ cycles installed models that share the
 tokenizer; Enter types any other), draft tokens, and KV-cache bits, group size and start offset, picked from their valid values.
+In Dial Desktop, the settings button beside a model in the model picker edits these same rows for that model
+without switching to it. Every row there is an input, switch or menu; template arguments are added as a name and a value.
+Settings that depend on each other change together: turning Claude thinking on sets a budget and clears temperature and top-p,
+and clearing the draft model or KV-cache bits clears the rows that need them. OpenRouter models also get provider routing and
+price limits, Gemini models get explicit caching, and **Model support** declares what an endpoint accepts.
 Ollama models get a **Keep alive** row. Those request controls are never sent to cloud providers. Startup options of externally
 managed servers belong to those servers, not this page.
 

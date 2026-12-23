@@ -780,7 +780,7 @@ fn unqualified(model: &str) -> Option<BundledModel> {
 /// `None` when they may be sent. A recorded fact decides for any vendor. Without one, sampling is
 /// allowed, except for Anthropic models: newer ones reject it and discovery can precede their
 /// record, so they need a positive fact.
-pub(in crate::llm) fn sampling_withheld_by(model: &str) -> Option<&'static str> {
+pub fn sampling_withheld_by(model: &str) -> Option<&'static str> {
     let claude = crate::llm::identity::Identity::new(model).anthropic_catalog_id();
     let (record, vendor) = match &claude {
         Some(id) => (bundled_model("anthropic", id), "anthropic"),

@@ -95,6 +95,8 @@ export const RPC_METHODS = {
   "get_settings": { capability: "settings", effect: "read_only" },
   "get_default_thinking": { capability: "settings", effect: "read_only" },
   "set_default_thinking": { capability: "settings", effect: "mutating" },
+  "get_model_settings": { capability: "settings", effect: "read_only" },
+  "set_model_setting": { capability: "settings", effect: "mutating" },
   "set_setting": { capability: "settings", effect: "mutating" },
   "set_settings": { capability: "settings", effect: "mutating" },
   "reset_setting": { capability: "settings", effect: "mutating" },

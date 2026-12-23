@@ -54,8 +54,12 @@ enum Kind {
     /// Options found at runtime (template literals, installed draft models); always optional text.
     Found(Vec<String>),
     Toggle,
+    /// Always on or off; there is no default to follow.
+    Switch,
     /// Plain text: typed without quotes and saved as a string.
     Text,
+    /// Names typed with commas between them and saved as an array.
+    List,
     Toml,
 }
 
@@ -118,6 +122,8 @@ const fn int(min: f64, max: f64, step: f64, start: f64) -> Kind {
 /// The `chat_template_kwargs` table every template row writes into.
 const TEMPLATE_KWARGS: &str = "local_sampling.chat_template_kwargs";
 const DRAFT_MODEL: &str = "local_runtime.draft_model";
+/// On/off row for the optional `gemini_cache` table.
+const GEMINI_CACHE: &str = "gemini_cache";
 
 static FIELDS: &[Field] = &[
     field(
@@ -130,7 +136,7 @@ static FIELDS: &[Field] = &[
             1024.0,
             crate::llm::model_config::DEFAULT_CONTEXT_WINDOW as f64,
         ),
-        "This model's history/compaction cap, limited by model/server capacity. Reset follows shared defaults. Press d to change the local/cloud defaults for future model selections; this does not resize an external server.",
+        "This model's history/compaction cap, limited by model/server capacity. Reset follows shared defaults. Local and cloud context defaults apply to future model selections; this does not resize an external server.",
     ),
     field(
         "temperature",
@@ -199,8 +205,8 @@ static FIELDS: &[Field] = &[
         "tools",
         "Tool allow-list",
         "Agent behavior",
-        Kind::Toml,
-        "Limit which tools this model sees, e.g. [\"read\", \"grep\", \"edit\"]. Blank offers the normal set.",
+        Kind::List,
+        "Limit which tools this model sees, e.g. read, grep, edit. Blank offers the normal set.",
     ),
     field(
         "tool_dialect",
@@ -344,6 +350,228 @@ static FIELDS: &[Field] = &[
         "How long Ollama keeps the model in memory after a request; -1 keeps it loaded. Default is Ollama's own.",
     ),
     field(
+        "openrouter_routing.sort",
+        "Prefer providers by",
+        "OpenRouter",
+        choice(&["price", "latency", "throughput"], true),
+        "What OpenRouter should put first when it picks a provider. Default balances them.",
+    ),
+    field(
+        "openrouter_routing.order",
+        "Try providers in order",
+        "OpenRouter",
+        Kind::List,
+        "Provider names to try first, in this order, e.g. anthropic, amazon-bedrock.",
+    ),
+    field(
+        "openrouter_routing.only",
+        "Only use providers",
+        "OpenRouter",
+        Kind::List,
+        "Never route to a provider outside this list.",
+    ),
+    field(
+        "openrouter_routing.ignore",
+        "Never use providers",
+        "OpenRouter",
+        Kind::List,
+        "Providers OpenRouter must skip.",
+    ),
+    field(
+        "openrouter_routing.allow_fallbacks",
+        "Allow fallback providers",
+        "OpenRouter",
+        Kind::Toggle,
+        "Off fails the request instead of moving to another provider.",
+    ),
+    field(
+        "openrouter_routing.require_parameters",
+        "Require full support",
+        "OpenRouter",
+        Kind::Toggle,
+        "On uses only providers that support every parameter in the request.",
+    ),
+    field(
+        "openrouter_routing.data_collection",
+        "Data collection",
+        "OpenRouter",
+        choice(&["allow", "deny"], true),
+        "Deny skips providers that may store or train on your data.",
+    ),
+    field(
+        "openrouter_routing.zdr",
+        "Zero data retention",
+        "OpenRouter",
+        Kind::Toggle,
+        "On uses only endpoints with a zero data retention policy.",
+    ),
+    field(
+        "openrouter_routing.max_price.prompt",
+        "Max input price",
+        "OpenRouter",
+        float(0.0, 1000.0, 0.5, 5.0),
+        "Highest price to pay, in USD per million input tokens.",
+    ),
+    field(
+        "openrouter_routing.max_price.completion",
+        "Max output price",
+        "OpenRouter",
+        float(0.0, 1000.0, 0.5, 15.0),
+        "Highest price to pay, in USD per million output tokens.",
+    ),
+    field(
+        "openrouter_routing.max_price.request",
+        "Max price per request",
+        "OpenRouter",
+        float(0.0, 100.0, 0.01, 0.05),
+        "Highest fixed fee to pay per request, in USD.",
+    ),
+    field(
+        "openrouter_routing.max_price.image",
+        "Max price per image",
+        "OpenRouter",
+        float(0.0, 100.0, 0.01, 0.05),
+        "Highest price to pay per image, in USD.",
+    ),
+    field(
+        GEMINI_CACHE,
+        "Explicit caching",
+        "Gemini caching",
+        Kind::Switch,
+        "Store long prompts with Google for reuse. Google bills for the storage; ordinary automatic caching works without this.",
+    ),
+    field(
+        "gemini_cache.ttl_secs",
+        "Keep cache for (seconds)",
+        "Gemini caching",
+        int(30.0, 3600.0, 30.0, 300.0),
+        "How long Google stores, and bills for, each cached prompt.",
+    ),
+    field(
+        "gemini_cache.min_tokens",
+        "Smallest prompt to cache",
+        "Gemini caching",
+        int(2048.0, 1_048_576.0, 1024.0, 4096.0),
+        "Prompts shorter than this many tokens are not cached.",
+    ),
+    field(
+        "gemini_cache.max_entries",
+        "Cached prompts at once",
+        "Gemini caching",
+        int(1.0, 32.0, 1.0, 4.0),
+        "The most cached prompts to keep.",
+    ),
+    field(
+        "gemini_cache.max_prefix_bytes",
+        "Largest cached prompt (bytes)",
+        "Gemini caching",
+        int(1024.0, 4_194_304.0, 65_536.0, 1_048_576.0),
+        "Prompts larger than this are not cached.",
+    ),
+    field(
+        "capabilities.temperature",
+        "Accepts temperature",
+        "Model support",
+        Kind::Switch,
+        "Turn on only if this model's API accepts a temperature.",
+    ),
+    field(
+        "capabilities.top_p",
+        "Accepts top-p",
+        "Model support",
+        Kind::Switch,
+        "Turn on only if this model's API accepts top-p.",
+    ),
+    field(
+        "capabilities.seed",
+        "Accepts a seed",
+        "Model support",
+        Kind::Switch,
+        "Turn on only if this model's API accepts a seed.",
+    ),
+    field(
+        "capabilities.tools",
+        "Can call tools",
+        "Model support",
+        Kind::Toggle,
+        "Off stops Dial from offering tools to this model.",
+    ),
+    field(
+        "capabilities.parallel_tool_calls",
+        "Parallel tool calls",
+        "Model support",
+        Kind::Toggle,
+        "Whether the model may call several tools in one reply.",
+    ),
+    field(
+        "capabilities.strict_tools",
+        "Strict tool arguments",
+        "Model support",
+        Kind::Switch,
+        "Ask the API to enforce tool argument schemas. Only for endpoints that support it.",
+    ),
+    field(
+        "capabilities.vision",
+        "Reads images",
+        "Model support",
+        Kind::Toggle,
+        "Default uses what Dial knows about this model.",
+    ),
+    field(
+        "capabilities.audio",
+        "Reads audio",
+        "Model support",
+        Kind::Toggle,
+        "Default uses what Dial knows about this model.",
+    ),
+    field(
+        "capabilities.video",
+        "Reads video",
+        "Model support",
+        Kind::Toggle,
+        "Default uses what Dial knows about this model.",
+    ),
+    field(
+        "capabilities.reasoning",
+        "Thinking controls",
+        "Model support",
+        choice(
+            &[
+                "none",
+                "openai-effort",
+                "openai-responses",
+                "anthropic-budget",
+                "anthropic-adaptive",
+                "gemini-budget",
+                "gemini-level",
+                "ollama-think",
+            ],
+            false,
+        ),
+        "How this model's API controls thinking. Changing it clears this model's thinking settings.",
+    ),
+    field(
+        "capabilities.reasoning_efforts",
+        "Effort levels it accepts",
+        "Model support",
+        Kind::List,
+        "Only the levels this exact model documents.",
+    ),
+    field(
+        "capabilities.prompt_cache",
+        "Supports prompt caching",
+        "Model support",
+        Kind::Switch,
+        "Turn on only if this endpoint documents prompt cache controls.",
+    ),
+    field(
+        "capabilities.output_limit",
+        "Output limit field",
+        "Model support",
+        choice(&["max-tokens", "max-completion-tokens"], false),
+        "The request field this endpoint reads the output limit from.",
+    ),
+    field(
         "capabilities",
         "Declared capabilities",
         "Advanced",
@@ -352,8 +580,32 @@ static FIELDS: &[Field] = &[
     ),
 ];
 
-fn shown(field: &Field, profile: &ModelProfile) -> bool {
+fn shown(field: &Field, profile: &ModelProfile, gguf: bool) -> bool {
     let mlx = profile.provider == "mlx";
+    // llama.cpp has one penalty window and no KV group size or delayed quantization.
+    if gguf
+        && matches!(
+            field.path.as_ref(),
+            "local_sampling.presence_context_size"
+                | "local_sampling.frequency_context_size"
+                | "local_runtime.kv_group_size"
+                | "local_runtime.quantized_kv_start"
+        )
+    {
+        return false;
+    }
+    let provider = profile.provider.as_str();
+    let local = is_local_provider(provider);
+    match field.path.as_ref() {
+        "capabilities.seed" => return local,
+        "capabilities.prompt_cache" => {
+            return !local && !matches!(provider, "anthropic" | "gemini" | "chatgpt");
+        }
+        "capabilities.output_limit" => {
+            return !matches!(provider, "anthropic" | "gemini" | "ollama" | "chatgpt");
+        }
+        _ => {}
+    }
     match field.section {
         "Local tools" => profile.supports_tool_dialect(),
         "Local sampling" | "Repetition" => {
@@ -370,7 +622,13 @@ fn shown(field: &Field, profile: &ModelProfile) -> bool {
         }
         "Chat template" | "Local runtime" => mlx,
         "Ollama" => profile.provider == "ollama",
-        "Caching" => !mlx && profile.provider != "lm-studio",
+        "OpenRouter" => profile.provider == "openrouter",
+        "Gemini caching" => profile.provider == "gemini",
+        // These protocols reject explicit cache controls at request time.
+        "Caching" => !matches!(
+            profile.provider.as_str(),
+            "mlx" | "lm-studio" | "ollama" | "gemini"
+        ),
         "Reasoning" => !mlx || profile.capabilities.reasoning != ReasoningApi::None,
         _ => true,
     }
@@ -399,9 +657,40 @@ fn template_row(option: TemplateOption) -> Field {
     }
 }
 
+/// One row of the page as data, for frontends that draw their own editor.
+pub struct SettingsRow {
+    pub path: String,
+    pub label: String,
+    pub section: &'static str,
+    pub help: String,
+    /// `number`, `choice`, `toggle` (on, off or default), `switch` (on or off), `text`, `list`
+    /// (comma-separated names) or `arguments` (adds a named value under `path`).
+    pub kind: &'static str,
+    /// The choices that can be saved now; for `text` and `list` they are only suggestions.
+    pub options: Vec<String>,
+    /// Whether the row can follow a default instead of holding a value.
+    pub optional: bool,
+    pub range: Option<NumberRange>,
+    /// The override as `edit` accepts it; `None` follows the default.
+    pub value: Option<String>,
+    pub unsupported: Option<&'static str>,
+    /// The row to change first, when `unsupported` only waits for another setting.
+    pub needs: Option<&'static str>,
+}
+
+#[derive(Clone, Copy)]
+pub struct NumberRange {
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+    pub int: bool,
+}
+
 pub struct ModelSettingsOverlay {
     pub name: String,
     profile: ModelProfile,
+    /// Served by llama.cpp rather than the MLX server.
+    gguf: bool,
     /// Resolved by the application without this profile's edit pin; never saved into the profile.
     inherited_edit_mode: Option<String>,
     fields: Vec<Field>,
@@ -424,14 +713,17 @@ pub struct ModelSettingsOverlay {
 
 impl ModelSettingsOverlay {
     pub fn new(name: String, profile: ModelProfile) -> Self {
+        let gguf = profile.provider == "mlx"
+            && crate::llm::local_format::serves_with_llama_cpp(&profile.model);
         let fields = FIELDS
             .iter()
-            .filter(|f| shown(f, &profile))
+            .filter(|f| shown(f, &profile, gguf))
             .cloned()
             .collect();
         Self {
             name,
             profile,
+            gguf,
             inherited_edit_mode: None,
             fields,
             cursor: 0,
@@ -506,6 +798,144 @@ impl ModelSettingsOverlay {
             .splice(at..at, options.into_iter().map(template_row));
     }
 
+    /// The rows this page shows for its model. Raw TOML never appears: declared capabilities have
+    /// their own rows, and template arguments are listed one by one.
+    pub fn rows(&self) -> Vec<SettingsRow> {
+        let mut rows = Vec::new();
+        for field in self.fields.iter().filter(|f| f.path != "capabilities") {
+            if field.path == TEMPLATE_KWARGS {
+                rows.extend(self.extra_template_rows());
+            }
+            rows.push(self.row(field));
+        }
+        rows
+    }
+
+    fn row(&self, field: &Field) -> SettingsRow {
+        let kind = match field.kind {
+            Kind::Number { .. } => "number",
+            Kind::Toggle => "toggle",
+            Kind::Switch => "switch",
+            Kind::Choice { .. } => "choice",
+            // A value outside the found options can still be typed.
+            Kind::Found(_) | Kind::Text => "text",
+            Kind::List => "list",
+            Kind::Toml => "arguments",
+        };
+        let optional = !matches!(
+            field.kind,
+            Kind::Switch
+                | Kind::Choice {
+                    optional: false,
+                    ..
+                }
+        );
+        let value = (kind != "arguments" && (!optional || self.is_override(field)))
+            .then(|| self.value(&field.path))
+            .flatten();
+        let blocked = self.blocked(field);
+        SettingsRow {
+            path: field.path.to_string(),
+            label: field.label.to_string(),
+            section: field.section,
+            help: field.help.to_string(),
+            kind,
+            options: self.choices(field),
+            optional,
+            range: match field.kind {
+                Kind::Number {
+                    min,
+                    max,
+                    step,
+                    int,
+                    ..
+                } => Some(NumberRange {
+                    min,
+                    max,
+                    step,
+                    int,
+                }),
+                _ => None,
+            },
+            value: value.as_ref().map(plain),
+            unsupported: blocked.map(|(reason, _)| reason),
+            needs: blocked.and_then(|(_, needs)| needs),
+        }
+    }
+
+    /// Saved template arguments that the model's template did not reveal a row for.
+    fn extra_template_rows(&self) -> Vec<SettingsRow> {
+        let saved = self.value(TEMPLATE_KWARGS);
+        saved
+            .iter()
+            .filter_map(toml::Value::as_table)
+            .flatten()
+            .filter_map(|(name, value)| {
+                let path = format!("{TEMPLATE_KWARGS}.{name}");
+                (!self.fields.iter().any(|f| f.path == path)).then(|| SettingsRow {
+                    path,
+                    label: name.clone(),
+                    section: "Chat template",
+                    help: "A template argument you added. Reset removes it.".into(),
+                    kind: "text",
+                    options: Vec::new(),
+                    optional: true,
+                    range: None,
+                    value: Some(plain(value)),
+                    unsupported: None,
+                    needs: None,
+                })
+            })
+            .collect()
+    }
+
+    /// The validated profile with the row at `path` set from `text`; blank text resets it.
+    pub fn edit(&self, path: &str, text: &str) -> anyhow::Result<ModelProfile> {
+        let Some(field) = self
+            .fields
+            .iter()
+            .find(|field| field.path == path && !matches!(field.kind, Kind::Toml))
+        else {
+            let name = path
+                .strip_prefix(TEMPLATE_KWARGS)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .filter(|_| self.fields.iter().any(|f| f.path == TEMPLATE_KWARGS))
+                .ok_or_else(|| anyhow::anyhow!("{path} is not a setting of this model"))?;
+            anyhow::ensure!(
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+                "Use letters, numbers, - and _ in an argument name"
+            );
+            return self.profile_with(path, template_argument(text));
+        };
+        if !text.trim().is_empty()
+            && let Some((reason, _)) = self.blocked(field)
+        {
+            anyhow::bail!("{reason}");
+        }
+        if let Kind::Number { min, max, int, .. } = field.kind
+            && let Ok(number) = text.trim().parse::<f64>()
+        {
+            anyhow::ensure!(
+                (min..=max).contains(&number),
+                "Enter {} to {}",
+                number_text(min, int),
+                number_text(max, int)
+            );
+        }
+        let quoted = matches!(
+            field.kind,
+            Kind::Text | Kind::Found(_) | Kind::Choice { bare: false, .. }
+        );
+        if quoted && !text.trim().is_empty() {
+            self.profile_with(path, Some(toml::Value::String(text.trim().to_owned())))
+        } else {
+            self.candidate(path, text)
+        }
+    }
+
     fn table(&self) -> toml::Table {
         toml::Value::try_from(&self.profile)
             .expect("serializable model profile")
@@ -515,7 +945,11 @@ impl ModelSettingsOverlay {
     }
 
     fn value(&self, path: &str) -> Option<toml::Value> {
-        crate::config::schema::get(&self.table(), path).cloned()
+        let value = crate::config::schema::get(&self.table(), path).cloned();
+        if path == GEMINI_CACHE {
+            return Some(toml::Value::Boolean(value.is_some()));
+        }
+        value
     }
 
     fn is_override(&self, field: &Field) -> bool {
@@ -524,54 +958,149 @@ impl ModelSettingsOverlay {
             "cache_retention" => self
                 .value(&field.path)
                 .is_some_and(|v| v.as_str() != Some("auto")),
+            path if path == GEMINI_CACHE || path.starts_with("capabilities.") => {
+                self.value(path).is_some_and(|v| {
+                    !matches!(v.as_bool(), Some(false))
+                        && !matches!(v.as_str(), Some("none" | "max-tokens"))
+                        && v.as_array().is_none_or(|items| !items.is_empty())
+                })
+            }
             path => self.value(path).is_some(),
         }
     }
 
     fn unsupported(&self, field: &Field) -> Option<&'static str> {
-        let c = &self.profile.capabilities;
-        match field.path.as_ref() {
-            "temperature" if !c.temperature => Some(
-                "Not declared as supported for this model. Declare it under Advanced → capabilities.",
-            ),
-            "top_p" if !c.top_p => Some(
-                "Not declared as supported for this model. Declare it under Advanced → capabilities.",
-            ),
-            "reasoning_effort" if c.reasoning_efforts.is_empty() => Some(
-                "No reasoning efforts are declared for this model. Declare them under Advanced → capabilities.",
-            ),
-            "thinking" | "thinking_budget" if c.reasoning == ReasoningApi::None => Some(
-                "This model has no declared reasoning API. Declare one under Advanced → capabilities.",
-            ),
-            "prompt_cache" | "cache_retention" if !c.prompt_cache => {
-                Some("Prompt caching is not declared supported for this model.")
-            }
-            "local_sampling.seed" if !c.seed => Some(
-                "Ignored unless the seed capability is declared under Advanced → capabilities.",
-            ),
-            _ => None,
-        }
+        self.blocked(field).map(|(reason, _)| reason)
     }
 
-    fn choices(&self, field: &Field) -> Vec<String> {
-        match &field.kind {
-            Kind::Choice { options, .. } => {
-                if field.path == "reasoning_effort"
-                    && !self.profile.capabilities.reasoning_efforts.is_empty()
-                {
-                    self.profile
-                        .capabilities
-                        .reasoning_efforts
-                        .iter()
-                        .map(|e| e.as_str().to_owned())
-                        .collect()
-                } else {
-                    options.iter().map(|s| (*s).to_owned()).collect()
-                }
-            }
-            Kind::Found(options) => options.clone(),
-            _ => Vec::new(),
+    /// Why the row cannot take effect now, and the row to change first when that would help.
+    fn blocked(&self, field: &Field) -> Option<(&'static str, Option<&'static str>)> {
+        let profile = &self.profile;
+        let c = &profile.capabilities;
+        let provider = profile.provider.as_str();
+        let runtime = profile.local_runtime.as_ref();
+        let claude_thinks = matches!(
+            c.reasoning,
+            ReasoningApi::AnthropicBudget | ReasoningApi::AnthropicAdaptive
+        ) && profile.thinking != Some(false);
+        let path = field.path.as_ref();
+        if provider == "chatgpt"
+            && matches!(
+                path,
+                "temperature" | "top_p" | "max_tokens" | "cache_retention"
+            )
+        {
+            return Some(("ChatGPT plans do not allow changing this.", None));
         }
+        let blocked = match path {
+            "temperature" if !c.temperature => (
+                "Not declared as supported. If its API accepts temperature, turn that on under Model support.",
+                Some("capabilities.temperature"),
+            ),
+            "top_p" if !c.top_p => (
+                "Not declared as supported. If its API accepts top-p, turn that on under Model support.",
+                Some("capabilities.top_p"),
+            ),
+            "temperature" | "top_p" if claude_thinks => (
+                "Claude does not use this while thinking. Turn Thinking off first.",
+                Some("thinking"),
+            ),
+            "reasoning_effort" | "thinking" | "thinking_budget"
+                if c.reasoning == ReasoningApi::None =>
+            {
+                (
+                    "Dial does not know how this model controls thinking. Choose its thinking controls under Model support.",
+                    Some("capabilities.reasoning"),
+                )
+            }
+            "reasoning_effort" if c.reasoning == ReasoningApi::GeminiBudget => (
+                "This model uses a thinking budget instead of effort levels.",
+                None,
+            ),
+            "reasoning_effort" if c.reasoning_efforts.is_empty() => (
+                "Add the effort levels this model accepts under Model support.",
+                Some("capabilities.reasoning_efforts"),
+            ),
+            "thinking" if self.choices(field).is_empty() => (
+                "This model always thinks. Use Reasoning effort to control how much.",
+                None,
+            ),
+            "thinking_budget"
+                if !matches!(
+                    c.reasoning,
+                    ReasoningApi::AnthropicBudget | ReasoningApi::GeminiBudget
+                ) =>
+            {
+                ("This model does not take a thinking budget.", None)
+            }
+            // These two cache by default and can only be switched off.
+            "prompt_cache" if !c.prompt_cache && !matches!(provider, "anthropic" | "openai") => (
+                "Prompt caching is not declared as supported for this model.",
+                Some("capabilities.prompt_cache"),
+            ),
+            "cache_retention" if !c.prompt_cache && provider != "anthropic" => (
+                "Prompt caching is not declared as supported for this model.",
+                Some("capabilities.prompt_cache"),
+            ),
+            "local_sampling.seed" if !c.seed => (
+                "Ignored until you turn on Accepts a seed under Model support.",
+                Some("capabilities.seed"),
+            ),
+            "local_runtime.num_draft_tokens" if runtime.is_none_or(|r| r.draft_model.is_none()) => {
+                ("Choose a draft model first.", Some(DRAFT_MODEL))
+            }
+            "local_runtime.kv_group_size" | "local_runtime.quantized_kv_start"
+                if runtime.is_none_or(|r| r.kv_bits.is_none()) =>
+            {
+                ("Choose KV cache bits first.", Some("local_runtime.kv_bits"))
+            }
+            path if path.starts_with("gemini_cache.") && profile.gemini_cache.is_none() => {
+                ("Turn on Explicit caching first.", Some(GEMINI_CACHE))
+            }
+            _ => return None,
+        };
+        Some(blocked)
+    }
+
+    /// The choices that would save now. Free-form rows return suggestions instead.
+    fn choices(&self, field: &Field) -> Vec<String> {
+        let (options, bare): (&[&str], bool) = match &field.kind {
+            Kind::Toggle | Kind::Switch => (&["true", "false"], true),
+            Kind::Choice { options, bare, .. } => (options, *bare),
+            Kind::Found(options) => return options.clone(),
+            Kind::List => {
+                let known: &[&str] = match field.path.as_ref() {
+                    "tools" => ModelProfile::suggested_tools(),
+                    "capabilities.reasoning_efforts" => EFFORTS,
+                    _ => &[],
+                };
+                return known.iter().map(|s| (*s).to_owned()).collect();
+            }
+            Kind::Number { .. } | Kind::Text | Kind::Toml => return Vec::new(),
+        };
+        let current = self.value(&field.path).as_ref().map(plain);
+        options
+            .iter()
+            .filter(|option| {
+                if current.as_deref() == Some(**option) {
+                    return true;
+                }
+                if field.path == "capabilities.reasoning" {
+                    return reasoning_api_fits(&self.profile.provider, option);
+                }
+                // llama.cpp has only these two quantized cache types.
+                if self.gguf && field.path == "local_runtime.kv_bits" {
+                    return matches!(**option, "4" | "8");
+                }
+                let value = if bare {
+                    (**option).to_owned()
+                } else {
+                    format!("\"{option}\"")
+                };
+                self.candidate(&field.path, &value).is_ok()
+            })
+            .map(|option| (*option).to_owned())
+            .collect()
     }
 
     fn show_value(value: &toml::Value) -> String {
@@ -683,6 +1212,20 @@ impl ModelSettingsOverlay {
         if text.trim().is_empty() {
             return self.profile_with(field, None);
         }
+        let list = self
+            .fields
+            .iter()
+            .any(|f| f.path == field && matches!(f.kind, Kind::List));
+        if list && !text.trim_start().starts_with('[') {
+            let mut names: Vec<toml::Value> = Vec::new();
+            for name in text.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                if !names.iter().any(|n| n.as_str() == Some(name)) {
+                    names.push(name.into());
+                }
+            }
+            anyhow::ensure!(!names.is_empty(), "Enter at least one name");
+            return self.profile_with(field, Some(toml::Value::Array(names)));
+        }
         let parsed: toml::Table = format!("value = {text}").parse().map_err(|_| {
             anyhow::anyhow!(
                 "Not a valid value: numbers and true/false are bare, text needs \"quotes\""
@@ -703,6 +1246,13 @@ impl ModelSettingsOverlay {
         value: Option<toml::Value>,
     ) -> anyhow::Result<ModelProfile> {
         let mut table = self.table();
+        let value = match value {
+            Some(toml::Value::Boolean(on)) if field == GEMINI_CACHE => {
+                on.then(|| toml::Value::Table(toml::Table::new()))
+            }
+            value => value,
+        };
+        let set = value.is_some();
         match value {
             Some(value) => {
                 crate::config::schema::set(&mut table, field, value);
@@ -711,9 +1261,10 @@ impl ModelSettingsOverlay {
                 crate::config::schema::unset(&mut table, field);
             }
         }
-        let profile: ModelProfile = toml::Value::Table(table)
+        let mut profile: ModelProfile = toml::Value::Table(table)
             .try_into()
             .map_err(|e: toml::de::Error| anyhow::anyhow!("{}", e.message()))?;
+        settle_dependents(&mut profile, field, set);
         profile.validate()?;
         Ok(profile)
     }
@@ -907,14 +1458,8 @@ impl ModelSettingsOverlay {
         let field = self.fields[self.cursor].clone();
         let current = self.value(&field.path);
         let literal = match field.kind {
-            Kind::Toggle => {
-                let options = [None, Some(true), Some(false)];
-                let at = options
-                    .iter()
-                    .position(|o| *o == current.as_ref().and_then(toml::Value::as_bool))
-                    .unwrap_or(0) as i64;
-                options[(at + direction).rem_euclid(3) as usize].map(|b| b.to_string())
-            }
+            Kind::Toggle => self.cycle(&field, current.as_ref(), true, true, direction),
+            Kind::Switch => self.cycle(&field, current.as_ref(), false, true, direction),
             Kind::Choice { optional, bare, .. } => {
                 self.cycle(&field, current.as_ref(), optional, bare, direction)
             }
@@ -929,7 +1474,7 @@ impl ModelSettingsOverlay {
                 None => number_text(start, int),
                 Some(v) => number_text((v + step * direction as f64).clamp(min, max), int),
             }),
-            Kind::Toml | Kind::Text => return OverlayEvent::None,
+            Kind::Toml | Kind::Text | Kind::List => return OverlayEvent::None,
         };
         self.apply(&literal.unwrap_or_default())
     }
@@ -945,7 +1490,8 @@ impl ModelSettingsOverlay {
         direction: i64,
     ) -> Option<String> {
         let list = self.choices(field);
-        let lead = i64::from(optional);
+        // With nothing to pick, only the default slot is left.
+        let lead = i64::from(optional || list.is_empty());
         let at = current
             .map(|value| match value {
                 toml::Value::String(text) => text.clone(),
@@ -969,10 +1515,7 @@ impl ModelSettingsOverlay {
         let shown = match self.fields[self.cursor].kind {
             Kind::Number { .. } | Kind::Toml => value.map(|v| v.to_string()),
             // Text rows, and found options where a value outside the list can still be typed.
-            Kind::Text | Kind::Found(_) => value.map(|v| match v {
-                toml::Value::String(text) => text,
-                other => other.to_string(),
-            }),
+            Kind::Text | Kind::Found(_) | Kind::List => value.as_ref().map(plain),
             _ => return self.step(1),
         };
         let mut editor = Editor::default();
@@ -1115,7 +1658,7 @@ impl ModelSettingsOverlay {
             ),
             _ => "default".to_owned(),
         };
-        let adjustable = !matches!(field.kind, Kind::Toml | Kind::Text);
+        let adjustable = !matches!(field.kind, Kind::Toml | Kind::Text | Kind::List);
         vec![setting_value(
             theme,
             shown,
@@ -1132,7 +1675,11 @@ impl ModelSettingsOverlay {
         }
         let theme = ctx.theme;
         let dim = theme.fg(Tok::Muted);
-        let customs = self.fields.iter().filter(|f| self.is_override(f)).count();
+        let customs = self
+            .fields
+            .iter() // Model support rows describe the model; they are not the user's overrides.
+            .filter(|f| f.section != "Model support" && self.is_override(f))
+            .count();
         let mut out: Vec<Line<'static>> = Vec::new();
         out.push(Line::from(fit(
             vec![
@@ -1251,6 +1798,8 @@ impl ModelSettingsOverlay {
                 ),
                 Kind::Toggle => "Choose: on · off · default".to_owned(),
                 Kind::Text => "Type a value; blank resets to default".to_owned(),
+                Kind::Switch => "Choose: on · off".to_owned(),
+                Kind::List => "Type names separated by commas; blank resets to default".to_owned(),
                 Kind::Toml => "Edit a TOML value; blank resets to default".to_owned(),
             };
             let footer = match self.unsupported(field) {
@@ -1295,6 +1844,116 @@ impl ModelSettingsOverlay {
         out
     }
 }
+/// Settings that only make sense together change together, so one edit never leaves another
+/// impossible to save. Only values the edit itself contradicts or requires are touched.
+fn settle_dependents(profile: &mut ModelProfile, field: &str, set: bool) {
+    let anthropic = matches!(
+        profile.capabilities.reasoning,
+        ReasoningApi::AnthropicBudget | ReasoningApi::AnthropicAdaptive
+    );
+    let budgeted = profile.capabilities.reasoning == ReasoningApi::AnthropicBudget;
+    match field {
+        "capabilities.reasoning" => {
+            profile.thinking = None;
+            profile.thinking_budget = None;
+            profile.reasoning_effort = None;
+        }
+        "capabilities.reasoning_efforts" => {
+            let efforts = &profile.capabilities.reasoning_efforts;
+            profile.reasoning_effort = profile.reasoning_effort.filter(|e| efforts.contains(e));
+        }
+        "capabilities.temperature" if !profile.capabilities.temperature => {
+            profile.temperature = None;
+        }
+        "capabilities.top_p" if !profile.capabilities.top_p => profile.top_p = None,
+        "capabilities.prompt_cache" if !profile.capabilities.prompt_cache => {
+            profile.prompt_cache = profile.prompt_cache.filter(|on| !on);
+            profile.cache_retention = Default::default();
+        }
+        "reasoning_effort" if set && !anthropic => profile.thinking = None,
+        "thinking" => match profile.thinking {
+            Some(true) => {
+                if budgeted && profile.thinking_budget.is_none() {
+                    profile.thinking_budget = crate::llm::profiles::default_thinking_budget(
+                        profile.max_tokens.filter(|n| *n > 0).unwrap_or(8192),
+                    );
+                }
+                if anthropic {
+                    profile.temperature = None;
+                    profile.top_p = None;
+                }
+            }
+            Some(false) => {
+                profile.thinking_budget = None;
+                if !anthropic {
+                    profile.reasoning_effort = None;
+                }
+            }
+            None if anthropic => profile.thinking_budget = None,
+            None => {}
+        },
+        // Claude reads a budget only while thinking is explicitly on.
+        "thinking_budget" if budgeted => {
+            profile.thinking = set.then_some(true);
+            if set {
+                profile.temperature = None;
+                profile.top_p = None;
+            }
+        }
+        "thinking_budget" if set => profile.thinking = None,
+        DRAFT_MODEL if !set => {
+            if let Some(runtime) = &mut profile.local_runtime {
+                runtime.num_draft_tokens = None;
+            }
+        }
+        "local_runtime.kv_bits" if !set => {
+            if let Some(runtime) = &mut profile.local_runtime {
+                runtime.kv_group_size = None;
+                runtime.quantized_kv_start = None;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether requests to `provider` can carry the thinking controls named `api`.
+fn reasoning_api_fits(provider: &str, api: &str) -> bool {
+    let prefix = match provider {
+        "anthropic" => "anthropic-",
+        "gemini" => "gemini-",
+        "ollama" => "ollama-",
+        "openai" | "chatgpt" | "openrouter" | "mlx" | "lm-studio" | "llama-cpp" => "openai-",
+        _ => return true,
+    };
+    api == "none" || api.starts_with(prefix)
+}
+
+/// A template argument as typed: true, false and numbers keep their type, the rest is text.
+fn template_argument(text: &str) -> Option<toml::Value> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(if let Ok(flag) = text.parse::<bool>() {
+        flag.into()
+    } else if let Ok(number) = text.parse::<i64>() {
+        number.into()
+    } else if let Some(number) = text.parse::<f64>().ok().filter(|n| n.is_finite()) {
+        number.into()
+    } else {
+        text.into()
+    })
+}
+
+/// A saved value as its row takes it back: bare text, and lists joined with commas.
+fn plain(value: &toml::Value) -> String {
+    match value {
+        toml::Value::String(text) => text.clone(),
+        toml::Value::Array(items) => items.iter().map(plain).collect::<Vec<_>>().join(", "),
+        other => other.to_string(),
+    }
+}
+
 /// Providers that serve models from this machine or the LAN. Hosted providers never get suggestions.
 fn is_local_provider(provider: &str) -> bool {
     matches!(provider, "mlx" | "lm-studio" | "ollama" | "llama-cpp")

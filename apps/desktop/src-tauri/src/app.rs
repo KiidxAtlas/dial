@@ -2477,6 +2477,8 @@ const ENGINE_CALLS: &[(&str, u64)] = &[
     ("get_settings", 20),
     ("get_default_thinking", 20),
     ("set_default_thinking", 20),
+    ("get_model_settings", 20),
+    ("set_model_setting", 20),
     ("set_setting", 20),
     ("reset_setting", 20),
     ("extension_action", 180),

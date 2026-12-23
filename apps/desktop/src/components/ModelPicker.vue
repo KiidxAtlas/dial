@@ -14,6 +14,7 @@ import { lastRequestLabel, selectedRoute, type RequestObservation } from '../set
 import { pickerReadinessLabel } from "../roleInventory";
 import { normalizeArrowKey } from "../macKeys";
 import Icon from "./Icon.vue";
+import ModelSettings from "./ModelSettings.vue";
 import ModesMenu from "./ModesMenu.vue";
 import PiperVoiceSetup from "./PiperVoiceSetup.vue";
 import SettingRow from "./SettingRow.vue";
@@ -78,6 +79,10 @@ watch(
   ([, state, running]) => !props.role && state === "live" && !running && void loadModes(),
   { immediate: true },
 );
+
+const tuning = ref<ModelOption | null>(null);
+const canTune = computed(() => !props.role && !props.widget && props.snap?.connection.state === "live");
+watch([() => props.snap?.workspace.root, () => props.snap?.sessionId], () => { tuning.value = null; });
 
 async function inspectModel(row: ModelOption) {
   if (!props.snap) return;
@@ -550,6 +555,16 @@ watch([query, filter, () => ui.modelPickerSort], () => {
                 <Icon v-if="isCurrent(m)" class="tick" name="check" :size="14" />
               </button>
               <button
+                v-if="canTune"
+                type="button"
+                class="fav-btn tune-btn"
+                :aria-label="`Settings for ${m.label}`"
+                title="Model settings"
+                @click.stop="tuning = m"
+              >
+                <Icon name="gear" :size="13" />
+              </button>
+              <button
                 v-if="canFavorite"
                 type="button"
                 class="fav-btn"
@@ -633,6 +648,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
         </div>
         </template>
       </dialog>
+    <ModelSettings v-if="tuning && snap" :snap="snap" :provider="tuning.provider" :model-id="tuning.modelId" :label="tuning.label" @close="tuning = null" />
   </div>
 </template>
 
@@ -962,6 +978,9 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   opacity: 1;
 }
 @media (hover: none) { .fav-btn { opacity: 0.5; } }
+/* Unlike the favorite star, settings stays visible so it can be found without hovering. */
+.fav-btn.tune-btn { opacity: 0.7; }
+.model-line:hover .tune-btn, .model-line:has(.row.active) .tune-btn, .fav-btn.tune-btn:focus-visible { opacity: 1; }
 .fav-btn:hover {
   background: var(--hover);
   color: var(--text);

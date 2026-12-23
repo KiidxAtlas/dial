@@ -10,6 +10,7 @@ pub(super) use super::{
 pub(in crate::rpc) mod auth;
 pub(in crate::rpc) mod diagnostics;
 pub(in crate::rpc) mod maintenance;
+pub(in crate::rpc) mod model_settings;
 pub(in crate::rpc) mod models;
 pub(crate) mod permissions;
 pub(in crate::rpc) mod provider_admin;

@@ -338,6 +338,11 @@ pub fn request_tiers_for(
 }
 
 impl ModelProfile {
+    /// Tool names to suggest for the `tools` allow-list; it accepts other known tools too.
+    pub fn suggested_tools() -> &'static [&'static str] {
+        crate::config::tools::BUILTIN
+    }
+
     /// Request-only profile for a selected model without a declared profile. It keeps the sampling
     /// fields the unprofiled request already sends, so the only change on the wire is the tiers.
     pub fn minimal(provider: &str, model: &str) -> Self {

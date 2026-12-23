@@ -4,7 +4,7 @@
 
 mod bundled;
 pub(crate) use bundled::providers_for_url;
-pub(in crate::llm) use bundled::sampling_withheld_by;
+pub use bundled::sampling_withheld_by;
 pub use bundled::{
     BuiltinProvider, ModelFact, ThinkingMode, builtin_provider, bundled_model, bundled_models,
     documented_thinking_levels, key_providers, known_context_window, model_capabilities,

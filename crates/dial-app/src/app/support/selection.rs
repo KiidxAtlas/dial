@@ -433,12 +433,14 @@ pub(in crate::app) fn model_settings_inherited_edit_mode(
     Ok(mode.as_str().expect("edit mode is a string").to_owned())
 }
 
-pub(in crate::app) fn model_settings_profile(
+/// The profile a model's settings page edits, and its name. A model without a saved profile starts
+/// with no overrides, so saving one row never pins another.
+pub(crate) fn model_settings_profile(
     config: &Config,
 ) -> (String, crate::llm::profiles::ModelProfile) {
-    use crate::llm::profiles::{ModelCapabilities, ModelProfile};
+    use crate::llm::profiles::{ModelCapabilities, ModelProfile, ReasoningApi};
     let selection = config.selection();
-    let profile = reasoning_profile(config).ok().flatten().unwrap_or_else(|| {
+    let mut profile = reasoning_profile(config).ok().flatten().unwrap_or_else(|| {
         config
             .model_profiles
             .values()
@@ -456,6 +458,32 @@ pub(in crate::app) fn model_settings_profile(
                 ..Default::default()
             })
     });
+    let saved = config
+        .model_profiles
+        .values()
+        .any(|p| p.provider == selection.provider && p.model == selection.model);
+    // An unprofiled ChatGPT request already runs its account profile, so that one is kept as is.
+    if !saved
+        && (selection.provider != crate::llm::chatgpt::PROVIDER || profile.validate().is_err())
+    {
+        // Catalog controls describe what the model accepts; their "on" is not the user's choice.
+        profile.thinking = None;
+        profile.thinking_budget = None;
+        profile.reasoning_effort = None;
+        // Hosted effort-based models can reject sampling without a catalog fact saying so; they
+        // need an explicit declaration. Claude takes temperature or top-p, not both.
+        let local = crate::llm::catalog::is_local_provider(&selection.provider)
+            || config.endpoint.is_some() && config.local_main_model();
+        let hosted_effort = !local
+            && matches!(
+                profile.capabilities.reasoning,
+                ReasoningApi::OpenaiEffort | ReasoningApi::OpenaiResponses
+            );
+        let sampling =
+            !hosted_effort && crate::llm::catalog::sampling_withheld_by(&selection.model).is_none();
+        profile.capabilities.temperature = sampling;
+        profile.capabilities.top_p = sampling && selection.provider != "anthropic";
+    }
     let existing = config
         .model_profile
         .clone()

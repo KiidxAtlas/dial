@@ -23,7 +23,7 @@ mod actor;
 mod admin;
 pub(crate) use admin::permissions;
 pub use admin::provider_admin::{run as run_provider_admin, run_text_generation};
-use admin::{auth, diagnostics, maintenance, models, settings, shared_settings};
+use admin::{auth, diagnostics, maintenance, model_settings, models, settings, shared_settings};
 mod features;
 pub(crate) use features::rule_author;
 use features::{checks, collaboration, knowledge, peers, research, skills, training, workflows};
@@ -588,6 +588,7 @@ impl Admin {
             "list_models"
             | "image_settings"
             | "settings_schema"
+            | "get_model_settings"
             | "get_settings"
             | "get_default_thinking"
             | "list_checks"
@@ -778,6 +779,8 @@ impl Admin {
                 Ok(result)
             }
             "settings_schema" => Ok(settings::schema()),
+            "get_model_settings" => model_settings::get(&self.saved_config()?, params),
+            "set_model_setting" => model_settings::set(&layout, &self.overlay, params),
             "get_settings" => settings::get(&layout, params),
             "get_default_thinking" => settings::default_thinking(&layout, params, false),
             "set_default_thinking" => settings::default_thinking(&layout, params, true),
@@ -2566,6 +2569,7 @@ fn run_control(
                 | "set_role_model"
                 | "delete_local_model"
                 | "set_default_thinking"
+                | "set_model_setting"
                 | "set_setting"
                 | "set_settings"
                 | "reset_setting"

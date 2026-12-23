@@ -757,6 +757,34 @@ fn lmstudio_settings_default_to_sampling_and_seed_capabilities() {
 }
 
 #[test]
+fn unsaved_model_settings_start_valid_without_overrides() {
+    for (provider, model, temperature, top_p) in [
+        ("anthropic", "claude-sonnet-4-5", true, false),
+        ("anthropic", "claude-opus-4-6", true, false),
+        ("openai", "gpt-5", false, false),
+        ("gemini", "gemini-2.5-pro", true, true),
+        ("gemini", "gemini-3-pro-preview", true, true),
+        ("lm-studio", "qwen/test", true, true),
+    ] {
+        let config = Config {
+            provider: Some(provider.into()),
+            model: model.into(),
+            ..Config::default()
+        };
+        let (_, mut profile) = model_settings_profile(&config);
+        assert_eq!(profile.thinking, None, "{model}");
+        assert_eq!(profile.reasoning_effort, None, "{model}");
+        assert_eq!(profile.capabilities.temperature, temperature, "{model}");
+        assert_eq!(profile.capabilities.top_p, top_p, "{model}");
+        profile.context_window = Some(65_536);
+        profile.max_tokens = Some(8_192);
+        profile
+            .validate()
+            .unwrap_or_else(|error| panic!("{model}: {error}"));
+    }
+}
+
+#[test]
 fn chatgpt_reasoning_controls_create_and_persist_an_exact_model_profile() {
     use crate::llm::{chatgpt, profiles::ReasoningEffort};
     let project = tempfile::tempdir().unwrap();

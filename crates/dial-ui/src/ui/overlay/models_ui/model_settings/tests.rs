@@ -1022,3 +1022,118 @@ fn released_keys_never_act_and_remapped_keys_drive_the_editor() {
         "the remapped cancel press discards the editor"
     );
 }
+
+#[test]
+fn every_choice_offered_to_other_frontends_saves_and_raw_toml_is_never_needed() {
+    use crate::llm::profiles::{ReasoningApi, ReasoningEffort};
+    let efforts = vec![
+        ReasoningEffort::Minimal,
+        ReasoningEffort::Low,
+        ReasoningEffort::High,
+    ];
+    for (provider, reasoning) in [
+        ("anthropic", ReasoningApi::AnthropicBudget),
+        ("anthropic", ReasoningApi::AnthropicAdaptive),
+        ("openai", ReasoningApi::OpenaiEffort),
+        ("openrouter", ReasoningApi::OpenaiEffort),
+        ("gemini", ReasoningApi::GeminiBudget),
+        ("gemini", ReasoningApi::GeminiLevel),
+        ("ollama", ReasoningApi::None),
+        ("lm-studio", ReasoningApi::None),
+        ("mlx", ReasoningApi::None),
+    ] {
+        let mut profile = mlx();
+        profile.provider = provider.into();
+        profile.capabilities.reasoning = reasoning;
+        if reasoning != ReasoningApi::None {
+            profile.capabilities.reasoning_efforts = efforts.clone();
+        }
+        let overlay = ModelSettingsOverlay::new("model".into(), profile);
+        for row in overlay.rows() {
+            assert_ne!(row.kind, "toml", "{provider} {}", row.path);
+            assert_ne!(row.path, "capabilities");
+            if row.unsupported.is_some() {
+                if let Some(needs) = row.needs {
+                    assert!(
+                        overlay.fields.iter().any(|f| f.path == needs),
+                        "{provider} {} points at the missing row {needs}",
+                        row.path
+                    );
+                }
+                continue;
+            }
+            for option in &row.options {
+                overlay.edit(&row.path, option).unwrap_or_else(|error| {
+                    panic!("{provider} {reasoning:?} {} = {option}: {error}", row.path)
+                });
+            }
+            if let Some(range) = row.range {
+                for value in [range.min, range.max] {
+                    let text = number_text(value, range.int);
+                    overlay.edit(&row.path, &text).unwrap_or_else(|error| {
+                        panic!("{provider} {reasoning:?} {} = {text}: {error}", row.path)
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dependent_settings_change_together_and_explain_what_they_wait_for() {
+    use crate::llm::profiles::ReasoningApi;
+    let mut profile = mlx();
+    profile.provider = "anthropic".into();
+    profile.capabilities.reasoning = ReasoningApi::AnthropicBudget;
+    let edit = |profile: &ModelProfile, path: &str, text: &str| {
+        ModelSettingsOverlay::new("m".into(), profile.clone())
+            .edit(path, text)
+            .unwrap_or_else(|error| panic!("{path} = {text}: {error}"))
+    };
+    let on = edit(&profile, "thinking", "true");
+    assert_eq!(on.thinking_budget, Some(4096));
+    let off = edit(&on, "thinking", "false");
+    assert_eq!((off.thinking, off.thinking_budget), (Some(false), None));
+    assert_eq!(edit(&off, "temperature", "0.5").temperature, Some(0.5));
+
+    let mut local = mlx();
+    let waiting = ModelSettingsOverlay::new("m".into(), local.clone());
+    let row = |overlay: &ModelSettingsOverlay, path: &str| {
+        overlay.rows().into_iter().find(|r| r.path == path).unwrap()
+    };
+    assert_eq!(
+        row(&waiting, "local_runtime.num_draft_tokens").needs,
+        Some(DRAFT_MODEL)
+    );
+    assert!(waiting.edit("local_runtime.kv_group_size", "64").is_err());
+    local = edit(&local, "local_runtime.kv_bits", "8");
+    local = edit(&local, "local_runtime.kv_group_size", "64");
+    local = edit(&local, "local_runtime.kv_bits", "");
+    assert!(
+        local
+            .local_runtime
+            .is_none_or(|runtime| runtime.kv_group_size.is_none())
+    );
+}
+
+#[test]
+fn lists_and_template_arguments_take_plain_text() {
+    let overlay = ModelSettingsOverlay::new("m".into(), mlx());
+    let tools = overlay.edit("tools", "read, grep, read").unwrap().tools;
+    assert_eq!(tools, Some(vec!["read".to_owned(), "grep".to_owned()]));
+    let path = format!("{TEMPLATE_KWARGS}.enable_thinking");
+    let profile = overlay.edit(&path, "false").unwrap();
+    let overlay = ModelSettingsOverlay::new("m".into(), profile);
+    let row = overlay.rows().into_iter().find(|r| r.path == path).unwrap();
+    assert_eq!(row.value.as_deref(), Some("false"));
+    assert_eq!(
+        overlay.value(&path),
+        Some(toml::Value::Boolean(false)),
+        "the argument keeps its type"
+    );
+    assert!(
+        overlay
+            .edit(&format!("{TEMPLATE_KWARGS}.a.b"), "1")
+            .is_err()
+    );
+}
