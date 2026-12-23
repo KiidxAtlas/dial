@@ -76,6 +76,8 @@ pub(in crate::agent) enum TurnOrigin {
     Peer,
     /// Resume for an approved application watch, without promoting logs into instructions.
     Monitor,
+    /// Resume the existing task because work it started settled after the turn ended.
+    Work,
     /// A Desktop Companion status update, not a new instruction from the user.
     CompanionNotice,
 }

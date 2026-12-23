@@ -1183,6 +1183,25 @@ fn tracked_goal_and_remote_completion_settle_only_their_own_turns() {
 }
 
 #[test]
+fn an_engine_turn_restored_from_a_snapshot_still_settles() {
+    let mut view = Conversation::new();
+    view.apply(&event(json!({"event":"ready","session_id":"s1","seq":1})));
+    assert!(!view.engine_turn());
+    assert!(view.load_snapshot(&json!({
+        "session_id":"s1","seq":4,"messages":[],"busy":true,"pending_approvals":[],
+        "question":null,"todo":[]
+    })));
+    assert!(view.engine_turn());
+    view.apply(&event(
+        json!({"event":"collaboration_turn","seq":5,"session_id":"s1",
+        "outcome":"completed","result":{"session_id":"s1","outcome":"completed","text":"done"}}),
+    ));
+    assert!(!view.turn_running());
+    view.push_turn("next", 0, RequestId(1));
+    assert!(!view.engine_turn());
+}
+
+#[test]
 fn edit_previews_replace_only_live_argument_drafts() {
     let mut view = Conversation::new();
     view.push_turn("edit", 0, RequestId(1));

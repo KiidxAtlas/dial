@@ -1602,7 +1602,8 @@ fn line_window(line: &str, budget: usize, tail: bool) -> &str {
 /// for the earlier lines above them; otherwise returns the rows and how many source lines follow.
 fn output_rows(t: &Tool, inner: usize, ctx: &TranscriptCtx, tail: bool) -> (Rows, usize) {
     let source = match (&t.progress, t.state) {
-        (Some(progress), ToolState::Running) => progress.as_str(),
+        // Live output says more than a status line, so progress stands in only until there is some.
+        (Some(progress), ToolState::Running) if t.output.is_empty() => progress.as_str(),
         _ if !ctx.tools_expanded => t.presentation.preview.as_deref().unwrap_or(&t.output),
         _ => t.output.as_str(),
     };

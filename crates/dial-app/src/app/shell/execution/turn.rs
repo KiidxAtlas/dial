@@ -60,6 +60,8 @@ enum TurnInput<'a> {
     User(&'a str),
     Peer,
     Monitor,
+    /// Jobs or workers this task started settled after its turn ended.
+    Work,
 }
 
 impl Shell {
@@ -166,6 +168,14 @@ impl Shell {
         self.run_turn_input(app, agent, TurnInput::Monitor)
     }
 
+    pub(in crate::app::shell) fn run_work_turn(
+        &mut self,
+        app: &App,
+        agent: &mut Agent<'_>,
+    ) -> Result<Step> {
+        self.run_turn_input(app, agent, TurnInput::Work)
+    }
+
     fn run_turn_input(
         &mut self,
         app: &App,
@@ -177,6 +187,7 @@ impl Shell {
             TurnInput::User(text) => text,
             TurnInput::Peer => "Continuing the current conversation for peer context",
             TurnInput::Monitor => "Continuing the current task for an approved application watch",
+            TurnInput::Work => "Continuing the current task: background work settled",
         };
         // A joined guest's prompts belong to the host agent: send them there or refuse. The local
         // agent never runs them.
@@ -196,6 +207,7 @@ impl Shell {
             // A new user submission supersedes an older wake even if preflight never reaches Agent::turn.
             agent.cancel_peer_wake();
             agent.cancel_monitor_wake();
+            agent.cancel_work_wake();
             self.loop_mode.turn_started(text);
             platform::interrupt::clear_interrupt();
             app.interrupt.store(false, Ordering::SeqCst);
@@ -215,6 +227,7 @@ impl Shell {
                 ChatRole::Event,
                 match input {
                     TurnInput::Peer => "Woken by a project peer message",
+                    TurnInput::Work => "Woken by settled background work",
                     _ => "Woken by an application watch",
                 },
             );
@@ -234,6 +247,7 @@ impl Shell {
                 if automatic {
                     agent.cancel_peer_wake();
                     agent.cancel_monitor_wake();
+                    agent.cancel_work_wake();
                 } else {
                     self.restore_unsent(text, true);
                 }
@@ -245,6 +259,7 @@ impl Shell {
                 if automatic {
                     agent.cancel_peer_wake();
                     agent.cancel_monitor_wake();
+                    agent.cancel_work_wake();
                 }
                 self.transcript.error(&format!("{error:#}"));
                 if !automatic {
@@ -281,6 +296,7 @@ impl Shell {
             let result = match input {
                 TurnInput::Peer => agent.resume_from_peer(&mut bridge),
                 TurnInput::Monitor => agent.resume_from_monitor(&mut bridge),
+                TurnInput::Work => agent.resume_from_work(&mut bridge),
                 TurnInput::User(_) => agent.turn(text, &mut bridge),
             };
             (result, bridge.failed, bridge.shell.turn_output_tokens)

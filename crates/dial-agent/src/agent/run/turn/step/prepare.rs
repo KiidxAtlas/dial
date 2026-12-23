@@ -177,6 +177,9 @@ impl Agent<'_> {
         }
         turn.todo_recovery.apply(&mut messages);
         self.collect_live_job_failures();
+        self.collect_live_job_stalls();
+        self.settle_job_ledger()?;
+        self.work_notices_taken();
         turn.notices.extend(
             std::mem::take(&mut self.background.notices)
                 .into_iter()

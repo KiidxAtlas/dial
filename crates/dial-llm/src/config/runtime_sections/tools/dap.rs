@@ -21,6 +21,7 @@ pub struct DapAdapterConfig {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Limit for one call, which only ever waits for the adapter to answer. Zero disables it.
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
     #[serde(default)]
@@ -34,7 +35,7 @@ pub struct DapAdapterConfig {
 }
 
 fn default_timeout_secs() -> u64 {
-    0
+    600
 }
 
 const DEFAULTS: &str = include_str!("dap/defaults.json");
@@ -69,7 +70,7 @@ pub fn defaults() -> BTreeMap<String, DapAdapterConfig> {
                 program: PathBuf::from(adapter.command),
                 args: adapter.args,
                 env: BTreeMap::new(),
-                timeout_secs: 0,
+                timeout_secs: default_timeout_secs(),
                 transport,
                 address: String::new(),
                 file_types: adapter.file_types,

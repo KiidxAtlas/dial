@@ -26,13 +26,23 @@ impl LaunchFailure {
 
 impl<'a> Agent<'a> {
     /// Streaming calls and the between-call pump share a single completion cursor.
-    pub(in crate::agent) fn job_receipt(&mut self, job: &str, label: &str, artifact: Option<&str>) {
+    /// A job stopped on request is reported without resuming an idle session.
+    pub(in crate::agent) fn job_receipt(
+        &mut self,
+        job: &str,
+        label: &str,
+        artifact: Option<&str>,
+        stopped: bool,
+    ) {
         let suffix = artifact
             .map(|uri| format!("\n[Saved output: {uri}]"))
             .unwrap_or_default();
-        self.background
-            .notices
-            .push(format!("[background job {job} finished] {label}{suffix}"));
+        let notice = format!("[background job {job} finished] {label}{suffix}");
+        if stopped {
+            self.background.notices.push(notice);
+        } else {
+            self.push_work_notice(notice);
+        }
         self.shared_run_job_finished(job, label, artifact);
     }
 
@@ -59,6 +69,12 @@ impl<'a> Agent<'a> {
             &mut self.session_cost,
             ui,
         );
+        for id in self.live_tasks.take_stall_alerts() {
+            self.push_work_notice(crate::agent::prompts::recovery::notice(
+                "worker_stall",
+                &format!("Worker {id} has shown no progress for a while and may be stuck. Check its status, then message it, cancel it or continue without it."),
+            ));
+        }
         if let Err(error) = self.sync_contracts() {
             ui.diagnostic(&format!(
                 "contracted workflow remains incomplete: {error:#}"
@@ -118,11 +134,12 @@ impl<'a> Agent<'a> {
                                 quoted(&event.name)
                             )));
                         }
-                        if event.kind == "complete" && name == "bg" {
+                        if matches!(event.kind.as_str(), "complete" | "stopped") && name == "bg" {
                             finished_jobs.push((
                                 event.name.clone(),
                                 event.text.clone(),
                                 event.artifact.clone(),
+                                event.kind == "stopped",
                             ));
                         }
                         ui.background_notice(&format!("{}: {}{}", event.name, event.text, suffix));
@@ -130,8 +147,8 @@ impl<'a> Agent<'a> {
                 }
             }
         }
-        for (job, label, artifact) in finished_jobs {
-            self.job_receipt(&job, &label, artifact.as_deref());
+        for (job, label, artifact, stopped) in finished_jobs {
+            self.job_receipt(&job, &label, artifact.as_deref(), stopped);
         }
         self.poll_joined_runs();
     }

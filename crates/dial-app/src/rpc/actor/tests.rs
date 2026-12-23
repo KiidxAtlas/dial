@@ -216,6 +216,8 @@ fn with_runtime_at(
         tree: None,
     };
     let mut runtime = ActorRuntime {
+        task_context: Default::default(),
+        resuming: None,
         rule_review: Default::default(),
         print: None,
         steering_cleanup: SteeringCleanup::new(&ui),

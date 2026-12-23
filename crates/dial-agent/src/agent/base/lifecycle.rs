@@ -557,6 +557,7 @@ impl<'a> Agent<'a> {
             hook_context: Vec::new(),
             peer_state: Default::default(),
             monitor_state: Default::default(),
+            work_wake: Default::default(),
             shared_runs: Default::default(),
             todo: TodoList::default(),
             memory: None,

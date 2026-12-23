@@ -1,4 +1,6 @@
 //! Exercise the real executable and its stdout protocol with a local scripted provider.
+use dial::config::paths::Layout;
+use dial::storage::coordination::Participant;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::{
@@ -1279,6 +1281,38 @@ fn rpc_history_pagination_rejects_invalid_input_without_losing_the_snapshot() {
     assert_eq!(collected, history);
     rpc.send(1000, "shutdown", json!({}));
     rpc.result(1000);
+}
+
+#[test]
+fn rpc_peer_mail_wakes_an_idle_interactive_session_when_enabled() {
+    let env = Env::new();
+    let config = env.home.path().join("config.toml");
+    let mut settings = std::fs::read_to_string(&config).unwrap();
+    settings.push_str("\n[coordination]\nauto_wake = true\n");
+    std::fs::write(config, settings).unwrap();
+    let server = Server::new(vec![text("first answer"), text("answered the peer")]);
+    let mut rpc = RpcChild::start(&env, &server);
+    rpc.send(1, "hello", json!({"protocol_version":2,"interactive":true}));
+    rpc.result(1);
+    rpc.send(2, "send", json!({"text":"hello"}));
+    assert_eq!(rpc.result(2)["text"], "first answer");
+
+    let layout = Layout::with_user_dir(env.project.path(), env.home.path().into()).unwrap();
+    let peer = Participant::join(&layout, "sender").unwrap();
+    let peers = peer.peers().unwrap();
+    let target = peers.iter().find(|p| p.id != peer.id()).unwrap();
+    peer.send(&target.id, "are you done?").unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while server.requests.lock().len() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "idle session never woke"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let woken = server.requests.lock()[1].to_string();
+    assert!(woken.contains("are you done?"), "{woken}");
 }
 
 #[test]

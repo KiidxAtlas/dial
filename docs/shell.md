@@ -21,7 +21,7 @@ Stopping a command and cleaning up after it are reported separately: if Dial can
 
 With default settings and managed jobs available, a `check:true` shell call that omits both
 `timeout` and `background` can move to a managed job after 30 seconds. That handoff isn't
-a passing check. A configured positive `shell.auto_background_secs` takes precedence.
+a passing check. Other commands move after 60 seconds in interactive sessions. A configured positive `shell.auto_background_secs` takes precedence.
 
 If the volume is full when opening an output artifact, the shell can still start with bounded
 in-memory capture (foreground head/tail or background ring). Dial flags the artifact failure,
@@ -90,7 +90,7 @@ ignore unexpected errors or missing prerequisites. Use native `grep`/`glob` for 
 
 The list contains 1–8 integers in 0–255. It is refused with `check:true`, `background:true`,
 `pty:true` or `trace:true`; explicit-code commands stay foreground even during automatic adoption
-or steering. They retain their timeout and cancellation controls. Capture failures and uncertain
+or steering, unless they look [stuck](background-services.md#stuck-jobs). They retain their timeout and cancellation controls. Capture failures and uncertain
 cleanup remain failures.
 Acceptance checks still require the actual successful exit, not an accepted inspection result.
 

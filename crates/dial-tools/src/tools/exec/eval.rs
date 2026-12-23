@@ -484,10 +484,15 @@ impl Tool for EvalTool {
             },
             // Like a `bash` hand-off, a move is a launch receipt: `bg` owns the job from here and
             // reports its settlement, so the hand-off itself must not stop the turn as uncertain.
-            Ok(CellOutcome::Moved(job)) => {
+            Ok(CellOutcome::Moved(job, stall)) => {
                 let mut output = ToolOutput::ok(format!(
                     "eval cell moved to the background as job {job}; this runtime stays busy until it finishes. Use `jobs` (action=output, wait, or kill) to inspect or stop it."
                 ));
+                if let Some(stall) = stall {
+                    output.text.insert_str(0, &format!(
+                        "possible stall: this cell has had {stall}, so it moved to the background still running. Host tool calls it makes from now on are refused. Find what it is waiting for, or kill it and rerun only the stuck part with a timeout.\n"
+                    ));
+                }
                 output.data = Some(json!({"background_job": job}));
                 output
             }

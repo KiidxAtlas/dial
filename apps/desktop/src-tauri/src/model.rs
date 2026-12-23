@@ -2173,19 +2173,12 @@ impl Model {
                         {
                             follow.push(Command::LiveSpeak(Some(text.to_owned())));
                         }
-                        follow.push(self.turn_refresh(result));
                         if method == "retry" && self.identity_context_supported {
                             // A retry may replace the journaled prompt or append a continuation.
                             // Reload that turn's attribution instead of relabeling the old prompt.
                             follow.push(Command::Recover);
                         }
-                        // Keep the session's preview copy current.
-                        if self.session_messages_supported
-                            && let Some(id) = self.conversation.session_id()
-                        {
-                            follow.push(Command::SessionMessages(id.to_owned()));
-                        }
-                        self.apply_after_turn(follow);
+                        self.after_turn(Some(result), follow);
                     }
 
                     (
@@ -2196,10 +2189,7 @@ impl Model {
                         Ok(_),
                     ) => {}
                     // The conversation already shows a failed turn as an error row.
-                    (Purpose::Turn, Err(_)) => {
-                        follow.push(Command::ListSessions);
-                        self.apply_after_turn(follow);
-                    }
+                    (Purpose::Turn, Err(_)) => self.after_turn(None, follow),
                     (Purpose::ApplySettings, Err(error))
                         if error.code.as_deref() == Some("busy")
                             && self.conversation.turn_running() =>
@@ -2268,6 +2258,13 @@ impl Model {
                         self.extension_progress = Some(next);
                     }
                 }
+                // A turn the engine started itself settles with this event, not with a response.
+                "collaboration_turn"
+                    if self.live_event_here(&event.body) && !self.conversation.turn_running() =>
+                {
+                    let result = &event.body["result"];
+                    self.after_turn(result.is_object().then_some(result), follow);
+                }
                 "turn_files"
                     if event.body["session_id"]
                         .as_str()
@@ -2290,15 +2287,7 @@ impl Model {
                         event.body["message"].get("changeset"),
                     );
                 }
-                "model_progress"
-                    if self.conversation.turn_running()
-                        && event.body["session_id"]
-                            .as_str()
-                            .is_none_or(|s| Some(s) == self.conversation.session_id())
-                        && event.request_id().is_some_and(|id| {
-                            matches!(self.pending.get(&id), Some(Purpose::Turn | Purpose::Listen))
-                        }) =>
-                {
+                "model_progress" if self.reports_running_turn(event) => {
                     // A single compaction can span several inference and retry boundaries.
                     if let Some(active) = event.body["compacting"].as_bool() {
                         self.compacting = active;
@@ -2336,15 +2325,7 @@ impl Model {
                     }
                     self.model_progress = next;
                 }
-                "usage"
-                    if self.conversation.turn_running()
-                        && event.body["session_id"]
-                            .as_str()
-                            .is_none_or(|s| Some(s) == self.conversation.session_id())
-                        && event.request_id().is_some_and(|id| {
-                            matches!(self.pending.get(&id), Some(Purpose::Turn | Purpose::Listen))
-                        }) =>
-                {
+                "usage" if self.reports_running_turn(event) => {
                     let prompt_tokens = event.body["prompt_tokens"].as_u64();
                     let output_tokens = event.body["output_tokens"].as_u64();
                     let seconds = event.body["seconds"].as_f64();
@@ -2392,15 +2373,7 @@ impl Model {
                         estimated: output_tokens.is_none() && decode.is_some_and(|p| p.estimated),
                     });
                 }
-                "cached_usage"
-                    if self.conversation.turn_running()
-                        && event.body["session_id"]
-                            .as_str()
-                            .is_none_or(|s| Some(s) == self.conversation.session_id())
-                        && event.request_id().is_some_and(|id| {
-                            matches!(self.pending.get(&id), Some(Purpose::Turn | Purpose::Listen))
-                        }) =>
-                {
+                "cached_usage" if self.reports_running_turn(event) => {
                     if let Some(read_tokens) = event.body["read_tokens"].as_u64() {
                         let mut next = self.last_inference.unwrap_or(ModelProgress {
                             phase: InferencePhase::Generating,
@@ -2687,6 +2660,38 @@ impl Model {
 
     pub fn applying_saved_settings(&self) -> bool {
         self.apply_pending || self.applying_settings
+    }
+
+    /// Whether a progress or usage event belongs to the turn this view shows as running. Turns
+    /// started by the engine have no request of ours to match.
+    fn reports_running_turn(&self, event: &dial_client::Event) -> bool {
+        self.conversation.turn_running()
+            && event.body["session_id"]
+                .as_str()
+                .is_none_or(|id| Some(id) == self.conversation.session_id())
+            && match event.request_id() {
+                Some(id) => {
+                    matches!(self.pending.get(&id), Some(Purpose::Turn | Purpose::Listen))
+                }
+                None => self.conversation.engine_turn(),
+            }
+    }
+
+    /// Refresh what a settled turn changed. `None` when it failed.
+    fn after_turn(&mut self, result: Option<&Value>, follow: &mut Vec<Command>) {
+        match result {
+            Some(result) => {
+                follow.push(self.turn_refresh(result));
+                // Keep the session's preview copy current.
+                if self.session_messages_supported
+                    && let Some(id) = self.conversation.session_id()
+                {
+                    follow.push(Command::SessionMessages(id.to_owned()));
+                }
+            }
+            None => follow.push(Command::ListSessions),
+        }
+        self.apply_after_turn(follow);
     }
 
     fn apply_after_turn(&mut self, follow: &mut Vec<Command>) {

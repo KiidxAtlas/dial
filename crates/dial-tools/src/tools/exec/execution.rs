@@ -11,6 +11,8 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{cell::RefCell, path::PathBuf};
 
+mod test_progress;
+
 /// A process instance follows a command across controllers. It is distinct from each tool
 /// invocation observing it, and is never an authorization token or a replay handle.
 pub(super) fn next_instance() -> u64 {
@@ -341,16 +343,26 @@ fn native_with(
                 Err(error) => return ToolOutput::err(error).with_effects(Effects::None),
                 Ok(false) => {}
             }
+            let tests = std::sync::Mutex::new(test_progress::TestProgress::default());
             let stream = |bytes: &[u8]| {
                 emit(ToolEvent {
                     kind: "output".into(),
                     name: name.into(),
                     text: String::from_utf8_lossy(bytes).into_owned(),
                     artifact: None,
-                })
+                });
+                let status = tests.lock().unwrap_or_else(|e| e.into_inner()).feed(bytes);
+                if let Some(text) = status {
+                    emit(ToolEvent {
+                        kind: "progress".into(),
+                        name: name.into(),
+                        text,
+                        artifact: None,
+                    });
+                }
             };
             let adopt = BackgroundAdopter(registry);
-            super::shell::bash_tool_streaming_with_adopter(
+            let mut output = super::shell::bash_tool_streaming_with_adopter(
                 context.workspace,
                 args,
                 context.config.shell.bash_timeout_secs,
@@ -359,7 +371,9 @@ fn native_with(
                 cancel,
                 &adopt,
             )
-            .unwrap_or_else(ToolOutput::err)
+            .unwrap_or_else(ToolOutput::err);
+            super::shell::accept_nothing_found(args, &mut output);
+            output
         }
         "read" => crate::tools::read_with_context(
             context,

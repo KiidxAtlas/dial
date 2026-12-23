@@ -274,6 +274,13 @@ impl Conversation {
         self.turn_running
     }
 
+    /// The running turn was started by the engine, not by a request from this frontend: a guest
+    /// prompt, a prompt attached from another terminal, or settled background work.
+    /// `collaboration_turn` ends it, and its events carry no request id.
+    pub fn engine_turn(&self) -> bool {
+        self.turn_running && self.turn_request.is_none()
+    }
+
     /// Journal admission of the active or most recently settled turn on this connection.
     /// Ephemeral turns and older engines need not provide a receipt.
     pub fn turn_run_id(&self) -> Option<&str> {
@@ -798,7 +805,8 @@ impl Conversation {
                         .to_owned()),
                     _ => return false,
                 };
-                if !self.guest_turn || !self.matches_turn(&body["result"]) {
+                // A snapshot loaded mid-turn restores the running state without `guest_turn`.
+                if !self.engine_turn() || !self.matches_turn(&body["result"]) {
                     // The remote completion is not a response to the tracked local request.
                     self.show_turn_result(result, false);
                 } else {

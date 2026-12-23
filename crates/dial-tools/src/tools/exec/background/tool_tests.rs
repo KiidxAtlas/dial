@@ -32,6 +32,7 @@ fn default_wait_yields_while_a_quiet_job_is_still_running() {
         .adopt_job(AdoptedJob::Cell(CellJob {
             command: "quiet capture".into(),
             network: false,
+            kernel_pid: 0,
             work: Box::new(move |_| {
                 parked
                     .recv_timeout(Duration::from_secs(30))
@@ -74,21 +75,28 @@ fn live_previews_are_bounded_independent_deltas_or_rendered_screens() {
 }
 
 #[test]
-fn live_failure_survives_ring_eviction_and_does_not_replay() {
+fn live_failures_survive_ring_eviction_and_report_each_new_one_once() {
     let mut ring = Ring::new(64);
     ring.track_live_failures(true);
     ring.push(&[b'x'; 8192]);
     ring.push(b"error: not a line start\nroutine progress\n\x1b[31mer");
-    assert_eq!(ring.take_live_failure(), None);
+    assert!(ring.take_live_failure().is_empty());
     ring.push(b"ror: split diagnostic\x1b[0m\n");
     ring.push(&[b'x'; 128]);
-    assert_eq!(
-        ring.take_live_failure().as_deref(),
-        Some("error: split diagnostic")
-    );
+    assert_eq!(ring.take_live_failure(), ["error: split diagnostic"]);
     assert_eq!(ring.cursor, 0);
-    ring.push(b"\nerror: subsequent failure\n");
-    assert_eq!(ring.take_live_failure(), None);
+    // Later failures are still news, including several from one chunk; repeats are not.
+    ring.push(b"\nerror: second\nerror: split diagnostic\nerror: third\nerror: second\n");
+    assert_eq!(ring.take_live_failure(), ["error: second", "error: third"]);
+    ring.push(b"error: third\n");
+    assert!(ring.take_live_failure().is_empty());
+    // A job that keeps failing differently stops being announced; its exit still reports it.
+    let mut announced = 0;
+    for n in 0..200 {
+        ring.push(format!("error: case {n}\n").as_bytes());
+        announced += ring.take_live_failure().len();
+    }
+    assert!((1..32).contains(&announced), "{announced}");
 }
 
 #[test]
@@ -100,6 +108,7 @@ fn output_cursor_replays_bounded_pipe_deltas_without_consuming_the_shared_read()
         .adopt_job(AdoptedJob::Cell(CellJob {
             command: "controlled capture".into(),
             network: false,
+            kernel_pid: 0,
             work: Box::new(move |_| parked.recv().unwrap_or_default()),
         }))
         .unwrap();
@@ -187,6 +196,7 @@ fn output_cursor_rejects_malformed_and_unsupported_requests() {
         .adopt_job(AdoptedJob::Cell(CellJob {
             command: "pipe".into(),
             network: false,
+            kernel_pid: 0,
             work: Box::new(|_| String::new()),
         }))
         .unwrap();

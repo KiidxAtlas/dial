@@ -1142,7 +1142,7 @@ impl<'a> Agent<'a> {
         // Collectors are injected through the environment; evidence keeps the declared command.
         let args = coverage.as_ref().map_or(&call.arguments, |(_, args)| args);
         let output = refusal.unwrap_or_else(|| {
-            self.run_foreground_tool("bash", args, ui)
+            self.run_foreground_tool(&call.id, "bash", args, ui)
                 .unwrap_or_else(|| {
                     tools::execute(&self.workspace, "bash", args, check.timeout_secs)
                 })

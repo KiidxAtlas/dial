@@ -4927,7 +4927,7 @@
       "oneOf": [
         {
           "type": "object",
-          "description": "Native RPC completion of a host-admitted collaboration prompt. This is an asynchronous event, not a response to a client request. Outcomes describe the local turn; guest write admission remains governed by the host owner.",
+          "description": "Native RPC completion of a turn the engine started itself: a host-admitted collaboration prompt, a prompt attached from another terminal, or, for interactive clients, the continuation of a task whose background work finished. This is an asynchronous event, not a response to a client request. Outcomes describe the local turn; guest write admission remains governed by the host owner.",
           "properties": {
             "event": {
               "const": "collaboration_turn"

@@ -410,6 +410,30 @@ pub(super) fn admin_log(home: &Path, root: &Path, name: &str) -> Result<super::J
     })
 }
 
+pub(super) fn settlement(home: &Path, root: &Path, name: &str) -> Result<super::Settlement> {
+    use super::Settlement;
+    ensure!(valid_name(name), "expected an exact durable job name");
+    let Some(project) = existing_registry(home, root)? else {
+        return Ok(Settlement::Gone);
+    };
+    if matches!(fs::symlink_metadata(project.join(name)), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(Settlement::Gone);
+    }
+    let (dir, record) = admin_target(home, root, name)?;
+    // Sampled before the final record: an owner publishes it and only then exits.
+    let alive = record.owner.alive();
+    Ok(match final_reply(&dir)? {
+        Some(reply) => Settlement::Final(super::JobLog {
+            text: reply.text,
+            final_observation: true,
+            is_error: reply.is_error,
+        }),
+        None if alive => Settlement::Running,
+        None => Settlement::Lost,
+    })
+}
+
 pub(super) fn admin_stop(home: &Path, root: &Path, name: &str, pin: &str) -> Result<bool> {
     let (dir, record) = admin_target(home, root, name)?;
     ensure!(
@@ -516,7 +540,13 @@ fn confirmed_dead(owner: ProcId) -> bool {
 }
 
 fn forget(directory: &Path) -> Result<()> {
-    for file in ["owner.json", "ready.json", "finished.json", CONTROL] {
+    for file in [
+        "owner.json",
+        "ready.json",
+        "finished.json",
+        COLLECTED,
+        CONTROL,
+    ] {
         let path = directory.join(file);
         if path.exists() {
             fs::remove_file(path)?;
@@ -526,8 +556,42 @@ fn forget(directory: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Marks a finished job whose final result a controller has read, so admission may reclaim it.
+const COLLECTED: &str = "collected";
+
+/// Forget the longest-finished successful job whose result was already read. Unread results and
+/// failures are kept until explicitly forgotten.
+fn reclaim_collected(dirs: &mut Vec<PathBuf>) -> Result<()> {
+    let oldest = dirs
+        .iter()
+        .enumerate()
+        .filter(|(_, dir)| {
+            dir.join(COLLECTED).exists()
+                && final_reply(dir).is_ok_and(|reply| reply.is_some_and(|reply| !reply.is_error))
+        })
+        .filter(|(_, dir)| {
+            read_json::<Record>(&dir.join("owner.json"))
+                .is_ok_and(|record| confirmed_dead(record.owner))
+        })
+        .filter_map(|(i, dir)| {
+            let finished = fs::metadata(dir.join("finished.json")).ok()?;
+            Some((finished.modified().ok()?, i))
+        })
+        .min();
+    if let Some((_, i)) = oldest {
+        forget(&dirs.remove(i))?;
+    }
+    Ok(())
+}
+
 fn request(directory: &Path, ws: &Workspace, args: &Value) -> Result<ToolOutput> {
+    // Sampled before the exchange: only a reply to an already finished job is surely final.
+    let finished = directory.join("finished.json").exists();
     let mut output = request_inner(directory, ws, args)?;
+    if finished && matches!(args["action"].as_str(), Some("output" | "wait")) {
+        // Best effort: a missing marker only keeps the record longer.
+        let _ = fs::write(directory.join(COLLECTED), b"");
+    }
     if let Some(mut launch) = output.execution.shell_launch.clone() {
         // The private owner uses a fixed internal table name. Only the validated external
         // directory identity is callable by this controller, including after owner exit.
@@ -765,7 +829,10 @@ fn start_with_owner(
         .map_err(std::io::Error::from)
         .context("another controller is admitting a durable job")?;
     let lock = AdmissionLock(lock);
-    let dirs = job_dirs(registry)?;
+    let mut dirs = job_dirs(registry)?;
+    if dirs.len() >= MAX_JOBS {
+        reclaim_collected(&mut dirs)?;
+    }
     ensure!(
         dirs.len() < MAX_JOBS,
         "at most 8 retained durable jobs: {}. Use `jobs` action=kill persist=true and the name of a finished job to forget its record",

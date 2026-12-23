@@ -921,6 +921,7 @@ pub fn silent_exit_meaning(command: &str, code: i32) -> Option<&'static str> {
         "diff" | "cmp" => Some("the inputs differ"),
         "test" | "[" | "[[" => Some("the condition is false"),
         "pgrep" => Some("no process matched"),
+        "lsof" => Some("nothing matched or no file is open"),
         "which" => Some("the program is not on PATH"),
         _ => None,
     }
@@ -959,6 +960,25 @@ pub fn masked_failure(command: &str, text: &str) -> Option<String> {
         .map(clip)
         .collect();
     (!failures.is_empty()).then(|| failures.join(" | "))
+}
+
+/// The build, test or install command whose exit status a later pipeline stage replaced
+/// (`cargo test | tail`). Only commands with an output filter are named: the status of a filtered
+/// lookup rarely matters. `None` when the script mentions `pipefail`.
+pub fn masked_stage(command: &str) -> Option<String> {
+    if command.contains("pipefail") {
+        return None;
+    }
+    let (head, filtered) = bash_interceptor::pipeline_heads(command).pop()?;
+    let reports = filter_for(&head).is_some_and(|filter| filter.name != "git");
+    (filtered && reports).then(|| clip(&head))
+}
+
+/// What a zero exit means when [`masked_stage`] names a command.
+pub fn masked_stage_note(command: &str) -> Option<String> {
+    masked_stage(command).map(|stage| {
+        format!("exit 0 is the last pipeline stage's status, not that of `{stage}`; confirm its result in the output, or rerun it without the pipe or with `set -o pipefail`")
+    })
 }
 
 #[cfg(test)]

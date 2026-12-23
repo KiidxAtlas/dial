@@ -29,6 +29,48 @@ pub(in crate::agent) struct State {
     mail_probe: Option<Instant>,
     /// Worker claims last added to this session's published scopes; `None` republishes.
     published_claims: Option<Vec<String>>,
+    /// Messaging contacts already reported as ended.
+    ended_told: std::collections::BTreeSet<String>,
+    /// Ended contacts not yet told to the model; they can wake an idle session.
+    ended_pending: Vec<String>,
+}
+
+/// Peers this session exchanged letters with that are no longer live, each returned once.
+fn newly_ended(
+    history: &History,
+    live: &[Peer],
+    told: &mut std::collections::BTreeSet<String>,
+) -> Vec<String> {
+    let history = history.lock().unwrap_or_else(|e| e.into_inner());
+    history
+        .iter()
+        .filter(|message| live.iter().all(|peer| peer.id != message.peer))
+        .filter(|message| told.insert(message.peer.clone()))
+        .map(|message| message.peer.clone())
+        .collect()
+}
+
+/// A failed send to a session that is gone names who can still be messaged.
+fn send_failure(participant: &Participant, to: &str, error: anyhow::Error) -> anyhow::Error {
+    let Ok(peers) = participant.peers() else {
+        return error;
+    };
+    if peers.iter().any(|peer| peer.id == to) {
+        return error;
+    }
+    let live = peers
+        .iter()
+        .map(|peer| format!("{} ({}) {}", peer.id, peer.phase, peer.summary))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let live = if live.is_empty() {
+        "none".to_owned()
+    } else {
+        live
+    };
+    anyhow::anyhow!(
+        "{error:#}. An ended session cannot receive or be woken, so do not retry it. Live peers now: {live}"
+    )
 }
 
 /// This session's claims plus its live workers' claims, as published to the peer registry.
@@ -608,7 +650,9 @@ impl Agent<'_> {
                     .as_str()
                     .context("send requires an exact peer id in to")?;
                 let text = args["text"].as_str().context("send requires text")?;
-                let letter = participant.send_letter(to, text, false)?;
+                let letter = participant
+                    .send_letter(to, text, false)
+                    .map_err(|error| send_failure(participant, to, error))?;
                 remember_sent(&state.history, to, &letter);
                 Ok(
                     json!({"to":to,"status":"queued","delivery":"accepted into recipient inbox for its next model-request boundary; automatic terminal wake-up is conditional on recipient settings and current eligibility, which this receipt does not establish; not acknowledgement. `list` reports delivered, collected or unavailable in `sent[].status`; collection does not confirm model reading or agreement."}),
@@ -707,6 +751,14 @@ impl Agent<'_> {
                     notes.push("Previously overlapping peer claims cleared; their files may still have changed.".into());
                 }
                 state.model_overlaps = overlaps;
+            }
+            state
+                .ended_pending
+                .extend(newly_ended(&state.history, &peers, &mut state.ended_told));
+            for id in state.ended_pending.drain(..) {
+                notes.push(format!(
+                    "Peer {id}, which this session exchanged messages with, has ended: it cannot receive or be woken. Do not wait for its reply."
+                ));
             }
             let letters = if state.pending_letters.is_empty() {
                 let letters = participant.drain()?;

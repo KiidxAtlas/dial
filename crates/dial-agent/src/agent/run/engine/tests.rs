@@ -1314,6 +1314,30 @@ fn a_job_lifecycle_change_releases_only_failures_that_named_that_job() {
 }
 
 #[test]
+fn a_later_success_on_the_same_browser_releases_its_blocked_click() {
+    let mut edits = Edits::new();
+    let click = edits.call(
+        "mcp__dial_desktop__browser_click",
+        serde_json::json!({"selector":"b"}),
+    );
+    let other = edits.call(
+        "mcp__playwright__browser_click",
+        serde_json::json!({"target":"b"}),
+    );
+    for call in [&click, &other] {
+        edits.settle(call, vec![], ToolOutput::err("covers its center"));
+        assert!(barred(&mut edits, call));
+    }
+    let snapshot = edits.call("mcp__dial_desktop__browser_snapshot", serde_json::json!({}));
+    edits.settle(&snapshot, vec![], ToolOutput::ok("page".into()));
+    assert!(!barred(&mut edits, &click), "the page may have changed");
+    assert!(
+        barred(&mut edits, &other),
+        "a different browser saw nothing new"
+    );
+}
+
+#[test]
 fn a_started_server_releases_refused_requests_but_not_file_job_or_access_barriers() {
     let mut edits = Edits::new();
     let browse = edits.call(

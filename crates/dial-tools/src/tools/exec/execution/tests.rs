@@ -192,6 +192,40 @@ fn shell_call(
 
 #[cfg(unix)]
 #[test]
+fn foreground_bash_reports_running_test_totals() {
+    let (_dir, ws) = crate::tools::testkit::workspace();
+    let ws = ws.without_sandbox();
+    let config = crate::config::types::Config::default();
+    let progress = std::sync::Mutex::new(Vec::new());
+    let output = native(
+        &ToolContext {
+            workspace: &ws,
+            config: &config,
+            mutation_authorizer: None,
+            confirm: None,
+        },
+        &shell_registry(&config),
+        "bash",
+        &serde_json::json!({
+            "command":"printf 'running 2 tests\\ntest a ... ok\\n'; sleep 0.2; printf 'test b ... FAILED\\n'"
+        }),
+        &|event| {
+            if event.kind == "progress" {
+                progress.lock().unwrap().push(event.text);
+            }
+        },
+        &AtomicBool::new(false),
+    )
+    .expect("native tool");
+    assert!(!output.is_error, "{}", output.text);
+    assert_eq!(
+        progress.into_inner().unwrap().last().map(String::as_str),
+        Some("1 of 2 tests passed, 1 failed")
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn bash_pty_is_a_real_terminal_managed_by_bg() {
     use serde_json::json;
     let (dir, ws) = crate::tools::testkit::workspace();

@@ -1053,7 +1053,11 @@ fn event_wait_wakes_for_a_worker_terminal_result_without_delivering_it_twice() {
     });
 }
 
-fn running_job(tasks: &mut LiveTasks, id: &str, data: Value) -> crate::runtime::Body {
+pub(in crate::agent) fn running_job(
+    tasks: &mut LiveTasks,
+    id: &str,
+    data: Value,
+) -> crate::runtime::Body {
     let body = tasks.tree.start("worker", "watched", None);
     body.settle(String::new(), Some(data), crate::runtime::Phase::Running);
     tasks.jobs.insert(

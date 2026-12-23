@@ -72,6 +72,13 @@ pub(super) fn ports() -> Result<String, String> {
     ))
 }
 
+pub(super) fn listens(pids: &[u32]) -> bool {
+    listeners().is_ok_and(|all| {
+        all.iter()
+            .any(|open| open.protocol.starts_with("tcp") && pids.contains(&open.pid))
+    })
+}
+
 pub(super) fn process(pid: u32) -> Result<String, String> {
     let list = snapshot()?;
     let entry = list

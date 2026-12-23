@@ -239,6 +239,9 @@ impl Agent<'_> {
 pub struct LiveProcesses {
     tools: Vec<std::sync::Arc<dyn crate::tools::integrations::ext::Tool>>,
     watch: State,
+    work_wake: crate::agent::run::work_wake::State,
+    /// Queued results the model has not received yet.
+    notices: Vec<String>,
 }
 
 impl Agent<'_> {
@@ -246,9 +249,14 @@ impl Agent<'_> {
     /// settings change. `None` when there is no live work or queued observation.
     pub fn take_live_processes(&mut self) -> Option<LiveProcesses> {
         let tools = self.ext.live_processes();
-        (!tools.is_empty() || !self.monitor_state.pending.is_empty()).then(|| LiveProcesses {
+        (!tools.is_empty()
+            || !self.monitor_state.pending.is_empty()
+            || !self.background.notices.is_empty())
+        .then(|| LiveProcesses {
             tools,
+            notices: std::mem::take(&mut self.background.notices),
             watch: std::mem::take(&mut self.monitor_state),
+            work_wake: std::mem::take(&mut self.work_wake),
         })
     }
 
@@ -259,6 +267,9 @@ impl Agent<'_> {
         if carried.watch.session == self.session.id() {
             self.monitor_state = carried.watch;
         }
+        // Bound to its session: every use compares the id.
+        self.work_wake = carried.work_wake;
+        self.background.notices.extend(carried.notices);
     }
 }
 

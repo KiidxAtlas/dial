@@ -21,10 +21,12 @@
 //! namespace ownership fails closed.
 
 pub mod durable;
+pub mod handoff;
 mod input;
 mod monitor;
 mod readiness;
 mod table;
+pub(in crate::tools::exec) use table::Idle;
 mod wake;
 pub use wake::notify_cancel;
 #[cfg(all(test, unix))]
@@ -166,6 +168,8 @@ fn capped_wait_hint(
     })
 }
 
+/// How often a wait wakes by itself so a silent job's idle readings are taken.
+const IDLE_CHECK: Duration = Duration::from_secs(1);
 /// Observe a terminal's initial state without turning launch into an unbounded foreground run.
 const PTY_STARTUP: Duration = Duration::from_secs(1);
 
@@ -733,8 +737,20 @@ impl Background {
                 .table()
                 .procs
                 .iter()
-                .any(|proc| proc.name == name && proc.adopted && !proc.requested);
+                // A background eval cell has no process to watch for a stall, so it keeps the bound.
+                .any(|proc| proc.name == name && proc.adopted && !proc.requested && proc.pid != 0);
         let secs = match requested_timeout {
+            // Dial moved this finite command here and delivers its exit, failures and stalls,
+            // so a timeout would only return "still running". Unattended runs keep their bound.
+            Some(_)
+                if finite
+                    && plain
+                    && !until_exit
+                    && !initial.terminal
+                    && !self.unattended.load(Ordering::Acquire) =>
+            {
+                0
+            }
             Some(secs) => secs.min(MAX_WAIT_SECS),
             None if !plain || initial.terminal => DEFAULT_WAIT_SECS,
             None if !until_exit
@@ -757,6 +773,23 @@ impl Background {
         } else {
             super::kernel::execution_deadline(Duration::from_secs(secs))
         };
+        // Blocking to exit cannot undo a failure the model has already seen. Say so once, so
+        // it can stop the job or work meanwhile; repeating the wait blocks as requested.
+        // Taken in its own statement: building the reply locks the ring again.
+        let reported = if until_exit && matches!(initial.state, State::Running) {
+            lock(&initial.ring).reported_failure.take()
+        } else {
+            None
+        };
+        if let Some(line) = reported {
+            return Ok(initial.with_launch(
+                ToolOutput::ok(format!(
+                    "not waiting yet: {name} already reported a failure and is still running\n> {line}\n[hint] Waiting for its exit cannot undo this. If the result is decided, kill {name} and fix it now; otherwise do independent work. Repeat this wait to block until exit anyway."
+                ))
+                .with_observation(ObservationKind::Wait, false)
+                .with_process(process_outcome(&initial)),
+            ));
+        }
         let mut scanned = ReadinessScan::default();
         let mut matched = None;
         let mut next_probe = Instant::now();
@@ -836,6 +869,22 @@ impl Background {
                     }
                 };
             }
+            let redirected = if failure_scan.is_some() && !exited {
+                std::mem::take(&mut lock(&snap.ring).file_failures)
+            } else {
+                Vec::new()
+            };
+            if let Some(line) = redirected.last() {
+                lock(&snap.ring).reported_failure = Some(line.clone());
+                return Ok(snap.with_launch(
+                    ToolOutput::ok(format!(
+                        "failure line: {name} wrote a failure and is still running\n> {}\n[hint] Diagnose now. Kill {name} if its result is already decided, or wait again to let it finish.",
+                        redirected.join("\n> ")
+                    ))
+                    .with_observation(ObservationKind::Wait, false)
+                    .with_process(process_outcome(&snap)),
+                ));
+            }
             if let Some(scan) = failure_scan.as_mut()
                 && !exited
                 && scan.cursor < lock(&snap.ring).total
@@ -848,6 +897,7 @@ impl Background {
                     ws.artifacts(),
                 ) {
                     Ok(Some(line)) => {
+                        lock(&snap.ring).reported_failure = Some(line.clone());
                         let (body, lost, integrity) = take_presented(ws, &snap, None);
                         return Ok(snap.with_launch(
                             ToolOutput::ok(format!(
@@ -975,6 +1025,20 @@ impl Background {
                     "wait yielded: {reason}; {name} is still running. This is not an exit receipt."
                 )).with_observation(ObservationKind::Wait, false).with_process(process_outcome(&snap))));
             }
+            // Applies to `until_exit` and pattern waits too: neither the exit nor the pattern can
+            // be expected from a job that is doing nothing.
+            let stall = self.table().take_stall(name);
+            if let Some(stall) = stall {
+                return Ok(snap.with_launch(
+                    ToolOutput::ok(format!(
+                        "possible stall: {name} is still running but has had {}\n[hint] It may be deadlocked, or waiting for a lock, the network or another process. If it should be working, find what it is waiting for, or kill {name} and rerun only the stuck part with a timeout. If being idle is expected (a sleep, remote work), wait again.\n{}",
+                        stall.describe(),
+                        unread_summary(&snap)
+                    ))
+                    .with_observation(observation, false)
+                    .with_process(process_outcome(&snap)),
+                ));
+            }
             if deadline.is_some_and(|end| Instant::now() >= end) {
                 let mut text =
                     format!("not ready: timed out after {secs}s; {name} is still running");
@@ -1065,6 +1129,11 @@ impl Background {
             }
             if port.is_some() {
                 wake_at = Some(wake_at.map_or(next_probe, |end| end.min(next_probe)));
+            }
+            // A stalled job sends no wake-ups, so come back to take the next idle reading.
+            if !startup {
+                let next_reading = Instant::now() + IDLE_CHECK;
+                wake_at = Some(wake_at.map_or(next_reading, |end| end.min(next_reading)));
             }
             wake::wait_past(seen, wake_at);
         }
@@ -1920,12 +1989,53 @@ fn render_body(snap: &Snapshot, mut body: String, lost: u64, tail: Option<usize>
     if let Some(error) = &ring.error {
         text.push_str(&format!("[output capture error: {error}]\n"));
     }
+    if let Some(note) = snap.state.masked_exit_note(&snap.command) {
+        text.push_str(&format!("[{note}]\n"));
+    }
     text
 }
 
 impl Tool for Background {
     fn name(&self) -> &str {
         "bg"
+    }
+    /// Job calls name a job by id; add the command it runs so a reader knows what `bg1` is.
+    fn render_call(&self, args: &Value) -> crate::tools::surface::presentation::Presentation {
+        let mut view = crate::tools::surface::presentation::render_call("bg", args);
+        let about_one_job = matches!(
+            args["action"].as_str(),
+            Some("wait" | "output" | "kill" | "input" | "close_stdin" | "resize")
+        );
+        // Durable jobs live outside this table, where the same name may mean another command.
+        if !about_one_job || args["all"] == true || args["persist"] == true {
+            return view;
+        }
+        let wanted = args["name"].as_str().or_else(|| args["job"].as_str());
+        let table = self.table();
+        let proc = match wanted {
+            Some(name) => table.procs.iter().find(|proc| proc.name == name),
+            // As in `target_name`: the sole running job, else the sole job.
+            None => {
+                let mut running = table.procs.iter().filter(|proc| proc.is_running());
+                match (running.next(), running.next(), table.procs.as_slice()) {
+                    (Some(only), None, _) | (None, _, [only]) => Some(only),
+                    _ => None,
+                }
+            }
+        };
+        if let Some(proc) = proc {
+            let command = proc
+                .command
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut shown: String = command.chars().take(MAX_LISTED_COMMAND).collect();
+            if shown.len() < command.len() {
+                shown.push('…');
+            }
+            view.target = format!("{} · {shown}", proc.name);
+        }
+        view
     }
     fn attach_user_pty(&self, name: &str, bytes: &[u8]) -> Result<usize, String> {
         Background::attach_user_pty(self, name, bytes)
@@ -2131,11 +2241,21 @@ impl Tool for Background {
             .procs
             .iter()
             .filter(|p| p.is_running())
-            .filter_map(|p| {
-                lock(&p.ring)
-                    .take_live_failure()
-                    .map(|line| (p.name.clone(), line))
+            .flat_map(|p| {
+                let lines = lock(&p.ring).take_live_failure();
+                lines.into_iter().map(|line| (p.name.clone(), line))
             })
+            .collect()
+    }
+
+    fn take_live_job_stalls(&self) -> Vec<(String, String)> {
+        let stalls = self.table().take_announced_stalls();
+        // Reading the socket tables is slow, so it happens without the table lock. A server is
+        // idle until someone connects.
+        stalls
+            .into_iter()
+            .filter(|(_, _, pids)| pids.is_empty() || !crate::tools::fs::system::listens(pids))
+            .map(|(name, stall, _)| (name, stall))
             .collect()
     }
 

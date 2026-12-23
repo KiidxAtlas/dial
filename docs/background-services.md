@@ -6,22 +6,24 @@ The `bg` tool starts process-group-owned jobs with a bounded live output ring an
 
 Jobs are session-owned unless a call explicitly supplies `persist: true`: use `list`, `output`, `wait`, `input`, `resize`, and `kill` while the session is active. The `/bg` panel lists ordinary session jobs and their status, and shows a PTY job's rendered screen. Enter on a PTY job attaches the keyboard to it; Ctrl-] (or Ctrl-5) detaches. Pipe input and PTY input are explicit tool actions. Processes are stopped when their owning background tool is dropped.
 
-When `bg` is offered on a model request, Dial includes a short preview of new output from each running session process (the newest 1 KiB of pipe output or rendered PTY screen). This does not wake an idle model, consume `bg output`, or prove readiness.
+When `bg` is offered on a model request, Dial includes a short preview of new output from each running session process (the newest 1 KiB of pipe output or rendered PTY screen). The preview itself does not wake an idle model, consume `bg output`, or prove readiness.
 
-Do independent work first. Dial delivers session job exit notices and available artifact references on the next model request, including when another job was being observed. A first failure line from a running pipe job is a diagnostic, not an exit verdict. Neither a notice nor a wait proves that a check still applies to the current files. Don't change a running check's inputs; recheck after changes.
+Do independent work first. Dial delivers session job exit notices and available artifact references on the next model request, including when another job was being observed. Each new failure line from a running pipe job is delivered once, so a later failure arrives while an earlier one is being fixed; identical lines are not repeated and a job announces at most 20. A failure line is a diagnostic, not an exit verdict. Neither a notice nor a wait proves that a check still applies to the current files. Fixing a reported failure while the job keeps running is fine; recheck whatever that edit affects.
+
+Output sent to a file is followed too, so `cargo test > log` does not hide failures until exit: Dial reads `>`, `>>` and `2>` targets that are literal paths or start with `$TMPDIR` (at most three), and only once the job has written them. Targets named through other variables or globs are not followed. When a command moves to `bg` on its own in an attended session, a `wait` on it ignores `timeout` and returns on exit, a failure line, a possible stall or new input.
 
 When blocked, use a plain `jobs wait`. In the agent, an ordinary session wait can yield for another job's completion, an actionable failure, a worker or peer message, a worker result or a plan step that became ready. A yield leaves the target running and doesn't satisfy the wait. With several jobs running, an agent wait may omit `name`: it follows the first running job without a terminal or open stdin and yields when any other job needs attention. Direct native calls must still name the job.
 
 An agent wait on a command that moved to the background by itself has no periodic timeout in interactive sessions, because the command will end and every actionable event already ends the wait. Waits on jobs you started or explicitly backgrounded, and all unattended waits, default to 60 seconds. Direct native calls and jobs with piped input retain the three-second inspection window. PTY and readiness waits default to five seconds. Streaming waits still report elapsed time and output size to the UI. Timeouts leave the job running; check for prompts or redirected logs before waiting again. Set `timeout: 0` for an unlimited session wait. User input still ends the wait.
 
-When a foreground command moves to the background automatically, Dial can also wait for it before asking the model again: up to 60 seconds in interactive sessions and three seconds unattended. The same actionable events end that wait early. This is a one-time wait, not periodic model polling. Continue independent work first. The job still needs a terminal result for verified completion. `bg wait`, `output` and `list` can run beside workspace reads and edits; `kill` still requires normal approval.
+When the model has finished but a command that moved automatically is still running, Dial waits for it and resumes the turn with the result: up to 10 minutes in interactive sessions, after which the model is woken once to check for a stall, and three seconds unattended. The same actionable events end that wait early. This is a one-time wait, not periodic model polling. Continue independent work first. The job still needs a terminal result for verified completion. `bg wait`, `output` and `list` can run beside workspace reads and edits; `kill` still requires normal approval.
 
 Only when a specific terminal receipt is required and other events can wait, use `jobs` action `wait` with
 `until_exit: true` (native `bg` accepts the same option). For non-PTY jobs this defaults to unlimited in interactive sessions and 60 seconds unattended; set a timeout to bound it. It ignores early failure-line matches
 and returns the terminal status and captured output together. A failed exit includes bounded
 diagnostic context and a retained log reference when available, even if earlier output was
 already read. This is process evidence, not a verification verdict. Timeout and user interruption
-still apply and do not stop the job. Use ordinary waits for early diagnostics and `until` or
+still apply and do not stop the job. If the job has already reported a failure line and is still running, the first `until_exit` wait returns at once with that line instead of blocking; repeat it to wait for the exit anyway. Use ordinary waits for early diagnostics and `until` or
 `ready` for readiness; those selectors cannot be combined with `until_exit: true`.
 
 For incremental, non-consuming observation of a session pipe job, call `bg output` with
@@ -33,6 +35,23 @@ their ordinary observation paths.
 
 A `bg start` whose work matches a job that is still running (the same script, however it is launched or piped, or the same command text) succeeds and adds `Already running the same work: NAME (command)`, since two copies compete for CPU and write the same outputs. A foreground `bash` call that detaches a process with `setsid` or `disown` gets a `detached_job` notice that the process is untracked by Dial and should be checked before the work is started again; a `&` job beside a fixed `sleep` of 20 seconds or more gets an `async_sleep` notice that the sleep waits its full length even after the job finished or failed.
 
+### Results after the turn ends
+
+A turn may end while jobs or local workers still run. When one of them finishes, or a job is reported as possibly stuck, Dial continues the same task by itself instead of holding the result until your next message. This works in the interactive terminal, Dial Desktop and other RPC clients that declare themselves [interactive](rpc-and-acp.md).
+
+- Results that arrive together, or within the 10-second cooldown, share one automatic turn. At most eight follow each prompt you send.
+- Your prompts go first. Desktop also lets a spoken answer finish before continuing.
+- A server that keeps running does not start a turn; its exit does.
+- Stopping a turn, or a turn that fails, turns this off until your next prompt. Results still reach that prompt.
+- A durable (`persist: true`) job started by this session is reported once when it finishes, with the end of its output, even after a restart. If its owner process died first, Dial says the outcome is unknown.
+- If Dial exits or crashes while session jobs run, resuming the session names those jobs once and says their outcome is unknown, so the agent doesn't wait for them.
+- An automatic turn has the same permissions, approvals and Identity as the prompt it continues. It is not recorded as something you typed.
+- Print mode, unattended sends, ACP, child workers and non-interactive RPC clients never start turns this way.
+
+### Exit status of a pipeline
+
+`cargo test | tail` exits with the status of `tail`. When this hides the status of a command Dial recognizes (Cargo, pytest, Go and common JavaScript tests, and package installs) and the pipeline exits 0, the result says so and names the command. Other programs, such as `make`, are not covered. Use `set -o pipefail`, or run the command without the pipe.
+
 ### Shared build directories
 
 Within one session, including its local workers, Dial starts one build at a time per Cargo target directory and one bare install per `node_modules`. This covers a command that is only `cargo build`, `check`, `clippy`, `doc` or `rustc`, or a plain `npm`/`pnpm`/`yarn`/`bun` `install` or `ci`. Test runs, compound commands, pipelines, interactive jobs, named shell sessions and commands that choose their own target directory are never queued.
@@ -42,6 +61,22 @@ A queued `bg start` holds a job slot, reports `queued` instead of a PID and star
 ### Progress and typical duration
 
 Waits, `list` and the Desktop Activity panel show a phase such as compiling or testing when Dial recognizes Cargo, Node or pytest output. After three successful runs of the same command in a session, they also show its typical duration. A job that has run for more than three times that long and has been quiet for at least a minute is described as a possible stall. Dial never stops a job for this, and none of it is evidence of a result.
+
+### Stuck jobs
+
+Dial also notices a job that is running but doing nothing: for two minutes it printed nothing, its processes used almost no CPU (under 2% of one core) and none of them started or exited. That is what a deadlocked test looks like. The CPU reading covers the job's process group and all its descendants.
+
+- Any wait on that job, including `until_exit`, `until`, readiness and `timeout: 0` waits, returns `possible stall:` with the idle time, the process names and the last output. A wait whose own timeout is shorter still ends at that timeout.
+- When nothing is waiting on the job by name, the report also resumes the agent. Shell commands in the background are reported again if they stay idle; jobs started with `bg start` are mentioned once, because a watcher or an interactive program is often idle. A started job that listens on a TCP port is treated as a server and not reported.
+- A job with a terminal or open stdin is reported as possibly waiting for input.
+- An eval cell that moved to the background is checked through its interpreter process.
+- A foreground command with `expected_exit_codes` or an `output` filter normally stays in the foreground. If it looks stuck, it moves to the background and the call returns `possible stall`; those two options then no longer apply. This follows the automatic background setting and is off when that is off.
+- An eval cell with `background: false` moves the same way, after which its host tool calls are refused. Host tool calls and displayed output made before that count as activity.
+- A custom tool (`[tools.<name>]`) that is idle for about 30 seconds moves to the background and the call returns `possible stall`. The tool keeps running and may still change files; the agent is told when it ends. This needs background job control and is off when automatic backgrounding is off. It does not apply to a tool called from inside an eval cell.
+- A debugger call that the adapter has not answered for 30 seconds returns `possible stall` and leaves the session open. The late answer appears as a `lateResponse` event in `action=output`. If `initialize`, `disconnect` or `terminate` is not answered, the adapter is stopped.
+- Repeating the wait keeps waiting. Further reports come at twice the previous idle time (about 2, 4, 8 minutes and so on) until the job does something.
+
+Dial does not stop the job: a long `sleep` or work running on another machine looks the same. When a typical duration is known, nothing is reported before it has passed. `persist` jobs and tool jobs are not checked, nor are jobs whose CPU use cannot be read, such as `sudo` children on macOS. Other foreground commands, checks, and MCP and SSH calls are bounded by their own timeout. A custom tool or debugger call has a final limit as well: it is stopped at `timeout_secs`, 30 minutes for a custom tool and 10 minutes for a debug adapter unless you change it (`0` removes the limit). Stopping a debugger call ends its session. A process that keeps polling or prints regularly is not detected.
 
 The PTY viewer preserves the emulator's indexed/RGB foreground and background colours, bold,
 italic, underline and inverse attributes, styled blanks, wide characters and cursor visibility.
@@ -125,7 +160,7 @@ If an owner is confirmed dead but left no final observation (for example, the co
 
 Limits and differences:
 
-- Explicit name required; at most eight retained jobs per workspace, including completed records. Forget completed records with a named `kill` before admitting more.
+- Explicit name required; at most eight retained jobs per workspace, including completed records. When all eight are taken, a new start drops the oldest successful job whose result was already read with `output` or `wait`. Forget other completed records with a named `kill`.
 - Lifetime defaults to one hour and must be 1–86,400 seconds. Expiry stops the owned job and reports that effects may be partial. This is controller-restart survival, **not** reboot persistence, indefinite scheduling, or automatic recovery after owner failure. OS logout/session policies may terminate the owner. Abrupt supervisor death can prevent group cleanup, just as abrupt controller death can for ordinary jobs.
 - Pipe-only with closed stdin. Durable PTY/input/resize and `ready` fail closed. `/bg` lists retained project records read-only alongside session jobs. Native RPC `list_jobs` with `include_persistent:true` returns separate `persistent_jobs` (or `persistent_error`) without reading logs or contacting the owner. The heartbeat stays session-scoped.
 - Durable wait is cancellable and capped at 300 seconds, including `timeout: 0`; cancelling a wait does not kill the surviving command. Explicit kill remains approval-requiring. A killed/expired job does not imply writes were rolled back.

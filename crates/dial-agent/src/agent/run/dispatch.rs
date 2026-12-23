@@ -321,6 +321,31 @@ pub(in crate::agent) fn custom_tool_output(
     args: &Value,
     cancel: &AtomicBool,
 ) -> ToolOutput {
+    watched_custom_tool(tool, args, cancel, None)
+}
+
+/// [`custom_tool_output`] that hands the call to the background job owner once the tool looks stuck.
+pub(in crate::agent) fn custom_tool_until_stuck(
+    registry: &Registry,
+    name: &str,
+    tool: crate::config::types::ToolConfig,
+    args: Value,
+    cancel: &AtomicBool,
+) -> ToolOutput {
+    crate::tools::exec::background::handoff::run_until_stuck(
+        registry,
+        name,
+        cancel,
+        Box::new(move |stop, activity| watched_custom_tool(&tool, &args, stop, Some(activity))),
+    )
+}
+
+fn watched_custom_tool(
+    tool: &crate::config::types::ToolConfig,
+    args: &Value,
+    cancel: &AtomicBool,
+    activity: Option<&crate::tools::exec::background::handoff::Activity>,
+) -> ToolOutput {
     let input = match custom_tool_stdin(tool, args) {
         Ok(input) => input,
         Err(error) => {
@@ -328,7 +353,14 @@ pub(in crate::agent) fn custom_tool_output(
                 .with_effects(crate::tools::surface::outcome::Effects::None);
         }
     };
-    match worker::run_tool_command(&tool.program, &tool.args, &input, tool.timeout_secs, cancel) {
+    match worker::run_tool_command(
+        &tool.program,
+        &tool.args,
+        &input,
+        tool.timeout_secs,
+        cancel,
+        activity,
+    ) {
         Ok(text) => ToolOutput {
             text,
             is_error: false,
@@ -1581,6 +1613,7 @@ impl<'a> Agent<'a> {
             .get_or_insert_with(crate::runtime::execution::Invocation::fresh);
         self.settle_mutation_output(call, &mut out);
         self.post_mutation_verification(call, &mut out, ui);
+        self.track_durable_job(call, &out);
         self.suggest_work_on_launch(call, &mut out);
         (out, action)
     }

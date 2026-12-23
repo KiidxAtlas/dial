@@ -308,6 +308,23 @@ impl Shell {
                         other => return Ok(other),
                     }
                 }
+                let work_settled = {
+                    let mut bridge = Bridge::new(app, self);
+                    let pending = agent.work_wake_pending(&mut bridge);
+                    if bridge.failed {
+                        anyhow::bail!("terminal draw failed");
+                    }
+                    pending
+                };
+                if work_settled {
+                    match self.run_work_turn(app, agent)? {
+                        Step::Done => {
+                            dirty = true;
+                            continue;
+                        }
+                        other => return Ok(other),
+                    }
+                }
                 match agent.peer_wake_pending() {
                     Ok(true) => match self.run_peer_turn(app, agent)? {
                         Step::Done => {
@@ -355,6 +372,9 @@ impl Shell {
             let timeout = agent
                 .monitor_wakeup_interval()
                 .map_or(timeout, |monitor| timeout.min(monitor));
+            let timeout = agent
+                .work_wakeup_interval()
+                .map_or(timeout, |work| timeout.min(work));
             let timeout = agent
                 .worker_message_wakeup_interval()
                 .map_or(timeout, |workers| timeout.min(workers));
@@ -459,6 +479,7 @@ impl Shell {
                         ComposerEvent::Interrupt => {
                             agent.cancel_peer_wake();
                             agent.cancel_monitor_wake();
+                            agent.cancel_work_wake();
                             self.pause_loop();
                             self.stop_speech();
                             Step::Done

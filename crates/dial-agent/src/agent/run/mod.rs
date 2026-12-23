@@ -12,7 +12,8 @@ pub(in crate::agent) use dispatching::{
 pub(in crate::agent) mod engine;
 mod lifecycle;
 pub(in crate::agent) use lifecycle::{
-    coordination, directory_access, edit_runtime, monitoring, notice_bus, waiting,
+    coordination, directory_access, edit_runtime, job_ledger, monitoring, notice_bus, waiting,
+    work_wake,
 };
 pub mod public_tools;
 pub(in crate::agent) mod settlement;

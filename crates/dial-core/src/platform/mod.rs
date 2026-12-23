@@ -45,7 +45,7 @@ pub mod fs;
 mod proc;
 #[cfg(windows)]
 pub use proc::processes;
-pub use proc::{interrupt, pipe_stall, process, process_record, procinfo, wake};
+pub use proc::{interrupt, pipe_stall, process, process_record, procinfo, tree_usage, wake};
 
 /// Blanking free-text arguments so commands matching the process list do not match Dial itself.
 pub mod argv;

@@ -41,6 +41,8 @@ struct BlockedCall {
     eval: Option<(EvalNamespace, String)>,
     /// Background-job dependency (job name, call key) repaired by that job's lifecycle change.
     job: Option<(String, String)>,
+    /// Browser server dependency (tool prefix, call key): the page may have changed since.
+    browser: Option<(String, String)>,
 }
 
 /// Dependencies captured when a tool call settles with a failed status.
@@ -54,6 +56,7 @@ pub(super) struct FailureRecord {
     pub access: Option<(String, Vec<String>)>,
     pub eval: Option<(EvalNamespace, String)>,
     pub job: Option<(String, String)>,
+    pub browser: Option<(String, String)>,
 }
 
 /// Single authoritative table of failed normalized calls withheld until their dependencies change.
@@ -88,6 +91,9 @@ impl RetryBarriers {
         }
         if let Some(job) = record.job {
             entry.job = Some(job);
+        }
+        if let Some(browser) = record.browser {
+            entry.browser = Some(browser);
         }
         // Native retry witnesses reflect the latest failure settlement, never a stale one.
         entry.native_witness = record.native_witness;
@@ -183,6 +189,18 @@ impl RetryBarriers {
                 .job
                 .as_ref()
                 .filter(|(name, _)| job.is_none_or(|target| target == name))
+                .map(|(_, key)| key.clone())
+        })
+    }
+
+    /// Release failures on `server`'s browser after a later call on it succeeded, returning
+    /// their normalized checkpoint call keys.
+    pub(super) fn release_browser(&mut self, server: &str) -> Vec<String> {
+        self.remove_matching(|entry| {
+            entry
+                .browser
+                .as_ref()
+                .filter(|(name, _)| name == server)
                 .map(|(_, key)| key.clone())
         })
     }

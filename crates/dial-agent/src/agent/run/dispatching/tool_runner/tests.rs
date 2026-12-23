@@ -32,31 +32,45 @@ fn only_manageable_shell_checks_get_an_earlier_implicit_handoff() {
 
     let mut shell = Config::default().shell;
     let check = json!({"check": true});
-    for (label, name, args, foreground, jobs, expected) in [
-        ("check", "bash", check.clone(), false, true, 30),
-        ("build", "bash", json!({}), false, true, 300),
-        ("other tool", "eval", check.clone(), false, true, 300),
-        ("no jobs", "bash", check.clone(), false, false, 300),
-        ("verification", "bash", check.clone(), true, true, 0),
+    let timed = json!({"check": true, "timeout": 600});
+    let foreground_only = json!({"check": true, "background": false});
+    for (label, name, args, foreground, unattended, jobs, expected) in [
+        ("check", "bash", check.clone(), false, false, true, 30),
+        ("build", "bash", json!({}), false, false, true, 60),
+        ("eval", "eval", check.clone(), false, false, true, 60),
+        (
+            "long timeout",
+            "bash",
+            timed.clone(),
+            false,
+            false,
+            true,
+            60,
+        ),
+        ("no jobs", "bash", check.clone(), false, false, false, 300),
+        ("verification", "bash", check.clone(), true, false, true, 0),
         (
             "explicit foreground",
             "bash",
-            json!({"check": true, "background": false}),
+            foreground_only,
+            false,
             false,
             true,
             300,
         ),
         (
-            "hard timeout",
+            "unattended build",
             "bash",
-            json!({"check": true, "timeout": 60}),
+            json!({}),
             false,
+            true,
             true,
             300,
         ),
+        ("unattended timeout", "bash", timed, false, true, true, 600),
     ] {
         assert_eq!(
-            super::auto_background_secs(&shell, name, &args, foreground, || jobs),
+            super::auto_background_secs(&shell, name, &args, foreground, unattended, || jobs),
             expected,
             "{label}"
         );
@@ -65,7 +79,7 @@ fn only_manageable_shell_checks_get_an_earlier_implicit_handoff() {
         shell.bash_timeout_secs = timeout;
         shell.auto_background_secs = configured;
         assert_eq!(
-            super::auto_background_secs(&shell, "bash", &check, false, || true),
+            super::auto_background_secs(&shell, "bash", &check, false, true, || true),
             expected,
             "timeout={timeout} configured={configured}"
         );

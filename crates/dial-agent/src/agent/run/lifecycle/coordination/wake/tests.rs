@@ -300,3 +300,24 @@ fn a_session_without_a_task_starts_a_reply_turn_without_recording_a_user_instruc
     assert!(text.contains("no user task yet"));
     assert!(text.contains("can you confirm the API shape?"));
 }
+
+#[test]
+fn an_ended_contact_wakes_an_idle_session_once() {
+    waking("", |agent| {
+        start_task(agent);
+        let peer = join(agent);
+        let send = json!({"action":"send","to":peer.id(),"text":"are you done?"});
+        assert!(!agent.peer_coordination(&send).is_error);
+        let now = Instant::now();
+        assert!(!agent.peer_wake_pending_at(now).unwrap());
+        let id = peer.id().to_owned();
+        drop(peer);
+        assert!(agent.peer_wake_pending_at(now + POLL_INTERVAL).unwrap());
+        let notes = json!(agent.poll_coordination(&mut NullUi)).to_string();
+        assert!(
+            notes.contains(&id) && notes.contains("has ended"),
+            "{notes}"
+        );
+        assert!(!agent.peer_wake_pending_at(now + 2 * POLL_INTERVAL).unwrap());
+    });
+}

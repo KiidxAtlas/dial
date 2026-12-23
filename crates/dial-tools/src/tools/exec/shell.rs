@@ -238,10 +238,9 @@ const BASH_LINE_SLACK: usize = 512;
 const CLT_DIR: &str = "/Library/Developer/CommandLineTools";
 
 /// Advice when job control is available (possibly starting on the next request).
-pub const BG_OFFERED_HINT: &str =
-    " Do independent work first. When blocked, `jobs` action=wait returns its output; no polling.";
+pub const BG_OFFERED_HINT: &str = " Carry on with other work: its exit is delivered to you automatically, so do not wait, poll or start it again.";
 /// The agent replaces this with [`BG_OFFERED_HINT`] after activating job control itself.
-pub const BG_LOAD_HINT: &str = " If needed, use `tools` action=load names:[\"bg\"] to load the shared job owner, then use `jobs` action=wait; no polling.";
+pub const BG_LOAD_HINT: &str = " If needed, use `tools` action=load names:[\"bg\"] to load the shared job owner, but its exit is delivered to you automatically; carry on.";
 
 /// Helper languages the session prompt reports, each with the program names that provide it.
 const SHELL_INTERPRETERS: &[(&str, &[&str])] = &[
@@ -599,10 +598,31 @@ fn output_tail(bytes: &[u8]) -> String {
     lines[lines.len().saturating_sub(MAX_LINES)..].join("\n")
 }
 
+/// Start of the private-use range that stands in for quoted ASCII characters.
+const QUOTED: u32 = 0xE000;
+
+/// Hides a quoted character from the scan for shell syntax; [`unmask_quoted`] restores it.
+fn mask_quoted(ch: char) -> char {
+    if ch.is_ascii() {
+        char::from_u32(QUOTED + ch as u32).unwrap_or(ch)
+    } else {
+        ch
+    }
+}
+
+fn unmask_quoted(ch: char) -> char {
+    (ch as u32)
+        .checked_sub(QUOTED)
+        .and_then(|code| u8::try_from(code).ok())
+        .filter(u8::is_ascii)
+        .map_or(ch, char::from)
+}
+
 /// Advice for a command sent to `bg`: when it sends its stdout to a file, `bg wait until=` only
 /// sees what the job itself prints, so a pattern echoed into that file never matches; and a fixed
 /// `sleep N` beside forked work delays the job's own exit and output by N seconds. Both make a
-/// wait last far longer than the work. A hint only: heredoc bodies and quoted text are skipped.
+/// wait last far longer than the work. A hint only: heredoc bodies are skipped, and quoted text can
+/// name a target but is never read as shell syntax.
 pub(crate) fn background_output_note(command: &str) -> Option<String> {
     let script = command.split("<<").next().unwrap_or(command);
     let mut unquoted = String::with_capacity(script.len());
@@ -612,7 +632,7 @@ pub(crate) fn background_output_note(command: &str) -> Option<String> {
             (None, '\'' | '"') => quote = Some(ch),
             (Some(open), _) if ch == open => quote = None,
             (None, _) => unquoted.push(ch),
-            _ => {}
+            (Some(_), _) => unquoted.push(mask_quoted(ch)),
         }
     }
     let bytes = unquoted.as_bytes();
@@ -631,11 +651,15 @@ pub(crate) fn background_output_note(command: &str) -> Option<String> {
             continue;
         }
         let target = rest.split_whitespace().next().unwrap_or("");
-        let target = target.trim_end_matches([';', ')', '&']);
-        if target.is_empty() || target == "/dev/null" || files.iter().any(|f| f == target) {
+        let target: String = target
+            .trim_end_matches([';', ')', '&'])
+            .chars()
+            .map(unmask_quoted)
+            .collect();
+        if target.is_empty() || target == "/dev/null" || files.contains(&target) {
             continue;
         }
-        files.push(target.to_owned());
+        files.push(target);
     }
     let mut notes = Vec::new();
     if !files.is_empty() {
@@ -664,15 +688,12 @@ pub(crate) fn background_output_note(command: &str) -> Option<String> {
     }
     (!notes.is_empty()).then(|| notes.join(" "))
 }
-/// The moment a foreground command is handed to the background owner, or `None` when it may not be.
-/// A zero threshold disables automatic backgrounding, so it gets no deadline. Otherwise the deadline
-/// is the configured threshold, or the command's explicit `timeout` when that is longer: a caller
-/// that said how long to wait gets the result in this call instead of a `bg wait` round trip, and
-/// a command still running at that point moves to `bg` rather than being killed. Steering and an
-/// explicit background request still adopt at once.
-fn adoption_deadline(auto_background: Duration, requested: Option<Duration>) -> Option<Duration> {
-    (!auto_background.is_zero())
-        .then(|| requested.map_or(auto_background, |timeout| timeout.max(auto_background)))
+/// The moment a foreground command is handed to the background owner, or `None` when a zero
+/// threshold disables automatic backgrounding. A longer `timeout` does not hold the caller past
+/// it: the command moves to `bg` and runs on. Steering and an explicit background request still
+/// adopt at once.
+fn adoption_deadline(auto_background: Duration) -> Option<Duration> {
+    (!auto_background.is_zero()).then_some(auto_background)
 }
 
 /// Whether the timeout kills the command on this pass. A timeout at or after the adoption deadline
@@ -755,6 +776,7 @@ pub(crate) struct ForegroundParts {
     pub(crate) instance: u64,
     pub(crate) workspace: Workspace,
     pub(crate) command: String,
+    pub(crate) cwd: std::path::PathBuf,
     pub(crate) child: Child,
     pub(crate) reader: io::PipeReader,
     pub(crate) captured: Vec<u8>,
@@ -769,10 +791,8 @@ pub(crate) struct ForegroundParts {
 impl ForegroundJob {
     pub(crate) fn into_parts(self) -> ForegroundParts {
         let job = std::mem::ManuallyDrop::new(self);
-        // SAFETY: ManuallyDrop suppresses ForegroundJob::drop and all field drops. cwd is
-        // read exactly once and dropped here; the remaining fields are moved below, never cwd.
-        drop(unsafe { std::ptr::read(&job.cwd) });
-        // SAFETY: job is an initialized, aligned ForegroundJob that will never be dropped or
+        // SAFETY: ManuallyDrop suppresses ForegroundJob::drop and all field drops, and
+        // job is an initialized, aligned ForegroundJob that will never be dropped or
         // accessed again. Each non-Copy field below is read once into its sole new owner;
         // no fallible calls intervene, and the child's kill/reap obligation transfers with it.
         unsafe {
@@ -781,6 +801,7 @@ impl ForegroundJob {
                 instance: job.instance,
                 workspace: std::ptr::read(&job.workspace),
                 command: std::ptr::read(&job.command),
+                cwd: std::ptr::read(&job.cwd),
                 child: std::ptr::read(&job.child),
                 reader: std::ptr::read(&job.reader),
                 captured: std::ptr::read(&job.captured),
@@ -1373,9 +1394,10 @@ impl ForegroundRun {
             mut session,
         } = exit;
         text.push_str(&stop_note);
+        let mut nothing_found = false;
         if !interrupted {
             if let Some(code) = exit_code {
-                append_exit_note(&mut text, command, code, call.expected_codes);
+                nothing_found = append_exit_note(&mut text, command, code, call.expected_codes);
             } else if let Some(signal) = signal {
                 text.push_str(&format!("[terminated by signal {signal}]\n"));
             }
@@ -1495,6 +1517,16 @@ impl ForegroundRun {
                 && elided == Some(0)
                 && integrity.artifact.is_some(),
         );
+        // Only marked when the exit status is the sole reason for the error.
+        if nothing_found
+            && !interrupted
+            && !uncertain
+            && !state_error
+            && capture_error.is_none()
+            && artifact_error.is_none()
+        {
+            output.data.get_or_insert_with(|| serde_json::json!({}))["nothing_found"] = true.into();
+        }
         let process = ProcessOutcome {
             started: true,
             exit_code,
@@ -1698,24 +1730,52 @@ fn expected_exit_codes(args: &Value) -> Result<Vec<i32>, String> {
     Ok(codes)
 }
 
-fn append_exit_note(text: &mut String, command: &str, code: i32, expected: &[i32]) {
+/// For the model's own `bash` calls: a silent "nothing found" exit is a result, not a failure.
+/// Other callers keep the error, since they read its absence as a pass.
+pub(crate) fn accept_nothing_found(args: &Value, output: &mut ToolOutput) {
+    let is_check = args.get("check").and_then(Value::as_bool).unwrap_or(false);
+    if !is_check
+        && output
+            .data
+            .as_ref()
+            .is_some_and(|data| data["nothing_found"] == true)
+    {
+        output.is_error = false;
+    }
+}
+
+/// Returns whether the exit is a silent "nothing found" style result rather than a failure.
+fn append_exit_note(text: &mut String, command: &str, code: i32, expected: &[i32]) -> bool {
     let silent = text == "(no output)\n";
     text.push_str(&format!("[exit code: {code}]\n"));
     if code != 0 && expected.contains(&code) {
         text.push_str("[accepted command result: exit code explicitly listed in expected_exit_codes; not verification evidence]\n");
     }
-    if code == 0
-        && let Some(failure) = super::minimizer::masked_failure(command, text)
-    {
-        text.push_str(&format!(
-            "[exit 0 is the last step's status; earlier output reports a failure: {failure}. Confirm that step succeeded before relying on its result]\n"
-        ));
+    if code == 0 {
+        if let Some(failure) = super::minimizer::masked_failure(command, text) {
+            text.push_str(&format!(
+                "[exit 0 is the last step's status; earlier output reports a failure: {failure}. Confirm that step succeeded before relying on its result]\n"
+            ));
+        } else if let Some(note) = super::minimizer::masked_stage_note(command) {
+            text.push_str(&format!("[{note}]\n"));
+        }
     }
     if silent && let Some(meaning) = super::minimizer::silent_exit_meaning(command, code) {
         text.push_str(&format!(
             "[exit {code} without output conventionally means {meaning}]\n"
         ));
+        return true;
     }
+    false
+}
+
+/// The stuck detector for a call that stays in the foreground.
+pub(super) fn foreground_idle() -> super::background::Idle {
+    #[cfg(all(test, unix))]
+    if let Some(idle) = tests::hastened_idle() {
+        return idle;
+    }
+    super::background::Idle::default()
 }
 
 struct ForegroundOnly;
@@ -2261,15 +2321,15 @@ fn run_bash(
     let started = Instant::now();
     let mut last_output = started;
     let auto_background = Duration::from_secs(auto_background_secs);
-    let requested = requested_timeout
-        .filter(|secs| *secs > 0)
-        .map(|_| timeout)
-        .filter(|timeout| !timeout.is_zero());
     let mut adopt_after = if must_stay_foreground || idle_timeout.is_some() {
         None
     } else {
-        adoption_deadline(auto_background, requested)
+        adoption_deadline(auto_background)
     };
+    // A call pinned to the foreground is handed over only once it looks stuck, so the caller learns
+    // of it before the timeout. `idle_timeout` already bounds silence.
+    let mut stuck = (must_stay_foreground && idle_timeout.is_none() && !auto_background.is_zero())
+        .then(foreground_idle);
     // Set once no background owner could take the command (none registered, or every slot in use).
     // It then stays here under its own timeout: a refused hand-off would drop, and so stop, it.
     let mut adoption_refused = false;
@@ -2283,14 +2343,21 @@ fn run_bash(
         // Hard cancellation is read once per pass and outranks adoption: a cancelled command stays
         // with this owner, and the group kill below reaps it.
         let cancel_now = cancel.load(Ordering::Acquire);
-        let adoption_wanted = !must_stay_foreground
-            && !adoption_refused
-            && adoption_due(
-                asynchronous,
-                crate::tools::exec::signals::steering_requested(),
-                started.elapsed(),
-                adopt_after,
-            );
+        let stall = stuck.as_mut().and_then(|idle| {
+            idle.observe(Instant::now(), last_output.elapsed(), || {
+                crate::platform::tree_usage::tree_usage(group.child().id())
+            });
+            idle.current()
+        });
+        let adoption_wanted = !adoption_refused
+            && (stall.is_some()
+                || !must_stay_foreground
+                    && adoption_due(
+                        asynchronous,
+                        crate::tools::exec::signals::steering_requested(),
+                        started.elapsed(),
+                        adopt_after,
+                    ));
         if may_adopt(cancel_now, adoption_wanted) && !on_adopt.available() {
             adoption_refused = true;
             adopt_after = None;
@@ -2353,6 +2420,12 @@ fn run_bash(
                     "command is running as background job {id} (after {}s): {command}\n{so_far}You are notified when it finishes.{manage}{advice}",
                     started.elapsed().as_secs()
                 ));
+                if let Some(stall) = &stall {
+                    output.text.insert_str(0, &format!(
+                        "possible stall: this command has had {}, so it moved to the background still running. `expected_exit_codes` and `output` no longer apply to it. Find what it is waiting for, or kill it and rerun only the stuck part with a timeout.\n",
+                        stall.describe()
+                    ));
+                }
                 if let Some(error) = artifact_error {
                     output.text.push_str(&format!("\n[output artifact error: {error}]"));
                 }
@@ -3036,7 +3109,7 @@ mod trace;
 mod backend_tests;
 
 #[cfg(all(test, unix))]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(all(test, unix))]
 mod drain_tests;

@@ -221,6 +221,25 @@ pub(in crate::platform) mod win {
         let start = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
         Some((start, code != STILL_ACTIVE))
     }
+
+    /// Kernel plus user CPU time of the process behind `handle`.
+    pub(in crate::platform) fn cpu(handle: &OwnedHandle) -> Option<std::time::Duration> {
+        let raw = handle.as_raw_handle() as HANDLE;
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: raw is live and every out pointer references a distinct FILETIME.
+        if unsafe { GetProcessTimes(raw, &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
+            return None;
+        }
+        // Durations are counted in 100 ns units.
+        let units =
+            |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        let nanos = (units(kernel) + units(user)).saturating_mul(100);
+        Some(std::time::Duration::from_nanos(nanos))
+    }
 }
 
 #[cfg(test)]

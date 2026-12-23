@@ -25,6 +25,7 @@ impl Agent<'_> {
             TurnOrigin::Owner
                 | TurnOrigin::Peer
                 | TurnOrigin::Monitor
+                | TurnOrigin::Work
                 | TurnOrigin::CompanionNotice
         ) && crate::agent::safety::hooks::wanted(self.tool_hooks(), "user_prompt_submit")
         {
@@ -87,6 +88,7 @@ impl Agent<'_> {
                 | TurnOrigin::Owner
                 | TurnOrigin::Peer
                 | TurnOrigin::Monitor
+                | TurnOrigin::Work
                 | TurnOrigin::CompanionNotice => None,
             }
         } else {

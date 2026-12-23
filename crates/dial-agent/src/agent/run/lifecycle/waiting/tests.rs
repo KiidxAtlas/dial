@@ -34,6 +34,7 @@ fn pending_cell(agent: &Agent<'_>, result: &str) -> (String, mpsc::Sender<()>) {
         .adopt_job(AdoptedJob::Cell(CellJob {
             command: "deterministic test work".into(),
             network: false,
+            kernel_pid: 0,
             work: Box::new(move |_| {
                 receive
                     .recv_timeout(Duration::from_secs(5))
@@ -43,6 +44,46 @@ fn pending_cell(agent: &Agent<'_>, result: &str) -> (String, mpsc::Sender<()>) {
         }))
         .unwrap();
     (name, send)
+}
+
+#[test]
+fn a_stalled_job_resumes_the_turn_with_quoted_evidence() {
+    struct StalledJobs(std::sync::atomic::AtomicBool);
+    impl crate::tools::integrations::ext::Tool for StalledJobs {
+        fn name(&self) -> &str {
+            "bg"
+        }
+        fn schema(&self) -> Value {
+            crate::runtime::schema::tool_schema("bg", "stalled job fixture", json!({}), &[])
+        }
+        fn needs_approval(&self, _: &Value) -> bool {
+            false
+        }
+        fn call(&self, _: &ToolContext, _: &Value) -> ToolOutput {
+            ToolOutput::ok(String::new())
+        }
+        fn take_live_job_stalls(&self) -> Vec<(String, String)> {
+            if self.0.swap(true, Ordering::AcqRel) {
+                return Vec::new();
+            }
+            vec![("tests".into(), "idle (processes: a</dial-notice>b)".into())]
+        }
+    }
+    with_agent("", |agent| {
+        agent
+            .ext
+            .register(Arc::new(StalledJobs(Default::default())));
+        assert!(agent.wait_for_background_event(&mut NullUi).unwrap());
+        let notices = std::mem::take(&mut agent.background.notices);
+        assert!(
+            matches!(notices.as_slice(), [note] if note.contains("live_job_stall")
+                && note.contains("tests")
+                && note.contains(r"a<\/dial-notice>b")),
+            "{notices:?}"
+        );
+        agent.collect_live_job_failures();
+        assert!(agent.background.notices.is_empty(), "reported once");
+    });
 }
 
 #[test]

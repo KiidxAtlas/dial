@@ -168,6 +168,38 @@ fn verify_result(view: &mut Presentation, output: &ToolOutput) {
     view.preview = Some(rows.join("\n"));
 }
 
+/// The card label for a background-job action. `jobs` also carries watch actions, which are not
+/// job calls and keep the generic card.
+fn job_label(name: &str, args: &Value) -> Option<&'static str> {
+    if !matches!(name, "bg" | "jobs") {
+        return None;
+    }
+    Some(match args["action"].as_str()? {
+        "start" => "Start job",
+        "wait" => "Wait for",
+        "output" => "Check",
+        "kill" => "Stop",
+        "input" | "close_stdin" => "Send to",
+        "resize" => "Resize",
+        "list" => "List",
+        _ => return None,
+    })
+}
+
+/// Which job a non-launch job call is about, as far as its arguments say.
+fn job_target(args: &Value) -> String {
+    if args["action"] == "list" {
+        return "background jobs".into();
+    }
+    if args["all"] == true {
+        return "all jobs".into();
+    }
+    ["name", "job"]
+        .iter()
+        .find_map(|key| args[*key].as_str().filter(|value| !value.is_empty()))
+        .map_or_else(|| "background job".into(), one_line)
+}
+
 /// Presenters for the file/shell and controller tools. Extension definitions can override both hooks.
 pub fn render_call(name: &str, args: &Value) -> Presentation {
     if name == "bash"
@@ -183,7 +215,9 @@ pub fn render_call(name: &str, args: &Value) -> Presentation {
     }
     use BodyStyle::*;
     use Tone::*;
+    let job = job_label(name, args);
     let (label, tone, body) = match name {
+        _ if job.is_some() => (job.unwrap_or(name), Tools, Text),
         "read" => ("Read", Tools, Quiet),
         "grep" | "ast_search" => ("Search", Tools, Quiet),
         "glob" | "find" => ("Find", Tools, Quiet),
@@ -213,6 +247,7 @@ pub fn render_call(name: &str, args: &Value) -> Presentation {
     };
     let field = |key: &str| args[key].as_str().unwrap_or_default();
     let target = match name {
+        _ if job.is_some() && args["action"] != "start" => job_target(args),
         "computer" => desktop_target(args),
         "task" => args["tasks"]
             .as_array()

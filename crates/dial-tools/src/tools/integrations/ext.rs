@@ -333,6 +333,11 @@ pub trait Tool: Send + Sync {
     fn take_live_job_failures(&self) -> Vec<(String, String)> {
         Vec::new()
     }
+    /// Commands expected to finish that have gone idle, with what was observed. Advisory: a job can
+    /// be idle because its work happens elsewhere.
+    fn take_live_job_stalls(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
     /// Names of `bash`-started jobs this session still awaits. A turn ending while any remain
     /// waits for them (see `await_work`), and `finish completed` is refused.
     fn awaited_work(&self) -> Vec<String> {

@@ -386,6 +386,59 @@ fn cloud_usage_and_cached_usage_populate_last_inference_for_cache_badge() {
 }
 
 #[test]
+fn a_turn_the_engine_started_reports_progress_and_settles_like_a_requested_one() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    let usage = |request: Value| {
+        event(
+            json!({"event":"usage", "session_id":"s1", "request_id":request,
+            "prompt_tokens":10, "output_tokens":20, "seconds":2.0}),
+        )
+    };
+    // Idle maintenance has no request either, and must not look like a turn.
+    model.apply(usage(Value::Null));
+    assert!(model.last_inference.is_none());
+
+    model.apply(event(
+        json!({"event":"run_started","session_id":"s1","request_id":null,"run_id":"wake"}),
+    ));
+    assert!(model.conversation.turn_running());
+    model.apply(usage(json!(41)));
+    assert!(model.last_inference.is_none(), "another request's usage");
+    model.apply(usage(Value::Null));
+    assert_eq!(model.last_inference.unwrap().output_tokens, Some(20));
+
+    // Settings saved during the turn are applied once it ends.
+    model.apply_pending = true;
+    let follow = model.apply(event(json!({
+        "event":"collaboration_turn","session_id":"s1","request_id":null,"outcome":"completed",
+        "result":{"session_id":"s1","run_id":"wake","outcome":"completed","text":"done"}
+    })));
+    assert!(!model.conversation.turn_running());
+    assert!(follow.iter().any(|c| matches!(c, Command::ApplySettings)));
+    assert!(
+        follow
+            .iter()
+            .any(|c| matches!(c, Command::ListSessions | Command::ListSessionsAfterTurn(_)))
+    );
+}
+
+#[test]
+fn a_remote_completion_does_not_settle_the_local_turn() {
+    let mut model = Model::starting();
+    model.apply(Update::Connected(Box::new(ready("s1"))));
+    requested(&mut model, prompt("hello", 0), 9);
+    model.apply_pending = true;
+    let follow = model.apply(event(json!({
+        "event":"collaboration_turn","session_id":"s1","request_id":null,"outcome":"failed",
+        "error":{"code":"refused","message":"no"}
+    })));
+    assert!(model.conversation.turn_running());
+    assert!(follow.is_empty());
+    assert!(model.apply_pending);
+}
+
+#[test]
 fn saved_session_reads_queue_only_the_recent_preview_budget() {
     let mut model = Model::starting();
     model.apply(Update::Connected(Box::new(ready("s1"))));

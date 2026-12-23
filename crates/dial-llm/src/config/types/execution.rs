@@ -7,8 +7,8 @@ pub struct ToolConfig {
     pub program: PathBuf,
     #[serde(default)]
     pub args: Vec<String>,
-    /// Zero disables the execution deadline.
-    #[serde(default)]
+    /// Stops a call that runs longer, so a stuck tool cannot hold the agent. Zero disables it.
+    #[serde(default = "default_tool_timeout_secs")]
     pub timeout_secs: u64,
     /// What the tool does, shown to the model. Empty uses a generic description.
     #[serde(default)]
@@ -18,6 +18,10 @@ pub struct ToolConfig {
     /// stdin; when omitted the tool takes a single string `input`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters: Option<serde_json::Value>,
+}
+
+fn default_tool_timeout_secs() -> u64 {
+    1800
 }
 
 /// Which shell runs `bash` commands. `auto` uses Dial's built-in Bash-compatible shell on every OS.

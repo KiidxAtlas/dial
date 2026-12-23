@@ -442,7 +442,9 @@ fn persistent_reply_observation_and_retention_do_not_invent_child_success() {
 #[test]
 fn background_flag_overrides_the_automatic_threshold() {
     let foreground = BackgroundPolicy::from_args(&json!({"background": false}), 0).unwrap();
-    assert!(!foreground.should_yield());
+    assert!(!foreground.should_yield() && !foreground.moves_when_stuck());
+    let pinned = BackgroundPolicy::from_args(&json!({"background": false}), 60).unwrap();
+    assert!(!pinned.should_yield() && pinned.moves_when_stuck());
     let immediate = BackgroundPolicy::from_args(&json!({"background": true}), 3600).unwrap();
     assert!(immediate.should_yield());
 }
@@ -540,7 +542,7 @@ fn background_handoff_retains_workspace_ownership_until_settled() {
         )
         .unwrap();
         if accepted {
-            assert!(matches!(outcome, CellOutcome::Moved(_)));
+            assert!(matches!(outcome, CellOutcome::Moved(_, None)));
             let protected = workspace.try_serial_operation().is_none();
             // Always settle the finite cell before asserting, including when ownership regresses.
             let job = pending.lock().take().unwrap();

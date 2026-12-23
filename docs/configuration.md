@@ -185,7 +185,7 @@ worker idle timeout, `harness.max_steps`, `harness.max_tokens`, reasoning guard 
 solve/escalation budgets, background daily compute, recalled context, history retention, and benchmark
 case deadlines. A positive value restores a cap. Other deadlines and previews have finite defaults:
 `shell.bash_timeout_secs` 300, hook `timeout_secs` 30, MCP `timeout_secs` 120 and `connect_timeout_secs`
-30, extension `timeout_secs` 30, `request_recovery.silence_secs` 30, `efficiency.ambient_context_bytes`
+30, extension `timeout_secs` 30, `[tools.<name>]` `timeout_secs` 1800, `[dap.<name>]` `timeout_secs` 600, `request_recovery.silence_secs` 30, `efficiency.ambient_context_bytes`
 8192, `efficiency.lightweight_requests` 4, `efficiency.cache_pressure_percent` 75 and
 `efficiency.history_token_cap` 262144 (see below). The exception is
 `verification.repair_attempts`: `0` selects the default of 3 automatic repair rounds (when
@@ -641,7 +641,7 @@ mode = "hint"             # hint (default): run it and add a one-line pointer | 
 # enabled = false         # turn it off; patterns = [...] replaces the built-in rules
 [tools.lint]              # operator tools: trusted programs, not sandboxed
 program = "/usr/local/bin/mylint"
-timeout_secs = 0
+timeout_secs = 1800       # default; a longer call is stopped. 0 disables
 [task]
 prefer_subagents = false  # default: coupled work and focused testing inline; true prefers specialists
 [subagents]               # custom scouts: extra instructions, selected with task agent = "security"
@@ -664,7 +664,7 @@ cwd = "."                                            # optional; relative paths 
 [dap.python]                 # approved local DAP adapter process
 program = "/workspace/bin/python-debug-adapter"
 args = []
-timeout_secs = 0
+timeout_secs = 600           # default; an unanswered call ends the session. 0 disables
 
 [verification]
 enabled = true

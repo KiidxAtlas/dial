@@ -109,8 +109,15 @@ auto_wake = true
 ```
 
 This setting is also under Tools → Session coordination → Peer wake-ups in `/settings` and takes
-effect in a new session. RPC, ACP and one-shot CLI clients still receive mail only when they run a
-foreground request; they do not acquire a new idle event loop.
+effect in a new session. Interactive RPC clients, including Dial Desktop, wake the same way. ACP,
+one-shot CLI and non-interactive RPC clients receive mail only when they run a foreground request.
+
+## Ended sessions
+
+A session that has ended cannot receive mail or be woken, with or without `auto_wake`. A send to
+one fails and lists the live peers. A session that exchanged messages with a peer is told once, at
+its next model request, when that peer has ended. With `auto_wake` on, the notice also wakes an idle
+session, under the same budget and cooldown as mail.
 
 ## Scope, privacy and safety
 

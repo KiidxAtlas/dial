@@ -244,6 +244,24 @@ fn panic_headers_allow_only_optional_numeric_thread_ids() {
 }
 
 #[test]
+fn a_build_or_test_status_replaced_by_a_pipeline_stage_is_named() {
+    for (command, stage) in [
+        ("cargo test 2>&1 | tail -5", Some("cargo test")),
+        ("cd web && npm ci | grep added", Some("npm ci")),
+        ("python3 -m pytest -q | tail", Some("python3 -m pytest -q")),
+        ("go test ./... | tee log", Some("go test ./...")),
+        ("cargo test", None),
+        ("cargo test | tail; echo done", None),
+        ("set -o pipefail; cargo test | tail", None),
+        ("git status | head", None),
+        ("grep -rn needle src | head", None),
+        ("cat log | tail", None),
+    ] {
+        assert_eq!(masked_stage(command).as_deref(), stage, "{command}");
+    }
+}
+
+#[test]
 fn silent_exit_codes_with_a_conventional_meaning_are_explained() {
     for (command, meaning) in [
         ("grep -rn needle src", "no lines matched"),

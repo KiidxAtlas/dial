@@ -156,6 +156,13 @@ fn stop_expiry_limit_and_fork_are_independent() {
     start_file(&monitor, &ws);
     lock(&monitor.watches)[0].expires = Instant::now() - Duration::from_secs(1);
     append(&dir.path().join("server.log"), b"error expired\n");
+    // Expiry is reported once, without the lines written since the last poll.
+    assert!(monitor.has_monitors());
+    let events = monitor.poll_monitors();
+    assert!(
+        matches!(events.as_slice(), [event] if event.contains("expired without a match") && !event.contains("error expired")),
+        "{events:?}"
+    );
     assert!(monitor.poll_monitors().is_empty());
     assert!(!monitor.has_monitors());
     for index in 0..MAX_WATCHES {

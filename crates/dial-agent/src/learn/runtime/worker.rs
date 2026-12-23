@@ -110,6 +110,7 @@ pub fn run_tool_command(
     input: &str,
     timeout_secs: u64,
     cancel: &std::sync::atomic::AtomicBool,
+    activity: Option<&crate::tools::exec::background::handoff::Activity>,
 ) -> Result<String> {
     ensure!(input.len() <= MAX_OUTPUT, "subprocess input exceeds 8 MiB");
     let mut command = Command::new(program);
@@ -120,12 +121,21 @@ pub fn run_tool_command(
         crate::runtime::process::Policy::bounded(Duration::from_secs(timeout_secs), MAX_OUTPUT);
     policy.stderr_cap = MAX_DIAGNOSTICS;
     policy.fail_on_output_limit = true;
-    let output = crate::runtime::process::run_with_policy(
+    let output = crate::runtime::process::run_observed(
         command,
         Some(input.as_bytes().to_vec()),
         policy,
-        cancel,
-        &mut |_, _| {},
+        &|| cancel.load(std::sync::atomic::Ordering::Acquire),
+        &mut |pid| {
+            if let Some(activity) = activity {
+                activity.started(pid);
+            }
+        },
+        &mut |_, _| {
+            if let Some(activity) = activity {
+                activity.output();
+            }
+        },
     )
     .map_err(anyhow::Error::msg)?;
     let result = if output.success() && !output.output_incomplete {
@@ -133,7 +143,9 @@ pub fn run_tool_command(
     } else if output.cancelled {
         Err(anyhow::anyhow!("configured subprocess cancelled"))
     } else if output.timed_out {
-        Err(anyhow::anyhow!("configured subprocess timed out"))
+        Err(anyhow::anyhow!(
+            "configured subprocess timed out after {timeout_secs}s and was stopped; if it is slow rather than stuck, raise `timeout_secs` in its `[tools]` entry"
+        ))
     } else if output.output_limited {
         Err(anyhow::anyhow!(
             "configured subprocess output exceeded its limit"

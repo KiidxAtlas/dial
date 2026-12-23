@@ -373,10 +373,22 @@ const MIN_IDLE_POLL: Duration = Duration::from_micros(250);
 const MAX_IDLE_POLL: Duration = Duration::from_millis(5);
 
 pub fn run_with_control(
+    command: Command,
+    stdin: Option<Vec<u8>>,
+    policy: Policy,
+    cancelled: &dyn Fn() -> bool,
+    on_chunk: &mut dyn FnMut(Stream, &[u8]),
+) -> Result<Finished, String> {
+    run_observed(command, stdin, policy, cancelled, &mut |_| {}, on_chunk)
+}
+
+/// [`run_with_control`] that also reports the process id once the command has started.
+pub fn run_observed(
     mut command: Command,
     stdin: Option<Vec<u8>>,
     policy: Policy,
     cancelled: &dyn Fn() -> bool,
+    on_start: &mut dyn FnMut(u32),
     on_chunk: &mut dyn FnMut(Stream, &[u8]),
 ) -> Result<Finished, String> {
     let mut result = Finished {
@@ -433,6 +445,7 @@ pub fn run_with_control(
         reaped: false,
     };
     result.started = true;
+    on_start(owner.child.id());
     let mut out = owner.child.stdout.take();
     let mut err = owner.child.stderr.take();
     let setup = (|| -> io::Result<Option<Input>> {

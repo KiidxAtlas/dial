@@ -200,6 +200,7 @@ impl<'a> Agent<'a> {
         self.training_capture.clear();
         self.coordination_turn_started(origin);
         self.monitor_turn_started(origin);
+        self.work_wake_turn_started(origin);
         // The turn owns the assertion, not the session: idle prompts must allow sleep.
         // Hermetic evaluation must not change host power state.
         let _idle_sleep = if self.hermetic {
@@ -562,6 +563,10 @@ impl<'a> Agent<'a> {
             }
         }
         self.monitor_turn_settled(origin, &result);
+        self.work_wake_turn_settled(origin, &result);
+        if let Err(error) = self.extend_job_ledger() {
+            ui.diagnostic(&format!("Running jobs not recorded: {error:#}"));
+        }
         result
     }
     pub(in crate::agent) fn turn_inner(

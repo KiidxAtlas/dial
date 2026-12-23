@@ -602,6 +602,15 @@ impl Agent<'_> {
         {
             output.text.push_str(&notice);
         }
+        // A custom tool that moved to the background is managed through `bg` as well.
+        if self.config.tools.contains_key(&call.name)
+            && output
+                .data
+                .as_ref()
+                .is_some_and(|data| data["background_job"].is_string())
+        {
+            self.load_bg_for_background_job();
+        }
         // A command that outlived its bash call is only reachable through `bg`. Load it for the
         // next request (the stable offer through the `tool_load` owner) instead of asking the
         // model to spend a round on `tool_load`.

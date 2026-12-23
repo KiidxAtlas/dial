@@ -552,6 +552,8 @@ impl DapTool {
         let result = self.call_inner(ctx.workspace, args, &operation);
         let (full, failed) = match result {
             Ok(value) => (value.to_string(), false),
+            // Nothing failed: the call was handed back while the adapter works on it.
+            Err(error) if error.pending => (error.message, false),
             Err(error) => (error.message, true),
         };
         let mut text = bounded(&full);
@@ -654,6 +656,12 @@ impl DapTool {
             self.bind_deadline(op, config.timeout_secs);
             let result = slot.as_mut().unwrap().initialize(&adapter, op);
             if let Err(mut error) = result {
+                if error.pending {
+                    error = DapError::transport(format!(
+                        "the debug adapter did not answer initialize within {}s; session destroyed",
+                        hand_back_after().as_secs()
+                    ));
+                }
                 error
                     .message
                     .push_str(&slot.as_ref().unwrap().failure_evidence());
@@ -665,6 +673,14 @@ impl DapTool {
         let session = slot.as_mut().unwrap();
         self.bind_deadline(op, session.timeout_secs);
         let mut result = session.perform(action, arguments, op);
+        if matches!(action, "disconnect" | "terminate")
+            && result.as_ref().is_err_and(|error| error.pending)
+        {
+            result = Err(DapError::transport(format!(
+                "the debug adapter did not answer {action} within {}s, so its process was stopped; session destroyed",
+                hand_back_after().as_secs()
+            )));
+        }
         if let Err(error) = &mut result
             && error.fatal
         {
@@ -939,6 +955,8 @@ const BREAK_MODES: [&str; 4] = ["never", "always", "unhandled", "userUnhandled"]
 struct DapError {
     message: String,
     fatal: bool,
+    /// The adapter is still working on it: the session stays open.
+    pending: bool,
 }
 type DapResult<T> = Result<T, DapError>;
 impl DapError {
@@ -946,14 +964,33 @@ impl DapError {
         Self {
             message: message.into(),
             fatal: false,
+            pending: false,
+        }
+    }
+    fn pending(message: impl Into<String>) -> Self {
+        Self {
+            pending: true,
+            ..Self::user(message)
         }
     }
     fn transport(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             fatal: true,
+            pending: false,
         }
     }
+}
+
+/// How long one wait for the adapter holds the agent before control is handed back.
+const HAND_BACK: Duration = Duration::from_secs(30);
+
+fn hand_back_after() -> Duration {
+    #[cfg(test)]
+    if let Some(after) = tests::HAND_BACK_AFTER.get() {
+        return after;
+    }
+    HAND_BACK
 }
 
 struct Operation<'a> {
@@ -975,7 +1012,7 @@ impl Operation<'_> {
         }
         if self.end.get().is_some_and(|end| Instant::now() >= end) {
             return Err(DapError::transport(
-                "DAP operation timed out; session destroyed",
+                "DAP operation timed out; session destroyed. If the adapter needs longer, raise `timeout_secs` in its `[dap]` entry",
             ));
         }
         Ok(())
@@ -1068,6 +1105,8 @@ fn nonblocking(pipe: &impl crate::platform::io::Pipe) -> DapResult<()> {
 struct Pending {
     command: String,
     response: Option<Value>,
+    /// The call that sent this was handed back, so its answer becomes a `lateResponse` event.
+    late: bool,
 }
 
 #[derive(Default)]
@@ -1085,6 +1124,11 @@ struct ProtocolState {
     capabilities: Value,
 }
 impl ProtocolState {
+    fn answered(&self, seq: i64) -> bool {
+        self.pending
+            .get(&seq)
+            .is_some_and(|pending| pending.response.is_some())
+    }
     fn event(&mut self, mut event: Value) {
         let serialized = event.to_string();
         let original = serialized.len();
@@ -1707,6 +1751,7 @@ impl Session {
                 Pending {
                     command: command.into(),
                     response: None,
+                    late: false,
                 },
             );
         }
@@ -1714,6 +1759,8 @@ impl Session {
         Ok(seq)
     }
     fn wait(&self, op: &Operation<'_>, ready: impl Fn(&ProtocolState) -> bool) -> DapResult<()> {
+        let started = Instant::now();
+        let after = hand_back_after();
         let mut state = self.wire.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             op.check()?;
@@ -1724,6 +1771,12 @@ impl Session {
             if let Some(error) = &state.failure {
                 return Err(DapError::transport(error.clone()));
             }
+            if started.elapsed() >= after {
+                return Err(DapError::pending(format!(
+                    "possible stall: the debug adapter is not ready after {}s and may still be starting the program. The session is still open. Check action=status, repeat this action to keep waiting, or disconnect.",
+                    after.as_secs()
+                )));
+            }
             state = self
                 .wire
                 .changed
@@ -1733,12 +1786,26 @@ impl Session {
         }
     }
     fn response(&self, seq: i64, op: &Operation<'_>) -> DapResult<Value> {
-        self.wait(op, |state| {
-            state
-                .pending
-                .get(&seq)
-                .is_some_and(|pending| pending.response.is_some())
-        })?;
+        let answered = self.wait(op, |state| state.answered(seq));
+        if let Err(error) = answered {
+            let mut state = self.wire.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !error.pending || state.answered(seq) {
+                drop(state);
+                if error.pending {
+                    return self.response(seq, op);
+                }
+                return Err(error);
+            }
+            let Some(pending) = state.pending.get_mut(&seq) else {
+                return Err(error);
+            };
+            pending.late = true;
+            return Err(DapError::pending(format!(
+                "possible stall: the debug adapter has not answered `{}` after {}s. The session is still open and the request may still take effect, so do not repeat it. A late answer appears as a lateResponse event in action=output. Check action=status, or disconnect.",
+                pending.command,
+                hand_back_after().as_secs()
+            )));
+        }
         let pending = self
             .wire
             .state
@@ -1931,7 +1998,8 @@ impl Session {
         };
         self.configured = false;
         let result = self.begin_restart(op);
-        if result.is_err() {
+        // A restart that is still pending keeps its new state; only a failed one is undone.
+        if result.as_ref().is_err_and(|error| !error.pending) {
             let (initialized, status, stopped, configured, start_request) = saved;
             {
                 let mut state = self.wire.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -2039,6 +2107,7 @@ impl Session {
         if !self.launched {
             return Err(DapError::user("launch/attach before configurationDone"));
         }
+        let mut done = Ok(Value::Null);
         if !self.configured {
             // Adapters without configurationDone may complete launch without initialized.
             if self.supports("supportsConfigurationDoneRequest") {
@@ -2070,8 +2139,12 @@ impl Session {
             }
             if self.supports("supportsConfigurationDoneRequest") {
                 self.wait(op, |state| state.initialized_seen)?;
-                self.request("configurationDone", json!({}), op)?;
+                done = self.request("configurationDone", json!({}), op);
+                if done.as_ref().is_err_and(|error| !error.pending) {
+                    return done;
+                }
             }
+            // Once sent, it must not be sent again, even if its answer is late.
             self.configured = true;
             let mut state = self.wire.state.lock().unwrap_or_else(|e| e.into_inner());
             if matches!(
@@ -2080,6 +2153,11 @@ impl Session {
             ) {
                 state.status = "running".into();
             }
+        }
+        done?;
+        // Keep the request until it is answered, so a handed-back wait can be resumed.
+        if let Some(seq) = self.start_request {
+            self.wait(op, |state| state.answered(seq))?;
         }
         let start = match self.start_request.take() {
             Some(seq) => match self.response(seq, op) {
@@ -2380,7 +2458,12 @@ fn route_message(wire: &Wire, value: Value) -> DapResult<()> {
                 if pending.response.is_some() {
                     return Err(DapError::transport("duplicate DAP response"));
                 }
-                pending.response = Some(value);
+                if pending.late {
+                    state.pending.remove(&seq);
+                    state.event(json!({"type":"event","event":"lateResponse","body":value}));
+                } else {
+                    pending.response = Some(value);
+                }
             } else {
                 return Err(DapError::transport(
                     "DAP response references unknown request",

@@ -652,3 +652,32 @@ fn configured_tool_failures_name_the_exit_code_and_keep_the_stderr_tail() {
     assert!(message.ends_with("final reason"));
     assert!(message.len() <= FAILURE_STDERR + 64);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_stuck_configured_tool_is_stopped_at_its_limit() {
+    let tool: crate::config::types::ToolConfig =
+        toml::from_str("program = '/bin/sleep'\nargs = ['60']").unwrap();
+    assert_eq!(tool.timeout_secs, 1800, "an unset limit is finite");
+    let unlimited: crate::config::types::ToolConfig =
+        toml::from_str("program = '/bin/sleep'\ntimeout_secs = 0").unwrap();
+    assert_eq!(unlimited.timeout_secs, 0);
+
+    let started = Instant::now();
+    let error = run_tool_command(
+        &tool.program,
+        &tool.args,
+        "",
+        1,
+        &std::sync::atomic::AtomicBool::new(false),
+        None,
+    )
+    .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(error.downcast_ref::<ToolEffectsUnknown>().is_some());
+    let text = format!("{error:#}");
+    assert!(
+        text.contains("timed out after 1s") && text.contains("timeout_secs"),
+        "{text}"
+    );
+}

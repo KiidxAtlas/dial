@@ -243,6 +243,8 @@ struct BackgroundWaits {
     max_wait: std::time::Duration,
     /// Last active background jobs/watches snapshot announced to the model; reset on compaction.
     last_notice: Option<String>,
+    /// Session and durable jobs whose results are still owed; see `run::job_ledger`.
+    ledger: run::job_ledger::State,
 }
 
 impl Default for BackgroundWaits {
@@ -254,6 +256,7 @@ impl Default for BackgroundWaits {
             attended_wait_noticed: Default::default(),
             max_wait: run::waiting::BACKGROUND_JOB_WAIT,
             last_notice: None,
+            ledger: Default::default(),
         }
     }
 }
@@ -516,6 +519,7 @@ pub struct Agent<'a> {
     hook_context: Vec<String>,
     peer_state: run::coordination::State,
     monitor_state: run::monitoring::State,
+    work_wake: run::work_wake::State,
     /// Build/test results shared with peer sessions through the run ledger.
     shared_runs: verify::shared_runs::State,
     todo: TodoList,

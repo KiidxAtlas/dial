@@ -348,6 +348,14 @@ impl Shell {
             }
             return None;
         }
+        if prompt == Prompt::Approval && self.ui.notify {
+            crate::ui::termcaps::notify(
+                crate::ui::termcaps::NotifyKind::Question,
+                "Dial",
+                "Approval is needed",
+                &self.session_id,
+            );
+        }
         // The terminal tab shows that Dial waits for an answer while the panel is up.
         let was_waiting = self.awaiting_user.replace(prompt);
         // Writable collab guests may answer questions when the host allows it; approvals never.

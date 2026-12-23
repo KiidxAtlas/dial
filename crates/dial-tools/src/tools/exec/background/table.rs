@@ -5,7 +5,10 @@
 //! dropping the tool all reap everything they started.
 
 mod activity;
+mod idle;
+pub(in crate::tools::exec) use idle::Idle;
 mod queued;
+mod redirect;
 use crate::tools::exec::schedule::{Ticket, Timing};
 
 #[cfg(not(windows))]
@@ -39,6 +42,7 @@ const MAX_FINISHED: usize = 8;
 /// Output retained per process; older bytes are discarded.
 pub(super) const MAX_BUFFER: usize = 256 * 1024;
 pub(super) const MAX_NAME: usize = 32;
+const MISSING_JOB_HINT: &str = "Ordinary jobs do not survive a Dial restart: read the log or artifact they wrote, check `jobs` action=list persist=true for durable ones, or start the command again";
 const MAX_TOOL_FAILURES: usize = 64;
 const MAX_TOOL_EVENT_TEXT: usize = 4096;
 const MAX_TOOL_EVENT_ARTIFACT: usize = 256;
@@ -107,6 +111,10 @@ pub(super) struct Ring {
     pub(super) hint_cursor: u64,
     /// First actionable line from a pipe shell, captured before eviction.
     live_failure: Option<LiveFailure>,
+    /// Failure lines from redirect targets, not yet handed to the model.
+    pub(super) file_failures: Vec<String>,
+    /// A failure line shown to the model that no `until_exit` wait has repeated back yet.
+    pub(super) reported_failure: Option<String>,
     /// The output reader has finished, including artifact finalization.
     pub(super) closed: bool,
     pub(super) artifact: Option<String>,
@@ -134,14 +142,17 @@ pub(super) struct Ring {
 struct LiveFailure {
     partial: Vec<u8>,
     dropping_line: bool,
-    first: Option<(u64, String)>,
-    delivered: bool,
+    /// Lines not yet handed to the model, with the output offset where each ends.
+    pending: Vec<(u64, String)>,
+    /// Every line queued so far: repeats are not news, and the cap bounds a flood of them.
+    seen: Vec<String>,
 }
 
 impl LiveFailure {
     fn push(&mut self, mut offset: u64, bytes: &[u8]) {
         const MAX_LINE: usize = 8 * 1024;
-        if self.delivered || self.first.is_some() {
+        const MAX_REPORTS: usize = 20;
+        if self.seen.len() >= MAX_REPORTS {
             return;
         }
         for chunk in bytes.split_inclusive(|&byte| byte == b'\n') {
@@ -155,12 +166,19 @@ impl LiveFailure {
                 if let Some(line) =
                     super::extract_match_line(&self.partial, colored, &super::FAILURE_LINE)
                 {
-                    self.first = Some((
-                        offset - (chunk.len() - len) as u64,
-                        super::plain_terminal(&line),
-                    ));
+                    let end = offset - (chunk.len() - len) as u64;
+                    let line = super::plain_terminal(&line);
+                    if !self.seen.contains(&line) {
+                        self.seen.push(line.clone());
+                        self.pending.push((end, line));
+                        if self.seen.len() >= MAX_REPORTS {
+                            return;
+                        }
+                    }
+                    // The rest of a matched line cannot report again.
                     self.partial.clear();
-                    return;
+                    self.dropping_line = !complete;
+                    continue;
                 }
                 self.dropping_line = len < chunk.len();
             }
@@ -223,6 +241,8 @@ impl Ring {
             preview_cursor: 0,
             hint_cursor: 0,
             live_failure: None,
+            file_failures: Vec::new(),
+            reported_failure: None,
             closed: false,
             artifact: None,
             spool_path: None,
@@ -340,11 +360,21 @@ impl Ring {
         });
     }
 
-    pub(super) fn take_live_failure(&mut self) -> Option<String> {
-        let scan = self.live_failure.as_mut()?;
-        let (end, line) = scan.first.take()?;
-        scan.delivered = true;
-        (end > self.cursor).then_some(line)
+    /// Failure lines not yet announced that an explicit read has not already shown.
+    pub(super) fn take_live_failure(&mut self) -> Vec<String> {
+        let cursor = self.cursor;
+        let mut unread = std::mem::take(&mut self.file_failures);
+        if let Some(scan) = self.live_failure.as_mut() {
+            unread.extend(
+                std::mem::take(&mut scan.pending)
+                    .into_iter()
+                    .filter_map(|(end, line)| (end > cursor).then_some(line)),
+            );
+        }
+        if let Some(latest) = unread.last() {
+            self.reported_failure = Some(latest.clone());
+        }
+        unread
     }
 
     /// Project the existing emulator without reparsing escape sequences in the frontend.
@@ -602,6 +632,13 @@ impl State {
             State::Exited { detail, .. } => format!("exited ({detail})"),
         }
     }
+
+    /// Kept out of `label`, which clients parse for the exit code.
+    pub(super) fn masked_exit_note(&self, command: &str) -> Option<String> {
+        matches!(self, State::Exited { status: Some(status), .. } if status.success())
+            .then(|| crate::tools::exec::minimizer::masked_stage_note(command))
+            .flatten()
+    }
 }
 fn describe(status: ExitStatus) -> String {
     match (
@@ -715,6 +752,8 @@ impl ManagedProcess {
 pub struct CellJob {
     pub command: String,
     pub network: bool,
+    /// Process running the cell, read only to notice that it is stuck; 0 when unknown.
+    pub kernel_pid: u32,
     pub work: Box<dyn FnOnce(Arc<AtomicBool>) -> String + Send>,
 }
 
@@ -746,6 +785,12 @@ pub(super) struct Proc {
     pub(super) requested: bool,
     /// Named shell session this job holds busy; settled when the process exits or is removed.
     session: Option<SessionClaim>,
+    pub(super) idle: idle::Idle,
+    /// The kernel of a cell job, which has no process of its own (`pid` 0).
+    kernel_pid: u32,
+    /// The model has been told once that this job is idle.
+    stall_told: bool,
+    redirects: redirect::Redirects,
 }
 
 /// How a job's process is attached: a `rows` x `cols` terminal when `terminal`, and whether its
@@ -935,6 +980,10 @@ impl Proc {
             adopted: false,
             requested: false,
             session: None,
+            idle: idle::Idle::default(),
+            kernel_pid: 0,
+            stall_told: false,
+            redirects: redirect::Redirects::new(command, cwd, &ws.root, Duration::ZERO),
         })
     }
 
@@ -950,6 +999,9 @@ impl Proc {
         if ring.pending {
             return Some("queued for shared build resource".into());
         }
+        if let Some(stall) = self.idle.current() {
+            return Some(format!("{}; possible stall", stall.describe()));
+        }
         let phase = ring.activity();
         if let Some(typical) = self.typical()
             && self.uptime() > typical.saturating_mul(3)
@@ -962,6 +1014,48 @@ impl Proc {
 
     pub(super) fn is_running(&self) -> bool {
         matches!(self.state, State::Running)
+    }
+
+    fn follow_redirects(&mut self) {
+        if self.is_running() && self.pid != 0 {
+            let found = self.redirects.poll();
+            lock(&self.ring).file_failures.extend(found);
+        }
+    }
+
+    /// Update the idle reading. Work inside Dial itself has no process to read.
+    fn observe_idle(&mut self) {
+        let pid = if self.pid == 0 {
+            self.kernel_pid
+        } else {
+            self.pid
+        };
+        if !self.is_running() || pid == 0 {
+            return;
+        }
+        let quiet = lock(&self.ring).last_output.elapsed();
+        self.idle.observe(Instant::now(), quiet, || {
+            crate::platform::tree_usage::tree_usage(pid)
+        });
+    }
+
+    /// Whether an idle report should reach the model without anyone waiting on this job. A shell
+    /// command is expected to finish, so it is reported again as it stays idle. A started job may
+    /// be a watcher or an interactive program, so it is mentioned once. Neither is reported before
+    /// its usual duration has passed.
+    fn announces_idle(&self) -> bool {
+        self.is_running() && (self.adopted || !self.stall_told) && self.idle_unexpected()
+    }
+
+    fn take_stall(&mut self, slack: Duration) -> Option<idle::Stall> {
+        let mut stall = self.idle.take(slack)?;
+        self.stall_told = true;
+        stall.accepts_input = self.input.is_some();
+        Some(stall)
+    }
+
+    fn idle_unexpected(&self) -> bool {
+        self.typical().is_none_or(|typical| self.uptime() > typical)
     }
 
     /// Terminate the group, close its input side and stop the reader's pipe handling.
@@ -1071,6 +1165,11 @@ impl Proc {
         };
     }
 
+    /// Why a zero exit does not show that the command succeeded.
+    fn masked_exit_note(&self) -> Option<String> {
+        self.state.masked_exit_note(&self.command)
+    }
+
     /// Seconds the process has been (or was) up.
     pub(super) fn uptime(&self) -> u64 {
         let end = match self.state {
@@ -1153,8 +1252,17 @@ impl Proc {
             if let Some(error) = &ring.error {
                 text.push_str(&format!("; {error}"));
             }
+            if let Some(note) = proc.masked_exit_note() {
+                text.push_str(&format!("; {note}"));
+            }
+            // A requested stop is still reported, but it is not news that should resume a task.
+            let kind = if ring.stop_requested {
+                "stopped"
+            } else {
+                "complete"
+            };
             events.push(ToolEvent {
-                kind: "complete".into(),
+                kind: kind.into(),
                 name: proc.name.clone(),
                 text,
                 artifact: ring.artifact.clone(),
@@ -1299,7 +1407,11 @@ pub(super) struct Table {
 
 impl Table {
     pub(super) fn refresh(&mut self) {
-        self.procs.iter_mut().for_each(Proc::refresh);
+        for proc in &mut self.procs {
+            proc.refresh();
+            proc.observe_idle();
+            proc.follow_redirects();
+        }
         while self.procs.iter().filter(|proc| !proc.is_running()).count() > MAX_FINISHED {
             if let Some(index) = self.procs.iter().position(|proc| !proc.is_running()) {
                 self.discard(index);
@@ -1312,16 +1424,49 @@ impl Table {
         !lock(&self.tool_failures).is_empty()
             || self.notices.iter().any(|event| event.kind == "complete")
             || self.procs.iter().any(|proc| {
+                if proc.announces_idle() && proc.idle.due(proc.idle.sample_every).is_some() {
+                    return true;
+                }
                 let ring = lock(&proc.ring);
                 if proc.is_running() {
-                    ring.live_failure
-                        .as_ref()
-                        .and_then(|scan| scan.first.as_ref())
-                        .is_some_and(|(end, _)| *end > ring.cursor)
+                    !ring.file_failures.is_empty()
+                        || ring
+                            .live_failure
+                            .as_ref()
+                            .and_then(|scan| scan.pending.last())
+                            .is_some_and(|(end, _)| *end > ring.cursor)
                 } else {
                     ring.closed && !proc.completion_notified
                 }
             })
+    }
+
+    /// An idle report due to a caller waiting on `name`.
+    pub(super) fn take_stall(&mut self, name: &str) -> Option<idle::Stall> {
+        let index = self.position(name)?;
+        let proc = &mut self.procs[index];
+        (proc.is_running() && proc.idle_unexpected())
+            .then(|| proc.take_stall(Duration::ZERO))
+            .flatten()
+    }
+
+    /// Idle reports due for jobs nobody is waiting on explicitly, with the processes of those
+    /// that may be servers.
+    pub(super) fn take_announced_stalls(&mut self) -> Vec<(String, String, Vec<u32>)> {
+        self.refresh();
+        self.procs
+            .iter_mut()
+            .filter(|proc| proc.announces_idle())
+            .filter_map(|proc| {
+                let stall = proc.take_stall(proc.idle.sample_every)?;
+                let server = if proc.adopted {
+                    Vec::new()
+                } else {
+                    proc.idle.pids()
+                };
+                Some((proc.name.clone(), stall.describe(), server))
+            })
+            .collect()
     }
 
     fn notice(&mut self, event: ToolEvent) {
@@ -1494,6 +1639,7 @@ impl Table {
             schedule,
             workspace,
             command,
+            cwd,
             child,
             reader,
             captured,
@@ -1530,6 +1676,14 @@ impl Table {
         let pid = group.id();
         let (ticket, timing) = schedule.unzip();
         let ticket = ticket.flatten();
+        let redirects = redirect::Redirects::new(
+            &command,
+            &cwd,
+            &workspace.root,
+            timing
+                .as_ref()
+                .map_or(Duration::ZERO, |t| t.started.elapsed()),
+        );
         queued::watch(pid, ticket.as_ref());
         if let Some(claim) = session.as_mut() {
             claim.mark(&name);
@@ -1561,6 +1715,10 @@ impl Table {
             adopted: true,
             requested,
             session,
+            idle: idle::Idle::default(),
+            kernel_pid: 0,
+            stall_told: false,
+            redirects,
         };
         self.prune_finished();
         self.procs.push(proc);
@@ -1624,6 +1782,10 @@ impl Table {
             adopted: true,
             requested: false,
             session: None,
+            idle: idle::Idle::default(),
+            kernel_pid: job.kernel_pid,
+            stall_told: false,
+            redirects: redirect::Redirects::new("", Path::new(""), Path::new(""), Duration::ZERO),
         };
         self.prune_finished();
         self.procs.push(proc);
@@ -1723,6 +1885,10 @@ impl Table {
             adopted: true,
             requested: false,
             session: None,
+            idle: idle::Idle::default(),
+            kernel_pid: 0,
+            stall_told: false,
+            redirects: redirect::Redirects::new("", Path::new(""), Path::new(""), Duration::ZERO),
         });
         self.notice(ToolEvent {
             kind: "start".into(),
@@ -1738,14 +1904,14 @@ impl Table {
         self.refresh();
         let Some(i) = self.position(name) else {
             let known: Vec<&str> = self.procs.iter().map(|p| p.name.as_str()).collect();
-            return Err(if known.is_empty() {
-                format!("no background process named {name:?}; none exist")
+            let known = if known.is_empty() {
+                "none exist".to_owned()
             } else {
-                format!(
-                    "no background process named {name:?}; known: {}",
-                    known.join(", ")
-                )
-            });
+                format!("known: {}", known.join(", "))
+            };
+            return Err(format!(
+                "no background process named {name:?}; {known}. {MISSING_JOB_HINT}"
+            ));
         };
         let proc = &self.procs[i];
         Ok(Snapshot {
@@ -1773,7 +1939,7 @@ impl Table {
         self.refresh();
         let index = self
             .position(name)
-            .ok_or_else(|| format!("no background process named {name:?}"))?;
+            .ok_or_else(|| format!("no background process named {name:?}. {MISSING_JOB_HINT}"))?;
         self.procs[index].resize(rows, cols)
     }
     /// Clone the input endpoint, never hold the process table across pending writes.

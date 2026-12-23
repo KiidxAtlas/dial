@@ -1722,7 +1722,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                 "cwd": {"type": "string", "description": "Directory relative to workspace root or absolute in an added root; defaults to root."},
                 "session": {"type":"string", "description":"Embedded only: share cwd and exports by session name."},
                 "pty": {"type": "boolean", "description": "Start a terminal job; not with session, timeout, idle_timeout, check, expected_exit_codes, output or trace."},
-                "timeout": {"type": "integer", "minimum": 1, "description": "Seconds before kill (default 300). If shell.auto_background_secs is enabled and <= timeout, moves to `jobs` at max(timeout, auto_background_secs)."},
+                "timeout": {"type": "integer", "minimum": 1, "description": "Seconds before kill (default 300). A command still running at the automatic handoff (60s in interactive sessions) moves to `jobs` and is not killed."},
                 "idle_timeout": {"type": "integer", "minimum": 1, "description": "Kill after N quiet seconds (must be <= timeout); not with background, pty or session."},
                 "background": {"type": "boolean", "description": "Start a managed job immediately."},
                 "trace": {"type": "boolean", "description": "Linux foreground strace (requires shell.backend = \"system\"; not with background/pty/session/expected_exit_codes/output)."},

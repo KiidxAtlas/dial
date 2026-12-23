@@ -410,6 +410,28 @@ fn peer_messages_keep_both_directions_and_show_queued_mail_as_unread() {
 }
 
 #[test]
+fn an_ended_contact_is_reported_once_and_a_send_to_it_names_live_peers() {
+    with_agent("", |agent| {
+        let layout = agent.layout().unwrap().clone();
+        let gone = Participant::join(&layout, "gone-session").unwrap();
+        let live = Participant::join(&layout, "live-session").unwrap();
+        let id = gone.id().to_owned();
+        let send = json!({"action":"send","to":id,"text":"hello"});
+        assert!(!agent.peer_coordination(&send).is_error);
+        drop(gone);
+        let failed = agent.peer_coordination(&send);
+        assert!(failed.is_error);
+        assert!(failed.text.contains(live.id()), "{}", failed.text);
+        let notes = json!(agent.poll_coordination(&mut NullUi)).to_string();
+        assert!(
+            notes.contains(&id) && notes.contains("has ended"),
+            "{notes}"
+        );
+        assert!(agent.poll_coordination(&mut NullUi).is_empty());
+    });
+}
+
+#[test]
 fn an_observed_collection_survives_the_peer_ending_or_an_unreadable_inbox() {
     for ended in [false, true] {
         with_agent("", |agent| {

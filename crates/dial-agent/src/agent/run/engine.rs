@@ -746,6 +746,8 @@ impl Engine {
             let access_targets = inaccessible_read_targets(workspace, call, &output.text);
             let access =
                 (!access_targets.is_empty()).then(|| (call_identity(call), access_targets));
+            let browser =
+                browser_server(call).map(|server| (server.to_owned(), call_identity(call)));
             output.text.push_str(RETRY_BARRIER_NOTICE);
             let mut targets = recovery_checkpoint::declared_targets(workspace, call);
             targets.extend(output.execution.preflight_input.iter().cloned());
@@ -773,6 +775,7 @@ impl Engine {
                     access,
                     eval,
                     job,
+                    browser,
                 },
             );
         } else if status == crate::runtime::execution::ToolStatus::Ok {
@@ -785,6 +788,11 @@ impl Engine {
             }
             if let Some(job) = job_lifecycle_change(call, output) {
                 for key in self.barriers.release_job_lifecycle(job.as_deref()) {
+                    self.checkpoint.release_key(&key);
+                }
+            }
+            if let Some(server) = browser_server(call) {
+                for key in self.barriers.release_browser(server) {
                     self.checkpoint.release_key(&key);
                 }
             }
@@ -1056,6 +1064,12 @@ fn environment_changing_shell(call: &ToolCall) -> bool {
         && call.arguments["command"]
             .as_str()
             .is_some_and(crate::agent::safety::approval::opaque_shell_effect)
+}
+
+/// The MCP server prefix of a browser tool call, such as `mcp__playwright`.
+fn browser_server(call: &ToolCall) -> Option<&str> {
+    let (server, tool) = call.name.rsplit_once("__")?;
+    (server.starts_with("mcp__") && tool.starts_with("browser_")).then_some(server)
 }
 
 /// The managed job a `bg` call names, other than a listing.

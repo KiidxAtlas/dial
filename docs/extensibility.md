@@ -12,7 +12,7 @@ Supported lifecycle points include user prompt submission, session start/end, be
 
 ## Custom tools
 
-`[tools.<name>]` declares `program`, optional `args` and `timeout_secs`, plus `description` and a JSON Schema `parameters` object. When parameters are supplied, the tool receives the full JSON arguments object on stdin; otherwise it receives a single `input` string. Custom programs are operator-trusted and run outside the workspace sandbox. Do not configure workspace-controlled executables. To write tools and hooks in Python, see the [Python plugin SDK](#python-plugin-sdk).
+`[tools.<name>]` declares `program`, optional `args` and `timeout_secs` (default 1800; `0` disables the limit), plus `description` and a JSON Schema `parameters` object. When parameters are supplied, the tool receives the full JSON arguments object on stdin; otherwise it receives a single `input` string. Custom programs are operator-trusted and run outside the workspace sandbox. Do not configure workspace-controlled executables. To write tools and hooks in Python, see the [Python plugin SDK](#python-plugin-sdk).
 
 ## Context and skills
 

@@ -1045,6 +1045,13 @@ impl LiveTasks {
         !self.completed.is_empty()
     }
 
+    /// Whether an undelivered result came from a worker that was not cancelled: only that is news.
+    pub(in crate::agent) fn has_uncancelled_result(&self) -> bool {
+        self.completed
+            .iter()
+            .any(|result| result["status"] != "cancelled")
+    }
+
     /// Finished worker results the model has not received yet. A result leaves this queue only when a
     /// request persists it into the session or a `status`/`wait` reply returns it, so it is delivered once.
     pub fn undelivered(&self) -> Vec<Value> {
@@ -2317,6 +2324,10 @@ impl LiveTasks {
         self.stall_alerts.extend(fresh.iter().cloned());
         fresh
     }
+    /// Every unreported stall, for a parent that is not blocked in `wait`; each is reported once.
+    pub(in crate::agent) fn take_stall_alerts(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.stall_alerts)
+    }
     /// Whether an unreported stall concerns `id` (any worker when `None`); reports it once.
     fn take_stall_alert(&mut self, id: Option<&str>) -> bool {
         let concerns = |alert: &String| id.is_none_or(|id| id == alert);
@@ -2934,4 +2945,4 @@ mod pool;
 mod slot;
 use slot::{SlotRoute, SlotState, SlotWork};
 #[cfg(test)]
-mod tests;
+pub(in crate::agent) mod tests;

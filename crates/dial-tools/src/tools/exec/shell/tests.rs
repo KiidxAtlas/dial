@@ -16,9 +16,22 @@ fn background_output_note_flags_file_redirects_and_fixed_sleeps_only() {
         "make && sleep 30",
         "python3 - <<'EOF'\nif a > b: print(1)\nEOF",
         "echo 'a > b'",
+        "echo 'a & sleep 90'",
+        "make > '/dev/null' 2>&1",
         "python3 server.py & sleep 2",
     ] {
         assert_eq!(background_output_note(quiet), None, "{quiet}");
+    }
+    for (command, target) in [
+        (r#"make > "$TMPDIR/x.log" 2>&1"#, "`$TMPDIR/x.log`"),
+        ("make >> 'my logs/a>b.log' 2>&1; true", "`my logs/a>b.log`"),
+        (r#"(make > "$TMPDIR"/x.log)"#, "`$TMPDIR/x.log`"),
+    ] {
+        let note = background_output_note(command).unwrap();
+        assert!(
+            note.starts_with(&format!("It writes output to {target};")),
+            "{command}: {note}"
+        );
     }
     let plain = background_output_note("./run > out.txt").unwrap();
     assert!(
@@ -296,6 +309,71 @@ fn expected_exit_codes_cannot_accept_cancellation_or_timeout_or_trigger_adoption
             bash_tool_streaming(&ws, &args, 1, &|_| {}, &AtomicBool::new(true)).unwrap();
         assert!(cancelled.is_error, "{name}: {}", cancelled.text);
     }
+}
+
+thread_local! {
+    static HASTEN_IDLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Use short stuck thresholds on this thread.
+pub(in crate::tools::exec) fn hasten_idle(on: bool) {
+    HASTEN_IDLE.set(on);
+}
+
+/// Short stuck thresholds for calls run on a thread that asked for them.
+pub(super) fn hastened_idle() -> Option<crate::tools::exec::background::Idle> {
+    HASTEN_IDLE.get().then(|| {
+        let mut idle = crate::tools::exec::background::Idle::default();
+        idle.report_after = Duration::from_millis(500);
+        idle.sample_every = Duration::from_millis(200);
+        idle
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_foreground_only_command_moves_to_the_background_once_it_looks_stuck() {
+    let (_dir, base) = workspace();
+    let ws = base
+        .without_sandbox()
+        .with_shell_backend(crate::config::types::ShellBackend::System);
+    HASTEN_IDLE.set(true);
+    // (script, automatic handoff seconds, handed over)
+    for (script, handoff, moves) in [
+        ("echo begun; sleep 60; :", 60, true),
+        ("while :; do :; done", 60, false),
+        ("sleep 60; :", 0, false),
+    ] {
+        let adopted = std::sync::atomic::AtomicBool::new(false);
+        let args = json!({"command": script, "expected_exit_codes": [0, 1]});
+        let out = bash_tool_streaming_with_adopter(
+            &ws,
+            &args,
+            if moves { 30 } else { 3 },
+            handoff,
+            &|_| {},
+            &AtomicBool::new(false),
+            &|_job| {
+                adopted.store(true, Ordering::Release);
+                Ok("bg1".to_owned())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            adopted.load(Ordering::Acquire),
+            moves,
+            "{script}: {}",
+            out.text
+        );
+        assert_eq!(
+            out.text.starts_with("possible stall:"),
+            moves,
+            "{}",
+            out.text
+        );
+        assert_eq!(out.is_error, !moves, "{}", out.text);
+    }
+    HASTEN_IDLE.set(false);
 }
 
 pub(super) fn foreground_fixture(ws: &Workspace) -> Foreground<'_> {
@@ -597,7 +675,7 @@ fn explicit_background_and_threshold_both_adopt_with_a_notice() {
 
 #[cfg(unix)]
 #[test]
-fn an_explicit_timeout_keeps_the_command_in_the_foreground_until_it_passes() {
+fn only_a_timeout_shorter_than_the_threshold_kills_instead_of_moving_to_bg() {
     let (_dir, ws) = workspace();
     let ws = ws.without_sandbox();
     let cancel = AtomicBool::new(false);
@@ -606,10 +684,10 @@ fn an_explicit_timeout_keeps_the_command_in_the_foreground_until_it_passes() {
         *adopted.lock() += 1;
         Ok("bg7".to_owned())
     };
-    // Runs past the 1s threshold but inside its 10s timeout: the result returns in this one call.
-    let finished = bash_tool_streaming_with_adopter(
+    // A longer timeout does not hold the caller past the threshold.
+    let moved = bash_tool_streaming_with_adopter(
         &ws,
-        &json!({"command": "sleep 1.5; echo built", "timeout": 10}),
+        &json!({"command": "sleep 5; echo built", "timeout": 10}),
         0,
         1,
         &|_: &[u8]| {},
@@ -617,13 +695,9 @@ fn an_explicit_timeout_keeps_the_command_in_the_foreground_until_it_passes() {
         &on_adopt,
     )
     .unwrap();
-    assert!(
-        finished.text.contains("built") && !finished.is_error,
-        "{}",
-        finished.text
-    );
-    assert_eq!(*adopted.lock(), 0);
-    // Without a timeout it moves to bg at the threshold.
+    assert!(moved.text.contains("background job bg7"), "{}", moved.text);
+    assert_eq!(*adopted.lock(), 1);
+    // Without a timeout it moves to bg at the threshold too.
     let long = bash_tool_streaming_with_adopter(
         &ws,
         &json!({"command": "sleep 5"}),
@@ -635,7 +709,7 @@ fn an_explicit_timeout_keeps_the_command_in_the_foreground_until_it_passes() {
     )
     .unwrap();
     assert!(long.text.contains("background job bg7"), "{}", long.text);
-    assert_eq!(*adopted.lock(), 1);
+    assert_eq!(*adopted.lock(), 2);
     // A timeout shorter than the threshold still kills the group rather than adopting it.
     let killed = bash_tool_streaming_with_adopter(
         &ws,
@@ -648,7 +722,7 @@ fn an_explicit_timeout_keeps_the_command_in_the_foreground_until_it_passes() {
     )
     .unwrap();
     assert!(killed.text.contains("timed out"), "{}", killed.text);
-    assert_eq!(*adopted.lock(), 1);
+    assert_eq!(*adopted.lock(), 2);
 }
 #[cfg(unix)]
 #[test]
@@ -698,19 +772,18 @@ fn hard_cancel_with_steering_kills_the_command_instead_of_adopting_it() {
 #[test]
 fn named_sessions_get_the_same_adoption_deadline() {
     let threshold = Duration::from_secs(5);
-    assert_eq!(adoption_deadline(threshold, None), Some(threshold));
-    assert_eq!(adoption_deadline(Duration::ZERO, None), None);
+    assert_eq!(adoption_deadline(threshold), Some(threshold));
+    assert_eq!(adoption_deadline(Duration::ZERO), None);
 }
 
 #[test]
-fn a_longer_explicit_timeout_postpones_adoption_and_never_kills() {
+fn a_longer_explicit_timeout_neither_delays_adoption_nor_kills() {
     let threshold = Duration::from_secs(15);
     let long = Duration::from_secs(600);
     let short = Duration::from_secs(5);
-    assert_eq!(adoption_deadline(threshold, Some(long)), Some(long));
-    // A shorter timeout does not move the deadline earlier, and disabled backgrounding stays off.
-    assert_eq!(adoption_deadline(threshold, Some(short)), Some(threshold));
-    assert_eq!(adoption_deadline(Duration::ZERO, Some(long)), None);
+    // The threshold alone decides the handoff; a long timeout does not hold the caller past it.
+    assert_eq!(adoption_deadline(threshold), Some(threshold));
+    assert!(!timeout_kills(long, long, Some(threshold)));
     // A timeout at or after the deadline never kills: adoption happens first.
     assert!(!timeout_kills(long, long, Some(long)));
     assert!(!timeout_kills(threshold, threshold, Some(threshold)));
@@ -1289,6 +1362,11 @@ fn failed_builds_lead_with_a_digest_and_silent_grep_misses_are_explained() {
     std::fs::write(dir.path().join("empty.txt"), "").unwrap();
     let out = bash(&ws, "grep needle empty.txt");
     assert!(out.is_error, "the status stays truthful");
+    for (check, is_error) in [(false, false), (true, true)] {
+        let mut accepted = out.clone();
+        accept_nothing_found(&serde_json::json!({"check": check}), &mut accepted);
+        assert_eq!(accepted.is_error, is_error, "check={check}");
+    }
     assert!(
         out.text
             .contains("[exit 1 without output conventionally means no lines matched]"),

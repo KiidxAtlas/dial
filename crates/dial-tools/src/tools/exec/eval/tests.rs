@@ -12,7 +12,7 @@ fn context<'a>(workspace: &'a crate::tools::Workspace, config: &'a Config) -> To
 fn settled(outcome: CellOutcome) -> Value {
     match outcome {
         CellOutcome::Value(value) => value,
-        CellOutcome::Moved(job) => panic!("cell unexpectedly moved to background job {job}"),
+        CellOutcome::Moved(job, _) => panic!("cell unexpectedly moved to background job {job}"),
     }
 }
 
@@ -828,7 +828,7 @@ fn bg_output(bg: &dyn Tool, ctx: &ToolContext<'_>, name: &str) -> String {
 #[cfg(target_os = "macos")]
 fn moved_job(outcome: CellOutcome) -> String {
     match outcome {
-        CellOutcome::Moved(job) => job,
+        CellOutcome::Moved(job, _) => job,
         CellOutcome::Value(value) => panic!("expected a background move, got {value}"),
     }
 }
@@ -854,6 +854,60 @@ fn slow_cell_moves_at_the_threshold_and_its_display_output_moves_with_it() {
     let output = bg_output(bg.as_ref(), &ctx, &job);
     assert!(output.contains("before"), "{output}");
     assert!(output.contains("done"), "{output}");
+}
+
+/// A pinned cell leaves the foreground only when idle: neither work nor a slow host call counts.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_pinned_cell_moves_once_it_looks_stuck_but_not_while_working_or_calling_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = unsandboxed(&dir);
+    // (code, automatic handoff seconds, moves)
+    for (code, handoff, moves) in [
+        (
+            "await new Promise(r => setTimeout(r, 8000)); 'late'",
+            60,
+            true,
+        ),
+        (
+            "await new Promise(r => setTimeout(r, 2500)); 'late'",
+            0,
+            false,
+        ),
+        (
+            "const t = Date.now(); while (Date.now() - t < 2500); 'busy'",
+            60,
+            false,
+        ),
+        ("await tool.probe({}); 'called'", 60, false),
+    ] {
+        let config = threshold_config(handoff);
+        let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
+        let bg = background_tool(&config);
+        let ctx = context(&workspace, &config);
+        crate::tools::exec::shell::tests::hasten_idle(true);
+        let outcome = tool.run(
+            &ctx,
+            &json!({"language":"js","code":code,"background":false}),
+            &AtomicBool::new(false),
+            &|job: AdoptedJob| bg.adopt_job(job),
+            &mut |_| {
+                std::thread::sleep(std::time::Duration::from_millis(2500));
+                ToolOutput::structured(json!({"ok":true}))
+            },
+            &AtomicBool::new(false),
+        );
+        crate::tools::exec::shell::tests::hasten_idle(false);
+        match outcome.map_err(|error| error.to_string()).unwrap() {
+            CellOutcome::Moved(job, stall) => {
+                assert!(moves, "{code}");
+                assert!(stall.unwrap().contains("almost no CPU use"));
+                let output = bg_output(bg.as_ref(), &ctx, &job);
+                assert!(output.contains("late"), "{output}");
+            }
+            CellOutcome::Value(value) => assert!(!moves, "{code}: {value}"),
+        }
+    }
 }
 
 /// Notebook semantics through the Node runtime: an edited cell re-runs with its own top-level

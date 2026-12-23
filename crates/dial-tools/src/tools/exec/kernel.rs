@@ -11,6 +11,7 @@ use crate::tools::integrations::ext::{ToolCallback, ToolContext};
 use crate::tools::{ToolOutput, Workspace, exec::preludes};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{
@@ -1028,6 +1029,12 @@ impl BackgroundPolicy {
         })
     }
 
+    /// Whether a cell that would otherwise stay in the foreground moves once it looks stuck. Off
+    /// together with automatic handoff, as for `bash`.
+    fn moves_when_stuck(&self) -> bool {
+        self.mode != Some(true) && !self.threshold.is_zero()
+    }
+
     /// Whether a cell that is waiting for output should move to the background now. A zero
     /// `shell.auto_background_secs` (the default) disables automatic handoff, as it does for `bash`.
     pub(crate) fn should_yield(&self) -> bool {
@@ -1067,6 +1074,7 @@ impl Handoff<'_> {
         let job = CellJob {
             command: self.label.clone(),
             network: false,
+            kernel_pid: u32::try_from(self.pid.load(Ordering::Acquire)).unwrap_or(0),
             work: Box::new(move |cancel: Arc<AtomicBool>| {
                 detached_cell(&session, &pid, &busy, &end, &cancel, &display, serial)
             }),
@@ -1095,10 +1103,11 @@ pub(super) enum CellAction<'a> {
     Reset,
 }
 
-/// Result of one foreground cell: its value, or the job id after the cell moved to the background.
+/// Result of one foreground cell: its value, or the job id after the cell moved to the background,
+/// with what made it look stuck when that is why it moved.
 pub(crate) enum CellOutcome {
     Value(Value),
-    Moved(String),
+    Moved(String, Option<String>),
 }
 
 /// Host-tool refusal for callbacks issued by a cell that already runs in the background.
@@ -1116,7 +1125,8 @@ pub(crate) fn cell_label(args: &Value, language: &str) -> Result<String, String>
 }
 
 /// One protocol step: sends `code` (or resumes the in-flight cell when `None`). `Ok(None)` means the cell
-/// yielded to `yield_now` and is still in flight.
+/// yielded to `yield_now` and is still in flight. `activity` is set around every host callback, so
+/// time spent in one never counts as the cell being idle.
 fn native_cell_once(
     process: &mut NativeProcess,
     scope: &CellScope<'_>,
@@ -1124,12 +1134,13 @@ fn native_cell_once(
     display: &preludes::DisplayBuffer,
     dispatch: &mut dyn FnMut(ToolCallback) -> ToolOutput,
     yield_now: &dyn Fn() -> bool,
+    activity: &Cell<Instant>,
 ) -> Result<Option<Value>, String> {
     let end: &Deadline = scope.end;
     let (interrupt, cancel) = (scope.interrupt, scope.cancel);
     let serial = &mut process.operation;
     let check = || check_operation(end, interrupt, cancel);
-    let callback = |request: &Value| {
+    let mut reply = |request: &Value| {
         check_operation(end, interrupt, cancel)?;
         let mut call = |callback: ToolCallback| dispatch_guarded(serial, scope, dispatch, callback);
         if let Some(reply) = preludes::bridge_reply(
@@ -1169,6 +1180,12 @@ fn native_cell_once(
             "process":output.execution.process,"output":output.execution.output}),
         )
     };
+    let callback = |request: &Value| {
+        activity.set(Instant::now());
+        let reply = reply(request);
+        activity.set(Instant::now());
+        reply
+    };
     match code {
         Some(code) => process.transport.request_yieldable(
             json!({"code":code}),
@@ -1205,6 +1222,7 @@ pub(crate) fn native_cell(
         scope.cancel,
     )?));
     let never = || false;
+    let activity = Cell::new(Instant::now());
     if !process.ready {
         native_cell_once(
             process,
@@ -1213,6 +1231,7 @@ pub(crate) fn native_cell(
             &preludes::DisplayBuffer::default(),
             dispatch,
             &never,
+            &activity,
         )
         .map_err(|error| format!("eval interpreter did not start: {error}"))?
         .ok_or("eval interpreter yielded during startup")?;
@@ -1231,6 +1250,7 @@ pub(crate) fn native_cell(
                     &preludes::DisplayBuffer::default(),
                     dispatch,
                     &never,
+                    &activity,
                 )?
                 .ok_or("installing eval preludes yielded")?;
                 if installed.get("error").is_some_and(|error| !error.is_null()) {
@@ -1241,26 +1261,53 @@ pub(crate) fn native_cell(
         }
     }
     let display = Arc::new(preludes::DisplayBuffer::default());
-    let yield_now = || handoff.policy.should_yield();
-    let mut notice = None;
-    let mut value =
-        match native_cell_once(process, scope, Some(code), &display, dispatch, &yield_now)? {
-            Some(value) => value,
-            None => match handoff.move_to_background(
-                scope.end,
-                display.clone(),
-                process.operation.as_ref().unwrap().clone(),
-            ) {
-                Ok(name) => return Ok(CellOutcome::Moved(name)),
-                Err(error) => {
-                    notice = Some(format!(
-                        "backgrounding unavailable: {error}; the cell stayed in the foreground"
-                    ));
-                    native_cell_once(process, scope, None, &display, dispatch, &never)?
-                        .ok_or("eval cell yielded without a handoff")?
-                }
-            },
+    let idle = handoff
+        .policy
+        .moves_when_stuck()
+        .then(|| RefCell::new(super::shell::foreground_idle()));
+    let stall = RefCell::new(None);
+    activity.set(Instant::now());
+    let yield_now = || {
+        if handoff.policy.should_yield() {
+            return true;
+        }
+        let Some(idle) = &idle else {
+            return false;
         };
+        let mut idle = idle.borrow_mut();
+        idle.observe(Instant::now(), activity.get().elapsed(), || {
+            let pid = u32::try_from(handoff.pid.load(Ordering::Acquire)).ok()?;
+            crate::platform::tree_usage::tree_usage(pid)
+        });
+        *stall.borrow_mut() = idle.current().map(|stall| stall.describe());
+        stall.borrow().is_some()
+    };
+    let mut notice = None;
+    let mut value = match native_cell_once(
+        process,
+        scope,
+        Some(code),
+        &display,
+        dispatch,
+        &yield_now,
+        &activity,
+    )? {
+        Some(value) => value,
+        None => match handoff.move_to_background(
+            scope.end,
+            display.clone(),
+            process.operation.as_ref().unwrap().clone(),
+        ) {
+            Ok(name) => return Ok(CellOutcome::Moved(name, stall.take())),
+            Err(error) => {
+                notice = Some(format!(
+                    "backgrounding unavailable: {error}; the cell stayed in the foreground"
+                ));
+                native_cell_once(process, scope, None, &display, dispatch, &never, &activity)?
+                    .ok_or("eval cell yielded without a handoff")?
+            }
+        },
+    };
     // Attribute even implicit assertions to the controller-selected interpreter, never
     // to a default inferred from the requested language or a field supplied by the cell.
     value["backend"] = json!(process.backend);

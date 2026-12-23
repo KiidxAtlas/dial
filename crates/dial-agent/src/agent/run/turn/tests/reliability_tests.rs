@@ -2753,7 +2753,7 @@ fn an_auto_backgrounded_command_loads_bg_for_the_next_request() {
         .to_string();
     assert!(
         result.contains("background job")
-            && result.contains("`jobs` action=wait returns its output")
+            && result.contains("do not wait, poll or start it again")
             && !result.contains("action=load"),
         "{result}"
     );

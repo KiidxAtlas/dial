@@ -17,11 +17,15 @@ fn read_needs_media_controller(
         })
 }
 
+/// Handoff threshold in attended sessions when `shell.auto_background_secs` is unset.
+const ATTENDED_AUTO_BACKGROUND_SECS: u64 = 60;
+
 fn auto_background_secs(
     shell: &config::types::ShellConfig,
     name: &str,
     args: &Value,
     foreground: bool,
+    unattended: bool,
     can_manage_jobs: impl FnOnce() -> bool,
 ) -> u64 {
     if foreground {
@@ -30,18 +34,21 @@ fn auto_background_secs(
     if shell.auto_background_secs != 0 {
         return shell.auto_background_secs;
     }
-    // Normally rescue a long build at the default timeout. Yield sooner for explicit checks
-    // only when the caller can follow the job. Lowering the threshold for a requested timeout
-    // could turn a hard deadline into a handoff instead.
-    if name == "bash"
-        && args["check"] == true
-        && args["timeout"].is_null()
-        && args["background"].is_null()
-        && can_manage_jobs()
-    {
-        shell.bash_timeout_secs.min(30)
-    } else {
-        shell.bash_timeout_secs
+    // Explicit checks yield sooner; without job control nothing could follow the handoff.
+    // Lowering the threshold for a requested timeout would turn a hard deadline into a handoff.
+    let manageable = args["background"].is_null() && can_manage_jobs();
+    if manageable && name == "bash" && args["check"] == true && args["timeout"].is_null() {
+        return shell.bash_timeout_secs.min(30);
+    }
+    // Someone is watching: hand long work over so the model carries on while it runs.
+    if manageable && !unattended {
+        return ATTENDED_AUTO_BACKGROUND_SECS;
+    }
+    // Unattended runs keep the result in the call up to the command's own timeout.
+    let requested = args["timeout"].as_u64().unwrap_or_default();
+    match shell.bash_timeout_secs {
+        0 => 0,
+        default => default.max(requested),
     }
 }
 
@@ -262,14 +269,16 @@ impl Agent<'_> {
     /// auto-background threshold. Verification needs a finished process: a check that moved to
     /// the background has no outcome to classify, so it would only ever read as unverified.
     /// The call's own timeout still bounds it, and hard cancellation still stops it.
+    /// `call_id` names the row already on screen, so live output and progress reach it.
     pub(in crate::agent) fn run_foreground_tool(
         &mut self,
+        call_id: &str,
         name: &str,
         args: &Value,
         ui: &mut dyn Ui,
     ) -> Option<ToolOutput> {
         let call = ToolCall {
-            id: String::new(),
+            id: call_id.to_owned(),
             name: name.to_owned(),
             arguments: args.clone(),
             malformed_arguments: false,
@@ -444,10 +453,18 @@ impl Agent<'_> {
             let effect_probe = super::dependency_dispatch::tests::effect_probe();
             let workspace = self.workspace.clone();
             let mut config = base_config.clone();
-            config.shell.auto_background_secs =
-                auto_background_secs(&config.shell, &name, &arguments, foreground, || {
-                    self.offered().iter().any(|name| name == "bg") || self.bg_loadable()
-                });
+            config.shell.auto_background_secs = auto_background_secs(
+                &config.shell,
+                &name,
+                &arguments,
+                foreground,
+                self.modes.launch.unattended,
+                || self.offered().iter().any(|name| name == "bg") || self.bg_loadable(),
+            );
+            // A tool may only move to the background if the model can then manage the job.
+            let movable = external.is_some()
+                && config.shell.auto_background_secs != 0
+                && (self.offered().iter().any(|name| name == "bg") || self.bg_loadable());
             let registry = self.ext.clone();
             let mutation_cancel = turn_cancel.mutation();
             let cancel = mutation_cancel.interrupt.flag();
@@ -614,7 +631,10 @@ impl Agent<'_> {
                         );
                     }
                     let tool = external.expect("external tool was checked");
-                    custom_tool_output(&tool, &arguments, &cancel)
+                    if !movable {
+                        return custom_tool_output(&tool, &arguments, &cancel);
+                    }
+                    custom_tool_until_stuck(&registry, &name, tool, arguments, &cancel)
                 })));
                 started.store(false, Ordering::SeqCst);
                 let _ = tx.send(Event::Done(Box::new(output), began.elapsed().as_secs_f64()));
@@ -776,11 +796,14 @@ impl Agent<'_> {
                                     &event.text,
                                 );
                             } else if event.kind != "start" {
-                                if callback_owner == "bg" && event.kind == "complete" {
+                                if callback_owner == "bg"
+                                    && matches!(event.kind.as_str(), "complete" | "stopped")
+                                {
                                     self.job_receipt(
                                         &event.name,
                                         &event.text,
                                         event.artifact.as_deref(),
+                                        event.kind == "stopped",
                                     );
                                 }
                                 // Job starts are already visible in the launching tool's card.
