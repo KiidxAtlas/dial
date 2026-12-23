@@ -145,6 +145,8 @@ pub(in crate::llm) struct ReplyProgress {
     last_progress: Option<std::time::Instant>,
     message_started: bool,
     ping_since_progress: bool,
+    text_open: bool,
+    stopping: bool,
 }
 
 impl ReplyProgress {
@@ -163,6 +165,14 @@ impl ReplyProgress {
         format!("Anthropic stream reached the idle limit {phase}; {activity} since last progress")
     }
 
+    /// Whether the server may now stay silent for minutes without having stalled: before or
+    /// between content blocks, or inside a thinking or tool-input block. Pings are not guaranteed
+    /// to repeat in these gaps. An open text block streams steadily, and after `message_delta`
+    /// only the stop event is left.
+    pub(in crate::llm) fn may_go_quiet(&self) -> bool {
+        self.message_started && !self.text_open && !self.stopping
+    }
+
     pub(in crate::llm) fn advances(&mut self, data: &str) -> bool {
         self.advances_at(data, std::time::Instant::now())
     }
@@ -172,6 +182,14 @@ impl ReplyProgress {
             return false;
         };
         self.message_started |= event["type"] == "message_start";
+        match event["type"].as_str() {
+            Some("content_block_start") => {
+                self.text_open = event["content_block"]["type"] == "text";
+            }
+            Some("content_block_stop") => self.text_open = false,
+            Some("message_delta") => self.stopping = true,
+            _ => {}
+        }
         if advances_event(&event) {
             self.ping_since_progress = false;
             self.last_progress = Some(now);

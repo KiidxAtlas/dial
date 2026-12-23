@@ -240,6 +240,13 @@ impl Patience {
         self.clock.lock().reasoning = false;
     }
 
+    /// Choose which limit bounds later silence: the reasoning patience when the protocol says the
+    /// server may be working without streaming, else the idle limit. Unlike [`Self::reasoning`]
+    /// this is not progress and leaves the clock running.
+    pub(in crate::llm) fn expect_quiet(&self, quiet: bool) {
+        self.clock.lock().reasoning = quiet;
+    }
+
     /// Bound draining optional trailing usage after the provider commits a reply.
     /// A later call may shorten this terminal grace window but never extend it.
     pub(in crate::llm) fn finish_within(&self, grace: Duration) {

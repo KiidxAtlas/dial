@@ -2551,13 +2551,18 @@ pub(super) fn anthropic_exchange(
             None => true,
         };
         let patience = patience.unwrap_or_else(|| llm::Patience::for_stream(timeout_secs, false));
+        let quiet = patience.clone();
         let mut progress = llm::anthropic::ReplyProgress::default();
         llm::stream::read_events_with_progress(
             response.body_mut().as_reader(),
             llm::MAX_STREAM_BYTES,
             llm::stream::MAX_LINE_BYTES,
             patience,
-            |data| progress.advances(data),
+            |data| {
+                let advanced = progress.advances(data);
+                quiet.expect_quiet(progress.may_go_quiet());
+                advanced
+            },
             |data| accumulator.feed(data, &mut forward, on_event),
         )
         .map_err(|error| {

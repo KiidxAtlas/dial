@@ -176,6 +176,8 @@ fn native_anthropic_stalls_and_ping_only_streams_retry() {
             silence: Duration::from_millis(320),
         },
     ] {
+        // The open tool call below may go quiet, so its bound is the reasoning patience.
+        Patience::with_test_reasoning_limit(Duration::from_millis(200));
         let server = fake::serve(vec![script, Script::Sse(anthropic_sse(&events))]);
         let mut remote = backend(anthropic_endpoint(&server.url));
         let reply = remote
@@ -239,6 +241,9 @@ fn native_anthropic_keepalives_hold_a_started_message_past_the_idle_limit() {
                 send.send(anthropic_sse(&[json!({"type":"ping"})])).unwrap();
                 acknowledge();
             }
+            // Pings are not guaranteed to repeat: one may be followed by a long silence.
+            clock.advance(idle * 10);
+            std::thread::sleep(Duration::from_millis(400));
             send.send(anthropic_sse(&events[prefix..])).unwrap();
             drop(send);
             call.join().expect("provider call thread")
@@ -288,6 +293,13 @@ fn native_anthropic_noop_events_cannot_keep_a_failed_tool_round_waiting() {
         ),
     ] {
         let mut pieces = vec![anthropic_sse(&events[..prefix])];
+        // An open text block (prefix 8) keeps the short idle limit; the other phases may go quiet
+        // and are bounded by the reasoning patience (zero restores its default).
+        Patience::with_test_reasoning_limit(Duration::from_millis(if prefix == 8 {
+            0
+        } else {
+            200
+        }));
         // The noise must outlast the 200ms idle limit. A stream that closes first is an incomplete-stream
         // retry, not the idle path this case asserts, so the two would race on a loaded machine.
         pieces.extend(std::iter::repeat_n(anthropic_sse(&[noise]), 60));
