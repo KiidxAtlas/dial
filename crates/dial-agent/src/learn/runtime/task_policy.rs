@@ -77,6 +77,12 @@ pub fn diagnosis_only(prompt: &str) -> bool {
     asks_why && !asks_repair
 }
 
+/// Whether `prompt` only asks about the assistant's own replies ("why did you say that"). The
+/// conversation answers it, so the workspace holds no evidence to inspect.
+pub fn about_conversation(prompt: &str) -> bool {
+    Kind::classify(prompt) == Kind::Investigation && outcome::about_reply(prompt)
+}
+
 /// Whether a word of `prompt` starts with "verif": verify, verifies, verified, verifying,
 /// verification. Words like "check" or "test" are not an explicit verification request.
 fn asks_for_verification(prompt: &str) -> bool {

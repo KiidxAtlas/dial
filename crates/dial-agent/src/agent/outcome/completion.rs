@@ -352,6 +352,7 @@ impl crate::agent::Agent<'_> {
             && !self.interrupt.load(std::sync::atomic::Ordering::SeqCst)
             && crate::learn::task_policy::Kind::classify(prompt)
                 != crate::learn::task_policy::Kind::General
+            && !crate::learn::task_policy::about_conversation(prompt)
             && {
                 // Directory availability supplies no task evidence.
                 std::fs::read_dir(self.workspace.root())

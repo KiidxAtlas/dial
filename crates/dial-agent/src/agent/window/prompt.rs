@@ -244,6 +244,9 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
     if has("todo") {
         rules.push_str(TODO_RULE);
     }
+    if lean && !unattended {
+        rules.push_str("\n- For greetings and questions about this chat, reply in plain text without tools. Before saying which tools you have, check the supplied schemas and loadable names; never guess.");
+    }
     rules.push_str(if compact {
         "\n- Ordinary edits need no plan. Update callers and docs.\n- Test settled changes, not after each edit: narrowest useful check first, then broader."
     } else {

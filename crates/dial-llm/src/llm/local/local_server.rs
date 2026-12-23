@@ -28,6 +28,15 @@ impl EffortCaps {
     pub fn is_empty(self) -> bool {
         !(self.none || self.minimal || self.low || self.medium || self.high || self.max)
     }
+    /// LM Studio's `capabilities.reasoning.allowed_options`; its `off` is `none` on the wire.
+    pub fn from_lm_studio(options: &[String]) -> Option<Self> {
+        let mut caps = Self::default();
+        for option in options {
+            caps.add_level(if option == "off" { "none" } else { option });
+        }
+        (!caps.is_empty()).then_some(caps)
+    }
+
     /// Ordered list of Dial `ReasoningEffort` variants supported by this local template/server.
     pub fn to_reasoning_efforts(self) -> Vec<crate::llm::profiles::ReasoningEffort> {
         use crate::llm::profiles::ReasoningEffort;
@@ -523,6 +532,7 @@ fn lm_studio_facts(
         .find(|known| known.id == model)?;
     Some(ServerFacts {
         native_tools: known.native_tools,
+        effort_caps: EffortCaps::from_lm_studio(&known.reasoning_options),
         ..ServerFacts::default()
     })
 }

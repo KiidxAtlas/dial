@@ -113,8 +113,10 @@ impl LocalHints {
             }
             // LM Studio's OpenAI-compatible API documents `ttl` (idle seconds before unload, applies to
             // JIT-loaded models), `presence_penalty` and `repeat_penalty`. It documents no request-level
-            // thinking switch, so none is sent.
+            // thinking switch, so none is sent. `reasoning_effort` is honoured for models that list
+            // reasoning options (measured on a live server), so a chosen effort is sent.
             LocalServer::LmStudio => {
+                put_reasoning_effort(object, self.reasoning_effort.as_deref());
                 if let Some(secs) = self.keep_alive_secs {
                     put_absent(object, "ttl", secs.into());
                 }

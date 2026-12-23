@@ -763,7 +763,7 @@ candidate. Neither system changes the rules for tool admission or approvals.
 | Disclosed gaps | Environment, permission, timeout, unchanged pre-existing or asked-to-diagnose failures | 0, accepted with a notice. Unavailable or denied checks are also reported in the final answer. | All |
 | Open execution steps | `kind=step` todos open for the active instruction | Shares the completion nudge; accepted text never closes steps | All |
 | Plain clarification | A genuine decision or information request for the user | No protocol retry; `finish` is optional | All |
-| Investigation nudge | Fresh workspace work request with no observed tool attempt | Shares the completion nudge; advisory, so a repeated tool-free answer is accepted | Lean local only |
+| Investigation nudge | Fresh workspace work request with no observed tool attempt; questions about the assistant's own replies ("why did you say that") are exempt | Shares the completion nudge; advisory, so a repeated tool-free answer is accepted | Lean local only |
 | Capability-search reminder | An otherwise deliverable plain answer denies a capability, with an eligible unoffered tool and no search since the budget was last reset | 1 per instruction or resumed round | Non-hermetic lean local and locally escalated routes, before a stop boundary |
 | Unverified-edit check run | Current edits with no passing applicable check (`automatic_checks` off) | 0, the controller runs the checks itself | All |
 | Missing validation runner | A directly invoked runner is observed missing, with no other binding completion blocker | Uses the existing completion nudge to try recovery. If still unavailable, accept the finished work and report that tests did not run; record no pass. | Routes with completion evidence enabled |
@@ -1852,7 +1852,10 @@ limits, reasoning budgets, approvals or verification requirements:
     interrupted reasoning use thinking off without changing the next normal request. This requires a server thinking switch
     (llama.cpp and MLX-LM: `chat_template_kwargs.enable_thinking`; MLX-VLM: top-level
     `enable_thinking`; Ollama: `think`).
-    LM Studio documents no request-level switch, so nothing is sent there. An explicit model-profile
+    LM Studio has no on/off switch, but honours `reasoning_effort` for models that list reasoning
+    options: with `phase`, planning and recovery-from-failure steps ask for `medium` or else `low`,
+    routine steps `low`, and side requests `none` where offered. With `model`, nothing is sent and
+    the model's own default applies (which can be `high`). An explicit model-profile
     `thinking`, `reasoning_effort`, `thinking_budget` or `chat_template_kwargs.enable_thinking`
     always wins.
   - Model residency (`keep_loaded_secs`, default 0 = server default, max 86400): by default Dial

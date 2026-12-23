@@ -280,3 +280,36 @@ fn kind_follows_requested_outcome_not_subject_nouns() {
         assert_eq!(Kind::classify(prompt), kind, "{prompt}");
     }
 }
+
+#[test]
+fn questions_about_the_assistants_replies_are_conversation_not_investigation() {
+    for (expected, prompts) in [
+        (
+            true,
+            &[
+                "why did you say Responded to user's greeting and offered to help",
+                "why are you speaking this way",
+                "why didnt you list it",
+                "Why didn't you just answer?",
+                "why are you not answering me",
+            ][..],
+        ),
+        (
+            false,
+            &[
+                "why did you change the parser",
+                "why does the parser say EOF",
+                "why do you think the build is slow",
+                "why did you say that? explain the parser",
+                "why did you say that, and why does the build fail",
+                "why did you say it was done? fix it",
+                "why did you say there is no bug",
+                "hello",
+            ],
+        ),
+    ] {
+        for prompt in prompts {
+            assert_eq!(about_conversation(prompt), expected, "{prompt}");
+        }
+    }
+}

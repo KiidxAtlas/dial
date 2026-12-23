@@ -610,3 +610,13 @@ fn gguf_tokenizer_digest_is_the_token_list_only() {
     );
     assert_ne!(digest, local_format::gguf_tokenizer_digest(&other));
 }
+
+#[test]
+fn lm_studio_reasoning_options_become_effort_levels() {
+    let options = ["off", "low", "high", "on"].map(str::to_owned);
+    let caps = EffortCaps::from_lm_studio(&options).unwrap();
+    assert_eq!(caps.pick_planning(), Some("low"));
+    assert_eq!(caps.pick_routine(), Some("low"));
+    assert_eq!(caps.pick_recovery(), Some("none"));
+    assert_eq!(EffortCaps::from_lm_studio(&["on".to_owned()]), None);
+}

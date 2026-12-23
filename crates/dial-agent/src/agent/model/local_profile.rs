@@ -910,6 +910,12 @@ impl Agent<'_> {
         if Self::thinking_pinned(profile) {
             return None;
         }
+        // LM Studio applies the model's own default unless phase thinking was asked for.
+        if self.local_session.server == Some(LocalServer::LmStudio)
+            && self.config.assistance.local.thinking != LocalThinking::Phase
+        {
+            return None;
+        }
         let caps = self.local_session.facts.effort_caps?;
         let picked = if recovering {
             caps.pick_recovery()

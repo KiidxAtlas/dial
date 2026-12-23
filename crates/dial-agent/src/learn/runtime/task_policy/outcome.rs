@@ -285,3 +285,64 @@ pub(super) fn requested(prompt: &str) -> BTreeSet<&'static str> {
     }
     outcomes
 }
+
+/// What an assistant does in a conversation, as opposed to work on the project.
+const TALK_VERBS: &[&str] = &[
+    "say",
+    "said",
+    "speak",
+    "talk",
+    "answer",
+    "reply",
+    "respond",
+    "repeat",
+    "list",
+    "mention",
+    "tell",
+    "claim",
+    "apologize",
+    "apologise",
+];
+
+/// Auxiliaries that may stand between "why" and "you", with and without their apostrophe
+/// ("didn't" is split into "didn" + "t").
+const AUXILIARIES: &[&str] = &[
+    "did", "didn", "didnt", "do", "don", "dont", "are", "aren", "arent", "were", "weren", "werent",
+];
+
+/// Whether the "why" at `index` asks about the assistant's own words: "why did you say that".
+fn asks_about_reply(words: &[&str], index: usize) -> bool {
+    let mut rest = words[index + 1..].iter().copied().peekable();
+    if !rest.next().is_some_and(|word| AUXILIARIES.contains(&word)) {
+        return false;
+    }
+    rest.next_if_eq(&"t");
+    if rest.next() != Some("you") {
+        return false;
+    }
+    rest.find(|word| *word != "not" && !SKIPPED.contains(word))
+        .is_some_and(|word| TALK_VERBS.iter().any(|verb| is_inflection(word, verb)))
+}
+
+/// Whether the only thing `prompt` requests is an account of the assistant's own replies. Any
+/// other requested outcome, or a "why" about anything else, keeps it an ordinary task.
+pub(super) fn about_reply(prompt: &str) -> bool {
+    if requested(prompt).iter().any(|word| *word != "why") {
+        return false;
+    }
+    let text = strip_code_spans(&prompt.to_lowercase());
+    let mut found = false;
+    for clause in clauses(&text) {
+        let words: Vec<&str> = clause
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        for index in (0..words.len()).filter(|&index| words[index] == "why") {
+            if !asks_about_reply(&words, index) {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
+}

@@ -96,6 +96,20 @@ fn the_investigation_nudge_is_lean_only_and_never_ends_a_turn_incomplete() {
 }
 
 #[test]
+fn a_question_about_the_assistants_reply_is_answered_once_on_lean_routes() {
+    for prompt in ["why are you speaking this way", "why didnt you list it"] {
+        let server = serve(vec![Reply::Text(
+            "I described my reply instead of replying.",
+        )]);
+        let e = route_env(&server.url, true);
+        let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
+        let report = a.turn(prompt, &mut Recorder::default()).unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+        assert_eq!(server.requests.lock().len(), 1, "{prompt}");
+    }
+}
+
+#[test]
 fn a_question_for_the_user_pauses_once_with_or_without_finish() {
     let typed = serve(vec![Reply::Call(
         "plan",
