@@ -88,6 +88,7 @@ test("point and positional forms dispatch equivalent native requests on the requ
 		await (await desktop.window('7')).click({ ...p, target: '7' });
 	` });
 	const point = { target: "desktop", x: 0, y: 23 };
+	const frame = { target: "7", data: "iVBORw0KGgo=", mimeType: "image/png", width: 1, height: 1, sourceWidth: 1, sourceHeight: 1, coordinateWidth: 1, coordinateHeight: 1 };
 	for (const [method, args, value] of [
 		...[1, 2].map(() => ["click", { ...point, opts: { button: "right" } }]),
 		["click", { ...point, opts: { count: 2 } }],
@@ -99,6 +100,8 @@ test("point and positional forms dispatch equivalent native requests on the requ
 		["click", { ...point, target: "display:active", opts: {} }],
 		["getWindow", { id: "7" }, { id: "7", pid: 123 }],
 		["click", { ...point, target: "7", opts: {} }],
+		// Input was sent without looking afterwards, so the last target is captured.
+		["capture", { target: "7", caps: {} }, frame],
 		["retire", {}], ["capabilities", {}, {}],
 	]) {
 		const request = await receive();
@@ -106,7 +109,10 @@ test("point and positional forms dispatch equivalent native requests on the requ
 		assert.deepEqual(request.args, args);
 		reply(request, value);
 	}
-	assert.equal((await receive()).ok, true);
+	const result = await receive();
+	assert.equal(result.ok, true);
+	assert.match(JSON.stringify(result.payload.displays), /Input was sent, not verified/);
+	assert.equal(result.payload.screenshots.length, 1);
 });
 
 test("browser discovery excludes page tabs and reports unavailable URLs without falling back to title", { timeout: 5000 }, async t => {

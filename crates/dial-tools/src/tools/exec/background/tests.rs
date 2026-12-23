@@ -358,6 +358,27 @@ fn until_exit_after_a_reported_failure_returns_once_before_blocking() {
     }
 }
 
+/// Waits until the job `name` has started `program`, so idle reports can name it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn await_child(tool: &Background, name: &str, program: &str) {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let pid = tool
+            .table()
+            .procs
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap()
+            .pid;
+        let usage = crate::platform::tree_usage::tree_usage(pid);
+        if usage.is_some_and(|usage| usage.processes.iter().any(|(_, seen)| seen == program)) {
+            return;
+        }
+        assert!(Instant::now() < end, "{name}: {program} did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Shortens the idle thresholds of the running job `name`.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn hasten_idle(tool: &Background, name: &str) {
@@ -393,6 +414,9 @@ fn every_wait_on_a_deadlocked_job_ends_with_a_stall_report_but_a_busy_one_does_n
         ),
     ] {
         assert!(!start(&tool, &ws, name, script).is_error);
+        if stalls {
+            await_child(&tool, name, "sleep");
+        }
         hasten_idle(&tool, name);
         let mut args = json!({"action":"wait", "name":name, "timeout":if stalls {20} else {3}});
         args.as_object_mut()
@@ -427,6 +451,7 @@ fn an_idle_command_that_moved_to_the_background_wakes_the_controller_once() {
     let (_dir, ws) = open_workspace();
     let tool = tool();
     assert!(!start(&tool, &ws, "moved", "sleep 60; :").is_error);
+    await_child(&tool, "moved", "sleep");
     hasten_idle(&tool, "moved");
     tool.table().procs[0].adopted = true;
     let _ = tool.drain_notifications();
@@ -470,6 +495,9 @@ fn idle_started_and_interactive_jobs_are_announced_once_but_servers_are_not() {
             .extend(args.as_object().unwrap().clone());
         let out = bg(&tool, &ws, call);
         assert!(!out.is_error, "{name}: {}", out.text);
+        if told == Some("sleep") {
+            await_child(&tool, name, "sleep");
+        }
         hasten_idle(&tool, name);
         let _ = tool.drain_notifications();
         let end = Instant::now() + Duration::from_secs(20);
