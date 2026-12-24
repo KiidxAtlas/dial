@@ -370,7 +370,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   gap: var(--space-sm);
 }
 .style-label {
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--text-faint);
 }
@@ -384,7 +384,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   font-size: 14px;
   color: var(--text);
   background: var(--hover);
@@ -425,7 +425,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   font-weight: 600;
   letter-spacing: -0.01em;
   padding: var(--space-xxs) var(--space-xs);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .name-input:focus { background: var(--hover); }
 .address-name-input {
@@ -441,7 +441,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   color: var(--text-muted);
   font-size: var(--text-md);
   padding: var(--space-xxs) var(--space-xs);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .desc-input:focus { background: var(--hover); color: var(--text); }
 
@@ -508,7 +508,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   gap: var(--space-xs-sm);
   height: 28px;
   padding: 0 var(--space-sm);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   color: var(--text-muted);
 }

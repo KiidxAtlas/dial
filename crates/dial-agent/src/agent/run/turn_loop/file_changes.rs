@@ -1,4 +1,5 @@
-//! A turn's net local file changes, independent of Git and of undo's pre-image storage.
+//! A turn's net local file changes, independent of Git and of undo's pre-image storage. The scans
+//! see what everyone changed; the caller names the paths that are not this session's.
 use crate::storage::checkpoint::TurnVersion;
 use crate::tools::Workspace;
 use dial_core::workspace_copy::{
@@ -242,6 +243,7 @@ impl Snapshot {
         root: &Path,
         checkpoint_paths: &[String],
         versions: &[TurnVersion],
+        not_own: &dyn Fn(&[String]) -> BTreeSet<String>,
     ) -> FileChanges {
         let complete = self.complete && next.complete && self.roots == next.roots;
         let mut paths = BTreeSet::new();
@@ -262,6 +264,11 @@ impl Snapshot {
         } else {
             // Absence in an incomplete scan is not evidence of creation/deletion.
             paths.extend(checkpoint_paths.iter().cloned());
+        }
+        if !paths.is_empty() {
+            let candidates: Vec<_> = std::mem::take(&mut paths).into_iter().collect();
+            let others = not_own(&candidates);
+            paths.extend(candidates.into_iter().filter(|path| !others.contains(path)));
         }
         if paths.len() > MAX_REPORTED_PATHS {
             incomplete = Some("The recorded file list reached its reporting limit.");

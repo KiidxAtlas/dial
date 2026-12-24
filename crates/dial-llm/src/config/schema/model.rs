@@ -109,7 +109,7 @@ pub(super) static MODEL: &[SettingDef] = &[
         MO,
         "Roles & Sampling",
         "Temperature",
-        "Sampling temperature. An explicitly configured value wins, including 0.2; when unset, local hosts use their own API defaults. Select harness sampling to use the admitted harness instead.",
+        "Sampling temperature. An explicitly configured value wins on hosted models, including 0.2. Local models follow their own defaults unless Local sampling is set to Harness; to change one local model, use its model settings.",
         numeric!(Float, 0.0..=2.0, step = 0.1),
     ),
     field!(

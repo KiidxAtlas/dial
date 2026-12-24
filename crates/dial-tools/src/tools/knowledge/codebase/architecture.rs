@@ -34,6 +34,12 @@ pub struct Architecture {
     fingerprint: String,
 }
 
+/// Saved claims that cite the files under review.
+struct CitingClaims {
+    sections: Vec<Section>,
+    findings: Vec<(String, Vec<Source>)>,
+}
+
 #[derive(Deserialize)]
 struct DraftSection {
     #[serde(deserialize_with = "string_or_number")]
@@ -224,64 +230,86 @@ impl Codebase {
         Ok(())
     }
 
-    /// Refuse an edit only when a saved claim that cites this very file is stale or contradicted.
-    /// Unrelated stale sections or findings never block an edit; they remain visible in context.
-    pub fn pre_edit_context(&self, path: &str) -> Result<Option<String>> {
-        let path = Path::new(path)
-            .strip_prefix(&self.root)
-            .unwrap_or(Path::new(path))
-            .to_string_lossy()
-            .into_owned();
-        // A new file has no current lines to read; normal workspace/write guards still apply.
-        if !self.root.join(&path).is_file() {
-            return Ok(None);
-        }
-        let snapshot = self.freshness_snapshot()?;
-        let mut review = Vec::new();
-        if let Some(saved) = self.architecture_saved()? {
-            let statuses = self.section_statuses_at(&saved.sections, &snapshot)?;
-            for section in &saved.sections {
-                let status = statuses.get(&section.id).copied().unwrap_or("unchecked");
-                if matches!(status, "stale" | "contradicted")
-                    && section.sources.iter().any(|s| s.path == path)
-                {
-                    review.push(format!(
-                        "architecture section \"{}\" ({status})",
-                        section.title
-                    ));
-                }
-            }
-        }
-        let conn = self.conn.lock();
-        let notes = conn
+    /// Saved claims citing any of `paths`. Reads only saved records, never the source tree.
+    fn claims_citing(&self, paths: &[String]) -> Result<CitingClaims> {
+        let cites = |sources: &[Source]| sources.iter().any(|s| paths.contains(&s.path));
+        let sections = self
+            .architecture_saved()?
+            .map(|saved| saved.sections)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|section| cites(&section.sources))
+            .collect();
+        let rows = self
+            .conn
+            .lock()
             .prepare("SELECT topic,sources FROM codebase_notes ORDER BY topic")?
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (topic, raw) in notes {
+        let mut findings = Vec::new();
+        for (topic, raw) in rows {
             let sources: Vec<Source> = serde_json::from_str(&raw)?;
-            if !sources.iter().any(|s| s.path == path) {
-                continue;
+            if cites(&sources) {
+                findings.push((topic, sources));
             }
+        }
+        Ok(CitingClaims { sections, findings })
+    }
+
+    /// Whether any saved claim, fresh or not, cites one of `paths`. Cheap: no source scan.
+    pub fn has_claims_citing(&self, paths: &[String]) -> Result<bool> {
+        let claims = self.claims_citing(paths)?;
+        Ok(!claims.sections.is_empty() || !claims.findings.is_empty())
+    }
+
+    /// Stale or contradicted saved claims that cite each of `paths` (workspace-relative), keyed by
+    /// path. Unrelated stale claims are not reported. The source tree is scanned at most once, and
+    /// only when a claim cites one of these files.
+    pub fn outdated_claims_citing(
+        &self,
+        paths: &[String],
+    ) -> Result<BTreeMap<String, Vec<String>>> {
+        let mut outdated = BTreeMap::<String, Vec<String>>::new();
+        let claims = self.claims_citing(paths)?;
+        if claims.sections.is_empty() && claims.findings.is_empty() {
+            return Ok(outdated);
+        }
+        let snapshot = self.freshness_snapshot()?;
+        let mut report = |sources: &[Source], claim: String| {
+            for path in paths {
+                if sources.iter().any(|s| &s.path == path) {
+                    outdated
+                        .entry(path.clone())
+                        .or_default()
+                        .push(claim.clone());
+                }
+            }
+        };
+        let statuses = self.section_statuses_at(&claims.sections, &snapshot)?;
+        for section in &claims.sections {
+            let status = statuses.get(&section.id).copied().unwrap_or("unchecked");
+            if matches!(status, "stale" | "contradicted") {
+                report(
+                    &section.sources,
+                    format!("architecture section {:?} ({status})", section.title),
+                );
+            }
+        }
+        let conn = self.conn.lock();
+        for (topic, sources) in &claims.findings {
             // A cited file that no longer exists is stale even when the snapshot was partial.
             let changed = sources.iter().any(|s| match snapshot.files.get(&s.path) {
                 Some(digest) => digest != &s.digest,
                 None => snapshot.complete || self.source_missing(&s.path),
             });
-            let scope = Self::finding_scope_status(&conn, &topic, &snapshot)?;
+            let scope = Self::finding_scope_status(&conn, topic, &snapshot)?;
             if changed || matches!(scope, "stale" | "contradicted") {
                 let status = if changed { "stale" } else { scope };
-                review.push(format!("finding \"{topic}\" ({status})"));
+                report(sources, format!("finding {topic:?} ({status})"));
             }
         }
         drop(conn);
-        if review.is_empty() {
-            return Ok(None);
-        }
-        let context = self.architecture_context(&path, 3000)?;
-        Ok(Some(format!(
-            "Before editing {path}, saved assumptions that cite it need review: {}. Read the current file and its dependencies; correct contradicted claims with `memory` action=codebase, operation=remember or invalidate. Retry the edit after checking current evidence.\n{context}",
-            review.join(", ")
-        )))
+        Ok(outdated)
     }
 
     /// The cited source is gone from the workspace (deleted, moved, or an excluded nested
@@ -1321,7 +1349,7 @@ impl Codebase {
             format!("{REVIEW}{hints}")
         };
         ensure!(!cancelled(), "impact hints cancelled");
-        Ok(enrichment::Hints { text, sources })
+        Ok(enrichment::Hints::related(text, sources))
     }
 
     /// Lexically ranked files that mention a path's stem (import/module lines rank first), verified

@@ -38,20 +38,11 @@ const MAX_STAGE: u8 = 2;
 /// requests use the others.
 const MAIN_SLOT: u32 = 0;
 
-/// Loop recovery penalties: mild enough to keep code and tool syntax intact (identifiers repeat).
+/// Opt-in loop recovery penalties (`assistance.local.loop_penalty`). No other request carries a
+/// repetition sampler from Dial: llama.cpp feeds the prompt to its samplers, so a sequence penalty
+/// (DRY) lowers the correct next token whenever a path or `old_string` is copied from a file.
 const LOOP_PRESENCE_PENALTY: f64 = 0.5;
 const LOOP_REPETITION_PENALTY: f64 = 1.1;
-/// llama.cpp DRY + widened repetition lookback for loop recovery: penalizes repeating multi-token
-/// sequences across 1024 tokens without distorting short identifiers or syntax.
-const LOOP_REPEAT_LAST_N: u32 = 256;
-const LOOP_DRY_MULTIPLIER: f64 = 0.8;
-const LOOP_DRY_ALLOWED_LENGTH: u32 = 3;
-const LOOP_DRY_PENALTY_LAST_N: u32 = 1024;
-/// Gentle baseline DRY on local llama.cpp routes (allowed length 4 leaves short code/JSON tokens
-/// untouched while breaking long paragraph/phrase loops inside the sampler).
-const BASELINE_DRY_MULTIPLIER: f64 = 0.5;
-const BASELINE_DRY_ALLOWED_LENGTH: u32 = 4;
-const BASELINE_DRY_PENALTY_LAST_N: u32 = 1024;
 
 /// Loop recovery's repetition penalty. It never drops below the model's shipped penalty, so a retry
 /// cannot weaken sampling the model was published with.
@@ -156,7 +147,7 @@ pub(in crate::agent) struct LocalSession {
     /// Route, server kind and facts, probed once per session on first use.
     route: Option<LocalRoute>,
     server: Option<LocalServer>,
-    facts: ServerFacts,
+    pub(in crate::agent) facts: ServerFacts,
     probed: bool,
     /// Ollama: the window this machine's memory affords the model, when smaller than configured.
     affordable_context: Option<u32>,
@@ -225,17 +216,33 @@ pub(in crate::agent) fn configure_worker_backend(
     });
 }
 
+/// Whether a local request follows the model's own sampling (`Config::follows_local_model_sampling`)
+/// on the active route. A hermetic run keeps Dial's sampling.
+pub(in crate::agent) fn follows_model_sampling(
+    config: &Config,
+    auth_config: &Config,
+    hermetic: bool,
+) -> bool {
+    !hermetic && auth_config.local_profile_applies() && config.keeps_model_sampling()
+}
+
 /// Whether the run mode or an operator setting keeps Dial's own sampling over the model's shipped
-/// values: a hermetic run, `assistance.local.sampling` other than `model` on a local route, an
-/// operator `[harness]` temperature, adaptive sampling, or a profile temperature. Host-default
-/// sampling and the shipped repetition penalty both answer to it. `profile` is the profile before
-/// any shipped value is written into it.
+/// values. A profile temperature always does. Unless `follows_model_sampling` holds, so do a
+/// hermetic run, `assistance.local.sampling` other than `model` on a local route, an operator
+/// `[harness]` temperature and adaptive sampling. Host-default sampling and the shipped repetition
+/// penalty both answer to it. `profile` is the profile before any shipped value is written into it.
 fn keeps_dial_sampling(
     config: &Config,
     auth_config: &Config,
     hermetic: bool,
     profile: Option<&ModelProfile>,
 ) -> bool {
+    if profile.is_some_and(|p| p.temperature.is_some()) {
+        return true;
+    }
+    if follows_model_sampling(config, auth_config, hermetic) {
+        return false;
+    }
     let adaptive = &config.adaptive;
     hermetic
         || (auth_config.local_main_model()
@@ -243,7 +250,6 @@ fn keeps_dial_sampling(
         || config.harness_temperature_pinned
         || config.harness.temperature != Harness::default().temperature
         || (adaptive.enabled && (adaptive.sampling || adaptive.pin_sampling))
-        || profile.is_some_and(|p| p.temperature.is_some())
 }
 
 /// Whether `server` has a wire field for the penalty hints (`LocalHints::apply_openai` and
@@ -395,7 +401,8 @@ impl Agent<'_> {
     /// the prompt, the offer and `begin_turn` agree; `reliability.enabled = false` turns it off with
     /// the rest of that interface.
     pub(in crate::agent) fn local_one_call(&self) -> bool {
-        self.local_tier() == Some(Tier::Small)
+        self.guards_active()
+            && self.local_tier() == Some(Tier::Small)
             && self.config.reliability.enabled
             && !self
                 .local_session
@@ -450,9 +457,19 @@ impl Agent<'_> {
         .then_some(EditMode::Replace)
     }
 
-    /// Choose local sampling without replacing a serving host's defaults. Explicit operator
-    /// temperature/profile/adaptive controls win; a learned harness is not an operator pin. Dial's
-    /// own runtime can still use the model's shipped sampling metadata.
+    /// Whether the served model is meant to see its thinking from earlier turns. `false` until the
+    /// server was probed at the first turn.
+    pub(in crate::agent) fn local_model_preserves_thinking(&self) -> bool {
+        self.local_session.facts.preserves_thinking
+    }
+
+    pub(in crate::agent) fn follows_model_sampling(&self) -> bool {
+        follows_model_sampling(self.effective_config(), &self.auth_config, self.hermetic)
+    }
+
+    /// Choose local sampling without replacing a serving host's defaults. A per-model temperature
+    /// wins; other operator controls follow `keeps_dial_sampling`. Dial's own runtime can still use
+    /// the model's shipped sampling metadata.
     pub(in crate::agent) fn apply_local_sampling(
         &self,
         profile: &mut Option<ModelProfile>,
@@ -891,9 +908,6 @@ impl Agent<'_> {
             .then_some(local.keep_loaded_secs),
             cache_slot: (llama && local.prompt_cache).then_some(MAIN_SLOT),
             prompt_progress: llama,
-            dry_multiplier: llama.then_some(BASELINE_DRY_MULTIPLIER),
-            dry_allowed_length: llama.then_some(BASELINE_DRY_ALLOWED_LENGTH),
-            dry_penalty_last_n: llama.then_some(BASELINE_DRY_PENALTY_LAST_N),
             repetition_penalty: self.shipped_repetition_penalty(profile, configured),
             ..Default::default()
         }
@@ -925,6 +939,16 @@ impl Agent<'_> {
             caps.pick_routine()
         };
         picked.map(str::to_owned)
+    }
+
+    /// The lowest effort the model offers, for a retry after a reply went in circles. Unlike phase
+    /// thinking this applies in every `thinking` mode: the default effort just failed.
+    fn loop_recovery_effort(&self, profile: Option<&ModelProfile>) -> Option<String> {
+        if Self::thinking_pinned(profile) {
+            return None;
+        }
+        let caps = self.local_session.facts.effort_caps?;
+        caps.pick_recovery().map(str::to_owned)
     }
 
     /// Whether this request's profile already decides thinking; then phase thinking stays out.
@@ -960,42 +984,32 @@ impl Agent<'_> {
         let base = self.local_base_hints(profile.as_ref(), backend.model_profile());
         backend.set_local_hints(base);
         let local = &self.config.assistance.local;
-        let llama = self.local_session.server == Some(LocalServer::LlamaCpp);
-        let recovery_effort = self.local_phase_effort(profile.as_ref(), true);
+        // A server with no penalty field is sent none: nothing to count as a penalty retry or report.
+        let carried = takes_penalties(self.local_session.server);
+        let loop_penalty = local.loop_penalty && carried;
+        let recovery_effort = self.loop_recovery_effort(profile.as_ref());
         let toggle_recovery = self.local_session.facts.effort_caps.is_none()
             && self.local_session.facts.thinking_switch == Some(true)
             && !Self::thinking_pinned(profile.as_ref());
-        backend.set_loop_penalty(local.loop_penalty.then(|| LocalHints {
-            presence_penalty: Some(LOOP_PRESENCE_PENALTY),
-            repetition_penalty: Some(loop_repetition_penalty(shipped)),
-            repeat_last_n: llama.then_some(LOOP_REPEAT_LAST_N),
-            dry_multiplier: llama.then_some(LOOP_DRY_MULTIPLIER),
-            dry_allowed_length: llama.then_some(LOOP_DRY_ALLOWED_LENGTH),
-            dry_penalty_last_n: llama.then_some(LOOP_DRY_PENALTY_LAST_N),
-            thinking: (local.thinking == LocalThinking::Phase && toggle_recovery).then_some(false),
+        backend.set_loop_recovery(LocalHints {
+            presence_penalty: loop_penalty.then_some(LOOP_PRESENCE_PENALTY),
+            repetition_penalty: loop_penalty.then(|| loop_repetition_penalty(shipped)),
+            thinking: toggle_recovery.then_some(false),
             reasoning_effort: recovery_effort.clone(),
             ..Default::default()
-        }));
+        });
         let mut hints = LocalHints::default();
         let effort = if review_retry { recovery_effort } else { None };
         if let Some(effort) = effort.or_else(|| self.local_phase_effort(profile.as_ref(), false)) {
             hints.reasoning_effort = Some(effort);
-        } else if toggle_recovery && local.thinking == LocalThinking::Phase {
+        } else if toggle_recovery && (review_retry || local.thinking == LocalThinking::Phase) {
             hints.thinking = Some(!review_retry && self.local_session.think_next);
         }
         let penalty_triggered = std::mem::take(&mut self.local_session.penalty_next);
-        // A server with no penalty field is sent none: nothing to count as a penalty retry or report.
-        let carried = takes_penalties(self.local_session.server);
-        let penalty = penalty_triggered && local.loop_penalty && carried;
+        let penalty = penalty_triggered && loop_penalty;
         if penalty {
             hints.presence_penalty = Some(LOOP_PRESENCE_PENALTY);
             hints.repetition_penalty = Some(loop_repetition_penalty(shipped));
-        }
-        if penalty_triggered && (penalty || llama) {
-            hints.repeat_last_n = llama.then_some(LOOP_REPEAT_LAST_N);
-            hints.dry_multiplier = llama.then_some(LOOP_DRY_MULTIPLIER);
-            hints.dry_allowed_length = llama.then_some(LOOP_DRY_ALLOWED_LENGTH);
-            hints.dry_penalty_last_n = llama.then_some(LOOP_DRY_PENALTY_LAST_N);
         }
         self.local_session.penalty_sent = penalty;
         // The penalty this request sends for repetition control: a loop retry's value, else the
@@ -1046,7 +1060,7 @@ impl Agent<'_> {
     }
 
     /// Records one main reply: speeds (with a draft model in effect, as its trial), prompt-cache
-    /// reuse, model loads and the outcome of a loop penalty retry.
+    /// reuse, model loads and the outcome of a loop retry.
     pub(in crate::agent) fn observe_local_reply(
         &mut self,
         reply: &llm::Reply,
@@ -1055,12 +1069,12 @@ impl Agent<'_> {
         if !self.local_profile_active() {
             return;
         }
-        let retries = backend.take_loop_penalty_retries();
+        let retries = backend.take_loop_retries();
         let session = &mut self.local_session;
         let evidence = &mut session.pending;
         evidence.requests += 1;
-        if retries > 0 {
-            evidence.repetition_loops += u64::from(retries);
+        evidence.repetition_loops += u64::from(retries.total);
+        if retries.penalized > 0 {
             evidence.penalty_retries.add(true);
         }
         if std::mem::take(&mut session.penalty_sent) {
@@ -1114,7 +1128,7 @@ impl Agent<'_> {
         }
     }
 
-    /// A failed main request: provider-side loop-penalty retries are counted and a context
+    /// A failed main request: provider-side loop retries are counted and a context
     /// overflow is recorded.
     pub(in crate::agent) fn observe_local_failure(
         &mut self,
@@ -1124,10 +1138,10 @@ impl Agent<'_> {
         if !self.local_profile_active() {
             return;
         }
-        let retries = backend.take_loop_penalty_retries();
+        let retries = backend.take_loop_retries();
         let session = &mut self.local_session;
-        session.pending.repetition_loops += u64::from(retries);
-        if retries > 0 || std::mem::take(&mut session.penalty_sent) {
+        session.pending.repetition_loops += u64::from(retries.total);
+        if retries.penalized > 0 || std::mem::take(&mut session.penalty_sent) {
             session.pending.penalty_retries.add(false);
         }
         if looks_like_overflow(error) {

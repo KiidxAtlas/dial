@@ -160,7 +160,7 @@ img {
   width: 68px;
 }
 .compact .frame {
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   box-shadow: inset 0 0 0 1px var(--border-strong), 0 2px 8px rgb(0 0 0 / 18%);
   transition: transform var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }
@@ -179,7 +179,7 @@ img {
   height: 50px;
 }
 .chip-name {
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
   text-align: center;
 }

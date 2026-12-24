@@ -1,6 +1,11 @@
-//! One live source per Desktop process. A kernel lock elects a sibling engine;
-//! only new frames/samples cross the socket. Each subscriber owns its own retention.
+//! One live source per Desktop process. A kernel lock elects a sibling engine.
+//!
+//! Screen frames stay in the elected engine: siblings keep no copy and ask for the frames a read
+//! needs over a short connection of their own, so memory does not grow with the number of open
+//! chats. When that engine closes, its frames go with it and a sibling starts a new history.
+//! Audio is small, so new samples are sent to every sibling and each keeps its own.
 use super::{Event, Frame, SttConfig, TICK, capture_paused, screen};
+use crate::tools::fs::system::screen::{FrameQuery, FrameReply};
 use dial_core::platform::{atomic, fs};
 use std::{
     fs::{File, OpenOptions, TryLockError},
@@ -11,6 +16,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 #[cfg(unix)]
 mod unix;
@@ -121,11 +127,20 @@ pub(super) fn run(
                     thread::park_timeout(TICK);
                     continue;
                 }
-                while let Ok(event) = receive(&mut stream, stop) {
-                    if stop.load(Ordering::Acquire) || capture_paused() {
-                        return;
+                if matches!(source, Source::Screen) {
+                    let (path, name) = (path.clone(), query_name(&name));
+                    screen::buffer()
+                        .set_frame_source(Some(Arc::new(move |query| fetch(&path, &name, query))));
+                }
+                let stopped = || stop.load(Ordering::Acquire);
+                while let Ok(event) = receive(&mut stream, &stopped) {
+                    if stopped() || capture_paused() {
+                        break;
                     }
                     source.deliver(event);
+                }
+                if matches!(source, Source::Screen) {
+                    screen::buffer().set_frame_source(None);
                 }
             }
             Err(error) => {
@@ -134,6 +149,83 @@ pub(super) fn run(
         }
         thread::park_timeout(TICK);
     }
+}
+
+/// How often followers of the screen hear that it is still recorded. It also finds closed ones.
+const HEARTBEAT: Duration = Duration::from_secs(5);
+/// Longest time one read of a sibling's frames may take.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest time a stalled reader may hold up a reply, and with it the recorder's shutdown.
+const REPLY_STALL: Duration = Duration::from_secs(1);
+
+const FRAME: u8 = 1;
+const AUDIO: u8 = 2;
+const ERROR: u8 = 3;
+const ALIVE: u8 = 4;
+const QUERY: u8 = 5;
+const REPLY: u8 = 6;
+
+/// The name a sibling sends to read frames instead of following the source. Same length as `name`.
+fn query_name(name: &str) -> String {
+    format!("q{}", &name[1..])
+}
+
+fn invalid() -> io::Error {
+    io::ErrorKind::InvalidData.into()
+}
+
+/// Read frames from the recording sibling.
+fn fetch(path: &Path, name: &str, query: FrameQuery) -> io::Result<FrameReply> {
+    let deadline = Instant::now() + FETCH_TIMEOUT;
+    let expired = || Instant::now() >= deadline;
+    let mut stream = transport::connect(path)?;
+    stream.write_all(name.as_bytes())?;
+    stream.write_all(&packet(QUERY, &[&serde_json::to_vec(&query)?])?)?;
+    let mut frames: Vec<Frame> = Vec::new();
+    loop {
+        let bytes = read_packet(&mut stream, &expired)?;
+        match bytes.split_first() {
+            Some((&FRAME, body)) => {
+                let mut frame = decode_frame(body)?;
+                // An empty image repeats the previous one, as the recorder stores it.
+                if frame.jpeg.is_empty() {
+                    frame.jpeg = frames.last().ok_or_else(invalid)?.jpeg.clone();
+                }
+                frames.push(frame);
+            }
+            Some((&REPLY, body)) => {
+                let mut reply: FrameReply = serde_json::from_slice(body)?;
+                reply.frames = frames;
+                return Ok(reply);
+            }
+            _ => return Err(invalid()),
+        }
+    }
+}
+
+/// Answer one sibling's [`fetch`].
+fn reply(stream: &mut Stream, closing: &AtomicBool) -> io::Result<()> {
+    let deadline = Instant::now() + FETCH_TIMEOUT;
+    let stopped = || closing.load(Ordering::Acquire) || Instant::now() >= deadline;
+    let bytes = read_packet(stream, &stopped)?;
+    let Some((&QUERY, body)) = bytes.split_first() else {
+        return Err(invalid());
+    };
+    let reply = screen::buffer().answer(serde_json::from_slice(body)?);
+    stream.set_write_timeout(Some(REPLY_STALL))?;
+    let mut previous: Option<&Frame> = None;
+    for frame in &reply.frames {
+        if stopped() {
+            return Ok(());
+        }
+        let repeated = previous.is_some_and(|last| Arc::ptr_eq(&last.jpeg, &frame.jpeg));
+        stream.write_all(&encode_frame(frame, repeated)?)?;
+        previous = Some(frame);
+    }
+    stream.write_all(&packet(REPLY, &[&serde_json::to_vec(&reply)?])?)?;
+    // Closing a Windows pipe discards what the reader has not taken yet, so let it close first.
+    let _ = read_packet(stream, &stopped);
+    Ok(())
 }
 
 enum Role {
@@ -182,6 +274,7 @@ fn serve(
     let error = parking_lot::Mutex::new(None::<Arc<Vec<u8>>>);
     thread::scope(|scope| {
         let producer = scope.spawn(|| {
+            let mut beat = Instant::now();
             produce(&local, &mut |event| {
                 let mut last = error.lock();
                 let mut peers = peers.lock();
@@ -189,6 +282,16 @@ fn serve(
                 if !failed {
                     *last = None;
                 }
+                let event = if matches!(event, Event::Frame(_)) {
+                    // Siblings ask for frames when they need them.
+                    if beat.elapsed() < HEARTBEAT {
+                        return;
+                    }
+                    beat = Instant::now();
+                    &Event::Alive
+                } else {
+                    event
+                };
                 if (failed || !peers.is_empty())
                     && let Ok(bytes) = encode(event)
                 {
@@ -200,10 +303,21 @@ fn serve(
                 }
             })
         });
+        let query = query_name(name);
         while !stop.load(Ordering::Acquire) && !producer.is_finished() && !capture_paused() {
             if let Ok(mut stream) = transport::accept(&mut listener) {
                 let mut requested = vec![0; name.len()];
-                if stream.read_exact(&mut requested).is_err() || requested != name.as_bytes() {
+                if stream.read_exact(&mut requested).is_err() {
+                    continue;
+                }
+                if name.starts_with('s') && requested == query.as_bytes() {
+                    let local = &local;
+                    scope.spawn(move || {
+                        let _ = reply(&mut stream, local);
+                    });
+                    continue;
+                }
+                if requested != name.as_bytes() {
                     continue;
                 }
                 let (out, input) = crossbeam_channel::bounded::<Arc<Vec<u8>>>(8);
@@ -230,33 +344,48 @@ fn serve(
     });
 }
 
-fn encode(event: &Event) -> io::Result<Vec<u8>> {
-    let mut packet = vec![0; 4];
-    match event {
-        Event::Frame(frame) => {
-            packet.push(1);
-            let meta = frame.metadata()?;
-            packet.extend_from_slice(&(meta.len() as u32).to_le_bytes());
-            packet.extend(meta);
-            packet.extend_from_slice(&frame.jpeg);
-        }
-        Event::Audio(samples) => {
-            packet.push(2);
-            packet.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
-        }
-        Event::Error(error) => {
-            packet.push(3);
-            packet.extend_from_slice(error.as_bytes());
-        }
+/// A length-prefixed message: `kind`, then the parts.
+fn packet(kind: u8, parts: &[&[u8]]) -> io::Result<Vec<u8>> {
+    let size = 1 + parts.iter().map(|part| part.len()).sum::<usize>();
+    let mut packet = Vec::with_capacity(4 + size);
+    packet.extend_from_slice(&u32::try_from(size).map_err(|_| invalid())?.to_le_bytes());
+    packet.push(kind);
+    for part in parts {
+        packet.extend_from_slice(part);
     }
-    let size = (packet.len() - 4) as u32;
-    packet[..4].copy_from_slice(&size.to_le_bytes());
     Ok(packet)
 }
 
-fn receive(stream: &mut Stream, stop: &AtomicBool) -> io::Result<Event> {
+fn encode_frame(frame: &Frame, repeated: bool) -> io::Result<Vec<u8>> {
+    let meta = frame.metadata()?;
+    let jpeg: &[u8] = if repeated { &[] } else { &frame.jpeg };
+    packet(FRAME, &[&(meta.len() as u32).to_le_bytes(), &meta, jpeg])
+}
+
+fn decode_frame(body: &[u8]) -> io::Result<Frame> {
+    let (len, rest) = body.split_first_chunk::<4>().ok_or_else(invalid)?;
+    let (meta, jpeg) = rest
+        .split_at_checked(u32::from_le_bytes(*len) as usize)
+        .ok_or_else(invalid)?;
+    Ok(Frame::from_parts(meta, jpeg.to_vec())?)
+}
+
+fn encode(event: &Event) -> io::Result<Vec<u8>> {
+    match event {
+        Event::Frame(frame) => encode_frame(frame, false),
+        Event::Audio(samples) => {
+            let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+            packet(AUDIO, &[&bytes])
+        }
+        Event::Error(error) => packet(ERROR, &[error.as_bytes()]),
+        Event::Alive => packet(ALIVE, &[]),
+    }
+}
+
+/// Read one message without its length, giving up once `stopped` says so.
+fn read_packet(stream: &mut Stream, stopped: &dyn Fn() -> bool) -> io::Result<Vec<u8>> {
     let mut fill = |mut bytes: &mut [u8]| -> io::Result<()> {
-        while !bytes.is_empty() && !stop.load(Ordering::Acquire) {
+        while !bytes.is_empty() && !stopped() {
             match stream.read(bytes) {
                 Ok(0) => break,
                 Ok(n) => bytes = &mut bytes[n..],
@@ -280,19 +409,17 @@ fn receive(stream: &mut Stream, stop: &AtomicBool) -> io::Result<Event> {
     fill(&mut header)?;
     let size = u32::from_le_bytes(header) as usize;
     if !(1..=16 << 20).contains(&size) {
-        return Err(io::ErrorKind::InvalidData.into());
+        return Err(invalid());
     }
     let mut packet = vec![0; size];
     fill(&mut packet)?;
-    match packet.as_slice() {
-        [1, a, b, c, d, rest @ ..] => {
-            let len = u32::from_le_bytes([*a, *b, *c, *d]) as usize;
-            let (meta, jpeg) = rest
-                .split_at_checked(len)
-                .ok_or(io::ErrorKind::InvalidData)?;
-            Ok(Event::Frame(Frame::from_parts(meta, jpeg.to_vec())?))
-        }
-        [2, pcm @ ..] if pcm.len().is_multiple_of(2) => Ok(Event::Audio(
+    Ok(packet)
+}
+
+fn receive(stream: &mut Stream, stopped: &dyn Fn() -> bool) -> io::Result<Event> {
+    let bytes = read_packet(stream, stopped)?;
+    match bytes.split_first() {
+        Some((&AUDIO, pcm)) if pcm.len().is_multiple_of(2) => Ok(Event::Audio(
             pcm.as_chunks::<2>()
                 .0
                 .iter()
@@ -300,7 +427,8 @@ fn receive(stream: &mut Stream, stop: &AtomicBool) -> io::Result<Event> {
                 .map(i16::from_le_bytes)
                 .collect(),
         )),
-        [3, text @ ..] => Ok(Event::Error(String::from_utf8_lossy(text).into_owned())),
-        _ => Err(io::ErrorKind::InvalidData.into()),
+        Some((&ERROR, text)) => Ok(Event::Error(String::from_utf8_lossy(text).into_owned())),
+        Some((&ALIVE, _)) => Ok(Event::Alive),
+        _ => Err(invalid()),
     }
 }

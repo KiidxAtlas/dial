@@ -6,7 +6,7 @@
 //! session. Clicking a running session goes back to the engine that owns it; resuming it
 //! elsewhere would fork it. A background engine closes once its turn is over.
 
-use crate::engine::{Command, Engine, QuestionRef, Update};
+use crate::engine::{Command, Engine, NewSessionSetup, QuestionRef, Update};
 use crate::model::Model;
 use dial_client::{Message, RequestId};
 use std::collections::{HashMap, HashSet};
@@ -64,8 +64,11 @@ fn refused_as_busy(outcome: &RegistrationOutcome) -> bool {
 pub type NewSessionReply = Sender<Result<String, String>>;
 
 enum NewSessionAttempt {
-    RetryOnBusy,
-    NeedsWorker(String),
+    RetryOnBusy(NewSessionSetup),
+    NeedsWorker {
+        refusal: String,
+        setup: NewSessionSetup,
+    },
     StartingWorker,
 }
 
@@ -281,6 +284,44 @@ impl Tab {
         self.engine.as_ref().is_some_and(Engine::installing_runtime)
     }
 
+    /// What a session started from the one on screen keeps: its model and reasoning level and, for
+    /// a fresh start in the same work, its folders, plan mode and approval mode.
+    pub fn new_session_setup(&self, same_work: bool, plan_mode: bool) -> NewSessionSetup {
+        let keep_from = self.session().map(str::to_owned);
+        NewSessionSetup {
+            keep_folders: same_work && keep_from.is_some(),
+            keep_from,
+            plan_mode: same_work && plan_mode,
+            approval: self.model.approval.clone().filter(|_| same_work),
+        }
+    }
+
+    /// Another worker reads the source from its journal, which an unused chat does not have yet.
+    fn setup_for_worker(&self, setup: NewSessionSetup) -> NewSessionSetup {
+        if self.model.conversation.entries().is_empty() {
+            NewSessionSetup {
+                keep_from: None,
+                keep_folders: false,
+                ..setup
+            }
+        } else {
+            setup
+        }
+    }
+
+    /// A tab whose new worker opens a fresh session as soon as it connects.
+    fn starting_session(
+        engine: Engine,
+        setup: NewSessionSetup,
+        reply: Option<NewSessionReply>,
+    ) -> Result<Self, String> {
+        let mut tab = Self::new(Model::starting(), Some(engine));
+        tab.enqueue(Command::NewSession(setup))?;
+        tab.new_session_attempt = Some(NewSessionAttempt::StartingWorker);
+        tab.new_session_reply = reply;
+        Ok(tab)
+    }
+
     pub fn enqueue(&mut self, command: Command) -> Result<(), String> {
         let opening = match &command {
             Command::Resume(id) => Some(id.clone()),
@@ -290,7 +331,7 @@ impl Tab {
             command,
             Command::Send { .. } | Command::Retry { .. } | Command::CompanionNotice(_)
         );
-        let creates = matches!(command, Command::NewSession | Command::ForkSession(_));
+        let creates = matches!(command, Command::NewSession(_) | Command::ForkSession(_));
         self.engine
             .as_ref()
             .ok_or("Dial is not connected")?
@@ -738,11 +779,11 @@ impl Tab {
         let mut retry_new_session = false;
         match &update {
             Update::Requested {
-                command: Command::NewSession,
+                command: Command::NewSession(_),
                 ..
             } => self.creating = true,
             Update::RequestFailed {
-                command: Command::NewSession,
+                command: Command::NewSession(_),
                 error,
             } => {
                 self.creating = false;
@@ -756,10 +797,12 @@ impl Tab {
                 let attempt = self.new_session_attempt.take();
                 if let Err(error) = result
                     && error.code.as_deref() == Some("busy")
-                    && matches!(attempt, Some(NewSessionAttempt::RetryOnBusy))
+                    && let Some(NewSessionAttempt::RetryOnBusy(setup)) = attempt
                 {
-                    self.new_session_attempt =
-                        Some(NewSessionAttempt::NeedsWorker(error.message.clone()));
+                    self.new_session_attempt = Some(NewSessionAttempt::NeedsWorker {
+                        refusal: error.message.clone(),
+                        setup,
+                    });
                     retry_new_session = true;
                 } else {
                     created = Some(match result {
@@ -1425,9 +1468,9 @@ impl Tabs {
         for index in 0..self.mux.tabs().len() {
             let shown = index == self.active_index();
             let tab = &mut self.mux.tabs_mut()[index];
-            let Some(NewSessionAttempt::NeedsWorker(refusal)) = tab
+            let Some(NewSessionAttempt::NeedsWorker { refusal, setup }) = tab
                 .new_session_attempt
-                .take_if(|attempt| matches!(attempt, NewSessionAttempt::NeedsWorker(_)))
+                .take_if(|attempt| matches!(attempt, NewSessionAttempt::NeedsWorker { .. }))
             else {
                 continue;
             };
@@ -1435,10 +1478,15 @@ impl Tabs {
             if !shown && reply.is_none() {
                 continue;
             }
+            let setup = tab.setup_for_worker(setup);
             if let Some(engine) = allow_work.then(spawn).flatten() {
-                let mut fresh = Tab::new(Model::starting(), Some(engine));
-                fresh.new_session_attempt = Some(NewSessionAttempt::StartingWorker);
-                fresh.new_session_reply = reply;
+                let fresh = match Tab::starting_session(engine, setup, reply) {
+                    Ok(fresh) => fresh,
+                    Err(error) => {
+                        failure = Some(error);
+                        continue;
+                    }
+                };
                 if shown {
                     self.open(fresh);
                 } else {
@@ -1462,10 +1510,12 @@ impl Tabs {
     }
 
     /// Start a new session in this project: spawn a fresh worker if the active tab is busy, or
-    /// enqueue `Command::NewSession` on the active tab otherwise.
+    /// enqueue `Command::NewSession` on the active tab otherwise. `spawn` starts a worker that
+    /// defers its own session, since `setup` replaces it.
     pub fn start_new_session(
         &mut self,
         only_if_idle: bool,
+        setup: NewSessionSetup,
         spawn: &dyn Fn() -> Option<Engine>,
         preview_notice: &str,
         reply: Option<NewSessionReply>,
@@ -1476,18 +1526,15 @@ impl Tabs {
         if self.active().opening_session() {
             return Err("Wait for the conversation to open".into());
         }
-        let attempt = match self.route_new() {
-            Route::Spawn => {
-                self.open_worker(spawn, None, preview_notice)?;
-                Some(NewSessionAttempt::StartingWorker)
-            }
-            Route::Here | Route::Switch(_) | Route::Closing | Route::Elsewhere => {
-                self.active_mut().enqueue(Command::NewSession)?;
-                (!only_if_idle).then_some(NewSessionAttempt::RetryOnBusy)
-            }
-        };
+        if self.route_new() == Route::Spawn {
+            let setup = self.active().setup_for_worker(setup);
+            let engine = spawn().ok_or_else(|| preview_notice.to_owned())?;
+            self.open(Tab::starting_session(engine, setup, reply)?);
+            return Ok(());
+        }
         let tab = self.active_mut();
-        tab.new_session_attempt = attempt;
+        tab.enqueue(Command::NewSession(setup.clone()))?;
+        tab.new_session_attempt = (!only_if_idle).then_some(NewSessionAttempt::RetryOnBusy(setup));
         tab.new_session_reply = reply;
         Ok(())
     }

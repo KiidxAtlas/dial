@@ -244,7 +244,7 @@ onMounted(loadAll);
 .logs {
   margin-top: var(--space-sm);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 .logs-head {

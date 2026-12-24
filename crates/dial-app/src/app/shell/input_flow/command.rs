@@ -107,7 +107,7 @@ impl Shell {
     pub(in crate::app) fn reject_syntax(&mut self, name: &str, args: &str) -> bool {
         let registered = |name: &str| crate::app::shell::help::usage_line(name);
         let (title, usage) = match name {
-            "new" | "exit" | "fork" if !args.is_empty() => ("Session", registered(name)),
+            "exit" | "fork" if !args.is_empty() => ("Session", registered(name)),
             "undo" if turn_count(undo_target(args).1).is_none() => (
                 "Session",
                 "Usage: /undo [n] or /undo files [n]; n must be a positive whole number.".into(),
@@ -311,21 +311,28 @@ impl Shell {
             "changes" => self.changes_note(&agent.layout().unwrap_or(&app.layout).project_root),
             "theme" => return self.theme_command(app, Some(agent), args),
             "new" | "clear" => match agent.gate_session_change("session_before_switch", serde_json::json!({"reason":"new"})).map_err(anyhow::Error::msg).and_then(|()| agent.layout().context("agent has no project layout")).and_then(|layout| {
-                Session::create(
+                let mut session = Session::create(
                     layout,
                     SessionMeta {
                         model: agent.model().to_owned(),
                     },
-                )
+                )?;
+                agent.setup_for_new_session(true).install(&mut session)?;
+                Ok(session)
             }) {
                 Ok(session) => {
                     let id = session.id().to_owned();
-                    self.swap_agent_session(app, agent, session)?;
-                    agent.set_plan_mode(false);
+                    // Plan mode is live-only; the model, reasoning and folders travel in the session.
+                    let plan_mode = agent.plan_mode();
+                    let previous = self.swap_agent_session(app, agent, session)?;
+                    agent.set_plan_mode(plan_mode);
                     self.stop_loop_for_session_change();
                     self.show_session(agent.session());
                     self.set_session_id(&id);
-                    self.note("Session", format!("new session {}", short(&id)));
+                    self.note("Session", new_session_note(&id, &previous));
+                    if !args.is_empty() {
+                        return self.run_turn(app, agent, args);
+                    }
                 }
                 Err(error) => self.note("Session", format!("error: {error:#}")),
             },
@@ -1268,6 +1275,19 @@ impl Shell {
         self.note("Context", text);
         Ok(Step::Done)
     }
+}
+
+/// Names the way back after `/new`; an empty previous conversation has nothing to return to.
+fn new_session_note(id: &str, previous: &Session) -> String {
+    let created = format!("new session {}", short(id));
+    if previous.messages().is_empty() {
+        return created;
+    }
+    format!(
+        "{created} · /resume {} returns to \"{}\"",
+        short(previous.id()),
+        previous.title()
+    )
 }
 
 /// File-only mode selects file-changing checkpoints instead of conversation turns.

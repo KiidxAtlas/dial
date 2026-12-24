@@ -1985,21 +1985,75 @@ impl<'a> Agent<'a> {
         &self,
         paths: &[PathBuf],
     ) -> crate::agent::verify::verification::RelatedTestPlan {
+        let mut plan = self.related_test_candidates(paths);
+        if !self.config.assistance.enabled || !self.config.assistance.selective_verification {
+            plan.limits.push("selective behavioral test mapping is disabled; build/configured checks do not establish full behavioral coverage".into());
+        }
+        plan
+    }
+
+    /// The related tests and mapping gaps for `paths`, whether or not Dial may run them itself.
+    fn related_test_candidates(
+        &self,
+        paths: &[PathBuf],
+    ) -> crate::agent::verify::verification::RelatedTestPlan {
         let python = if self.config.python.is_file() {
             self.config.python.clone()
         } else {
             PathBuf::from("python3")
         };
-        let mut plan = crate::agent::verify::verification::related_test_plan_with_runner(
+        crate::agent::verify::verification::related_test_plan_with_runner(
             self.workspace.root(),
             &python,
             paths,
             &self.config.verification.python_command,
-        );
-        if !self.config.assistance.enabled || !self.config.assistance.selective_verification {
-            plan.limits.push("selective behavioral test mapping is disabled; build/configured checks do not establish full behavioral coverage".into());
+        )
+    }
+
+    /// Related tests to run instead of a whole test run after a small change, once per turn.
+    /// Advice only: the run itself continues, and gates are unchanged. Works without
+    /// `assistance.enabled`, which decides whether Dial runs related tests itself.
+    pub(in crate::agent) fn related_tests_hint(&mut self, command: &str) -> Option<String> {
+        const SMALL_CHANGE: usize = 8;
+        const SHOWN: usize = 3;
+        use crate::agent::workflow::efficiency::whole_test_run;
+        if self.step_checks.related_tests_suggested
+            || !self.config.assistance.selective_verification
+            || !whole_test_run(command)
+        {
+            return None;
         }
-        plan
+        let paths = self.current_check_paths();
+        if paths.is_empty() || paths.len() > SMALL_CHANGE {
+            return None;
+        }
+        let plan = self.related_test_candidates(&paths);
+        // A shared boundary maps to its whole target, where a broad run is the right one.
+        if plan.checks.is_empty()
+            || plan.checks.len() > SHOWN
+            || plan
+                .checks
+                .iter()
+                .any(|check| whole_test_run(&check.command))
+        {
+            return None;
+        }
+        self.step_checks.related_tests_suggested = true;
+        let commands: Vec<String> = plan
+            .checks
+            .iter()
+            .map(|check| format!("`{}`", check.command))
+            .collect();
+        let gap = if plan.limits.is_empty() {
+            ""
+        } else {
+            " This selection has gaps; also pick tests of code that uses the change."
+        };
+        Some(format!(
+            "[hint] That command runs every test, but only {} file(s) changed this turn. Related tests: {}.{gap} Keep the whole run only for a shared interface, a specific risk, a required gate or a user request.",
+            paths.len(),
+            commands.join("; ")
+        ))
     }
 
     pub(super) fn turn_coverage_limits(&self) -> Vec<String> {
@@ -2787,12 +2841,7 @@ impl<'a> Agent<'a> {
             })
             .collect();
         if let Some(gap) = &self.step_checks.accepted_evidence_gap
-            && [
-                outcome::completion::VALIDATION_NOT_RUN,
-                outcome::completion::NO_FINAL_CHECK,
-                outcome::completion::UNREAD_INPUT,
-            ]
-            .contains(&gap.as_str())
+            && gap == outcome::completion::VALIDATION_NOT_RUN
         {
             lines.push(gap.clone());
         }
@@ -3047,21 +3096,6 @@ impl<'a> Agent<'a> {
             }
         }
         files
-    }
-
-    /// Named inputs behind a saved result, or empty when nothing was derived from one. An input
-    /// this turn also changed is the deliverable, not a source to compare it with.
-    pub(in crate::agent) fn derived_result_inputs(&self) -> Vec<String> {
-        let outputs = self.evidence_files();
-        if !self.modes.launch.unattended || outputs.is_empty() {
-            return Vec::new();
-        }
-        self.step_checks
-            .requested_inputs
-            .keys()
-            .filter(|path| !outputs.contains(path))
-            .cloned()
-            .collect()
     }
 
     fn names_input(&self, source: &str) -> bool {
@@ -3695,8 +3729,6 @@ pub(in crate::agent) const UNATTENDED_UNVERIFIED: &str = "The latest changes lac
 
 /// Told once per unattended turn, on the first tool result after which verification is owed.
 pub(in crate::agent) const UNATTENDED_CHECK_HINT: &str = "[Dial] Check the final state before delivery. Use a focused foreground shell check:true or Eval dial.check naming the changed file; fail on mismatch. For a declared visual target, observe all required details. Display alone is not a check. When you change the file again, save and check it in one call.";
-
-pub(in crate::agent) const STANDALONE_WRITE_HINT: &str = "Verify the saved file, not a printout: shell check:true or Eval dial.check with a whole-file dial.read receipt. Next time, save and check in one call.";
 
 mod analysis;
 pub(in crate::agent::verify) use analysis::without_displayed_text;

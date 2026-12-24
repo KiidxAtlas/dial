@@ -23,15 +23,11 @@ const tokens = prefix => [...css.matchAll(new RegExp(`--${prefix}-[a-z]+:\\s*([\
 const DE_FACTO = {
   fontSize: new Map([
     [15, 'reading size: answers, user messages, palette field, sheet title'],
-    [12, 'secondary descriptions and rail headings (s-desc, rail-head, notes)'],
-    [10.5, 'key caps and tags (kbd, s-tag, changed marker)'],
-    [11.5, 'monospace inside chips, which reads larger than the UI face at the same size'],
     [32, 'display headings (welcome)'],
     [28, 'empty chat heading'],
   ]),
   radius: new Map([
     [11, 'settings cards and rows (s-row, s-tiles, s-empty)'],
-    [5, 'small rows and key caps (kbd, file rows, terminal tabs)'],
     [13, 'user message bubble'],
   ]),
 };

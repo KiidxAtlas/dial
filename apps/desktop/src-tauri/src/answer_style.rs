@@ -16,6 +16,8 @@ mod tests;
 
 /// The engine flag that carries the guidance.
 pub const FLAG: &str = "--append-system-prompt";
+/// The engine flag that carries the short version for local models on the lean profile.
+pub const LOCAL_FLAG: &str = "--append-system-prompt-local";
 
 /// The Appearance switches that change what the model is asked to write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,7 +72,16 @@ Text fields are Markdown. Keep labels short. Use one card instead of duplicating
 
 const MEDIA: &str = "Inline media: use Markdown image syntax with a relative project path, e.g. ![Preview of the animation](out/preview.gif) or ![Demo recording](out/demo.mp4). GIFs play inline when scrolled into view; videos load when the reader asks. GIF, MP4, WebM, MOV and M4V are supported when the webview can decode them. Embed only files that already exist in the project; do not embed remote media.";
 
+/// Small local models read the whole prompt on every cold start and rarely write valid cards, so
+/// they are only told about simple diagrams.
+const LOCAL_DIAGRAMS: &str = "Dial Desktop draws fenced mermaid blocks. When a picture explains better than prose, include one flowchart or sequenceDiagram with short labels and no invented values. Skip it for short replies and code changes.";
+
 impl AnswerStyle {
+    /// The short text for local models on the lean profile; `None` when diagrams are off.
+    pub fn local_guidance(self) -> Option<&'static str> {
+        self.diagrams.then_some(LOCAL_DIAGRAMS)
+    }
+
     /// The text appended to the system prompt; `None` when both switches are off.
     pub fn guidance(self) -> Option<String> {
         let parts: Vec<&str> = [(self.diagrams, DIAGRAMS), (self.cards, CARDS)]
@@ -101,23 +112,23 @@ pub fn save(path: &Path, style: AnswerStyle) -> Result<(), String> {
     dial_core::platform::atomic::write_durable(path, &json).map_err(|e| e.to_string())
 }
 
-/// Whether each engine binary takes [`FLAG`] after `rpc`; older engines refuse it and would not
-/// start, so they get no guidance instead.
+/// Whether each engine binary takes a flag after `rpc`; older engines refuse an unknown one and
+/// would not start, so they get no guidance instead.
 #[derive(Default)]
-pub struct Support(Mutex<HashMap<PathBuf, bool>>);
+pub struct Support(Mutex<HashMap<(PathBuf, &'static str), bool>>);
 
 impl Support {
-    pub fn accepts(&self, program: &Path) -> bool {
+    pub fn accepts(&self, program: &Path, flag: &'static str) -> bool {
         let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         *known
-            .entry(program.to_path_buf())
-            .or_insert_with(|| probe(program))
+            .entry((program.to_path_buf(), flag))
+            .or_insert_with(|| probe(program, flag))
     }
 }
 
-/// `dial rpc --append-system-prompt x --help` exits 0 only when the flag is known.
-fn probe(program: &Path) -> bool {
+/// `dial rpc <flag> x --help` exits 0 only when the flag is known.
+fn probe(program: &Path, flag: &str) -> bool {
     let mut command = Command::new(program);
-    command.args(["rpc", FLAG, "x", "--help"]);
+    command.args(["rpc", flag, "x", "--help"]);
     crate::launcher::run_with_timeout(&mut command, Duration::from_secs(10)).is_some()
 }

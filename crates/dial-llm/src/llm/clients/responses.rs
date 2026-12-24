@@ -771,7 +771,7 @@ fn request_inner(
             function["type"] = json!("function");
             function["strict"] = json!(false);
             if let Some(parameters) = function.get_mut("parameters") {
-                super::tool_offer::type_root_branches(parameters);
+                super::tool_offer::project_remote_parameters(parameters);
             }
             if profile.is_some_and(|p| p.capabilities.strict_tools)
                 && let Some(parameters) = crate::llm::reliability::strict_tool_parameters(
@@ -1571,7 +1571,10 @@ fn stream_body_inner(
     }
     if !(200..300).contains(&status) {
         // Authorization and plan-usage failures never fall back to separately billed API credentials.
-        let bytes = super::read_bounded(response.body_mut().as_reader(), 512)?;
+        let bytes = super::read_bounded(
+            response.body_mut().as_reader(),
+            crate::llm::ERROR_EXCERPT_BYTES,
+        )?;
         let delay = super::retry::server_delay(response.headers());
         let error_code = serde_json::from_slice::<Value>(&bytes.data)
             .ok()

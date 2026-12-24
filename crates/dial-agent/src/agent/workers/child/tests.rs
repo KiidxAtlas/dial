@@ -987,6 +987,8 @@ fn scripted_worker_with_history(
     config.compaction.enabled = false;
     config.codebase.enabled = false;
     config.memory.autolearn = false;
+    // The fake server is on loopback, so it counts as local; these fixtures exercise the guarded loop.
+    config.assistance.local.guards = true;
     configure(&mut config);
     let layout = project_rule.map(|rule| {
         let rules = dir.path().join(".dial/rules");
@@ -1895,6 +1897,10 @@ fn queued_settings_switch_only_the_next_worker_request() {
             ..Config::default()
         };
         config.harness_temperature_pinned = pinned;
+        if pinned {
+            // The model's own sampling outranks a global temperature on a local route.
+            config.assistance.local.sampling = crate::config::types::LocalSamplingSource::Harness;
+        }
         config.compaction.enabled = false;
         config.codebase.enabled = false;
         config.memory.autolearn = false;

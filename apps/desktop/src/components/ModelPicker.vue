@@ -7,7 +7,7 @@ import { dismissToast, engine, models, runtimeProgress, runtimeSetup, settings, 
 import { engineCall, loadModes, modes, READ_ONLY_TOOLS_LABEL } from "../engineTools";
 import { focusComposer, ui } from "../ui";
 import { buildPickerGroups, isOnDeviceModel, modelDefault, modelDefaultHint, modelKey, pickerProviders, sessionReasoning, usableModels } from "../modelPicker";
-import { isFavoriteModel, recentModelKeys, rememberRecentModel, toggleFavoriteModel } from "../modelPreferences";
+import { isFavoriteModel, recentModelKeys, rememberRecentModel, toggleFavoriteModel, useForNewChats } from "../modelPreferences";
 import { displayModelName } from "../modelName";
 import { engineName, engineOptionLabel, isCurrentConversationModel, useConversationModelChoice } from "../conversationModelChoice";
 import { lastRequestLabel, selectedRoute, type RequestObservation } from '../setupState';
@@ -122,6 +122,8 @@ watch([() => props.snap?.workspace.root, () => props.snap?.sessionId, filter, op
 const current = computed(() => props.snap?.model ?? null);
 /** The `model` setting: what new sessions start with (Settings › Overview › Default model). */
 const defaultModel = computed(() => modelDefault(settingsPage.value?.settings.find(s => s.key === "model")));
+const canBeDefault = computed(() => !!current.value && !!defaultModel.value &&
+  ![modelKey(current.value), current.value.modelId].includes(defaultModel.value.route ?? ''));
 watch(() => ui.modelPickerOpen, (open) => {
   if (!props.role && open && !settingsPage.value && props.snap?.connection.state === "live" && !props.snap.historyLoading) void settings.load(props.snap);
 });
@@ -318,9 +320,9 @@ async function switchModel(m: ModelOption) {
     !ui.typeOpen && !snap.collabMind && !isCurrent(m);
   if (!await chooseConversationModel(m, close) || !eligible || initial !== hintContext) return;
   if (!settingsPage.value?.settings.some(s => s.key === 'model') || !suggestDefault(session, m, defaultModel.value?.route ?? null)) return;
-  hintToast = showToast(`You chose ${modelKey(m)} in two sessions. To make it the default here, select “This project” in Settings, then Default model.`, {
+  hintToast = showToast(`You chose ${modelKey(m)} in two sessions. Use it for new chats too?`, {
     ms: 12000,
-    action: { label: 'Open Settings', run: () => { if (hintContext === initial) openModelSettings(''); } },
+    action: { label: 'Use for new chats', run: () => { if (hintContext === initial) void useForNewChats(snap, m); } },
   });
 }
 
@@ -459,6 +461,32 @@ watch([query, filter, () => ui.modelPickerSort], () => {
           </div>
           <div v-if="defaultModel">New sessions: {{ defaultModel.route ?? 'Engine default' }}<template v-if="defaultModel.source"> · {{ defaultModel.source }}</template></div>
         </details>
+        <div v-if="levels.length" class="thinking">
+          <span class="section-label">Reasoning</span>
+          <div class="chips">
+            <button
+              class="chip"
+              :class="{ on: !selectedThinking }"
+              :aria-pressed="!selectedThinking"
+              :disabled="savingRole"
+              :title="!role && current?.local ? 'Adaptive local effort: medium for planning, low for routine tool steps, minimal on recovery' : undefined"
+              @click="think('default')"
+            >
+              {{ !role && current?.local ? 'Auto' : 'Default' }}<span v-if="!role && !current?.local && current?.defaultThinking" class="faint"> ({{ current.defaultThinking }})</span>
+            </button>
+            <button
+              v-for="level in levels"
+              :key="level"
+              class="chip"
+              :class="{ on: selectedThinking === level }"
+              :aria-pressed="selectedThinking === level"
+              :disabled="savingRole"
+              @click="think(level)"
+            >
+              {{ level }}
+            </button>
+          </div>
+        </div>
         <div v-if="!role && current?.managedLocal && snap?.connection.state === 'live'" class="resident-bar">
           <span class="resident-status">
             <span class="dot" :class="{ on: current.resident }" aria-hidden="true" />
@@ -604,38 +632,13 @@ watch([query, filter, () => ui.modelPickerSort], () => {
           </template>
         </div>
 
-        <div v-if="levels.length" class="thinking">
-          <span class="section-label">Reasoning</span>
-          <div class="chips">
-            <button
-              class="chip"
-              :class="{ on: !selectedThinking }"
-              :aria-pressed="!selectedThinking"
-              :disabled="savingRole"
-              :title="!role && current?.local ? 'Adaptive local effort: medium for planning, low for routine tool steps, minimal on recovery' : undefined"
-              @click="think('default')"
-            >
-              {{ !role && current?.local ? 'Auto' : 'Default' }}<span v-if="!role && !current?.local && current?.defaultThinking" class="faint"> ({{ current.defaultThinking }})</span>
-            </button>
-            <button
-              v-for="level in levels"
-              :key="level"
-              class="chip"
-              :class="{ on: selectedThinking === level }"
-              :aria-pressed="selectedThinking === level"
-              :disabled="savingRole"
-              @click="think(level)"
-            >
-              {{ level }}
-            </button>
-          </div>
-        </div>
         <div class="foot">
           <template v-if="!role && snap?.connection.state === 'live'">
             <span class="default-model">
-              <template v-if="defaultModel">New sessions use <span :class="{ mono: defaultModel.route }" :title="defaultModel.route ?? undefined">{{ defaultModel.route ?? "the engine default" }}</span><template v-if="defaultModel.source"> · {{ defaultModel.source }}</template></template>
-              <template v-else>New session default unavailable</template>
+              <template v-if="defaultModel">Default model: <span :class="{ mono: defaultModel.route }" :title="defaultModel.route ?? undefined">{{ defaultModel.route ?? "the engine default" }}</span><template v-if="defaultModel.source"> · {{ defaultModel.source }}</template></template>
+              <template v-else>Default model unavailable</template>
             </span>
+            <button v-if="canBeDefault" class="link" :title="`Start new chats with ${current!.label}`" @click="useForNewChats(snap, current!)">Use for new chats</button>
             <button class="link" title="Change the default in Settings" @click="openModelSettings('')">Change</button>
           </template>
           <select v-if="!widget" class="manage-models" aria-label="Manage models" @change="manageModels">
@@ -656,11 +659,11 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 .role-trigger { width: 240px; max-width: 100%; text-align: left; }
 .role-trigger .truncate { display: block; }
 .engine-select { max-width: 9em; align-self: center; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); padding: 3px; font-size: var(--text-xs); }
-.session-model { font-size: var(--text-xs); color: var(--text-muted); padding: var(--space-xs) var(--space-md); overflow-wrap: anywhere; }
+.session-model { font-size: var(--text-xs); color: var(--text-muted); padding: var(--space-xs) var(--space-lg) var(--space-sm); overflow-wrap: anywhere; }
 .session-model summary { cursor: pointer; }
 .session-model:not([open]) summary { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .session-model[open] { max-height: 22vh; overflow-y: auto; }
-.availability { grid-column: 1 / -1; grid-row: 3; font-size: var(--text-xs); color: var(--text-muted); overflow-wrap: anywhere; }
+.availability { grid-column: 1 / -1; grid-row: 2; font-size: var(--text-xs); color: var(--text-muted); overflow-wrap: anywhere; }
 .row:not(:focus, :hover, .active) .reason { display: none; }
 .resident-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); padding: var(--space-xs-sm) var(--space-sm-md); border-bottom: 1px solid var(--border); font-size: var(--text-xs); color: var(--text-muted); }
 .resident-status { display: inline-flex; align-items: center; gap: var(--space-xs-sm); min-width: 0; }
@@ -722,14 +725,14 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   margin-left: var(--space-xxs);
   padding: 0 var(--space-sm);
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  color: var(--accent);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
   font-size: var(--text-xs);
   font-weight: 600;
   white-space: nowrap;
 }
 .mode-chip:hover {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  background: var(--hover);
 }
 .trigger > :deep(svg) {
   flex: none;
@@ -748,7 +751,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 .menu[open] {
   display: flex;
   flex-direction: column;
-  border-radius: 16px;
+  border-radius: var(--radius-xl);
   background: color-mix(in srgb, var(--raised) 94%, transparent);
   -webkit-backdrop-filter: blur(22px);
   backdrop-filter: blur(22px);
@@ -856,7 +859,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 }
 .filters.tabs button[aria-pressed="true"] {
   background: var(--surface);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 14%), 0 0 0 1px var(--border);
+  box-shadow: var(--shadow-lift);
   font-weight: 500;
 }
 .picker-body {
@@ -867,6 +870,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 }
 .providers {
   display: flex;
+  flex: none;
   gap: var(--space-xs);
   padding: 6px 12px 9px;
   border-bottom: 1px solid var(--border);
@@ -1024,8 +1028,8 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 .row {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-rows: auto auto;
+  grid-template-columns: fit-content(62%) minmax(0, 1fr) auto auto;
+  align-items: baseline;
   column-gap: var(--space-sm);
   row-gap: 1px;
   width: 100%;
@@ -1044,13 +1048,14 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   font-weight: 500;
 }
 .id {
-  grid-row: 2;
+  grid-column: 2;
   font: var(--text-xs) / 1.4 var(--font-mono);
   color: var(--text-faint);
 }
 .tags {
-  grid-row: 1 / 3;
-  grid-column: 2;
+  grid-row: 1;
+  grid-column: 3;
+  align-self: center;
   display: flex;
   align-items: center;
   gap: var(--space-xs);
@@ -1066,19 +1071,19 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   font-variant-numeric: tabular-nums;
 }
 .tick {
-  grid-row: 1 / 3;
-  grid-column: 3;
+  grid-row: 1;
+  grid-column: 4;
   align-self: center;
-  color: var(--accent);
+  color: var(--text);
 }
 .thinking {
   display: flex;
   align-items: center;
   gap: var(--space-sm-md);
-  padding: var(--space-sm-md) var(--space-md);
-  border-top: 1px solid var(--border);
+  padding: 0 var(--space-lg) var(--space-sm);
 }
-/* Reasoning: a segmented control, like every other one-of-several choice. */
+/* Reasoning belongs to the model named just above it: a segmented control, like every other
+   one-of-several choice. */
 .chips {
   display: flex;
   flex-wrap: wrap;
@@ -1090,7 +1095,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 .chip {
   height: 24px;
   padding: 0 var(--space-sm-md);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   color: var(--text-muted);
   text-transform: capitalize;
@@ -1101,7 +1106,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 }
 .chip.on {
   background: var(--surface);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 14%), 0 0 0 1px var(--border);
+  box-shadow: var(--shadow-lift);
   color: var(--text);
 }
 .faint {
@@ -1146,7 +1151,11 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 }
 @media (max-width: 540px) {
   .foot .keys { display: none; }
-  .row .tags { grid-row: 4; grid-column: 1 / -1; flex-wrap: wrap; }
+  .row .name { grid-column: 1 / 3; }
+  .row .id { grid-row: 2; grid-column: 1 / -1; }
+  .row .availability { grid-row: 3; }
+  .thinking { gap: var(--space-sm); }
+  .chip { padding-inline: 7px; }
   .engine-select { max-width: 6em; }
 }
 .foot kbd {

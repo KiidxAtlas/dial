@@ -41,7 +41,7 @@
   place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   color: var(--text-faint);
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease);
@@ -56,7 +56,7 @@
   align-items: center;
   gap: var(--space-sm);
   font-family: var(--font-label);
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--text-muted);
 }
 .card-foot > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -71,7 +71,7 @@
   border: 1.5px dashed var(--ink);
   color: var(--text);
   font-family: var(--font-label);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .card-foot > .card-add { margin-left: auto; }
@@ -179,7 +179,7 @@
 }
 .item-meta {
   flex: none;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
 }
 
@@ -213,7 +213,7 @@
   place-items: center;
   width: 22px;
   height: 22px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-faint);
 }
 .card-open:hover { background: var(--hover); color: var(--text); }
@@ -246,12 +246,12 @@
   text-align: left;
 }
 .card-item-col strong { font-size: var(--text-md); font-weight: 600; color: var(--text); }
-.card-item-col .mono { font-size: 11px; color: var(--text-faint); }
+.card-item-col .mono { font-size: var(--text-xs); color: var(--text-faint); }
 .card-item-col:hover strong { text-decoration: underline; }
 .field-input {
   height: 32px;
   padding: 0 var(--space-sm-md);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--bg);
   color: var(--text);
@@ -263,7 +263,7 @@
   width: 100%;
   resize: vertical;
   padding: var(--space-sm) var(--space-sm-md);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--bg);
   color: var(--text);
@@ -281,5 +281,5 @@
 .btn-xs {
   height: 26px;
   padding: 0 9px;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
 }

@@ -16,6 +16,8 @@ pub struct LocalSampling {
     pub xtc_probability: Option<f64>,
     pub xtc_threshold: Option<f64>,
     pub seed: Option<u32>,
+    /// Text that ends the reply when the model writes it.
+    pub stop: Option<Vec<String>>,
     pub chat_template_kwargs: Option<serde_json::Map<String, serde_json::Value>>,
 }
 impl LocalSampling {
@@ -26,6 +28,7 @@ impl LocalSampling {
             "top_k"
                 | "min_p"
                 | "seed"
+                | "stop"
                 | "repetition_penalty"
                 | "presence_penalty"
                 | "frequency_penalty"
@@ -70,6 +73,7 @@ impl LocalSampling {
             "top_k" => "top_k",
             "min_p" => "min_p",
             "seed" => "seed",
+            "stop" => "stop",
             "repetition_penalty" => "repeat_penalty",
             "repetition_context_size" => "repeat_last_n",
             "presence_penalty" => "presence_penalty",
@@ -121,6 +125,12 @@ impl LocalSampling {
             self.presence_penalty.is_none_or(f64::is_finite)
                 && self.frequency_penalty.is_none_or(f64::is_finite),
             "penalties must be finite"
+        );
+        ensure!(
+            self.stop.as_ref().is_none_or(|stop| {
+                (1..=16).contains(&stop.len()) && stop.iter().all(|text| !text.is_empty())
+            }),
+            "stop must list 1..16 non-empty strings"
         );
         Ok(())
     }

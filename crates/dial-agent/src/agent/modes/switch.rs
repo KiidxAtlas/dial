@@ -346,11 +346,12 @@ impl Agent<'_> {
     pub(crate) fn reinstall_session_model(&mut self) -> Result<()> {
         self.plan_model_prior = None;
         self.model_override = None;
-        self.install_model_override(None)?;
-        if let Some(saved) = self.modes.switch.clone() {
-            self.switch_model(&saved.selection, saved.effort)?;
+        // An unusable configured model must not cost the session the model it saved.
+        let configured = self.install_model_override(None);
+        match self.modes.switch.clone() {
+            Some(saved) => self.switch_model(&saved.selection, saved.effort),
+            None => configured,
         }
-        Ok(())
     }
 
     /// Runs later turns on `driver` while the `model_weights` tool keeps acting on `target`, the

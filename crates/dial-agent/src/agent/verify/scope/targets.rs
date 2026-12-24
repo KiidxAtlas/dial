@@ -310,19 +310,6 @@ pub(in crate::agent::verify) fn names_data_output(line: &str) -> bool {
     }) && words.any(data_output)
 }
 
-/// Advisory only: a named data file written on its own, not source or scratch files.
-pub(in crate::agent) fn standalone_data_write(
-    workspace: &Workspace,
-    instruction: &str,
-    changed: &[PathBuf],
-) -> bool {
-    let [path] = changed else { return false };
-    path.to_str().is_some_and(data_output)
-        && requested_paths(workspace, instruction)
-            .iter()
-            .any(|target| !target.directory && target.absolute == *path)
-}
-
 /// Request-named inputs a check of the deliverable should read: existing directories and data
 /// files that this turn's edits (`changed`, workspace-relative) did not touch. Source and prose
 /// files stay with ordinary tests.

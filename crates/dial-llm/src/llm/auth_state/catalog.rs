@@ -37,10 +37,11 @@ use credentials::{bundled_endpoints, validated_url};
 pub use local_models::{
     can_run_mlx_embedding, downloaded_local_models, incomplete_local_image_candidates,
     is_embedding_checkpoint, local_checkpoint_readiness, local_lora_support, local_model_metadata,
-    resolve_local_model,
+    resolve_local_model, uses_mlx_vlm,
 };
 pub(crate) use local_models::{
-    chat_template, hf_cache, local_model_entries, local_weights_present, read_json, uses_mlx_vlm,
+    chat_template, hf_cache, lmstudio_model_dirs, lmstudio_preserves_thinking, local_model_entries,
+    local_weights_present, read_json,
 };
 use local_models::{lora_support, mlx_architectures, snapshot};
 pub use local_removal::{

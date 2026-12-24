@@ -86,7 +86,7 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
   height: 24px;
   padding: 0 8px 0 6px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--text-muted);
   background: color-mix(in srgb, var(--surface) 60%, transparent);
   box-shadow: inset 0 0 0 1px var(--border);
@@ -108,7 +108,7 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
 .files .file.linked { color: var(--text); background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
 .file:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
 .file.settled { opacity: 0.6; }
-.file .mono { min-width: 0; font-size: 11.5px; }
+.file .mono { min-width: 0; font-size: var(--text-xs); }
 .unknown { flex: none; color: var(--text-muted); font-size: var(--text-xs); }
 .added, .removed { flex: none; font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .added { color: var(--success); }

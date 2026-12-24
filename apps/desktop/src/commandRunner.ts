@@ -10,6 +10,7 @@ import { ask } from "./confirmation";
 import { checkpointPreview } from "./diff";
 import { engine, folders, openExternal, sessionToolsApi, setupApi, showToast, snapshot, type TerminalTask } from "./bridge";
 import { workspaceGitApi, type ReviewTarget } from "./workspaceGitApi";
+import { clearChat, newChat } from "./freshChat";
 import { copyText } from "./sessionActions";
 import { addToPrompt } from "./workspace";
 import { applySaved, engineCall, engineTooOld, isRetiredBuiltin, loadModes, noteGoal, readable, setMode, setPlanMode, type EngineCommand, type SessionScope } from "./engineTools";
@@ -778,6 +779,10 @@ function reviewFiles(snap: OpenSnapshot, args: string[]) {
 }
 
 const HANDLERS: Record<string, Handler> = {
+  // Fresh chats, optionally with their first prompt.
+  clear: ({ snap, rest }) => clearChat(snap, rest),
+  new: ({ snap, rest }) => newChat(snap, rest.trim()),
+
   // Models, modes and approval.
   model: ({ args, rest, snap }) => {
     if (!args.length) return (ui.modelPickerOpen = true);

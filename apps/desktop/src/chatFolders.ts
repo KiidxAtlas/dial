@@ -1,9 +1,15 @@
 // Desktop-only organization. Folder membership does not change the engine workspace.
 import { shallowReactive } from 'vue';
 
-export interface ChatFolder { id: string; name: string; sessions: string[]; collapsed: boolean; defaultIdentityId?: string }
+export interface FolderModel { provider: string; modelId: string; label: string }
+export interface ChatFolder { id: string; name: string; sessions: string[]; collapsed: boolean; defaultIdentityId?: string; defaultModel?: FolderModel }
 const prefix = 'dial.chat-folders:';
 const projects = shallowReactive(new Map<string, ChatFolder[]>());
+
+function folderModel(value: unknown): FolderModel | undefined {
+  const { provider, modelId, label } = (value && typeof value === 'object' ? value : {}) as Partial<FolderModel>;
+  return typeof provider === 'string' && typeof modelId === 'string' && typeof label === 'string' ? { provider, modelId, label } : undefined;
+}
 
 function decode(raw: string | null): ChatFolder[] {
   try {
@@ -13,6 +19,7 @@ function decode(raw: string | null): ChatFolder[] {
       typeof f.collapsed === 'boolean' && Array.isArray(f.sessions) &&
       f.sessions.every((id: unknown) => typeof id === 'string')).map(folder => ({
         ...folder, defaultIdentityId: typeof folder.defaultIdentityId === 'string' ? folder.defaultIdentityId : undefined,
+        defaultModel: folderModel(folder.defaultModel),
       })) : [];
   } catch { return []; }
 }
@@ -56,6 +63,14 @@ export function setChatFolderIdentity(root: string, folderId: string, defaultIde
   update(root, list => {
     if (!list.some(f => f.id === folderId)) throw new Error('That folder no longer exists.');
     return list.map(f => f.id === folderId ? { ...f, defaultIdentityId } : f);
+  });
+}
+
+export function setChatFolderModel(root: string, folderId: string, model?: FolderModel) {
+  const defaultModel = model && { provider: model.provider, modelId: model.modelId, label: model.label };
+  update(root, list => {
+    if (!list.some(f => f.id === folderId)) throw new Error('That folder no longer exists.');
+    return list.map(f => f.id === folderId ? { ...f, defaultModel } : f);
   });
 }
 

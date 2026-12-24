@@ -351,8 +351,8 @@ fn session_review_nudges_repeating_reasoning_on_the_first_request_only() {
     #[derive(Default)]
     struct ReviewUi(Vec<String>);
     impl Ui for ReviewUi {
-        fn inference_discarded(&mut self, reason: &str) {
-            self.0.push(reason.to_owned());
+        fn inference_discarded_event(&mut self, event: &crate::agent::ui::ui_event::UiEvent) {
+            self.0.push(event.text.clone());
         }
     }
     let mut frames = String::new();
@@ -409,7 +409,7 @@ fn session_review_nudges_repeating_reasoning_on_the_first_request_only() {
 }
 
 #[test]
-fn local_review_retry_gets_one_bounded_follow_up() {
+fn local_review_retries_stay_bounded_until_the_restart_limit() {
     shorten_review_seconds();
     let repeated = ["First", "Next", "Again", "Finally"]
         .map(|prefix| {
@@ -434,7 +434,8 @@ fn local_review_retry_gets_one_bounded_follow_up() {
             "Considering another approach without repeating a phrase.",
             "Review retry finished.",
         ),
-        slow_reply(&repeated, "Follow-up finished."),
+        slow_reply("Still weighing one more design.", "Follow-up finished."),
+        slow_reply("Settling on the first design.", "Last attempt finished."),
     ]);
     with_agent(
         "[compaction]\nenabled=false\n[harness]\ntools=['read']\n[experimental]\nlocal_recovery_advisor=false\n",
@@ -446,12 +447,12 @@ fn local_review_retry_gets_one_bounded_follow_up() {
                 .unwrap();
             assert_eq!(
                 agent.turn("Check the boundary", &mut ui).unwrap().text,
-                "Follow-up finished."
+                "Last attempt finished."
             );
         },
     );
     let requests = completion_requests(&server);
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 4);
     assert!(mentions(&requests[1], "repeating the same phrase"));
     assert!(mentions(
         &requests[2],
@@ -501,7 +502,7 @@ fn local_recovery_advisor_redirects_the_original_model_with_one_action() {
         let server = llm::fake::serve_chat_with_optional_probes(scripts);
         with_agent(
             &format!(
-                "[compaction]\nenabled=false\n[harness]\ntools=['read']\ntemperature=0.65\n[experimental]\nlocal_recovery_advisor={enabled}\n"
+                "[compaction]\nenabled=false\n[harness]\ntools=['read']\ntemperature=0.65\n[experimental]\nlocal_recovery_advisor={enabled}\n[assistance.local]\nsampling='harness'\n"
             ),
             |agent| {
                 connect(agent, &server.url);
@@ -2004,7 +2005,6 @@ fn inspecting_source_records_does_not_verify_an_opaque_shell_delivery() {
         let server = llm::fake::serve(vec![
             calls(&[("bash", json!({"command":"printf '1\\n' > count.csv"}))]),
             slots(),
-            response("Wrote count.csv.", None),
             calls(&[("bash", json!({"command":command,"check":explicit}))]),
             response("Wrote count.csv.", None),
         ]);
@@ -2027,7 +2027,7 @@ fn inspecting_source_records_does_not_verify_an_opaque_shell_delivery() {
             },
         );
         let requests = completion_requests(&server);
-        assert!(mentions(&requests[1], "Verify the saved file"), "{command}");
+        assert_eq!(requests.len(), 3, "{command}: no verification round");
     }
 }
 
@@ -3588,7 +3588,10 @@ fn a_failing_check_under_the_stable_offer_continues_the_turn() {
 fn a_command_that_only_prints_a_file_reaches_the_model_as_an_editable_read() {
     for native in [true, false] {
         let server = llm::fake::serve(vec![
-            calls(&[("bash", json!({"command":"sed -n '2,3p' source.rs"}))]),
+            calls(&[(
+                "bash",
+                json!({"command":"sed -n '2,3p' source.rs | cut -c1-80; echo == b; cat b.rs; cat long.rs"}),
+            )]),
             slots(),
             response("Inspected.", None),
         ]);
@@ -3610,6 +3613,11 @@ fn a_command_that_only_prints_a_file_reaches_the_model_as_an_editable_read() {
                     "fn one() {}\nfn two() {}\nfn three() {}\n",
                 )
                 .unwrap();
+                std::fs::write(agent.workspace.root().join("b.rs"), "fn four() {}\n").unwrap();
+                let long: String = (1..=400)
+                    .map(|n| format!("fn long_{n:03}_name() {{}}\n"))
+                    .collect();
+                std::fs::write(agent.workspace.root().join("long.rs"), long).unwrap();
                 connect(agent, &server.url);
                 agent.turn("Inspect source.rs", &mut NullUi).unwrap();
             },
@@ -3630,5 +3638,149 @@ fn a_command_that_only_prints_a_file_reaches_the_model_as_an_editable_read() {
             "{result}"
         );
         assert_eq!(result.contains("2:fn two() {}"), native, "{result}");
+        assert_eq!(result.contains("1:fn four() {}"), native, "{result}");
+        assert!(result.contains("== b"), "{result}");
+        // More than the shell preview shows, and within what a read shows.
+        assert_eq!(result.contains("200:fn long_200_name"), native, "{result}");
+        assert!(result.contains("fn long_400_name"), "{result}");
+        // The lookup hint is only useful while the shell result is what the model sees.
+        assert_eq!(result.contains("[hint]"), !native, "{result}");
     }
+}
+
+fn looping_reply() -> crate::llm::fake::Script {
+    crate::llm::fake::Script::Sse(format!(
+        "data: {}\n\n",
+        json!({"choices":[{"delta":{"reasoning_content":"I will re-check the plan now. ".repeat(24)}}]})
+    ))
+}
+
+/// Looping replies never end the turn by themselves: it keeps asking, with one notice per
+/// request, typed events and private records, until the model answers.
+#[test]
+fn repeated_loops_are_recorded_and_the_turn_continues() {
+    use crate::agent::ui::ui_event::{EventDetail, UiEvent};
+    #[derive(Default)]
+    struct Stops(Vec<EventDetail>);
+    impl Ui for Stops {
+        fn event(&mut self, event: &UiEvent) {
+            self.0.extend(event.detail.clone());
+        }
+    }
+    let mut script: Vec<_> = (0..5).map(|_| looping_reply()).collect();
+    script.push(response("The plan is done.", None));
+    let server = crate::llm::fake::serve(script);
+    with_agent("[compaction]\nenabled=false\n", |agent| {
+        connect(agent, &server.url);
+        let mut ui = Stops::default();
+        let report = agent.turn("fix it", &mut ui).unwrap();
+        assert!(report.text.contains("plan is done"), "{}", report.text);
+
+        let mut seen = Vec::new();
+        for detail in &ui.0 {
+            if let EventDetail::LoopStop {
+                stop,
+                retrying,
+                record,
+                ..
+            } = detail
+            {
+                let record: Value =
+                    serde_json::from_slice(&std::fs::read(record.as_ref().unwrap()).unwrap())
+                        .unwrap();
+                assert!(record["request"]["messages"].is_array());
+                assert_eq!(record["request"]["stream"], true, "the body as sent");
+                seen.push((*stop, *retrying, record["next"]["outcome"].clone()));
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                (1, true, json!("looped_again")),
+                (2, true, json!("looped_again")),
+                (3, true, json!("looped_again")),
+                (4, true, json!("looped_again")),
+                (5, true, json!("answer")),
+            ]
+        );
+    });
+    let notices: Vec<usize> = completion_requests(&server)
+        .iter()
+        .map(|request| {
+            request["messages"]
+                .to_string()
+                .matches("Your last reply was stopped")
+                .count()
+        })
+        .collect();
+    assert_eq!(notices, [0, 1, 1, 1, 1, 1]);
+}
+
+/// A model that only ever loops is still bounded: by the step limit, or without one by the
+/// no-reply watchdog.
+#[test]
+fn endless_loops_stop_at_the_turn_limits() {
+    for (max_steps, replies, reason) in [
+        (2, 4, "2-step limit"),
+        (0, 26, "repeated itself in 26 replies in a row"),
+    ] {
+        let server = crate::llm::fake::serve((0..replies).map(|_| looping_reply()).collect());
+        with_agent(
+            &format!("[compaction]\nenabled=false\n[harness]\nmax_steps={max_steps}\n"),
+            |agent| {
+                connect(agent, &server.url);
+                let report = agent.turn("fix it", &mut NullUi).unwrap();
+                assert_eq!(report.outcome, TurnOutcome::Incomplete);
+                assert!(report.text.contains(reason), "{}", report.text);
+            },
+        );
+        assert_eq!(completion_requests(&server).len(), replies);
+    }
+}
+
+const UNGUARDED: &str = "[compaction]\nenabled=false\n[assistance.local]\nguards=false\n";
+
+/// Without local guards an identical failing call runs every time, and no advice is sent.
+#[test]
+fn an_unguarded_local_model_may_repeat_a_failing_call() {
+    let missing = || response("", Some(("read", json!({"path":"missing.txt"}))));
+    let mut script: Vec<_> = (0..6).map(|_| missing()).collect();
+    script.insert(1, slots());
+    script.push(response("The file does not exist.", None));
+    let server = llm::fake::serve(script);
+    with_agent(UNGUARDED, |agent| {
+        connect(agent, &server.url);
+        let report = agent.turn("read missing.txt", &mut NullUi).unwrap();
+        assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
+        assert_eq!(report.text, "The file does not exist.");
+    });
+    let requests = completion_requests(&server);
+    assert_eq!(requests.len(), 7);
+    // The system prompt explains `dial-notice` itself, so look only at the conversation.
+    let conversation: Vec<_> = requests[6]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] != "system")
+        .collect();
+    let messages = json!(conversation).to_string();
+    for guard in ["Retry barrier", "Recovery checkpoint", "dial-notice"] {
+        assert!(!messages.contains(guard), "{guard}: {messages}");
+    }
+}
+
+/// Repeated reasoning reaches the answer in one request instead of being cut off and retried.
+#[test]
+fn an_unguarded_local_model_may_repeat_its_reasoning() {
+    let reasoning = json!({"choices":[{"delta":{"reasoning_content":"I will re-check the plan now. ".repeat(24)}}]});
+    let answer = json!({"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]});
+    let server = llm::fake::serve(vec![llm::fake::Script::Sse(format!(
+        "data: {reasoning}\n\ndata: {answer}\n\ndata: [DONE]\n\n"
+    ))]);
+    with_agent(UNGUARDED, |agent| {
+        connect(agent, &server.url);
+        let report = agent.turn("fix it", &mut NullUi).unwrap();
+        assert_eq!(report.text, "Done.");
+    });
+    assert_eq!(completion_requests(&server).len(), 1);
 }

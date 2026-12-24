@@ -919,7 +919,7 @@ h1 {
   place-items: center;
   width: 18px;
   height: 18px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   color: var(--text-faint);
 }
 .nav-label {
@@ -964,7 +964,7 @@ h1 {
   white-space: nowrap;
   padding: 0 7px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   font-weight: 500;
   line-height: 18px;
   color: var(--accent);

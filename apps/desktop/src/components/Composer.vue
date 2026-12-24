@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useId, watch } from "vue";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { Approval, Decision, OpenSnapshot } from "../types";
 import { desktopVoiceSetup, engine, files, showToast, snapshot, workspaceFiles } from "../bridge";
@@ -14,7 +14,7 @@ import { openMenu, ui, type MenuItem } from "../ui";
 import { beginSend, draftFor } from "../drafts";
 import { draftReady, readingFiles, readyForFollowUp, sameSessionWorker } from '../draftInput';
 import { startupDestination } from '../startupPrompt';
-import { canCompact, promptHistory } from "../sessionActions";
+import { canCompact, otherChatPrompts, promptHistory } from "../sessionActions";
 import { sendInType, typeIdFor, typeSessionOnScreen, types } from "../savedTypes";
 import { activeIdentityId } from "../identities";
 import { canUseTaskRecipes, RECORDING_INVESTIGATION, taskRecipes } from "../taskRecipes";
@@ -621,7 +621,7 @@ function onKey(event: KeyboardEvent) {
     const pick = slash.value[selected.value] ?? slash.value[0];
     draft.value.text = `${pick.name}${pick.insert ? " " : ""}`;
   } else if ((key === "ArrowUp" || key === "ArrowDown") && !event.altKey && !event.metaKey && !draft.value.attachments.length && browsable()) {
-    // Like a shell: ↑ in an empty box walks back through this session's prompts, ↓ forward.
+    // Like a shell: ↑ in an empty box walks back through earlier prompts, ↓ forward.
     recall(key === "ArrowUp" ? 1 : -1, event);
     if (!event.defaultPrevented && !draft.value.text) event.preventDefault();
   } else if (
@@ -639,20 +639,48 @@ function onKey(event: KeyboardEvent) {
   }
 }
 
-/** Position in the session's earlier prompts (0 = newest) while ↑/↓ browses them, else -1. */
+/** Position in the earlier prompts (0 = newest) while ↑/↓ browses them, else -1. */
 const historyAt = ref(-1);
-const history = computed(() => promptHistory(props.snap));
+/** A new chat has no prompts of its own, so ↑ recalls the project's other chats, read on first use. */
+const borrowed = shallowRef<{ key: string; prompts: string[] | null } | null>(null);
+const borrowKey = computed(() => {
+  const { snap } = props;
+  const own = snap.historyLoading || promptHistory(snap).length > 0;
+  if (own || typeIdFor(snap.sessionId) || (snap.sessionId && snap.sessionId === snap.collabSessionId)) return null;
+  return JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId]);
+});
+const history = computed(() => {
+  if (!borrowKey.value) return promptHistory(props.snap);
+  return borrowed.value?.key === borrowKey.value ? borrowed.value.prompts ?? [] : [];
+});
+/** Read the other chats' prompts once per new chat, then show the newest if the box is still empty. */
+async function borrowPrompts(key: string) {
+  const target = draft.value;
+  const request = { key, prompts: null };
+  borrowed.value = request;
+  const prompts = await otherChatPrompts(props.snap);
+  if (borrowed.value !== request) return;
+  // Nothing to recall yet: a later ↑ may ask again.
+  borrowed.value = prompts.length ? { key, prompts } : null;
+  if (borrowKey.value === key && draft.value === target && !target.text && !target.attachments.length && historyAt.value < 0) showRecalled(0);
+}
 /** Browsing starts from an empty box and continues while the recalled text is untouched. */
 function browsable() {
   const text = draft.value.text;
   return historyAt.value < 0 ? !text : text === history.value[historyAt.value];
 }
 function recall(step: 1 | -1, event: KeyboardEvent) {
+  const key = borrowKey.value;
+  if (step > 0 && key && borrowed.value?.key !== key) return void borrowPrompts(key);
   const next = historyAt.value + step;
   if (next < -1 || next >= history.value.length || (step < 0 && historyAt.value < 0)) return;
   event.preventDefault();
-  historyAt.value = next;
-  const text = next < 0 ? "" : history.value[next];
+  showRecalled(next);
+}
+function showRecalled(at: number) {
+  if (at >= history.value.length) return;
+  historyAt.value = at;
+  const text = at < 0 ? "" : history.value[at];
   draft.value.text = text;
   nextTick(() => input.value?.setSelectionRange(text.length, text.length));
 }
@@ -1183,7 +1211,7 @@ onMounted(focus);
   border-top-color: var(--border);
   border-top-left-radius: 0;
   border-top-right-radius: 0;
-  box-shadow: 0 4px 16px rgb(0 0 0 / 8%);
+  box-shadow: var(--shadow-soft);
 }
 .card.approval + .composer .composer-surface {
   border-color: color-mix(in srgb, var(--warning) 45%, var(--border-strong));
@@ -1218,7 +1246,7 @@ onMounted(focus);
   border: 0;
   background: color-mix(in srgb, currentColor 14%, transparent);
   color: inherit;
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   opacity: 0.7;
 }
 .sending-to {
@@ -1593,7 +1621,7 @@ onMounted(focus);
   align-self: center;
   padding: 0 var(--space-xs-sm);
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   line-height: 17px;
   color: var(--text-faint);
   border: 1px solid var(--border);

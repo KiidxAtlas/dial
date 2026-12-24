@@ -119,7 +119,7 @@ test('recent sessions group by age once they span more than one', async t => {
 test('a busy session row says what it is doing; the one on screen says what exactly', async t => {
   const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
   t.after(() => vite.close());
-  const { sessionStatus } = await vite.ssrLoadModule('/src/sessionActions.ts');
+  const { sessionNote, sessionStatus } = await vite.ssrLoadModule('/src/sessionActions.ts');
   const snap = { approvals: [{ approvalId: 'a', tool: 'bash', summary: 'git push' }], question: null, plan: [{ text: 'Write tests', status: 'in_progress' }] };
   const idle = { approvals: [], question: null, plan: [] };
   assert.equal(sessionStatus({ running: false, waiting: false, selected: true }, snap), '');
@@ -129,6 +129,11 @@ test('a busy session row says what it is doing; the one on screen says what exac
   assert.equal(sessionStatus({ running: true, waiting: false, selected: true }, snap), 'Write tests');
   assert.equal(sessionStatus({ running: true, waiting: false, selected: true }, idle), 'Working');
   assert.equal(sessionStatus({ running: true, waiting: false, selected: false }, snap), 'Working');
+  // The row's second line leaves plain work to the dot, and keeps everything that needs reading.
+  assert.equal(sessionNote({ running: true, waiting: false, selected: true }, snap), '');
+  assert.equal(sessionNote({ running: true, waiting: true, selected: true }, snap), 'Approve: git push');
+  assert.equal(sessionNote({ running: true, waiting: false, activity: 'queued' }, snap), sessionStatus({ running: true, waiting: false, activity: 'queued' }, snap));
+  assert.notEqual(sessionNote({ running: true, waiting: false, activity: 'queued' }, snap), '');
   for (const [activity, label] of [
     ['needsApproval', 'Needs approval'], ['needsAnswer', 'Has a question for you'],
     ['queued', 'Queued'], ['waitingForBackground', 'Waiting for background work'],

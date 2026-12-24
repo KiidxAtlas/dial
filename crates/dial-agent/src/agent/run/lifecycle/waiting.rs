@@ -56,6 +56,8 @@ impl Agent<'_> {
             "failure_line"
         } else if output.text.starts_with("possible stall:") {
             "possible_stall"
+        } else if output.text.starts_with("check-in:") {
+            "check_in"
         } else if output.text.starts_with("stopped waiting") {
             "steering"
         } else {

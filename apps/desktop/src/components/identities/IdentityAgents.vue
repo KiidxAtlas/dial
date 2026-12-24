@@ -136,7 +136,7 @@ defineExpose({
   resize: none;
   padding: var(--space-sm-md) var(--space-md);
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   /* Ink-dark in both themes, like code. */
   background: #121a16;
   color: #f0e9d8;
@@ -169,7 +169,7 @@ defineExpose({
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
 }
 .dirty-note { color: var(--id-accent); font-weight: 500; }

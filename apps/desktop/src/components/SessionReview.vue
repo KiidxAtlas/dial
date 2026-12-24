@@ -114,16 +114,16 @@ p { margin: 5px 0 10px; }
 .metric-label { font-variant-numeric: tabular-nums; }
 .metric-label { align-items: center; }
 .metric-score { margin-left: auto; }
-.nudge { margin-left: auto; border: 1px solid var(--border); border-radius: 5px; padding: 3px 7px; }
+.nudge { margin-left: auto; border: 1px solid var(--border); border-radius: var(--radius-xs); padding: 3px 7px; }
 .metric-score + .nudge { margin-left: 0; }
 .nudge:disabled { opacity: .5; }
 .threshold { display: grid; grid-template-columns: auto minmax(0, 1fr) 72px; align-items: center; gap: var(--space-xs-sm); margin-top: 5px; color: var(--muted); }
 .threshold input { width: 100%; margin: 0; accent-color: var(--accent); }
 .threshold-value { text-align: right; font-variant-numeric: tabular-nums; }
-.track { height: 5px; margin-top: var(--space-xs); border-radius: 4px; background: color-mix(in srgb, currentColor 14%, transparent); overflow: hidden; }
+.track { height: 5px; margin-top: var(--space-xs); border-radius: var(--radius-xs); background: color-mix(in srgb, currentColor 14%, transparent); overflow: hidden; }
 .fill { height: 100%; border-radius: inherit; background: var(--accent, currentColor); }
 .unavailable { opacity: .5; }
-.review-status { font-size: 11px; }
+.review-status { font-size: var(--text-xs); }
 summary { cursor: pointer; margin-top: 9px; }
 dt { font-weight: 600; }
 dd { margin: 2px 0 7px; overflow-wrap: anywhere; }

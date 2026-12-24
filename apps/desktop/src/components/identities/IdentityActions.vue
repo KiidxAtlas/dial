@@ -258,10 +258,10 @@ defineExpose({
 <style scoped src="./editorParts.css"></style>
 <style scoped>
 .action-groups { min-height: 0; flex: 1; overflow: auto; display: flex; flex-direction: column; gap: var(--space-sm); }
-.action-group { flex: none; padding: 5px 6px; border: 1px solid var(--border); border-radius: 5px; }
+.action-group { flex: none; padding: 5px 6px; border: 1px solid var(--border); border-radius: var(--radius-xs); }
 .action-group.action-drop-ready { border-color: var(--id-accent); background: color-mix(in srgb, var(--id-accent) 8%, var(--surface)); }
 .action-group-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); font-size: 12px; }
-.action-empty { margin: 3px 0; color: var(--text-muted); font-size: 11.5px; }
+.action-empty { margin: 3px 0; color: var(--text-muted); font-size: var(--text-xs); }
 .action-list { display: grid; gap: 5px; list-style: none; margin: 3px 0 0; padding: 0; }
 .action-list .card-item { padding: var(--space-xs) var(--space-xs-sm); }
 .action-list [draggable="true"] { cursor: grab; }
@@ -274,7 +274,7 @@ defineExpose({
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border-strong);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   box-shadow: 0 12px 48px #0004;
 }
 .action-dialog::backdrop { background: #0006; }
@@ -282,7 +282,7 @@ defineExpose({
 .action-form h2 { margin: 0; font-size: 17px; }
 .action-form header p { margin: var(--space-xs) 0 0; color: var(--text-muted); }
 .action-label { display: grid; gap: 5px; }
-.action-trigger { min-width: 0; margin: 0; padding: var(--space-sm) var(--space-sm-md) var(--space-sm-md); border: 1px solid var(--border); border-radius: 6px; display: grid; gap: var(--space-sm); }
+.action-trigger { min-width: 0; margin: 0; padding: var(--space-sm) var(--space-sm-md) var(--space-sm-md); border: 1px solid var(--border); border-radius: var(--radius-sm); display: grid; gap: var(--space-sm); }
 .action-trigger legend { padding: 0 var(--space-xs); }
 .action-check { display: flex; align-items: center; gap: var(--space-xs-sm); }
 .action-hint, .action-error { margin: 0; font-size: 12px; }

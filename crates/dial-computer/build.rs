@@ -64,7 +64,8 @@ fn build_darwin_capture_helper() {
         .args(["-framework", "ScreenCaptureKit"])
         .args(["-framework", "SoundAnalysis"])
         .args(["-framework", "CoreGraphics"])
-        .args(["-framework", "CoreMedia"]);
+        .args(["-framework", "CoreMedia"])
+        .args(["-framework", "CoreVideo"]);
     let result = command
         .arg(&source)
         .arg("-o")

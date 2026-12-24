@@ -64,6 +64,7 @@ fn prompt_text_and_deadline_carry_through() {
     let settings = EffectiveSettings {
         system_prompt: Some("terse".into()),
         append_system_prompt: Some("cite sources".into()),
+        append_system_prompt_local: Some("cite".into()),
         ..Default::default()
     };
     let model = ModelFlags {
@@ -73,6 +74,7 @@ fn prompt_text_and_deadline_carry_through() {
     let launch = agent_launch(&settings, &model);
     assert_eq!(launch.system_prompt.as_deref(), Some("terse"));
     assert_eq!(launch.append_system_prompt.as_deref(), Some("cite sources"));
+    assert_eq!(launch.append_system_prompt_local.as_deref(), Some("cite"));
     assert!(launch.deadline.is_some());
 }
 

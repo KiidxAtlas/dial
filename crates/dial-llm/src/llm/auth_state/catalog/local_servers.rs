@@ -319,12 +319,14 @@ fn lmstudio_metadata(
     Some(parse_lmstudio(&value))
 }
 /// What a llama.cpp `llama-server` reports about itself in `/props`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LlamaProps {
     /// `chat_template_caps.supports_tools && supports_tool_calls`: the model's chat template
     /// natively renders tool definitions and tool calls. `None` when the server reports no caps
     /// (older builds).
     pub native_tool_template: Option<bool>,
+    /// The reasoning markers of the reported `chat_template`.
+    pub(crate) reasoning_framing: Option<std::sync::Arc<crate::llm::markup::ReasoningFraming>>,
 }
 impl LlamaProps {
     /// The facts in a `/props` document, or `None` when it lacks llama.cpp's
@@ -340,6 +342,10 @@ impl LlamaProps {
         };
         Some(Self {
             native_tool_template,
+            reasoning_framing: props["chat_template"]
+                .as_str()
+                .and_then(crate::llm::template_framing::derive)
+                .map(std::sync::Arc::new),
         })
     }
 }
@@ -378,7 +384,7 @@ pub fn known_llama_props(base_url: &str) -> Option<LlamaProps> {
         .lock()
         .ok()?
         .get(&llama_props_key(base_url))
-        .copied()
+        .cloned()
         .flatten()
 }
 /// The llama.cpp facts of the server at `base_url`, recognised by the `default_generation_settings`
@@ -394,7 +400,7 @@ pub fn llama_server_props(
     if let Some(known) = LLAMA_PROPS
         .lock()
         .ok()
-        .and_then(|known| known.get(&key).copied())
+        .and_then(|known| known.get(&key).cloned())
     {
         return known;
     }
@@ -402,7 +408,7 @@ pub fn llama_server_props(
     let props = local_get(base_url, "/props", token, &resolved)?;
     let found = LlamaProps::parse(&props);
     if let Ok(mut known) = LLAMA_PROPS.lock() {
-        known.insert(key, found);
+        known.insert(key, found.clone());
     }
     found
 }

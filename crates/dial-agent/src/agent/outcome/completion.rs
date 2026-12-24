@@ -148,8 +148,6 @@ impl ValidationBlocker {
 pub(in crate::agent) const UNCHECKED_AFTER_LAUNCH_GAP: &str = "A validation command exited 127, and the current edits have no passing check. Test the saved artifact through its intended consumer with positive and negative cases (`shell` action=run with check:true or `verify` acceptance). A different engine gives only partial coverage; disclose an unavailable consumer.";
 pub(in crate::agent) const VALIDATION_NOT_RUN: &str =
     "Tests were not run because the validation runner could not start.";
-pub(in crate::agent) const NO_FINAL_CHECK: &str =
-    "No declared check passed on the final state, and the saved result was not inspected.";
 pub(in crate::agent) const UNREAD_INPUT: &str =
     "A check passed on the saved result, but Dial did not see the requested input being read.";
 
@@ -216,6 +214,7 @@ impl crate::agent::Agent<'_> {
         ui: &dyn crate::agent::Ui,
     ) -> Option<String> {
         if self.hermetic
+            || !self.guards_active()
             || self.plan_mode
             || self.modes.launch.unattended
             || self.step_checks.permission_prompt_closed
@@ -248,6 +247,16 @@ impl crate::agent::Agent<'_> {
                 }
                 _ => Decision::Accept(requested),
             };
+        }
+        if !self.guards_active() {
+            // Never send the answer back. Open work or a failed check still labels it incomplete.
+            if matches!(requested, TurnOutcome::Completed | TurnOutcome::Answered)
+                && let Err(reason) = self.validate_completion(ui)
+            {
+                self.efficiency_metrics.incomplete_stops += 1;
+                return Decision::Incomplete(reason.into_reason());
+            }
+            return self.accept_completion(requested, ui);
         }
         let lean = self.lean_recovery_route();
         let control = self.session.control_state();
@@ -337,6 +346,11 @@ impl crate::agent::Agent<'_> {
                 None => gap,
             });
         }
+        // On a local model, missing evidence shares one deferral per turn with the optional advice
+        // below. A failing check or unfinished plan work keeps its own reminder.
+        let deferral_spent =
+            self.local_profile_active() && self.step_checks.once.local_completion_deferred;
+        let nudged = nudged || (deferral_spent && evidence_gap);
         // Neither an honest blocker nor an explicit request for input claims investigation.
         let plain_question = matches!(
             channel,
@@ -446,8 +460,8 @@ impl crate::agent::Agent<'_> {
         }
         // Spend each heuristic only if we can include it in this round. New evidence (for
         // example a self-confirming check after the first nudge) can expose a different gap.
-        let mut advice = if delivery && !stopped {
-            self.completion_advice(prompt)
+        let mut advice = if delivery && !stopped && !deferral_spent {
+            self.completion_advice()
         } else {
             Vec::new()
         };
@@ -481,6 +495,7 @@ impl crate::agent::Agent<'_> {
             .collect::<Vec<_>>()
             .join("\n");
         self.efficiency_metrics.completion_nudges += 1;
+        self.step_checks.once.local_completion_deferred = true;
         ui.notice(&format!("Completion deferred: {reason}"));
         let wording = if shared_gap && unfinished && !unstarted_run {
             crate::agent::safety::stream_guards::UNEXPECTED_STOP_RETRY
@@ -497,7 +512,7 @@ impl crate::agent::Agent<'_> {
 
     /// Optional quality/effect checks that already warranted a retry. Collect them together;
     /// keep their existing per-turn / per-revision caps when a later check exposes new evidence.
-    fn completion_advice(&mut self, prompt: &str) -> Vec<String> {
+    fn completion_advice(&mut self) -> Vec<String> {
         let mut reasons = Vec::new();
         if self.modes.launch.unattended
             && let Some(command) = self.step_checks.stopped_shell_job.take()
@@ -506,55 +521,36 @@ impl crate::agent::Agent<'_> {
                 "Dial stopped the background process (`{command}`) when the foreground shell call returned. If it must outlive this run, use `jobs` action=start persist=true name=<name> (without ready) and confirm it serves."
             ));
         }
-        // An independent review replaces the reminder to look again, but not a missing check or an
-        // input nothing was seen reading.
-        let reviewed = self.unattended_evidence_gap().is_none()
-            && self.requested_inputs_observed()
-            && self.result_review_applies();
-        if !self.step_checks.once.unread_input_noted
-            && !reviewed
+        // How to confirm a result is the model's decision, planned with the work. Only the strict
+        // setting sends back work for lacking a recognized check or an observed input read.
+        if self.config.verification.completion_evidence
+            && !self.step_checks.once.unread_input_noted
             && let Some(reason) = self.unread_input_gap()
         {
-            self.step_checks.once.unread_input_noted = true;
-            reasons.push(reason);
-        }
-        // Displaying a derived result can excuse a missing check only after one request to compare
-        // it with its source.
-        let inputs = self.derived_result_inputs();
-        // The input-specific instruction already asks for an independent check.
-        if !self.config.verification.completion_evidence
-            && !self.step_checks.once.unattended_check_noted
-            && (!self.step_checks.once.unattended_check_hint_sent
-                || !self.can_disclose_check_gap()
-                || !inputs.is_empty())
-            && (self.step_checks.mutations > 0
-                || self.step_checks.once.unread_input_noted
-                || (self.modes.launch.unattended && !self.evidence_files().is_empty()))
-            && self.unattended_evidence_gap().is_some()
-        {
-            self.step_checks.once.unattended_check_noted = true;
-            if !self.step_checks.once.unread_input_noted {
-                let target = crate::agent::verify::requirements::output_line(prompt)
-                    .map(|line| format!(" at request line {line}"))
-                    .unwrap_or_default();
-                let source = if inputs.is_empty() {
-                    String::new()
-                } else {
-                    let shown = &inputs[..inputs.len().min(3)];
-                    format!(
-                        " In that check, recompute the values from the raw records in {} without reusing the first parser, and include a near miss: a real record a looser rule would misread.",
-                        serde_json::json!(shown)
-                    )
-                };
-                reasons.push(format!("Verify the saved result{target}. {}{source} Reuse passing checks on unchanged inputs. Report the outcome or concrete blocker.", self.saved_check_hint(&self.evidence_files())));
+            // An independent review replaces the reminder to look again, but not a missing check
+            // or an input nothing was seen reading.
+            let reviewed = self.unattended_evidence_gap().is_none()
+                && self.requested_inputs_observed()
+                && self.result_review_applies();
+            if !reviewed {
+                self.step_checks.once.unread_input_noted = true;
+                reasons.push(reason);
             }
+        }
+        if !self.step_checks.once.unattended_check_noted && self.unanswered_check_failure() {
+            self.step_checks.once.unattended_check_noted = true;
+            reasons.push("The latest check failed and no later check passed. Fix the cause and rerun that check, or report the concrete blocker.".into());
         }
         reasons
     }
 
-    /// After a reminder, these gaps can be disclosed instead of blocking delivery.
-    fn can_disclose_check_gap(&self) -> bool {
-        self.step_checks.validation_runner_missing || self.step_checks.examined_result()
+    /// A check that ran and failed is evidence against the result, unlike a missing check. The
+    /// strict setting already withholds completion for either.
+    fn unanswered_check_failure(&self) -> bool {
+        !self.config.verification.completion_evidence
+            && self.latest_check_failed()
+            && (self.step_checks.mutations > 0 || !self.evidence_files().is_empty())
+            && self.unattended_evidence_gap().is_some()
     }
 
     /// Accept `requested`, disclosing what the answer leaves unverified, without mutating todos.
@@ -566,31 +562,18 @@ impl crate::agent::Agent<'_> {
         if !matches!(requested, TurnOutcome::Completed | TurnOutcome::Answered) {
             return Decision::Accept(requested);
         }
-        let strict = self.config.verification.completion_evidence;
-        if let Some(reason) = self.ungrounded_shell_check() {
-            if strict {
-                self.efficiency_metrics.incomplete_stops += 1;
-                return Decision::Incomplete(reason);
-            }
-            self.step_checks.accepted_evidence_gap = Some(reason);
-        } else if !strict
-            && (self.step_checks.once.unattended_check_hint_sent
-                || self.step_checks.once.unattended_check_noted)
-            && self.unattended_evidence_gap().is_some()
+        if self.config.verification.completion_evidence
+            && let Some(reason) = self.ungrounded_shell_check()
         {
-            // Evidence Dial did not observe is disclosed. Only a failed check withholds completion.
-            if self.latest_check_failed() {
-                self.efficiency_metrics.incomplete_stops += 1;
-                return Decision::Incomplete(
-                    "The latest check failed and no later check passed.".into(),
-                );
-            }
-            let gap = if self.can_disclose_check_gap() {
-                "No declared check passed on the final state."
-            } else {
-                NO_FINAL_CHECK
-            };
-            self.step_checks.accepted_evidence_gap = Some(gap.into());
+            self.efficiency_metrics.incomplete_stops += 1;
+            return Decision::Incomplete(reason);
+        }
+        // A missing check is only recorded in the completion evidence.
+        if self.unanswered_check_failure() {
+            self.efficiency_metrics.incomplete_stops += 1;
+            return Decision::Incomplete(
+                "The latest check failed and no later check passed.".into(),
+            );
         }
         let gaps: Vec<_> = self
             .disclosed_gaps()

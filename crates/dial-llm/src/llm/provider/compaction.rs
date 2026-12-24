@@ -416,6 +416,7 @@ impl Backend {
         let subscription = self.subscription_access(&interrupt)?;
         let retry_policy = self.retry_policy();
         let mut state = self.retry_state(self.compaction_profile().cloned());
+        self.load_schema_fit(&mut state, &base_url, &model);
         for attempt in 1..=retry_policy.max_attempts {
             if interrupt.load(Ordering::SeqCst) {
                 return Err(llm::Interrupted.into());
@@ -448,6 +449,8 @@ impl Backend {
                 .as_deref()
                 .or(subscription.account.as_deref());
             let attempt_started = std::time::Instant::now();
+            let fitted = state.schema_fit.apply(request);
+            let sent = fitted.as_ref().unwrap_or(request);
             let result = if anthropic {
                 anthropic_compact(
                     llm::Endpoint {
@@ -456,7 +459,7 @@ impl Backend {
                         model: &model,
                         headers: &pairs,
                     },
-                    request,
+                    sent,
                     first_kept,
                     instructions,
                     timeout,
@@ -477,7 +480,7 @@ impl Backend {
                 if v2 {
                     match llm::responses::compact(
                         endpoint,
-                        request,
+                        sent,
                         llm::responses::CompactOptions {
                             instructions,
                             v2: true,
@@ -492,7 +495,7 @@ impl Backend {
                         Err(error) if interrupt.load(Ordering::SeqCst) || !v1 => Err(error),
                         Err(_) => llm::responses::compact(
                             endpoint,
-                            request,
+                            sent,
                             llm::responses::CompactOptions {
                                 instructions,
                                 v2: false,
@@ -508,7 +511,7 @@ impl Backend {
                     ensure!(v1, "no declared V1 fallback exists for this native route");
                     llm::responses::compact(
                         endpoint,
-                        request,
+                        sent,
                         llm::responses::CompactOptions {
                             instructions,
                             v2: false,
@@ -528,6 +531,11 @@ impl Backend {
             }
             match result {
                 Ok(mut reply) => {
+                    if let Err(error) = state.schema_fit.remember() {
+                        notices.push(format!(
+                            "The adapted tool schemas work but could not be saved for later sessions: {error:#}"
+                        ));
+                    }
                     reply.notices = notices;
                     return Ok(reply);
                 }

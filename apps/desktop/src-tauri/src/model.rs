@@ -1042,8 +1042,11 @@ impl Model {
             .map(|id| Command::DeleteSession(id.clone()))
             .collect();
         if let Some(current) = current.filter(|_| includes_current) {
+            commands.push(Command::NewSession(crate::engine::NewSessionSetup {
+                keep_from: Some(current.clone()),
+                ..Default::default()
+            }));
             self.delete_after_switch.push(current);
-            commands.push(Command::NewSession);
         }
         Ok(commands)
     }
@@ -1607,7 +1610,8 @@ impl Model {
         self.spoken_replies_supported = ready.raw["features"]["spoken_replies"] == true;
         self.live_images_supported =
             ready.raw["features"]["live_listen_images"].as_bool() == Some(true);
-        self.prepare_local_model_supported = crate::engine::supports_local_preparation(ready);
+        self.prepare_local_model_supported =
+            crate::engine::OptionalFields::of(ready).prepare_local_model;
         let supports = |method| {
             ready.raw["methods"]
                 .as_array()
@@ -2814,7 +2818,7 @@ fn describe(command: &Command) -> &'static str {
         | Command::ListSessionsAfterTurn(_)
         | Command::ListSessionsAfterRetirement(_)
         | Command::ListSessionsPage { .. } => "load sessions",
-        Command::NewSession => "start a session",
+        Command::NewSession(_) => "start a session",
         Command::Resume(_) => "open the session",
         Command::SessionMessages(_) => "read the session",
         Command::DeleteSession(_) => "delete the session",

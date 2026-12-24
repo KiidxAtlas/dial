@@ -142,15 +142,19 @@ impl Agent<'_> {
                 "recovery_watchdog",
                 json!({"steps_without_reply":crate::agent::safety::guard::StepBudget::MAX_STEPS_WITHOUT_REPLY}),
             )?;
-            return self
-                .stop_turn(
-                    ui,
-                    format!(
-                        "Stopped: recovery started {} steps in a row without receiving a model reply (compaction, fallback or context retries are not making progress). Completed work is kept; check the provider and context settings, then say \"continue\" to resume.",
-                        crate::agent::safety::guard::StepBudget::MAX_STEPS_WITHOUT_REPLY
-                    ),
-                    step,
+            let why = if turn.loops.stops >= crate::agent::behavior::loop_stop::MAX_REQUEST_STOPS {
+                format!(
+                    "Stopped: the model repeated itself in {} replies in a row, whatever it was asked. Completed work is kept. Tell it which step to take next, or switch models.",
+                    turn.loops.stops
                 )
+            } else {
+                format!(
+                    "Stopped: recovery started {} steps in a row without receiving a model reply (compaction, fallback or context retries are not making progress). Completed work is kept; check the provider and context settings, then say \"continue\" to resume.",
+                    crate::agent::safety::guard::StepBudget::MAX_STEPS_WITHOUT_REPLY
+                )
+            };
+            return self
+                .stop_turn(ui, why, step)
                 .map(crate::agent::run::engine::Tick::Finished)
                 .map(ControlFlow::Break);
         }

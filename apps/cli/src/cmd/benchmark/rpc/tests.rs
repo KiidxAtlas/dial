@@ -798,3 +798,19 @@ fn inactivity_limit_cannot_exceed_the_wall_deadline() {
     .unwrap_err();
     assert!(error.to_string().contains("inactivity limit"), "{error}");
 }
+
+#[test]
+fn kept_evidence_includes_loop_records_beside_the_session() {
+    let home = tempfile::tempdir().unwrap();
+    let kept = tempfile::tempdir().unwrap();
+    let project = home.path().join("projects/case");
+    for (dir, name) in [("sessions", "s.jsonl"), ("loops", "stop.json")] {
+        std::fs::create_dir_all(project.join(dir)).unwrap();
+        std::fs::write(project.join(dir).join(name), name).unwrap();
+    }
+    let target = kept.path().join("case-1");
+    copy_evidence(home.path(), &target).unwrap();
+    for path in ["s.jsonl", "loops/stop.json"] {
+        assert!(target.join(path).is_file(), "{path}");
+    }
+}

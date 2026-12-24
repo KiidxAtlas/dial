@@ -45,6 +45,38 @@ fn root_union_branches_state_the_object_type_the_root_requires() {
     }
 }
 
+#[test]
+fn remote_projection_drops_forbidden_properties_but_not_other_booleans() {
+    let mut schema = json!({"type":"object","additionalProperties":false,
+        "properties":{
+            "properties":{"type":"object","properties":{"gone":false,"any":true}},
+            "flag":{"type":"boolean","default":false,"enum":[false]},
+            "list":{"type":"array","items":{"properties":{"gone":false}}}
+        },
+        "oneOf":[{"type":"object","properties":{"action":{}},"oneOf":[
+            {"required":["command"],"not":{"required":["call"]}},
+            {"required":["call"],"properties":{"command":false,"cwd":false}}
+        ]}],
+        "not":{"properties":{"kept":false}}
+    });
+    project_remote_parameters(&mut schema);
+    assert_eq!(
+        schema,
+        json!({"type":"object","additionalProperties":false,
+            "properties":{
+                "properties":{"type":"object","properties":{"any":true}},
+                "flag":{"type":"boolean","default":false,"enum":[false]},
+                "list":{"type":"array","items":{"properties":{}}}
+            },
+            "oneOf":[{"type":"object","properties":{"action":{}},"oneOf":[
+                {"required":["command"],"not":{"required":["call"]}},
+                {"required":["call"],"properties":{}}
+            ]}],
+            "not":{"properties":{"kept":false}}
+        })
+    );
+}
+
 fn tool(name: &str) -> Value {
     json!({"type":"function","function":{"name":name,"description":name,"parameters":{"type":"object"}}})
 }

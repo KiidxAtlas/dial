@@ -61,6 +61,9 @@ pub struct ShellConfig {
     /// Copy the project's source files before a turn's first shell command that may change
     /// files, so `/undo` also restores what `bash` changed, created or deleted.
     pub undo_snapshot: bool,
+    /// Heavy builds (cargo, make, npm run build, ...) that may run at once across every Dial
+    /// session on this machine. Zero picks a limit from its CPU cores and memory.
+    pub build_slots: usize,
 }
 impl Default for ShellConfig {
     fn default() -> Self {
@@ -72,6 +75,7 @@ impl Default for ShellConfig {
             minimize_output: true,
             git_guard: GitGuard::Workers,
             undo_snapshot: true,
+            build_slots: 0,
         }
     }
 }

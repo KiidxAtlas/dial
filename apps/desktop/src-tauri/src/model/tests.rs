@@ -983,10 +983,13 @@ fn deleting_the_open_session_moves_off_it_first() {
         model.delete_sessions(&ids(&["s1", "s2"])),
         Ok(vec![
             Command::DeleteSession("s2".into()),
-            Command::NewSession
+            Command::NewSession(crate::engine::NewSessionSetup {
+                keep_from: Some("s1".into()),
+                ..Default::default()
+            })
         ])
     );
-    let (id, _) = requested(&mut model, Command::NewSession, 2);
+    let (id, _) = requested(&mut model, Command::NewSession(Default::default()), 2);
     let follow = respond(&mut model, id, "new_session", json!({"session_id": "s3"}));
     assert_eq!(
         follow,
@@ -1553,7 +1556,7 @@ fn opened_and_forked_sessions_load_their_history() {
     );
 
     // A fresh session has no history to load.
-    let (id, _) = requested(&mut model, Command::NewSession, 2);
+    let (id, _) = requested(&mut model, Command::NewSession(Default::default()), 2);
     let follow = respond(&mut model, id, "new_session", json!({}));
     assert_eq!(follow, vec![Command::ListSessions, Command::State]);
 }
@@ -1768,7 +1771,7 @@ fn refused_requests_become_toasts_not_rows() {
     assert!(model.conversation.entries().is_empty());
 
     model.apply(Update::RequestFailed {
-        command: Command::NewSession,
+        command: Command::NewSession(Default::default()),
         error: "queue full".into(),
     });
     assert_eq!(
@@ -2094,7 +2097,10 @@ fn model_switch_only_requests_preparation_when_the_engine_offers_it() {
         model.apply(Update::Connected(Box::new(frame)));
         for (provider, should_prepare) in [("mlx", supported), ("openai", false)] {
             let (_, _, params) =
-                choice(provider).negotiated_request(model.prepare_local_model_supported);
+                choice(provider).negotiated_request(crate::engine::OptionalFields {
+                    prepare_local_model: model.prepare_local_model_supported,
+                    ..Default::default()
+                });
             assert_eq!(
                 params.get("prepare_local_model"),
                 should_prepare.then_some(&Value::Bool(true))

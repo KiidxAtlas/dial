@@ -376,16 +376,19 @@ receive Desktop replay, even when Desktop is closed. This setting doesn't turn r
 
 On Windows, Linux and macOS, engines in one Desktop process share screen capture at matching
 frame rates and system audio when enabled. Microphones share only with matching device and
-backend settings; custom recorder commands run separately. Each engine keeps its own history;
-joining does not import earlier recordings. If the source closes, another enabled engine takes
-over. Desktop asks before saving a switch that enables
+backend settings; custom recorder commands run separately. Only the chat that is recording holds
+the screen frames; the others read them from it when needed and keep no copy. If that chat closes,
+its frames are gone and another enabled chat starts a new history. Each chat keeps its own copy of
+the much smaller audio. Desktop asks before saving a switch that enables
 screen, system audio or microphone recording. On macOS, enabling screen or system audio in
 Desktop requests missing Screen Recording access at most once per Desktop launch, shared
 across projects and both switches. Restoring settings or reading status never triggers that prompt. If macOS
 doesn't ask again, allow Dial in System Settings → Privacy & Security → Screen & System Audio
 Recording, then restart Dial. Microphone capture uses separate microphone permission.
 
-The engine captures the whole desktop up to `fps` times a second (default 4). After three seconds
+The engine captures the desktop up to `fps` times a second (default 4). On macOS 14 and later one
+capture stream stays open and delivers a picture only when the screen changes, so a still screen
+costs almost nothing and the next change is recorded at the full rate. Elsewhere, after three seconds
 without a pixel or focus change it samples once a second until it observes a change. Brief events
 between samples can be missed. Audio continues independently. The engine keeps the frames in
 memory only, as JPEG scaled to at most 1600 px. Frames are never written to disk,
@@ -603,7 +606,7 @@ the settings panel labels that mode as pinned instead of claiming an ineffective
 
 ### Live local-model settings
 
-Local requests default to the model's recommended sampling values when Dial loads its weights. Missing values are left to the server; an external local endpoint uses its own defaults. Explicit sampling and phase-thinking settings still apply. Ordinary local edits default to the `replace` edit grammar and lean tool offer (with compact prompt context, a 16 KiB default per-request reasoning cap on lean tiers, and llama.cpp prompt-cache slot pinning enabled by default); specialists remain discoverable. This changes neither the loaded context limit nor permissions.
+Local requests default to the model's recommended sampling values when Dial loads its weights. Missing values are left to the server; an external local endpoint uses its own defaults. A temperature in the model's own settings and phase-thinking settings still apply; the global `[harness] temperature` and phase sampling apply only with `assistance.local.sampling = "harness"`. Ordinary local edits default to the `replace` edit grammar and lean tool offer (with compact prompt context, a 16 KiB default per-request reasoning cap on lean tiers, and llama.cpp prompt-cache slot pinning enabled by default); specialists remain discoverable. This changes neither the loaded context limit nor permissions.
 
 Before each main local-model request, Dial shows its requested temperature, thinking switch and
 output-token limit in the status bar. These are the **last request's overrides**, not measured engine

@@ -292,7 +292,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   gap: 5px;
   height: 24px;
   padding: 0 var(--space-xs) 0 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   transition: color var(--dur-fast) var(--ease);
 }
 .fold:hover { color: var(--text-muted); }
@@ -303,7 +303,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   min-width: 0;
   margin-left: auto;
   padding: var(--space-xs) var(--space-xs-sm);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-muted);
   /* The UI face, not the mono label face: "Agents unlocked" has to fit beside the heading. */
   font: var(--text-xs) / 1.4 var(--font-ui);
@@ -326,7 +326,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   place-items: center;
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-faint);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
@@ -401,7 +401,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
 }
 .active-badge {
   flex: none;
-  font: 700 10px / 1 var(--font-label);
+  font: 700 var(--text-xs) / 1 var(--font-label);
   padding: 3px 7px;
   border-radius: 999px;
   color: var(--on-accent);
@@ -414,7 +414,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   width: 24px;
   height: 24px;
   margin-right: var(--space-xs);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-faint);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }

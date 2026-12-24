@@ -72,7 +72,7 @@ impl TurnState<'_> {
             // Facts about the project, not about the context or the instruction.
             reviewed_paths: _,
             prechecked_paths: _,
-            revalidated_paths: _,
+            assumption_refusals: _,
             // Nothing from a refused edit landed, whatever the context or instruction now holds.
             last_edit_refused: _,
             // Per-call bookkeeping for stats; consumed when each result is recorded.
@@ -101,6 +101,7 @@ impl TurnState<'_> {
             mode_ack_retried: _,
             review_stalled_round,
             review_restarts: _,
+            loops,
             review_restart_evidence,
             coach_turn,
             automatic_coach_pending,
@@ -124,6 +125,7 @@ impl TurnState<'_> {
             *review_restart_evidence = None;
         }
         if steering || resumed {
+            *loops = Default::default();
             // The rejected or replaced answer's completion attempt and recovery rounds end. A
             // resumed round keeps the advice already delivered and the coach's repair history.
             *completion_candidate = None;

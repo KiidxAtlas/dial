@@ -459,8 +459,8 @@ fn print_results_distinguish_completed_blocked_and_unfinished_work() {
             .unwrap()
             .contains("Execution steps remain open")
     );
-    // Tool call, one actionable promise, then a vague final reply with an unfinished plan.
-    assert_eq!(server.requests.lock().len(), 3);
+    // Local guards are off by default: the first reply ends the turn, still labelled incomplete.
+    assert_eq!(server.requests.lock().len(), 2);
 }
 
 #[test]

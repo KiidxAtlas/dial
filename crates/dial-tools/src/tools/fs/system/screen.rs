@@ -23,7 +23,7 @@ use super::super::media::sheet;
 use crate::runtime::tool_output::ToolOutput;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{RgbImage, RgbaImage, buffer::ConvertBuffer, imageops::FilterType};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -196,6 +196,29 @@ pub const AUDIO_RATE: u32 = crate::voice::wav::SAMPLE_RATE;
 /// A pause in delivery longer than this is filled with silence so times stay aligned.
 const AUDIO_GAP: Duration = Duration::from_millis(1500);
 
+/// Which recorded frames a read needs.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum FrameQuery {
+    /// No frames, only what the buffer holds.
+    Status,
+    Between(SystemTime, SystemTime),
+    Nearest(SystemTime),
+}
+
+/// The answer to a [`FrameQuery`], with what the answering buffer holds in total.
+#[derive(Default, Serialize, Deserialize)]
+pub struct FrameReply {
+    /// Oldest first. Sent apart from the rest, so the JPEGs stay binary.
+    #[serde(skip)]
+    pub frames: Vec<Frame>,
+    pub held: usize,
+    pub span_secs: u64,
+    pub error: Option<String>,
+}
+
+/// Asks the process that records the screen.
+pub type FrameSource = Arc<dyn Fn(FrameQuery) -> std::io::Result<FrameReply> + Send + Sync>;
+
 #[derive(Default)]
 struct State {
     frames: VecDeque<Frame>,
@@ -210,6 +233,8 @@ struct State {
     error: Option<String>,
     audio: AudioTrack,
     microphone: AudioTrack,
+    /// Where to read frames when another process records them; this one then stores none.
+    source: Option<FrameSource>,
 }
 
 impl State {
@@ -447,14 +472,76 @@ impl Buffer {
         }
     }
 
+    /// Read frames from the process that records them instead of from this buffer, or stop.
+    /// Reading elsewhere drops the frames held here, for example from an earlier turn as recorder.
+    pub fn set_frame_source(&self, source: Option<FrameSource>) {
+        let mut state = self.lock();
+        if source.is_some() {
+            state.frames = VecDeque::new();
+            state.thinned = 0;
+            state.frame_bytes = 0;
+            state.error = None;
+        }
+        state.source = source;
+    }
+
+    /// Answer from the frames this process holds itself.
+    pub fn answer(&self, query: FrameQuery) -> FrameReply {
+        let state = self.lock();
+        let frames = match query {
+            FrameQuery::Status => Vec::new(),
+            FrameQuery::Between(from, until) => state
+                .frames
+                .iter()
+                .filter(|frame| frame.at >= from && frame.at <= until)
+                .cloned()
+                .collect(),
+            FrameQuery::Nearest(target) => state
+                .frames
+                .iter()
+                .min_by_key(|frame| distance(frame.at, target))
+                .cloned()
+                .into_iter()
+                .collect(),
+        };
+        FrameReply {
+            frames,
+            held: state.frames.len(),
+            span_secs: span(&state.frames).as_secs(),
+            error: state.error.clone(),
+        }
+    }
+
+    /// Answer from whichever process records. The lock is not held while asking another one.
+    fn ask(&self, query: FrameQuery) -> FrameReply {
+        let source = {
+            let state = self.lock();
+            state.source.clone().filter(|_| state.recording)
+        };
+        match source {
+            None => self.answer(query),
+            Some(source) => source(query).unwrap_or_else(|error| FrameReply {
+                error: Some(format!("shared replay unavailable: {error}")),
+                ..FrameReply::default()
+            }),
+        }
+    }
+
+    /// Whether replay is on, and its configured history in seconds.
+    fn history(&self) -> (bool, u64) {
+        let state = self.lock();
+        (state.recording, state.seconds)
+    }
+
     pub fn status(&self) -> Status {
+        let held = self.ask(FrameQuery::Status);
         let state = self.lock();
         Status {
             recording: state.recording,
             seconds: state.seconds,
-            frames: state.frames.len(),
-            span_secs: span(&state.frames).as_secs(),
-            error: state.error.clone(),
+            frames: held.held,
+            span_secs: held.span_secs,
+            error: held.error,
             audio: state.audio.on,
             audio_secs: state.audio.seconds(),
             audio_error: state.audio.error.clone(),
@@ -470,21 +557,11 @@ impl Buffer {
     }
 
     fn frames_between(&self, from: SystemTime, until: SystemTime) -> Vec<Frame> {
-        let state = self.lock();
-        state
-            .frames
-            .iter()
-            .filter(|frame| frame.at >= from && frame.at <= until)
-            .cloned()
-            .collect()
+        self.ask(FrameQuery::Between(from, until)).frames
     }
 
     fn nearest(&self, target: SystemTime) -> Option<Frame> {
-        self.lock()
-            .frames
-            .iter()
-            .min_by_key(|frame| distance(frame.at, target))
-            .cloned()
+        self.ask(FrameQuery::Nearest(target)).frames.pop()
     }
 }
 
@@ -1488,8 +1565,8 @@ fn format_speaker_turns(
 
 fn resolve_anchor(anchor: u64, now: SystemTime) -> Result<SystemTime, String> {
     let at = SystemTime::UNIX_EPOCH + Duration::from_millis(anchor);
-    let status = buffer().status();
-    if !status.recording || at > now || at < window_start(now, status.seconds) {
+    let (recording, seconds) = buffer().history();
+    if !recording || at > now || at < window_start(now, seconds) {
         return Err("That replay anchor is outside the current replay history.".into());
     }
     Ok(at)
@@ -1502,7 +1579,7 @@ fn playback(
     cancel: &std::sync::atomic::AtomicBool,
     context: Option<&crate::tools::integrations::ext::ToolContext<'_>>,
 ) -> Result<ToolOutput, String> {
-    let from = from.max(window_start(now, buffer().status().seconds));
+    let from = from.max(window_start(now, buffer().history().1));
     let all = buffer().frames_between(from, until);
     let tracks = tracks_between(buffer(), from, until);
     let mut text = format!(
@@ -1605,7 +1682,7 @@ fn sound_view(
     let from = at
         .checked_sub(SOUND_SIDE)
         .unwrap_or(SystemTime::UNIX_EPOCH)
-        .max(window_start(now, buffer().status().seconds));
+        .max(window_start(now, buffer().history().1));
     let until = (at + SOUND_SIDE).min(now);
     let tracks = tracks_between(buffer(), from, until);
     if tracks.is_empty() {

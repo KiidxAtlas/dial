@@ -65,7 +65,7 @@
 }
 .act:hover, .act:focus-visible {
   background: var(--hover);
-  color: var(--accent);
+  color: var(--text);
 }
 .act.off {
   opacity: 0.45;

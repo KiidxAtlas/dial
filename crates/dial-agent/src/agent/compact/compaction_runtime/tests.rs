@@ -217,7 +217,7 @@ fn armed_background_summary_is_claimed_only_at_the_auto_trigger() {
             user_dir: Default::default(),
             role_config: None,
             evidence_notes: String::new(),
-            retained_overhead_tokens: 0,
+            overhead: Default::default(),
             archive_migration: false,
         };
         let prepared = PreparedCompaction {
@@ -527,7 +527,7 @@ fn gate_snapshot(main_config: Config) -> CompactionSnapshot {
         user_dir: Default::default(),
         role_config: None,
         evidence_notes: String::new(),
-        retained_overhead_tokens: 0,
+        overhead: Default::default(),
         archive_migration: false,
     }
 }

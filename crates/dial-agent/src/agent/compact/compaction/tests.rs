@@ -306,7 +306,7 @@ fn supplemental_context_counts_toward_native_budget_but_is_not_history() {
         timeout_secs: 5,
         user_dir: dir.path(),
         native_request: None,
-        retained_overhead_tokens: 0,
+        overhead: Default::default(),
         supplemental_context: Some(&data),
     };
     let mut request = Chat {
@@ -363,7 +363,10 @@ fn summary_planning_reserves_commit_overhead_and_keeps_complete_tool_groups() {
             timeout_secs: 5,
             user_dir: user_dir.path(),
             native_request: None,
-            retained_overhead_tokens: overhead,
+            overhead: CommitOverhead {
+                calibration: overhead,
+                ..Default::default()
+            },
             supplemental_context: None,
         };
         let mut backend = compaction_backend();
@@ -469,7 +472,10 @@ fn impossible_retained_context_is_rejected_before_requesting_a_summary() {
                     timeout_secs: 5,
                     user_dir: user_dir.path(),
                     native_request: None,
-                    retained_overhead_tokens: overhead,
+                    overhead: CommitOverhead {
+                        calibration: overhead,
+                        ..Default::default()
+                    },
                     supplemental_context: None,
                 },
                 options: &CompactionOptions {
@@ -519,7 +525,10 @@ fn safe_manual_noop_does_not_reserve_context_that_will_not_be_regenerated() {
                 timeout_secs: 5,
                 user_dir: user_dir.path(),
                 native_request: None,
-                retained_overhead_tokens: 32_768,
+                overhead: CommitOverhead {
+                    calibration: 32_768,
+                    ..Default::default()
+                },
                 supplemental_context: None,
             },
             options: &CompactionOptions::default(),
@@ -568,7 +577,7 @@ fn forced_compaction_of_tiny_history_declines_without_a_summary_call() {
                 timeout_secs: 5,
                 user_dir: user_dir.path(),
                 native_request: None,
-                retained_overhead_tokens: 0,
+                overhead: Default::default(),
                 supplemental_context: None,
             },
             options: &CompactionOptions {
@@ -634,7 +643,7 @@ fn layered_snapcompact_refuses_when_the_backend_offer_withholds_layer_recovery()
                     timeout_secs: 5,
                     user_dir: user_dir.path(),
                     native_request: None,
-                    retained_overhead_tokens: 0,
+                    overhead: Default::default(),
                     supplemental_context: None,
                 },
                 options: &CompactionOptions {
@@ -928,7 +937,7 @@ fn shake_keeps_archive_reference_without_replaying_old_tool_output() {
                 timeout_secs: 5,
                 user_dir: user_dir.path(),
                 native_request: None,
-                retained_overhead_tokens: 0,
+                overhead: Default::default(),
                 supplemental_context: None,
             },
             options: &CompactionOptions {
@@ -1000,7 +1009,7 @@ fn overflow_keeps_unread_parallel_results_before_generated_user_context() {
                 timeout_secs: 5,
                 user_dir: std::path::Path::new("."),
                 native_request: None,
-                retained_overhead_tokens: 0,
+                overhead: Default::default(),
                 supplemental_context: None,
             },
             options: &CompactionOptions {
@@ -1081,7 +1090,7 @@ fn live_handoff_keeps_the_exact_recent_tail_and_portable_fallback_is_non_destruc
                     timeout_secs: 5,
                     user_dir: std::path::Path::new("."),
                     native_request: Some(&request),
-                    retained_overhead_tokens: 0,
+                    overhead: Default::default(),
                     supplemental_context: None,
                 },
             },

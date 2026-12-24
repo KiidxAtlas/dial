@@ -435,7 +435,7 @@ fn omitted_settings_load_as_the_declared_defaults() {
 #[test]
 fn experimental_run_limits_reject_out_of_range_values() {
     type Set = fn(&mut Config, u8);
-    let cases: [(&str, Set, u8); 4] = [
+    let cases: [(&str, Set, u8); 6] = [
         (
             "outcome_gradient_rounds",
             |c, n| c.experimental.outcome_gradient_rounds = n,
@@ -451,6 +451,16 @@ fn experimental_run_limits_reject_out_of_range_values() {
             "background_check_slots",
             |c, n| c.experimental.background_check_slots = n,
             5,
+        ),
+        (
+            "hesitation_loop_pivots",
+            |c, n| c.experimental.hesitation_loop_pivots = n,
+            2,
+        ),
+        (
+            "hesitation_loop_pivots",
+            |c, n| c.experimental.hesitation_loop_pivots = n,
+            31,
         ),
     ];
     for (name, set, invalid) in cases {

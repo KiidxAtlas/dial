@@ -137,8 +137,6 @@ watch(() => [opened.value?.workspace.root, opened.value?.sessionId] as const, ([
     ui.menu = null;
     ui.paletteOpen = false;
     ui.filePalette = false;
-    ui.diffPath = null;
-    ui.diffExpanded = false;
     switching.value = !!previousRoot && !!root && !showingType.value;
   }
 });

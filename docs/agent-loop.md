@@ -192,6 +192,15 @@ Without an eligible action or a valid selection before the short deadline, Dial 
 review restart. A reply already producing an answer or tool call wins; user stops and turn limits
 still apply. This runs in the main chat loop, not in hosted inference or delegated worker loops.
 
+#### Hesitation loop guard
+
+**Settings → Experimental → Hesitation loop guard** (`experimental.hesitation_loop_guard`) is off
+by default. When enabled, Dial watches streamed reasoning across every provider for repeated spaced
+self-interruption pivots (`wait,`, `hold on`, `on second thought`, `let me reconsider/double-check`,
+`actually, wait/no`) inside a rolling window and retries with a redirect once the count reaches
+**Settings → Experimental → Hesitation loop pivot limit** (`experimental.hesitation_loop_pivots`,
+default `10`, range `3..=30`). If a redirected reply comes back empty, Dial retries once directly.
+
 ## Launch-context recovery
 
 Native shell execution carries typed controller-owned launch facts across foreground commands,
@@ -423,11 +432,14 @@ source already returned. Collect known files and ranges into one `read` with `pa
 one-call route; keep dependent lookups separate. The advice can repeat every three such rounds.
 Lookup, edit and shell batching tips are marked as Dial notices to apply silently. They yield
 to task and completion reminders; they are not new requests or evidence of completion.
-With verification enabled and `verification.completion_evidence` off, unattended completion
-requests one independent check for unchecked edits or work flagged for unread inputs. A hint
-on the write result counts; input-specific advice replaces the generic check request. Without
-current evidence after that prompt, delivery is `incomplete`, not another retry. If Dial observed
-inspection of the final output or a missing validation runner, it discloses the gap instead.
+With verification enabled and `verification.completion_evidence` off, the model decides how to
+confirm its result. An unattended run is not sent back because no check was recorded or because
+Dial did not see an input being read; a stated comparison such as "I compared it and it matches"
+is enough to finish. The statement earns no verification credit: `completion_evidence` still
+records whether a check was observed. The built-in guidance asks the model to plan the
+confirmation up front, do it in the call that produces the result, and skip checks that can't
+change the answer. If the latest check failed and no later check passed, Dial asks once for a fix
+or a concrete blocker, then ends the turn `incomplete`.
 For a missing runner, Dial checks the launch diagnostic against the command. A complete
 capture's own artifact link is not another diagnostic. Ambiguous or incomplete output does
 not establish a missing runner, and an unavailable runner never earns a passing receipt.
@@ -444,7 +456,10 @@ When a round whose only work call was a successful `edit` or
 that happens twice without a multi-call round between, the turn adds advice to send the next edit
 or the check in the same response as the edit, and repeats it every second occurrence. A failed
 edit's follow-on is not counted, and one-call routes get no such advice. Both notes are advisory:
-the follow-on may have needed the earlier result. Broader runs need affected interfaces,
+the follow-on may have needed the earlier result. When a shell command runs every Cargo, pytest or
+Go test after a turn changed at most eight files, Dial suggests the related tests it would select,
+once per turn. The run is not stopped, and nothing is suggested when a change maps to a whole test
+target. Broader runs need affected interfaces,
 unresolved risk, an explicit request or a required project gate. Passing evidence is reusable
 only while relevant code, command, configuration and environment remain unchanged; uncertain
 inputs need rechecking, and reuse is not a new execution. This guidance does not relax
@@ -663,16 +678,9 @@ If the model only acknowledges the run after making changes, Dial asks once for 
 a concrete blocker. If an earlier deferred answer was only a single-file receipt, Dial can
 resubmit it through normal completion checks after a fresh passing shell check and a matching
 file snapshot. It never replays a narrative or test count this way.
-With the stricter completion gate off, a standalone write of a named data output
-(including calendar and pattern files) or a foreground shell effect with a detected
-output can prompt for verification immediately, before the first delivery attempt.
-This early hint does not spend the single corrective request at completion. If a saved
-file still lacks a qualifying check, Dial can ask once to test the saved file rather than
-an in-memory draft. Ignoring that request does not earn verification credit. With the stricter
-gate off, the run then finishes with its own outcome and the gap is recorded in
-`disclosed_gaps`. The answer also says so when the saved result was not inspected, or when a check
-passed but Dial did not see the requested input being read. A latest check that failed with no later
-pass still ends the turn `Incomplete`, as do open work and failed required checks.
+With the stricter completion gate off, Dial does not prompt for a check after a saved file or at
+completion. A latest check that failed with no later pass still ends the turn `Incomplete`, as do
+open work and failed required checks.
 
 After a turn with effects, Dial checks up to 16 explicit `First line:`, `Last line:`,
 `Header:`, `Footer:`, `Required line:` or `Exit:` constraints against small named workspace
@@ -682,7 +690,7 @@ tests. Unattended runs also get that review for explicit requirements, constrain
 criteria or acceptance criteria headings. This is advice, not a proof of coverage or a hard
 gate: ambiguous file associations and free-form instructions still need independent checks.
 
-In an unattended run with effects, when the request names an existing input (a directory or a
+With `verification.completion_evidence` on, in an unattended run with effects, when the request names an existing input (a directory or a
 data file such as `.csv`, `.json`, `.log` or `.txt`) and no
 passing `check:true` command on the delivered state mentions it, completion is deferred once: the
 model is asked to open a few raw records, say which field or position carries each requested
@@ -1239,6 +1247,13 @@ set once more after a reference ends the turn as **blocked**, naming the call, i
 its last executed result. A different call at any point runs normally. Calls refused by the
 controller (retry barrier, contract or preflight) are not counted as shell or extension effects
 in the turn report's "Outside /undo" line.
+
+Two advisory guards look at recent tool rounds of a request and refuse nothing. One reports a short
+cycle of identical call sets. The other reports a call that returned the same result in six of the
+last ten rounds, ignoring the elapsed time Dial appends. For lookups (`read`, `grep`, `glob`,
+read-only shell commands and similar) the arguments may differ, so six reworded searches that all
+find nothing are reported too. Edits, builds and failed calls count only when they are identical.
+
 Provider-generation failures separately explain that no tools were dispatched from that failed
 response, while earlier operations in the turn remain retained. The original error chain and
 provider retry classification are preserved; recovery guidance does not automatically replay tools.
@@ -1648,6 +1663,13 @@ only within one planning invocation; later invocations observe changed manifests
 Behavioral provenance still hashes fresh bounded source state, but no longer loads dependency
 outlines that its record does not use.
 
+After a file edit, Dial compares the file's declarations with those before the edit and reports the
+functions, types and constants that were removed, or whose signature or body changed, with the files
+and enclosing functions that use them. Comment and layout changes report nothing. The comparison uses
+the local symbol index, makes no model call and arrives with a later request. An edited file stays
+recorded until its report is taken, so a busy worker or a second edit delays the report instead of
+losing it. Edits made by shell commands are indexed but not reported.
+
 Automatic post-edit related-source hints are best effort, not part of edit settlement or verification.
 Each cache owns at most one hint worker, using an independent read-only database connection;
 busy admission skips optional work. Turns poll without waiting and cancel pending hints on effects,
@@ -1808,12 +1830,16 @@ limits, reasoning budgets, approvals or verification requirements:
     override. The single `edit` tool also accepts the other native edit grammars without loading more tools.
   - Sampling: `model` (default) leaves externally hosted local models to their serving host's API
     defaults, including LM Studio and Ollama. Dial omits `temperature` instead of substituting a
-    learned harness value or guessing the host's numeric default. An explicitly configured
-    `[harness] temperature` (including 0.2), a model-profile temperature, or enabled adaptive
-    sampling/pinning wins. A thinking switch alone does not pin unrelated sampling settings.
+    learned harness value or guessing the host's numeric default. It outranks the global
+    `[harness] temperature` and experimental phase sampling, which are usually chosen for a hosted
+    model. A temperature in the model's own settings or `adaptive.pin_sampling` still wins. A thinking switch alone does not pin unrelated sampling settings.
     `harness` opts into Dial's harness temperature. This host-default policy also applies when the
     local assistance profile is disabled. Dial's own runtime (no endpoint) still uses shipped
     `generation_config.json` / GGUF sampling metadata when available.
+  - Earlier thinking: Dial normally removes a local model's thinking from finished turns. When the
+    model's chat template (or LM Studio's `model.yaml`) keeps it by default, Dial leaves it in.
+  - Completion reminders: a turn gets at most one reminder for missing evidence or optional advice.
+    Failing checks and unfinished plan steps keep their own reminders.
   - Output allowance: with `max_tokens = 0`, local requests use the model's stated output
     limit or start at one quarter of context (1,024–32,768 tokens), reduced to fit beside
     the estimated prompt. This applies to external local hosts too, including Ollama's
@@ -1842,12 +1868,39 @@ limits, reasoning budgets, approvals or verification requirements:
     may probe local-server metadata, never inference. `/reliability` uses the turn's existing
     snapshot without disk reads or server probes; an unmeasured CLI interface is unknown, not a
     guessed capability score.
+  - Short prompt and simple tools (`assistance.local.simple`, default `true`): on lean local routes with
+    the default tool list, the system prompt keeps the engineering, trust and safety rules and
+    replaces the longer policy sections with a few lines. The first offer is `read`, `edit`, `write`,
+    `search`, `shell` and `tools`, each with only its common arguments. Calls are still checked against
+    the complete definition, so omitted arguments work, and a rejected call explains them.
+    - Other tools, including `verify` and `plan`, stay loadable through `tools`. The prompt lists
+      kinds of tools and MCP server names instead of every tool name.
+    - A group with a loaded specialist keeps its full definition. Under the hashline, patch and
+      apply_patch edit grammars, `edit` and `read` do too.
+    - `assistance.coding_core`, a custom tool list and `lean_local = false` turn it off. Hosted models
+      are unchanged. Set it to `false`, or use **Settings → Local model assistance → Short prompt and
+      simple tools**, for the longer version; `ablate-local_simple` in
+      `dial benchmark --ablate-assistance` compares the two.
+  - Guards (`assistance.local.guards`, default `false`): local main models run without Dial's loop
+    detection, session review, repeated-call refusals, stall stops, recovery advice, edit holds, result
+    review and completion reminders. The key works even when `enabled = false`. The effect of this
+    default on task success is unmeasured; compare it with `enable-local_guards` in
+    `dial benchmark --ablate-assistance`. Set it to `true`, or use **Settings → Local model assistance →
+    Guards and reminders**, to restore them. With guards off:
+    - Approvals, the sandbox, edit safety, step/time/cost limits, configured checks, limits on
+      failed or empty model replies and the stop after uncertain effects still apply.
+    - An answer is never sent back for more work, but open plan steps or a failed check still mark the
+      turn incomplete. Repairs after configured automatic checks still run.
+    - A model that repeats itself keeps going until you stop it or a limit is reached. With no step,
+      time or cost limit set, only its output allowance ends a repeating reply.
+    - Descriptions elsewhere on this page of reminders, advice, retry barriers and loop stops apply to
+      local models only when guards are on. Hosted models always keep them.
   - Benchmark lever: `ablate-local_profile` in `dial benchmark --ablate-assistance` turns the
     profile off (`assistance.local.enabled = false`) against the `dial` row.
   - Thinking (`assistance.local.thinking`, default `model`): leaves thinking to the model, server
-    and explicit model profile, without automatic phase switching on main or side requests, or
-    disabling thinking during loop-penalty retries. Set `phase` to opt into reasoning on a turn's
-    first request and after failed tool rounds or a successful `todo` update. A plan change
+    and explicit model profile, without automatic phase switching on main or side requests. The
+    exception is a retry after a reply went in circles (see Loop recovery). Set `phase` to opt into
+    reasoning on a turn's first request and after failed tool rounds or a successful `todo` update. A plan change
     and failure in the same round count once. Routine continuations and review retries of
     interrupted reasoning use thinking off without changing the next normal request. This requires a server thinking switch
     (llama.cpp and MLX-LM: `chat_template_kwargs.enable_thinking`; MLX-VLM: top-level
@@ -1857,7 +1910,7 @@ limits, reasoning budgets, approvals or verification requirements:
     routine steps `low`, and side requests `none` where offered. With `model`, nothing is sent and
     the model's own default applies (which can be `high`). An explicit model-profile
     `thinking`, `reasoning_effort`, `thinking_budget` or `chat_template_kwargs.enable_thinking`
-    always wins.
+    wins, except on a retry after a reply went in circles.
   - Model residency (`keep_loaded_secs`, default 0 = server default, max 86400): by default Dial
     neither extends the host's residency time nor unloads its model at session exit. A positive
     value opts into keeping it loaded after requests (Ollama `keep_alive`, LM Studio `ttl` for
@@ -1878,11 +1931,29 @@ limits, reasoning budgets, approvals or verification requirements:
     `context_window`, `local_context_window`, or model-profile context limit still does. A memory
     estimate can produce advice, but never silently changes the host's loaded context or replaces
     its reported capacity. Missing loaded metadata remains a planning fallback, not a verified host limit.
-  - Loop recovery (`loop_penalty`, default off): keeps host sampling unchanged unless enabled.
-    When enabled, a repetition-triggered retry carries presence/repetition penalties of 0.5/1.1;
-    explicit model-profile penalties win. A local server Dial does not recognise has no penalty
-    field, so it is sent none and the request report and the evidence counters record none.
-    Thinking remains governed independently by its setting.
+  - Loop recovery (`loop_penalty`, default off): when the repetition detector stops a local
+    generation, Dial discards it and samples again. The detector runs on every model and
+    stops text repeated back to back, a reply that quotes the same code block three times, and a
+    reply that keeps restating the same few sentences with other text in between. The retry asks for the lowest reasoning effort
+    the server offers, or turns thinking off where there is only a switch, whatever `thinking` is
+    set to. A thinking level set in the model profile is lowered for that retry only; the saved
+    setting does not change. The effect on task success is unmeasured. When a local model is stopped
+    for thinking too long without answering or using a tool, up to two retries in a row are also
+    stopped after 15 seconds of thinking (sooner with a lower reasoning threshold); the next one may finish.
+    The retry also names what was repeated and the tool calls that already have results. From the
+    second retry on, it asks for one tool call or a final answer. Repeating does not end the turn:
+    Dial keeps asking until the model moves on. From the third stop in a row, each new attempt is a
+    step of the turn, so Stop, new messages, the step limit, `--max-time` and cost caps apply before
+    it. As a last safeguard, 24 such steps in a row (26 stopped replies) without a usable reply end the turn.
+    Side requests, such as reviews, still give up after three stops.
+    Each stop on the main agent is saved in the `loops` folder of the project's private state
+    directory (newest 50): the request as sent, the reply, what repeated, and what the next reply
+    did. Secrets are redacted and Dial never sends the files anywhere. See
+    [Finding out why a model loops](benchmarks.md#finding-out-why-a-model-loops). With `loop_penalty` on, the retry also carries presence/repetition
+    penalties of 0.5/1.1; explicit model-profile penalties win. A local server Dial does not
+    recognise has no penalty field, so it is sent none and the request report and the evidence
+    counters record none. Dial never sends llama.cpp's DRY sampler: llama.cpp applies it to the
+    prompt too, so it penalises copying a path or `old_string` exactly from a file.
   - Evidence and suggestions (`suggestions`, default on): per-model counters (failing rounds, edit
     outcomes per grammar, measured decode and prefill speed, cache-hit tokens, loads, side-model
     swaps, repetition loops, context overflows) are kept in `local-profile.json`, keyed by provider
@@ -2239,6 +2310,12 @@ selected profile still produce a validation error.
 Shake only elides recoverable tool evidence: if the
 result still exceeds the safe request budget it tries the next configured method, never drops
 conversation messages or commits an oversized replacement.
+Every method is also measured with what the commit adds: the exact request and state carry, the
+re-attached files and, except for Shake, the evidence notes. A method whose saving is smaller than
+that falls through to the next one, so a tiny Shake no longer prevents a summary that would make room.
+Summary prompts normally ask for 600 words or fewer. When the replaced history is short, the word limit
+shrinks to about half the space the summary can use before it stops saving tokens. If no space is left
+and the request already fits, Dial skips the summary request.
 History cuts keep the latest unread assistant call and all of its tool results together, even if a
 generated attachment or steering message follows the batch. Responses native compaction is skipped
 while such a batch is pending because that route cannot independently keep it verbatim. If the

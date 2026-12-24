@@ -438,6 +438,11 @@ fn one_table_preserves_the_legacy_command_contract() {
             "switch",
             "switch the model for this session only (default unchanged)",
         ),
+        // Gained `schema [name]`.
+        (
+            "tools",
+            "list the tools offered to the agent and those available, or show schemas as sent",
+        ),
     ];
     let excluded = |name: &str| {
         HUB_MENU_CHANGES.contains(&name)

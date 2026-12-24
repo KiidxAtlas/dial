@@ -10,6 +10,7 @@ Run commands from the repository root. These are source inputs, not generated re
 | [benchmarks/](benchmarks/README.md) | Evaluation suites, graders, scripted regression probes and committed fixtures—not just user demos. |
 | [replay_scheduling.rs](replay_scheduling.rs) | Read-only grouping comparison: `cargo run --locked --example replay_scheduling -- WORKSPACE SESSION.jsonl`. |
 | [runtime_baseline.rs](runtime_baseline.rs) | Runtime overhead measurement: `cargo run --locked --example runtime_baseline -- target/runtime-baseline.json`. |
+| [loop_probe.rs](../crates/dial-llm/examples/loop_probe.rs) | Inspect or replay a saved loop record; see [benchmarks](../docs/benchmarks.md#finding-out-why-a-model-loops). |
 | [snapcompact_demo.rs](snapcompact_demo.rs) | Synthetic visual frames: `cargo run --locked --example snapcompact_demo -- scratch/snapcompact-preview`. No model or private sessions. |
 
 Crate-owned examples stay beside their owners: the [UI gallery](../crates/dial-ui/examples/ux_gallery.rs)

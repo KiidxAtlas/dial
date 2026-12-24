@@ -181,6 +181,7 @@ export const TAURI_COMMANDS = [
   "read_aloud",
   "refresh_sessions",
   "search_transcripts",
+  "chat_prompts",
   "engine_call",
   "watch_workers",
   "watch_message",

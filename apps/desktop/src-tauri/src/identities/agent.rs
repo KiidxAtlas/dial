@@ -118,12 +118,15 @@ fn registration() -> Value {
                 "patch":patch
             }
     });
+    // Rarely needed, so the engine lists both by name and sends a schema only once it is loaded.
     json!({"tools":[{
         "name": TOOL,
+        "defer_loading": true,
         "description": "Manage reusable Dial Desktop Identities after approval. Mutations and chat switching also require unlocked agent access. Use list/get for metadata and action IDs. save_action takes id, name, prompt and optional action_id to edit a manual action. Only users can configure automatic actions. Edits affect all chats using the Identity. Switch/use_default applies to this chat, starting with its next request.",
         "parameters": parameters
     }, {
         "name": DELETE_TOOL,
+        "defer_loading": true,
         "description": "Permanently delete one Dial Desktop Identity and all its resources. Use ONLY when the user explicitly asks to delete this exact Identity. Requires approval, unlocked agent access and user confirmation. All chats using it return to the default.",
         "parameters":{"type":"object","required":["id"],"additionalProperties":false,"properties":{"id":string}}
     }]})

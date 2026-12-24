@@ -34,7 +34,6 @@ impl Agent<'_> {
         outcome: &mut ToolOutcome,
     ) -> Result<SettledCall<'reply>> {
         let step = request.step;
-        let reply = request.reply;
         let engine = &mut *context.engine;
         let ui = &mut *context.ui;
         let BatchState { prerequisites, .. } = batch;
@@ -195,6 +194,15 @@ impl Agent<'_> {
                 }
             }
         }
+        // A run moved to the background settles while it is still going, so it can be replaced.
+        if (call.name == "bash" || call.name == "bg" && call.arguments["action"] == "start")
+            && !controller_blocked
+            && let Some(command) = call.arguments["command"].as_str()
+            && let Some(hint) = self.related_tests_hint(command)
+        {
+            turn.notices
+                .push_advisory(crate::agent::run::guidance::Priority::Pacing, hint);
+        }
         if call.name == "read"
             && !output.is_error
             && let Some(hint) =
@@ -320,24 +328,19 @@ impl Agent<'_> {
         if output.is_error && outcome.form_kinds.is_empty() {
             outcome.execution_failed = true;
         }
-        if !output.is_error
-            && call.name == "read"
-            && let Some(path) = call.arguments["path"].as_str()
-            && turn.prechecked_paths.contains(path)
-        {
-            turn.revalidated_paths.insert(path.to_owned());
-        }
         if !output.is_error {
             outcome.succeeded = true;
         }
         // A mutation that ran the batch's `verify` already settled before running it.
         // Do not immediately stale that evidence by advancing the revision a second time.
-        let repro_advice = self.settle_tool_mutation(call, &mut output);
+        let guards = self.guards_active();
+        let repro_advice = self
+            .settle_tool_mutation(call, &mut output)
+            .filter(|_| guards);
         let attached_verify = matches!(call.name.as_str(), "edit" | "write")
             .then(|| crate::agent::verify::verify_tool::post_mutation_verify(&output))
             .flatten();
         let committed = !output.execution.changed_paths.is_empty();
-        let has_attached_check = attached_verify.is_some();
         if let Some(check) = attached_verify {
             outcome.checked = true;
             if check["is_error"] == true {
@@ -405,16 +408,18 @@ impl Agent<'_> {
         let search_note = if self.hermetic {
             None
         } else {
+            let mut effective = call.clone();
+            let expanded =
+                crate::agent::window::file_handles::expand(&self.workspace, &mut effective).is_ok();
             if call.name == "read" && !output.is_error {
                 let targets = crate::agent::verify::caller_obligations::read_targets(
                     &self.workspace,
-                    &call.arguments,
+                    &effective.arguments,
                 );
                 self.step_checks.visited_paths.extend(targets);
             }
             let revision = self.step_checks.revision();
-            let mut effective = call.clone();
-            if crate::agent::window::file_handles::expand(&self.workspace, &mut effective).is_ok() {
+            if expanded {
                 if effective.name == "find" {
                     self.step_checks.empty_searches.observe_find(
                         &effective.arguments,
@@ -434,7 +439,8 @@ impl Agent<'_> {
             } else {
                 None
             }
-        };
+        }
+        .filter(|_| guards);
         self.step_checks
             .evidence
             .settle_call(&call.id, self.step_checks.revision());
@@ -468,7 +474,10 @@ impl Agent<'_> {
         {
             self.note_inspection(call, &output);
         }
-        if committed && let Some(reminder) = self.artifact_check_reminder() {
+        if guards
+            && committed
+            && let Some(reminder) = self.artifact_check_reminder()
+        {
             output.text.push('\n');
             output.text.push_str(reminder);
             // The artifact-specific reminder already explains how to qualify.
@@ -476,7 +485,8 @@ impl Agent<'_> {
         }
         // Say once, as soon as an unattended run owes verification, what finishing will require,
         // so the model marks its own verification run as the check instead of being sent back.
-        if !self.step_checks.once.unattended_check_hint_sent
+        if guards
+            && !self.step_checks.once.unattended_check_hint_sent
             && !self.step_checks.once.unattended_check_noted
             && !output.is_error
             && matches!(call.name.as_str(), "bash" | "eval" | "edit" | "write")
@@ -487,34 +497,6 @@ impl Agent<'_> {
             output
                 .text
                 .push_str(crate::agent::verify::checks::UNATTENDED_CHECK_HINT);
-        }
-        // Guide the next action without preempting a check already in the batch.
-        if ((committed && call.name == "write") || (foreground_bash && shell_effect && !is_check))
-            && !output.is_error
-            && reply.tool_calls.len() == 1
-            && !has_attached_check
-            && self.modes.launch.unattended
-            && !self.step_checks.once.unattended_check_hint_sent
-            && !self.step_checks.once.unattended_check_noted
-            && self.config.verification.enabled
-            && !self.config.verification.completion_evidence
-            && if call.name == "write" {
-                crate::agent::verify::targets::standalone_data_write(
-                    &self.workspace,
-                    self.session.control_state()["current_instruction"]
-                        .as_str()
-                        .unwrap_or_default(),
-                    &output.execution.changed_paths,
-                )
-            } else {
-                !self.evidence_files().is_empty() && self.unattended_evidence_gap().is_some()
-            }
-        {
-            self.step_checks.once.unattended_check_hint_sent = true;
-            output.text.push('\n');
-            output
-                .text
-                .push_str(crate::agent::verify::checks::STANDALONE_WRITE_HINT);
         }
         // Warn immediately when an unattended run launches a session-scoped background job so the
         // model does not spend minutes configuring state inside a process Dial will kill on exit.
@@ -577,14 +559,16 @@ impl Agent<'_> {
         // The catalog identifies the name; shell prose alone cannot invent a tool or
         // authorize a replacement action. Settlement keeps the original failure and
         // unchanged-retry barrier intact.
-        crate::agent::run::settlement::advise_command(
-            &self.workspace,
-            self.config,
-            call,
-            &mut output,
-            |name| self.recovery_capability(name, &turn.names),
-            || self.launch_recovery_capabilities(&turn.names),
-        );
+        if guards {
+            crate::agent::run::settlement::advise_command(
+                &self.workspace,
+                self.config,
+                call,
+                &mut output,
+                |name| self.recovery_capability(name, &turn.names),
+                || self.launch_recovery_capabilities(&turn.names),
+            );
+        }
         if let Some(deadline) = self.modes.launch.deadline
             && let Some(note) = crate::agent::run::turn::begin::deadline_overrun_note(
                 &call.name,
@@ -694,17 +678,18 @@ impl Agent<'_> {
                     .unwrap_or_default()
             };
             let mut to_review = Vec::new();
-            for path in candidates {
+            for path in &candidates {
                 if turn.reviewed_paths.len() < 4 && turn.reviewed_paths.insert(path.clone()) {
-                    to_review.push(path);
+                    to_review.push(path.clone());
                 }
             }
-            if !to_review.is_empty() {
-                turn.enrichment.submit(cache, to_review, review_stamp);
+            if !candidates.is_empty() {
+                turn.enrichment
+                    .submit(cache, &candidates, to_review, review_stamp);
             }
         }
         let is_duplicate = duplicate.is_some();
-        if !is_duplicate && !controller_blocked && !recovery_blocked {
+        if guards && !is_duplicate && !controller_blocked && !recovery_blocked {
             self.attach_codebase_guardrails(
                 call,
                 &mut output,
@@ -788,7 +773,9 @@ impl Agent<'_> {
         } else {
             None
         };
-        if output.is_error && status != tools::ToolStatus::Skipped {
+        // A review hold asks for the same call again: it is not a failure to coach or count.
+        let review_hold = output.execution.review_hold;
+        if output.is_error && status != tools::ToolStatus::Skipped && !review_hold {
             self.efficiency_metrics.failed_tool_results += 1;
             // The first failure speaks for itself; coaching starts when the same tool
             // fails again in a row, so the model is not lectured on every error. Patch
@@ -805,7 +792,7 @@ impl Agent<'_> {
                 })
                 .flatten()
             });
-            if let Some(advice) = advice {
+            if guards && let Some(advice) = advice {
                 output.text.push_str("\n\n");
                 output.text.push_str(advice);
             }
@@ -864,7 +851,7 @@ impl Agent<'_> {
             });
         // A failed mutation that committed nothing is still a repeated attempt on that file.
         // Nothing is recorded while the guard is off, so it can neither advise nor withhold a write.
-        let churn_guard = self.config.reliability.edit_churn_guard;
+        let churn_guard = guards && self.config.reliability.edit_churn_guard;
         if churn_guard
             && output.is_error
             && !controller_blocked
@@ -898,7 +885,7 @@ impl Agent<'_> {
             turn.notices
                 .push_advisory(crate::agent::run::guidance::Priority::Loop, advice);
         }
-        if status != tools::ToolStatus::Skipped {
+        if guards && status != tools::ToolStatus::Skipped && !review_hold {
             match turn.stall.call(call, output.is_error) {
                 crate::agent::safety::guard::Stall::Warn(advice) => {
                     if self.config.reliability.enabled {
@@ -945,7 +932,8 @@ impl Agent<'_> {
             .observe(&call.arguments, output);
         turn.reliability.failing_checks += failed;
         turn.reliability.passing_checks += passed;
-        if passed > 0
+        if self.guards_active()
+            && passed > 0
             && failed == 0
             && let Some(note) = self.unbound_eval_check_note()
         {

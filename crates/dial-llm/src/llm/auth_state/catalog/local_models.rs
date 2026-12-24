@@ -22,7 +22,7 @@ pub fn local_lora_support(user_dir: &Path, model: &Path) -> Option<bool> {
 }
 /// Inkling-2-Mini's vision processor ships in MLX-LM rather than MLX-VLM.
 /// Select the server from checkpoint metadata, independently of image-input capability.
-pub(crate) fn uses_mlx_vlm(model: &Path) -> bool {
+pub fn uses_mlx_vlm(model: &Path) -> bool {
     read_json(&model.join("config.json")).is_some_and(|config| {
         config["model_type"] != "inkling2_loop" && metadata(&config).vision == Some(true)
     })
@@ -739,6 +739,109 @@ pub(super) fn lmstudio_folder() -> Option<PathBuf> {
     });
     Some(configured.unwrap_or_else(|| home.join(".lmstudio/models")))
 }
+
+/// Whether LM Studio's `model.yaml` for a hub model (`publisher/name`, optionally `@variant`) keeps
+/// thinking from earlier turns by default. `false` when there is no such file or setting.
+pub(crate) fn lmstudio_preserves_thinking(model: &str) -> bool {
+    lmstudio_hub()
+        .and_then(|hub| hub_file(&hub, model, "model.yaml"))
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .is_some_and(|yaml| preserve_thinking_default(&yaml))
+}
+
+fn lmstudio_hub() -> Option<PathBuf> {
+    Some(crate::config::paths::home_dir()?.join(".lmstudio/hub/models"))
+}
+
+/// A file LM Studio keeps for a hub model; an id that is not a plain relative path has none.
+fn hub_file(hub: &Path, model: &str, name: &str) -> Option<Vec<u8>> {
+    let id = model.split('@').next().unwrap_or(model);
+    let file = fs::File::open(hub.join(plain_path(id)?).join(name)).ok()?;
+    crate::llm::read_within(file, MAX_RESPONSE)
+}
+
+/// `text` as a path of ordinary names only, so joining it cannot leave the folder it is joined to.
+fn plain_path(text: &str) -> Option<&Path> {
+    let path = Path::new(text);
+    (!text.is_empty()
+        && path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_))))
+    .then_some(path)
+}
+
+/// The downloaded folders LM Studio may serve `model` from. A hub model names its downloads in
+/// `manifest.json`; any other id is matched against the `publisher/repository` folders. Several
+/// variants can be installed, and the id does not say which one is loaded.
+pub(crate) fn lmstudio_model_dirs(model: &str) -> Vec<PathBuf> {
+    match (lmstudio_hub(), lmstudio_folder()) {
+        (Some(hub), Some(downloads)) => lmstudio_model_dirs_in(&hub, &downloads, model),
+        _ => Vec::new(),
+    }
+}
+
+pub(super) fn lmstudio_model_dirs_in(hub: &Path, downloads: &Path, model: &str) -> Vec<PathBuf> {
+    let manifest = hub_file(hub, model, "manifest.json")
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    if let Some(manifest) = manifest {
+        return manifest["dependencies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|dependency| dependency["purpose"] == "baseModel")
+            .filter_map(|dependency| dependency["sources"].as_array())
+            .flatten()
+            .filter_map(|source| {
+                let user = plain_path(source["user"].as_str()?)?;
+                let repo = plain_path(source["repo"].as_str()?)?;
+                Some(downloads.join(user).join(repo))
+            })
+            .filter(|dir| dir.is_dir())
+            .collect();
+    }
+    let id = model.split('@').next().unwrap_or(model).to_lowercase();
+    let folders = |dir: &Path| {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .take(4096)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect::<Vec<_>>()
+    };
+    let name = |path: &Path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+    };
+    let mut found = Vec::new();
+    for publisher in folders(downloads) {
+        for repo in folders(&publisher) {
+            let full = name(&repo);
+            // LM Studio leaves the format suffix out of the ids it derives from GGUF folders.
+            let short = full.strip_suffix("-gguf").unwrap_or(&full);
+            if [full.as_str(), short]
+                .iter()
+                .any(|repo| id == *repo || id == format!("{}/{repo}", name(&publisher)))
+            {
+                found.push(repo);
+            }
+        }
+    }
+    found
+}
+
+/// Reads `defaultValue` of the `preserveThinking` entry in a `model.yaml` `customFields` list.
+pub(super) fn preserve_thinking_default(yaml: &str) -> bool {
+    yaml.lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "- key: preserveThinking")
+        .skip(1)
+        .take_while(|line| !line.starts_with("- key:"))
+        .any(|line| line == "defaultValue: true")
+}
+
 /// MLX models LM Studio downloaded, laid out as `<folder>/<publisher>/<model>/`. Only folders that
 /// pass the same check as Hugging Face snapshots (config plus complete safetensors) are listed, so GGUF
 /// downloads and LM Studio-specific bundles are skipped. Entries are labelled `publisher/model`.

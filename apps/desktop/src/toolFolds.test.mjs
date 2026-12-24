@@ -118,6 +118,14 @@ test("reasoning without assistant text can still fold, except before a question"
   assert.equal(runs[0].key, "fold:s1:note:0");
 });
 
+test("looking up tools is described as what it does, not as a call to 'Tools'", () => {
+  const lookup = tool("a", "other", "running", { label: "Tools", target: "" });
+  assert.equal(liveActivity(lookup), "Finding tools…");
+  assert.equal(runHeadline(toolRuns([{ ...lookup, state: "succeeded" }]).get(0)), "1 tool lookup");
+  // Another tool of the same kind keeps its own name.
+  assert.equal(liveActivity({ ...lookup, label: "Weather" }), "Using Weather…");
+});
+
 test("a live row keeps its identity, shows the newest active call, and retains failures", () => {
   const first = tool("a", "read", "running");
   const second = tool("b", "search", "running");

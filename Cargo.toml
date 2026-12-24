@@ -11,7 +11,7 @@ exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
-version = "0.4.13"
+version = "0.4.14"
 edition = "2024"
 license = "MIT"
 
@@ -91,6 +91,9 @@ unicode-segmentation = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
 quick-xml = "0.42"
 regex = "1.13.1"
+# Renders a local model's own chat template to learn its reasoning markers (`template_framing`).
+minijinja = { version = "3.1.0", features = ["fuel", "json", "loop_controls", "serde"] }
+minijinja-contrib = { version = "3.1.0", features = ["pycompat"] }
 fancy-regex = "0.21"
 tiktoken-rs = "0.12"
 ast-grep-core = "0.51.0"

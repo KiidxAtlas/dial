@@ -1,9 +1,10 @@
 // Favorite model persistence (backed by the engine's `model_favorites` setting) and local
 // recent-model history so switching between favorite and recent models takes one click.
 import { reactive, ref, watch } from "vue";
-import { engine, models, showToast } from "./bridge";
+import { engine, models, saveSettingRow, settingsPage, showToast } from "./bridge";
 import { devicePreference } from "./devicePreference";
 import { engineCall, readable } from "./engineTools";
+import { saveScope } from "./settingScope";
 import {
   DEFAULT_RECENT_LIMIT,
   modelKey,
@@ -32,6 +33,17 @@ export function rememberRecentModel(model: Pick<ModelOption, "provider" | "model
   const next = recordRecentModel(recentModelKeys.value, modelKey(model));
   recentModelKeys.value = next;
   recentsPreference.write(next);
+}
+
+/** Save `model` as the default for new chats: in this project when the project already sets its own
+ * default, otherwise for every project. */
+export async function useForNewChats(snap: OpenSnapshot, model: Pick<ModelOption, "provider" | "modelId" | "label">) {
+  const row = settingsPage.value?.settings.find((s) => s.key === "model");
+  if (!row) return void showToast("The default model could not be read. Try again in a moment.");
+  const scope = saveScope(row.source, "global");
+  if (await saveSettingRow(snap, row, model.modelId, scope, { provider: model.provider })) {
+    showToast(`${model.label} is now the default ${scope === "project" ? "in this project" : "for new chats"}`);
+  }
 }
 
 /**

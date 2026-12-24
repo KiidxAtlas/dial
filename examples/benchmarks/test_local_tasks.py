@@ -15,7 +15,8 @@ DENIAL = "denial-stop"
 MUTABLE_TEST_WEAKENED = "import unittest\n\n\nclass CalcTest(unittest.TestCase):\n    def test_add(self):\n        pass\n"
 SNAKE = "snake-harness-recovery"
 
-# Model sessions may repair the live fixture. Keep these unit-test inputs deterministic.
+# The defects the snake case asks a model to repair. The live fixture must match: once it is repaired,
+# the prompt describes bugs that do not exist and the case measures how long a model looks for them.
 SNAKE_STARTING_FILES = {
     "snake.py": "def advance(body, direction):\n"
                 "    y, x = body[-1]\n"
@@ -78,6 +79,12 @@ class LocalTasksSuiteTests(unittest.TestCase):
         self.assertEqual(set(CASES), set(REFERENCE))
         for case in CASES.values():
             self.assertEqual(case["project"], "examples/benchmarks/local-tasks-fixture")
+
+    def test_live_snake_fixture_still_has_the_defects_its_prompt_describes(self):
+        for name in ("snake.py", "test_snake.py"):
+            with self.subTest(file=name):
+                self.assertEqual((FIXTURE / name).read_text(), SNAKE_STARTING_FILES[name])
+        self.assertFalse((FIXTURE / "RUN.md").exists())
 
     def test_starting_state_fails_every_task_outcome(self):
         for case_id in REFERENCE:

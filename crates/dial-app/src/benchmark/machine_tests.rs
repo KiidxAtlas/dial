@@ -233,6 +233,8 @@ fn legacy_configurations_and_reports_remain_readable() {
     let profiled: AssistanceOverrides =
         serde_json::from_value(json!({"local_profile": false})).unwrap();
     assert_eq!(profiled.local_profile, Some(false));
+    assert_eq!(profiled.local_guards, None);
+    assert_eq!(profiled.local_simple, None);
     let auto: AssistanceOverrides = serde_json::from_value(json!({"lean_local": "auto"})).unwrap();
     assert_eq!(auto.lean_local, Some(LeanLocal::Auto));
     let configuration: MachineConfiguration = serde_json::from_value(json!({

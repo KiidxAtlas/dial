@@ -616,13 +616,20 @@ impl<'a> Agent<'a> {
             .map(projected_names)
             .unwrap_or_default()
     }
+    /// Tool definitions as the provider last received them; see [`Backend::tool_schema_report`].
+    pub fn tool_schema_report(&self, tool: Option<&str>) -> Result<String> {
+        self.backend
+            .as_ref()
+            .context("No tool schemas are available: send a message first")?
+            .tool_schema_report(tool)
+    }
     pub fn available_tool_names(&self) -> Vec<String> {
         let names = self.public_catalog_candidates();
         self.public_tool_schemas(&names)
             .map(projected_names)
             .unwrap_or_default()
     }
-    fn public_tool_schemas(&self, names: &[String]) -> Result<Vec<Value>> {
+    pub(in crate::agent) fn public_tool_schemas(&self, names: &[String]) -> Result<Vec<Value>> {
         let mut schemas = self.schemas(names)?;
         use crate::agent::run::public_tools;
         public_tools::project_with(

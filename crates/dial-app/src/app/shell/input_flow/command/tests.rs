@@ -41,13 +41,7 @@ fn everyday_queue_refuses_trailing_input_without_removing_a_message() {
 
 #[test]
 fn malformed_session_controls_keep_work_running_and_do_not_change_session() {
-    for line in [
-        "/new please",
-        "/clear drafts",
-        "/q later",
-        "/undo files typo",
-        "/undo files 0",
-    ] {
+    for line in ["/q later", "/undo files typo", "/undo files 0"] {
         let (_home, _project, app, mut shell) = shell();
         let mut agent = permission_agent(&app);
         let id = agent.session().id().to_owned();
@@ -68,6 +62,77 @@ fn malformed_session_controls_keep_work_running_and_do_not_change_session() {
         assert_eq!(shell.composer.draft(), "unfinished thought", "{line}");
         assert!(transcript_text(&shell).contains("Usage:"), "{line}");
     }
+}
+
+#[test]
+fn a_new_session_keeps_the_setup_but_not_the_conversation_and_names_the_way_back() {
+    for command in ["/new", "/clear"] {
+        let (_home, _project, mut app, mut shell) = shell();
+        let (model, effort) = crate::app::shell::testkit::reasoning_model(&mut app);
+        let session = Session::create(
+            &app.layout,
+            SessionMeta {
+                model: "fixture".into(),
+            },
+        )
+        .unwrap();
+        let mut agent = crate::app::shell::testkit::agent(&app, session);
+        agent.switch_model(&model, Some(effort)).unwrap();
+        agent.set_approval(Approval::Readonly);
+        agent.set_plan_mode(true);
+        let old = agent.session().id().to_owned();
+
+        // Nothing was said yet, so there is no conversation to offer a way back to.
+        shell.command(&app, &mut agent, command).unwrap();
+        assert!(!transcript_text(&shell).contains("/resume"), "{command}");
+        agent
+            .session_mut()
+            .append(serde_json::json!({"role":"user","content":"earlier work"}))
+            .unwrap();
+        let said = agent.session().id().to_owned();
+        assert_ne!(said, old);
+
+        shell.command(&app, &mut agent, command).unwrap();
+        assert_ne!(agent.session().id(), said);
+        assert!(agent.session().messages().is_empty(), "{command}");
+        assert_eq!(agent.effective_config().selection().model, model.model);
+        assert_eq!(
+            agent
+                .effective_config()
+                .active_model_profile()
+                .unwrap()
+                .reasoning_effort,
+            Some(effort)
+        );
+        assert_eq!(agent.approval(), Approval::Readonly, "{command}");
+        assert!(agent.plan_mode(), "{command}");
+        let text = transcript_text(&shell);
+        assert!(
+            text.contains(&format!("/resume {}", short(&said))),
+            "{command}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_prompt_after_clear_starts_the_fresh_session() {
+    let (_home, _project, app, mut shell) = shell();
+    let mut agent = permission_agent(&app);
+    let old = agent.session().id().to_owned();
+    agent
+        .session_mut()
+        .append(serde_json::json!({"role":"user","content":"earlier work"}))
+        .unwrap();
+    // The endpoint refuses the connection; only which session received the prompt matters here.
+    let _ = shell.command(&app, &mut agent, "/clear explain the parser");
+    assert_ne!(agent.session().id(), old);
+    let sent = serde_json::to_string(&agent.session().messages()).unwrap();
+    assert!(!sent.contains("earlier work"), "{sent}");
+    assert!(
+        sent.contains("explain the parser")
+            || shell.composer.draft().contains("explain the parser"),
+        "{sent}"
+    );
 }
 
 #[test]

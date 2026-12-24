@@ -449,6 +449,9 @@ impl Default for GeminiCache {
     }
 }
 
+/// Every request carries these instructions, so they are kept well below a small local window.
+pub const MAX_SYSTEM_INSTRUCTIONS_BYTES: usize = 32 * 1024;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModelProfile {
@@ -466,6 +469,9 @@ pub struct ModelProfile {
     pub edit_mode: Option<crate::config::types::EditMode>,
     /// An explicit allow-list of existing harness/integration tools.
     pub tools: Option<Vec<String>>,
+    /// Extra system instructions for this model, added after Dial's own prompt and project context.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_instructions: Option<String>,
     /// Text tool protocol on a local Chat Completions route. Unset uses native tools.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_dialect: Option<super::tool_dialect::ToolDialect>,
@@ -524,6 +530,53 @@ impl ModelProfile {
     /// True when the wire should omit an optional output cap, independent of the planning budget.
     pub fn inherits_output_limit(&self) -> bool {
         self.inherit_output_limit && self.max_tokens.unwrap_or(0) == 0
+    }
+
+    /// Lowers thinking this profile sets explicitly, for one retry after a reply went in circles:
+    /// the lowest effort the model declares, or off where that is offered. Call it only on a
+    /// request's own copy. Returns whether anything changed; a profile that sets no thinking is
+    /// left to the local hints.
+    pub fn lower_for_loop_retry(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(switch) = self
+            .local_sampling
+            .as_mut()
+            .and_then(|sampling| sampling.chat_template_kwargs.as_mut())
+            .and_then(|kwargs| kwargs.get_mut("enable_thinking"))
+            && *switch == serde_json::Value::Bool(true)
+        {
+            *switch = false.into();
+            changed = true;
+        }
+        if self.thinking != Some(true) && self.reasoning_effort.is_none() {
+            return changed;
+        }
+        let target = [
+            ReasoningEffort::Minimal,
+            ReasoningEffort::None,
+            ReasoningEffort::Low,
+        ]
+        .into_iter()
+        .find(|level| {
+            self.capabilities.reasoning_efforts.contains(level)
+                && self.reasoning_effort.is_none_or(|current| *level < current)
+        });
+        if let Some(target) = target {
+            self.reasoning_effort = Some(target);
+            if target == ReasoningEffort::None {
+                // Validation refuses `thinking = true` with a `none` effort.
+                self.thinking = Some(false);
+            }
+            changed = true;
+        } else if self.capabilities.reasoning == ReasoningApi::OllamaThink
+            && self.thinking != Some(false)
+            && self.reasoning_effort != Some(ReasoningEffort::None)
+        {
+            self.thinking = Some(false);
+            self.reasoning_effort = None;
+            changed = true;
+        }
+        changed
     }
 
     /// `local_hints` minus whatever an explicit profile setting already decides.
@@ -601,6 +654,12 @@ impl ModelProfile {
                 "ollama" => local.validate_ollama()?,
                 _ => local.validate()?,
             }
+        }
+        if let Some(text) = &self.system_instructions {
+            ensure!(
+                !text.trim().is_empty() && text.len() <= MAX_SYSTEM_INSTRUCTIONS_BYTES,
+                "system_instructions must be 1..{MAX_SYSTEM_INSTRUCTIONS_BYTES} bytes of text"
+            );
         }
         if let Some(keep_alive) = &self.keep_alive {
             ensure!(

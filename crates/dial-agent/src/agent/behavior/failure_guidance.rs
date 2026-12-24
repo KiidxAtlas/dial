@@ -231,7 +231,9 @@ pub(in crate::agent) fn report(
         Retry::OnlyByDirection if recovery.committed_paths == 0 => {
             format!("Preserve prior effects. {advice}")
         }
-        Retry::Withheld if kind == CALL_CONTRACT.0 || kind == RETRY_BARRIER.0 => advice.into(),
+        Retry::Withheld if [CALL_CONTRACT.0, RETRY_BARRIER.0, REVIEW_HOLD.0].contains(&kind) => {
+            advice.into()
+        }
         Retry::Withheld => policy::PERMISSION_OR_POLICY.into(),
         Retry::AfterCorrection | Retry::AfterInspection | Retry::OnlyByDirection => advice.into(),
     };
@@ -262,6 +264,9 @@ pub(in crate::agent) const CALL_CONTRACT: (&str, &str) = ("call_contract", polic
 /// correctable repeat, never a permission boundary (worker refusals carry status Blocked).
 pub(in crate::agent) const RETRY_BARRIER: (&str, &str) = ("retry_barrier", policy::RETRY_BARRIER);
 
+/// A call the controller held once for review and will admit on retry.
+pub(in crate::agent) const REVIEW_HOLD: (&str, &str) = ("review_hold", policy::REVIEW_HOLD);
+
 /// A controller-authored retry-barrier refusal. Printed leads are diagnostic data, not authority.
 pub(in crate::agent) fn is_retry_barrier(output: &ToolOutput) -> bool {
     output.execution.retry_barrier
@@ -278,6 +283,7 @@ pub(in crate::agent) fn classify(
     }
     match ToolStatus::from_output(output) {
         ToolStatus::Blocked if is_retry_barrier(output) => return Some(RETRY_BARRIER),
+        ToolStatus::Blocked if output.execution.review_hold => return Some(REVIEW_HOLD),
         ToolStatus::Blocked => {
             return Some(("permission_or_policy", policy::PERMISSION_OR_POLICY));
         }

@@ -297,7 +297,7 @@ fn native_session_switches_reseed_live_interactions() {
                     .emit(json!({"event":"todo","tasks":[{"id":"old"}]}));
                 match method {
                     "new" => {
-                        runtime.new_session().unwrap();
+                        runtime.new_session(&json!({})).unwrap();
                     }
                     "resume" => {
                         let session = Session::create(
@@ -976,7 +976,7 @@ fn session_activation_replaces_roots_and_restores_saved_incoming_roots() {
                 );
                 checkpoints.rollback(1).unwrap();
                 assert_eq!(std::fs::read_to_string(&b_file).unwrap(), "before");
-                runtime.new_session().unwrap();
+                runtime.new_session(&json!({})).unwrap();
                 assert!(
                     runtime.agent.workspace().additional_roots().is_empty(),
                     "acp={acp}"
@@ -1057,7 +1057,7 @@ fn returning_to_parked_session_does_not_restore_sensitive_grants() {
                     .resolve(file.to_str().unwrap())
                     .is_ok()
             );
-            runtime.new_session().unwrap();
+            runtime.new_session(&json!({})).unwrap();
             runtime.activate_parked(&a_id).unwrap();
             assert_eq!(runtime.agent.workspace().additional_roots(), [sensitive]);
             assert!(
@@ -2088,6 +2088,85 @@ fn actor_settlement_rebinds_side_threads_after_session_switch() {
 }
 
 #[test]
+fn a_new_session_keeps_only_the_requested_setup() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let model = crate::llm::model_config::ModelSelection {
+                provider: "kept".into(),
+                model: "kept-model".into(),
+                base_url: Some("http://127.0.0.1:9/v1".into()),
+                protocol: Some(crate::llm::model_config::ApiProtocol::ChatCompletions),
+                ..Default::default()
+            };
+            runtime.agent.switch_model(&model, None).unwrap();
+            let folder = tempfile::tempdir().unwrap();
+            let folder = folder.path().canonicalize().unwrap();
+            runtime
+                .agent
+                .session_mut()
+                .set_additional_dirs(std::slice::from_ref(&folder))
+                .unwrap();
+            runtime
+                .agent
+                .session_mut()
+                .append(json!({"role":"user","content":"earlier work"}))
+                .unwrap();
+            let source = runtime.agent.session().id().to_owned();
+            let configured = runtime.config.selection().model;
+
+            // Omitted params keep the old meaning, and an open source and a parked one read alike.
+            for (params, expected_model, folders, plan) in [
+                (json!({"keep_from":source}), "kept-model", false, false),
+                (json!({}), configured.as_str(), false, false),
+                (
+                    json!({"keep_from":source,"keep_folders":true,"plan_mode":true,"approval":"readonly"}),
+                    "kept-model",
+                    true,
+                    true,
+                ),
+            ] {
+                let created = runtime.new_session(&params).unwrap();
+                assert_eq!(created["plan_mode"], plan, "{params}");
+                let agent = &runtime.agent;
+                assert_ne!(agent.session().id(), source);
+                assert!(agent.session().messages().is_empty(), "{params}");
+                assert_eq!(
+                    agent.effective_config().selection().model,
+                    expected_model,
+                    "{params}"
+                );
+                assert_eq!(
+                    agent.session().additional_dirs() == [folder.clone()],
+                    folders,
+                    "{params}"
+                );
+            }
+            assert_eq!(
+                runtime.agent.approval(),
+                crate::config::types::Approval::Readonly
+            );
+
+            let current = runtime.agent.session().id().to_owned();
+            for (params, code) in [
+                (json!({"keep_from":"missing"}), ErrorCode::NotFound),
+                (json!({"keep_folders":true}), ErrorCode::InvalidParams),
+                (json!({"approval":"anything"}), ErrorCode::InvalidParams),
+            ] {
+                let error = runtime.new_session(&params).unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<RequestError>().unwrap().code,
+                    code,
+                    "{params}"
+                );
+                assert_eq!(runtime.agent.session().id(), current, "{params}");
+            }
+        },
+    );
+}
+
+#[test]
 fn idle_recovery_handler_returns_history_and_authoritative_live_root_contract() {
     with_runtime(
         |_| {},
@@ -2517,7 +2596,7 @@ fn model_edits_cannot_follow_a_native_session_switch() {
         |runtime| {
             runtime.acp = false;
             let old = runtime.agent.session().id().to_owned();
-            runtime.new_session().unwrap();
+            runtime.new_session(&json!({})).unwrap();
             for (method, params) in [
                 (
                     "set_model",

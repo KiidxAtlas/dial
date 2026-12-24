@@ -104,6 +104,23 @@ const starters = computed(() => [...(resume.value ? [{ resume: resume.value }] :
   /* Holds its line while the project is read, so nothing below it jumps. */
   min-height: 32px;
 }
+/* Over artwork the list gets its own quiet pane, so no line has to compete with the picture. */
+.has-backdrop .chips {
+  padding: var(--space-xs);
+  border-radius: var(--radius-lg);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.has-backdrop .chips:empty { visibility: hidden; }
+.has-backdrop .tips {
+  padding: var(--space-xs) var(--space-sm-md);
+  border-radius: 999px;
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
 .chip {
   height: 34px;
   padding: 0 var(--space-md);

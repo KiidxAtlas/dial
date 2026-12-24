@@ -61,7 +61,9 @@ impl<'a> Agent<'a> {
     ) -> Result<(usize, DraftProjection)> {
         crate::agent::compact::snapcompact::views::project(messages);
         let local_route = self.local_profile_active() && !self.hermetic;
-        if local_route {
+        // A template that renders earlier thinking by default was trained with it in the history,
+        // and an unchanged history also keeps the server's prompt cache valid.
+        if local_route && !self.local_model_preserves_thinking() {
             strip_local_reasoning(messages);
         }
         let economy = self.config.efficiency.enabled && !self.hermetic;
@@ -250,6 +252,7 @@ impl<'a> Agent<'a> {
                 base_profile: self.effective_config().active_model_profile(),
                 recovering_output: false,
                 hermetic: self.hermetic,
+                model_sampling: self.follows_model_sampling(),
             },
         );
         self.project_history_scoped(

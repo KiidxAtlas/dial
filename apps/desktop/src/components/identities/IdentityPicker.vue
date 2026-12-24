@@ -281,13 +281,13 @@ watch(open, (isOpen, _, cleanup) => {
   align-items: center;
   justify-content: space-between;
   padding: var(--space-sm) var(--space-md) var(--space-xs-sm);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--text-faint);
   border-bottom: 1px solid var(--border);
 }
 .head-link {
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
   color: var(--accent);
 }
@@ -309,7 +309,7 @@ watch(open, (isOpen, _, cleanup) => {
 .opt-row {
   display: flex;
   align-items: center;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   transition: background var(--dur-fast) var(--ease);
 }
 .opt-row:hover { background: var(--hover); }
@@ -323,7 +323,7 @@ watch(open, (isOpen, _, cleanup) => {
   align-items: center;
   gap: var(--space-sm);
   padding: var(--space-xs-sm) var(--space-sm);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   text-align: left;
   color: var(--text);
 }
@@ -337,7 +337,7 @@ watch(open, (isOpen, _, cleanup) => {
   height: 22px;
   display: grid;
   place-items: center;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: 13px;
   color: var(--id-accent, var(--accent));
   background: color-mix(in srgb, var(--id-accent, var(--accent)) 14%, transparent);
@@ -359,7 +359,7 @@ watch(open, (isOpen, _, cleanup) => {
   color: var(--text);
 }
 .opt-sub {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
 }
 .check {
@@ -373,7 +373,7 @@ watch(open, (isOpen, _, cleanup) => {
   width: 26px;
   height: 26px;
   margin-right: var(--space-xs);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-faint);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
@@ -393,7 +393,7 @@ watch(open, (isOpen, _, cleanup) => {
   gap: 7px;
   height: 30px;
   padding: 0 var(--space-sm);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   font-size: 12.5px;
   color: var(--text-muted);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
@@ -410,7 +410,7 @@ watch(open, (isOpen, _, cleanup) => {
   min-width: 0;
   height: 28px;
   padding: 0 var(--space-sm);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--bg);
   color: var(--text);
@@ -422,7 +422,7 @@ watch(open, (isOpen, _, cleanup) => {
   flex: none;
   height: 28px;
   padding: 0 var(--space-sm-md);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   font-weight: 500;
   background: var(--accent);

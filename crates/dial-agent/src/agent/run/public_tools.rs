@@ -15,6 +15,7 @@ mod planning;
 mod read;
 mod research;
 mod search;
+mod simple;
 
 /// An offered native owner may contribute one or more actions to a public function.
 #[derive(Clone, Copy, Debug)]
@@ -49,6 +50,9 @@ pub(in crate::agent) fn project_request(
         })
     {
         rewrite_required(&mut shell["function"]["parameters"], "action", None);
+    }
+    if agent.simple_local() {
+        simple::shorten(&mut request.tools, |name| agent.is_foreign_tool(name));
     }
     retain_references(&mut request.messages, &request.tools);
     project_history(&mut request.messages);
@@ -172,6 +176,7 @@ pub(in crate::agent) fn limit_to_offer(tools: &mut [Value], offer: &[Value]) {
             object.remove(ROUTES);
             object.remove(LEGACY);
             object.remove(SUPPRESSED_ROUTES);
+            object.remove(FULL);
         }
         let Some(owner) = name(schema) else {
             continue;
@@ -503,7 +508,7 @@ fn install_action(params: &mut Value, actions: &[&str]) {
 
 // Internal metadata is outside `function` (wire providers only send the function definition).
 // It records which native offer produced each public action, not a second source of authority.
-use tool_offer::{PUBLIC_LEGACY as LEGACY, PUBLIC_ROUTES as ROUTES};
+use tool_offer::{FULL_PARAMETERS as FULL, PUBLIC_LEGACY as LEGACY, PUBLIC_ROUTES as ROUTES};
 
 #[cfg(test)]
 pub(in crate::agent) fn project(tools: &mut Vec<Value>) {
@@ -953,6 +958,8 @@ fn decode_inner(
         (None, None) if public == "shell" && grouped[ROUTES]["run"].as_str() == Some("bash") => {
             Some("run")
         }
+        // The shortened search offer has one action, so it may be omitted.
+        (None, None) if public == "search" && grouped.get(FULL).is_some() => Some("text"),
         _ => None,
     };
     let selection = selection
@@ -993,7 +1000,7 @@ fn decode_inner(
         .find(|route| (route.public, route.action, route.owner) == (public, selection, owner))
         .expect("engine route");
     *selected = Some(route);
-    let params = parameters(grouped);
+    let params = grouped.get(FULL).unwrap_or_else(|| parameters(grouped));
     let action_params = params
         .get("oneOf")
         .and_then(Value::as_array)

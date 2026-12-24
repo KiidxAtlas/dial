@@ -42,7 +42,7 @@ fn context(source: &Chat) -> CompactionContext<'_> {
         timeout_secs: 5,
         user_dir: std::path::Path::new("."),
         native_request: Some(source),
-        retained_overhead_tokens: 0,
+        overhead: Default::default(),
         supplemental_context: None,
     }
 }
@@ -65,6 +65,7 @@ fn live_handoff_preserves_prefix_and_tools_and_only_appends_maintenance() {
         &context(&source),
         CompactionMethod::Handoff,
         "keep decision",
+        u64::MAX,
         &Arc::new(AtomicBool::new(false)),
         &mut NullUi,
         &mut |_, request, _| {
@@ -111,6 +112,7 @@ fn local_and_oversized_handoff_do_not_spend_a_summary_request() {
             &context(&source),
             CompactionMethod::Handoff,
             "",
+            u64::MAX,
             &Arc::new(AtomicBool::new(false)),
             &mut NullUi,
             &mut no_call
@@ -128,6 +130,7 @@ fn local_and_oversized_handoff_do_not_spend_a_summary_request() {
             &small,
             CompactionMethod::Handoff,
             "",
+            u64::MAX,
             &Arc::new(AtomicBool::new(false)),
             &mut NullUi,
             &mut no_call
@@ -149,6 +152,7 @@ fn provider_errors_fall_back_but_cancellation_and_control_denial_are_never_hidde
             &context(&source),
             CompactionMethod::Handoff,
             "",
+            u64::MAX,
             &cancel,
             &mut NullUi,
             &mut |_, _, _| Err(anyhow::anyhow!(
@@ -165,6 +169,7 @@ fn provider_errors_fall_back_but_cancellation_and_control_denial_are_never_hidde
             &context(&source),
             CompactionMethod::Handoff,
             "",
+            u64::MAX,
             &cancel,
             &mut NullUi,
             &mut |_, _, _| Err(anyhow::anyhow!("provider rejects tool_choice none"))
@@ -178,6 +183,7 @@ fn provider_errors_fall_back_but_cancellation_and_control_denial_are_never_hidde
         &context(&source),
         CompactionMethod::Handoff,
         "",
+        u64::MAX,
         &cancel,
         &mut NullUi,
         &mut |_, _, _| {
@@ -192,6 +198,7 @@ fn provider_errors_fall_back_but_cancellation_and_control_denial_are_never_hidde
         &context(&source),
         CompactionMethod::Handoff,
         "",
+        u64::MAX,
         &cancel,
         &mut NullUi,
         &mut |_, _, _| Err(llm::Interrupted.into()),
@@ -205,6 +212,7 @@ fn provider_errors_fall_back_but_cancellation_and_control_denial_are_never_hidde
             &context(&source),
             CompactionMethod::Handoff,
             "",
+            u64::MAX,
             &cancel,
             &mut NullUi,
             &mut |_, _, _| Ok(" ".into())
@@ -218,6 +226,7 @@ fn provider_errors_fall_back_but_cancellation_and_control_denial_are_never_hidde
         &context(&source),
         CompactionMethod::Handoff,
         "",
+        u64::MAX,
         &cancel,
         &mut NullUi,
         &mut |_, _, _| {
@@ -240,6 +249,7 @@ fn live_soft_summary_appends_its_own_instruction_to_the_unchanged_prefix() {
         &context(&source),
         CompactionMethod::Soft,
         "keep decision",
+        u64::MAX,
         &Arc::new(AtomicBool::new(false)),
         &mut NullUi,
         &mut |_, request, _| {
@@ -263,7 +273,8 @@ fn live_soft_summary_appends_its_own_instruction_to_the_unchanged_prefix() {
     assert!(
         text.contains(&summary_instructions(
             CompactionMethod::Soft,
-            "keep decision"
+            "keep decision",
+            u64::MAX
         )),
         "{text}"
     );

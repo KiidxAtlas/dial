@@ -85,6 +85,11 @@ const headline = computed(() => {
   if (!activity.value.running) return runHeadline(props.run);
   return liveHeadline(props.run, activity.value.current);
 });
+/** The live line stays on one row: a long target gives way, the count of its peers does not. */
+const live = computed(() => {
+  const [, what, others] = /^(.*?)( · \d+ more running)?$/s.exec(headline.value) ?? [];
+  return { what: what ?? headline.value, others: others ?? '' };
+});
 const progress = computed(() => {
   const line = activity.value.running && activity.value.current.progress;
   return line && !structuredSummary(line) ? line : null;
@@ -179,7 +184,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
         <span v-else class="dot" />
       </span>
       <span class="details">
-        <span class="summary" aria-live="polite" :title="summary">{{ headline }}</span>
+        <span class="summary" aria-live="polite" :title="activity.running ? headline : summary"><template v-if="activity.running"><span class="what">{{ live.what }}</span><span class="others">{{ live.others }}</span></template><template v-else>{{ headline }}</template></span>
         <span v-if="activity.running && counts" class="meter results" aria-hidden="true">
           <span class="passed" :style="{ width: pct(counts.passed, counts.total) }" />
           <span v-if="counts.skipped" :style="{ width: pct(counts.skipped, counts.total) }" />
@@ -272,7 +277,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 }
 .run.mixed { --tone: var(--danger); }
 .run.unknown { --tone: var(--text-faint); }
-.run.running { --tone: var(--accent); }
+.run.running { --tone: var(--success); }
 .line {
   position: relative;
   display: grid;
@@ -326,6 +331,11 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   color: var(--text);
   font-weight: 500;
 }
+.run.running .summary { display: flex; max-width: 100%; white-space: pre; }
+.what { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.others { flex: none; color: var(--text-muted); font-weight: 450; }
+.run.running .details:not(:has(.outcomes)) { flex-wrap: nowrap; }
+.run.running .command .details { flex-wrap: wrap; }
 /* Work that went through is the quiet line between answers; work still running, failed or
    interrupted keeps the weight. */
 .run.succeeded .summary {
@@ -379,7 +389,6 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 .meter.results span { flex: none; }
 .meter .passed { background: var(--success); }
 .meter .failed { background: var(--danger); }
-.meter:not(.results) span { background: var(--accent); }
 .chevron {
   margin-top: max(0px, (1lh - 12px) / 2);
   color: var(--text-faint);
@@ -421,7 +430,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--success);
   animation: draft-pulse 1.4s var(--ease-in-out, ease-in-out) infinite;
 }
 @keyframes draft-pulse { 50% { opacity: 0.35; } }

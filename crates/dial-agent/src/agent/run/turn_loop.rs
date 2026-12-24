@@ -288,10 +288,12 @@ impl<'a> Agent<'a> {
         self.live_tasks.bind(self.session.runtime());
         let turn_clock = Instant::now();
         self.coordination_phase("working", Some(user_text));
+        let turn_started = std::time::SystemTime::now();
         let before_files = {
             let last_turn = self.file_snapshot.take();
             file_changes::Snapshot::capture(&self.workspace, last_turn.as_ref())
         };
+        let background_before = self.background_work_since_last_look();
         self.monitor_turn_admitted(origin);
         let result = self.turn_inner(user_text, &mut observed, reset_interrupt, prepared, origin);
         self.coordination_phase("idle", None);
@@ -369,11 +371,35 @@ impl<'a> Agent<'a> {
                     .unwrap_or_default();
             }
         }
+        let checkpoints = self.checkpoints.clone();
+        let effects = &self.step_checks.effects;
+        let (turn, unobserved_work, all_compared) = (
+            self.step_checks.turn,
+            background_before || effects.unobserved_work,
+            !background_before && !effects.uncompared_work,
+        );
+        // The scans see everyone's changes; without a checkpoint nothing tells whose they are.
+        let not_own = |paths: &[String]| match (&checkpoints, turn) {
+            (Some(checkpoints), Some(turn)) if unobserved_work => {
+                checkpoints.changed_by_others(turn, turn_started, all_compared, paths)
+            }
+            (Some(_), Some(_)) => {
+                let own: std::collections::BTreeSet<&Path> =
+                    changed_files.iter().map(Path::new).collect();
+                paths
+                    .iter()
+                    .filter(|path| !own.contains(Path::new(path)))
+                    .cloned()
+                    .collect()
+            }
+            _ => Default::default(),
+        };
         let file_changes = before_files.changes(
             &after_files,
             self.workspace.root(),
             &changed_files,
             &versions,
+            &not_own,
         );
         drop(versions);
         drop(before_files);

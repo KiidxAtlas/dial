@@ -434,3 +434,85 @@ fn live_shell_results_name_the_files_each_command_changed() {
             .collect();
     assert_eq!(names, [vec!["a.txt"], vec!["a.txt", "b.txt"]], "{:?}", ui.0);
 }
+
+#[test]
+fn a_turn_lists_its_own_changes_and_not_those_made_beside_it() {
+    if skip_without_sandbox() {
+        return;
+    }
+    /// Another chat and an editor working in the same project while this turn runs.
+    struct Beside {
+        root: std::path::PathBuf,
+        other_chat: dial::storage::checkpoint::Checkpoints,
+        results: usize,
+        observed: Vec<Vec<std::path::PathBuf>>,
+    }
+    impl Ui for Beside {
+        fn tool_result(&mut self, _: &str, output: &ToolOutput) {
+            self.observed.push(output.execution.observed_paths.clone());
+            self.results += 1;
+            std::fs::write(self.root.join(format!("editor-{}.txt", self.results)), "x").unwrap();
+            if self.results == 1 {
+                // The other chat's edit lands while the second command runs.
+                let theirs = self.root.join("theirs.txt");
+                self.other_chat.before_write(&theirs).unwrap();
+            }
+        }
+        fn approve(&mut self, _: &str, _: &str) -> Decision {
+            Decision::Allow
+        }
+    }
+    let run = |command: &str| Reply::Call("shell", json!({"action":"run","command":command}));
+    let server = serve(vec![
+        run("printf one > a.txt"),
+        run("printf two > b.txt; printf edit > theirs.txt"),
+        Reply::Text("done"),
+        Reply::Call("read", json!({"action":"file","path":"a.txt"})),
+        Reply::Text("looked"),
+    ]);
+    let mut e = env(&server.url, "auto");
+    e.config.shell.undo_snapshot = true;
+    let root = std::fs::canonicalize(e.project.path()).unwrap();
+    let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
+    let other_chat = dial::storage::checkpoint::Checkpoints::new(
+        e.layout.checkpoints_dir().join("other-chat"),
+        root.clone(),
+    )
+    .unwrap();
+    other_chat.begin_turn("other").unwrap();
+    let mut ui = Beside {
+        root: root.clone(),
+        other_chat,
+        results: 0,
+        observed: Vec::new(),
+    };
+    let listed = |a: &Agent| {
+        a.session()
+            .client_messages()
+            .iter()
+            .rev()
+            .find(|message| message["role"] == "dial_turn_files")
+            .expect("settled turn receipt")["file_changes"]["paths"]
+            .clone()
+    };
+    a.turn("change files through shell", &mut ui).unwrap();
+    assert_eq!(
+        ui.observed,
+        [vec![root.join("a.txt")], vec![root.join("b.txt")]]
+    );
+    assert_eq!(listed(&a), json!(["a.txt", "b.txt"]));
+
+    a.turn("look at a.txt", &mut ui).unwrap();
+    assert_eq!(ui.results, 3);
+    assert_eq!(
+        listed(&a),
+        json!([]),
+        "a turn that only read changed nothing"
+    );
+
+    a.checkpoints().unwrap().rollback(1).unwrap();
+    for name in ["theirs.txt", "editor-1.txt", "editor-2.txt", "editor-3.txt"] {
+        assert!(root.join(name).exists(), "undo removed {name}");
+    }
+    assert!(!root.join("a.txt").exists() && !root.join("b.txt").exists());
+}

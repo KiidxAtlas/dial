@@ -85,19 +85,20 @@ impl Agent<'_> {
         }
     }
 
-    /// Show a successful shell command that only printed one source file as the equivalent
-    /// native read, with its line numbers, edit tag and larger limit. The call was already
-    /// authorized as a command; this also needs everything an explicit `read` would need, and
-    /// keeps the shell result whenever that is missing or the file no longer matches.
+    /// Show a successful shell command that only printed source files as the equivalent native
+    /// reads, with line numbers, edit tags and the larger limit. The call was already authorized
+    /// as a command; this also needs everything an explicit `read` of each file would need, and
+    /// keeps the shell result whenever that is missing or a file no longer matches. `limit` maps
+    /// the printed size to the bytes a read may show.
     fn printed_source_view(
         &self,
         call: &ToolCall,
         output: &ToolOutput,
-        limit: usize,
+        limit: impl FnOnce(usize) -> usize,
         ui: &mut dyn Ui,
     ) -> Option<String> {
         use crate::agent::run::settlement;
-        let (path, start, end) = settlement::printed_range(&self.workspace, call)?;
+        let (command, base) = settlement::printing_command(&self.workspace, call)?;
         // A hook on either tool may filter what the model sees, so neither is bypassed.
         if !self.tool_eligible("read") || self.read_hooked("read") || self.read_hooked("bash") {
             return None;
@@ -105,11 +106,11 @@ impl Agent<'_> {
         let printed = settlement::printed_text(&self.workspace, output)?;
         let notes = settlement::notes_after_exit(output);
         let status = "[exit code: 0; shown as a native read]\n";
-        let budget = limit.checked_sub(status.len() + notes.len())?;
-        let view = tools::code::diagnostics::printed_source(
+        let budget = limit(printed.len()).checked_sub(status.len() + notes.len())?;
+        let view = tools::code::diagnostics::printed_sources(
             &self.workspace,
-            path.to_str()?,
-            (start, end),
+            &base,
+            command,
             &printed,
             budget,
             |path| {
@@ -157,23 +158,24 @@ impl Agent<'_> {
             },
             json!({"name":call.name,"output":truncate(&output.text, 4096)}),
         )?;
+        let preview_limit = |tool: &str, failed, retained| {
+            crate::agent::workflow::efficiency::local_preview_limit(
+                &self.config.efficiency,
+                self.context_window(),
+                tool,
+                failed,
+                retained,
+                self.local_profile_active() && !self.hermetic,
+            )
+        };
         let mut shown = crate::agent::run::settlement::Presentation::new(
             &self.workspace,
             call,
             &mut output,
             duplicate,
-            (budget, pending),
-            |failed, retained| {
-                crate::agent::workflow::efficiency::local_preview_limit(
-                    &self.config.efficiency,
-                    self.context_window(),
-                    &call.name,
-                    failed,
-                    retained,
-                    self.local_profile_active() && !self.hermetic,
-                )
-            },
-            |output, limit| {
+            (&*budget, pending),
+            |failed, retained| preview_limit(&call.name, failed, retained),
+            |output| {
                 if status == tools::ToolStatus::Blocked {
                     None
                 } else if output.is_error {
@@ -183,6 +185,9 @@ impl Agent<'_> {
                         &mut *ui,
                     )
                 } else {
+                    // The shell preview cap would clip most batches; these are reads.
+                    let limit =
+                        |size| preview_limit("read", false, true).min(budget.cap(size, pending));
                     self.printed_source_view(call, output, limit, &mut *ui)
                 }
             },
@@ -456,7 +461,7 @@ const TIMED_TOOLS: &[&str] = &[
 const SLOW_TOOL_SECS: f64 = 5.0;
 
 /// Model-facing wall time of one call. Zero marks a result shared with an earlier batch member,
-/// which already carries the time.
+/// which already carries the time. `guard::without_elapsed` removes it to compare results.
 fn elapsed_note(name: &str, seconds: f64) -> Option<String> {
     if !seconds.is_finite() || seconds <= 0.0 {
         return None;

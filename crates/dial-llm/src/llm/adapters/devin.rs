@@ -97,6 +97,7 @@ fn exchange_in(route: &Route<'_>, call: Exchange<'_, '_>, session: &Session) -> 
             interrupt,
         },
         profile,
+        framing: _,
         on_text,
         on_event,
     } = call;

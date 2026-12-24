@@ -173,6 +173,9 @@ pub fn chatgpt_model_catalog_file(user_dir: &Path) -> PathBuf {
 pub fn image_capabilities_file(user_dir: &Path) -> PathBuf {
     cache_file(user_dir, "image-capabilities.json")
 }
+pub fn tool_schema_fits_file(user_dir: &Path) -> PathBuf {
+    cache_file(user_dir, "tool-schema-fits.json")
+}
 
 // Large trees, editable resources, databases (including WAL sidecars) and live coordination
 // inodes deliberately stay in place. Only bounded private records use grouped_file above.

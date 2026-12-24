@@ -9,6 +9,7 @@ import { closeType, types } from "../savedTypes";
 import { activeIdentitySummary, openIdentityEditor } from "../identities";
 import { showPanel, showSidebar, sidebarShown, workspace } from "../workspace";
 import Icon from "./Icon.vue";
+import { chatName } from "../sidebarView";
 import GoalPill from "./GoalPill.vue";
 import { CompanionSwitch } from "../features/companion";
 import CompanionChatControls from '../features/companion/CompanionChatControls.vue';
@@ -128,10 +129,10 @@ function more(event: MouseEvent) {
     />
     <button v-else-if="session" class="title" title="Rename, pin, export and more" @click="more">
       <Icon class="title-icon" name="chat" :size="15" />
-      <span :key="session.id" class="truncate session-name" :title="snap.title">{{ snap.title }}</span>
+      <span :key="session.id" class="truncate session-name" :title="snap.title">{{ chatName(snap.title, session.empty) }}</span>
       <Icon name="chevronDown" :size="13" />
     </button>
-    <h1 v-else class="truncate" data-tauri-drag-region :title="snap.title">{{ snap.title }}</h1>
+    <h1 v-else class="truncate" data-tauri-drag-region :title="snap.title">{{ chatName(snap.title, true) }}</h1>
     <span v-if="snap.connection.state === 'preview'" class="pill preview" data-tauri-drag-region>Preview</span>
     <span
       v-if="snap.turnRunning && (needsYou || reading || (type && ui.typeMode !== 'chat'))"

@@ -80,7 +80,7 @@ function backspace() {
   max-width: 100%;
   height: 24px;
   padding: 0 4px 0 9px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--active);
   font-size: 12px;
   color: var(--text);
@@ -90,7 +90,7 @@ function backspace() {
   place-items: center;
   width: 18px;
   height: 18px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   color: var(--text-faint);
 }
 .chip button:hover {
@@ -117,7 +117,7 @@ input::placeholder {
   gap: 5px;
   height: 24px;
   padding: 0 var(--space-sm);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   color: var(--text-muted);
 }

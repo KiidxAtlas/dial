@@ -317,7 +317,7 @@ watch(
 }
 .seg button {
   padding: 3px 10px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
@@ -329,7 +329,7 @@ watch(
 .seg .shell-tab {
   display: flex;
   align-items: center;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
 }
 .seg .shell-tab.on > button {
   color: var(--text);
@@ -344,7 +344,7 @@ watch(
   height: 16px;
   margin-right: var(--space-xs);
   padding: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   color: var(--text-faint);
 }
 .seg .close:hover {
@@ -388,7 +388,7 @@ watch(
   max-height: 280px;
   overflow: auto;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;

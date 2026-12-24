@@ -208,6 +208,7 @@ fn choose(
             base_profile: p,
             recovering_output: recover,
             hermetic,
+            model_sampling: false,
         },
     )
 }
@@ -544,6 +545,7 @@ fn budgets_respect_operator_limits_and_length_recovery_escapes_phase_cap() {
             base_profile: None,
             recovering_output: false,
             hermetic: false,
+            model_sampling: false,
         },
     );
     assert_eq!(smaller.max_tokens, 512);
@@ -559,6 +561,21 @@ fn phase_sampling_is_opt_in_and_pins_and_unknown_capabilities_win() {
     assert_eq!(choose(&c, &s, None, false, false).temperature, Some(0.4));
     c.adaptive.sampling = true;
     assert_eq!(choose(&c, &s, None, false, false).temperature, Some(0.15));
+    // A local model that follows its own sampling gets no phase preset.
+    let own = select(
+        &c,
+        &s,
+        Request {
+            kind: Kind::Editing,
+            temperature: 0.4,
+            tokens: 8192,
+            base_profile: None,
+            recovering_output: false,
+            hermetic: false,
+            model_sampling: true,
+        },
+    );
+    assert_ne!(own.temperature, Some(0.15));
     c.adaptive.pin_sampling = true;
     assert_eq!(choose(&c, &s, None, false, false).temperature, Some(0.4));
     c.adaptive.pin_sampling = false;

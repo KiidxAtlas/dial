@@ -409,6 +409,38 @@ fn plain_wait_yields_to_sibling_completion_without_losing_its_receipt() {
 
 #[cfg(unix)]
 #[test]
+fn an_exit_wait_does_not_hold_back_a_sibling_result_for_long() {
+    with_agent(|agent, _| {
+        agent.workspace = agent.workspace.clone().without_sandbox();
+        for (name, command) in [("slow", "read release"), ("fast", "exit 7")] {
+            let start = agent.dispatch(
+                &mut backend(),
+                &call(json!({"action":"start","name":name,"command":command,"stdin":true})),
+                &mut NullUi,
+            );
+            assert!(!start.is_error, "{start:?}");
+        }
+        let result = agent.dispatch(
+            &mut backend(),
+            &call(json!({"action":"wait","name":"slow","timeout":20,"until_exit":true})),
+            &mut NullUi,
+        );
+        assert!(result.text.starts_with("wait yielded:"), "{result:?}");
+        assert!(!result.execution.observation.unwrap().satisfied);
+        assert!(
+            agent
+                .background
+                .notices
+                .iter()
+                .any(|note| note.contains("fast finished")),
+            "{:?}",
+            agent.background.notices
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn launch_suggests_independent_steps_once_then_an_unnamed_wait_observes_plan_changes() {
     with_agent(|agent, _| {
         agent.workspace = agent.workspace.clone().without_sandbox();

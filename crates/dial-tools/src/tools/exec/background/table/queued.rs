@@ -18,6 +18,7 @@ pub(super) fn watch(pid: u32, ticket: Option<&Arc<Ticket>>) {
     let Some(ticket) = ticket else {
         return wake::watch_exit(pid);
     };
+    ticket.supervise(pid);
     // Release even if the owner is busy in inference. Refresh/drop remain the fallback.
     let ticket = Arc::downgrade(ticket);
     wake::on_exit(pid, move || {

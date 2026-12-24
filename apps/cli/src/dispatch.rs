@@ -165,6 +165,7 @@ fn validate_subcommand_invocation(cli: &Cli, matches: &clap::ArgMatches) -> Resu
                 ("system_prompt", "--system-prompt"),
                 ("system_prompt_template", "--system-prompt-template"),
                 ("append_system_prompt", "--append-system-prompt"),
+                ("append_system_prompt_local", "--append-system-prompt-local"),
                 ("no_skills", "--no-skills"),
                 ("skills", "--skills"),
             ],

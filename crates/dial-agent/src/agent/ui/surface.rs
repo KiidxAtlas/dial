@@ -304,6 +304,10 @@ pub trait Ui {
     fn inference_discarded(&mut self, reason: &str) {
         self.notice(reason);
     }
+    /// [`Self::inference_discarded`] with the typed facts behind it.
+    fn inference_discarded_event(&mut self, event: &crate::agent::ui::ui_event::UiEvent) {
+        self.event(event);
+    }
     /// Messages the user typed while the turn ran. Polled between steps; the agent appends them as user
     /// messages before the next model request so the model can change course without waiting for the turn to end.
     fn take_steering(&mut self) -> Vec<String> {

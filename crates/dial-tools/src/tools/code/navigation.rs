@@ -407,6 +407,10 @@ pub(crate) fn tokens(text: &str) -> BTreeSet<String> {
 pub(crate) fn search_terms(text: &str) -> BTreeSet<String> {
     tokens(text).into_iter().map(|token| stem(&token)).collect()
 }
+/// Changes whenever a file's content may have changed, without reading it.
+pub(in crate::tools) fn file_identity(meta: &fs::Metadata) -> String {
+    format!("{:?}", cache::Identity::of(meta))
+}
 fn stem(word: &str) -> String {
     if !word.is_ascii() || word.len() <= 3 || word.bytes().any(|b| b.is_ascii_digit()) {
         return word.to_owned();
@@ -1399,7 +1403,7 @@ struct Found {
 }
 
 #[cfg(test)]
-fn find(ws: &Workspace, args: &Value) -> Result<String, String> {
+pub(in crate::tools) fn find(ws: &Workspace, args: &Value) -> Result<String, String> {
     find_result(ws, args).map(|found| found.text)
 }
 
@@ -1514,6 +1518,10 @@ fn find_result(ws: &Workspace, args: &Value) -> Result<Found, String> {
         chosen.len(),
         retrieved.coverage
     ));
+    if !retrieved.exact {
+        let room = MAX_OUTPUT.saturating_sub(out.len() + SOURCE_BYTES);
+        out.push_str(&indexed_declarations(ws, args, room.min(SYMBOL_BYTES)));
+    }
     let related = related_section(
         ws,
         args,
@@ -1620,6 +1628,9 @@ const SOURCE_SECTION: &str = "\nSource excerpts (fresh reads that count as read:
 const SOURCE_FILES: usize = 3;
 const SOURCE_FILES_WITH_SPARE: usize = SOURCE_FILES + 1;
 const SOURCE_BYTES: usize = 6 * 1024;
+/// Symbol-index rows added to a ranked search, and the bytes they may take.
+const MAX_SYMBOLS: usize = 6;
+const SYMBOL_BYTES: usize = 2048;
 const FIND_SOURCE_RESERVE: usize = 3 * 1024;
 const SOURCE_LINES: usize = 40;
 
@@ -1928,6 +1939,22 @@ fn source_paths_with_limit(
         })
         .take(limit)
         .collect()
+}
+/// Declarations the project symbol index knows for this query. Optional: without an index, or when
+/// it cannot answer, the lexical results stand alone.
+fn indexed_declarations(ws: &Workspace, args: &Value, max_bytes: usize) -> String {
+    let (Some(index), Some(query)) = (ws.symbols(), args["query"].as_str()) else {
+        return String::new();
+    };
+    let Ok(scope) = ws.resolve_read(args["path"].as_str().unwrap_or(".")) else {
+        return String::new();
+    };
+    let Ok(scope) = scope.strip_prefix(ws.root()) else {
+        return String::new();
+    };
+    index
+        .search(query, &scope.to_string_lossy(), MAX_SYMBOLS, max_bytes)
+        .unwrap_or_default()
 }
 /// `related` defaults to true in behavior mode and false in exact mode; an explicit value wins.
 fn related_enabled(args: &Value, exact: bool) -> Result<bool, String> {

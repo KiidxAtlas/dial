@@ -13,6 +13,7 @@ Comparisons reuse `compare.py`; Harbor trial diagnostics reuse `harbor_diagnosti
 values stay `null` in JSON and `unknown` in Markdown, never zero.
 """
 import argparse
+import csv
 import datetime
 import hashlib
 import json
@@ -46,6 +47,7 @@ PLACEHOLDER = "REPLACE_WITH_LOADED_MODEL_ID"
 HARBOR_MODEL = "anthropic/claude-sonnet-4-6"
 HARBOR_COMMAND = "harbor run --config {config}"
 ELF_AARCH64 = 0xB7
+TOKEN_METRICS = ("prompt_tokens", "cached_tokens", "output_tokens", "reasoning_tokens")
 
 
 class SuiteError(Exception):
@@ -189,6 +191,10 @@ def _int(value):
     return value if type(value) is int else None
 
 
+def _flag(value):
+    return int(value) if isinstance(value, bool) else None
+
+
 def report_configurations(payload):
     """Return [(name, model, provider, wall_ms, report)] from a direct or machine report."""
     report = payload.get("report", payload) if isinstance(payload, dict) else None
@@ -236,6 +242,15 @@ def summarize_cases(report):
         "elapsed_ms_median": statistics.median(elapsed) if elapsed and None not in elapsed else None,
         "tokens": _known_sum(tokens),
         "tokens_known_cases": sum(usage_known),
+        "tokens_known_total": sum(value for value in tokens if value is not None),
+        **{key: _known_sum([_int(m.get(key)) if known else None for m, known in zip(metrics, usage_known)])
+           for key in TOKEN_METRICS},
+        "observed_cost_usd": _known_sum([m.get("observed_cost_usd") if m.get("observed_cost_complete") is True
+                                         else None for m in metrics]),
+        "false_completions": _known_sum([_flag((case.get("evidence") or {}).get("false_completion"))
+                                         for case in cases]),
+        "tool_contract_errors": _known_sum([_int(m.get("tool_contract_errors")) for m in metrics]),
+        "compactions": _known_sum([_int(m.get("compactions")) for m in metrics]),
         "requests": _known_sum([_int(m.get("requests")) for m in metrics]),
         "tool_calls": _known_sum([_int(m.get("tool_calls")) for m in metrics]),
         "tool_errors": _known_sum([_int(m.get("tool_errors")) for m in metrics]),
@@ -299,6 +314,7 @@ def summarize_harbor_job(job_dir):
         "elapsed_ms_total": None if total("elapsed_sec") is None else round(total("elapsed_sec") * 1000),
         "elapsed_ms_median": None,
         "tokens": total_tokens, "tokens_known_cases": sum(row.get("tokens") is not None for row in rows),
+        "tokens_known_total": sum(row["tokens"] for row in rows if row.get("tokens") is not None),
         "prompt_tokens": total("input_tokens"),
         "output_tokens": total("output_tokens"),
         "observed_cost_usd": total_cost,
@@ -313,6 +329,51 @@ def summarize_harbor_job(job_dir):
         metrics["elapsed_ms_median"] = round(statistics.median(seconds) * 1000)
     return [{"name": "harbor", "model": HARBOR_MODEL, "provider": "anthropic", "suite": "harbor",
              "wall_time_ms": None, "execution_build": None, "metrics": metrics, "trials": rows}]
+
+
+def flatten_metrics(value, prefix=""):
+    """Nested case metrics -> {"stall.model_ms": 12}. A list becomes its length; report.json keeps the items."""
+    flat = {}
+    for key, item in value.items():
+        name = prefix + str(key)
+        if isinstance(item, dict):
+            flat.update(flatten_metrics(item, name + "."))
+        elif isinstance(item, list):
+            flat[name + ".count"] = len(item)
+        else:
+            flat[name] = item
+    return flat
+
+
+def case_rows(suite_name, payload):
+    """One flat row per case attempt with every recorded metric. An unreported value stays blank, never zero."""
+    rows = []
+    for name, model, provider, _, report in report_configurations(payload):
+        build = report.get("execution_build") or {}
+        for case in report.get("cases") or []:
+            attempt, separator, case_id = str(case.get("id")).partition(":")
+            repeated = bool(separator) and attempt.isdigit()
+            metrics = dict(case.get("metrics") or {})
+            if metrics.get("token_usage_observed") is not True:
+                metrics.update({key: None for key in TOKEN_METRICS if key in metrics})
+            rows.append({
+                "suite": suite_name, "configuration": name, "provider": provider, "model": model,
+                "dial_version": build.get("version"), "dial_revision": build.get("revision"),
+                "case": case_id if repeated else case.get("id"), "repetition": int(attempt) + 1 if repeated else None,
+                "passed": case.get("passed"), "checks_passed": case.get("checks_passed"),
+                "checks_total": case.get("checks_total"),
+                "false_completion": (case.get("evidence") or {}).get("false_completion"),
+                **flatten_metrics(metrics)})
+    return rows
+
+
+def write_metrics_csv(path, rows):
+    columns = list(dict.fromkeys(column for row in rows for column in row))
+    with open(path, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, columns, restval="")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({key: str(value).lower() if isinstance(value, bool) else value for key, value in row.items()})
 
 
 # ---------------------------------------------------------------- baseline
@@ -483,6 +544,27 @@ def _comparison_entries(suite):
     return comp.get("configurations") or [comp]
 
 
+def total_suites(suites):
+    """Totals over every measured case. A reused suite is the same run as its twin, so it counts once."""
+    counted = [suite for suite in suites if suite["status"] != "reused"]
+    metrics = [config.get("metrics") or {} for suite in counted for config in suite.get("configurations") or []]
+
+    def total(key):
+        return _known_sum([entry.get(key) for entry in metrics])
+
+    cases, scored, passed = total("cases"), total("outcome_checked_cases"), total("checked_successes")
+    return {
+        "cases": cases, "passed": passed,
+        "failed": None if None in (scored, passed) else scored - passed,
+        "unscored": None if None in (cases, scored) else cases - scored,
+        "elapsed_ms": total("elapsed_ms_total"), "tokens": total("tokens"),
+        "tokens_known_total": total("tokens_known_total"), "tokens_known_cases": total("tokens_known_cases"),
+        "requests": total("requests"),
+        "unmeasured_suites": [suite["name"] for suite in counted
+                              if suite["status"] in ("failed", "skipped") and not suite.get("configurations")],
+    }
+
+
 def merge_summary(context, suites):
     """Pure merge of run context and per-suite results into the summary.json payload."""
     models = sorted({config.get("model") for suite in suites for config in suite.get("configurations") or []
@@ -520,6 +602,7 @@ def merge_summary(context, suites):
         "budget": context.get("budget"),
         "notes": context.get("notes") or [],
         "suites": suites,
+        "totals": total_suites(suites),
         "outcome": {"failed_or_skipped": failed, "baseline_regressions": regressions,
                     "efficiency_regressions": efficiency_regressions,
                     "inconclusive_suites": inconclusive,
@@ -540,6 +623,35 @@ def _fmt(value, kind=None):
     if isinstance(value, bool):
         return "true" if value else "false"
     return str(value)
+
+
+def _duration(milliseconds):
+    if milliseconds < 60_000:
+        return f"{milliseconds / 1000:.1f}s"
+    minutes, seconds = divmod(round(milliseconds / 1000), 60)
+    hours, minutes = divmod(minutes, 60)
+    return (f"{hours}h " if hours else "") + f"{minutes}m {seconds}s"
+
+
+def render_totals(summary):
+    """The last line of the results: pass/fail, time, tokens and requests over all suites."""
+    totals = summary["totals"]
+    missing = f" · not measured: {', '.join(totals['unmeasured_suites'])}" if totals["unmeasured_suites"] else ""
+    if summary.get("dry_run") or not totals["cases"]:
+        return "Total: nothing measured" + (" (dry run)" if summary.get("dry_run") else missing)
+    score = f"{_fmt(totals['passed'])} passed, {_fmt(totals['failed'])} failed"
+    if totals["unscored"]:
+        score += f", {totals['unscored']} not scored"
+    if totals["tokens"] is not None:
+        tokens = f"{totals['tokens']:,} tokens"
+    elif totals["tokens_known_cases"]:
+        tokens = (f"at least {totals['tokens_known_total']:,} tokens "
+                  f"({totals['cases'] - totals['tokens_known_cases']} of {totals['cases']} cases incomplete)")
+    else:
+        tokens = "unknown tokens"
+    elapsed = "unknown time" if totals["elapsed_ms"] is None else _duration(totals["elapsed_ms"])
+    requests = "unknown" if totals["requests"] is None else f"{totals['requests']:,}"
+    return f"Total: {score} · {elapsed} · {tokens} · {requests} requests{missing}"
 
 
 def _vs_baseline(comparison):
@@ -628,6 +740,17 @@ def render_markdown(summary):
                 _fmt(metrics.get("elapsed_ms_total"), "ms"), _fmt(metrics.get("tokens")), _fmt(metrics.get("requests")),
                 _fmt(metrics.get("tool_calls")), _fmt(metrics.get("tool_errors")),
                 _vs_baseline(suite.get("baseline_comparison")).replace("|", "\\|")]) + " |")
+    details = [(suite["name"], config) for suite in summary["suites"] if suite["status"] != "reused"
+               for config in suite.get("configurations") or []]
+    if details:
+        lines += ["", "| Suite | Configuration | Median case time | Input tokens | Cached input | Output tokens | Reasoning tokens "
+                  "| Cost (USD) | False completions | Tool contract errors | Compactions |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+        for name, config in details:
+            metrics = config.get("metrics") or {}
+            lines.append("| " + " | ".join([name, _fmt(config.get("name")), _fmt(metrics.get("elapsed_ms_median"), "ms")]
+                                           + [_fmt(metrics.get(key)) for key in (*TOKEN_METRICS, "observed_cost_usd",
+                                              "false_completions", "tool_contract_errors", "compactions")]) + " |")
     invalid = [(s["name"], c["metrics"]["invalid_run"]) for s in summary["suites"]
                for c in s.get("configurations") or [] if (c.get("metrics") or {}).get("invalid_run")]
     if invalid:
@@ -642,7 +765,7 @@ def render_markdown(summary):
               + (f"; efficiency regressions: {', '.join(outcome.get('efficiency_regressions') or [])}" if outcome.get("efficiency_regressions") else "")
               + (f"; inconclusive: {', '.join(outcome.get('inconclusive_suites') or [])}" if outcome.get("inconclusive_suites") else "")
               + ("; missing required baseline" if outcome.get("missing_baseline") else ""),
-              "", summary["interpretation"], ""]
+              "", summary["interpretation"], "", render_totals(summary), ""]
     return "\n".join(lines)
 
 
@@ -678,7 +801,8 @@ def plan_suites(args, profile_path, headline_path):
     return plan
 
 
-def run_benchmark_suite(entry, out_dir, dry_run):
+def run_benchmark_suite(entry, out_dir, dry_run, score_required=True):
+    """`score_required=False` accepts any valid report: `dial benchmark` also exits 1 when no case passes."""
     suite_dir = out_dir / entry["name"]
     report = suite_dir / "report.json"
     command = [str(part) for part in entry["command"][:-1]] + [str(report)]
@@ -696,8 +820,11 @@ def run_benchmark_suite(entry, out_dir, dry_run):
     result["report"] = str(Path(entry["name"]) / "report.json")
     result["configurations"] = summarize_report(payload)
     invalid = any(config["metrics"]["invalid_run"] for config in result["configurations"])
-    result["status"] = "failed" if code or invalid else "completed"
-    if code:
+    below_floor = code == 1 and not score_required and not invalid \
+        and any(config["metrics"]["outcome_checked_cases"] for config in result["configurations"])
+    failed = bool(code) and not below_floor
+    result["status"] = "failed" if failed or invalid else "completed"
+    if failed:
         result["reason"] = f"dial benchmark exited {code}"
     elif invalid:
         result["reason"] = "invalid run"
@@ -903,32 +1030,35 @@ def parse_args(argv=None):
     return args
 
 
-def main(argv=None):
+def main(argv=None, target=None, prefix="suite-", dial_source=None, extra_notes=()):
+    """`bench.py` passes an already resolved `target`, its directory `prefix`, and `dial_source`: the
+    installed path that `--dial` is a private copy of."""
     args = parse_args(argv)
     timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    target = None
-    if args.target:
-        if args.profile:
-            print("bench-suite: --target generates its own shared profile; drop BENCH_PROFILE", file=sys.stderr)
-            return 2
+    if (target or args.target) and args.profile:
+        print("bench-suite: --target generates its own shared profile; drop BENCH_PROFILE", file=sys.stderr)
+        return 2
+    if args.target and not target:
         try:
             target = bench_targets.resolve(args.target, args.model, args.dial)
         except bench_targets.TargetError as error:
             print(f"benchmark-{args.target}: {error}", file=sys.stderr)
             return 2
-        if target["name"] == "local" and not os.environ.get("LM_STUDIO_BASE_URL"):
-            # Dial reads this override; pin it so the run uses the server that was just queried.
-            os.environ["LM_STUDIO_BASE_URL"] = target["server"] + "/v1"
+    if target and target.get("server") and not os.environ.get("LM_STUDIO_BASE_URL"):
+        # Dial reads this override; pin it so the run uses the server that was just queried.
+        os.environ["LM_STUDIO_BASE_URL"] = target["server"] + "/v1"
     out_root = Path(args.out_root or Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target") / "benchmarks")
     if not out_root.is_absolute():
         out_root = ROOT / out_root
-    out_dir = out_root / (f"suite-{timestamp}-{target['name']}" if target else f"suite-{timestamp}")
+    out_dir = out_root / (f"{prefix}{timestamp}-{target['name']}" if target else f"{prefix}{timestamp}")
     out_dir.mkdir(parents=True, exist_ok=False)
-    notes = bench_targets.target_notes(target) if target else []
+    notes = [*(bench_targets.target_notes(target) if target else []), *extra_notes]
     checkout = checkout_identity()
     binary = binary_identity(args.dial)
+    if dial_source:
+        binary["path"] = str(dial_source)
     if binary.get("revision") and checkout.get("commit") and not checkout["commit"].startswith(binary["revision"]):
-        notes.append(f"DIAL_BIN revision {binary['revision']} differs from the checkout HEAD {checkout['commit'][:12]}")
+        notes.append(f"Dial revision {binary['revision']} differs from the checkout HEAD {checkout['commit'][:12]}")
     if binary.get("error") and not args.dry_run:
         print(f"bench-suite: {args.dial or 'dial'}: {binary['error']}", file=sys.stderr)
         return 2
@@ -986,7 +1116,8 @@ def main(argv=None):
             payloads[entry["name"]] = payloads.get(entry["reuse"])
         else:
             print(f"bench-suite: {'planning' if args.dry_run else 'running'} {entry['name']}", file=sys.stderr)
-            result, payloads[entry["name"]] = run_benchmark_suite(entry, out_dir, args.dry_run)
+            result, payloads[entry["name"]] = run_benchmark_suite(
+                entry, out_dir, args.dry_run, score_required=not (target and target.get("any_score")))
         if payloads.get(entry["name"]) is not None:
             result["baseline_comparison"] = compare_suite(
                 baseline, entry["name"], payloads[entry["name"]], result["configurations"],
@@ -1027,12 +1158,16 @@ def main(argv=None):
         "notes": notes,
     }
     summary = merge_summary(context, results)
+    rows = [row for result in results if result["status"] != "reused" and payloads.get(result["name"])
+            for row in case_rows(result["name"], payloads[result["name"]])]
+    if rows:
+        write_metrics_csv(out_dir / "metrics.csv", rows)
     if args.dry_run:
         summary["outcome"]["ok"] = None
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     (out_dir / "summary.md").write_text(render_markdown(summary))
-    print(render_markdown(summary))
-    print(f"bench-suite: wrote {out_dir}/summary.json and summary.md", file=sys.stderr)
+    print(f"bench-suite: wrote summary.md, summary.json{' and metrics.csv' if rows else ''} to {out_dir}", file=sys.stderr)
+    print(render_markdown(summary), end="", flush=True)  # the totals stay the last line
     if args.dry_run:
         return 0
     return 0 if summary["outcome"]["ok"] else 1

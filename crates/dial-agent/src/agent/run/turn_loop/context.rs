@@ -243,6 +243,14 @@ impl Agent<'_> {
                 }
             }
         }
+        if !self.hermetic
+            && let Some(cache) = &self.codebase
+        {
+            // Picks up files changed outside Dial since the last message.
+            cache.sync_symbols(&self.workspace);
+            // The workspace can be rebuilt between turns, so ranked search is reattached here.
+            self.workspace = self.workspace.clone().with_symbols(cache);
+        }
         if self.config.codebase.ambient_context
             && let Some(saved) = self.codebase_context(
                 &crate::agent::window::prompt::truncate_chars(user_text, RECALL_QUERY_CHARS),

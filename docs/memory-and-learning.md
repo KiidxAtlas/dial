@@ -316,8 +316,12 @@ saved investigation findings watch the supported project sources. File additions
 branch identity, manifests, lockfiles and toolchain configuration invalidate saved assumptions.
 Checks are bounded (2048 supported files, 16 MiB, three seconds per snapshot); incomplete scopes are
 **unchecked**, never silently current. Old records without dependency provenance require rebuilding.
-Before the first edit to a path, outdated saved assumptions cause an investigation checkpoint: inspect
-current sources and dependencies before retrying. This is a review prompt, not a semantic proof.
+Before the first edit to a file each turn, Dial looks for saved claims that cite it, in every edit
+form; sources are scanned only when one does. If such a claim is outdated or contradicted and the file
+has not been read this turn, the edit is held once so the model can inspect current sources, and a
+retry in a later reply proceeds. If the file was already read, by any `read` form, the edit runs and
+the outdated claims are named as advice. A failed lookup never blocks an edit. This is a review prompt,
+not a semantic proof.
 
 `codebase_memory` action `invalidate` records a contradiction using `section_ids` for architecture
 or `topic` for a finding, plus `reason`. Contradicted prose is withheld until explicitly replaced;
@@ -399,7 +403,8 @@ skipped to preserve coding compute. No teacher call occurs by default.
 Local model assistance is off by default (`assistance.enabled = false`); with it off, the syntax
 guard, related-test selection and learned-experience recall are inactive regardless of their own
 switches. All controls are available in `/improve settings` under Local model assistance, and in
-`/settings` under Tools → Verification. Assign the coach role in `/roles`.
+`/settings` under Tools → Verification. Dial may still suggest related tests after a whole test run;
+`selective_verification = false` turns that off too. Assign the coach role in `/roles`.
 
 ```toml
 [assistance]

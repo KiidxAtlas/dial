@@ -13,7 +13,7 @@ import SSwitch from "./settings/SSwitch.vue";
 
 type Row = {
   path: string; label: string; section: string; help: string;
-  kind: "number" | "choice" | "toggle" | "switch" | "text" | "list" | "arguments";
+  kind: "number" | "choice" | "toggle" | "switch" | "text" | "block" | "list" | "arguments";
   options: string[]; optional: boolean; value: string | null;
   range: { min: number; max: number; step: number; integer: boolean } | null;
   unsupported: string | null; needs: string | null;
@@ -32,8 +32,10 @@ const errors = ref<Record<string, string>>({});
 const status = ref("");
 const opened = ref(new Set<string>());
 const argument = ref({ name: "", value: "" });
+/** The long-text row being edited. Only Save sends it. */
+const draft = ref<{ path: string; text: string } | null>(null);
 
-const EVERYDAY = ["Reasoning", "Length", "Sampling"];
+const EVERYDAY = ["Reasoning", "Length", "Sampling", "Instructions"];
 const EFFORTS = "capabilities.reasoning_efforts";
 const WORDS: Record<string, string> = {
   xhigh: "Extra high",
@@ -127,8 +129,8 @@ let unapplied = false;
 const same = (a: string | null, b: string | null) =>
   a === b || (a !== null && b !== null && a.trim() !== "" && Number(a) === Number(b));
 
-function save(path: string, text: string | null) {
-  const value = text?.trim() ? text.trim() : null;
+function save(path: string, text: string | null, exact = false) {
+  const value = text?.trim() ? (exact ? text : text.trim()) : null;
   const row = rows.value.find((r) => r.path === path);
   if (row && same(value, row.value)) return;
   if (row) row.value = value;
@@ -186,6 +188,37 @@ function saveNumber(row: Row, event: Event) {
   save(row.path, text);
 }
 
+async function edit(row: Row) {
+  draft.value = { path: row.path, text: row.value ?? "" };
+  delete errors.value[row.path];
+  await nextTick();
+  document.getElementById(rowId(row.path))?.querySelector("textarea")?.focus();
+}
+async function closeDraft(path: string) {
+  draft.value = null;
+  await nextTick();
+  document.getElementById(rowId(path))?.querySelector<HTMLElement>(".edit")?.focus();
+}
+/** Keeps the text open when the engine refuses it, so nothing typed is lost. */
+async function saveDraft(row: Row) {
+  const mine = draft.value;
+  if (!mine) return;
+  save(row.path, mine.text, true);
+  await queue;
+  if (!errors.value[row.path] && draft.value === mine) await closeDraft(row.path);
+}
+function resetRow(row: Row) {
+  if (draft.value?.path === row.path) draft.value = null;
+  save(row.path, null);
+}
+/** Escape leaves the text editor first, and never throws away changed text. */
+function escape() {
+  const row = rows.value.find((r) => r.path === draft.value?.path);
+  if (!row || !draft.value) emit("close");
+  else if (draft.value.text === (row.value ?? "")) void closeDraft(row.path);
+  else status.value = `Save or cancel your changes to ${row.label} first.`;
+}
+
 function addArgument(row: Row) {
   const { name, value } = argument.value;
   if (!name.trim() || !value.trim()) {
@@ -214,7 +247,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <dialog ref="dialog" class="model-settings" :aria-labelledby="uid" @click.stop @cancel.prevent="emit('close')" @keydown.esc.stop.prevent="emit('close')">
+  <dialog ref="dialog" class="model-settings" :aria-labelledby="uid" @click.stop @cancel.prevent="escape" @keydown.esc.stop.prevent="escape">
     <header>
       <div>
         <h2 :id="uid">{{ label }}</h2>
@@ -247,8 +280,8 @@ onMounted(async () => {
             v-for="row in group.rows" :id="rowId(row.path)" :key="row.path"
             :label="row.kind === 'arguments' ? 'Add a template argument' : row.label" :description="describe(row)" :modified="modified(row)"
             :reset-title="modified(row) ? `Reset ${row.label}` : undefined"
-            :stacked="row.kind === 'list' || row.kind === 'arguments'"
-            @reset="save(row.path, null)"
+            :stacked="row.kind === 'list' || row.kind === 'arguments' || draft?.path === row.path"
+            @reset="resetRow(row)"
           >
             <template #below-text>
               <button v-if="row.needs" class="s-link go" @click="goTo(row.needs)">Go to {{ nameOf(row.needs) }}</button>
@@ -274,6 +307,16 @@ onMounted(async () => {
                   </button>
                 </div>
               </div>
+              <template v-else-if="row.kind === 'block'">
+                <form v-if="draft?.path === row.path" class="long" @submit.prevent="saveDraft(row)">
+                  <textarea v-model="draft.text" class="s-input" :aria-label="row.label" :aria-invalid="!!errors[row.path]" rows="6" />
+                  <div class="actions">
+                    <button class="add" type="button" @click="closeDraft(row.path)">Cancel</button>
+                    <button class="add" type="submit">Save</button>
+                  </div>
+                </form>
+                <button v-else class="add edit" :aria-label="`Edit ${row.label}`" @click="edit(row)">{{ row.value === null ? "Add" : "Edit" }}</button>
+              </template>
               <form v-else-if="row.kind === 'arguments'" class="argument" @submit.prevent="addArgument(row)">
                 <input v-model="argument.name" class="s-input" aria-label="Argument name" placeholder="Name" spellcheck="false" />
                 <input v-model="argument.value" class="s-input" aria-label="Argument value" placeholder="Value" spellcheck="false" />
@@ -314,7 +357,10 @@ h3 { margin: 0 0 var(--space-sm); font-size: var(--text-sm); font-weight: 600; c
 .suggest button:hover { background: var(--hover); color: var(--text); }
 .argument { display: flex; gap: var(--space-sm); width: 100%; }
 .argument input { flex: 1; }
-.add { padding: 0 var(--space-md); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-size: var(--text-sm); }
+.long { width: 100%; }
+.long textarea { display: block; width: 100%; height: auto; padding: var(--space-sm); line-height: 1.5; resize: vertical; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-sm); margin-top: var(--space-sm); }
+.add { min-height: 28px; padding: 0 var(--space-md); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-size: var(--text-sm); }
 .add:hover { background: var(--hover); }
 .note { margin: 0; font-size: var(--text-sm); color: var(--text-muted); }
 .status { padding: var(--space-sm) var(--space-lg); border-top: 1px solid var(--border); }

@@ -237,14 +237,14 @@ defineExpose({ shareShell, openFind, paste, stop });
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+  box-shadow: var(--shadow-soft);
   z-index: 2;
 }
 .find-input {
   width: 170px;
   height: 24px;
   padding: 0 var(--space-xs-sm);
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);

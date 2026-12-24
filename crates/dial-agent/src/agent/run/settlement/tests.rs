@@ -36,7 +36,7 @@ fn present(
         duplicate.map(str::to_owned),
         (&ResultBudget::new(0, 0, 0), &[]),
         |_, _| limit,
-        |_, _| source.map(str::to_owned),
+        |_| source.map(str::to_owned),
     )
 }
 
@@ -167,50 +167,27 @@ fn result_messages_carry_read_snapshots_and_media_only_for_original_results() {
 }
 
 #[test]
-fn only_plain_single_file_prints_name_a_source_range() {
+fn only_arguments_that_keep_the_printed_text_allow_a_native_view() {
     let (_root, workspace) = fixture();
-    let file = workspace.root().join("src/a.rs");
-    for (command, expected) in [
-        ("cat src/a.rs", Some((1, None))),
-        ("head src/a.rs", Some((1, Some(10)))),
-        ("head -n 5 src/a.rs", Some((1, Some(5)))),
-        ("head -5 src/a.rs", Some((1, Some(5)))),
-        ("sed -n '3,9p' src/a.rs", Some((3, Some(9)))),
-        ("sed -n 3p src/a.rs", Some((3, Some(3)))),
-        ("sed -n '3,$p' src/a.rs", Some((3, None))),
-        ("sed -n '9,3p' src/a.rs", None),
-        ("sed -n '/x/p' src/a.rs", None),
-        ("sed '3,9p' src/a.rs", None),
-        ("cat -n src/a.rs", None),
-        ("cat src/a.rs src/b.rs", None),
-        ("cat src/a.rs | wc -l", None),
-        ("cat src/a.rs; rm src/a.rs", None),
-        ("cat -", None),
-        ("head -c 5 src/a.rs", None),
-        ("tail src/a.rs", None),
-    ] {
-        assert_eq!(
-            printed_range(&workspace, &call("bash", json!({"command":command}))),
-            expected.map(|(start, end)| (file.clone(), start, end)),
-            "{command}"
-        );
-    }
-    let with = |extra: Value| {
+    let with = |name: &str, extra: Value| {
         let mut arguments = json!({"command":"cat a.rs","cwd":"src"});
         arguments
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        printed_range(&workspace, &call("bash", arguments))
+        let call = call(name, arguments);
+        printing_command(&workspace, &call).map(|(command, base)| (command.to_owned(), base))
     };
-    assert_eq!(with(json!({"timeout":5})), Some((file, 1, None)));
+    let expected = Some(("cat a.rs".to_owned(), workspace.root().join("src")));
+    assert_eq!(with("bash", json!({"timeout":5})), expected);
+    assert_eq!(with("bg", json!({})), None);
     for extra in [
         json!({"check":true}),
         json!({"output":{"head":3}}),
         json!({"session":"s"}),
         json!({"expected_exit_codes":[0]}),
     ] {
-        assert_eq!(with(extra.clone()), None, "{extra}");
+        assert_eq!(with("bash", extra.clone()), None, "{extra}");
     }
 }
 
@@ -219,15 +196,9 @@ fn a_native_view_replaces_a_successful_result_but_follows_a_failed_one() {
     let (_root, workspace) = fixture();
     let request = call("bash", json!({"command":"cat a.rs"}));
     let mut passed = build_log();
-    let shown = present(
-        &workspace,
-        &request,
-        &mut passed,
-        None,
-        48_000,
-        Some("VIEW"),
-    );
-    assert_eq!(shown.body, "VIEW");
+    let mut shown = present(&workspace, &request, &mut passed, None, 1_000, Some("VIEW"));
+    shown.link_evidence();
+    assert_eq!(shown.body, "VIEW", "no link to text the view already holds");
     assert!(!shown.verbatim);
     assert!(shown.artifact.is_some(), "the command's own output is kept");
 

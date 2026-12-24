@@ -1675,6 +1675,7 @@ fn wait_ready(
                     llm::Control {
                         interrupt: Some(request_interrupt),
                         profile: None,
+                        framing: None,
                         on_event: &mut |_| true,
                     },
                 )

@@ -47,6 +47,7 @@ pub(crate) fn policy(
                 base_profile: config.active_model_profile(),
                 recovering_output: false,
                 hermetic: false,
+                model_sampling: config.follows_local_model_sampling(),
             },
         );
         let mut control = serde_json::json!({"adaptive_policy":{"selection":selection,"result":{"state":"preview only; configured baseline, no model request"}}});

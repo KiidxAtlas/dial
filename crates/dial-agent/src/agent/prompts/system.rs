@@ -35,6 +35,18 @@ pub(in crate::agent) const CODE_COMMENTS: &str = "
 pub(in crate::agent) const COMMENT_REVIEW: &str = "
 - In reviews, raise comment issues only for concrete risks.";
 
+/// Execution, tool, workflow and delivery rules for `assistance.local.simple`. The engineering and
+/// trust sections of the header still precede them.
+pub(crate) const SIMPLE_POLICY: &str = "
+
+# Working
+- Read before editing. Use `edit` for existing files and `write` for new files.
+- Look up only what you need, then act. Fix the cause, not the symptom.
+- Prefer `read`, `search` and `edit` over shell equivalents. Use `shell` for builds, tests and git.
+- After changing code, run the related tests. If something fails, find out why before retrying.
+- Answer questions and greetings directly, without tools.
+- Finish with a short answer: what changed, what you checked and anything left undone.";
+
 pub(crate) const TOOL_POLICY_PREFIX: &str = "
 
 # Tool policy
@@ -55,7 +67,7 @@ pub(crate) const CALL_CONTRACT_PRECEDENCE: &str = "
 pub(in crate::agent) const FOCUSED_WORK: &str = "- Understand the requirements and input structure first. Ground key contracts and state in current evidence; label inference. Identify fields from real records; sample only as needed.
 - Choose the best solution for the constraints, not the first that works: fix the root cause; make it correct, robust, maintainable and fast.
 - Take the shortest path there. Every call must advance the result, settle a decision or verify the work. Cut wasted work, not quality.
-- Finish the work and check the result before replying. Answer questions directly. If asked only for a plan, stop at the plan.";
+- Plan how to confirm the result and do it in the call that produces it; skip checks that can't change the answer. Answer questions directly. If asked only for a plan, stop at the plan.";
 pub(crate) const LEAN_WAITING: &str = "
 - Keep working on independent parts. When blocked, wait directly for what unblocks you; don't poll.";
 pub(crate) const LEAN_SIDE_REQUEST: &str =
@@ -72,7 +84,7 @@ pub(crate) const CHANGE_RULES: &str = "
 - Update callers, contracts and docs with the change.
 - Test settled changes, not after each edit: narrowest useful check first, broader for risks or gates. Reuse passes on unchanged inputs. Check invariants; disclose gaps.";
 pub(crate) const TESTING_DECISIONS: &str = "
-- Check independently derived expectations, not just structure: recompute saved values from the source. If plausible rules disagree, test a near miss that separates them. Exclude temp outputs.
+- Compare computed values with their source, not just structure. If plausible rules disagree, test a near miss. Exclude temp outputs.
 - Fixes: add a regression test for the original case and variants unless one exists.
 - Test in the intended runtime. Mocks and fallbacks don't prove live behavior.";
 pub(crate) const ARTIFACT_CHECK_RULE: &str = "add acceptance {name, command} to `write`";

@@ -40,7 +40,7 @@ const otherOptions = computed(() => prompt.value?.options.filter(option => !isPi
 </template>
 
 <style scoped>
-.voice-setup { flex: none; max-height: 150px; overflow: auto; padding: var(--space-sm) var(--space-sm-md); border: 1px solid var(--border-strong); border-radius: 10px; background: var(--raised); font-size: 12px; }
+.voice-setup { flex: none; max-height: 150px; overflow: auto; padding: var(--space-sm) var(--space-sm-md); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); font-size: 12px; }
 p { margin: 0 0 var(--space-xs); overflow-wrap: anywhere; }
 progress { margin-right: var(--space-sm); vertical-align: middle; accent-color: var(--accent); }
 .voice-setup-actions { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); }

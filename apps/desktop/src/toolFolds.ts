@@ -71,7 +71,7 @@ export function compactCommand(tool: ToolEntry): boolean {
 
 export function liveActivity(tool: ToolEntry): string {
   const waiting = tool.activity === 'jobs' && tool.label === 'Wait for';
-  const phase = waiting ? 'Waiting for' : tool.activity === 'other' ? `Using ${tool.label}` : phaseOf(tool);
+  const phase = waiting ? 'Waiting for' : tool.label === 'Tools' ? 'Finding tools' : tool.activity === 'other' ? `Using ${tool.label}` : phaseOf(tool);
   const subject = toolTarget(tool);
   // A running script can contain entire file bodies. Keep the command in its receipt.
   if ((tool.activity === 'run' || tool.activity === 'verify') && verboseCommand(subject)) return `${phase}…`;
@@ -370,7 +370,7 @@ function summaryParts(run: Pick<ToolRun, 'items'>): Part[] {
     if (k === 'other') {
       const counts = new Map<string, number>();
       for (const tool of list) {
-        const subject = SUBJECT[tool.activity] ?? `${tool.label} call`;
+        const subject = SUBJECT[tool.activity] ?? (tool.label === 'Tools' ? 'tool lookup' : `${tool.label} call`);
         counts.set(subject, (counts.get(subject) ?? 0) + 1);
       }
       return [...counts].map(([subject, n]) => ({ kind: k, text: plural(n, subject), calls: n }));

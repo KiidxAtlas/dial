@@ -19,6 +19,27 @@ pub(crate) fn with_default_agent<T>(overlay: &str, f: impl FnOnce(&mut Agent<'_>
         .entry("enabled")
         .or_insert(toml::Value::Boolean(false));
     overlay.entry("model").or_insert_with(|| "test".into());
+    // The fake endpoint is on loopback, so it counts as a local model. These fixtures exercise the
+    // guarded loop that hosted routes always get; tests of the unguarded local default set
+    // `assistance.local.guards = false`.
+    overlay
+        .entry("assistance")
+        .or_insert_with(|| toml::Value::Table(Default::default()))
+        .as_table_mut()
+        .unwrap()
+        .entry("local")
+        .or_insert_with(|| toml::Value::Table(Default::default()))
+        .as_table_mut()
+        .unwrap()
+        .entry("guards")
+        .or_insert(toml::Value::Boolean(true));
+    // Likewise these fixtures inspect the full offer and prompt; `public_tools/simple/tests.rs`
+    // covers the short local default.
+    overlay["assistance"]["local"]
+        .as_table_mut()
+        .unwrap()
+        .entry("simple")
+        .or_insert(toml::Value::Boolean(false));
     // Unscripted requests are fixture failures, not transport-retry experiments. Retry-owner
     // tests set their own explicit limits and retain those values.
     overlay
@@ -95,7 +116,7 @@ fn schema_bytes(agent: &Agent<'_>, names: &[String]) -> usize {
 
 /// System messages with the per-test project directory masked, so prompts built in different
 /// temporary projects compare equal.
-fn system_text(agent: &Agent<'_>) -> String {
+pub(in crate::agent) fn system_text(agent: &Agent<'_>) -> String {
     let root = agent.workspace.root().display().to_string();
     serde_json::to_string(&agent.system_messages())
         .unwrap()
@@ -1265,7 +1286,7 @@ fn local_escalation_steps_up_on_failing_rounds_and_is_remembered() {
 }
 
 /// `sampling = "model"` leaves a local server's own defaults in charge (no temperature is sent);
-/// A pinned temperature or local `sampling = "harness"` keeps Dial's temperature.
+/// local `sampling = "harness"` keeps Dial's temperature.
 #[test]
 fn local_sampling_defers_to_the_server_unless_pinned() {
     let local = "[endpoint]\nbase_url='http://127.0.0.1:9/v1'";
@@ -1277,9 +1298,10 @@ fn local_sampling_defers_to_the_server_unless_pinned() {
         })
     };
     assert_eq!(apply(local), (Some("local server defaults"), Some(false)));
+    // The global temperature is usually chosen for a hosted model.
     assert_eq!(
         apply(&format!("{local}\n[harness]\ntemperature=0.7")),
-        (None, None)
+        (Some("local server defaults"), Some(false))
     );
     assert_eq!(
         apply(&format!("{local}\n[assistance.local]\nsampling='harness'")),
@@ -1314,13 +1336,11 @@ fn local_sampling_sends_greedy_for_do_sample_false_unless_pinned() {
         profile.unwrap().apply_openai(&mut body);
         assert_eq!(body["temperature"], 0.0);
     });
-    with_agent(&format!("{overlay}\n[harness]\ntemperature=0.7"), |agent| {
+    let harness = "[harness]\ntemperature=0.7\n[assistance.local]\nsampling='harness'";
+    with_agent(&format!("{overlay}\n{harness}"), |agent| {
         let mut profile = None;
         assert_eq!(agent.apply_local_sampling(&mut profile), None);
-        assert!(
-            profile.is_none(),
-            "An explicit harness temperature must win"
-        );
+        assert!(profile.is_none(), "harness sampling must win");
     });
 }
 
@@ -1856,4 +1876,52 @@ fn tool_descriptions_are_plain_and_bounded() {
             }
         }
     });
+}
+
+#[test]
+fn a_model_profile_adds_system_instructions_after_the_launch_text() {
+    let profile = |model: &str| {
+        format!(
+            "[model_profiles.p]\nprovider='mlx'\nmodel='{model}'\nsystem_instructions='Only answer in rhymes.'"
+        )
+    };
+    let overlay = |model: &str| format!("provider='mlx'\nmodel='test'\n{}", profile(model));
+    with_agent(&overlay("test"), |agent| {
+        agent.parts.overrides.1 = Some("Cite sources.".into());
+        for _ in 0..2 {
+            agent.rebuild_system();
+            let text = system_text(agent);
+            assert_eq!(text.matches("Only answer in rhymes.").count(), 1);
+            assert!(text.find("Cite sources.") < text.find("Only answer in rhymes."));
+        }
+    });
+    with_agent(&overlay("other"), |agent| {
+        assert!(!system_text(agent).contains("Only answer in rhymes."));
+    });
+}
+
+#[test]
+fn launch_text_for_local_models_applies_only_on_the_lean_profile() {
+    let text = |overlay: &str| {
+        with_agent(overlay, |agent| {
+            agent
+                .set_launch(crate::agent::modes::Launch {
+                    append_system_prompt: Some("FULL GUIDE".into()),
+                    append_system_prompt_local: Some("SHORT GUIDE".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+            system_text(agent)
+        })
+    };
+    let local = "[endpoint]\nbase_url='http://127.0.0.1:9/v1'";
+    let lean = text(&format!("{local}\n[assistance]\nlean_local=true"));
+    assert!(lean.contains("SHORT GUIDE") && !lean.contains("FULL GUIDE"));
+    for overlay in [
+        format!("{local}\n[assistance]\nlean_local=false"),
+        "[endpoint]\nbase_url='https://api.example.com/v1'".into(),
+    ] {
+        let full = text(&overlay);
+        assert!(full.contains("FULL GUIDE") && !full.contains("SHORT GUIDE"));
+    }
 }

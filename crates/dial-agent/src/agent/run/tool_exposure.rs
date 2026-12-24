@@ -183,6 +183,9 @@ impl<'a> Agent<'a> {
         "todo",
     ];
 
+    /// First-request offer under `assistance.local.simple`; the rest is loadable.
+    const SIMPLE_TOOLS: [&str; 6] = ["tool_search", "read", "edit", "write", "grep", "bash"];
+
     /// Tools kept when `lean_tools` narrows the offer after a context overflow and `tool_search`
     /// remains available to restore anything else on demand.
     fn keep_on_overflow(name: &str) -> bool {
@@ -222,6 +225,21 @@ impl<'a> Agent<'a> {
             LeanLocal::On => true,
             LeanLocal::Auto => self.context_window() <= LEAN_AUTO_MAX_WINDOW,
         }
+    }
+
+    /// Short prompt and simple tools (`assistance.local.simple`): lean local routes with the default
+    /// tool list, while `tools` can still bring back everything the short offer leaves out.
+    pub(in crate::agent) fn simple_local(&self) -> bool {
+        self.auth_config.assistance.local.simple
+            && self.lean_local()
+            && self.stable_tool_offer()
+            && !self.config.assistance.coding_core
+            && self.tool_eligible("tool_search")
+            && self.catalog().iter().any(|name| name == "tool_search")
+    }
+
+    pub(in crate::agent) fn is_foreign_tool(&self, name: &str) -> bool {
+        foreign_tool(name, self.config, &self.ext)
     }
 
     /// Whether the selected provider serves one request at a time: `task.provider_concurrency` is unset
@@ -1323,6 +1341,8 @@ impl Agent<'_> {
         let coding = self.config.assistance.coding_core && discovery;
         let candidates: &[&str] = if coding {
             Self::CODING_TOOLS
+        } else if self.simple_local() {
+            &Self::SIMPLE_TOOLS
         } else if discovery && self.lean_local() {
             &Self::LEAN_TOOLS
         } else {

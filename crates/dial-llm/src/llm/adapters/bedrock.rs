@@ -965,6 +965,7 @@ pub(in crate::llm) fn exchange(route: &Route<'_>, call: Exchange<'_, '_>) -> Res
             interrupt,
         },
         profile,
+        framing: _,
         on_text,
         on_event,
     } = call;

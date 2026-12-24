@@ -601,6 +601,13 @@ impl Ui for StateUi<'_> {
         self.discard_inference();
         self.inner.inference_discarded(reason);
     }
+    fn inference_discarded_event(&mut self, event: &crate::agent::ui::ui_event::UiEvent) {
+        if let Some(body) = self.inference.as_ref().or(self.timing_body.as_ref()) {
+            body.milestone(Milestone::Discarded);
+        }
+        self.discard_inference();
+        self.inner.inference_discarded_event(event);
+    }
     fn interactive_input(&self) -> bool {
         self.inner.interactive_input()
     }

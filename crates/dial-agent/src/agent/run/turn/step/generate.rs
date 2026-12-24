@@ -146,6 +146,19 @@ impl Agent<'_> {
                     selection.reasoning_source = source.into();
                 }
             }
+            // A thinking level the user set just ran in circles: lower it for this retry only.
+            if local_control.is_some()
+                && !repairing
+                && turn.review_restart_evidence.is_some()
+                && carried(&request.messages)
+                && Self::thinking_pinned(backend.model_profile())
+                && let Some(profile) = profile.as_mut()
+                && profile.lower_for_loop_retry()
+            {
+                selection.reasoning_effort = profile.reasoning_effort;
+                selection.reasoning_source =
+                    "lowered for a retry after reasoning interruption".into();
+            }
             // Applied last: external thinking keeps provider reasoning off whatever else chose an effort.
             if self.external_thinking_instruction().is_some()
                 && let Some(profile) = profile.as_mut()
@@ -363,7 +376,10 @@ impl Agent<'_> {
         let review_base = self.session_review.clone();
         let review_session = self.session.id().to_owned();
         const MAX_REVIEW_RESTARTS: u8 = 3;
-        let review_restart_eligible = !repairing
+        let guards = self.guards_active();
+        backend.set_local_loop_guards(guards);
+        let review_restart_eligible = guards
+            && !repairing
             && turn.review_restarts < MAX_REVIEW_RESTARTS
             && !self.preserved_thinking_route()
             && backend.allows_inference_restart();
@@ -380,17 +396,15 @@ impl Agent<'_> {
             turn.review_stalled_round,
             can_take_action,
         );
-        // A local retry of an actual interruption gets one shorter reasoning window.
-        // The follow-up itself stays exempt, as do ordinary tool-round review notes.
+        // Each local retry of an actual interruption gets a shorter reasoning window. After
+        // MAX_REVIEW_RESTARTS the last attempt runs unwatched, so a slow model can still finish.
+        // Ordinary tool-round review notes stay exempt.
         if review_restart_eligible
             && carried_review
             && can_take_action
             && !turn.final_step
             && backend.allows_local_recovery_advisor()
-            && turn
-                .review_restart_evidence
-                .as_ref()
-                .is_some_and(|(nudge, _, _)| !matches!(nudge, ReasoningNudge::ReviewRetry))
+            && turn.review_restart_evidence.is_some()
         {
             review.watch_review_retry();
         }
@@ -400,6 +414,17 @@ impl Agent<'_> {
         {
             review.capture_advisor_trace();
         }
+        turn.loops.site = (!self.hermetic).then(|| crate::agent::behavior::loop_stop::Site {
+            dir: self.config.state_dir.join("loops"),
+            session: self.session.id().to_owned(),
+            step,
+        });
+        let experimental = self.effective_config().experimental;
+        backend.set_hesitation_pivots(
+            experimental
+                .hesitation_loop_guard
+                .then_some(usize::from(experimental.hesitation_loop_pivots)),
+        );
         let review_started = Instant::now();
         let mut result = if self.hermetic {
             crate::learn::compute::background_call(self.config, backend, |backend, cancel| {
@@ -486,6 +511,7 @@ impl Agent<'_> {
                         stream as &mut dyn crate::agent::run::streaming_dispatch::ToolStream
                     }),
                     wrap_up: Some(wrap_up_thinking),
+                    loops: Some(&mut turn.loops),
                 },
             )
         };
@@ -511,6 +537,11 @@ impl Agent<'_> {
         if result.is_ok() && carried_review {
             self.session_review.delivered();
             turn.review_restart_evidence = None;
+        }
+        // Local models can loop at several steps of one turn: count restarts in a row, so later
+        // steps stay watched. The turn's step limit still bounds the total.
+        if result.is_ok() && backend.allows_local_recovery_advisor() {
+            turn.review_restarts = 0;
         }
         self.publish_session_review(ui);
         self.save_session_review(ui);
@@ -598,6 +629,7 @@ impl Agent<'_> {
                             stream: None,
                             review: None,
                             wrap_up: None,
+                            loops: None,
                         },
                     )
                 });

@@ -123,6 +123,15 @@ impl crate::tools::exec::shell::Adopter for BackgroundAdopter<'_> {
             crate::tools::exec::background::AdoptedJob::Shell(Box::new(job)),
         )
     }
+    fn queue(
+        &self,
+        job: crate::tools::exec::background::QueuedShell,
+    ) -> Option<Result<String, String>> {
+        Some(adopt_into(
+            self.0,
+            crate::tools::exec::background::AdoptedJob::Queued(Box::new(job)),
+        ))
+    }
 }
 
 /// Hands a foreground job to the managed `bg` owner, which keeps it running after its controller

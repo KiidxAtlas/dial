@@ -81,3 +81,24 @@ test(`${browserName}: tools are picked by name`, async t => {
   await dialog.getByText('Tool allow-list saved.').waitFor();
   assert.equal(await dialog.getByRole('button', { name: 'Remove grep' }).count(), 1);
 });
+
+test(`${browserName}: added instructions keep their lines and are never lost to Escape`, async t => {
+  const { page, dialog } = await open(t, 'mlx', { width: 380, height: 760 });
+  await dialog.getByRole('button', { name: 'Edit Added instructions' }).click();
+  const box = dialog.getByRole('textbox', { name: 'Added instructions' });
+  assert.equal(await box.evaluate(el => el === document.activeElement), true);
+  await box.fill('First line\n  second line\n');
+  await page.keyboard.press('Escape');
+  await dialog.getByText('Save or cancel your changes to Added instructions first.').waitFor();
+  assert.equal(await box.inputValue(), 'First line\n  second line\n');
+  if (shots) await page.screenshot({ path: `${shots}/instructions-380.png` });
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await box.waitFor({ state: 'detached' });
+  const edit = dialog.getByRole('button', { name: 'Edit Added instructions' });
+  assert.equal(await edit.evaluate(el => el === document.activeElement), true);
+  await edit.click();
+  assert.equal(await box.inputValue(), 'First line\n  second line\n');
+  await page.keyboard.press('Escape');
+  await box.waitFor({ state: 'detached' });
+  assert.equal(await dialog.isVisible(), true);
+});

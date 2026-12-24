@@ -4,8 +4,9 @@
 //! A command that is nothing but the duplicate (optionally trimmed by `head`/`tail`) gets a hint
 //! naming that tool; a compound command whose every segment is a lookup that `read`/`grep`/`glob`
 //! covers gets one line suggesting parallel calls instead. Mixed batches pass untouched. `block`
-//! mode refuses any command with a matching segment instead. [`ci_poll_hint`] separately steers
-//! repeated `gh run` status checks toward one blocking wait.
+//! mode refuses any command with a matching segment instead. When every part of a lookup
+//! translates, [`direct_calls_hint`] replaces either line with the exact calls to send.
+//! [`ci_poll_hint`] separately steers repeated `gh run` status checks toward one blocking wait.
 //!
 //! Rules are written as JavaScript `RegExp` patterns. Dial uses `fancy-regex` (lookaround
 //! support, backtracking like JS). Rule patterns are JS syntax, so [`translate_pattern`]
@@ -15,6 +16,9 @@ use crate::config::tools::bash_interceptor::BashInterceptorConfig;
 use crate::config::tools::bash_interceptor::InterceptMode;
 use crate::config::tools::bash_interceptor::Rule;
 use crate::config::tools::bash_interceptor::default_rules;
+
+mod direct_calls;
+pub(crate) use direct_calls::{Printed, Source, Span, printed};
 
 use std::sync::LazyLock;
 
@@ -146,6 +150,21 @@ pub fn check_in_with_loadable(
         }
     }
     None
+}
+
+/// The exact `read`/`search` calls that replace a lookup command, for the built-in rules in hint
+/// mode. Unlike [`check_in`], it sees through stages that only shorten the display (`| head`,
+/// `| cut -c`). `None` when any part has no faithful equivalent; see [`direct_calls`].
+pub(super) fn direct_calls_hint(
+    config: &BashInterceptorConfig,
+    offered: &[&str],
+    command: &str,
+    locate: direct_calls::Locate<'_>,
+) -> Option<String> {
+    if !config.enabled || config.mode != InterceptMode::Hint || config.patterns.is_some() {
+        return None;
+    }
+    direct_calls::hint(offered, command, locate)
 }
 
 /// The hint for a batch of lookups; `read` takes several paths and parallel calls cover the rest.

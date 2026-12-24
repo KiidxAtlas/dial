@@ -423,6 +423,14 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         "Copy the project's source files before a turn's first shell command that may change files, so /undo and /undo files also restore files bash changed, created or deleted. Ignored files, dependency and build directories, credential-like files and effects outside the project are not covered. Projects over 20,000 source files or 512 MiB are not copied. Copies are instant on copy-on-write filesystems (APFS, Btrfs, XFS reflink) and full copies elsewhere.",
         Kind::Bool,
     ),
+    field!(
+        shell.build_slots,
+        TO,
+        "Shell",
+        "Concurrent builds",
+        "Heavy builds (cargo, make, cmake, go, gradle, npm run build and similar) that may run at once across every Dial session on this machine. Others queue and start by themselves; a build queued for 10 minutes starts anyway. Zero picks a limit from the CPU cores and memory.",
+        numeric!(Int, 0..=64, step = 1),
+    ),
 ];
 
 pub(super) static INTEGRATIONS: &[SettingDef] = &[

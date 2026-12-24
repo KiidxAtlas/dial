@@ -21,7 +21,7 @@ type Key = (Option<PathBuf>, String);
 /// A file's observed state: missing, present with this SHA-256, or not restorable (oversized,
 /// not a regular file, unreadable).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum State {
+pub(super) enum State {
     Absent,
     Present([u8; 32]),
     Unavailable,
@@ -71,7 +71,7 @@ fn remove_blob(revision: Option<Revision>) {
     }
 }
 
-fn state_of(path: &Path) -> (State, Option<Vec<u8>>) {
+pub(super) fn state_of(path: &Path) -> (State, Option<Vec<u8>>) {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() && meta.len() <= MAX_FILE_BYTES => match fs::read(path) {
             Ok(bytes) if bytes.len() as u64 <= MAX_FILE_BYTES => {
@@ -129,6 +129,8 @@ impl Checkpoints {
         if slot.open.is_some() {
             return;
         }
+        inner.claims.open(resolved);
+        inner.claims.publish(&self.dir);
         let (before, bytes) = state_of(resolved);
         let mode = observed_mode(resolved, before);
         if slot.first.is_none() {
@@ -159,21 +161,28 @@ impl Checkpoints {
 
     fn settle_locked(&self, inner: &mut Inner) {
         let root = self.root.clone();
+        let mut settled = false;
         for ((added, rel), slot) in inner.journal.paths.iter_mut() {
             let Some(mut open) = slot.open.take() else {
                 continue;
             };
             let path = added.as_ref().unwrap_or(&root).join(rel);
             let (after, _) = state_of(&path);
+            settled = true;
             if after == open.before && after != State::Unavailable {
+                inner.claims.withdraw(&path);
                 remove_blob(Some(open));
                 continue;
             }
+            inner.claims.wrote(&path, after);
             open.after = Some(after);
             slot.mode = observed_mode(&path, after);
             remove_blob(slot.settled.replace(open));
         }
         inner.journal.paths.retain(|_, slot| slot.settled.is_some());
+        if settled {
+            inner.claims.publish(&self.dir);
+        }
     }
 
     /// Persist only states observed by edit settlement, never sample the working tree on review.

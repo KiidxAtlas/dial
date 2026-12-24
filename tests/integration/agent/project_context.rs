@@ -122,12 +122,8 @@ fn architecture_is_built_after_the_task_and_reused_without_extra_generations() {
 }
 
 #[test]
-fn stale_assumptions_block_blind_edit_retries_until_current_source_is_read() {
+fn outdated_notes_hold_an_unread_write_once_until_the_file_is_read() {
     let server = serve(vec![
-        Reply::Call(
-            "write",
-            json!({"path":"main.rs","content":"fn main() { println!(\"changed\"); }\n"}),
-        ),
         Reply::Call(
             "write",
             json!({"path":"main.rs","content":"fn main() { println!(\"changed\"); }\n"}),
@@ -137,7 +133,7 @@ fn stale_assumptions_block_blind_edit_retries_until_current_source_is_read() {
             "write",
             json!({"path":"main.rs","content":"fn main() { println!(\"changed\"); }\n"}),
         ),
-        Reply::Text("Updated after checking current evidence."),
+        Reply::Text("Updated."),
     ]);
     let mut e = env(&server.url, "auto");
     e.config.verification.enabled = false;
@@ -155,19 +151,19 @@ fn stale_assumptions_block_blind_edit_retries_until_current_source_is_read() {
     a.turn("Change main output", &mut Recorder::default())
         .unwrap();
     let requests = server.requests.lock();
+    assert_eq!(requests.len(), 4);
     assert!(
         requests[1]["messages"]
             .to_string()
-            .contains("Before editing main.rs")
+            .contains("Not applied: saved notes about these files are outdated")
     );
-    assert!(
-        requests[2]["messages"]
+    // The identical write is applied after one read; it is not held a second time.
+    assert_eq!(
+        requests[3]["messages"]
             .to_string()
-            .contains("Read current main.rs before retrying")
-    );
-    assert!(
-        requests[3]["messages"].to_string().contains("fn main() {}"),
-        "blocked retries must not have changed the file before read"
+            .matches("Not applied: saved notes")
+            .count(),
+        1
     );
     assert!(
         std::fs::read_to_string(e.project.path().join("main.rs"))

@@ -103,6 +103,84 @@ fn factored_group_preserves_owner_types_and_closed_branches_on_the_wire() {
     }
 }
 
+/// xAI answers HTTP 400 for the whole request when any property schema is `false`.
+#[test]
+fn hosted_requests_carry_no_false_property_schemas_and_still_accept_each_launch_form() {
+    fn forbidden(value: &Value, path: &str, found: &mut Vec<String>) {
+        match value {
+            Value::Object(object) => {
+                for (key, value) in object {
+                    let path = format!("{path}/{key}");
+                    if key == "properties"
+                        && let Some(properties) = value.as_object()
+                    {
+                        found.extend(
+                            properties
+                                .iter()
+                                .filter(|(_, schema)| schema.is_boolean())
+                                .map(|(name, _)| format!("{path}/{name}")),
+                        );
+                    }
+                    forbidden(value, &path, found);
+                }
+            }
+            Value::Array(items) => {
+                for (index, value) in items.iter().enumerate() {
+                    forbidden(value, &format!("{path}/{index}"), found);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let config = crate::config::types::Config::default();
+    let mut tools: Vec<_> = crate::tools::exec::background::tools(&config)
+        .iter()
+        .map(|tool| tool.schema())
+        .collect();
+    tools.push(crate::agent::workers::subagents::schema(&config));
+    project(&mut tools);
+    let mut authored = Vec::new();
+    forbidden(&json!(tools), "", &mut authored);
+    assert!(!authored.is_empty(), "the offers must exercise the rewrite");
+
+    let chat = crate::llm::Chat {
+        messages: vec![json!({"role":"user","content":"x"})],
+        tools,
+        temperature: 0.0,
+        max_tokens: 16,
+        seed: None,
+    };
+    let body = crate::llm::responses::request("grok-4", &chat, None).unwrap();
+    let mut sent = Vec::new();
+    forbidden(&body["tools"], "", &mut sent);
+    assert_eq!(sent, Vec::<String>::new());
+
+    let offered = body["tools"][0]["tools"].as_array().unwrap();
+    for (name, arguments) in [
+        (
+            "jobs",
+            json!({"action":"start","command":"echo test","cwd":"."}),
+        ),
+        (
+            "jobs",
+            json!({"action":"start","name":"probe","call":{"name":"read","arguments":{}}}),
+        ),
+        (
+            "agent",
+            json!({"action":"start","role":"scout","task":"a","scope":"b","deliverable":"c"}),
+        ),
+        (
+            "agent",
+            json!({"action":"start","tasks":[{"role":"scout","task":"a"}]}),
+        ),
+    ] {
+        let tool = offered.iter().find(|tool| tool["name"] == name).unwrap();
+        crate::runtime::schema::validate(&tool["parameters"], &arguments)
+            .unwrap_or_else(|error| panic!("{name} {arguments}: {error}"));
+    }
+}
+
 #[test]
 fn grouped_projection_cannot_gain_an_owner_or_weaken_its_schema_through_a_hook() {
     let offer = crate::tools::schemas(&["glob"], Default::default()).unwrap();
@@ -259,4 +337,166 @@ fn removing_the_notebook_text_shape_withholds_notes_write_from_every_spelling() 
                 .is_err()
         );
     }
+}
+
+fn schema_keywords(schema: &Value, found: &mut std::collections::BTreeSet<String>) {
+    let Some(schema) = schema.as_object() else {
+        return;
+    };
+    for (keyword, value) in schema {
+        found.insert(keyword.clone());
+        match (keyword.as_str(), value) {
+            ("enum" | "const" | "default" | "required", _) => {}
+            ("properties" | "patternProperties" | "$defs", Value::Object(schemas)) => {
+                for schema in schemas.values() {
+                    schema_keywords(schema, found);
+                }
+            }
+            (_, Value::Array(schemas)) => {
+                for schema in schemas {
+                    schema_keywords(schema, found);
+                }
+            }
+            (_, schema) => schema_keywords(schema, found),
+        }
+    }
+}
+
+fn built_in_offer(agent: &mut crate::agent::Agent<'_>) -> crate::llm::Chat {
+    let names = agent.public_catalog_candidates();
+    let tools = agent.public_tool_schemas(&names).unwrap();
+    assert!(
+        tools.len() > 10,
+        "the check must cover the built-in catalog"
+    );
+    crate::llm::Chat {
+        messages: vec![json!({"role":"user","content":"x"})],
+        tools,
+        temperature: 0.0,
+        max_tokens: 16,
+        seed: None,
+    }
+}
+
+/// The keywords built-in definitions send to hosted providers. This is the reviewed baseline, not
+/// proof that every provider takes them: one that refuses costs a retry with simpler schemas.
+/// Before adding a keyword, check the providers' documented subsets or drop it from the hosted copy
+/// (`project_remote_parameters`).
+#[test]
+fn hosted_built_in_schemas_add_no_unreviewed_keywords() {
+    const REVIEWED: &[&str] = &[
+        "additionalProperties",
+        "anyOf",
+        "const",
+        "default",
+        "description",
+        "enum",
+        "exclusiveMinimum",
+        "if",
+        "items",
+        "maxItems",
+        "maxLength",
+        "maxProperties",
+        "maximum",
+        "minItems",
+        "minLength",
+        "minProperties",
+        "minimum",
+        "not",
+        "oneOf",
+        "pattern",
+        "properties",
+        "required",
+        "then",
+        "type",
+        "uniqueItems",
+    ];
+    use crate::agent::run::tool_exposure::default_offer_tests::{with_agent, with_default_agent};
+    let check = |agent: &mut crate::agent::Agent<'_>| {
+        let body = crate::llm::responses::request("grok-4", &built_in_offer(agent), None).unwrap();
+        let mut found = std::collections::BTreeSet::new();
+        for tool in body["tools"].as_array().unwrap() {
+            for tool in tool["tools"].as_array().unwrap_or(&vec![tool.clone()]) {
+                schema_keywords(&tool["parameters"], &mut found);
+            }
+        }
+        found.retain(|keyword| !REVIEWED.contains(&keyword.as_str()));
+        assert!(found.is_empty(), "unreviewed schema keywords: {found:?}");
+    };
+    with_default_agent("", check);
+    with_agent("", check);
+}
+
+/// After a refusal the whole built-in catalog is resent with basic keywords only, and no tool or
+/// argument name is lost.
+#[test]
+fn a_schema_refusal_resends_every_built_in_tool_in_basic_form() {
+    use crate::llm::fake;
+    fn argument_names(parameters: &Value) -> std::collections::BTreeSet<String> {
+        let mut names: std::collections::BTreeSet<_> = parameters["properties"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, schema)| **schema != json!(false))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for keyword in ["oneOf", "anyOf", "allOf"] {
+            for branch in parameters[keyword].as_array().into_iter().flatten() {
+                names.extend(argument_names(branch));
+            }
+        }
+        names
+    }
+    crate::agent::run::tool_exposure::default_offer_tests::with_default_agent("", |agent| {
+        let chat = built_in_offer(agent);
+        let server = fake::serve(vec![
+            fake::json(
+                400,
+                &json!({"error":{"message":"property schema is not supported"}}),
+            ),
+            fake::json(
+                200,
+                &json!({"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}),
+            ),
+        ]);
+        let mut backend = crate::llm::provider::Backend::new(
+            crate::llm::provider::ProviderKind::Endpoint {
+                base_url: format!("{}/v1", server.url),
+                model: "test".into(),
+                api_key: None,
+            },
+            std::path::PathBuf::new(),
+            5,
+        );
+        assert_eq!(backend.chat(None, &chat, 5, None).unwrap().text, "ok");
+        let sent = fake::body(&server.requests()[1]);
+        let sent = sent["tools"].as_array().unwrap();
+        assert_eq!(sent.len(), chat.tools.len());
+        let mut found = std::collections::BTreeSet::new();
+        for (sent, authored) in sent.iter().zip(&chat.tools) {
+            let (sent, authored) = (&sent["function"], &authored["function"]);
+            assert_eq!(sent["name"], authored["name"]);
+            assert_eq!(
+                argument_names(&sent["parameters"]),
+                argument_names(&authored["parameters"]),
+                "{}",
+                sent["name"]
+            );
+            schema_keywords(&sent["parameters"], &mut found);
+        }
+        for keyword in &found {
+            assert!(
+                [
+                    "description",
+                    "enum",
+                    "items",
+                    "properties",
+                    "required",
+                    "type"
+                ]
+                .contains(&keyword.as_str()),
+                "{keyword}"
+            );
+        }
+    });
 }

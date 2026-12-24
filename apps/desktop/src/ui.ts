@@ -37,6 +37,7 @@ export function parseLayout(raw: string | null): Layout {
 
 const preference = devicePreference('dial.layout', parseLayout);
 const layout = preference.read();
+const sortPreference = devicePreference<import('./modelPicker').PickerSort>('dial.modelPickerSort', raw => raw === '"newest"' ? 'newest' : 'grouped');
 
 /** Settings pages with a Desktop entry point; `""` opens the usual first one. */
 export type SettingsTab =
@@ -106,7 +107,7 @@ export const ui = reactive({
   /** The composer's model picker. */
   modelPickerOpen: false,
   modelPickerFilter: 'all' as import('./modelPicker').PickerFilter,
-  modelPickerSort: 'grouped' as import('./modelPicker').PickerSort,
+  modelPickerSort: sortPreference.read(),
   /** The settings page replaces the conversation while open. */
   settingsOpen: false,
   /** The requested settings page, or `""` for the usual first tab. */
@@ -147,6 +148,7 @@ export function currentLayout(): Layout {
   return { sidebarOpen: ui.sidebarOpen, inspectorOpen: ui.inspectorOpen || ui.inspectorParked, inspectorTab: ui.inspectorTab, dockedPanel: ui.dockedPanel };
 }
 watch(currentLayout, preference.write);
+watch(() => ui.modelPickerSort, sortPreference.write);
 
 export type MenuItem =
   | ({

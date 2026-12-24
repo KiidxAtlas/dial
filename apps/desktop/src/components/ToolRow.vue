@@ -183,7 +183,7 @@ const result = computed(() => {
 .run-spin {
   width: 10px;
   height: 10px;
-  color: var(--accent);
+  color: var(--success);
 }
 .dot {
   width: 5px;

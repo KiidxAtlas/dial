@@ -159,7 +159,7 @@ function menu(event: MouseEvent, t: Summary) {
   place-items: center;
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-faint);
 }
 .add:hover {

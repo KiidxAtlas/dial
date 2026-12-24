@@ -805,8 +805,8 @@ function showFrom(index: number) {
   requestedStart.value = Math.max(0, lo - 1 - HISTORY_BATCH);
 }
 
-// A restart can return to the reader's place. An explicit session selection still opens
-// at the end. Tie the row to its request fingerprint, not just a potentially reused index.
+// Opening a chat returns to the place it was left at, unless it was left at the end. Tie the row
+// to its request fingerprint, not just a potentially reused index.
 type ReadingPosition = ScrollAnchor & { request: string; kind: string };
 const readingPref = 'reading.v1';
 let readingTimer: number | undefined;
@@ -833,20 +833,20 @@ function scheduleReadingPosition() {
   if (savedReading || !pinned.value) readingTimer = window.setTimeout(rememberReading, 250);
 }
 onMounted(() => window.addEventListener('pagehide', rememberReading));
+// Leaving soon after a scroll must not lose the place. Synchronous, so it is saved while this chat
+// is still the one drawn, never under the chat being opened.
+watch(() => ui.opening, opening => { if (opening) rememberReading(); }, { flush: 'sync' });
 onBeforeUnmount(() => {
   window.removeEventListener('pagehide', rememberReading);
   clearTimeout(readingTimer);
 });
-let startup = true;
-watch([positionKey, () => props.snap.historyLoading, () => !!conversation.value.length], ([key, loading, populated], [oldKey]) => {
+watch([positionKey, () => props.snap.historyLoading, () => !!conversation.value.length], ([key, loading, populated], [oldKey, wasLoading, wasPopulated]) => {
   if (key !== oldKey) {
     clearTimeout(readingTimer);
     savedReading = false;
-    if (oldKey) startup = false;
   }
-  if (!key || loading || !populated) return;
-  const resume = startup && !ui.opening && !endRequest.value && !transcriptHit.value;
-  startup = false;
+  if (!key || loading || !populated || (key === oldKey && !wasLoading && wasPopulated)) return;
+  const resume = !endRequest.value && !transcriptHit.value;
   const saved = projectPref<ReadingPosition>(readingPref, key);
   if (!saved) return;
   if (!resume || !Number.isSafeInteger(saved.entry) || saved.entry < 0 || !Number.isFinite(saved.offset)) {

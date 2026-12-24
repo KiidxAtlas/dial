@@ -84,6 +84,7 @@ impl Agent<'_> {
                     stream: None,
                     review: None,
                     wrap_up: None,
+                    loops: None,
                 },
             )
         });

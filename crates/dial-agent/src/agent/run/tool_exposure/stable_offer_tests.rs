@@ -319,6 +319,23 @@ fn missing_eval_interpreters_are_disclosed_before_loading_or_generating_code() {
 }
 
 #[test]
+fn contributor_docs_state_the_enforced_hosted_budget() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let budget = format!("{} KiB", Agent::HOSTED_CORE_SCHEMA_BYTES / 1024);
+    for (file, sentence) in [
+        ("CONTRIBUTING.md", format!("schema budget ({budget})")),
+        (
+            "ARCHITECTURE.md",
+            format!("serialized byte budget ({budget} on hosted"),
+        ),
+    ] {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains(&sentence), "{file} must say {sentence:?}");
+    }
+}
+
+#[test]
 fn hosted_and_local_core_offers_obey_the_byte_budget_and_ignore_task_routing() {
     for (overlay, hosted) in [
         ("[assistance]\nlean_local=false", false),

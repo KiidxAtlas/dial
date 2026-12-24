@@ -37,6 +37,9 @@ Find actions through the goal-first palette, slash completion and command help.
   and `/branch` still work but are hidden from menus in favor of `/new`, `/sessions`, `/help`,
   `/help commands` and `/sessions this|branch`. Use `/review files` to inspect checkpointed changes
   and `/undo files` to restore files without rewinding the conversation.
+- **Starting fresh:** `/new` and `/clear` start a new session with the same model, reasoning level,
+  extra folders, plan mode and approval mode. Add a prompt (`/clear explain the parser`) to send it there.
+  If the previous session has messages, the notice shows the `/resume` command that returns to it.
 - **Unavailable commands:** commands that need a Git repository, an active session or an idle
   session stay searchable in completion and the palette but are dimmed with the missing
   prerequisite; running one prints the reason instead of failing later. Availability comes from

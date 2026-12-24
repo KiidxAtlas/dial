@@ -13,4 +13,5 @@ pub mod model_config;
 pub mod model_sampling;
 pub mod policy;
 pub mod profiles;
+pub(crate) mod template_framing;
 pub mod template_options;

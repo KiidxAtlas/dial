@@ -52,6 +52,25 @@ fn any_sign_of_work_or_missing_evidence_prevents_a_report() {
 }
 
 #[test]
+fn the_sleeps_of_a_polling_loop_do_not_hide_that_it_is_idle() {
+    let loop_at = |at: u64, work: bool| {
+        let mut now = usage(0, &[1]);
+        // Between two sleeps none is running.
+        if !at.is_multiple_of(50) {
+            now.processes.push((at as u32 + 2, "sleep".into()));
+        }
+        if work {
+            now.processes.push((at as u32 + 3, "curl".into()));
+        }
+        (at + 10, Some(now))
+    };
+    let mut idle = Idle::default();
+    assert_eq!(run(&mut idle, 300, |at| loop_at(at, false)), [120, 240]);
+    assert!(idle.current().unwrap().polling);
+    assert!(run(&mut Idle::default(), 300, |at| loop_at(at, true)).is_empty());
+}
+
+#[test]
 fn work_after_a_report_starts_a_new_stretch() {
     let reports = run(&mut Idle::default(), 400, |at| {
         // One burst of CPU at 200 s.
@@ -66,6 +85,8 @@ fn a_report_names_the_processes_briefly() {
         idle: Duration::from_secs(185),
         processes: (0..count).map(|n| format!("p{n}")).collect(),
         accepts_input: false,
+        polling: false,
+        repeating: false,
     };
     assert_eq!(
         stall(2).describe(),
@@ -77,4 +98,46 @@ fn a_report_names_the_processes_briefly() {
         ..stall(1)
     };
     assert!(interactive.describe().ends_with("waiting for some"));
+    let polling = Stall {
+        polling: true,
+        repeating: true,
+        ..stall(1)
+    };
+    let text = polling.describe();
+    assert!(
+        text.starts_with("only repeated output") && text.contains("polling loop"),
+        "{text}"
+    );
+}
+
+#[test]
+fn following_a_ci_run_is_given_longer_before_it_looks_stuck() {
+    for (script, remote) in [
+        ("gh run watch 42 --exit-status", true),
+        ("cd app && gh pr checks 7 --watch 2>&1 | cat", true),
+        ("glab ci status --live", true),
+        ("gh run view 42", false),
+        ("cargo test run watch", false),
+    ] {
+        let expected = if remote {
+            REPORT_REMOTE_AFTER
+        } else {
+            REPORT_AFTER
+        };
+        assert_eq!(Idle::for_command(script).report_after, expected, "{script}");
+    }
+}
+
+#[test]
+fn programs_leave_out_the_shells_and_filters_around_the_work() {
+    let mut idle = Idle::default();
+    assert!(idle.programs().is_empty());
+    idle.observe(Instant::now(), Duration::from_secs(60), || {
+        let names = ["dial", "bash", "bench", "bench", "tail", "sleep", "server"];
+        Some(TreeUsage {
+            cpu: Duration::ZERO,
+            processes: (1..).zip(names.map(String::from)).collect(),
+        })
+    });
+    assert_eq!(idle.programs(), ["bench", "server"]);
 }

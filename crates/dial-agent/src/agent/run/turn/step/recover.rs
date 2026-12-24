@@ -259,11 +259,33 @@ impl Agent<'_> {
                         "context window exceeded; compacting and retrying",
                     ));
                 }
+                // If the previous request's output ceiling (e.g. 32k sized for a 128k window)
+                // exceeds or crowds the current window after a memory-ceiling shrink, cap it to
+                // the policy's response reserve before compacting so prompt_budget does not
+                // collapse to 0. Truncation recovery can still raise max_tokens later if needed.
+                let reserve = self.config.compaction.reserve(self.budget_window());
+                let overflow_max_tokens = if reserve > 0
+                    && backend.output_budget(sent.requested_tokens) > reserve
+                    && crate::agent::compact::compaction::prompt_budget(
+                        &self.config.compaction,
+                        self.context_window(),
+                        backend.output_budget(sent.requested_tokens),
+                    ) < crate::agent::compact::compaction::prompt_budget(
+                        &self.config.compaction,
+                        self.context_window(),
+                        reserve,
+                    ) / 2
+                {
+                    turn.max_tokens = reserve;
+                    reserve
+                } else {
+                    sent.requested_tokens
+                };
                 let overflow_request = Chat {
                     messages: sent.context_before.clone(),
                     tools: sent.offer.clone(),
                     temperature: turn.harness.temperature,
-                    max_tokens: sent.requested_tokens,
+                    max_tokens: overflow_max_tokens,
                     seed: None,
                 };
                 let options = crate::config::compaction::CompactionOptions {
@@ -439,6 +461,13 @@ impl Agent<'_> {
                     sent.started.elapsed(),
                     &error,
                 );
+                // Every retry went in circles too. Ask again as a new step, which checks the turn's
+                // limits and waiting messages first. Training still needs the error itself.
+                if !self.hermetic && error.is::<llm::errors::ThinkingLoop>() {
+                    self.request_phase
+                        .recover("the model kept repeating itself; asking again");
+                    return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
+                }
                 // Transport retries and fallback are exhausted. Pause at the settled tool
                 // boundary instead of losing the step count and marking every effect unknown.
                 // Only an explicit continuation can start a fresh request; never persist the

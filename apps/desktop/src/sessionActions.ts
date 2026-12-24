@@ -1,6 +1,6 @@
 // What can be done to a session, shared by its sidebar menu, the title bar menu and the palette.
 
-import { engine, files, folders, hiddenSessions, lastSubmission, showToast, snapshot, trashEmptySessions, wasRestored } from './bridge';
+import { engine, type RetryModel, files, folders, hiddenSessions, lastSubmission, showToast, snapshot, trashEmptySessions, wasRestored } from './bridge';
 import { engineCall, engineTooOld, goal, goalAction, readable } from './engineTools';
 import { beginSend, draftFor, draftIndexReady, hasDraft } from './drafts';
 import { draftReady, lastPrompt, readyForFollowUp, restoreInput, sameSessionWorker } from './draftInput';
@@ -153,6 +153,12 @@ export function sessionStatus(s: Session, snap: Pick<OpenSnapshot, 'approvals' |
   return (s.selected && snap.plan.find((t) => t.status === "in_progress")?.text) || "Working";
 }
 
+/** What a chat row says under its name. Plain work is already shown by its dot and group heading. */
+export function sessionNote(s: Session, snap: Pick<OpenSnapshot, 'approvals' | 'question' | 'plan'>): string {
+  const working = s.running && !s.waiting && (!s.activity || s.activity === 'running');
+  return working ? '' : sessionStatus(s, snap);
+}
+
 /**
  * Filed sessions stay in their folders, even while working or waiting. Unfiled sessions are grouped
  * by status, pin and age. A type's own conversations are not listed: they open with their type.
@@ -279,6 +285,7 @@ export async function goToSession(session: Pick<Session, 'id'>) {
   if (current?.id === session.id && current.root === root) return;
   ui.opening = { id: session.id, root };
   const request = ui.opening;
+  ui.transcriptEndRequest = null; // Asked of the chat being left, not of its next opening.
   try {
     // Only a local resume publishes the requested conversation in this window.
     if (await engine.resume(session.id, root) === "local" && ui.opening === request) {
@@ -320,6 +327,14 @@ export function promptHistory(snap: OpenSnapshot): string[] {
   return out;
 }
 
+/** Recent prompts of this project's other listed chats, for ↑ in a chat that has none yet. */
+export async function otherChatPrompts(snap: OpenSnapshot): Promise<string[]> {
+  const sessionIds = snap.sessions.filter(s => s.id !== snap.sessionId && !s.empty && ordinarySession(s, snap)).slice(0, 12).map(s => s.id);
+  if (!sessionIds.length || snap.connection.state !== 'live') return [];
+  // A convenience: without an answer ↑ simply has nothing to recall.
+  return await invoke<string[] | null>('chat_prompts', { workspaceRoot: snap.workspace.root, sessionIds }).catch(() => null) ?? [];
+}
+
 /** Whether the last turn failed, so its prompt can be sent again: the conversation ends in an error. */
 export function canRetry(snap: OpenSnapshot) {
   if (snap.turnRunning || snap.connection.state !== "live") return false;
@@ -348,7 +363,7 @@ function waitUntil(ready: () => boolean, ms: number): Promise<boolean> {
   });
 }
 
-function snapshotSettles(test: (snap: typeof snapshot.value) => boolean, ms = 3000): Promise<boolean> {
+export function snapshotSettles(test: (snap: typeof snapshot.value) => boolean, ms = 3000): Promise<boolean> {
   return waitUntil(() => test(snapshot.value), ms);
 }
 
@@ -418,9 +433,9 @@ export function regenerateBlocker(snap: OpenSnapshot): string {
  * same prompt, with its files, again. Built from undo + send because the engine's retry only
  * resends a prompt whose turn failed.
  */
-export async function regenerateLast(snap: OpenSnapshot) {
+export async function regenerateLast(snap: OpenSnapshot, model?: RetryModel) {
   const blocker = regenerateBlocker(snap);
-  if (blocker) return showToast(blocker);
+  if (blocker) return void showToast(blocker);
   const entry = lastPrompt(snap)!;
   const original = lastSubmission.forRow(entry);
   const draft = await draftForLastPrompt(snap, entry);
@@ -439,7 +454,7 @@ export async function regenerateLast(snap: OpenSnapshot) {
   if (!stillCurrent()) return;
   // Resending needs a complete undo: a partial one may leave files or the turn behind. The prompt goes
   // back to the draft only when the turn left the conversation, and nothing is sent after a partial one.
-  const undone = await engine.undoTurn(snap, { missingImages: 0, stillCurrent, regenerate: true });
+  const undone = await engine.undoTurn(snap, { missingImages: 0, stillCurrent, regenerate: true, model });
   const follow = undone ? undoFollowUp(undone) : null;
   if (!follow?.restore) return;
   if (!follow.resend || !draftReady(draft)) {
@@ -510,7 +525,8 @@ export function nameChatFolderItem(root: string, folder?: ChatFolder, ids: strin
   };
 }
 
-export async function newChatInFolder(root: string, folderId: string) {
+/** Resolves to the new chat's ID once it is on screen, so its folder's model can be applied. */
+export async function newChatInFolder(root: string, folderId: string): Promise<string | undefined> {
   const folder = chatFolders(root).find(f => f.id === folderId);
   if (!folder) { showToast('That folder no longer exists.'); return; }
   try {
@@ -518,7 +534,9 @@ export async function newChatInFolder(root: string, folderId: string) {
     const id = folder.defaultIdentityId;
     const session = await (id ? selectIdentityForNewSession(root, created, id) : created);
     changeChatFolders(() => fileChats(root, [session], folderId));
-    if (await snapshotSettles(s => s?.workspace?.root === root && s.sessionId === session)) focusComposer();
+    if (!await snapshotSettles(s => s?.workspace?.root === root && s.sessionId === session)) return;
+    focusComposer();
+    return session;
   } catch (error) { showToast(readable(error)); }
 }
 

@@ -88,7 +88,8 @@ pub struct StallMetrics {
     /// Per response: first `running` observation to its terminal phase (or the case end).
     pub model_ms: u64,
     pub reasoning_time_share: Option<f64>,
-    /// Reasoning gate hits reported through notices (main agent and workers).
+    /// Replies Dial stopped for repeating themselves. Typed stops cover the main agent only: a
+    /// worker forwards its notices as plain text.
     pub loop_hits: LoopHits,
     /// `None` unless the run had `DIAL_EXPERIMENT_NOVELTY_SHADOW=1`. The shadow applies only to
     /// local inference routes.
@@ -104,10 +105,21 @@ pub struct StallMetrics {
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct LoopHits {
     pub exact_cycle: u64,
     pub novelty_collapse: u64,
     pub paragraph_replay: u64,
+    /// The same code block quoted again and again.
+    pub code_block: u64,
+    /// The same few sentences restated.
+    pub statements: u64,
+    /// A run of reasoning headers without a tool call.
+    pub header_run: u64,
+    /// One phrase returning throughout a long reasoning span.
+    pub phrase: u64,
+    /// Repeated spaced hesitation pivots in reasoning without acting.
+    pub hesitation: u64,
     /// Other reasoning gate cutoffs (byte, time or output-limit budgets).
     pub other: u64,
 }
@@ -340,7 +352,9 @@ impl StallRecorder {
                 }
             }
             Some("notice") => {
-                if let Some(message) = event["message"].as_str() {
+                if event["detail"]["type"] == "loop_stop" {
+                    self.loop_stop(&event["detail"]);
+                } else if let Some(message) = event["message"].as_str() {
                     self.notice(message);
                 }
             }
@@ -393,6 +407,24 @@ impl StallRecorder {
         }
     }
 
+    /// Counts the typed detail on a loop notice, so rewording the notice cannot hide a stop.
+    fn loop_stop(&mut self, stop: &serde_json::Value) {
+        use crate::llm::thinking_loop::LoopKind;
+        let hits = &mut self.loop_hits;
+        match serde_json::from_value::<LoopKind>(stop["kind"].clone()) {
+            Ok(LoopKind::ExactCycle) => hits.exact_cycle += 1,
+            Ok(LoopKind::CodeBlock) => hits.code_block += 1,
+            Ok(LoopKind::Statements) => hits.statements += 1,
+            Ok(LoopKind::Paragraphs) => hits.paragraph_replay += 1,
+            Ok(LoopKind::HeaderRun) => hits.header_run += 1,
+            Ok(LoopKind::Phrase) => hits.phrase += 1,
+            Ok(LoopKind::Hesitation) => hits.hesitation += 1,
+            Err(_) => hits.other += 1,
+        }
+        self.recoveries += u64::from(stop["retrying"] == true);
+    }
+
+    /// Notices written by executables older than the typed `loop_stop` detail.
     fn notice(&mut self, message: &str) {
         if let Some(reason) = message.strip_prefix("Reasoning gate: ") {
             self.recoveries += 1;

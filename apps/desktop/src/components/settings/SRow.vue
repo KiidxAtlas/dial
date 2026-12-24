@@ -93,7 +93,7 @@ const LONG = 150;
   place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   color: var(--text-faint);
   flex: none;
   opacity: 0.45;

@@ -42,6 +42,7 @@ impl crate::agent::Agent<'_> {
         offered: &[String],
     ) -> Option<&'static str> {
         let loadable_tools = !self.hermetic
+            && self.guards_active()
             && self.lean_recovery_route()
             && self.stop_boundary().is_none()
             && offered.iter().any(|name| name == "tool_search")

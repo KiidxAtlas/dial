@@ -9,6 +9,11 @@ fn age(path: &Path, ago: Duration) {
 /// A fingerprint no file has, to tell one kept from an earlier scan from one read again.
 const MARKED: [u8; 32] = [0xA5; 32];
 
+/// No other session changed anything.
+fn everything_is_own(_: &[String]) -> BTreeSet<String> {
+    BTreeSet::new()
+}
+
 #[test]
 fn net_changes_include_plain_and_nested_workspaces_without_git_queries() {
     let root = tempfile::tempdir().unwrap();
@@ -31,6 +36,7 @@ fn net_changes_include_plain_and_nested_workspaces_without_git_queries() {
         ws.root(),
         &["restored".into()],
         &[],
+        &everything_is_own,
     );
     assert_eq!(result.paths, ["delete.txt", "nested/edit.txt", "new.txt"]);
     assert_eq!(
@@ -53,7 +59,13 @@ fn incomplete_comparison_keeps_evidence_without_inventing_deletions() {
     let mut after = Snapshot::capture(&ws, None);
     after.complete = false;
     after.files.clear();
-    let result = before.changes(&after, ws.root(), &["checkpointed".into()], &[]);
+    let result = before.changes(
+        &after,
+        ws.root(),
+        &["checkpointed".into()],
+        &[],
+        &everything_is_own,
+    );
     assert!(result.line_counts.is_empty());
     assert_eq!(result.paths, ["checkpointed"]);
     assert!(result.incomplete.is_some());
@@ -75,7 +87,13 @@ fn repository_ignored_directories_are_skipped_but_ignored_files_still_count() {
     fs::write(generated.join("output.bin"), "two").unwrap();
     fs::write(root.path().join("session.log"), "two").unwrap();
     fs::write(root.path().join("benchmarks/README.md"), "edited").unwrap();
-    let result = before.changes(&Snapshot::capture(&ws, None), ws.root(), &[], &[]);
+    let result = before.changes(
+        &Snapshot::capture(&ws, None),
+        ws.root(),
+        &[],
+        &[],
+        &everything_is_own,
+    );
     assert_eq!(result.paths, ["benchmarks/README.md", "session.log"]);
     assert_eq!(result.incomplete, None);
 }
@@ -93,7 +111,13 @@ fn a_workspace_below_the_repository_root_uses_the_repository_ignore_rules() {
     let before = Snapshot::capture(&ws, None);
     fs::write(app.join("generated/output.bin"), "two").unwrap();
     fs::write(app.join("source.rs"), "two").unwrap();
-    let result = before.changes(&Snapshot::capture(&ws, None), ws.root(), &[], &[]);
+    let result = before.changes(
+        &Snapshot::capture(&ws, None),
+        ws.root(),
+        &[],
+        &[],
+        &everything_is_own,
+    );
     assert_eq!(result.paths, ["source.rs"]);
     assert_eq!(result.incomplete, None);
 }
@@ -150,8 +174,20 @@ fn a_scan_with_an_earlier_snapshot_reports_the_same_changes_as_one_without() {
     } else {
         &["created", "deleted", "edited"]
     };
-    let reread = before.changes(&Snapshot::capture(&ws, None), ws.root(), &[], &[]);
-    let reused = before.changes(&Snapshot::capture(&ws, Some(&before)), ws.root(), &[], &[]);
+    let reread = before.changes(
+        &Snapshot::capture(&ws, None),
+        ws.root(),
+        &[],
+        &[],
+        &everything_is_own,
+    );
+    let reused = before.changes(
+        &Snapshot::capture(&ws, Some(&before)),
+        ws.root(),
+        &[],
+        &[],
+        &everything_is_own,
+    );
     assert_eq!(reread.line_counts, reused.line_counts);
     assert_eq!(reread.paths, expected);
     assert_eq!(reused.paths, expected);
@@ -177,7 +213,13 @@ fn a_rewrite_that_restores_the_modification_time_is_still_read_again() {
     handle.set_modified(modified).unwrap();
     drop(handle);
     assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), modified);
-    let result = before.changes(&Snapshot::capture(&ws, Some(&before)), ws.root(), &[], &[]);
+    let result = before.changes(
+        &Snapshot::capture(&ws, Some(&before)),
+        ws.root(),
+        &[],
+        &[],
+        &everything_is_own,
+    );
     assert_eq!(result.paths, ["file"]);
 }
 
@@ -218,7 +260,13 @@ fn checkpoint_counts_require_matching_turn_boundaries() {
     };
     let counts = |v: &TurnVersion| {
         before
-            .changes(&after, ws.root(), &[], std::slice::from_ref(v))
+            .changes(
+                &after,
+                ws.root(),
+                &[],
+                std::slice::from_ref(v),
+                &everything_is_own,
+            )
             .line_counts
     };
     assert_eq!(
@@ -232,4 +280,29 @@ fn checkpoint_counts_require_matching_turn_boundaries() {
     version.before = Some(b"old\nsame\n".to_vec());
     version.after = None;
     assert!(counts(&version)[1]["overlap"].is_string());
+}
+
+#[test]
+fn paths_of_other_sessions_are_left_out_with_their_line_counts() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(root.path()).unwrap();
+    let before = Snapshot::capture(&ws, None);
+    fs::write(root.path().join("mine"), "one").unwrap();
+    fs::write(root.path().join("theirs"), "two").unwrap();
+    let result = before.changes(
+        &Snapshot::capture(&ws, None),
+        ws.root(),
+        &["mine".into()],
+        &[],
+        &|paths| {
+            assert_eq!(paths, ["mine", "theirs"]);
+            BTreeSet::from(["theirs".to_owned()])
+        },
+    );
+    assert_eq!(result.paths, ["mine"]);
+    assert_eq!(
+        json!(result.line_counts),
+        json!([{"path":"mine","added":1,"removed":0}])
+    );
+    assert_eq!(result.incomplete, None);
 }

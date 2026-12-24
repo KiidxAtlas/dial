@@ -832,8 +832,8 @@ pub fn run_configured(
 }
 
 /// Opt-in measurement aid: with `DIAL_BENCHMARK_KEEP_SESSIONS=<dir>`, copies this case's session
-/// journals out of the temporary home before it is deleted, into `<dir>/<case>-<unix ms>/`. Off by
-/// default; agent behavior and reports are unchanged. Copy failures are reported, not fatal.
+/// journals, and its loop records under `loops/`, out of the temporary home before it is deleted,
+/// into `<dir>/<case>-<unix ms>/`. Off by default; agent behavior and reports are unchanged. Copy failures are reported, not fatal.
 fn keep_sessions(user_home: &Path, case_id: &str) {
     let Some(root) = std::env::var_os("DIAL_BENCHMARK_KEEP_SESSIONS") else {
         return;
@@ -852,10 +852,19 @@ fn keep_sessions(user_home: &Path, case_id: &str) {
         })
         .collect();
     let target = Path::new(&root).join(format!("{safe}-{stamp}"));
-    let copy = || -> std::io::Result<()> {
-        for project in std::fs::read_dir(user_home.join("projects"))? {
-            let sessions = project?.path().join("sessions");
-            let Ok(entries) = std::fs::read_dir(&sessions) else {
+    if let Err(error) = copy_evidence(user_home, &target) {
+        eprintln!("benchmark case {case_id}: could not keep session evidence: {error}");
+    }
+}
+
+fn copy_evidence(user_home: &Path, target: &Path) -> std::io::Result<()> {
+    for project in std::fs::read_dir(user_home.join("projects"))? {
+        let project = project?.path();
+        for (source, target) in [
+            (project.join("sessions"), target.to_path_buf()),
+            (project.join("loops"), target.join("loops")),
+        ] {
+            let Ok(entries) = std::fs::read_dir(&source) else {
                 continue;
             };
             for entry in entries {
@@ -868,11 +877,8 @@ fn keep_sessions(user_home: &Path, case_id: &str) {
                 }
             }
         }
-        Ok(())
-    };
-    if let Err(error) = copy() {
-        eprintln!("benchmark case {case_id}: could not keep session journals: {error}");
     }
+    Ok(())
 }
 
 #[cfg(test)]

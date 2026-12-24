@@ -2056,7 +2056,12 @@
             },
             "params": {
               "type": "object",
-              "properties": {},
+              "properties": {
+                "keep_from": { "type": "string", "minLength": 1 },
+                "keep_folders": { "type": "boolean" },
+                "plan_mode": { "type": "boolean" },
+                "approval": { "enum": ["ask", "write", "auto", "readonly", "yolo"] }
+              },
               "additionalProperties": false
             }
           },
@@ -2865,7 +2870,7 @@
         },
         {
           "type": "object",
-          "description": "Read-only text of the terminal `/cost`, `/context`, `/tools`, `/session` (`/session info`) and `/status` panels, rendered by the authority from the active session. Result: {session_id, view, text}; the status view also returns `state`, the state projection it was rendered from. `pending` (context only) adds the caller's unsent queued or draft prompts to the next-request estimate without consuming them. A wrong or missing session_id is refused. During a turn on a shared authority only the status view answers (from the published state, without tool or session details); other views return busy.",
+          "description": "Read-only text of the terminal `/cost`, `/context`, `/tools`, `/session` (`/session info`) and `/status` panels, rendered by the authority from the active session. Result: {session_id, view, text}; the status view also returns `state`, the state projection it was rendered from. The `schemas` view (`/tools schema`) shows the tool definitions the provider last received and how they were adapted; it is refused with not_found before the first request or for a tool that was not sent. `pending` (context only) adds the caller's unsent queued or draft prompts to the next-request estimate without consuming them. A wrong or missing session_id is refused. During a turn on a shared authority only the status view answers (from the published state, without tool or session details); other views return busy.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "session_panel"},
@@ -2873,7 +2878,8 @@
               "type": "object",
               "properties": {
                 "session_id": {"type": "string", "minLength": 1},
-                "view": {"enum": ["cost", "context", "tools", "session", "status"]},
+                "view": {"enum": ["cost", "context", "tools", "schemas", "session", "status"]},
+                "tool": {"type": "string", "minLength": 1, "description": "Schemas view only: show this tool's full definition."},
                 "pending": {"type": "array", "maxItems": 64, "items": {"type": "string"}, "description": "At most 1 MiB in total; context view only."}
               },
               "required": ["session_id", "view"],
@@ -3381,7 +3387,7 @@
         },
         {
           "type": "object",
-          "description": "The per-model settings rows of one model. Each row has a kind (number, choice, toggle, switch, text, list or arguments), its options or range, whether it is optional, and, when it cannot take effect now, unsupported (the reason) and needs (the path of the row to change first). An arguments row takes named values: set its path plus a dot and the name.",
+          "description": "The per-model settings rows of one model. Each row has a kind (number, choice, toggle, switch, text, block, list or arguments; a block is text that may span lines and is saved exactly as sent), its options or range, whether it is optional, and, when it cannot take effect now, unsupported (the reason) and needs (the path of the row to change first). An arguments row takes named values: set its path plus a dot and the name.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "get_model_settings"},
@@ -5921,7 +5927,7 @@
             "status": {"enum": ["ok", "error", "blocked", "skipped", "timeout", "aborted"], "description": "Controller-owned execution status (falls back to ok/error from is_error); never derived from output text."},
             "effects": {"enum": ["none", "known", "unknown"], "description": "Whether the call's side effects are known; a timeout or abort can leave unknown effects."},
             "changed_paths": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths of files the call changed, for review and diff cards."},
-            "observed_paths": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths of project files that differed after a shell command from just before it. Found by comparison, so another process may have written them. Omitted when empty or when shell.undo_snapshot is off."},
+            "observed_paths": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths of project files that differed after a shell command from just before it. Found by comparison, without files another Dial session wrote meanwhile; another program may still have written them. Omitted when empty or when shell.undo_snapshot is off."},
             "process": {"type": "object", "description": "Optional controller-observed subprocess outcome. A tool error without a started process does not establish that a command ran.", "properties": {"started": {"type": "boolean"}, "exit_code": {"type": ["integer", "null"]}, "signal": {"type": ["integer", "null"]}, "timed_out": {"type": "boolean"}, "cancelled": {"type": "boolean"}, "output_complete": {"type": "boolean"}}},
             "operation": { "$ref": "#/$defs/operationView" },
             "data": {}
@@ -6027,15 +6033,20 @@
               "required": ["state"]
             },
             "detail": {
-              "description": "Structured facts behind the event, when the engine has them; message stays the authoritative wording. model_switch: from (nullable), to, reason (fallback|restore|promotion). review: severity, note (advisor advice, never verified).",
+              "description": "Structured facts behind the event, when the engine has them; message stays the authoritative wording. model_switch: from (nullable), to, reason (fallback|restore|promotion). review: severity, note (advisor advice, never verified). loop_stop: a reply was stopped for repeating itself; kind, repeated (redacted excerpt), stop (count since the last accepted reply), retrying (false when Dial gives up on that request), record (private local file, nullable).",
               "type": "object",
               "properties": {
-                "type": {"enum": ["model_switch", "review"]},
+                "type": {"enum": ["model_switch", "review", "loop_stop"]},
                 "from": {"type": ["string", "null"]},
                 "to": {"type": "string"},
                 "reason": {"enum": ["fallback", "restore", "promotion"]},
                 "severity": {"type": "string"},
-                "note": {"type": "string"}
+                "note": {"type": "string"},
+                "kind": {"enum": ["exact_cycle", "code_block", "statements", "paragraphs", "header_run", "phrase"]},
+                "repeated": {"type": "string"},
+                "stop": {"type": "integer", "minimum": 1},
+                "retrying": {"type": "boolean"},
+                "record": {"type": ["string", "null"]}
               },
               "required": ["type"],
               "additionalProperties": true

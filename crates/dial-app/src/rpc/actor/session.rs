@@ -10,6 +10,19 @@ pub(super) struct ParkedSession {
     pub(super) plan: bool,
 }
 
+/// `new_session` params: what the new session keeps from the one it is started from. The source may
+/// be open in another worker of this project, so live-only state (approval, plan mode) is explicit.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct NewSessionParams {
+    /// Session whose model and reasoning choice the new one keeps.
+    keep_from: Option<String>,
+    /// Also keep that session's added folders.
+    keep_folders: bool,
+    plan_mode: bool,
+    approval: Option<crate::config::types::Approval>,
+}
+
 impl ParkedSession {
     pub(super) fn fresh(agent: &Agent<'_>, session: Session) -> Self {
         Self {
@@ -116,16 +129,52 @@ impl ActorRuntime<'_> {
         self.ui.todo(self.agent.todo());
     }
 
-    pub(super) fn new_session(&mut self) -> Result<Value> {
+    fn session_setup(
+        &self,
+        params: &NewSessionParams,
+    ) -> Result<crate::agent::base::session_setup::SessionSetup> {
+        let Some(id) = params.keep_from.as_deref() else {
+            if params.keep_folders {
+                return Err(coded(
+                    ErrorCode::InvalidParams,
+                    "keep_folders requires keep_from",
+                ));
+            }
+            return Ok(Default::default());
+        };
+        if self.agent.session().id() == id {
+            return Ok(self.agent.setup_for_new_session(params.keep_folders));
+        }
+        let source = Session::read_exact(self.layout, id)?.ok_or_else(|| {
+            coded(
+                ErrorCode::NotFound,
+                "the session to keep settings from was not found",
+            )
+        })?;
+        Ok(crate::agent::base::session_setup::SessionSetup::of(
+            &source,
+            params.keep_folders,
+        ))
+    }
+
+    pub(super) fn new_session(&mut self, params: &Value) -> Result<Value> {
+        // ACP hosts choose each session's model themselves and send their own params.
+        let params: NewSessionParams = if self.acp {
+            Default::default()
+        } else {
+            super::super::decode_params_or_empty(params)?
+        };
+        let setup = self.session_setup(&params)?;
         self.agent
             .gate_session_change("session_before_switch", json!({"reason":"new"}))
             .map_err(anyhow::Error::msg)?;
-        let session = Session::create(
+        let mut session = Session::create(
             self.layout,
             SessionMeta {
-                model: self.config.model.clone(),
+                model: setup.model_name().unwrap_or(&self.config.model).to_owned(),
             },
         )?;
+        setup.install(&mut session)?;
         let workspace = self.agent.prepare_session_workspace(&session)?;
         stop_owned_tasks(&mut self.agent, &mut self.ui);
         drop_host_tools(&mut self.agent, &self.worker_host, &self.worker_uris);
@@ -142,7 +191,10 @@ impl ActorRuntime<'_> {
             self.current = true;
         } else {
             self.agent.swap_session_prepared(session, workspace);
-            self.agent.set_plan_mode(false);
+            self.agent.set_plan_mode(params.plan_mode);
+            if let Some(approval) = params.approval {
+                self.agent.set_approval(approval);
+            }
         }
         self.publish_activation();
         Ok(json!({"session_id":self.agent.session().id(),"plan_mode":self.agent.plan_mode()}))

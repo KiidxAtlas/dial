@@ -135,25 +135,16 @@ fn named_paths_resolve_across_spaces_quotes_and_absolute_forms() {
 }
 
 #[test]
-fn standalone_data_write_requires_the_named_deliverable_alone() {
-    let (_root, workspace) = workspace();
-    let data = workspace.root().join("rates.tsv");
-    let code = workspace.root().join("convert.py");
-    std::fs::write(&data, "a\t1").unwrap();
-    std::fs::write(&code, "pass").unwrap();
-    let check = |text: &str, paths: &[PathBuf]| standalone_data_write(&workspace, text, paths);
-    assert!(check("Save `rates.tsv`.", std::slice::from_ref(&data)));
-    for name in ["meeting.ics", "pattern.regex", "pattern.regexp"] {
-        let path = workspace.root().join(name);
-        std::fs::write(&path, "data").unwrap();
-        let request = format!("Save {name}");
-        assert!(names_data_output(&request));
-        assert!(check(&request, &[path]), "{name}");
+fn calendar_and_pattern_files_are_named_data_outputs() {
+    for name in [
+        "rates.tsv",
+        "meeting.ics",
+        "pattern.regex",
+        "pattern.regexp",
+    ] {
+        assert!(names_data_output(&format!("Save {name}")), "{name}");
     }
-    assert!(!check("Save other.tsv", std::slice::from_ref(&data)));
-    assert!(!check("Update convert.py", std::slice::from_ref(&code)));
-    assert!(!check("Save rates.tsv", &[]));
-    assert!(!check("Save rates.tsv", &[data, code]));
+    assert!(!names_data_output("Update convert.py"));
 }
 
 #[test]

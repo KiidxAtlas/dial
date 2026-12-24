@@ -159,6 +159,10 @@ pub struct Backend {
     image_notices: llm::images::NoticeTracker,
     /// The llama.cpp tool-template notice was shown in this conversation.
     tool_template_noticed: bool,
+    /// The notice naming tools left out for this model was shown in this conversation.
+    schema_omission_noticed: bool,
+    /// How the latest hosted request changed the tool schemas; empty when sent as authored.
+    schema_changes: Vec<String>,
     wire: llm::wire::Shared,
     /// Provider-bound secret masking (`[secrets]`); `None` when off.
     secrets: Option<Arc<llm::secrets::Masker>>,
@@ -170,11 +174,23 @@ pub struct Backend {
     /// Hints for the next request only (`next_local_hints`), consumed at the request boundary.
     next_local_hints: Option<llm::local_hints::LocalHints>,
     next_model_loading: bool,
-    /// Merged hints the previous request used; the base of a loop-penalty retry.
+    /// Merged hints the previous request used; the base of a loop retry.
     last_local_hints: llm::local_hints::LocalHints,
-    /// Penalty hints for loop recovery (`set_loop_penalty`); `None` disables retries.
-    loop_penalty: Option<llm::local_hints::LocalHints>,
-    loop_penalty_retries: u32,
+    /// Hints overlaid on a loop retry (`set_loop_recovery`).
+    loop_recovery: llm::local_hints::LocalHints,
+    loop_retries: LoopRetries,
+    /// Optional spaced hesitation-pivot limit for reasoning streams (`None` = disabled).
+    hesitation_pivots: Option<usize>,
+    /// Skip the repetition detectors on this backend's streams while it serves a local model.
+    loop_guards_off: bool,
+}
+
+/// Loop retries on local routes since they were last read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LoopRetries {
+    pub total: u32,
+    /// Those that carried a repetition or presence penalty.
+    pub penalized: u32,
 }
 
 /// The conversation state a backend binds to. The storage layer's `Session` implements it, so the
@@ -189,6 +205,49 @@ pub trait BoundSession {
 impl Backend {
     pub fn wire_observation(&self) -> Option<llm::wire::Observation> {
         self.wire.lock().latest()
+    }
+
+    /// The latest request body as sent, without headers or credentials. `None` when the transport
+    /// is not observed or the body is over 4 MiB.
+    pub fn wire_body(&self) -> Option<serde_json::Value> {
+        self.wire.lock().body()
+    }
+
+    /// The tool definitions of the latest request exactly as sent, and how they were adapted to
+    /// the provider. `tool` selects one full definition; without it, tools are listed.
+    pub fn tool_schema_report(&self, tool: Option<&str>) -> Result<String> {
+        let sent = self.wire.lock().tools().context(
+            "No tool schemas are available: send a message first (some providers use a transport Dial cannot show)",
+        )?;
+        let mut found = Vec::new();
+        llm::wire::named_tools(&sent, &mut found);
+        let changes = if self.schema_changes.is_empty() {
+            "none beyond the fixed rules for this provider".to_owned()
+        } else {
+            self.schema_changes.join("; ")
+        };
+        let heading = format!(
+            "Tool schemas sent to {}\nAdjusted after a rejection: {changes}",
+            self.model_label()
+        );
+        let Some(tool) = tool else {
+            let rows: Vec<_> = found
+                .iter()
+                .map(|(name, schema)| format!("{name}  {} bytes", llm::wire::json_bytes(schema)))
+                .collect();
+            return Ok(format!(
+                "{heading}\n{}\nUse /tools schema <name> for one full schema.",
+                rows.join("\n")
+            ));
+        };
+        let (_, schema) = found
+            .iter()
+            .find(|(name, _)| *name == tool)
+            .with_context(|| format!("The latest request did not offer a tool named {tool}"))?;
+        Ok(format!(
+            "{heading}\n{}",
+            serde_json::to_string_pretty(schema)?
+        ))
     }
 
     /// Inspect the selected authentication route without dispatching a request.
@@ -241,8 +300,10 @@ impl Backend {
             next_local_hints: None,
             next_model_loading: false,
             last_local_hints: Default::default(),
-            loop_penalty: None,
-            loop_penalty_retries: 0,
+            loop_recovery: Default::default(),
+            loop_retries: Default::default(),
+            hesitation_pivots: None,
+            loop_guards_off: false,
             next_failover: None,
             steering_config: None,
             local_engine: Default::default(),
@@ -262,6 +323,8 @@ impl Backend {
             codex_transport: CodexTransport::Http,
             image_notices: Default::default(),
             tool_template_noticed: false,
+            schema_omission_noticed: false,
+            schema_changes: Vec::new(),
             wire: Default::default(),
             secrets: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -323,6 +386,7 @@ impl Backend {
         if self.session_id.as_deref() != Some(&session_id) {
             self.image_notices = Default::default();
             self.tool_template_noticed = false;
+            self.schema_omission_noticed = false;
             self.wire = Default::default();
         }
         self.session_id = Some(session_id);
@@ -393,6 +457,7 @@ impl Backend {
         if self.session_id.as_deref() != Some(session.id()) {
             self.image_notices = Default::default();
             self.tool_template_noticed = false;
+            self.schema_omission_noticed = false;
             self.wire = Default::default();
         }
         self.session_id = Some(session.id().to_owned());
@@ -902,32 +967,60 @@ impl Backend {
     pub fn next_local_hints(&mut self, hints: llm::local_hints::LocalHints) {
         self.next_local_hints = Some(hints);
     }
-    /// Penalty hints for loop recovery on local routes; `None` disables retries.
     /// Reuse the agent's residency probe instead of polling the serving endpoint again.
     pub fn expect_model_load(&mut self) {
         self.next_model_loading = true;
     }
 
-    pub fn set_loop_penalty(&mut self, hints: Option<llm::local_hints::LocalHints>) {
-        self.loop_penalty = hints;
+    /// Hints a loop retry on a local route overlays on the looping request's own.
+    pub fn set_loop_recovery(&mut self, hints: llm::local_hints::LocalHints) {
+        self.loop_recovery = hints;
     }
-    /// Re-samples the next request with the loop penalty overlaid on the hints the previous request
-    /// used (penalty fields win; the request-side never-overwrite rule still keeps profile values).
-    /// Returns false, without retrying, when no penalty is configured or the route is hosted.
-    pub fn retry_with_loop_penalty(&mut self) -> bool {
-        let Some(penalty) = self.loop_penalty.clone() else {
+    /// Sets the spaced hesitation-pivot threshold for reasoning streams (`None` disables it).
+    pub fn set_hesitation_pivots(&mut self, max_pivots: Option<usize>) {
+        self.hesitation_pivots = max_pivots.filter(|&n| n > 0);
+    }
+    /// Turns the repetition detectors off for local routes; hosted routes always keep them.
+    pub fn set_local_loop_guards(&mut self, enabled: bool) {
+        self.loop_guards_off = !enabled;
+    }
+    /// Whether this route's streams are watched for repetition.
+    pub fn loop_guards(&self) -> bool {
+        !(self.loop_guards_off && self.local_inference())
+    }
+    /// Configured spaced hesitation-pivot threshold for reasoning streams, if enabled.
+    pub fn hesitation_pivots(&self) -> Option<usize> {
+        self.hesitation_pivots
+    }
+    /// Re-samples the next request with the loop recovery hints overlaid on the hints the previous
+    /// request used (the request-side never-overwrite rule still keeps profile penalties). Thinking a
+    /// profile sets is lowered for this retry only, since that setting just looped. Hosted routes are
+    /// left unchanged. Returns whether the retry carries a repetition or presence penalty.
+    pub fn retry_after_loop(&mut self) -> bool {
+        if self.local_inference()
+            && let Some(mut profile) = self.next_profile.clone().or_else(|| self.profile.clone())
+            && profile.lower_for_loop_retry()
+        {
+            self.next_profile = Some(profile);
+        }
+        // Nothing to overlay: count the retry without probing the server for its kind.
+        if self.loop_recovery.is_empty() {
+            self.loop_retries.total += u32::from(self.local_inference());
             return false;
-        };
+        }
         if self.local_server().is_none() {
             return false;
         }
-        self.next_local_hints = Some(penalty.over(&self.last_local_hints));
-        self.loop_penalty_retries += 1;
-        true
+        let penalized = self.loop_recovery.presence_penalty.is_some()
+            || self.loop_recovery.repetition_penalty.is_some();
+        self.next_local_hints = Some(self.loop_recovery.clone().over(&self.last_local_hints));
+        self.loop_retries.total += 1;
+        self.loop_retries.penalized += u32::from(penalized);
+        penalized
     }
-    /// Drains the number of loop-penalty retries requested since the last call.
-    pub fn take_loop_penalty_retries(&mut self) -> u32 {
-        std::mem::take(&mut self.loop_penalty_retries)
+    /// Drains the loop retries requested on local routes since the last call.
+    pub fn take_loop_retries(&mut self) -> LoopRetries {
+        std::mem::take(&mut self.loop_retries)
     }
     /// The local server behind this backend's route, `None` for hosted routes.
     pub fn local_server(&self) -> Option<llm::local_hints::LocalServer> {
@@ -1100,6 +1193,21 @@ impl Backend {
         };
         (self.endpoint_protocol() == ApiProtocol::ChatCompletions && llm::is_local_url(base_url))
             .then_some((base_url.as_str(), api_key.as_deref()))
+    }
+
+    /// The reasoning markers of the model's own chat template, when this route is local and the
+    /// template can be read: the model's files, what a llama.cpp server already reported, or an LM
+    /// Studio download. Nothing is probed, and this machine's files describe only a server on it.
+    fn reasoning_framing(&self) -> Option<Arc<llm::markup::ReasoningFraming>> {
+        if let ProviderKind::Local { model_dir } = &self.kind {
+            return llm::template_framing::for_model(Path::new(model_dir));
+        }
+        let (base_url, _) = self.local_chat_completions_endpoint()?;
+        if let Some(props) = llm::catalog::known_llama_props(base_url) {
+            return props.reasoning_framing;
+        }
+        llm::is_loopback_url(base_url)
+            .then(|| llm::template_framing::for_lm_studio(self.route_model()))?
     }
 
     fn auto_strict_tools(&self, req: &Chat, profile: Option<&llm::profiles::ModelProfile>) -> bool {
@@ -1815,6 +1923,7 @@ impl Backend {
         if profile.as_ref().is_none_or(|p| p.tool_dialect.is_none()) {
             self.tool_template_notice(req, on_notice);
         }
+        let framing = self.reasoning_framing();
         let apple_model = llm::apple::MODEL.to_owned();
         let (url, auth, model, wire, codex_account_id) = match &self.kind {
             ProviderKind::Unconfigured { .. } => {
@@ -1908,6 +2017,7 @@ impl Backend {
                                 interrupt: request_interrupt,
                             },
                             profile: profile.as_ref(),
+                            framing: framing.as_deref(),
                             on_text: &mut on_text,
                             on_event,
                         },
@@ -2028,6 +2138,14 @@ impl Backend {
         }
         let mut state = self.retry_state(profile);
         state.auto_strict = auto_strict;
+        self.load_schema_fit(&mut state, &url, &model);
+        let omitted = state.schema_fit.omitted(req);
+        if !omitted.is_empty() && !std::mem::replace(&mut self.schema_omission_noticed, true) {
+            on_notice(&format!(
+                "Not offered to this model because its provider rejects their schemas: {}",
+                omitted.join(", ")
+            ));
+        }
         let request_id = if self.protocol == Some(ApiProtocol::FactoryDroid) {
             Some(llm::factory_droid::new_request_id()?)
         } else {
@@ -2167,13 +2285,17 @@ impl Backend {
                 auth,
                 model: &model,
             };
+            // Replies are still normalized and validated against the authored tools in `req`.
+            let fitted = state.schema_fit.apply(req);
+            let sent = fitted.as_ref().unwrap_or(req);
             let call = Exchange {
-                req,
+                req: sent,
                 limits: llm::Limits {
                     timeout_secs,
                     interrupt: Arc::clone(&interrupt),
                 },
                 profile: state.profile.as_ref(),
+                framing: framing.as_deref(),
                 on_text: &mut on_text,
                 on_event,
             };
@@ -2195,7 +2317,7 @@ impl Backend {
                     let websocket = if self.codex_transport == CodexTransport::WebSocket {
                         llm::codex_ws::exchange(
                             endpoint,
-                            req,
+                            sent,
                             timeout_secs,
                             call.on_text,
                             call.limits.interrupt.clone(),
@@ -2214,7 +2336,7 @@ impl Backend {
                         Ok(Some(reply)) => Ok(reply),
                         Ok(None) => llm::responses::exchange_with_keys(
                             endpoint,
-                            req,
+                            sent,
                             call.limits,
                             call.on_text,
                             call.profile,
@@ -2234,7 +2356,7 @@ impl Backend {
                 Wire::Gemini => llm::gemini::exchange(endpoint, call),
                 Wire::Ollama => llm::ollama::exchange(endpoint, call, self.explicit_context_cap()),
                 Wire::Apple => llm::apple::chat(
-                    req,
+                    sent,
                     call.profile,
                     timeout_secs,
                     &interrupt,
@@ -2260,7 +2382,7 @@ impl Backend {
                     approval: self.agy_approval.as_ref(),
                 }),
                 Wire::ChatCompletions => {
-                    let req = wire_form.chat(req)?;
+                    let req = wire_form.chat(sent)?;
                     exchange(endpoint, call.with_chat(&req))
                 }
             };
@@ -2271,6 +2393,11 @@ impl Backend {
             }
             let error = match result {
                 Ok(mut reply) => {
+                    if let Err(error) = state.schema_fit.remember() {
+                        on_notice(&format!(
+                            "The adapted tool schemas work but could not be saved for later sessions: {error:#}"
+                        ));
+                    }
                     if state.reasoning_stripped {
                         llm::reasoning_memory::process_memory()
                             .remember(reasoning_scope.0, reasoning_scope.1);
@@ -2313,6 +2440,7 @@ pub(super) fn exchange(endpoint: llm::Endpoint<'_>, call: Exchange<'_, '_>) -> R
     let control = llm::Control {
         interrupt: Some(call.limits.interrupt),
         profile: call.profile,
+        framing: call.framing,
         on_event: call.on_event,
     };
     let timeout = call.limits.timeout_secs;
@@ -2337,6 +2465,7 @@ pub(super) fn anthropic_exchange(
             interrupt,
         },
         profile,
+        framing: _,
         on_text,
         on_event,
     } = call;

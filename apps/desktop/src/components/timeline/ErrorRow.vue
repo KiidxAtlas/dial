@@ -1,10 +1,11 @@
 <script setup lang="ts">
 // A failed turn's error, with what can be done about it: copy it, retry the turn, and for a local
 // model the fixes that match the failure.
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { engine, showToast } from "../../bridge";
 import type { TextMatch } from "../../chatFind";
 import { engineCall } from "../../engineTools";
+import { lastWorkingModel, retryWith } from "../../modelRetry";
 import { canCompact, copyText } from "../../sessionActions";
 import type { Entry, OpenSnapshot } from "../../types";
 import { ui } from "../../ui";
@@ -27,6 +28,14 @@ function localErrorKind(message: string): "context" | "server" | null {
   if (/context|too large|token limit|n_ctx|exceed/.test(lower)) return "context";
   if (/out of memory|oom|exited|refused|could not start|not running|broken pipe|connection reset|model server/.test(lower)) return "server";
   return null;
+}
+const fallback = computed(() => props.last ? lastWorkingModel(props.snapshot()) : null);
+const switching = ref(false);
+async function retryWithFallback() {
+  if (!fallback.value || switching.value) return;
+  switching.value = true;
+  try { await retryWith(props.snapshot(), fallback.value); }
+  finally { switching.value = false; }
 }
 const restartingModel = ref(false);
 async function restartLocalModel() {
@@ -51,10 +60,11 @@ function openLocalContextSettings() {
   <div class="error">
     <div class="error-body">
       <span><strong>Error:</strong> <FindText v-if="match" :text="entry.message" :match="match" /><template v-else>{{ entry.message }}</template></span>
-      <div v-if="last && localErrorKind(entry.message)" class="error-actions">
+      <div v-if="last && (fallback || localErrorKind(entry.message))" class="error-actions">
         <button v-if="localErrorKind(entry.message) === 'context' && canCompact(snapshot())" class="btn btn-secondary" @click="engine.compact(snapshot())">Compact</button>
         <button v-if="localErrorKind(entry.message) === 'context'" class="btn btn-secondary" @click="openLocalContextSettings">Context settings</button>
         <button v-if="localErrorKind(entry.message) === 'server' && snapshot().model?.managedLocal" class="btn btn-secondary" :disabled="restartingModel || snapshot().turnRunning" @click="restartLocalModel">{{ restartingModel ? 'Unloading…' : 'Unload / restart model' }}</button>
+        <button v-if="fallback" class="btn btn-secondary" :disabled="switching || snapshot().turnRunning" title="The last model that answered. The chat switches to it and sends the prompt again." @click="retryWithFallback">Switch to {{ fallback.label }} and retry</button>
         <button class="btn btn-secondary" @click="ui.modelPickerOpen = true">Switch model</button>
       </div>
     </div>

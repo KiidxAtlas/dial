@@ -344,13 +344,13 @@ watch(() => props.id, () => (expandedLinkId.value = null));
 .item-title-col strong { font-size: 13px; font-weight: 500; }
 .url-link {
   text-align: left;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
 }
 .url-link:hover { color: var(--accent); text-decoration: underline; }
 .status-badge {
   flex: none;
-  font: 700 11px / 1.3 var(--font-label);
+  font: 700 var(--text-xs) / 1.3 var(--font-label);
   padding: 3px 9px;
   border-radius: 999px;
   background: var(--hover);
@@ -370,7 +370,7 @@ watch(() => props.id, () => (expandedLinkId.value = null));
   color: var(--text-muted);
   padding-left: 22px;
 }
-.sent-label { font-size: 11px; color: var(--text-muted); }
-.sent-preview > summary { cursor: pointer; font-size: 11px; color: var(--text-muted); }
+.sent-label { font-size: var(--text-xs); color: var(--text-muted); }
+.sent-preview > summary { cursor: pointer; font-size: var(--text-xs); color: var(--text-muted); }
 .sent-text { max-height: 240px; margin: var(--space-xs-sm) 0 0; overflow: auto; white-space: pre-wrap; }
 </style>

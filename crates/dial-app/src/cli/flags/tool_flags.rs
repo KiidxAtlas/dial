@@ -43,6 +43,9 @@ pub struct ToolFlagArgs {
     /// Text appended to the system prompt.
     #[arg(long, value_name = "TEXT", global = true)]
     pub append_system_prompt: Option<String>,
+    /// Shorter text sent instead of --append-system-prompt while a local model uses the lean profile.
+    #[arg(long, value_name = "TEXT", global = true)]
+    pub append_system_prompt_local: Option<String>,
     /// Disable skills for this session.
     #[arg(long)]
     pub no_skills: bool,
@@ -87,6 +90,8 @@ pub struct EffectiveSettings {
     pub system_prompt_template: Option<String>,
     /// `--append-system-prompt` text.
     pub append_system_prompt: Option<String>,
+    /// `--append-system-prompt-local` text.
+    pub append_system_prompt_local: Option<String>,
     /// Resolved skill allowlist. `Some(vec![])` means no skills; `None` means unchanged.
     pub skills: Option<Vec<String>>,
     /// Flags applied through the overlay but with a remaining gap (see `reason`).
@@ -314,6 +319,9 @@ fn apply_with_registry(
     }
     if let Some(text) = &args.append_system_prompt {
         out.append_system_prompt = Some(text.clone());
+    }
+    if let Some(text) = &args.append_system_prompt_local {
+        out.append_system_prompt_local = Some(text.clone());
     }
 
     if args.no_pty {

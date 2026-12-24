@@ -1760,14 +1760,66 @@ def repeat_positions(tokens, offset):
     return found
 
 
+def _decoder_roots(model):
+    """Yield the outer model and its inner language_model/model/transformer containers."""
+    seen = set()
+    queue = [model]
+    while queue:
+        obj = queue.pop(0)
+        if obj is None or id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        yield obj
+        for attr in ("inner", "language_model", "model", "transformer"):
+            child = getattr(obj, attr, None)
+            if child is not None and id(child) not in seen:
+                queue.append(child)
+
+
 def unembedding(model):
     """The function mapping a final hidden vector to vocabulary logits."""
-    head = getattr(model, "lm_head", None)
-    if head is not None:
-        return head
-    embed = getattr(getattr(model, "model", None), "embed_tokens", None)
-    require(embed is not None and hasattr(embed, "as_linear"), "the model has no output embedding to read neurons through")
-    return embed.as_linear
+    for root in _decoder_roots(model):
+        head = getattr(root, "lm_head", None)
+        if callable(head):
+            return head
+    for root in _decoder_roots(model):
+        for attr in ("embed_tokens", "wte", "tok_embeddings"):
+            embed = getattr(root, attr, None)
+            if embed is not None and callable(getattr(embed, "as_linear", None)):
+                return embed.as_linear
+    raise WeightsError("the model has no output embedding to read neurons through")
+
+
+def final_norm(model):
+    """Final normalization module before the output embedding, if the architecture has one."""
+    for root in _decoder_roots(model):
+        for attr in ("norm", "final_norm", "final_layernorm", "ln_f", "norm_f"):
+            module = getattr(root, attr, None)
+            if callable(module):
+                return module
+    return None
+
+
+def layer_norm(model):
+    """Module mapping a transformer layer's output state to the unembedding's input space."""
+    norm = final_norm(model)
+    if norm is not None:
+        return norm
+    for root in _decoder_roots(model):
+        mixer = getattr(root, "hyper_connection_mixer", None)
+        if callable(mixer):
+            return mixer
+    return None
+
+
+def logit_softcap(model):
+    """Final logit soft-capping constant, if the model declares one."""
+    for root in _decoder_roots(model):
+        for candidate in (root, getattr(root, "args", None), getattr(root, "config", None)):
+            cap = getattr(candidate, "final_logit_softcapping", None)
+            if isinstance(cap, (int, float)) and cap > 0:
+                return float(cap)
+    return None
 
 
 def neuron_effects(model, tokenizer, layers, found):
@@ -1779,7 +1831,7 @@ def neuron_effects(model, tokenizer, layers, found):
     import mlx.core as mx
     import numpy as np
     project = unembedding(model)
-    norm = getattr(getattr(model, "model", None), "norm", None)
+    norm = final_norm(model)
     for row in found:
         down = layers[row["layer"]].mlp.down_proj
         size = neuron_count(layers[row["layer"]])
@@ -1944,6 +1996,8 @@ def attribute(request, root, config):
     require(focus in ("answer", "repeats"), "focus must be answer or repeats")
     explain = request.get("explain", True)
     require(type(explain) is bool, "explain must be true or false")
+    run_attribute = request.get("attribute", True)
+    require(type(run_attribute) is bool, "attribute must be true or false")
     model, tokenizer = steering.load(request)
     render = reasoning_renderer(tokenizer)
     layers = steering.layer_list(model)
@@ -2760,7 +2814,7 @@ def expert_profiles(model, tokenizer, encoded, labels, halves, routed, observed)
     import numpy as np
     layers = steering.layer_list(model)
     project = unembedding(model)
-    norm = getattr(getattr(model, "model", None), "norm", None)
+    norm = final_norm(model)
     rng = np.random.default_rng(0)
     profiles, needed = {}, {}
     for index, data in observed.items():
@@ -2847,8 +2901,8 @@ def logit_lens(model, tokenizer, encoded, labels):
     from collections import Counter
     layers = steering.layer_list(model)
     project = unembedding(model)
-    norm = getattr(getattr(model, "model", None), "norm", None)
-    cap = getattr(model, "final_logit_softcapping", None)
+    norm = layer_norm(model)
+    cap = logit_softcap(model)
     states = {}
 
     def recorder(index):
@@ -4190,11 +4244,526 @@ def combine(request, root, config):
             "files_linked": linked, "files_copied": copied}
 
 
+MAX_DIAGNOSE_WINDOW = 2048
+DEFAULT_DIAGNOSE_WINDOW = 512
+DIAGNOSE_PREFILL_CHUNK = 256
+DEFAULT_HESITATION_PATTERNS = (
+    r"\bactually\b",
+    r"\bwait\b",
+    r"\bhmm+\b",
+    r"\bhold on\b",
+    r"\blet me (?:write|draft|re-?read|re-?check|check again|think again|double[- ]check)\b",
+)
+
+
+def find_hesitation_pivots(tokenizer, tokens, offset, patterns=None):
+    """Token indices inside the generated reply where hesitation/backtracking phrases start."""
+    compiled = [re.compile(pat, re.IGNORECASE) for pat in (patterns or DEFAULT_HESITATION_PATTERNS)]
+    # Decode generated tokens incrementally so char offsets map cleanly back to token indices.
+    pieces = [tokenizer.decode([int(t)]) for t in tokens[offset:]]
+    starts = []
+    pos = 0
+    for piece in pieces:
+        starts.append(pos)
+        pos += len(piece)
+    full = "".join(pieces)
+    if not full:
+        return []
+    hits = {}
+    for regex in compiled:
+        for match in regex.finditer(full):
+            char_pos = match.start()
+            # Binary search for the token containing char_pos.
+            lo, hi = 0, len(starts) - 1
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if starts[mid] <= char_pos:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            tok_idx = offset + lo
+            if tok_idx > offset and tok_idx not in hits:
+                hits[tok_idx] = match.group(0)
+    return [{"index": idx, "phrase": hits[idx]} for idx in sorted(hits)]
+
+
+def _prefill_frozen_cache(model, prefix_tokens):
+    """Prefill `prefix_tokens` into an MLX prompt cache without retaining gradients."""
+    import mlx.core as mx
+    if not prefix_tokens:
+        return None
+    try:
+        from mlx_lm.models.cache import make_prompt_cache
+        cache = make_prompt_cache(model)
+    except Exception:
+        return None
+    for start in range(0, len(prefix_tokens), DIAGNOSE_PREFILL_CHUNK):
+        chunk = mx.array([prefix_tokens[start:start + DIAGNOSE_PREFILL_CHUNK]], dtype=mx.int32)
+        try:
+            logits = model(chunk, cache=cache)
+        except TypeError:
+            return None
+        mx.eval(logits)
+        del logits
+        mx.clear_cache()
+    # Detach cache state so backward passes over the window never backprop through the long prefix.
+    def _detach(value):
+        if isinstance(value, mx.array):
+            return mx.stop_gradient(value)
+        if isinstance(value, list):
+            return [_detach(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(_detach(item) for item in value)
+        return value
+
+    for entry in cache:
+        if hasattr(entry, "keys") and isinstance(entry.keys, mx.array):
+            entry.keys = mx.stop_gradient(entry.keys)
+        if hasattr(entry, "values") and isinstance(entry.values, mx.array):
+            entry.values = mx.stop_gradient(entry.values)
+        if hasattr(entry, "state") and entry.state is not None:
+            try:
+                entry.state = _detach(entry.state)
+            except AttributeError:
+                pass
+    return cache
+
+
+def _clone_cache(cache):
+    """Shallow-copy MLX cache entries so repeated forward passes see the same frozen prefix."""
+    if cache is None:
+        return None
+    import copy
+    cloned = []
+    for entry in cache:
+        dup = copy.copy(entry)
+        if hasattr(entry, "state") and isinstance(entry.state, list):
+            dup.state = list(entry.state)
+        cloned.append(dup)
+    return cloned
+
+
+def _forward_window(model, window_tokens, cache=None):
+    import mlx.core as mx
+    arr = mx.array([window_tokens], dtype=mx.int32)
+    if cache is None:
+        return model(arr)
+    return model(arr, cache=_clone_cache(cache))
+
+
+def _kv_ab_check(model, tokenizer, prefix_tokens, kv_bits, max_tokens=64, patterns=None):
+    """Compare greedy continuation from `prefix_tokens` with FP16 KV vs quantized KV."""
+    from mlx_lm import stream_generate
+    from mlx_lm.sample_utils import make_sampler
+    end = tuple(getattr(tokenizer, "think_end_tokens", None) or ())
+    compiled = [re.compile(pat, re.IGNORECASE) for pat in (patterns or DEFAULT_HESITATION_PATTERNS)]
+    results = {}
+    for label, bits in (("fp16_kv", None), (f"kv_{kv_bits}bit", kv_bits)):
+        kwargs = {"max_tokens": max_tokens, "sampler": make_sampler(temp=0.0)}
+        if bits is not None:
+            kwargs["kv_bits"] = bits
+        ids, text = [], ""
+        for item in stream_generate(model, tokenizer, prompt=prefix_tokens, **kwargs):
+            text += item.text
+            if getattr(item, "token", None) is not None:
+                ids.append(int(item.token))
+        closed = bool(end and find_tokens(ids, end, 0) is not None)
+        pivots = sum(len(list(r.finditer(text))) for r in compiled)
+        results[label] = {
+            "tokens": len(ids),
+            "closed_thinking": closed,
+            "hesitation_pivots": pivots,
+            "tail": text[-200:],
+        }
+        import mlx.core as mx
+        mx.clear_cache()
+    return results
+
+
+def diagnose_loop(request, root, config):
+    """Diagnose why a model looped or wandered on a captured trace using KV-prefixed window replay.
+
+    Accepts either exact `prompt_tokens` + `generated_tokens` (from dial_server's live trace) or
+    `messages` + `reply` (from `<state>/loops/*.json`). Prefills any long prefix before the
+    wandering window into a frozen KV cache so real multi-thousand-token turns do not hit the
+    2048-token cap. Reports per-pivot token choices, per-layer logit lens (commit vs. backtrack),
+    MoE router pivot bias, and pivot-margin attribution across heads, neurons and experts.
+    """
+    import mlx.core as mx
+    import numpy as np
+    from dial_worker import encode, reasoning_renderer
+
+    window = request.get("window", DEFAULT_DIAGNOSE_WINDOW)
+    require(type(window) is int and 16 <= window <= MAX_DIAGNOSE_WINDOW,
+            f"window must be 16–{MAX_DIAGNOSE_WINDOW}")
+    top = request.get("top", 15)
+    require(type(top) is int and 1 <= top <= MAX_ATTRIBUTION_ROWS, f"top must be 1–{MAX_ATTRIBUTION_ROWS}")
+    explain = request.get("explain", True)
+    require(type(explain) is bool, "explain must be true or false")
+    run_attribute = request.get("attribute", True)
+    require(type(run_attribute) is bool, "attribute must be true or false")
+    patterns = request.get("pivots")
+    if patterns is not None:
+        require(isinstance(patterns, list) and 1 <= len(patterns) <= 32
+                and all(isinstance(p, str) and 0 < len(p) <= 128 for p in patterns),
+                "pivots must be 1–32 non-empty regex strings")
+    compare_kv_bits = request.get("compare_kv_bits")
+    if compare_kv_bits is not None:
+        require(type(compare_kv_bits) is int and compare_kv_bits in (2, 3, 4, 6, 8),
+                "compare_kv_bits must be one of 2, 3, 4, 6, 8")
+    neutral_cases = trace_cases(request, "neutral", MAX_NEUTRAL_CASES) if request.get("neutral") is not None else []
+
+    model, tokenizer = steering.load(request)
+    model.eval()
+    layers = steering.layer_list(model)
+
+    if request.get("prompt_tokens") is not None and request.get("generated_tokens") is not None:
+        prompt_ids = request["prompt_tokens"]
+        gen_ids = request["generated_tokens"]
+        require(isinstance(prompt_ids, list) and isinstance(gen_ids, list)
+                and len(prompt_ids) >= 1 and len(gen_ids) >= 2
+                and all(type(t) is int and t >= 0 for t in prompt_ids + gen_ids),
+                "prompt_tokens (1+) and generated_tokens (2+) must be lists of non-negative token IDs")
+        tokens = list(prompt_ids) + list(gen_ids)
+        offset = len(prompt_ids)
+    else:
+        msgs = request.get("messages")
+        reply = request.get("reply")
+        require(isinstance(msgs, list) and len(msgs) >= 1 and isinstance(reply, str) and bool(reply.strip()),
+                "diagnose_loop needs either prompt_tokens+generated_tokens or messages+reply")
+        render = reasoning_renderer(tokenizer)
+        convo = list(msgs) + [{"role": "assistant", "content": reply}]
+        tokens, offset = encode(tokenizer, render(convo), request.get("tools"))
+        require(0 < offset < len(tokens), "encoded reply has no generated tokens")
+
+    think_end = tuple(getattr(tokenizer, "think_end_tokens", None) or ())
+    eos_ids = tuple(int(i) for i in (getattr(tokenizer, "eos_token_ids", None) or ()))
+    escape_id = int(think_end[0]) if think_end else (eos_ids[0] if eos_ids else None)
+    escape_label = tokenizer.decode([escape_id]) if escape_id is not None else None
+
+    pivots = find_hesitation_pivots(tokenizer, tokens, offset, patterns)
+    repeats = repeat_positions(tokens, offset)
+
+    # Choose the analysis window covering the wandering pivots (or tail if none).
+    if pivots:
+        anchor_start = max(offset, pivots[0]["index"] - 32)
+        win_start = max(anchor_start, len(tokens) - window)
+    else:
+        win_start = max(offset, len(tokens) - window)
+    win_start = max(0, min(win_start, len(tokens) - 2))
+    prefix_tokens = tokens[:win_start]
+    window_tokens = tokens[win_start:]
+
+    report(request, "prefilling frozen prefix", 0, 5)
+    frozen_cache = _prefill_frozen_cache(model, prefix_tokens)
+    used_cache = frozen_cache is not None
+
+    # Indices relative to window_tokens[:-1] (predicting window_tokens[1:]).
+    win_pivots = [p for p in pivots if win_start < p["index"] < len(tokens)]
+    win_repeats = [idx for idx in repeats if win_start < idx < len(tokens)]
+    if win_pivots:
+        target_kind = "hesitation_pivots"
+        # Prefer 2nd+ pivots for attribution so first-time productive verification isn't penalized.
+        attr_targets = [p["index"] for p in (win_pivots[1:] if len(win_pivots) >= 2 else win_pivots)]
+        inspect_positions = [p["index"] for p in win_pivots]
+    elif win_repeats:
+        target_kind = "verbatim_repeats"
+        attr_targets = win_repeats[-64:]
+        inspect_positions = win_repeats[-16:]
+    else:
+        target_kind = "tail"
+        tail_start = max(win_start + 1, len(tokens) - 16)
+        attr_targets = list(range(tail_start, len(tokens)))
+        inspect_positions = attr_targets
+
+    # Step 1: Forward pass over window with layer-state + MoE-router capture.
+    report(request, "inspecting pivots and logit lens", 1, 5)
+    project = unembedding(model)
+    norm = layer_norm(model)
+    cap = logit_softcap(model)
+    rel_inspect = [idx - win_start - 1 for idx in inspect_positions]
+    chosen_arr = mx.array(rel_inspect, dtype=mx.int32)
+    layer_states = {}
+    router_hits = {}
+
+    def state_recorder(index):
+        def record(output):
+            layer_states[index] = steering.hidden(output)[:, chosen_arr]
+            return output
+        return record
+
+    originals = list(layers)
+    moe_restore = []
+    try:
+        for index, layer in enumerate(originals):
+            router = moe_router(layer)
+            if router is not None:
+                owner, key, scores_fn, top_k, _, _ = router
+                inner_mod = getattr(owner, key)
+                def make_router_observer(idx, fn, k):
+                    def observe(*args, **kwargs):
+                        x = args[0] if args else kwargs.get("x")
+                        if x is not None:
+                            logits = fn(x)
+                            if isinstance(logits, tuple):
+                                logits = logits[0]
+                            s = logits[0] if logits.ndim == 3 else logits
+                            k_eff = min(k, int(s.shape[-1]))
+                            router_hits[idx] = mx.argpartition(-s, kth=k_eff - 1, axis=-1)[:, :k_eff]
+                    return observe
+                setattr(owner, key, steering.wrap(inner_mod, lambda out: out, make_router_observer(index, scores_fn, top_k)))
+                moe_restore.append((owner, key, inner_mod))
+            layers[index] = steering.wrap(layer, state_recorder(index))
+        final_logits = _forward_window(model, window_tokens[:-1], frozen_cache)[0].astype(mx.float32)
+        mx.eval(final_logits, *layer_states.values(), *router_hits.values())
+    finally:
+        layers[:] = originals
+        for owner, key, inner_mod in moe_restore:
+            setattr(owner, key, inner_mod)
+
+    # Per-pivot token-choice telemetry (Row 2).
+    final_logp = final_logits - mx.logsumexp(final_logits, axis=-1, keepdims=True)
+    pivot_rows = []
+    for pos_num, abs_idx in enumerate(inspect_positions):
+        rel = abs_idx - win_start - 1
+        row_lp = final_logp[rel]
+        probs = mx.exp(row_lp)
+        entropy = -mx.sum(probs * mx.where(probs > 0, row_lp, mx.zeros_like(row_lp)))
+        actual_id = int(tokens[abs_idx])
+        actual_lp = row_lp[actual_id]
+        k = min(5, int(row_lp.shape[-1]))
+        top_idx = mx.argpartition(-row_lp, kth=k - 1)[:k]
+        top_lp = row_lp[top_idx]
+        parts = [actual_lp, entropy, top_idx, top_lp]
+        esc_lp = esc_rank = None
+        if escape_id is not None and 0 <= escape_id < int(row_lp.shape[-1]):
+            esc_lp = row_lp[escape_id]
+            esc_rank = mx.sum(row_lp > esc_lp) + 1
+            parts.extend([esc_lp, esc_rank])
+        mx.eval(*parts)
+        pairs = sorted(zip(top_idx.tolist(), top_lp.tolist()), key=lambda item: -item[1])
+        entry = {
+            "pivot": pos_num + 1,
+            "position": abs_idx,
+            "token": actual_id,
+            "text": tokenizer.decode([actual_id]),
+            "phrase": next((p["phrase"] for p in win_pivots if p["index"] == abs_idx), None),
+            "prob": float(math.exp(float(actual_lp.item()))),
+            "entropy": float(max(0.0, float(entropy.item()))),
+            "top": [{"id": int(tid), "text": tokenizer.decode([int(tid)]), "prob": float(math.exp(float(lp)))}
+                    for tid, lp in pairs],
+        }
+        if esc_lp is not None:
+            elp = float(esc_lp.item())
+            entry["escape_prob"] = float(math.exp(elp))
+            entry["escape_rank"] = int(esc_rank.item())
+            entry["margin"] = float(actual_lp.item()) - elp
+        pivot_rows.append(entry)
+
+    # Per-layer logit lens at the inspected pivot positions (Row 3).
+    report(request, "computing layer logit lens", 2, 5)
+    target_ids = mx.array([int(tokens[idx]) for idx in inspect_positions], dtype=mx.int32)
+    lens_rows = []
+    for index in range(len(originals)):
+        state = layer_states.get(index)
+        if state is None:
+            continue
+        projected = project(norm(state) if norm is not None else state)[0].astype(mx.float32)
+        if isinstance(cap, (int, float)) and cap > 0:
+            projected = mx.tanh(projected / cap) * cap
+        lp = projected - mx.logsumexp(projected, axis=-1, keepdims=True)
+        piv_lp = mx.take_along_axis(lp, target_ids[:, None], axis=-1)[:, 0]
+        parts = [piv_lp]
+        esc_lp = None
+        if escape_id is not None and 0 <= escape_id < int(lp.shape[-1]):
+            esc_lp = lp[:, escape_id]
+            parts.append(esc_lp)
+        mx.eval(*parts)
+        piv_mean = float(mx.mean(mx.exp(piv_lp)).item())
+        row = {"layer": index, "pivot_prob": piv_mean}
+        if esc_lp is not None:
+            row["escape_prob"] = float(mx.mean(mx.exp(esc_lp)).item())
+            row["margin"] = float(mx.mean(piv_lp - esc_lp).item())
+        lens_rows.append(row)
+    layer_states.clear()
+
+    peak_commit_layer = None
+    flip_layer = None
+    if lens_rows and "margin" in lens_rows[0]:
+        peak_commit_layer = max(lens_rows, key=lambda r: r["escape_prob"])["layer"]
+        jumps = [(lens_rows[i]["margin"] - lens_rows[i - 1]["margin"], lens_rows[i]["layer"])
+                 for i in range(1, len(lens_rows))]
+        if jumps:
+            flip_layer = max(jumps, key=lambda item: item[0])[1]
+
+    # MoE router diff: experts firing disproportionately at pivots vs non-pivots in the window.
+    pivot_experts = []
+    if router_hits:
+        pivot_set = set(rel_inspect)
+        for index, chosen in router_hits.items():
+            arr = np.array(chosen)
+            n_pos = arr.shape[0]
+            non_piv = [i for i in range(n_pos) if i not in pivot_set]
+            if not non_piv or not pivot_set:
+                continue
+            piv_arr = arr[sorted(pivot_set)].reshape(-1)
+            bg_arr = arr[non_piv].reshape(-1)
+            experts = set(piv_arr.tolist())
+            for exp in experts:
+                p_rate = float(np.mean(piv_arr == exp))
+                bg_rate = float(np.mean(bg_arr == exp))
+                lift = p_rate - bg_rate
+                if lift > 0.05:
+                    pivot_experts.append({"layer": index, "expert": int(exp),
+                                          "pivot_rate": p_rate, "background_rate": bg_rate, "lift": lift})
+        pivot_experts.sort(key=lambda r: -r["lift"])
+        pivot_experts = pivot_experts[:top]
+    router_hits.clear()
+    mx.clear_cache()
+
+    # Step 2: Pivot margin attribution over the window (using frozen KV prefix).
+    attr_heads, attr_neurons, attr_experts, notes = [], [], [], []
+    if run_attribute and attr_targets:
+        report(request, "attributing pivot margin", 3, 5)
+        heads = []
+        for index in range(len(layers)):
+            try:
+                heads.append(attention_heads(model, index)[1])
+            except WeightsError:
+                heads.append(0)
+        gates, sizes = {}, {}
+        for index, layer in enumerate(layers):
+            if heads[index]:
+                gates[("head", index)], sizes[("head", index)] = Gate(), heads[index]
+            if getattr(getattr(layer, "mlp", None), "down_proj", None) is not None:
+                gates[("neuron", index)], sizes[("neuron", index)] = Gate(), neuron_count(layer)
+            if hasattr(getattr(layer, "mlp", None), "switch_mlp"):
+                gates[("expert", index)], sizes[("expert", index)] = Gate(), int(layer.mlp.gate.weight.shape[0])
+                gates[("shared", index)], sizes[("shared", index)] = Gate(), 1
+    else:
+        heads, gates, sizes = [], {}, {}
+
+    if run_attribute and gates and attr_targets:
+        restore = []
+        for index in range(len(layers)):
+            restore += gated(model, index, gates, heads)
+        keys = list(gates)
+        ones = [mx.ones((sizes[key],), dtype=mx.float32) for key in keys]
+        rel_attr = mx.array([idx - win_start - 1 for idx in attr_targets], dtype=mx.int32)
+        attr_token_ids = mx.array([int(tokens[idx]) for idx in attr_targets], dtype=mx.int32)
+
+        def pivot_objective(values):
+            for key, value in zip(keys, values):
+                gates[key].value = value
+            logits = _forward_window(model, window_tokens[:-1], frozen_cache)[0].astype(mx.float32)
+            logp = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+            chosen_lp = mx.take_along_axis(logp[rel_attr], attr_token_ids[:, None], axis=-1)[:, 0]
+            if escape_id is not None and 0 <= escape_id < int(logp.shape[-1]):
+                esc_lp = logp[rel_attr, escape_id]
+                # Positive gradient wrt gate=1 means keeping this component increases (pivot - escape).
+                return mx.mean(chosen_lp - esc_lp)
+            return mx.mean(chosen_lp)
+
+        try:
+            grads = mx.grad(pivot_objective)(ones)
+            mx.eval(grads)
+            scores = [np.array(g, dtype=np.float64) for g in grads]
+            mx.clear_cache()
+
+            if neutral_cases:
+                render = reasoning_renderer(tokenizer)
+                neutral_grads = []
+                for case in neutral_cases:
+                    ntoks, noff = encode(tokenizer, render(case["messages"]), case.get("tools"))
+                    ntoks = ntoks[:min(len(ntoks), noff + NEUTRAL_TOKENS)]
+                    if len(ntoks) <= noff:
+                        continue
+                    npos = mx.array(list(range(noff - 1, len(ntoks) - 1)), dtype=mx.int32)
+                    def neutral_loss(values, t=ntoks, p=npos):
+                        for key, value in zip(keys, values):
+                            gates[key].value = value
+                        logits = model(mx.array([t[:-1]], dtype=mx.int32))[0].astype(mx.float32)
+                        logp = mx.take_along_axis(logits - mx.logsumexp(logits, axis=-1, keepdims=True),
+                                                  mx.array([t[1:]], dtype=mx.int32)[..., None], axis=-1).squeeze(-1)
+                        return -mx.mean(logp[p])
+                    ng = mx.grad(neutral_loss)(ones)
+                    mx.eval(ng)
+                    neutral_grads.append([np.array(-g, dtype=np.float64) for g in ng])
+                    mx.clear_cache()
+                if neutral_grads:
+                    mean_n = [np.mean([c[k] for c in neutral_grads], axis=0) for k in range(len(keys))]
+                    scores = [s - np.maximum(n, 0.0) for s, n in zip(scores, mean_n)]
+        finally:
+            for owner, key, inner in restore:
+                setattr(owner, key, inner)
+
+        def top_rows(kind, field):
+            found = []
+            for number, key in enumerate(keys):
+                if key[0] != kind:
+                    continue
+                for item in np.argsort(-scores[number])[:top].tolist():
+                    val = float(scores[number][item])
+                    if val > 0:
+                        found.append({"layer": key[1], field: item, "margin_push": val})
+            found.sort(key=lambda r: -r["margin_push"])
+            return found[:top]
+
+        attr_heads = top_rows("head", "head")
+        attr_neurons = top_rows("neuron", "neuron")
+        attr_experts = top_rows("expert", "expert")
+        if explain and attr_neurons:
+            try:
+                neuron_effects(model, tokenizer, layers, attr_neurons)
+            except WeightsError as error:
+                notes.append(f"neuron tokens unavailable: {error}")
+
+    # Step 3: Optional FP16-KV vs quantized-KV A/B replay from right before pivot #2.
+    kv_ab = None
+    if compare_kv_bits is not None:
+        report(request, "comparing FP16 vs quantized KV", 4, 5)
+        split_at = (win_pivots[1]["index"] if len(win_pivots) >= 2
+                    else (win_pivots[0]["index"] if win_pivots else max(offset + 1, len(tokens) - 32)))
+        try:
+            kv_ab = _kv_ab_check(model, tokenizer, tokens[:split_at], compare_kv_bits, patterns=patterns)
+        except Exception as error:
+            notes.append(f"kv A/B replay unavailable: {error}")
+
+    report(request, "diagnosed", 5, 5)
+    return {
+        "total_tokens": len(tokens),
+        "prompt_tokens": offset,
+        "generated_tokens": len(tokens) - offset,
+        "window_start": win_start,
+        "window_tokens": len(window_tokens),
+        "used_frozen_kv_cache": used_cache,
+        "target_kind": target_kind,
+        "escape_token": escape_label,
+        "hesitation_pivots_found": len(pivots),
+        "verbatim_repeats_found": len(repeats),
+        "pivots": pivot_rows,
+        "logit_lens": lens_rows,
+        "peak_commit_layer": peak_commit_layer,
+        "flip_layer": flip_layer,
+        "router_pivot_experts": pivot_experts,
+        "attribution": {
+            "heads": attr_heads,
+            "neurons": attr_neurons,
+            "experts": attr_experts,
+            "neutral_cases": len(neutral_cases),
+            **({"skipped": True} if not run_attribute else {}),
+        },
+        **({"kv_ab": kv_ab} if kv_ab is not None else {}),
+        **({"notes": notes} if notes else {}),
+    }
+
+
 OPERATIONS = {"weights_map": weight_map, "weights_stats": stats,
               "weights_activations": activations, "weights_trace": trace,
               "weights_generate": generate, "weights_direction": direction, "weights_edit": edit,
               "weights_try": try_edit, "weights_attribute": attribute, "weights_analyze": analyze,
-              "weights_combine": combine, "weights_investigate": investigate, "weights_explained": finish_explanations}
+              "weights_combine": combine, "weights_investigate": investigate, "weights_explained": finish_explanations,
+              "weights_diagnose_loop": diagnose_loop}
 # Per-tensor rows returned (Rust stores the same cap); keeps stdout under the worker output limit.
 MAX_TENSOR_ROWS = 4096
 

@@ -5,10 +5,11 @@
 // task can be typed after them (sending expands them as in the terminal); terminal-only commands
 // stay discoverable and say why, except compatibility commands that users must type explicitly.
 
-import { collabApi, engine, folders, showToast } from "./bridge";
+import { engine, folders, showToast } from "./bridge";
 import { copyText, conversationMarkdown, canCompact, canRetry, canUndo, openSession, startRename } from "./sessionActions";
 import { isRetiredBuiltin, modes, loadModes, setMode, setPlanMode, type EngineCommand } from "./engineTools";
 import { hasHandler, runInTerminal, runTyped, typedCommand } from "./commandRunner";
+import { clearChat } from "./freshChat";
 import { showPanel, showSidebar } from "./workspace";
 import type { OpenSnapshot } from "./types";
 import { ui, type SettingsTab } from "./ui";
@@ -119,12 +120,7 @@ function localCommands(c: SlashContext): SlashCommand[] {
   const live = snap.connection.state === "live";
   const companion = !!snap.collabSessionId && snap.sessionId === snap.collabSessionId;
   const list: SlashCommand[] = [
-    { name: "/clear", detail: companion ? "Clear the Companion transcript and keep its memory and research" : "Move this chat to Recently Deleted and start fresh", kind: "desktop", run: live ? () => {
-      const id = snap.sessionId;
-      if (companion) void collabApi.reset(snap.workspace.root, "transcript", id).catch(error => showToast(`Could not clear the Companion transcript: ${error}`));
-      else if (id) void engine.deleteSessions([{ id, title: snap.title }], true);
-      else void engine.newSession();
-    } : undefined },
+    { name: "/clear", usage: "[prompt]", detail: companion ? "Clear the Companion transcript and keep its memory and research" : "Move this chat to Recently Deleted and start fresh with the same setup", kind: "desktop", run: live ? () => void clearChat(snap) : undefined },
     { name: "/open", detail: "Open another project folder", kind: "desktop", run: () => void folders.choose() },
     { name: "/watch", detail: "Open Activity, with links to Workers and Peers", kind: "desktop", run: () => showPanel("activity") },
     { name: "/think", detail: "Model and reasoning level", kind: "desktop", run: () => (ui.modelPickerOpen = true) },

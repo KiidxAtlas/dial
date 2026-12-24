@@ -67,3 +67,24 @@ fn idle_replay_reuses_only_exact_pixels_and_keeps_each_actual_observation() {
         previous = Some(sample);
     }
 }
+
+#[test]
+fn an_unchanged_stream_poll_keeps_the_picture_and_updates_when_it_was_seen() {
+    let start = Instant::now();
+    let pixels = image::RgbaImage::new(16, 16);
+    let focus = FocusContext::new(Some("App"), None, None);
+    let mut sample = capture(None, pixels, focus.clone(), SystemTime::UNIX_EPOCH, start).unwrap();
+    let jpeg = sample.frame.jpeg.clone();
+
+    let later = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+    sample.observe_again(focus, later, start + Duration::from_secs(1));
+    assert_eq!(sample.frame.at, later);
+    assert_eq!(sample.last_change, start);
+
+    let other = FocusContext::new(Some("Other"), None, None);
+    let moved = start + Duration::from_secs(2);
+    sample.observe_again(other.clone(), later, moved);
+    assert_eq!(sample.frame.focus, other);
+    assert_eq!(sample.last_change, moved);
+    assert!(Arc::ptr_eq(&jpeg, &sample.frame.jpeg));
+}

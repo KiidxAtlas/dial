@@ -655,15 +655,23 @@ impl Shared {
         };
         Some(move || {
             // Older engines refuse the flag; don't pass it unless the probe succeeds.
-            if support.accepts(&program) {
-                let action = crate::answer_style::CHAT_MOVE;
-                let text = style
-                    .guidance()
-                    .map_or_else(|| action.to_owned(), |style| format!("{style}\n\n{action}"));
-                launch.arg(crate::answer_style::FLAG).arg(text)
-            } else {
-                launch
+            use crate::answer_style::{CHAT_MOVE, FLAG, LOCAL_FLAG};
+            let with_move = |style: Option<&str>| {
+                style.map_or_else(
+                    || CHAT_MOVE.to_owned(),
+                    |style| format!("{style}\n\n{CHAT_MOVE}"),
+                )
+            };
+            let mut launch = launch;
+            if support.accepts(&program, FLAG) {
+                launch = launch.arg(FLAG).arg(with_move(style.guidance().as_deref()));
             }
+            if support.accepts(&program, LOCAL_FLAG) {
+                launch = launch
+                    .arg(LOCAL_FLAG)
+                    .arg(with_move(style.local_guidance()));
+            }
+            launch
         })
     }
 
@@ -680,11 +688,12 @@ impl Shared {
                     launch()
                         .env("DIAL_COMPANION_SESSION", "worker")
                         .args(["--approval", "readonly"])
-                } else if kind == "resume-conversation" || kind == "cleanup" {
-                    let role = if kind == "cleanup" {
-                        kind
-                    } else {
-                        "conversation"
+                } else if matches!(kind, "resume-conversation" | "cleanup" | "replacement") {
+                    // Each of these opens another session as soon as it connects.
+                    let role = match kind {
+                        "resume-conversation" => "conversation",
+                        "replacement" => "worker",
+                        _ => kind,
                     };
                     launch()
                         .env("DIAL_COMPANION_SESSION", role)
@@ -1140,9 +1149,11 @@ fn drain_project(
     // A project can be parked before its resume reply arrives. Retry against its own active
     // tab, not whichever project is visible when the response is reduced. The Companion observer
     // above has already handled refusals for its own queued prompts.
-    if let Some(error) =
-        tabs.retry_busy_refusal(&|| (host.spawn)("worker"), host.allow_work, PREVIEW_NOTICE)
-    {
+    if let Some(error) = tabs.retry_busy_refusal(
+        &|| (host.spawn)("replacement"),
+        host.allow_work,
+        PREVIEW_NOTICE,
+    ) {
         messages.push(error);
     }
     (wake, messages, closed, notices, reply)
@@ -2711,6 +2722,37 @@ async fn engine_call(
     Ok(result)
 }
 
+/// The chats `chat_prompts` reads at most, each a bounded recent preview.
+const PROMPT_CHATS: usize = 12;
+
+/// Recent prompts of other saved chats in this project, newest chat and prompt first, without
+/// repeats. A chat that cannot be read is left out.
+#[tauri::command]
+async fn chat_prompts(
+    shared: State<'_, Shared>,
+    workspace_root: String,
+    session_ids: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let mut prompts = Vec::new();
+    for id in session_ids.iter().take(PROMPT_CHATS) {
+        let reply = workspace_rpc(
+            &shared,
+            &workspace_root,
+            "session_messages",
+            serde_json::json!({ "session_id": id, "recent": true }),
+        )?;
+        let Ok(saved) = rpc_reply(reply, Some(Duration::from_secs(10))).await else {
+            continue;
+        };
+        for prompt in crate::session_preview::typed_prompts(saved["messages"].as_array()) {
+            if !prompts.contains(&prompt) {
+                prompts.push(prompt);
+            }
+        }
+    }
+    Ok(prompts)
+}
+
 #[tauri::command]
 async fn search_transcripts(
     shared: State<'_, Shared>,
@@ -3410,7 +3452,8 @@ async fn abort(
     .await
 }
 
-/// A fresh session; while the one on screen works, in a new engine beside it.
+/// A fresh session; while the one on screen works, in a new engine beside it. It keeps that
+/// session's model; with `same_work` (`/clear`) also its folders, approval mode and `plan_mode`.
 #[tauri::command]
 async fn new_session(
     shared: State<'_, Shared>,
@@ -3418,6 +3461,8 @@ async fn new_session(
     session_id: Option<String>,
     only_if_idle: Option<bool>,
     confirm_created: Option<bool>,
+    same_work: Option<bool>,
+    plan_mode: Option<bool>,
 ) -> Result<Option<String>, String> {
     let (reply, receipt) = if confirm_created.unwrap_or(false) {
         let (tx, rx) = mpsc::channel();
@@ -3430,6 +3475,8 @@ async fn new_session(
         &workspace_root,
         session_id.as_deref(),
         only_if_idle.unwrap_or(false),
+        same_work.unwrap_or(false),
+        plan_mode.unwrap_or(false),
         reply,
     )?;
     let Some(receipt) = receipt else {
@@ -3450,6 +3497,8 @@ fn start_session(
     workspace_root: &str,
     session_id: Option<&str>,
     only_if_idle: bool,
+    same_work: bool,
+    plan_mode: bool,
     reply: Option<crate::tabs::NewSessionReply>,
 ) -> Result<(), String> {
     let mut inner = shared.lock();
@@ -3460,9 +3509,12 @@ fn start_session(
         .workspace()
         .map(|w| PathBuf::from(&w.root))
         .ok_or("Open a folder first")?;
-    inner.sessions.tabs_mut().start_new_session(
+    let tabs = inner.sessions.tabs_mut();
+    let setup = tabs.active().new_session_setup(same_work, plan_mode);
+    tabs.start_new_session(
         only_if_idle,
-        &|| shared.spawn(&root),
+        setup,
+        &|| shared.spawn_after(&root, None, true),
         PREVIEW_NOTICE,
         reply,
     )?;
@@ -4501,18 +4553,24 @@ async fn set_model(
     provider: String,
     model_id: String,
     inventory: bool,
+    thinking: Option<String>,
 ) -> Result<bool, String> {
-    select_model_setting(&shared, &workspace_root, &expect_session, |session_id| {
-        Command::SetModel {
-            session_id,
-            provider,
-            model_id,
-            inventory,
-        }
-    })?
-    .recv()
-    .await
-    .unwrap_or_else(model_edit_unconfirmed)
+    let mut receipt =
+        select_model_setting(&shared, &workspace_root, &expect_session, |session_id| {
+            Command::SetModel {
+                session_id,
+                provider,
+                model_id,
+                inventory,
+            }
+        })?;
+    if let Some(level) = thinking {
+        // Follows the model edit, which resets effort; a failed model edit drops it.
+        select_model_setting(&shared, &workspace_root, &expect_session, |session_id| {
+            Command::SetThinking { session_id, level }
+        })?;
+    }
+    receipt.recv().await.unwrap_or_else(model_edit_unconfirmed)
 }
 
 #[tauri::command]
@@ -5335,6 +5393,7 @@ fn run_app(
             read_aloud,
             refresh_sessions,
             search_transcripts,
+            chat_prompts,
             engine_call,
             watch::watch_workers,
             watch::watch_message,

@@ -1413,7 +1413,7 @@ html[data-companion-panel] .widget:not(.folded) {
   min-width: 0;
   color: var(--text-faint);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1842,7 +1842,7 @@ textarea::placeholder {
 
 .lightbox-path {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
   overflow: hidden;
   text-overflow: ellipsis;

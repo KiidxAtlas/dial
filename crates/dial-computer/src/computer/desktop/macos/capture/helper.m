@@ -2,6 +2,11 @@
 // tightly packed premultiplied RGBA bytes for each requested image. AppKit owns
 // the main run loop; no window is created and no temporary image file is used.
 //
+// A request with `intervalMs` is a screen-replay poll. It keeps one stream per
+// display open between requests and answers {"kind":"unchanged"} when no display
+// has drawn since the last reply, so a still screen costs neither a capture nor
+// a pixel transfer.
+//
 // `dial-capture-helper audio` instead streams what the computer plays (system
 // audio, never the microphone) as raw 16 kHz mono signed 16-bit little-endian
 // PCM on stdout until stdout closes or the parent exits. Failures go to stderr
@@ -48,8 +53,8 @@ static void Failure(NSString *code, NSString *message) {
 	Header(@{ @"kind": @"error", @"code": code, @"error": message ?: @"Native capture failed" });
 }
 
-// Single-display replay only. Keep the native dimensions for display geometry,
-// but ask the compositor for the final size rather than a full Retina surface.
+// Replay only. Keep the native dimensions for display geometry, but ask the
+// compositor for the final size rather than a full Retina surface.
 static CGSize ReplaySize(size_t width, size_t height, uint32_t maxEdge) {
 	if (!maxEdge || MAX(width, height) <= maxEdge) return CGSizeMake(width, height);
 	double ratio = (double)maxEdge / MAX(width, height);
@@ -94,10 +99,8 @@ static void CaptureNext(SCShareableContent *content, NSArray *requests, NSUInteg
 		done(); return;
 	}
 	SCStreamConfiguration *configuration = [SCStreamConfiguration new];
-	uint32_t maxEdge = [request[@"maxEdge"] unsignedIntValue];
-	CGSize target = ReplaySize((size_t)width, (size_t)height, maxEdge);
-	configuration.width = (size_t)target.width;
-	configuration.height = (size_t)target.height;
+	configuration.width = (size_t)width;
+	configuration.height = (size_t)height;
 	configuration.pixelFormat = kCVPixelFormatType_32BGRA;
 	configuration.colorSpaceName = kCGColorSpaceSRGB;
 	configuration.showsCursor = NO;
@@ -116,12 +119,7 @@ static void CaptureNext(SCShareableContent *content, NSArray *requests, NSUInteg
 				Failure(@"CaptureFailed", @"Native screenshot buffer exceeds the safety limit");
 				done(); return;
 			}
-			// Keep a bounded fallback for providers that ignore the requested size.
-			size_t nativeWidth = maxEdge ? (size_t)width : pixelWidth;
-			size_t nativeHeight = maxEdge ? (size_t)height : pixelHeight;
-			CGSize output = ReplaySize(pixelWidth, pixelHeight, maxEdge);
-			pixelWidth = (size_t)output.width;
-			pixelHeight = (size_t)output.height;
+			size_t nativeWidth = pixelWidth, nativeHeight = pixelHeight;
 			size_t stride = pixelWidth * 4, length = stride * pixelHeight;
 			NSMutableData *pixels = [NSMutableData dataWithLength:length];
 			CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -132,7 +130,6 @@ static void CaptureNext(SCShareableContent *content, NSArray *requests, NSUInteg
 				Failure(@"CaptureFailed", @"Could not create the screenshot pixel buffer");
 				done(); return;
 			}
-			if (maxEdge) CGContextSetInterpolationQuality(bitmap, kCGInterpolationHigh);
 			CGContextDrawImage(bitmap, CGRectMake(0, 0, pixelWidth, pixelHeight), image);
 			CGContextRelease(bitmap);
 			Header(@{ @"kind": @"frame", @"index": @(index), @"width": @(pixelWidth), @"height": @(pixelHeight),
@@ -145,11 +142,208 @@ static void CaptureNext(SCShareableContent *content, NSArray *requests, NSUInteg
 	}];
 }
 
+static NSString *CaptureErrorCode(NSError *error) {
+	// -3817: the user pressed Stop in the macOS recording menu. Report it like a
+	// denial so replay waits for a restart instead of reopening the stream.
+	return error.code == -3801 || error.code == -3803 || error.code == -3817 ? @"PermissionDenied" : @"CaptureFailed";
+}
+
+// One display's live replay stream. Every member is used on the main queue only.
+API_AVAILABLE(macos(14.0))
+@interface DialReplayStream : NSObject <SCStreamOutput, SCStreamDelegate>
+@property(nonatomic) uint32_t display;
+@property(nonatomic) uint32_t maxEdge;
+@property(nonatomic) uint32_t intervalMs;
+@property(nonatomic) CGRect layout;
+@property(nonatomic) CGRect bounds;
+@property(nonatomic) CGSize native;
+@property(nonatomic, strong) SCStream *stream;
+@property(nonatomic, strong) id latest;
+@property(nonatomic) BOOL fresh;
+@property(nonatomic, strong) NSError *failure;
+@end
+
+@implementation DialReplayStream
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)buffer ofType:(SCStreamOutputType)type {
+	if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(buffer)) return;
+	NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(buffer, false);
+	NSNumber *status = [attachments.firstObject objectForKey:SCStreamFrameInfoStatus];
+	if (!status || (status.integerValue != SCFrameStatusComplete && status.integerValue != SCFrameStatusStarted)) return;
+	CVImageBufferRef image = CMSampleBufferGetImageBuffer(buffer);
+	if (!image) return;
+	self.latest = (__bridge id)image;
+	self.fresh = YES;
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+	dispatch_async(dispatch_get_main_queue(), ^{ self.failure = error; });
+}
+@end
+
+static NSMutableDictionary<NSNumber *, DialReplayStream *> *ReplayStreams(void) API_AVAILABLE(macos(14.0)) {
+	static NSMutableDictionary *streams;
+	if (!streams) streams = [NSMutableDictionary dictionary];
+	return streams;
+}
+
+static void CloseReplay(NSNumber *display) API_AVAILABLE(macos(14.0)) {
+	DialReplayStream *replay = ReplayStreams()[display];
+	if (!replay) return;
+	[ReplayStreams() removeObjectForKey:display];
+	if (!replay.failure) [replay.stream stopCaptureWithCompletionHandler:^(NSError *error) { (void)error; }];
+}
+
+static void ReplayFailure(NSString *code, NSString *message) API_AVAILABLE(macos(14.0)) {
+	for (NSNumber *display in ReplayStreams().allKeys) CloseReplay(display);
+	Failure(code, message);
+}
+
+// Open the stream for one display. Returns NO after reporting a failure.
+static BOOL OpenReplay(SCShareableContent *content, NSDictionary *target, uint32_t intervalMs,
+	uint64_t maxPixels) API_AVAILABLE(macos(14.0)) {
+	uint32_t identifier = [target[@"id"] unsignedIntValue];
+	SCDisplay *display = nil;
+	for (SCDisplay *candidate in content.displays) {
+		if (candidate.displayID == identifier) { display = candidate; break; }
+	}
+	if (!display) {
+		ReplayFailure(@"InvalidTarget", @"Capture target is no longer available");
+		return NO;
+	}
+	SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+	double width = ceil(filter.contentRect.size.width * filter.pointPixelScale);
+	double height = ceil(filter.contentRect.size.height * filter.pointPixelScale);
+	if (!isfinite(width) || !isfinite(height) || width < 1 || height < 1 ||
+		width > UINT32_MAX || height > UINT32_MAX || width * height > maxPixels) {
+		ReplayFailure(@"CaptureFailed", @"Native screenshot dimensions exceed the safety limit");
+		return NO;
+	}
+	DialReplayStream *replay = [DialReplayStream new];
+	replay.display = identifier;
+	replay.maxEdge = [target[@"maxEdge"] unsignedIntValue];
+	replay.intervalMs = intervalMs;
+	replay.layout = CGDisplayBounds(identifier);
+	replay.bounds = display.frame;
+	replay.native = CGSizeMake(width, height);
+	CGSize output = ReplaySize((size_t)width, (size_t)height, replay.maxEdge);
+	SCStreamConfiguration *configuration = [SCStreamConfiguration new];
+	configuration.width = (size_t)output.width;
+	configuration.height = (size_t)output.height;
+	configuration.pixelFormat = kCVPixelFormatType_32BGRA;
+	configuration.colorSpaceName = kCGColorSpaceSRGB;
+	configuration.showsCursor = NO;
+	configuration.minimumFrameInterval = CMTimeMake(intervalMs, 1000);
+	replay.stream = [[SCStream alloc] initWithFilter:filter configuration:configuration delegate:replay];
+	NSError *error = nil;
+	if (![replay.stream addStreamOutput:replay type:SCStreamOutputTypeScreen
+			sampleHandlerQueue:dispatch_get_main_queue() error:&error]) {
+		ReplayFailure(CaptureErrorCode(error), error.localizedDescription);
+		return NO;
+	}
+	ReplayStreams()[@(identifier)] = replay;
+	[replay.stream startCaptureWithCompletionHandler:^(NSError *startError) {
+		if (startError) dispatch_async(dispatch_get_main_queue(), ^{ replay.failure = startError; });
+	}];
+	return YES;
+}
+
+static void SendReplay(DialReplayStream *replay, NSUInteger index) API_AVAILABLE(macos(14.0)) {
+	CVPixelBufferRef image = (__bridge CVPixelBufferRef)replay.latest;
+	if (CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) _exit(74);
+	size_t width = CVPixelBufferGetWidth(image), height = CVPixelBufferGetHeight(image);
+	size_t source = CVPixelBufferGetBytesPerRow(image), stride = width * 4;
+	const uint8_t *base = CVPixelBufferGetBaseAddress(image);
+	NSMutableData *pixels = [NSMutableData dataWithLength:stride * height];
+	uint8_t *out = pixels.mutableBytes;
+	for (size_t y = 0; y < height; y++) {
+		const uint8_t *from = base + y * source;
+		uint8_t *to = out + y * stride;
+		for (size_t x = 0; x < stride; x += 4) {
+			to[x] = from[x + 2];
+			to[x + 1] = from[x + 1];
+			to[x + 2] = from[x];
+			to[x + 3] = from[x + 3];
+		}
+	}
+	CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+	replay.fresh = NO;
+	CGRect bounds = replay.bounds;
+	Header(@{ @"kind": @"frame", @"index": @(index), @"width": @(width), @"height": @(height),
+		@"native": @[@((size_t)replay.native.width), @((size_t)replay.native.height)],
+		@"byteLength": @(pixels.length), @"bounds": @{ @"x": @(bounds.origin.x), @"y": @(bounds.origin.y),
+			@"width": @(bounds.size.width), @"height": @(bounds.size.height) } });
+	if (!WriteAll(pixels.bytes, pixels.length)) _exit(74);
+}
+
+// Answer once every stream has drawn; only a newly opened stream makes this wait.
+static void AnswerReplay(NSArray *targets, CFAbsoluteTime deadline, dispatch_block_t done) API_AVAILABLE(macos(14.0)) {
+	BOOL ready = YES, fresh = NO;
+	for (NSDictionary *target in targets) {
+		DialReplayStream *replay = ReplayStreams()[target[@"id"]];
+		if (replay.failure) {
+			ReplayFailure(CaptureErrorCode(replay.failure), replay.failure.localizedDescription);
+			done(); return;
+		}
+		ready = ready && replay.latest;
+		fresh = fresh || replay.fresh;
+	}
+	if (!ready) {
+		if (CFAbsoluteTimeGetCurrent() >= deadline) {
+			ReplayFailure(@"CaptureFailed", @"The replay stream delivered no frame");
+			done(); return;
+		}
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+			AnswerReplay(targets, deadline, done);
+		});
+		return;
+	}
+	if (!fresh) { Header(@{ @"kind": @"unchanged" }); done(); return; }
+	// Several displays form one picture, so a change on one resends them all.
+	NSUInteger index = 0;
+	for (NSDictionary *target in targets) SendReplay(ReplayStreams()[target[@"id"]], index++);
+	done();
+}
+
+static void Replay(NSArray *targets, uint32_t intervalMs, uint64_t maxPixels, dispatch_block_t done) API_AVAILABLE(macos(14.0)) {
+	NSMutableSet *wanted = [NSMutableSet set];
+	NSMutableArray *missing = [NSMutableArray array];
+	for (NSDictionary *target in targets) {
+		NSNumber *identifier = target[@"id"];
+		[wanted addObject:identifier];
+		DialReplayStream *replay = ReplayStreams()[identifier];
+		if (replay && !replay.failure && (replay.maxEdge != [target[@"maxEdge"] unsignedIntValue] ||
+				replay.intervalMs != intervalMs || !CGRectEqualToRect(replay.layout, CGDisplayBounds(replay.display)))) {
+			CloseReplay(identifier);
+			replay = nil;
+		}
+		if (!replay) [missing addObject:target];
+	}
+	for (NSNumber *display in ReplayStreams().allKeys) {
+		if (![wanted containsObject:display]) CloseReplay(display);
+	}
+	CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 3;
+	if (!missing.count) { AnswerReplay(targets, deadline, done); return; }
+	[SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *content, NSError *error) {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (error || !content) {
+				ReplayFailure(CaptureErrorCode(error), error.localizedDescription ?: @"ScreenCaptureKit returned no shareable content");
+				done(); return;
+			}
+			for (NSDictionary *target in missing) {
+				if (!OpenReplay(content, target, intervalMs, maxPixels)) { done(); return; }
+			}
+			AnswerReplay(targets, deadline, done);
+		});
+	}];
+}
+
 static void Request(NSDictionary *request, dispatch_block_t done) {
 	NSArray *targets = request[@"requests"];
 	NSNumber *limit = request[@"maxPixels"];
+	id interval = request[@"intervalMs"];
 	BOOL valid = [targets isKindOfClass:NSArray.class] && targets.count > 0 && targets.count <= 64 &&
-		[limit isKindOfClass:NSNumber.class] && limit.unsignedLongLongValue > 0 && limit.unsignedLongLongValue <= 268435456;
+		[limit isKindOfClass:NSNumber.class] && limit.unsignedLongLongValue > 0 && limit.unsignedLongLongValue <= 268435456 &&
+		(!interval || ([interval isKindOfClass:NSNumber.class] && [interval doubleValue] >= 1 && [interval doubleValue] <= 60000));
 	for (id target in valid ? targets : @[]) {
 		if (![target isKindOfClass:NSDictionary.class]) { valid = NO; break; }
 		id kind = target[@"kind"], identifier = target[@"id"];
@@ -158,12 +352,22 @@ static void Request(NSDictionary *request, dispatch_block_t done) {
 			valid = NO; break;
 		}
 		id edge = target[@"maxEdge"];
-		if (edge && (![edge isKindOfClass:NSNumber.class] || ![kind isEqual:@"display"] || targets.count != 1 ||
-			[edge doubleValue] < 1 || [edge doubleValue] != [edge unsignedIntValue])) {
+		if ((interval && ![@"display" isEqual:kind]) ||
+			(edge && (!interval || ![edge isKindOfClass:NSNumber.class] || targets.count != 1 ||
+			[edge doubleValue] < 1 || [edge doubleValue] != [edge unsignedIntValue]))) {
 			valid = NO; break;
 		}
 	}
 	if (!valid) { Failure(@"InvalidTarget", @"Malformed native capture request"); done(); return; }
+	if (interval) {
+		// The open stream reports a revoked permission itself; no check per poll.
+		if (@available(macOS 14.0, *)) {
+			Replay(targets, [interval unsignedIntValue], limit.unsignedLongLongValue, done);
+		} else {
+			Failure(@"Unsupported", @"Screen replay streaming requires macOS 14 or later"); done();
+		}
+		return;
+	}
 	if (!CGPreflightScreenCaptureAccess()) {
 		Failure(@"PermissionDenied", @"Screen Recording permission is not granted"); done(); return;
 	}

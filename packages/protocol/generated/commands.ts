@@ -483,8 +483,8 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   },
   {
     "name": "new",
-    "usage": "",
-    "description": "start a fresh session",
+    "usage": "[prompt]",
+    "description": "start a fresh session, keeping the model and mode",
     "category": "session",
     "aliases": [
       {
@@ -1165,8 +1165,8 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   },
   {
     "name": "tools",
-    "usage": "",
-    "description": "list the tools offered to the agent and those available",
+    "usage": "[schema [name]]",
+    "description": "list the tools offered to the agent and those available, or show schemas as sent",
     "category": "integrations",
     "aliases": [],
     "during_turn": "after_turn",
@@ -1174,7 +1174,9 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "visible": true,
     "everyday": false,
     "expert_workflow": false,
-    "subcommands": []
+    "subcommands": [
+      "schema"
+    ]
   },
   {
     "name": "extensions",

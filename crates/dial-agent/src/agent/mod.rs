@@ -198,6 +198,8 @@ struct OncePerTurn {
     unattended_check_hint_sent: bool,
     /// Completion already asked for current evidence this turn.
     unattended_check_noted: bool,
+    /// Completion was already deferred this turn. Local models get no further optional advice.
+    local_completion_deferred: bool,
     /// The check-never-read-the-named-input deferral already fired this turn.
     unread_input_noted: bool,
     /// `shell.undo_snapshot` already said this turn that no pre-image could be taken.
@@ -212,6 +214,10 @@ struct OncePerTurn {
 struct OutsideEffects {
     /// At least one tool settled with uncertain effects; never inferred from diagnostic prose.
     effects_unknown: bool,
+    /// Something of this session that checkpoints do not observe may have written files.
+    unobserved_work: bool,
+    /// Some of that work ran without a pre-image to compare its changes with.
+    uncompared_work: bool,
     /// Non-read-only shell attempts outside checkpoint observation.
     uncheckpointed_shell_commands: u64,
     disclosed_shell_commands: u64,
@@ -243,6 +249,8 @@ struct BackgroundWaits {
     max_wait: std::time::Duration,
     /// Last active background jobs/watches snapshot announced to the model; reset on compaction.
     last_notice: Option<String>,
+    /// Whether jobs or workers were running at the last look, for crediting file changes.
+    work_seen: bool,
     /// Session and durable jobs whose results are still owed; see `run::job_ledger`.
     ledger: run::job_ledger::State,
 }
@@ -256,6 +264,7 @@ impl Default for BackgroundWaits {
             attended_wait_noticed: Default::default(),
             max_wait: run::waiting::BACKGROUND_JOB_WAIT,
             last_notice: None,
+            work_seen: false,
             ledger: Default::default(),
         }
     }
@@ -291,6 +300,8 @@ struct StepChecks {
     autonomous_continuation: bool,
     /// Slow check commands and the last observed native-edit count; hints never authorize reuse.
     slow_checks: std::collections::BTreeMap<String, u64>,
+    /// The related tests were already suggested in place of a whole test run.
+    related_tests_suggested: bool,
     /// Consultation allowance and failure ledger span all repair reentries in this user turn.
     auto_escalation: verify::auto_escalation::AutoEscalation,
     visual: verify::visual::Review,

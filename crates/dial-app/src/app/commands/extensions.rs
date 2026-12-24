@@ -19,6 +19,7 @@ pub(super) fn run(
     app: &App,
     agent: &mut Agent<'_>,
     name: &str,
+    args: &str,
 ) -> Option<Result<Step>> {
     let title = match name {
         "tools" => "Tools",
@@ -26,10 +27,10 @@ pub(super) fn run(
         _ => return None,
     };
     let result = match name {
-        "tools" => {
-            shell.note(title, tools_report(agent));
-            Ok(Step::Done)
-        }
+        "tools" => tools_text(agent, args).map(|text| {
+            shell.note(title, text);
+            Step::Done
+        }),
         _ => shell.open(app, agent, Which::Extensions),
     };
     Some(noted(shell, title, result))
@@ -593,6 +594,16 @@ fn existing_server<'a>(config: &Config, rest: &'a str, sub: &str) -> Result<&'a 
 }
 
 // ---- /tools, /extensions, /agents, /hub ------------------------------------------------------
+
+/// `/tools` lists the offer; `/tools schema [name]` shows the definitions the provider received.
+fn tools_text(agent: &Agent<'_>, args: &str) -> Result<String> {
+    let mut words = args.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (None, ..) => Ok(tools_report(agent)),
+        (Some("schema"), tool, None) => agent.tool_schema_report(tool),
+        _ => bail!("Usage: /tools [schema [name]]"),
+    }
+}
 
 pub(crate) fn tools_report(agent: &Agent<'_>) -> String {
     let offered = agent.tool_names();

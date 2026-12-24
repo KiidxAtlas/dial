@@ -66,7 +66,7 @@ enum Response {
     Window(DesktopWindow),
     WindowSnapshot(DesktopWindowSnapshot),
     Capture(DesktopCapture),
-    ReplayPixels(image::RgbaImage),
+    ReplayPixels(Option<image::RgbaImage>),
     Observation(DesktopObservation),
     Applications(Vec<Application>),
     Application(Application),
@@ -109,6 +109,7 @@ enum Request {
     },
     ReplayPixels {
         caps: CaptureCaps,
+        interval: std::time::Duration,
         reply: Reply,
     },
     CaptureRegion {
@@ -793,13 +794,15 @@ impl Worker {
                 Ok(Response::WindowSnapshot(self.backend()?.window_snapshot()?))
             }
             Request::Capture { target, caps, .. } => self.capture_full(target, caps, None, token),
-            Request::ReplayPixels { caps, .. } => {
+            Request::ReplayPixels { caps, interval, .. } => {
                 // Replay needs no input geometry, layout snapshot or lossless PNG export.
-                let (pixels, _) = self.backend()?.capture(&Target::Desktop, caps, None)?;
+                let pixels = self.backend()?.replay_pixels(caps, *interval)?;
                 token.check()?;
-                Ok(Response::ReplayPixels(frame::apply_image_caps(
-                    pixels, caps,
-                )?))
+                Ok(Response::ReplayPixels(
+                    pixels
+                        .map(|pixels| frame::apply_image_caps(pixels, caps))
+                        .transpose()?,
+                ))
             }
             Request::Observe {
                 target,
@@ -1873,8 +1876,17 @@ impl DesktopSession {
         self.core.cancellation.retire();
     }
 
-    pub(super) fn replay_pixels(&self, caps: CaptureCaps) -> CoreResult<image::RgbaImage> {
-        match self.run(|reply| Request::ReplayPixels { caps, reply })? {
+    /// The desktop picture for replay, or `None` when nothing was drawn since the last call.
+    pub(super) fn replay_pixels(
+        &self,
+        caps: CaptureCaps,
+        interval: std::time::Duration,
+    ) -> CoreResult<Option<image::RgbaImage>> {
+        match self.run(|reply| Request::ReplayPixels {
+            caps,
+            interval,
+            reply,
+        })? {
             Response::ReplayPixels(image) => Ok(image),
             _ => unexpected(),
         }

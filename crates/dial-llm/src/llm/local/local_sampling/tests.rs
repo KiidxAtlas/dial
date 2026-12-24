@@ -106,3 +106,26 @@ fn profile_controls_round_trip_and_never_leak_to_cloud_requests() {
     assert!(body.get("top_k").is_none());
     assert!(body.get("seed").is_none());
 }
+
+#[test]
+fn stop_strings_reach_each_local_wire_and_reject_empty_lists() {
+    let sampling = LocalSampling {
+        stop: Some(vec!["END".into(), "###".into()]),
+        ..Default::default()
+    };
+    sampling.validate_lmstudio().unwrap();
+    sampling.validate_ollama().unwrap();
+    let (mut lmstudio, mut ollama) = (serde_json::json!({}), serde_json::json!({}));
+    sampling.apply_lmstudio(&mut lmstudio);
+    sampling.apply_ollama(&mut ollama);
+    let expected = serde_json::json!({"stop": ["END", "###"]});
+    assert_eq!(lmstudio, expected);
+    assert_eq!(ollama, expected);
+    for stop in [vec![], vec![String::new()], vec!["x".to_owned(); 17]] {
+        let bad = LocalSampling {
+            stop: Some(stop),
+            ..Default::default()
+        };
+        assert!(bad.validate().is_err());
+    }
+}

@@ -729,7 +729,7 @@ onMounted(() => {
 .entry {
   display: flex;
   align-items: center;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   color: var(--text-muted);
 }
 .entry .row { flex: 1; min-width: 0; color: inherit; font-weight: inherit; }
@@ -849,7 +849,7 @@ onMounted(() => {
   width: 100%;
   height: 28px;
   padding-right: var(--space-xs-sm);
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   font-size: var(--text-sm);
   color: var(--text-muted);
   text-align: left;
@@ -936,7 +936,7 @@ onMounted(() => {
   height: 100%;
   resize: none;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: var(--space-sm-md) var(--space-md);
   background: var(--surface);
   color: var(--text);

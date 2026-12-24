@@ -27,12 +27,22 @@ impl Enrichment {
     }
 
     /// Returns false for a busy worker; optional enrichment never queues behind an older job.
-    pub fn submit(&mut self, cache: &Codebase, paths: Vec<String>, current: Stamp) -> bool {
+    /// Edits are recorded even then, and reported with the next admitted request.
+    pub fn submit(
+        &mut self,
+        cache: &Codebase,
+        edited: &[String],
+        related: Vec<String>,
+        current: Stamp,
+    ) -> bool {
         self.invalidate(current);
         if self.pending.is_some() {
+            cache.record_edits(edited);
             return false;
         }
-        self.pending = cache.try_impact_hints(paths).map(|task| (current, task));
+        self.pending = cache
+            .try_edit_hints(edited, related)
+            .map(|task| (current, task));
         self.pending.is_some()
     }
 

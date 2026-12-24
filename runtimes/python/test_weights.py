@@ -21,6 +21,19 @@ def write_safetensors(path, tensors):
 
 
 class Layout(unittest.TestCase):
+    def test_find_hesitation_pivots_detects_backtracking_phrases(self):
+        words = ["user:", "draft", "one.", "Actually,", "wait,", "actually,", "let", "me", "write", "the", "draft", "again"]
+        inv = {i + 1: word + " " for i, word in enumerate(words)}
+        class Tok:
+            def decode(self, ids): return "".join(inv.get(int(i), "") for i in ids)
+        tokens = list(range(1, len(words) + 1))
+        pivots = w.find_hesitation_pivots(Tok(), tokens, offset=1)
+        phrases = [p["phrase"].lower() for p in pivots]
+        self.assertGreaterEqual(len(pivots), 4)
+        self.assertIn("actually", phrases)
+        self.assertIn("wait", phrases)
+        self.assertTrue(any("let me write" in p for p in phrases))
+
     def test_quantized_weights_fold_scales_and_report_logical_shape(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -115,6 +128,39 @@ class Layout(unittest.TestCase):
             with patch.object(w.steering, "identity", side_effect=["before", "after"]):
                 with self.assertRaisesRegex(w.WeightsError, "metadata changed"):
                     w.operation({"op": "weights_map", "model": str(root)})
+
+    def test_unembedding_final_norm_and_softcap_traverse_nested_decoders(self):
+        from types import SimpleNamespace
+        as_linear = lambda x: x
+        norm_fn = lambda x: x
+        gemma4_like = SimpleNamespace(
+            language_model=SimpleNamespace(
+                args=SimpleNamespace(final_logit_softcapping=30.0),
+                model=SimpleNamespace(
+                    embed_tokens=SimpleNamespace(as_linear=as_linear),
+                    norm=norm_fn,
+                ),
+            )
+        )
+        self.assertIs(w.unembedding(gemma4_like), as_linear)
+        self.assertIs(w.final_norm(gemma4_like), norm_fn)
+        self.assertEqual(w.logit_softcap(gemma4_like), 30.0)
+
+        gpt_like = SimpleNamespace(
+            lm_head=as_linear,
+            transformer=SimpleNamespace(ln_f=norm_fn),
+        )
+        self.assertIs(w.unembedding(gpt_like), as_linear)
+        self.assertIs(w.final_norm(gpt_like), norm_fn)
+        self.assertIs(w.layer_norm(gpt_like), norm_fn)
+        self.assertIsNone(w.logit_softcap(gpt_like))
+
+        qwen4_like = SimpleNamespace(
+            lm_head=as_linear,
+            model=SimpleNamespace(hyper_connection_mixer=norm_fn),
+        )
+        self.assertIsNone(w.final_norm(qwen4_like))
+        self.assertIs(w.layer_norm(qwen4_like), norm_fn)
 
     def test_gemma_mixed_precision_keeps_role_and_group_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -369,6 +415,53 @@ class Metal(unittest.TestCase):
         self.assertTrue(all(len(row["promotes"]) == 5 and len(row["suppresses"]) == 5 for row in result["neurons"]))
         self.assertTrue(all(0.0 <= row["induction"] <= 1.0 for row in result["heads"]), result.get("notes"))
         self.assertNotIn("promotes", plain["neurons"][0])
+        self.assertEqual(model.layers, originals)
+
+    def test_diagnose_loop_finds_hesitation_pivots_logit_lens_and_margin_attribution(self):
+        model = self.model(); originals = list(model.layers)
+        tok = self.tokenizer()
+        words = ["user:", "fix", "it", "draft", "one.", "Actually,", "wait,", "actually,", "let", "me", "write", "the", "draft", "again"]
+        vocab = {word: i + 1 for i, word in enumerate(words)}
+        inv = {i: word + " " for word, i in vocab.items()}
+        inv[20] = "</think>"
+        class PivotTok:
+            think_end_tokens = (20,)
+            eos_token_ids = (20,)
+            def decode(self, ids): return "".join(inv.get(int(i), "x ") for i in ids)
+        prompt_ids = [vocab["user:"], vocab["fix"], vocab["it"]]
+        gen_ids = [vocab[w] for w in words[3:]]
+        with patch.object(w.steering, "load", return_value=(model, PivotTok())):
+            result = w.diagnose_loop({
+                "prompt_tokens": prompt_ids,
+                "generated_tokens": gen_ids,
+                "window": 64,
+                "top": 4,
+                "explain": False,
+            }, Path("."), {})
+        self.assertEqual(result["target_kind"], "hesitation_pivots")
+        self.assertGreaterEqual(result["hesitation_pivots_found"], 3)
+        self.assertEqual(result["escape_token"], "</think>")
+        self.assertEqual(len(result["logit_lens"]), 3)
+        self.assertIsNotNone(result["peak_commit_layer"])
+        self.assertIsNotNone(result["flip_layer"])
+        self.assertTrue(all("escape_prob" in p and "escape_rank" in p and "margin" in p for p in result["pivots"]))
+        self.assertIn("heads", result["attribution"])
+        self.assertIn("neurons", result["attribution"])
+        self.assertEqual(model.layers, originals)
+
+        with patch.object(w.steering, "load", return_value=(model, PivotTok())):
+            forward_only = w.diagnose_loop({
+                "prompt_tokens": prompt_ids,
+                "generated_tokens": gen_ids,
+                "window": 64,
+                "top": 4,
+                "explain": False,
+                "attribute": False,
+            }, Path("."), {})
+        self.assertTrue(forward_only["attribution"].get("skipped"))
+        self.assertEqual(forward_only["attribution"]["heads"], [])
+        self.assertEqual(forward_only["attribution"]["neurons"], [])
+        self.assertEqual(len(forward_only["logit_lens"]), 3)
         self.assertEqual(model.layers, originals)
 
     def test_analyze_builds_an_atlas_without_changing_the_model(self):
@@ -1355,6 +1448,30 @@ class Gemma4Moe(unittest.TestCase):
         self.assertNotIn(busiest, chosen[-1].reshape(-1).tolist())
         self.assertIs(layer.router.proj, proj)
         layer.experts = experts
+
+    def test_diagnose_loop_handles_gemma4_moe_router_and_forward_only_mode(self):
+        model = self.model(); originals = list(model.layers)
+        words = ["user:", "fix", "it", "draft", "one.", "Actually,", "wait,", "actually,", "let", "me", "write", "again"]
+        vocab = {word: i + 1 for i, word in enumerate(words)}
+        inv = {i: word + " " for word, i in vocab.items()}
+        inv[20] = "<channel|>"
+        class GemmaTok:
+            think_end_tokens = (20,)
+            eos_token_ids = (20,)
+            def decode(self, ids): return "".join(inv.get(int(i), "x ") for i in ids)
+        with patch.object(w.steering, "load", return_value=(model, GemmaTok())):
+            res = w.diagnose_loop({
+                "prompt_tokens": [vocab["user:"], vocab["fix"], vocab["it"]],
+                "generated_tokens": [vocab[x] for x in words[3:]],
+                "window": 64,
+                "top": 5,
+                "explain": False,
+                "attribute": False,
+            }, Path("."), {})
+        self.assertEqual(res["escape_token"], "<channel|>")
+        self.assertEqual(len(res["logit_lens"]), 5)
+        self.assertTrue(res["attribution"].get("skipped"))
+        self.assertEqual(model.layers, originals)
 
 
 if __name__ == "__main__":

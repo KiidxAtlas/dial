@@ -3335,3 +3335,60 @@ fn served_mlx_serve_image_model_is_selectable_for_the_image_role() {
         Some(ImageGenerationApi::MlxServe)
     );
 }
+
+#[test]
+fn lmstudio_model_yaml_reports_the_preserve_thinking_default() {
+    use super::local_models::preserve_thinking_default;
+    let yaml = |key: &str, default: &str| {
+        format!(
+            "customFields:\n  - key: {key}\n    type: boolean\n    defaultValue: {default}\n    effects:\n      - type: setJinjaVariable\n  - key: other\n    defaultValue: true\n"
+        )
+    };
+    assert!(preserve_thinking_default(&yaml("preserveThinking", "true")));
+    assert!(!preserve_thinking_default(&yaml(
+        "preserveThinking",
+        "false"
+    )));
+    assert!(!preserve_thinking_default(&yaml("enableThinking", "true")));
+    assert!(!preserve_thinking_default(""));
+}
+
+#[test]
+fn lmstudio_model_ids_resolve_to_their_download_folders() {
+    use super::local_models::lmstudio_model_dirs_in;
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let (hub, downloads) = (root.path().join("hub"), root.path().join("models"));
+    let folder = |name: &str| {
+        let path = downloads.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let five = folder("community/Gem-4-it-MLX-5bit");
+    let eight = folder("community/Gem-4-it-MLX-8bit");
+    let gguf = folder("other/Plain-7B-GGUF");
+    std::fs::create_dir_all(root.path().join("outside")).unwrap();
+    std::fs::create_dir_all(hub.join("google/gem-4")).unwrap();
+    let source =
+        |user: &str, repo: &str| json!({"type": "huggingface", "user": user, "repo": repo});
+    let manifest = json!({"dependencies": [
+        {"purpose": "baseModel", "sources": [
+            source("community", "Gem-4-it-MLX-4bit"),
+            source("community", "Gem-4-it-MLX-5bit"),
+            source("community", "Gem-4-it-MLX-8bit"),
+            source("..", "outside"),
+        ]},
+        {"purpose": "draftModel", "sources": [source("other", "Plain-7B-GGUF")]},
+    ]});
+    std::fs::write(hub.join("google/gem-4/manifest.json"), manifest.to_string()).unwrap();
+    let resolve = |model: &str| lmstudio_model_dirs_in(&hub, &downloads, model);
+    assert_eq!(resolve("google/gem-4"), [five.clone(), eight.clone()]);
+    assert_eq!(resolve("google/gem-4@5bit"), [five.clone(), eight]);
+    for id in ["plain-7b", "other/plain-7b", "other/Plain-7B-GGUF"] {
+        assert_eq!(resolve(id), std::slice::from_ref(&gguf), "{id}");
+    }
+    assert_eq!(resolve("community/gem-4-it-mlx-5bit"), [five]);
+    for id in ["", "gem-4", "7b", "../outside", "google/unknown"] {
+        assert!(resolve(id).is_empty(), "{id}");
+    }
+}

@@ -86,9 +86,10 @@ impl Agent<'_> {
         };
         // Harness notes for this request start here; they are coalesced into one message below.
         let notes_start = messages.len();
+        let guards = self.guards_active();
         let repair_note = self
             .local_repair_note(request_control["current_instruction"].as_str())
-            .filter(|_| backend.local_inference());
+            .filter(|_| guards && backend.local_inference());
         if let Some(note) = &repair_note {
             messages.push(note.clone());
         }
@@ -96,7 +97,7 @@ impl Agent<'_> {
         // request policy changes. Keep the target pending if higher-priority guidance wins.
         turn.notices
             .retain(|note| !crate::agent::run::search_frontier::EmptySearches::is_advice(note));
-        let discovery_advice = (!self.hermetic)
+        let discovery_advice = (guards && !self.hermetic)
             .then(|| self.step_checks.empty_searches.advice(single_call))
             .flatten();
         if let Some(advice) = &discovery_advice {
@@ -134,7 +135,8 @@ impl Agent<'_> {
                 }
             }
         }
-        let artifact_note = if step == 0
+        let artifact_note = if guards
+            && step == 0
             && backend.local_inference()
             && self.adaptive_artifact_checks()
             && turn
@@ -159,7 +161,7 @@ impl Agent<'_> {
         // match the wire tools sent to the provider.
         if !self.hermetic
             && self.config.reliability.enabled
-            && (single_call || turn.reliability.consecutive_contract_failures > 0)
+            && (single_call || (guards && turn.reliability.consecutive_contract_failures > 0))
         {
             let mut projected = contract.schemas.clone();
             crate::agent::run::public_tools::project_with(
@@ -175,7 +177,9 @@ impl Agent<'_> {
             );
             messages.push(json!({"role":"user","content":guidance,"dial_transient":true}));
         }
-        turn.todo_recovery.apply(&mut messages);
+        if guards {
+            turn.todo_recovery.apply(&mut messages);
+        }
         self.collect_live_job_failures();
         self.collect_live_job_stalls();
         self.settle_job_ledger()?;
@@ -232,25 +236,27 @@ impl Agent<'_> {
             }
         }
         turn.notices.extend(self.take_monitor_context());
-        let research_cue = engine.research_cue(research_capped);
+        let research_cue = guards
+            .then(|| engine.research_cue(research_capped))
+            .flatten();
         let mut repeat_streak = None;
         let mut repetition_event = None;
         let dropped = turn
             .notices
             .flush_with(&mut messages, notes_start, |current| {
-                let super::super::progress_machine::RequestAdvisories {
-                    repeat_streak: streak,
-                    repetition_event: event,
-                    notes: mut extra_notes,
-                } = super::super::progress_machine::evaluate_request_advisories(
-                    current,
-                    &turn.pace,
-                    research_cue.is_some(),
-                    &turn.names,
-                    single_call,
-                );
-                repeat_streak = streak;
-                repetition_event = event;
+                let mut extra_notes = Vec::new();
+                if guards {
+                    let advisories = super::super::progress_machine::evaluate_request_advisories(
+                        current,
+                        &turn.pace,
+                        research_cue.is_some(),
+                        &turn.names,
+                        single_call,
+                    );
+                    repeat_streak = advisories.repeat_streak;
+                    repetition_event = advisories.repetition_event;
+                    extra_notes = advisories.notes;
+                }
                 if let Some(note) = research_cue {
                     extra_notes.push(note);
                 }
@@ -285,12 +291,12 @@ impl Agent<'_> {
         turn.rule_state.save(&mut request_control);
         // Signed thinking on this route is bound to the request prefix. A one-shot note
         // cannot be removed without invalidating that prefix on the next request.
-        if !self.preserved_thinking_route() && backend.allows_inference_restart() {
+        if guards && !self.preserved_thinking_route() && backend.allows_inference_restart() {
             let ask = contract.schemas.iter().any(|schema| {
                 schema["function"]["name"] == "ask"
                     && crate::llm::tool_offer::mark_of(schema).callable
             });
-            let note = match &turn.review_restart_evidence {
+            let mut note = match &turn.review_restart_evidence {
                 Some((
                     crate::agent::behavior::session_review::ReasoningNudge::ReviewRetry,
                     _,
@@ -306,6 +312,14 @@ impl Agent<'_> {
                 }
                 None => self.session_review.note(ask),
             };
+            // An interrupted model often goes back to files it already read; name them.
+            if turn.review_restart_evidence.is_some()
+                && let Some(note) = &mut note
+                && let Some(text) = note["content"].as_str()
+            {
+                let done = crate::agent::behavior::loop_stop::completed_note(&messages);
+                note["content"] = json!(format!("{text}{done}"));
+            }
             messages.extend(note);
         }
         let mut request_tools = contract.schemas;

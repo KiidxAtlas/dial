@@ -2320,7 +2320,7 @@ dependencies = [
 
 [[package]]
 name = "dial"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2360,7 +2360,7 @@ dependencies = [
 
 [[package]]
 name = "dial-agent"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "ast-grep-core",
@@ -2401,7 +2401,7 @@ dependencies = [
 
 [[package]]
 name = "dial-app"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2444,14 +2444,14 @@ dependencies = [
 
 [[package]]
 name = "dial-build-info"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "dial-client"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "dial-protocol",
  "serde_json",
@@ -2461,14 +2461,14 @@ dependencies = [
 
 [[package]]
 name = "dial-commands"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "dial-protocol",
 ]
 
 [[package]]
 name = "dial-computer"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -2512,7 +2512,7 @@ dependencies = [
 
 [[package]]
 name = "dial-config"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "serde",
  "tempfile",
@@ -2520,7 +2520,7 @@ dependencies = [
 
 [[package]]
 name = "dial-core"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "ast-grep-core",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "dial-daemon"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "dial-config",
@@ -2554,7 +2554,7 @@ dependencies = [
 
 [[package]]
 name = "dial-desktop"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -2601,7 +2601,7 @@ dependencies = [
 
 [[package]]
 name = "dial-desktop-companion"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "dial-protocol",
  "rusqlite",
@@ -2612,7 +2612,7 @@ dependencies = [
 
 [[package]]
 name = "dial-git-panel"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "dial-agent",
  "dial-core",
@@ -2640,7 +2640,7 @@ dependencies = [
 
 [[package]]
 name = "dial-llm"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "aws-config",
@@ -2657,6 +2657,8 @@ dependencies = [
  "httpdate",
  "image",
  "libc",
+ "minijinja",
+ "minijinja-contrib",
  "parking_lot 0.13.0",
  "rand 0.10.5",
  "regex",
@@ -2680,7 +2682,7 @@ dependencies = [
 
 [[package]]
 name = "dial-local-ipc"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "libc",
  "windows-sys 0.101.0",
@@ -2688,7 +2690,7 @@ dependencies = [
 
 [[package]]
 name = "dial-protocol"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "serde",
  "serde_json",
@@ -2704,7 +2706,7 @@ dependencies = [
 
 [[package]]
 name = "dial-storage"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2742,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "dial-tools"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -2824,7 +2826,7 @@ dependencies = [
 
 [[package]]
 name = "dial-training"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "dial-agent",
@@ -2843,7 +2845,7 @@ dependencies = [
 
 [[package]]
 name = "dial-ui"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -5539,6 +5541,24 @@ name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
+
+[[package]]
+name = "minijinja"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "509eeb2603a84eccabb4d75f6ec8ba23b46bbf441aaeb863d6b83a5887fd51e4"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "minijinja-contrib"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64b62a39daf92d02b89f7888ab57f08d15d22dab862e5c95353253f91e9344f0"
+dependencies = [
+ "minijinja",
+]
 
 [[package]]
 name = "minimal-lexical"
@@ -11426,7 +11446,7 @@ checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 
 [[package]]
 name = "xtask"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "anyhow",
  "dial-commands",

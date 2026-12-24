@@ -106,6 +106,9 @@ On macOS the embedded-host launcher resolves symlinked Cargo target and build di
 before invoking Cargo. Using `/tmp` instead of `/private/tmp` for the same executable
 reproduced a sandbox launch denial and a replay peer rejection. When invoking test binaries
 directly, use physical paths for both the test executable and `DIAL_EMBEDDED_SHELL_HOST`.
+The launcher also runs the host from a checked copy in `<profile>/embedded-host/`. Cargo replaces
+`<profile>/dial` on each build, even when nothing changed, and macOS took about 4 seconds to first
+launch the new file. That exceeded the short command deadlines in some tests.
 
 ### Measurement snapshot (macOS arm64, December 2026)
 

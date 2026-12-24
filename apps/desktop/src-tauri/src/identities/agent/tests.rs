@@ -322,3 +322,13 @@ fn unlocked_agent_manages_manual_actions_but_not_automatic_actions() {
         assert!(reopened.get(&copy.def.id).unwrap().def.actions.is_empty());
     }
 }
+
+#[test]
+fn identity_tools_are_registered_as_load_on_demand() {
+    let registration = registration();
+    let tools = registration["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    for tool in tools {
+        assert_eq!(tool["defer_loading"], true, "{}", tool["name"]);
+    }
+}

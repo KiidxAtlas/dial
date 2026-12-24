@@ -461,6 +461,22 @@ pub fn preview_model(messages: &[impl std::borrow::Borrow<Value>]) -> Model {
     model
 }
 
+/// What the user typed in saved `messages`, newest first. Mail from workers and other chats is not
+/// a prompt.
+pub(crate) fn typed_prompts(messages: Option<&Vec<Value>>) -> Vec<String> {
+    let model = preview_model(messages.map_or(&[][..], Vec::as_slice));
+    let entries = model.conversation.entries().iter().enumerate().rev();
+    entries
+        .filter(|(index, _)| !model.received_from.contains_key(index))
+        .filter_map(|(_, entry)| match entry {
+            dial_client::Entry::User(user) if !user.text.trim().is_empty() => {
+                Some(user.text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Stable across runs and versions (unlike `DefaultHasher`), so a project keeps its folder.
 fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, b| {

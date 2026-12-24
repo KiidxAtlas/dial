@@ -597,7 +597,7 @@ Memory-fit advice never silently replaces that host setting.
 
 **Ollama model profiles.** A `provider = "ollama"` profile accepts `local_sampling` keys `top_k`, `min_p`,
 `seed`, `repetition_penalty` (sent as `repeat_penalty`), `repetition_context_size` (`repeat_last_n`),
-`presence_penalty` and `frequency_penalty`, all sent in `options`; other local sampling keys are rejected.
+`presence_penalty`, `frequency_penalty` and `stop`, all sent in `options`; other local sampling keys are rejected.
 `keep_alive` (`"30m"`, `"2h"`, `300`, `-1` to keep the model loaded) controls how long Ollama keeps the model
 resident between requests, avoiding a reload after Ollama's default few idle minutes.
 

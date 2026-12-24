@@ -757,6 +757,14 @@ pub trait Adopter: Sync {
         true
     }
     fn adopt(&self, job: ForegroundJob) -> Result<String, String>;
+    /// Takes a command that is still waiting for a build slot. `None` when this owner cannot
+    /// queue one; the command then starts here without a slot.
+    fn queue(
+        &self,
+        _job: crate::tools::exec::background::QueuedShell,
+    ) -> Option<Result<String, String>> {
+        None
+    }
 }
 
 impl<F: Fn(ForegroundJob) -> Result<String, String> + Sync> Adopter for F {
@@ -1975,10 +1983,15 @@ fn with_bash_interceptor(
         output.text.push('\n');
         output.text.push_str(note);
     }
+    if let Some(note) = super::cargo_target::low_space_note(ws, command) {
+        output.text.push('\n');
+        output.text.push_str(&note);
+    }
     if !is_check
         && let Some((config, offered, _)) = interceptor
         && let Some(line) = path_lookup_recovery(config, &offered, command, &output)
             .map(str::to_owned)
+            .or_else(|| direct_calls_hint(ws, args, config, &offered, command))
             .or(hint)
             .or_else(|| later_hint(config, &offered, command, &output.text))
     {
@@ -1988,6 +2001,50 @@ fn with_bash_interceptor(
         output.text.push_str(&line);
     }
     Ok(output)
+}
+
+/// The calls that replace a lookup command, with paths resolved from where the command ran. A
+/// shell `session` keeps its own directory, which is not known here, so it gets none.
+fn direct_calls_hint(
+    ws: &Workspace,
+    args: &Value,
+    config: &crate::config::tools::bash_interceptor::BashInterceptorConfig,
+    offered: &[&str],
+    command: &str,
+) -> Option<String> {
+    use std::path::{Component, PathBuf};
+    if args.get("session").is_some_and(|value| !value.is_null()) {
+        return None;
+    }
+    let base = match args.get("cwd").filter(|value| !value.is_null()) {
+        Some(cwd) => ws.resolve(cwd.as_str()?).ok()?,
+        None => ws.root().to_path_buf(),
+    };
+    crate::tools::exec::bash_interceptor::direct_calls_hint(
+        config,
+        offered,
+        command,
+        &|directory, path| {
+            let mut target = PathBuf::new();
+            for part in base.join(directory.unwrap_or("")).join(path).components() {
+                match part {
+                    Component::CurDir => {}
+                    Component::ParentDir => {
+                        target.pop();
+                    }
+                    part => target.push(part),
+                }
+            }
+            if !ws.resolve_read(target.to_str()?).ok()?.exists() {
+                return None;
+            }
+            let shown = target.strip_prefix(ws.root()).unwrap_or(&target);
+            Some(match shown.to_str()? {
+                "" => ".".to_owned(),
+                shown => shown.to_owned(),
+            })
+        },
+    )
 }
 
 /// Advisory lines that depend on the finished command, in the order `bash` offers them.
@@ -2048,6 +2105,14 @@ pub fn strip_advisory_hint(ws: &Workspace, command: &str, output: &mut ToolOutpu
         .collect();
     let expected = if let Some(line) = path_lookup_recovery(config, &offered, command, output) {
         Some(line.to_owned())
+    } else if let Some(line) = direct_calls_hint(
+        ws,
+        &serde_json::json!({ "command": command }),
+        config,
+        &offered,
+        command,
+    ) {
+        Some(line)
     } else {
         match bash_interceptor::check_in_with_loadable(
             config,
@@ -2238,6 +2303,34 @@ fn run_bash(
                 || queued.elapsed() >= limit
         });
     }
+    if !cancel.load(Ordering::Acquire)
+        && !must_stay_foreground
+        && (asynchronous || auto_background_secs > 0)
+        && idle_timeout.is_none()
+        && let Some(waiting) = &ticket
+        && !waiting.ready()
+        && let Some(reason) = waiting.machine_queue()
+        && on_adopt.available()
+        && let Some(queued) = on_adopt.queue(super::background::QueuedShell {
+            workspace: ws.clone(),
+            command: command.clone(),
+            cwd: cwd.clone(),
+            requested: asynchronous,
+        })
+    {
+        let id = queued?;
+        let mut output = ToolOutput::ok(format!(
+            "command is background job {id}, not started yet: {command}\n{reason}. It starts by itself when one frees, and you are notified when it finishes. Carry on with other work; do not start it again."
+        ));
+        output.data = Some(serde_json::json!({"background_job": id}));
+        return Ok(
+            output.with_shell_launch(crate::runtime::execution::ShellLaunch {
+                stdin: crate::runtime::execution::ShellStdin::Eof,
+                terminal_allocated: false,
+                job: Some(id),
+            }),
+        );
+    }
     if cancel.load(Ordering::Acquire) {
         return Ok(super::execution::cancelled(
             "shell",
@@ -2313,6 +2406,9 @@ fn run_bash(
     drop(spawn);
 
     let mut group = ProcessGroup::new(child);
+    if let Some((Some(ticket), _)) = &schedule {
+        ticket.supervise(group.child().id());
+    }
     let instance = super::execution::next_instance();
     crate::platform::io::set_nonblocking(&reader)
         .map_err(|e| format!("configuring output pipe: {e}"))?;

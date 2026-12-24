@@ -34,8 +34,8 @@ fn stamp() -> Stamp {
 fn ready_hints_are_polled_once_without_waiting() {
     let (_home, _project, cache) = fixture();
     let mut hints = Enrichment::default();
-    assert!(hints.submit(&cache, vec!["routing.rs".into()], stamp()));
-    assert!(!hints.submit(&cache, vec!["routing.rs".into()], stamp()));
+    assert!(hints.submit(&cache, &[], vec!["routing.rs".into()], stamp()));
+    assert!(!hints.submit(&cache, &[], vec!["routing.rs".into()], stamp()));
     let deadline = Instant::now() + Duration::from_secs(2);
     let text = loop {
         if let Some(text) = hints.poll(stamp()) {
@@ -74,7 +74,7 @@ fn every_effect_component_and_steering_change_discards_pending_hints() {
         // Cancellation is cooperative; wait only in this test for the previous worker to release
         // admission. Production submit always returns immediately when another job is busy.
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !hints.submit(&cache, vec!["routing.rs".into()], stamp()) {
+        while !hints.submit(&cache, &[], vec!["routing.rs".into()], stamp()) {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }

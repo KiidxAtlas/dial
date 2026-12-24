@@ -19,6 +19,8 @@ fn read_needs_media_controller(
 
 /// Handoff threshold in attended sessions when `shell.auto_background_secs` is unset.
 const ATTENDED_AUTO_BACKGROUND_SECS: u64 = 60;
+/// How long an `until_exit` wait may hold back another job's result or a message.
+const EXIT_WAIT_HOLD: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 
 fn auto_background_secs(
     shell: &config::types::ShellConfig,
@@ -429,6 +431,7 @@ impl Agent<'_> {
             .map(|reuse| Arc::new(reuse.clone()));
         let base_config = self.effective_config().clone();
         let mut cooperative = false;
+        let mut exit_waiting = false;
         for (index, call) in calls.iter().enumerate() {
             let name = call.name.clone();
             let arguments = call.arguments.clone();
@@ -473,12 +476,16 @@ impl Agent<'_> {
             let worker_signals = if name == "bg"
                 && arguments["action"] == "wait"
                 && arguments["persist"] != true
-                && arguments["until_exit"] != true
                 && arguments["ready"].is_null()
                 && arguments["until"].is_null()
             {
-                cooperative = true;
-                CallSignals::cooperative_wait()
+                if arguments["until_exit"] == true {
+                    exit_waiting = true;
+                    CallSignals::exit_wait()
+                } else {
+                    cooperative = true;
+                    CallSignals::cooperative_wait()
+                }
             } else {
                 CallSignals::new()
             };
@@ -704,6 +711,7 @@ impl Agent<'_> {
         let mut next_pump = Instant::now();
         // Plan state is fixed for the duration of this dispatch, not a heartbeat source.
         let mut check_plan = cooperative;
+        let mut result_held: Option<Instant> = None;
         while outputs.iter().any(Option::is_none) {
             turn_cancel.sync();
             let queued = ui.take_steering();
@@ -745,21 +753,38 @@ impl Agent<'_> {
 
             // Observe workers even under continuous job output. Only actionable events
             // resume inference; ordinary progress stays on the UI channel.
-            if cooperative && Instant::now() >= next_pump {
+            if (cooperative || exit_waiting) && Instant::now() >= next_pump {
                 self.pump_subagents(ui);
-                self.collect_live_job_failures();
-                let reason = if self.background_result_ready() || self.peer_mail_ready() {
-                    Some("background result or message available".to_owned())
-                } else if std::mem::take(&mut check_plan) {
-                    self.ready_work_hint()
-                } else {
-                    None
-                };
-                if let Some(reason) = reason {
-                    for signal in &signals {
-                        signal.yield_wait(&reason);
+                // An exit wait reports its own job's failures, once.
+                if cooperative {
+                    self.collect_live_job_failures();
+                }
+                let event = (self.background_result_ready() || self.peer_mail_ready())
+                    .then(|| "background result or message available".to_owned());
+                result_held = event
+                    .is_some()
+                    .then(|| result_held.unwrap_or_else(Instant::now));
+                if exit_waiting
+                    && let Some(reason) = &event
+                    && result_held.is_some_and(|since| since.elapsed() >= EXIT_WAIT_HOLD)
+                {
+                    for signal in signals.iter().filter(|signal| signal.is_exit_wait()) {
+                        signal.yield_wait(reason);
                     }
-                    cooperative = false;
+                    exit_waiting = false;
+                }
+                if cooperative {
+                    let reason = event.or_else(|| {
+                        std::mem::take(&mut check_plan)
+                            .then(|| self.ready_work_hint())
+                            .flatten()
+                    });
+                    if let Some(reason) = reason {
+                        for signal in signals.iter().filter(|signal| !signal.is_exit_wait()) {
+                            signal.yield_wait(&reason);
+                        }
+                        cooperative = false;
+                    }
                 }
                 next_pump = Instant::now() + Duration::from_millis(80);
             }

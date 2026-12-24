@@ -15,15 +15,14 @@ A check counts only when it is declared, and its exit status decides. Declare on
 shell `check:true`, a configured command, `verify`, or `dial.check` with the relevant read in Eval.
 Anything else, including an unmarked test runner or a bare assertion in an Eval cell, produces a
 process result and no verification credit. Declaring a check does not bypass masking, freshness,
-coverage or required verification rules. In unattended runs, a check the model attached to its own
-edit (`acceptance`) is treated like any other check it wrote: if no check reads the inputs the
-request names, Dial asks once for a comparison with raw records. When the input was read and a
-check passed, an unattended run gets a [result review](#result-review) instead.
-When an unattended run saves a result derived from inputs the request names, and no check has passed,
-Dial asks once for a check that recomputes values from the raw records and includes a near miss. This
-applies to files written by shell, Eval or an extension, and displaying the result does not replace
-it. After that request the answer is accepted with the gap stated; set
-`verification.completion_evidence = true` to withhold completion instead.
+coverage or required verification rules. When the input was read and a check passed, an unattended
+run gets a [result review](#result-review).
+By default the model decides how to confirm its result, and an unattended run can finish without a
+recorded check. The model's statement that it compared the result is accepted but earns no
+verification credit. A latest check that failed and was not followed by a pass still blocks
+completion. With `verification.completion_evidence = true`, Dial withholds completion without a
+passing check, and asks once for a comparison with raw records if no check reads the inputs the
+request names.
 The former `verification.explicit_checks_only` setting is
 now the only behavior and is dropped from saved configuration.
 

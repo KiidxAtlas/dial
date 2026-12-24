@@ -86,6 +86,9 @@ pub(in crate::agent) struct Settlement<'a> {
 
 #[derive(Default)]
 pub(in crate::agent) struct Engine {
+    /// No retry barriers, repeat checkpoints, tool-stall stops or coaching text. The uncertain
+    /// effects stop and the bounds on failed model replies stay.
+    guards_off: bool,
     checkpoint: recovery_checkpoint::RecoveryCheckpoint,
     /// Failed normalized calls and all of their release dependencies, kept in one atomic table
     /// across continuations and compaction.
@@ -251,6 +254,13 @@ impl std::fmt::Display for StalledRefusal {
 impl std::error::Error for StalledRefusal {}
 
 impl Engine {
+    pub fn with_guards(enabled: bool) -> Self {
+        Self {
+            guards_off: !enabled,
+            ..Self::default()
+        }
+    }
+
     pub fn reusable_reads(&self, visible: impl Fn(&str) -> bool) -> investigation::ReadReuse {
         self.returned_reads.reusable(visible)
     }
@@ -285,6 +295,13 @@ impl Engine {
         let grounded = std::mem::take(&mut self.evidence_this_round);
         let failed = std::mem::take(&mut self.failure_this_round);
         self.convergence_notice = None;
+        if self.guards_off {
+            // Unproductive tool rounds are not charged; failed model replies still are.
+            if progress == RoundProgress::Productive {
+                self.progress.progressed();
+            }
+            return self.progress.stop_reason().map_or(Rung::Retry, Rung::Stop);
+        }
         if self
             .progress
             .repeated_barrier(progress == RoundProgress::Stalled && !grounded)
@@ -485,10 +502,13 @@ impl Engine {
     fn reset_execution_guards_preserving_uncertainty(&mut self) {
         // Even a new instruction cannot turn an uninspected partial effect into permission.
         let uncertain = self.uncertain;
-        *self = Self::default();
+        *self = Self::with_guards(!self.guards_off);
         self.uncertain = uncertain;
     }
     pub fn rejection_at(&mut self, workspace: &Workspace, call: &ToolCall) -> Option<ToolOutput> {
+        if self.guards_off {
+            return None;
+        }
         if !self.barriers.is_empty()
             && let Some(error) = self
                 .barriers
@@ -583,7 +603,9 @@ impl Engine {
                 .then(|| process_identity(call).unwrap_or_else(|| failed_identity(call))),
         );
         let original_diagnostic: String = output.text.chars().take(1600).collect();
-        let classified = if contract_failed && outcome::effects(output) != Effects::Unknown {
+        let classified = if self.guards_off {
+            None
+        } else if contract_failed && outcome::effects(output) != Effects::Unknown {
             Some(
                 if crate::agent::behavior::failure_guidance::is_retry_barrier(output) {
                     crate::agent::behavior::failure_guidance::RETRY_BARRIER
@@ -668,7 +690,9 @@ impl Engine {
             &output.execution.changed_paths,
             &call_identity(call),
         );
-        if let Some((path, refused)) = &observation.cycle {
+        if !self.guards_off
+            && let Some((path, refused)) = &observation.cycle
+        {
             let file = workspace.rel(path);
             output.text.push_str(&format!(
                 "\n\n[Dial: edit loop] This edit returned `{file}` to content it already had at least twice before in this turn: recent edits to it are undoing each other. The change is applied and the turn continues. The {refused} edit call(s) that produced these alternating versions will be refused if repeated. Read `{file}` once, decide its final content, then either leave it as it is or make one different, complete edit, and continue with the rest of the task."
@@ -717,7 +741,9 @@ impl Engine {
             && native_retry.is_some_and(|retry| {
                 crate::tools::edit::hashline::native_edit_retry_ready(workspace, retry)
             });
-        if status.failed() && !witnessed {
+        if self.guards_off {
+            // Nothing is withheld, so there is no barrier to record or release.
+        } else if status.failed() && !witnessed {
             let identity = output
                 .execution
                 .process
@@ -805,13 +831,17 @@ impl Engine {
         }
         // Duplicate memory may only cite results the model still sees in full.
         self.investigation.retain_visible(&holds_result);
-        let (duplicate, repeat, stop) = self.checkpoint.observe_at(
-            workspace,
-            call,
-            output,
-            &mut self.investigation,
-            &mut self.repeats,
-        );
+        let (duplicate, repeat, stop) = if self.guards_off {
+            (None, None, None)
+        } else {
+            self.checkpoint.observe_at(
+                workspace,
+                call,
+                output,
+                &mut self.investigation,
+                &mut self.repeats,
+            )
+        };
         // An identical re-read is answered with a pointer as its replacement body. The output keeps
         // the real result, so artifacts and evidence still describe what the tool returned, and the
         // pointer is never recorded as an observation of its own.
@@ -939,7 +969,8 @@ impl Engine {
         }
         // Advisory only, after progress accounting: never replace results, withhold calls,
         // manufacture progress or change the retry budget based on this notice.
-        let advice = if disable_probe_advice
+        let advice = if self.guards_off
+            || disable_probe_advice
             || resolved
             || captured
             || contract_failed
@@ -956,7 +987,10 @@ impl Engine {
         {
             output.text.push_str(advice);
         }
-        if !contract_failed && let Some(hint) = self.installs.observe(call, output) {
+        if !self.guards_off
+            && !contract_failed
+            && let Some(hint) = self.installs.observe(call, output)
+        {
             output.text.push_str(&hint);
         }
         // Keep duplicate accounting and retry barriers even when coaching would be larger

@@ -23,6 +23,7 @@ fn template_data_exposes_every_system_prompt_variable() {
         lean: false,
         concise_guidance: false,
         one_call: false,
+        simple: false,
         worked_example: false,
         direct_calls: false,
         prefer_subagents: false,
@@ -125,6 +126,7 @@ fn computer_use_block_follows_computer_tool() {
             lean: false,
             concise_guidance: false,
             one_call: false,
+            simple: false,
             worked_example: false,
             direct_calls: false,
             prefer_subagents: false,
@@ -335,13 +337,11 @@ fn grounding_before_action_reaches_all_builtin_message_profiles() {
             assert!(policy.contains("sample only as needed"), "{policy}");
             assert!(policy.contains("Identify fields from real records"));
             let source_check = policy
-                .find("recompute saved values from the source")
+                .find("Compare computed values with their source")
                 .unwrap();
             assert!(policy.find("Identify fields from real records").unwrap() < source_check);
-            assert_eq!(
-                policy.matches("independently derived expectations").count(),
-                1
-            );
+            assert_eq!(policy.matches("Plan how to confirm the result").count(), 1);
+            assert!(policy.contains("skip checks that can't change the answer"));
             assert_eq!(policy.matches("plausible rules disagree").count(), 1);
             assert!(policy.contains("near miss"));
             assert!(policy.contains("and variants"));
@@ -367,7 +367,7 @@ fn grounding_before_action_reaches_all_builtin_message_profiles() {
             ] {
                 assert!(!policy.to_lowercase().contains(shortcut));
             }
-            assert!(policy.contains("a near miss that separates them"));
+            assert!(policy.contains("test a near miss"));
             assert!(policy.contains("not the first that works"));
             assert!(policy.contains("Every call must advance the result"));
             assert!(policy.find(grounding).unwrap() < policy.find(edit_rule).unwrap());
@@ -728,6 +728,7 @@ fn compact_policy_stays_within_its_byte_budget() {
     ] {
         let harness: Harness = serde_json::from_str("{}").unwrap();
         let messages = system_messages(Inputs {
+            simple: false,
             context_overflow: false,
             cwd: Path::new("/work"),
             runtimes: String::new(),
@@ -893,6 +894,7 @@ fn worked_example_is_appended_to_built_in_guidance_only() {
             lean: true,
             concise_guidance: false,
             one_call: true,
+            simple: false,
             worked_example,
             direct_calls: false,
             prefer_subagents: false,
@@ -934,6 +936,7 @@ fn concise_guidance_preserves_visual_rules_and_operator_owned_content() {
             lean: false,
             concise_guidance,
             one_call: false,
+            simple: false,
             worked_example: false,
             direct_calls: false,
             prefer_subagents: false,
@@ -994,6 +997,7 @@ fn task_evidence_changes_leave_policy_bytes_and_tool_gating_stable() {
                         };
                         let build = |evidence: &str| {
                             system_messages(Inputs {
+                                simple: false,
                                 context_overflow: false,
                                 cwd: Path::new("/work"),
                                 runtimes: String::new(),
@@ -1103,6 +1107,7 @@ fn context_files_cannot_break_out_of_their_data_wrapper() {
         lean: false,
         concise_guidance: false,
         one_call: false,
+        simple: false,
         worked_example: false,
         direct_calls: false,
         prefer_subagents: false,
@@ -1156,6 +1161,7 @@ fn lean_mcp_discovery_has_bounded_untrusted_capability_hints() {
     discoverable.extend((0..100).map(|n| (format!("mcp__server__{n}"), "é".repeat(200))));
     let build = |lean, one_call, discoverable: &[(String, String)]| {
         let inputs = Inputs {
+            simple: false,
             context_overflow: false,
             cwd: Path::new("/work"),
             runtimes: String::new(),
@@ -1234,6 +1240,7 @@ fn key_loadable_signatures_render_with_the_loadable_inventory_but_not_on_overflo
         reasoning_strategy: Default::default(),
         unattended: false,
         one_call: false,
+        simple: false,
         worked_example: false,
         direct_calls: false,
     };
@@ -1302,6 +1309,7 @@ fn lean_native_inventory_has_bounded_one_line_descriptions_and_lists_every_name(
         reasoning_strategy: Default::default(),
         unattended: false,
         one_call: false,
+        simple: false,
         worked_example: false,
         direct_calls: false,
     };
@@ -1390,6 +1398,7 @@ fn concise_mcp_inventory_is_bounded_without_hiding_native_tools_or_operator_cata
                 reasoning_strategy: Default::default(),
                 unattended: false,
                 one_call: false,
+                simple: false,
                 worked_example: false,
                 direct_calls: false,
             },
@@ -1465,6 +1474,7 @@ fn template_inputs<'a>(
         lean: false,
         concise_guidance: false,
         one_call: false,
+        simple: false,
         worked_example: false,
         direct_calls: false,
         prefer_subagents: false,
@@ -1988,6 +1998,7 @@ fn template_inputs_without_template<'a>(
         lean: false,
         concise_guidance: false,
         one_call: false,
+        simple: false,
         worked_example: false,
         direct_calls: false,
         prefer_subagents: false,
@@ -2030,6 +2041,7 @@ fn lean_concise_mcp_inventory_uses_one_line_summary() {
                 reasoning_strategy: Default::default(),
                 unattended: false,
                 one_call: false,
+                simple: false,
                 worked_example: false,
                 direct_calls: false,
             },

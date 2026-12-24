@@ -59,6 +59,7 @@ onBeforeUnmount(() => stop());
       </slot>
     </div>
     <div class="scrim" />
+    <div class="page" />
     <div class="floor" />
   </div>
 </template>
@@ -110,6 +111,23 @@ canvas {
 .reading .scrim {
   opacity: var(--dim);
 }
+/* A calm column behind the text of a conversation. It fades out on both sides, so the artwork
+   keeps moving, and stays vivid, everywhere nothing is being read. */
+.page {
+  /* No fade where the text fills the pane; up to 200px a side where there is artwork to meet. */
+  --page-fade: clamp(0px, (100% - var(--content)) / 2, 200px);
+  --page-mask: linear-gradient(90deg, transparent, rgb(0 0 0 / 16%) calc(var(--page-fade) * .3), rgb(0 0 0 / 80%) calc(var(--page-fade) * .72), #000 var(--page-fade) calc(100% - var(--page-fade)), rgb(0 0 0 / 80%) calc(100% - var(--page-fade) * .72), rgb(0 0 0 / 16%) calc(100% - var(--page-fade) * .3), transparent);
+  position: absolute;
+  inset: 0;
+  width: min(100%, calc(var(--content) + 400px));
+  margin-inline: auto;
+  background: var(--bg);
+  opacity: 0;
+  transition: opacity var(--dur-slow) var(--ease);
+  -webkit-mask-image: var(--page-mask);
+  mask-image: var(--page-mask);
+}
+.reading .page { opacity: 0.72; }
 @media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
   .reading .scrim {
     opacity: 1;
@@ -117,7 +135,7 @@ canvas {
 }
 @media (prefers-reduced-motion: reduce) {
   .backdrop { animation: none; }
-  .scrim { transition: none; }
+  .scrim, .page { transition: none; }
 }
 /* Keeps the composer and its caption readable over bright artwork. */
 .floor {

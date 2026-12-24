@@ -17,16 +17,27 @@ pub(in crate::agent) struct NoticeBus {
     delivered: Vec<Value>,
     reply_mark: Option<usize>,
     emissions: Emissions,
+    /// Drop advice instead of queueing it. Protocol notices and raw notes still pass.
+    advice_off: bool,
 }
 
 impl NoticeBus {
+    pub(in crate::agent) fn with_advice(enabled: bool) -> Self {
+        Self {
+            advice_off: !enabled,
+            ..Self::default()
+        }
+    }
+
     /// Queue a prioritized advisory note for the next request.
     pub(in crate::agent) fn push_advisory(
         &mut self,
         priority: Priority,
         content: impl Into<String>,
     ) {
-        self.pending.push(guidance::note(priority, content));
+        if !self.advice_off {
+            self.pending.push(guidance::note(priority, content));
+        }
     }
 
     /// Queue an untagged transient protocol or continuation notice (never filtered as advice).

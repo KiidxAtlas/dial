@@ -96,7 +96,7 @@ impl Agent<'_> {
 
     /// Read-only check for whether `native_edit_preflight` could block or advise on `call`.
     /// Used during speculative dependency-wave admission so `turn.prechecked_paths` and
-    /// `turn.notices` are never mutated (and `pre_edit_context` text is never discarded) before
+    /// `turn.notices` are never mutated (and advice is never discarded) before
     /// the call actually reaches serial dispatch.
     fn may_need_native_edit_preflight(&self, turn: &TurnState<'_>, call: &ToolCall) -> bool {
         if call.name == "write" {
@@ -115,12 +115,58 @@ impl Agent<'_> {
                 return true;
             }
         }
-        !self.hermetic
-            && crate::tools::surface::families::is_file_edit(&call.name)
-            && self.codebase.is_some()
-            && call.arguments["path"]
+        if call.name == "write"
+            && self.config.efficiency.small_case_guard
+            && let Some(content) = call.arguments["content"].as_str()
+            && turn.edit_churn.large_write_notice_due(
+                content.len(),
+                turn.reliability.passing_checks + turn.reliability.failing_checks,
+            )
+        {
+            return true;
+        }
+        let pending = self.unchecked_edit_files(turn, call);
+        // A failed lookup goes to the serial preflight, which reports it.
+        !pending.is_empty()
+            && self
+                .codebase
+                .as_ref()
+                .is_some_and(|cache| cache.has_claims_citing(&pending).unwrap_or(true))
+    }
+
+    /// Existing workspace files a native edit names, in any edit form, whose saved claims have not
+    /// been settled this turn. Empty when the targets cannot be determined: the edit itself then
+    /// reports the problem.
+    fn unchecked_edit_files(&self, turn: &TurnState<'_>, call: &ToolCall) -> Vec<String> {
+        if self.hermetic
+            || !self.guards_active()
+            || self.codebase.is_none()
+            || !crate::tools::surface::families::is_file_edit(&call.name)
+        {
+            return Vec::new();
+        }
+        let mut call = call.clone();
+        if crate::agent::window::file_handles::expand(&self.workspace, &mut call).is_err() {
+            return Vec::new();
+        }
+        let targets = if call.name == "ast_edit" {
+            call.arguments["path"]
                 .as_str()
-                .is_some_and(|path| !turn.revalidated_paths.contains(path))
+                .and_then(|path| self.workspace.resolve(path).ok())
+                .into_iter()
+                .collect()
+        } else {
+            crate::agent::workflow::recovery_checkpoint::declared_targets(&self.workspace, &call)
+        };
+        let files: std::collections::BTreeSet<String> = targets
+            .iter()
+            // A new file has no saved claims to outdate.
+            .filter(|path| path.is_file())
+            .filter_map(|path| path.strip_prefix(self.workspace.root()).ok())
+            .map(|path| path.to_string_lossy().into_owned())
+            .filter(|path| !turn.prechecked_paths.contains(path))
+            .collect();
+        files.into_iter().collect()
     }
 
     /// Pre-edit context for one native write/edit. The lookup runs on a scoped thread only so the
@@ -165,60 +211,100 @@ impl Agent<'_> {
                 );
             }
         }
-        let mut preflight = None;
-        if !self.hermetic
-            && crate::tools::surface::families::is_file_edit(&call.name)
-            && let (Some(cache), Some(path)) =
-                (self.codebase.clone(), call.arguments["path"].as_str())
-        {
-            if turn.prechecked_paths.insert(path.to_owned()) {
-                let path = path.to_owned();
-                let started = Instant::now();
-                let check = thread::scope(|scope| -> Result<_> {
-                    let (tx, rx) = mpsc::sync_channel(1);
-                    scope.spawn(move || {
-                        let _ = tx.send(cache.pre_edit_context(&path));
-                    });
-                    receive_with_heartbeat(&rx, ui)?
-                });
-                self.efficiency_metrics
-                    .backend_operation("native_edit_preflight", started.elapsed());
-                match check {
-                    Ok(Some(text)) => {
-                        preflight = Some(ToolOutput {
-                            execution: Default::default(),
-                            data: None,
-                            text,
-                            is_error: true,
-                        });
-                    }
-                    Ok(None) => {
-                        turn.revalidated_paths
-                            .insert(call.arguments["path"].as_str().unwrap().to_owned());
-                    }
-                    Err(error) => {
-                        preflight = Some(ToolOutput {
-                            execution: Default::default(),
-                            data: None,
-                            text: format!(
-                                "Could not check saved assumptions: {error}. Read the current target before retrying."
-                            ),
-                            is_error: true,
-                        });
-                    }
-                }
-            } else if !turn.revalidated_paths.contains(path) {
-                preflight = Some(ToolOutput {
-                    execution: Default::default(),
-                    data: None,
-                    text: format!(
-                        "Read current {path} before retrying this edit; its saved assumptions required review."
-                    ),
-                    is_error: true,
-                });
+        self.saved_claims_preflight(turn, call, ui)
+    }
+
+    /// Hold an edit once when saved claims citing its files are outdated and the model has not read
+    /// those files this turn. Files already read get the same facts as advice, and a retry in a
+    /// later reply proceeds. This is a review prompt, not a safety boundary, so a failed lookup
+    /// never blocks: path rules, approval and stale-edit checks still apply.
+    fn saved_claims_preflight(
+        &mut self,
+        turn: &mut TurnState<'_>,
+        call: &ToolCall,
+        ui: &mut dyn Ui,
+    ) -> Option<ToolOutput> {
+        let cache = self.codebase.clone()?;
+        let mut pending = self.unchecked_edit_files(turn, call);
+        // An overlapping edit later in the held reply never gets here: `BatchPrerequisites` skips it.
+        pending.retain(|path| {
+            let held = turn.assumption_refusals.contains(path);
+            if held {
+                turn.prechecked_paths.insert(path.clone());
+            }
+            !held
+        });
+        if pending.is_empty() {
+            return None;
+        }
+        let started = Instant::now();
+        let visited = &self.step_checks.visited_paths;
+        let paths = &pending;
+        let check = thread::scope(|scope| -> Result<_> {
+            let (tx, rx) = mpsc::sync_channel(1);
+            scope.spawn(move || {
+                let _ = tx.send(cache.outdated_claims_citing(paths).map(|outdated| {
+                    let unread: Vec<String> = outdated
+                        .keys()
+                        .filter(|path| !visited.contains(*path))
+                        .cloned()
+                        .collect();
+                    let context = if unread.is_empty() {
+                        String::new()
+                    } else {
+                        cache
+                            .architecture_context(&unread.join(" "), 3000)
+                            .unwrap_or_default()
+                    };
+                    (outdated, unread, context)
+                }));
+            });
+            receive_with_heartbeat(&rx, ui)?
+        });
+        self.efficiency_metrics
+            .backend_operation("native_edit_preflight", started.elapsed());
+        let (outdated, unread, context) = match check {
+            Ok(found) => found,
+            Err(error) => {
+                ui.diagnostic(&format!(
+                    "Could not check saved notes before this edit; continuing without them: {error}"
+                ));
+                Default::default()
+            }
+        };
+        for path in pending {
+            if unread.contains(&path) {
+                turn.assumption_refusals.insert(path);
+            } else {
+                turn.prechecked_paths.insert(path);
             }
         }
-        preflight
+        if outdated.is_empty() {
+            return None;
+        }
+        let claims = outdated
+            .iter()
+            .map(|(path, claims)| format!("{path}: {}", claims.join(", ")))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let correct = "Do not rely on them. Correct a finding you have checked with `memory` action=codebase, operation=remember.";
+        if unread.is_empty() {
+            turn.notices.push_advisory(
+                crate::agent::run::guidance::Priority::Review,
+                format!(
+                    "<dial-notice kind=\"outdated_saved_notes\">Saved notes about files you are editing are outdated ({claims}). {correct}</dial-notice>"
+                ),
+            );
+            return None;
+        }
+        let mut held = ToolOutput::err(format!(
+                "Not applied: saved notes about these files are outdated ({claims}). {correct} Read {} and the code that depends on it, then retry; the retry will not be held for this again this turn.\n{context}",
+                unread.join(", ")
+            ))
+            .with_status(tools::ToolStatus::Blocked)
+            .with_effects(tools::surface::outcome::Effects::None);
+        held.execution.review_hold = true;
+        Some(held)
     }
 
     /// Runs the reply's calls in order and records what they produced in `round.outcome`.

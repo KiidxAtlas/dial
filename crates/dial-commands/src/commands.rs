@@ -408,8 +408,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         help_order: Some(1),
         ..CommandSpec::new(
             "new",
-            "",
-            "start a fresh session",
+            "[prompt]",
+            "start a fresh session, keeping the model and mode",
             Category::Session,
             Surface::Builtin,
         )
@@ -1119,10 +1119,11 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
+        subcommands: &["schema"],
         ..CommandSpec::new(
             "tools",
-            "",
-            "list the tools offered to the agent and those available",
+            "[schema [name]]",
+            "list the tools offered to the agent and those available, or show schemas as sent",
             Category::Integrations,
             Surface::Group,
         )

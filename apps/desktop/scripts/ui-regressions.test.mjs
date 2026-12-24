@@ -1470,9 +1470,7 @@ test(`${browserName}: /clear moves only the current chat to Recently Deleted`, a
         if (command !== 'new_session') return invoke(command, args);
         window.sessionStarts.push(args);
         if (window.refuseNewSession) return Promise.reject('Could not open a fresh chat');
-        preview.snap = { ...preview.snap, sessionId: null, entries: [], title: '',
-          sessions: preview.snap.sessions.map(s => ({ ...s, selected: false })) };
-        return Promise.resolve();
+        return invoke(command, args);
       };
       return { id: sessionId, root: workspace.root, title, key };
     });
@@ -1494,17 +1492,18 @@ test(`${browserName}: /clear moves only the current chat to Recently Deleted`, a
     await page.getByText('Moved session to Recently Deleted', { exact: true }).waitFor({ timeout: 3000 });
     await oldChat.waitFor({ state: 'hidden' });
     assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), current.key), [current.id]);
-    assert.deepEqual(await page.evaluate(() => window.sessionStarts.at(-1)), { workspaceRoot: current.root, sessionId: current.id, onlyIfIdle: true });
-    assert.equal(await page.evaluate(() => window.__preview.snap.sessionId), null);
+    assert.deepEqual(await page.evaluate(() => window.sessionStarts.at(-1)), { workspaceRoot: current.root, sessionId: current.id, confirmCreated: true, onlyIfIdle: true, sameWork: true, planMode: false });
+    const fresh = await page.evaluate(() => window.__preview.snap.sessionId);
+    assert.notEqual(fresh, current.id);
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
     await oldChat.waitFor({ timeout: 3000 });
 
-    await oldChat.click();
     await page.waitForFunction(id => window.__preview.snap.sessionId === id, current.id);
     await page.getByRole('button', { name: 'New chat', exact: true }).first().click();
-    await page.waitForFunction(() => window.__preview.snap.sessionId === null);
+    await page.waitForFunction(id => window.__preview.snap.sessionId !== id, current.id);
     await oldChat.waitFor({ timeout: 3000 });
-    assert.equal(await page.evaluate(key => localStorage.getItem(key), current.key), null);
+    // Undo restores the old chat; the blank chat it leaves behind is tidied away like any other.
+    assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), current.key), [fresh]);
   } finally { await page.close(); }
 });
 
@@ -2671,7 +2670,7 @@ test(`${browserName}: restart resumes a saved reading position without overridin
   } finally { await page.close(); }
 });
 
-test(`${browserName}: clicking a chat reopens it at the newest message`, async () => {
+test(`${browserName}: clicking the open chat goes to its newest message without resuming`, async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
@@ -2692,18 +2691,6 @@ test(`${browserName}: clicking a chat reopens it at the newest message`, async (
       });
       assert.equal(await scroller.evaluate(el => el.classList.contains('following')), false);
     };
-    await scrollUp();
-    await chat('Other chat').click();
-    await page.locator('.topbar .title').getByText('Other chat', { exact: true }).waitFor();
-    await chat('Reading chat').click();
-    await page.locator('.topbar .title').getByText('Reading chat', { exact: true }).waitFor();
-    const reopened = await scroller.evaluate(el => ({
-      following: el.classList.contains('following'),
-      gap: el.scrollHeight - el.scrollTop - el.clientHeight,
-    }));
-    assert.equal(reopened.following, true);
-    assert.ok(reopened.gap <= 2, `reopened ${reopened.gap}px from the bottom`);
-
     await scrollUp();
     const resumeCalls = () => page.evaluate(() => window.__preview.calls.filter(cmd => cmd === 'resume').length);
     const before = await resumeCalls();

@@ -1964,6 +1964,25 @@ impl Config {
         self.assistance.local.enabled && !self.model.is_empty() && self.local_main_model()
     }
 
+    /// Whether the main model is local and `assistance.local.guards` leaves it unguarded.
+    pub fn local_guards_off(&self) -> bool {
+        !self.assistance.local.guards && !self.model.is_empty() && self.local_main_model()
+    }
+
+    /// Whether a local model keeps its own sampling. `assistance.local.sampling = "model"` is the
+    /// specific setting for local models, so it outranks the global `[harness]` temperature and the
+    /// phase presets, which are usually chosen for a hosted model. `adaptive.pin_sampling` wins.
+    pub fn follows_local_model_sampling(&self) -> bool {
+        self.local_profile_applies() && self.keeps_model_sampling()
+    }
+
+    /// The sampling half of [`Self::follows_local_model_sampling`], for callers whose route comes
+    /// from another configuration.
+    pub fn keeps_model_sampling(&self) -> bool {
+        self.assistance.local.sampling == types::LocalSamplingSource::Model
+            && !(self.adaptive.enabled && self.adaptive.pin_sampling)
+    }
+
     /// Resolve coding controls without changing the learned harness on disk.
     pub fn effective_harness(&self, harness: &Harness) -> Result<Harness> {
         let mut effective = harness.clone();

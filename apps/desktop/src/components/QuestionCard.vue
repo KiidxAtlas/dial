@@ -398,7 +398,7 @@ function onKey(event: KeyboardEvent) {
   border-radius: 50%;
 }
 .mark.box {
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
 }
 .option.on .mark {
   border-color: var(--text);

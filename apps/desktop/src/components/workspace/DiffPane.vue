@@ -547,7 +547,7 @@ function more(event: MouseEvent) {
 }
 .skeleton span {
   height: 8px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: var(--hover);
   animation: shimmer 1.4s ease-in-out infinite;
 }

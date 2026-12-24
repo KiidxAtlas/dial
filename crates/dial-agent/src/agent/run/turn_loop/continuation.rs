@@ -70,7 +70,7 @@ impl Agent<'_> {
         let mut turn_steps = TurnSteps::new(max_steps);
         // One turn state and engine for the whole user turn: repair and stop-hook rounds resume
         // it instead of judging effort, loading portable rules and learning failures again.
-        let mut engine = crate::agent::run::engine::Engine::default();
+        let mut engine = crate::agent::run::engine::Engine::with_guards(self.guards_active());
         if self.modes.launch.unattended {
             engine.set_evidence_stall_limit(self.config.efficiency.evidence_stall_rounds);
         }

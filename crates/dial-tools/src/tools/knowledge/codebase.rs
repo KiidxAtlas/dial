@@ -5,6 +5,7 @@ pub mod enrichment;
 pub mod guardrails;
 mod locator;
 mod packet;
+pub(in crate::tools) mod symbols;
 use crate::config::paths::Layout;
 use crate::runtime::tool_output::ToolOutput;
 use crate::storage::memory::screen;
@@ -81,6 +82,9 @@ pub struct Codebase {
     root: PathBuf,
     conn: Mutex<Connection>,
     enrichment: Mutex<Option<enrichment::Worker>>,
+    /// Rebuildable, so a failure to open it never blocks saved findings.
+    symbols: Option<Arc<symbols::Index>>,
+    upkeep: symbols::Upkeep,
 }
 
 #[derive(Default, Debug, Serialize)]
@@ -840,6 +844,8 @@ impl Codebase {
             root: layout.project_root.clone(),
             conn: Mutex::new(conn),
             enrichment: Mutex::new(None),
+            symbols: None,
+            upkeep: Default::default(),
         })
     }
 
@@ -861,7 +867,52 @@ impl Codebase {
             root: layout.project_root.clone(),
             conn: Mutex::new(conn),
             enrichment: Mutex::new(None),
+            symbols: symbols::Index::open(layout).ok().map(Arc::new),
+            upkeep: Default::default(),
         })
+    }
+
+    pub(in crate::tools) fn symbols(&self) -> Option<&Arc<symbols::Index>> {
+        self.symbols.as_ref()
+    }
+
+    /// Bring the symbol index up to date in the background. Never waits.
+    pub fn sync_symbols(&self, ws: &Workspace) {
+        if let Some(index) = &self.symbols
+            && ws.root() == self.root
+        {
+            self.upkeep.start(index, ws.clone());
+        }
+    }
+
+    /// Declarations that nothing, or only tests, appear to use.
+    fn unused_symbols(
+        &self,
+        ws: &Workspace,
+        scopes: &[String],
+        max_bytes: usize,
+    ) -> Result<String> {
+        self.symbols
+            .as_ref()
+            .context("the symbol index could not be opened")?
+            .unused(ws, scopes, max_bytes)
+    }
+
+    /// Code that uses a named declaration, or the declarations of `paths`.
+    fn symbol_users(
+        &self,
+        name: Option<&str>,
+        paths: &[String],
+        max_bytes: usize,
+    ) -> Result<String> {
+        let Some(index) = &self.symbols else {
+            return Ok(String::new());
+        };
+        let mut out = index.users(name, paths, max_bytes)?;
+        if !index.complete()? {
+            out.push_str("Symbol index coverage: partial; it is still being built or reached a limit, so missing users are not evidence of absence.\n");
+        }
+        Ok(out)
     }
 
     pub fn refresh(&self, ws: &Workspace, cancel: &AtomicBool) -> Result<Refresh> {
@@ -1798,7 +1849,7 @@ impl Tool for CodebaseTool {
             self.name(),
             "Recall saved project understanding, refresh its source/symbol map, remember a reusable architectural finding, path-scoped 1-line invariant, or failure-triggered 1-line dead end, or forget one. Findings and guardrails are agent observations, never verification proof; only matching supporting sources make them eligible for reuse across sessions. navigate returns an explicit task packet: owner files with freshness, symbols only for fresh owners, related lexical hints (identifier or import mentions, not verified consumers) and recorded check status (never check commands). Cache operations do not edit project files. For remember, inspect the supporting sources first and save responsibility, relationships, entry points or check commands as facts, not instructions; cite workspace-relative source files (line suffixes are ignored) — sources you edited are re-indexed when saving, so no refresh is needed. remember_invariant saves a 1-line rule for one file in sources (attached lazily on first read/edit while the file matches); remember_dead_end saves a 1-line failed-approach warning for one file in sources with optional signature (attached only when a matching failure occurs). expected_revision defaults to 0 for a new topic; recall before updating/forgetting.",
             json!({
-                "action":{"type":"string","enum":["recall","architecture","impact","navigate","refresh","remember","forget","invalidate","remember_invariant","forget_invariant","remember_dead_end","forget_dead_end","list_guardrails"]},
+                "action":{"type":"string","enum":["recall","architecture","impact","unused","navigate","refresh","remember","forget","invalidate","remember_invariant","forget_invariant","remember_dead_end","forget_dead_end","list_guardrails"]},
                 "section_ids":{"type":"array","items":{"type":"string"},"maxItems":64},
                 "reason":{"type":"string","maxLength":1000},
                 "query":{"type":"string","maxLength":4096},
@@ -1846,18 +1897,46 @@ impl Tool for CodebaseTool {
                     Ok("Saved claim marked contradicted; inspect current evidence before replacing it.".into())
                 }
                 "architecture" => Ok(self.cache.architecture_report()?.to_string()),
-                "impact" => {
-                    let paths = args["sources"]
+                "unused" => {
+                    let scopes = args["sources"]
                         .as_array()
-                        .context("impact requires source paths")?
-                        .iter()
+                        .into_iter()
+                        .flatten()
                         .map(|p| {
                             p.as_str()
                                 .map(str::to_owned)
                                 .context("source paths must be strings")
                         })
                         .collect::<Result<Vec<_>>>()?;
-                    self.cache.impact_context(&paths, 6000)
+                    let max_bytes = args["max_bytes"].as_u64().unwrap_or(6000).try_into()?;
+                    self.cache.unused_symbols(ctx.workspace, &scopes, max_bytes)
+                }
+                "impact" => {
+                    let name = args["query"]
+                        .as_str()
+                        .filter(|name| !name.trim().is_empty());
+                    ensure!(
+                        name.is_some() || args["sources"].is_array(),
+                        "impact requires sources (changed files) or query (a function or type name)"
+                    );
+                    let paths = args["sources"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|p| {
+                            p.as_str()
+                                .map(str::to_owned)
+                                .context("source paths must be strings")
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    let mut out = self.cache.symbol_users(name, &paths, 6000)?;
+                    if !paths.is_empty() {
+                        out.push_str(&self.cache.impact_context(&paths, 6000)?);
+                    }
+                    if out.is_empty() {
+                        out.push_str("No indexed code uses this. Names are matched in parsed code, so dynamic uses are not covered.");
+                    }
+                    Ok(out)
                 }
                 "navigate" => self.cache.navigation_packet(
                     args.get("query").and_then(Value::as_str).unwrap_or(""),
@@ -1873,9 +1952,14 @@ impl Tool for CodebaseTool {
                         .unwrap_or(ctx.config.codebase.context_max_bytes as u64)
                         .try_into()?,
                 ),
-                "refresh" => Ok(serde_json::to_string(
-                    &self.cache.refresh(ctx.workspace, &AtomicBool::new(false))?,
-                )?),
+                "refresh" => {
+                    if let Some(index) = &self.cache.symbols {
+                        index.refresh(ctx.workspace, &AtomicBool::new(false))?;
+                    }
+                    Ok(serde_json::to_string(
+                        &self.cache.refresh(ctx.workspace, &AtomicBool::new(false))?,
+                    )?)
+                }
                 "remember" => {
                     let paths = args["sources"]
                         .as_array()
@@ -2020,9 +2104,15 @@ const CODEBASE_CONTRACTS: &[crate::tools::surface::action_contract::ActionContra
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "impact",
-        required: &["query"],
-        optional: &["max_bytes"],
-        note: "",
+        required: &[],
+        optional: &["sources", "query"],
+        note: "pass sources (changed files) or query (a function or type name)",
+    },
+    crate::tools::surface::action_contract::ActionContract {
+        action: "unused",
+        required: &[],
+        optional: &["sources", "max_bytes"],
+        note: "possibly dead code; sources limits it to files or folders",
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "navigate",

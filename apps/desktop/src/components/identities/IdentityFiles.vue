@@ -175,7 +175,7 @@ async function removeFile(file: IdentityFile) {
   place-items: center;
   padding: var(--space-md);
   border: var(--edge) dashed color-mix(in srgb, var(--ink) 35%, transparent);
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   font-size: var(--text-sm);
   font-style: italic;
   color: var(--text-faint);
@@ -211,7 +211,7 @@ async function removeFile(file: IdentityFile) {
 }
 .kind-badge {
   flex: none;
-  font: 700 10px / 1 var(--font-label);
+  font: 700 var(--text-xs) / 1 var(--font-label);
   padding: var(--space-xs) var(--space-xs-sm);
   border-radius: 2px;
   background: var(--hover);
@@ -225,7 +225,7 @@ async function removeFile(file: IdentityFile) {
   width: 100%;
   height: 28px;
   padding: 0 9px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);

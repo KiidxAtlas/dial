@@ -297,6 +297,35 @@ fn interrupted(interrupt: &AtomicBool) -> Result<()> {
     }
 }
 
+/// Tokens the commit adds to a prepared result, absent from the source estimate.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CommitOverhead {
+    /// Exact state carry and re-attached files, added whatever the method.
+    pub carry: u64,
+    /// Regenerated evidence notes, added by every method except Shake.
+    pub notes: u64,
+    /// Provider calibration of what survives. Reserved from the budget only: it scales both sides
+    /// of a before/after comparison, so it is not part of what a method adds.
+    pub calibration: u64,
+}
+impl CommitOverhead {
+    pub(in crate::agent) fn total(self) -> u64 {
+        self.carry
+            .saturating_add(self.notes)
+            .saturating_add(self.calibration)
+    }
+
+    fn added_by(self, method: CompactionMethod) -> u64 {
+        match method {
+            CompactionMethod::Shake => self.carry,
+            CompactionMethod::Remote
+            | CompactionMethod::Soft
+            | CompactionMethod::Handoff
+            | CompactionMethod::Snapcompact => self.carry.saturating_add(self.notes),
+        }
+    }
+}
+
 pub struct CompactionContext<'a> {
     pub identity: CompactionIdentity<'a>,
     pub window: u32,
@@ -306,8 +335,7 @@ pub struct CompactionContext<'a> {
     pub user_dir: &'a std::path::Path,
     /// The actual projected provider request, when the source history is an immutable archive view.
     pub native_request: Option<&'a Chat>,
-    /// Commit-time notes, exact state carry and provider calibration absent from the source estimate.
-    pub retained_overhead_tokens: u64,
+    pub overhead: CommitOverhead,
     /// Bounded untrusted hook data for this summarization only, never retained conversation.
     pub supplemental_context: Option<&'a str>,
 }
@@ -348,7 +376,7 @@ pub struct CompactionSnapshot {
     pub user_dir: std::path::PathBuf,
     pub role_config: Option<crate::config::types::Config>,
     pub evidence_notes: String,
-    pub retained_overhead_tokens: u64,
+    pub overhead: CommitOverhead,
     pub archive_migration: bool,
 }
 impl CompactionSnapshot {
@@ -361,7 +389,7 @@ impl CompactionSnapshot {
             timeout_secs: self.timeout_secs,
             user_dir: &self.user_dir,
             native_request: Some(&self.native_request),
-            retained_overhead_tokens: self.retained_overhead_tokens,
+            overhead: self.overhead,
             supplemental_context: None,
         }
     }
@@ -634,7 +662,7 @@ pub(in crate::agent) fn compact_history_with_execution(
         context.window,
         backend.output_budget(request.max_tokens),
     );
-    let budget = safe_budget.saturating_sub(context.retained_overhead_tokens);
+    let budget = safe_budget.saturating_sub(context.overhead.total());
     let fixed_tokens = fixed_request_tokens(request, policy, context.identity);
     // Adaptive budgeting reserves room for a future summary. With a large fixed prompt it can
     // shrink to zero even when today's tiny history is already safe and needs no summary.
@@ -662,7 +690,7 @@ pub(in crate::agent) fn compact_history_with_execution(
         None => policy.keep_recent_budget(
             context.identity,
             context.window,
-            fixed_tokens.saturating_add(context.retained_overhead_tokens),
+            fixed_tokens.saturating_add(context.overhead.total()),
         )?,
     };
     let select_tail = |budget| cut_with_policy(&request.messages, budget, policy, context.identity);
@@ -675,6 +703,13 @@ pub(in crate::agent) fn compact_history_with_execution(
     let weigh = |message: &Value| message_accounting(message, billing, context.identity).0;
     let prefix_cost =
         |prefix: &[Value]| fixed_tokens.saturating_add(prefix.iter().map(weigh).sum());
+    // The commit replaces an earlier file carry, so its old copy does not survive.
+    let replaced_files = |messages: &[Value]| -> u64 {
+        history_messages(messages)
+            .filter(|message| message["dial_compaction_files"] == true)
+            .map(weigh)
+            .sum()
+    };
     let non_summary = matches!(
         options.method,
         Some(CompactionMethod::Snapcompact | CompactionMethod::Shake)
@@ -738,7 +773,7 @@ pub(in crate::agent) fn compact_history_with_execution(
                             || unread_tool_group(&request.messages).is_none(),
                         "this native route cannot keep unread tool results verbatim; use portable compaction"
                     );
-                    let mut instructions = summary_instructions(method, &focus);
+                    let mut instructions = summary_instructions(method, &focus, u64::MAX);
                     let native_source = context.native_request.unwrap_or(request);
                     let mut native_request = backend
                         .prepare_compaction_request(native_source, &mut |text| ui.notice(text))
@@ -854,6 +889,20 @@ pub(in crate::agent) fn compact_history_with_execution(
                             "{method:?} would replace only {replaceable} history tokens, too few for a summary to shrink; no summary was requested"
                         )));
                     }
+                    // What a summary may take before the commit would refuse it as no smaller.
+                    let room_beside = |at: usize, tokens: u64| {
+                        before
+                            .saturating_add(replaced_files(&request.messages[at..]))
+                            .saturating_sub(fixed_tokens)
+                            .saturating_sub(tokens)
+                            .saturating_sub(context.overhead.added_by(method))
+                    };
+                    let room = room_beside(tail.at, tail.tokens);
+                    if room == 0 && before <= budget {
+                        return Err(unprofitable(format!(
+                            "{method:?} has no room for a summary smaller than the history it replaces; no summary was requested"
+                        )));
+                    }
                     // Soft and Handoff read the live request prefix where the route allows it,
                     // so a caching route summarizes from cache; otherwise the portable fold
                     // re-serializes the history for the summary model.
@@ -872,6 +921,7 @@ pub(in crate::agent) fn compact_history_with_execution(
                             &context,
                             method,
                             &live_focus,
+                            room,
                             &interrupt,
                             ui,
                             &mut |backend, request, ui| {
@@ -886,6 +936,7 @@ pub(in crate::agent) fn compact_history_with_execution(
                         context: &context,
                         method,
                         focus: &focus,
+                        room,
                         interrupt: &interrupt,
                     };
                     let mut summary = match live {
@@ -920,7 +971,10 @@ pub(in crate::agent) fn compact_history_with_execution(
                                 backend,
                                 &increment,
                                 increment.len(),
-                                summary_options,
+                                summary::SummaryOptions {
+                                    room: room_beside(harder.at, harder.tokens),
+                                    ..summary_options
+                                },
                                 ui,
                                 &mut |backend, request, ui| {
                                     complete(backend, request, ui, interrupt.clone())
@@ -1059,7 +1113,13 @@ pub(in crate::agent) fn compact_history_with_execution(
                 after <= budget,
                 "{method:?} leaves {after} prompt tokens above safe next-request budget {budget}; no compaction was committed"
             );
-            if after >= before {
+            // The commit refuses a request that did not shrink, and by then no other method can run.
+            // Count what it adds here, so a small saving falls through to the next method.
+            let committed = after
+                .saturating_sub(replaced_files(&prefix))
+                .saturating_sub(replaced_files(&request.messages[tail.at..]))
+                .saturating_add(context.overhead.added_by(method));
+            if committed >= before {
                 return Err(unprofitable(format!(
                     "{method:?} does not reduce the next request; no compaction was committed"
                 )));

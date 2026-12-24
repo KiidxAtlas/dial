@@ -388,7 +388,8 @@ continues. Local builds without the release config do not contact Azure.
 - **Backgrounds** (Settings → Appearance): no artwork is shown by default. Choose still or
   animated artwork, or your own image. Over a background the composer and cards turn to frosted glass.
   Choose whether it shows behind every session or only a new one (the default), how much a conversation
-  dims it, and whether animated ones move.
+  dims it, and whether animated ones move. In a conversation, a soft column in the page colour sits
+  behind the text, so the artwork stays clearest at the sides.
   They hold still when the system asks to reduce motion. Saved on this computer, for every project.
   Dial Live is the website's faceplate in your theme, and it follows the session: the tuning band
   slides to what Dial is doing (thinking, reading, editing, running, browsing, answering, or waiting
@@ -447,6 +448,7 @@ continues. Local builds without the release config do not contact Azure.
   Cards are declarative: nothing in them runs as code, and a prompt button only adds text to the
   prompt box. It never sends. You don't have to ask for them: each engine the app starts is told
   (with `--append-system-prompt`) to add a diagram or card when one explains better than prose.
+  Local models on the lean profile get a short diagram-only version instead.
   That guidance is about 450 tokens per request (about 150 with diagrams alone), cached by providers with the rest of the
   system prompt. Settings → Appearance → In answers turns either kind off: the model is no longer
   asked for them, existing blocks show as plain code, and their starter prompts are hidden. The

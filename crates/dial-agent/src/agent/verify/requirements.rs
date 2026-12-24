@@ -156,11 +156,6 @@ fn criteria(request: &str) -> Criteria {
     result
 }
 
-/// Refer to a delivery by request line, never by copying untrusted text into a notice.
-pub(in crate::agent) fn output_line(request: &str) -> Option<usize> {
-    criteria(request).output
-}
-
 /// Reference the admitted request by line, not by replaying its contents as guidance.
 pub(in crate::agent) fn artifact_plan(request: &str) -> Option<String> {
     let criteria = criteria(request);

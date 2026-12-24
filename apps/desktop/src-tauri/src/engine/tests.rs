@@ -382,7 +382,29 @@ fn commands_map_to_documented_wire_requests() {
 
     assert_eq!(Command::ListSessions.request().1, "list_sessions");
     assert_eq!(Command::ListSessions.request().2["include_empty"], true);
-    assert_eq!(Command::NewSession.request().1, "new_session");
+    let fresh = Command::NewSession(NewSessionSetup {
+        keep_from: Some("s1".into()),
+        keep_folders: true,
+        plan_mode: true,
+        approval: Some("auto".into()),
+    });
+    let offered = OptionalFields {
+        new_session_setup: true,
+        ..Default::default()
+    };
+    for (command, supported, params) in [
+        (
+            &fresh,
+            offered,
+            json!({"keep_from":"s1","keep_folders":true,"plan_mode":true,"approval":"auto"}),
+        ),
+        // An older engine refuses unknown params, so it starts a plain session instead.
+        (&fresh, OptionalFields::default(), json!({})),
+        (&Command::NewSession(Default::default()), offered, json!({})),
+    ] {
+        let (_, method, sent) = command.negotiated_request(supported);
+        assert_eq!((method, sent), ("new_session", params));
+    }
     assert_eq!(Command::Abort.request().1, "abort");
     assert_eq!(Command::Recover.request().1, "recovery_snapshot");
 

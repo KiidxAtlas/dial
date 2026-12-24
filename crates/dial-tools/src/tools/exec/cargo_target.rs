@@ -323,6 +323,23 @@ fn check_build_space(
     None
 }
 
+/// Free space below which builds are likely to fill the volume soon.
+const LOW_SPACE: u64 = 10 * 1024 * 1024 * 1024;
+/// Least time between two notes about it in one session.
+const LOW_SPACE_EVERY: Duration = Duration::from_secs(30 * 60);
+
+/// Advice for a heavy build started while little space is left. It never holds the build back.
+pub(super) fn low_space_note(ws: &crate::tools::Workspace, script: &str) -> Option<String> {
+    super::schedule::build_slots::classify(script)?;
+    let free = disk_free(ws.root()).filter(|bytes| *bytes < LOW_SPACE)?;
+    ws.schedule.space_note_due(LOW_SPACE_EVERY).then(|| {
+        format!(
+            "[hint] Only {:.1} GiB free on the volume this project builds on, and every session's builds share it. Avoid new build directories and remove build output this session created and no longer needs. Leave other sessions' directories alone; tell the user if more space is needed.",
+            free as f64 / f64::from(1u32 << 30)
+        )
+    })
+}
+
 fn idle_budget(mib: Option<u64>, available: Option<u64>) -> Option<u64> {
     let limit = mib?.checked_mul(1024 * 1024)?;
     Some(available.map_or(limit, |bytes| {

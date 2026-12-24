@@ -7,6 +7,9 @@ import { reportedAnswer } from '../../timelineEntries';
 import type { TurnMark, TurnSource } from "../../identityTurns";
 import { pendingSave, saveMenu } from "../../savedTypes";
 import { copyText, moveChatToProject, regenerateBlocker, regenerateLast } from "../../sessionActions";
+import { modelShortlist, regenerateWith } from "../../modelRetry";
+import { showToast } from "../../bridge";
+import { openMenu } from "../../ui";
 import { formatLastInference, inferenceHint } from "../../turnProgress";
 import type { Entry, OpenSnapshot, Session } from "../../types";
 import FindText from "../FindText.vue";
@@ -60,6 +63,12 @@ const report = computed(() => !props.entry.streaming && !props.entry.abandoned &
 const voiceLabel = computed(() => props.reading ? 'Reading aloud' : props.entry.voiceState ? voiceLabels[props.entry.voiceState] : '');
 /** "Regenerate" on the last answer: why not, or `""` when it can. */
 const regenerateNote = computed(() => regenerateBlocker(props.snapshot()));
+const retryModels = computed(() => props.canRegenerate ? modelShortlist(props.snapshot().model) : []);
+function chooseRetryModel(event: MouseEvent) {
+  if (regenerateNote.value) return showToast(regenerateNote.value);
+  openMenu(event, retryModels.value.map(m => ({ label: m.label, hint: m.provider, run: () => void regenerateWith(props.snapshot(), m) })),
+    event.currentTarget as HTMLElement, 'Regenerate with another model');
+}
 const lastInferenceLabel = computed(() =>
   formatLastInference(props.inference, props.outputTokens),
 );
@@ -136,6 +145,18 @@ const lastInferenceLabel = computed(() =>
         <Icon name="refresh" :size="14" />
       </button>
       <button
+        v-if="canRegenerate && retryModels.length"
+        class="act"
+        :class="{ off: !!regenerateNote }"
+        :title="regenerateNote || 'Regenerate with another model. The chat keeps its own model.'"
+        aria-label="Regenerate with another model"
+        aria-haspopup="menu"
+        :aria-disabled="!!regenerateNote"
+        @click="chooseRetryModel"
+      >
+        <Icon name="chevronDown" :size="14" />
+      </button>
+      <button
         v-if="live && entry.voiceState !== 'speaking'"
         class="act"
         :title="reading ? 'Stop reading' : 'Read aloud'"
@@ -151,7 +172,7 @@ const lastInferenceLabel = computed(() =>
 
 <style scoped src="./rowParts.css"></style>
 <style scoped>
-.answer-mark > span { width: 6px; height: 6px; background: var(--accent); border-radius: 50%; }
+.answer-mark > span { width: 6px; height: 6px; background: var(--text-faint); border-radius: 50%; }
 .message-footer { display: flex; align-items: center; gap: var(--space-xs-sm); flex-wrap: wrap; }
 .message-footer .actions { margin-left: -6px; align-items: center; flex-wrap: wrap; }
 .message-footer:has(.inference) .actions { opacity: 1; }
@@ -193,7 +214,7 @@ const lastInferenceLabel = computed(() =>
   gap: var(--space-xs-sm);
   margin-top: var(--space-sm-md);
   font-family: var(--font-label);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
 }
 .drew-label { color: var(--text-faint); }
 .drew-chip {

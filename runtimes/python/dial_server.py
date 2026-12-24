@@ -3,32 +3,395 @@
 Preserve malformed tool-parser output as invalid OpenAI tool calls so the Rust agent can
 diagnose/retry them. Never synthesize executable arguments for a malformed call.
 """
+from collections import deque
 import copy
 import json
 import logging
+import math
+import os
+from pathlib import Path
 import re
+import time
 import uuid
+
+
+_TRACE_RING_SIZE = 512
+_TRACE_TOP_K = 5
+_TRACE_MAX_PROMPT_TOKENS = 65536
+_TRACE_MAX_GEN_TOKENS = 16384
+_DEFAULT_MAX_HESITATION_PIVOTS = 8
+_HESITATION_PIVOT_SPACING = 40
+_BOUNDARY_SENTENCE_AFTER = 64
+_BOUNDARY_FORCE_AFTER = 128
+_POST_REDIRECT_EOS_GUARD = 4
+_DEFAULT_METAL_CACHE_RELIEF_MB = 512
+_HESITATION_PIVOT_RE = re.compile(
+    r"\b(?:actually|wait|hmm+|hold on|let me (?:write|draft|re-?read|re-?check|check again|think again|double[- ]check))\b",
+    re.IGNORECASE,
+)
+
+
+class _ServerStats:
+    """Thread-safe runtime telemetry for /dial/stats (redirects, cache hits, Metal memory)."""
+    def __init__(self):
+        import threading
+        self._lock = threading.Lock()
+        self.started_at_ms = int(time.time() * 1000)
+        self.requests = 0
+        self.prompt_cache_hits = 0
+        self.prompt_cache_tokens = 0
+        self.redirects = {}
+        self.last_redirect = None
+        self.cache_clears = 0
+
+    def record_request(self, prompt_cache_count=0):
+        with self._lock:
+            self.requests += 1
+            cached = int(prompt_cache_count or 0)
+            if cached > 0:
+                self.prompt_cache_hits += 1
+                self.prompt_cache_tokens += cached
+
+    def record_redirect(self, event):
+        with self._lock:
+            reason = event.get("reason") or "unknown"
+            self.redirects[reason] = self.redirects.get(reason, 0) + 1
+            self.last_redirect = dict(event)
+
+    def record_cache_clear(self):
+        with self._lock:
+            self.cache_clears += 1
+
+    def snapshot(self):
+        with self._lock:
+            data = {
+                "started_at_ms": self.started_at_ms,
+                "requests": self.requests,
+                "prompt_cache_hits": self.prompt_cache_hits,
+                "prompt_cache_hit_rate": round(self.prompt_cache_hits / self.requests, 4) if self.requests else 0.0,
+                "prompt_cache_tokens": self.prompt_cache_tokens,
+                "redirects": dict(self.redirects),
+                "last_redirect": dict(self.last_redirect) if self.last_redirect else None,
+                "cache_clears": self.cache_clears,
+            }
+        try:
+            import mlx.core as mx
+            data["metal_memory"] = {
+                "active_bytes": int(mx.get_active_memory()),
+                "peak_bytes": int(mx.get_peak_memory()),
+                "cache_bytes": int(mx.get_cache_memory()),
+            }
+        except Exception:
+            pass
+        return data
+
+
+SERVER_STATS = _ServerStats()
+
+
+def _maybe_clear_metal_cache():
+    """Release unused Metal allocator pool between requests when it exceeds the threshold."""
+    raw = os.environ.get("DIAL_METAL_CACHE_RELIEF_MB")
+    threshold_mb = _DEFAULT_METAL_CACHE_RELIEF_MB
+    if raw is not None:
+        try:
+            threshold_mb = int(raw)
+        except ValueError:
+            threshold_mb = _DEFAULT_METAL_CACHE_RELIEF_MB
+    if threshold_mb <= 0:
+        return False
+    try:
+        import mlx.core as mx
+        if int(mx.get_cache_memory()) >= threshold_mb * 1024 * 1024:
+            mx.clear_cache()
+            SERVER_STATS.record_cache_clear()
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _mask_eos_scores(scores, eos_ids):
+    """Suppress EOS logits briefly after a forced </think> so the model emits an answer."""
+    if scores is None or not eos_ids:
+        return scores
+    if hasattr(scores, "ndim") and hasattr(scores, "dtype"):
+        try:
+            import mlx.core as mx
+            vocab = int(scores.shape[-1])
+            valid = [int(i) for i in eos_ids if 0 <= int(i) < vocab]
+            if not valid:
+                return scores
+            idx = mx.array(valid, dtype=mx.int32)
+            masked = scores.astype(mx.float32) + mx.zeros_like(scores, dtype=mx.float32)
+            masked[..., idx] = -1e9
+            return masked
+        except Exception:
+            return scores
+    if isinstance(scores, list):
+        vocab = len(scores)
+        out = list(scores)
+        for i in eos_ids:
+            if 0 <= int(i) < vocab:
+                out[int(i)] = -1e9
+        return out
+    return scores
+
+
+def _max_hesitation_pivots(limits):
+    """Resolve the spaced hesitation-pivot threshold (0 disables boundary closing)."""
+    raw = limits.get("max_hesitation_pivots") if isinstance(limits, dict) else None
+    if type(raw) is int and raw >= 0:
+        return raw
+    env = os.environ.get("DIAL_MAX_HESITATION_PIVOTS")
+    if env is not None:
+        try:
+            value = int(env)
+            if value >= 0:
+                return value
+        except ValueError:
+            pass
+    return _DEFAULT_MAX_HESITATION_PIVOTS
+
+
+def _score_row(scores):
+    """Extract a 1-D float list of log-probabilities from an MLX array or Python sequence."""
+    if scores is None:
+        return None
+    if hasattr(scores, "ndim"):
+        row = scores
+        while row.ndim > 1:
+            row = row[0]
+        if hasattr(row, "tolist"):
+            values = row.tolist()
+        else:
+            values = list(row)
+    elif isinstance(scores, (list, tuple)):
+        values = list(scores)
+    else:
+        return None
+    if not values or not isinstance(values[0], (int, float)):
+        return None
+    return values
+
+
+def _choice_metrics(scores, chosen, tokenizer, think_end_id=None, eos_ids=(), top_k=_TRACE_TOP_K):
+    """Compute chosen prob, entropy, top-k runners-up, and think_end/eos prob+rank for one step."""
+    if scores is None:
+        return None
+    # Fast vectorized path for MLX arrays (avoids pulling 150k floats to Python).
+    if hasattr(scores, "ndim") and hasattr(scores, "dtype"):
+        try:
+            import mlx.core as mx
+            row = scores
+            while row.ndim > 1:
+                row = row[0]
+            row = row.astype(mx.float32)
+            lse = mx.logsumexp(row, axis=-1)
+            logp = row - lse
+            probs = mx.exp(logp)
+            entropy = -mx.sum(probs * mx.where(probs > 0, logp, mx.zeros_like(logp)))
+            vocab = int(logp.shape[-1])
+            k = min(top_k, vocab)
+            top_idx = mx.argpartition(-logp, kth=k - 1)[:k]
+            top_lp = logp[top_idx]
+            chosen_lp = logp[chosen]
+            parts = [chosen_lp, entropy, top_idx, top_lp]
+            think_lp = think_rank = None
+            if think_end_id is not None and 0 <= think_end_id < vocab:
+                think_lp = logp[think_end_id]
+                think_rank = mx.sum(logp > think_lp) + 1
+                parts.extend([think_lp, think_rank])
+            eos_best = eos_rank = None
+            valid_eos = [i for i in eos_ids if 0 <= i < vocab]
+            if valid_eos:
+                eos_lp = mx.max(logp[mx.array(valid_eos, dtype=mx.int32)])
+                eos_best = eos_lp
+                eos_rank = mx.sum(logp > eos_lp) + 1
+                parts.extend([eos_best, eos_rank])
+            mx.eval(*parts)
+            pairs = sorted(zip(top_idx.tolist(), top_lp.tolist()), key=lambda item: -item[1])
+            out = {
+                "token": int(chosen),
+                "text": tokenizer.decode([int(chosen)]) if tokenizer is not None else "",
+                "logprob": round(float(chosen_lp.item()), 5),
+                "prob": round(math.exp(float(chosen_lp.item())), 6),
+                "entropy": round(max(0.0, float(entropy.item())), 5),
+                "top": [
+                    {
+                        "id": int(tid),
+                        "text": tokenizer.decode([int(tid)]) if tokenizer is not None else "",
+                        "prob": round(math.exp(float(lp)), 6),
+                    }
+                    for tid, lp in pairs
+                ],
+            }
+            if think_lp is not None:
+                tlp = float(think_lp.item())
+                out["think_end"] = {"prob": round(math.exp(tlp), 6), "rank": int(think_rank.item())}
+            if eos_best is not None:
+                elp = float(eos_best.item())
+                out["eos"] = {"prob": round(math.exp(elp), 6), "rank": int(eos_rank.item())}
+            return out
+        except Exception:
+            pass
+    values = _score_row(scores)
+    if values is None:
+        return None
+    vocab = len(values)
+    if not (0 <= chosen < vocab):
+        return None
+    peak = max(values)
+    if not math.isfinite(peak):
+        return None
+    shifted = [v - peak if math.isfinite(v) else -1e30 for v in values]
+    exps = [math.exp(v) for v in shifted]
+    total = sum(exps)
+    if total <= 0 or not math.isfinite(total):
+        return None
+    log_total = math.log(total)
+    logp = [v - log_total for v in shifted]
+    probs = [e / total for e in exps]
+    entropy = -sum(p * lp for p, lp in zip(probs, logp) if p > 0)
+    ranked = sorted(range(vocab), key=lambda i: -logp[i])[:min(top_k, vocab)]
+    out = {
+        "token": int(chosen),
+        "text": tokenizer.decode([int(chosen)]) if tokenizer is not None else "",
+        "logprob": round(logp[chosen], 5),
+        "prob": round(probs[chosen], 6),
+        "entropy": round(max(0.0, entropy), 5),
+        "top": [
+            {
+                "id": int(tid),
+                "text": tokenizer.decode([int(tid)]) if tokenizer is not None else "",
+                "prob": round(probs[tid], 6),
+            }
+            for tid in ranked
+        ],
+    }
+    if think_end_id is not None and 0 <= think_end_id < vocab:
+        tlp = logp[think_end_id]
+        out["think_end"] = {
+            "prob": round(probs[think_end_id], 6),
+            "rank": 1 + sum(1 for v in logp if v > tlp),
+        }
+    valid_eos = [i for i in eos_ids if 0 <= i < vocab]
+    if valid_eos:
+        elp = max(logp[i] for i in valid_eos)
+        out["eos"] = {
+            "prob": round(math.exp(elp), 6),
+            "rank": 1 + sum(1 for v in logp if v > elp),
+        }
+    return out
+
+
+class _ChoiceTrace:
+    """Bounded per-request trace of exact prompt tokens, runtime KV state, and token choices."""
+    def __init__(self, tokenizer, prompt_tokens=None, metadata=None, ring_size=_TRACE_RING_SIZE):
+        self.tokenizer = tokenizer
+        self.prompt_tokens = list(prompt_tokens[:_TRACE_MAX_PROMPT_TOKENS]) if prompt_tokens else []
+        self.metadata = dict(metadata or {})
+        self.generated_tokens = []
+        self.choices = deque(maxlen=ring_size)
+        end = tuple(getattr(tokenizer, "think_end_tokens", None) or ())
+        self.think_end_id = int(end[0]) if end else None
+        eos = getattr(tokenizer, "eos_token_ids", None) or ()
+        self.eos_ids = tuple(int(i) for i in eos)
+        self.redirect_reason = None
+        self.flushed_path = None
+
+    def record(self, scores, token, thinking=False):
+        step = len(self.generated_tokens)
+        if step < _TRACE_MAX_GEN_TOKENS:
+            self.generated_tokens.append(int(token))
+        metrics = _choice_metrics(scores, int(token), self.tokenizer, self.think_end_id, self.eos_ids)
+        if metrics is not None:
+            metrics["step"] = step
+            metrics["thinking"] = bool(thinking)
+            self.choices.append(metrics)
+
+    def to_dict(self):
+        return {
+            "version": 1,
+            "at_ms": int(time.time() * 1000),
+            "metadata": self.metadata,
+            "redirect_reason": self.redirect_reason,
+            "prompt_tokens": self.prompt_tokens,
+            "generated_tokens": self.generated_tokens,
+            "choices": list(self.choices),
+        }
+
+    def flush(self, directory, reason=None):
+        if reason is not None:
+            self.redirect_reason = reason
+        if not directory:
+            return None
+        root = Path(directory)
+        root.mkdir(parents=True, exist_ok=True)
+        name = f"trace-{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}.json"
+        target = root / name
+        tmp = root / f".{name}.tmp"
+        payload = json.dumps(self.to_dict(), ensure_ascii=False, allow_nan=False).encode("utf-8")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        os.replace(str(tmp), str(target))
+        self.flushed_path = str(target)
+        return self.flushed_path
 
 
 class _ThinkingSampler:
     """Close a recognized thinking span, then keep sampling the same completion normally."""
-    def __init__(self, sampler, tokenizer, limits, initial_state, max_tokens, force_token):
-        import time
+    def __init__(self, sampler, tokenizer, limits, initial_state, max_tokens, force_token,
+                 trace=None, trace_dir=None, gated_steering=None):
         self.sampler = sampler
         self.tokenizer = tokenizer
         self.force_token = force_token
+        self.trace = trace
+        self.trace_dir = trace_dir
+        self.gated_steering = gated_steering
         self.start = tuple(tokenizer.think_start_tokens)
         self.end = tuple(tokenizer.think_end_tokens)
+        self.eos_ids = tuple(int(i) for i in (getattr(tokenizer, "eos_token_ids", None) or ()))
         self.thinking = initial_state == "reasoning"
         self.started = None  # Prefill/model loading is not thinking time.
         self.clock = time.monotonic
         self.max_bytes = limits["max_bytes"]
         self.max_seconds = limits["max_seconds"]
         self.max_tokens = max(1, max_tokens // 2)  # Reserve output space for the action/answer.
+        self.max_hesitation_pivots = _max_hesitation_pivots(limits)
+        self.hesitation_spacing = (limits["hesitation_spacing"]
+                                   if isinstance(limits.get("hesitation_spacing"), int)
+                                   and type(limits.get("hesitation_spacing")) is int
+                                   and limits["hesitation_spacing"] >= 1
+                                   else _HESITATION_PIVOT_SPACING)
         self.bytes = self.tokens = 0
         self.history = []
         self.closing = []
         self.redirected = False
+        self.last_event = None
+        self._guard_eos_steps = 0
+        self.hesitation_pivots = 0
+        self._last_pivot_token = -self.hesitation_spacing
+        self._hesitation_tail = ""
+        self._recent_text = ""
+        self._close_at_boundary = False
+        self._boundary_wait = 0
+        if self.gated_steering is not None:
+            self.gated_steering.reset(thinking=self.thinking)
+
+    def _at_clean_boundary(self):
+        if self._recent_text.endswith("\n\n"):
+            return True
+        if self._boundary_wait >= _BOUNDARY_FORCE_AFTER:
+            return True
+        if self._boundary_wait >= _BOUNDARY_SENTENCE_AFTER:
+            stripped = self._recent_text.rstrip()
+            if stripped and stripped[-1] in ".?!":
+                return True
+        return False
 
     def __call__(self, logprobs):
         if self.thinking and not self.closing:
@@ -41,10 +404,31 @@ class _ThinkingSampler:
                     break
             timed_out = (self.max_seconds > 0 and self.started is not None
                          and self.clock() - self.started >= self.max_seconds)
-            if self.redirected or repeated or timed_out or self.bytes >= self.max_bytes or self.tokens >= self.max_tokens:
+            hesitation_ready = self._close_at_boundary and self._at_clean_boundary()
+            reason = ("repeated" if repeated else
+                      "max_seconds" if timed_out else
+                      "max_bytes" if self.bytes >= self.max_bytes else
+                      "max_tokens" if self.tokens >= self.max_tokens else
+                      "hesitation_loop" if hesitation_ready else
+                      "redirected" if self.redirected else None)
+            if reason is not None:
                 self.closing = list(self.end)
                 self.redirected = True
-                logging.info("Closing repetitive or over-budget thinking; continuing the completion")
+                self._close_at_boundary = False
+                self._boundary_wait = 0
+                flushed = None
+                if self.trace is not None and self.trace.flushed_path is None:
+                    flushed = self.trace.flush(self.trace_dir, reason=reason)
+                self.last_event = {
+                    "reason": reason,
+                    "hesitation_pivots": self.hesitation_pivots,
+                    "thinking_tokens": self.tokens,
+                    "thinking_bytes": self.bytes,
+                    "trace_path": flushed,
+                    "at_ms": int(time.time() * 1000),
+                }
+                SERVER_STATS.record_redirect(self.last_event)
+                logging.info("Closing repetitive or over-budget thinking (%s); continuing the completion", reason)
 
         if self.closing:
             token = self.closing.pop(0)
@@ -53,14 +437,30 @@ class _ThinkingSampler:
             if observe is not None:
                 observe(token)  # Inner samplers track committed tokens.
         else:
-            sampled = self.sampler(logprobs)
+            effective = logprobs
+            if not self.thinking and self._guard_eos_steps > 0:
+                effective = _mask_eos_scores(logprobs, self.eos_ids)
+                self._guard_eos_steps -= 1
+            sampled = self.sampler(effective)
             token = int(sampled.item())
+            if not self.thinking and self._guard_eos_steps > 0:
+                if self.tokenizer.decode([token]).strip():
+                    self._guard_eos_steps = 0
+        was_thinking = self.thinking
+        if self.trace is not None:
+            self.trace.record(logprobs, token, thinking=was_thinking)
         self.history.append(token)
         self.history = self.history[-max(512, len(self.start), len(self.end)):]
         if tuple(self.history[-len(self.end):]) == self.end:
             self.thinking = False
             self.started = None
             self.history.clear()
+            self._hesitation_tail = ""
+            self._recent_text = ""
+            self._close_at_boundary = False
+            self._boundary_wait = 0
+            if self.redirected:
+                self._guard_eos_steps = _POST_REDIRECT_EOS_GUARD
         elif not self.thinking and tuple(self.history[-len(self.start):]) == self.start:
             self.thinking = True
             self.started = None
@@ -73,57 +473,264 @@ class _ThinkingSampler:
             self.tokens += 1
             # Individual pieces conservatively overcount incomplete UTF-8, leaving headroom before
             # the client ceiling without decoding the growing prompt/history on each token.
-            self.bytes += len(self.tokenizer.decode([token]).encode("utf-8"))
+            piece = self.tokenizer.decode([token])
+            self.bytes += len(piece.encode("utf-8"))
+            if piece:
+                self._recent_text = (self._recent_text + piece)[-32:]
+                if self._close_at_boundary:
+                    self._boundary_wait += 1
+                elif self.max_hesitation_pivots > 0:
+                    self._hesitation_tail = (self._hesitation_tail + piece)[-128:]
+                    match = _HESITATION_PIVOT_RE.search(self._hesitation_tail)
+                    if match is not None:
+                        self._hesitation_tail = self._hesitation_tail[match.end():]
+                        if self.tokens - self._last_pivot_token >= self.hesitation_spacing:
+                            self.hesitation_pivots += 1
+                            self._last_pivot_token = self.tokens
+                            if self.hesitation_pivots >= self.max_hesitation_pivots:
+                                self._close_at_boundary = True
+                                self._boundary_wait = 0
+            if self.gated_steering is not None:
+                self.gated_steering.observe(piece, thinking=True)
+        if self.gated_steering is not None and not self.thinking:
+            self.gated_steering.observe("", thinking=False)
         return sampled
+
+
+class _SpeculativeThinkingGuard:
+    """Committed-token thinking guard for speculative decoding (--draft-model).
+
+    Speculative verification calls `_make_sampler` on unverified draft steps, so in-sampler
+    state cannot track committed tokens. This wrapper observes only committed stream chunks,
+    counting verbatim loops, byte/time limits, and spaced hesitation pivots; on trigger it
+    records redirect telemetry, flushes any active trace, and ends runaway thinking cleanly.
+    """
+    def __init__(self, tokenizer, limits, initial_state, max_tokens, trace=None, trace_dir=None):
+        self.tokenizer = tokenizer
+        self.trace = trace
+        self.trace_dir = trace_dir
+        self.start = tuple(getattr(tokenizer, "think_start_tokens", None) or ())
+        self.end = tuple(getattr(tokenizer, "think_end_tokens", None) or ())
+        self.thinking = initial_state == "reasoning"
+        self.started = None
+        self.clock = time.monotonic
+        self.max_bytes = limits["max_bytes"]
+        self.max_seconds = limits["max_seconds"]
+        self.max_tokens = max(1, max_tokens // 2)
+        self.max_hesitation_pivots = _max_hesitation_pivots(limits)
+        self.hesitation_spacing = (limits["hesitation_spacing"]
+                                   if type(limits.get("hesitation_spacing")) is int
+                                   and limits["hesitation_spacing"] >= 1
+                                   else _HESITATION_PIVOT_SPACING)
+        self.bytes = self.tokens = 0
+        self.history = []
+        self.hesitation_pivots = 0
+        self._last_pivot_token = -self.hesitation_spacing
+        self._hesitation_tail = ""
+        self._recent_text = ""
+        self._close_at_boundary = False
+        self._boundary_wait = 0
+        self.redirected = False
+        self.last_event = None
+
+    def _at_clean_boundary(self):
+        if self._recent_text.endswith("\n\n"):
+            return True
+        if self._boundary_wait >= _BOUNDARY_FORCE_AFTER:
+            return True
+        if self._boundary_wait >= _BOUNDARY_SENTENCE_AFTER:
+            stripped = self._recent_text.rstrip()
+            if stripped and stripped[-1] in ".?!":
+                return True
+        return False
+
+    def observe(self, token, text=""):
+        """Observe one committed token; returns redirect reason string if thinking must stop."""
+        if token is not None:
+            self.history.append(int(token))
+            self.history = self.history[-max(512, len(self.start), len(self.end)):]
+            if self.end and tuple(self.history[-len(self.end):]) == self.end:
+                self.thinking = False
+                self.started = None
+                self.history.clear()
+                self._hesitation_tail = ""
+                self._recent_text = ""
+                self._close_at_boundary = False
+                self._boundary_wait = 0
+                return None
+            if not self.thinking and self.start and tuple(self.history[-len(self.start):]) == self.start:
+                self.thinking = True
+                self.started = None
+                self.history.clear()
+                return None
+        if not self.thinking:
+            return None
+        if self.started is None:
+            self.started = self.clock()
+        self.tokens += 1
+        piece = text if text else (self.tokenizer.decode([int(token)]) if token is not None else "")
+        self.bytes += len(piece.encode("utf-8"))
+        if piece:
+            self._recent_text = (self._recent_text + piece)[-32:]
+            if self._close_at_boundary:
+                self._boundary_wait += 1
+            elif self.max_hesitation_pivots > 0:
+                self._hesitation_tail = (self._hesitation_tail + piece)[-128:]
+                match = _HESITATION_PIVOT_RE.search(self._hesitation_tail)
+                if match is not None:
+                    self._hesitation_tail = self._hesitation_tail[match.end():]
+                    if self.tokens - self._last_pivot_token >= self.hesitation_spacing:
+                        self.hesitation_pivots += 1
+                        self._last_pivot_token = self.tokens
+                        if self.hesitation_pivots >= self.max_hesitation_pivots:
+                            self._close_at_boundary = True
+                            self._boundary_wait = 0
+        repeated = False
+        for width in range(8, min(128, len(self.history) // 4) + 1):
+            block = self.history[-width:]
+            if self.history[-4 * width:] == block * 4:
+                repeated = True
+                break
+        timed_out = (self.max_seconds > 0 and self.started is not None
+                     and self.clock() - self.started >= self.max_seconds)
+        hesitation_ready = self._close_at_boundary and self._at_clean_boundary()
+        reason = ("repeated" if repeated else
+                  "max_seconds" if timed_out else
+                  "max_bytes" if self.bytes >= self.max_bytes else
+                  "max_tokens" if self.tokens >= self.max_tokens else
+                  "hesitation_loop" if hesitation_ready else None)
+        if reason is not None:
+            self.redirected = True
+            self.thinking = False
+            flushed = None
+            if self.trace is not None and self.trace.flushed_path is None:
+                flushed = self.trace.flush(self.trace_dir, reason=reason)
+            self.last_event = {
+                "reason": reason,
+                "hesitation_pivots": self.hesitation_pivots,
+                "thinking_tokens": self.tokens,
+                "thinking_bytes": self.bytes,
+                "trace_path": flushed,
+                "at_ms": int(time.time() * 1000),
+            }
+            SERVER_STATS.record_redirect(self.last_event)
+            logging.info("Stopping runaway speculative thinking (%s)", reason)
+        return reason
 
 
 def install_thinking_control(server):
     """Request-local control for pinned MLX-LM, including its batched decoder path."""
-    import math
     from contextvars import ContextVar
     if getattr(server, "_dial_thinking_installed", False):
         return
     context = ContextVar("dial_thinking_limits", default=None)
+    trace_context = ContextVar("dial_trace_enabled", default=False)
     original_handle = server.APIHandler.handle_completion
     original_generate = server.ResponseGenerator.generate
     original_tokenize = server.ResponseGenerator._tokenize
     original_sampler = server._make_sampler
 
     def handle(handler, *args, **kwargs):
-        limits = getattr(handler, "body", {}).get("dial_reasoning")
+        body = getattr(handler, "body", {}) or {}
+        limits = body.get("dial_reasoning")
         if not (isinstance(limits, dict)
                 and type(limits.get("max_bytes")) is int and limits["max_bytes"] > 0
                 and type(limits.get("max_seconds")) in (int, float)
                 and math.isfinite(limits["max_seconds"]) and limits["max_seconds"] >= 0):
             limits = None
         token = context.set(dict(limits) if limits else None)
+        trace_token = trace_context.set(bool(body.get("dial_trace")))
         try:
             return original_handle(handler, *args, **kwargs)
         finally:
             context.reset(token)
+            trace_context.reset(trace_token)
 
     def generate(generator, request, args, progress_callback=None):
         # The GPU queue crosses threads; attach only these request-owned values to its arguments.
         args._dial_thinking_limits = context.get()
-        return original_generate(generator, request, args, progress_callback=progress_callback)
+        args._dial_trace_requested = trace_context.get()
+        generated = original_generate(generator, request, args, progress_callback=progress_callback)
+        trace = getattr(args, "_dial_trace", None)
+        trace_dir = os.environ.get("DIAL_TRACE_DIR")
+        if isinstance(generated, tuple) and len(generated) == 2:
+            ctx, response = generated
+            cached = int(getattr(ctx, "prompt_cache_count", 0) or 0)
+            SERVER_STATS.record_request(cached)
+            if trace is not None:
+                trace.metadata["prompt_cache_count"] = cached
+            spec_guard = None
+            limits = getattr(args, "_dial_thinking_limits", None)
+            if (limits and getattr(args, "_dial_speculative", False)
+                    and getattr(args, "_dial_tokenizer", None) is not None):
+                tok = args._dial_tokenizer
+                if getattr(tok, "has_thinking", False) and getattr(tok, "think_end_tokens", None):
+                    spec_guard = _SpeculativeThinkingGuard(
+                        tok, limits, getattr(args, "_dial_initial_state", "normal"),
+                        getattr(args, "max_tokens", 4096), trace=trace, trace_dir=trace_dir,
+                    )
+
+            def monitored():
+                try:
+                    for item in response:
+                        yield item
+                        if spec_guard is not None:
+                            tok_id = getattr(item, "token", None)
+                            piece = getattr(item, "text", "") or ""
+                            if spec_guard.observe(tok_id, piece) is not None:
+                                break
+                finally:
+                    if trace is not None and getattr(args, "_dial_trace_requested", False) and trace_dir:
+                        if trace.flushed_path is None:
+                            trace.flush(trace_dir, reason="requested")
+                    _maybe_clear_metal_cache()
+
+            return ctx, monitored()
+        return generated
 
     def tokenize(generator, tokenizer, request, args):
         result = original_tokenize(generator, tokenizer, request, args)
         args._dial_initial_state = result[3]
+        args._dial_prompt_tokens = list(result[0]) if result and result[0] is not None else []
+        args._dial_tokenizer = tokenizer
         # Speculative/distributed samplers do not necessarily observe only committed tokens.
         provider = generator.model_provider
-        args._dial_thinking_supported = (getattr(provider, "draft_model", None) is None
+        args._dial_speculative = getattr(provider, "draft_model", None) is not None
+        args._dial_thinking_supported = (not args._dial_speculative
                                         and not getattr(provider, "is_distributed", False))
+        args._dial_runtime_meta = {
+            "model": getattr(request, "model", None),
+            "kv_bits": getattr(provider, "kv_bits", getattr(args, "kv_bits", None)),
+            "kv_group_size": getattr(provider, "kv_group_size", getattr(args, "kv_group_size", None)),
+            "max_tokens": getattr(args, "max_tokens", None),
+            "initial_state": result[3],
+        }
         return result
 
     def sampler(args, tokenizer):
         base = original_sampler(args, tokenizer)
         limits = getattr(args, "_dial_thinking_limits", None)
+        trace_dir = os.environ.get("DIAL_TRACE_DIR")
+        want_trace = bool(trace_dir) or getattr(args, "_dial_trace_requested", False)
+        trace = (_ChoiceTrace(tokenizer, getattr(args, "_dial_prompt_tokens", None),
+                              getattr(args, "_dial_runtime_meta", None))
+                 if want_trace else None)
+        if trace is not None:
+            args._dial_trace = trace
         if not (limits and getattr(args, "_dial_thinking_supported", False)
                 and tokenizer.has_thinking and tokenizer.think_start_tokens and tokenizer.think_end_tokens):
-            return base
+            if trace is None:
+                return base
+            def traced_sampler(logprobs):
+                sampled = base(logprobs)
+                trace.record(logprobs, int(sampled.item()), thinking=False)
+                return sampled
+            return traced_sampler
+        import dial_steering as steering
+        gated = steering.active_gated_controller()
         return _ThinkingSampler(base, tokenizer, limits, args._dial_initial_state, args.max_tokens,
-            lambda scores, token: server.mx.full(scores.shape[:-1], token, dtype=server.mx.uint32))
+            lambda scores, token: server.mx.full(scores.shape[:-1], token, dtype=server.mx.uint32),
+            trace=trace, trace_dir=trace_dir, gated_steering=gated)
 
     server.APIHandler.handle_completion = handle
     server.ResponseGenerator.generate = generate
@@ -800,6 +1407,128 @@ def watch_parent():
         threading.Thread(target=watch_parent, daemon=True).start()
 
 
+def install_lm_remapping(utils=None):
+    """Map qwen4_moe checkpoints onto MLX-LM's qwen4_exp implementation."""
+    if utils is None:
+        import importlib
+        try:
+            utils = importlib.import_module("mlx_lm.utils")
+        except ImportError:
+            return
+    remapping = getattr(utils, "MODEL_REMAPPING", None)
+    if isinstance(remapping, dict):
+        remapping.setdefault("qwen4_moe", "qwen4_exp")
+
+
+def install_stats_endpoint(server):
+    """Expose GET /dial/stats on MLX-LM's HTTP handler."""
+    handler_class = getattr(server, "APIHandler", None)
+    original_get = getattr(handler_class, "do_GET", None)
+    if not callable(original_get) or getattr(server, "_dial_stats_installed", False):
+        return
+
+    def do_get(handler):
+        if handler.path == "/dial/stats":
+            raw = json.dumps(SERVER_STATS.snapshot(), allow_nan=False).encode("utf-8")
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(raw)))
+            handler.end_headers()
+            handler.wfile.write(raw)
+        else:
+            original_get(handler)
+
+    handler_class.do_GET = do_get
+    server._dial_stats_installed = True
+
+
+def install_vision_stats(server):
+    """Expose GET /dial/stats on MLX-VLM's FastAPI app."""
+    app = getattr(server, "app", None)
+    add_route = getattr(app, "add_api_route", None)
+    if not callable(add_route) or getattr(server, "_dial_vision_stats_installed", False):
+        return
+    add_route("/dial/stats", lambda: SERVER_STATS.snapshot(), methods=["GET"])
+    server._dial_vision_stats_installed = True
+
+
+class _VlmTokenizerAdapter:
+    """Expose MLX-LM-compatible thinking token attributes for an MLX-VLM tokenizer."""
+    def __init__(self, tokenizer, start_id, end_id):
+        self._tokenizer = tokenizer
+        self.has_thinking = True
+        self.think_start_tokens = (int(start_id),)
+        self.think_end_tokens = (int(end_id),)
+        eos = getattr(tokenizer, "eos_token_ids", None)
+        if eos is None:
+            single = getattr(tokenizer, "eos_token_id", None)
+            eos = (single,) if isinstance(single, int) else ()
+        self.eos_token_ids = tuple(int(i) for i in eos if isinstance(i, int))
+
+    def decode(self, tokens):
+        return self._tokenizer.decode(tokens)
+
+
+def install_vision_thinking_control(server):
+    """Install _ThinkingSampler, trace capture, stats, and cache relief on MLX-VLM."""
+    generator = getattr(server, "ResponseGenerator", None)
+    if generator is None or getattr(server, "_dial_vision_thinking_installed", False):
+        return
+    original_make_sampler = getattr(generator, "_make_sampler", None)
+    original_generate = getattr(generator, "generate", None)
+    if not (callable(original_make_sampler) and callable(original_generate)):
+        return
+
+    def make_sampler_wrapped(self, args):
+        base = original_make_sampler(self, args)
+        if not getattr(args, "enable_thinking", True):
+            return base
+        tok_ids_fn = getattr(self, "_thinking_token_ids", None)
+        tokenizer = getattr(self, "tokenizer", None)
+        if not callable(tok_ids_fn) or tokenizer is None:
+            return base
+        try:
+            start_id, end_id = tok_ids_fn(args)
+        except Exception:
+            return base
+        import mlx.core as mx
+        adapter = _VlmTokenizerAdapter(tokenizer, start_id, end_id)
+        if base is None:
+            base = lambda logprobs: mx.argmax(logprobs, axis=-1)
+        limits = getattr(args, "_dial_thinking_limits", None) or {
+            "max_bytes": 1000000,
+            "max_seconds": 0,
+        }
+        trace_dir = os.environ.get("DIAL_TRACE_DIR")
+        trace = (_ChoiceTrace(adapter, metadata={"engine": "mlx-vlm", "max_tokens": getattr(args, "max_tokens", None)})
+                 if trace_dir else None)
+        if trace is not None:
+            args._dial_trace = trace
+        import dial_steering as steering
+        gated = steering.active_gated_controller()
+        return _ThinkingSampler(
+            base, adapter, limits, "reasoning", int(getattr(args, "max_tokens", 4096) or 4096),
+            lambda scores, token: mx.full(scores.shape[:-1], token, dtype=mx.uint32),
+            trace=trace, trace_dir=trace_dir, gated_steering=gated,
+        )
+
+    def generate_wrapped(self, *args, **kwargs):
+        ctx, iterator = original_generate(self, *args, **kwargs)
+        SERVER_STATS.record_request(int(getattr(ctx, "prompt_cache_count", 0) or 0))
+
+        def wrapped():
+            try:
+                yield from iterator
+            finally:
+                _maybe_clear_metal_cache()
+
+        return ctx, wrapped()
+
+    generator._make_sampler = make_sampler_wrapped
+    generator.generate = generate_wrapped
+    server._dial_vision_thinking_installed = True
+
+
 def install_embedding_remapping(loader=None):
     """Load VLM-architecture embedding checkpoints (Qwen3-VL-Embedding) as embedding models.
 
@@ -834,17 +1563,21 @@ def main():
             raise
         install_vision_progress(server)
         install_vision_cache_policy(server)
+        install_vision_thinking_control(server)
+        install_vision_stats(server)
         from dial_steering import install_vision_server
         specification = os.environ.get("DIAL_STEERING_SPEC", "")
         install_vision_server(server, json.loads(specification) if specification else None)
         server.main()
         return
+    install_lm_remapping()
     from mlx_lm import server
     # The pinned server has no formatter factory parameter; replace this single protocol boundary.
     server.ToolCallFormatter = ToolCallFormatter
     if tool_grammar_enabled(os.environ):
         install_tool_grammar(server)
     install_thinking_control(server)
+    install_stats_endpoint(server)
     install_text_progress(server)  # Inside the native wrapper: progress observes the raw model tokens.
     install_native_tools(server)
     from dial_steering import install_server
@@ -852,7 +1585,7 @@ def main():
     install_server(server, json.loads(specification) if specification else None)
     import sys
     if any(arg.startswith("--draft-model") for arg in sys.argv[1:]):
-        print("dial: speculative decoding enabled; tool grammar and thinking control are disabled for this server", file=sys.stderr, flush=True)
+        print("dial: speculative decoding enabled; tool grammar is disabled and thinking control uses committed-stream guarding", file=sys.stderr, flush=True)
     server.main()
 
 

@@ -900,6 +900,7 @@ pub(in crate::llm) fn exchange_at(
             interrupt,
         },
         profile,
+        framing: _,
         on_text,
         on_event,
     } = call;

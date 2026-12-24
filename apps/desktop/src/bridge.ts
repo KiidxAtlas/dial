@@ -472,6 +472,8 @@ function currentUiFocus() {
   return panel || activeFile ? { activePanel: panel, activeFile } : null;
 }
 
+/** Another model for one regenerated turn; `prepare` switches to it once the user confirmed. */
+export type RetryModel = { label: string; prepare: () => Promise<boolean> };
 type PromptScope = { workspaceRoot: string; sessionId: string | null; engineId: OpenSnapshot['engineId']; typeId?: string | null };
 
 /** Each native invocation owns its channel. Late messages cannot update a retry. */
@@ -551,11 +553,12 @@ export const engine = {
     const snap = snapshot.value;
     return snap?.workspace ? call("new_session", { workspaceRoot: snap.workspace.root, sessionId: snap.sessionId, onlyIfIdle }) : Promise.resolve(false);
   },
-  /** Wait for the engine's exact new ID so caller metadata cannot attach to a resumed chat. */
-  async createSession(workspaceRoot: string): Promise<string> {
+  /** Wait for the engine's exact new ID so caller metadata cannot attach to a resumed chat.
+   * `sameWork` (`/clear`) also keeps the open chat's folders and approval mode, and `planMode`. */
+  async createSession(workspaceRoot: string, setup: { onlyIfIdle?: boolean; sameWork?: boolean; planMode?: boolean } = {}): Promise<string> {
     const snap = snapshot.value;
     if (snap?.workspace?.root !== workspaceRoot) throw new Error('The project changed. No chat was created.');
-    const id = await invoke<string | null>('new_session', { workspaceRoot, sessionId: snap.sessionId, confirmCreated: true });
+    const id = await invoke<string | null>('new_session', { workspaceRoot, sessionId: snap.sessionId, confirmCreated: true, ...setup });
     if (!id) throw new Error('Dial did not confirm the new chat.');
     return id;
   },
@@ -592,28 +595,43 @@ export const engine = {
     await engine.refreshModels();
     return true;
   },
-  async deleteSessions(sessions: Deletable[], startFresh = false): Promise<boolean> {
+  /** Move chats to Recently Deleted. When the open one goes, `openFresh` (or else the next chat)
+   * replaces it, and Undo returns to it unless the user has moved on to another chat. */
+  async deleteSessions(sessions: Deletable[], openFresh?: () => Promise<string>): Promise<boolean> {
     const snap = snapshot.value, root = snap?.workspace?.root;
     if (!root || !sessions.length) return false;
     const ids = sessions.map(s => s.id);
     const busy = () => snapshot.value?.sessions.some(s => ids.includes(s.id) && (s.running || s.waiting));
     if (busy()) { showToast('Stop the running session before moving it to Recently Deleted'); return false; }
     if (ids.length > 1 && !await ask('You can restore these sessions from Recently Deleted in the sidebar.', { title: `Move ${ids.length} sessions?`, okLabel: 'Move sessions' })) return false;
-    const { sessionGroups } = await import('./sessionActions');
+    const { goToSession, sessionGroups } = await import('./sessionActions');
     const current = snapshot.value;
     if (current?.workspace?.root !== root || busy()) return false;
     if (!changeTrash(root, ids, false)) return false;
+    let undo = () => { restoreSessions(root, ids); };
     if (current.sessionId && ids.includes(current.sessionId)) {
+      const left = current.sessionId;
       // Use the Chats list, including collapsed folders, regardless of the current search.
-      const remaining = startFresh ? [] : sessionGroups({ ...current, workspace: current.workspace }, '', true).flatMap(group => group.sessions);
+      const remaining = openFresh ? [] : sessionGroups({ ...current, workspace: current.workspace }, '', true).flatMap(group => group.sessions);
       const next = remaining.find(s => !s.openElsewhere) ?? remaining[0];
-      const switched = next ? await engine.resume(next.id, root) === 'local' : await engine.newSession(true);
-      if (!switched) {
+      let landed: string | null = null;
+      try {
+        if (!next) landed = await (openFresh ?? (() => engine.createSession(root, { onlyIfIdle: true })))();
+        else if (await engine.resume(next.id, root) === 'local') landed = next.id;
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : String(error));
+      }
+      if (!landed) {
         restoreSessions(root, ids);
         return false;
       }
+      undo = () => {
+        if (!restoreSessions(root, ids)) return;
+        const now = snapshot.value;
+        if (now?.workspace?.root === root && now.sessionId === landed) void goToSession({ id: left });
+      };
     }
-    showToast(`Moved ${ids.length === 1 ? 'session' : `${ids.length} sessions`} to Recently Deleted`, { action: { label: 'Undo', run: () => restoreSessions(root, ids) } });
+    showToast(`Moved ${ids.length === 1 ? 'session' : `${ids.length} sessions`} to Recently Deleted`, { action: { label: 'Undo', run: undo } });
     return true;
   },
   async renameSession(sessionId: string, title: string) {
@@ -676,7 +694,7 @@ export const engine = {
    * undone or the engine's answer is already shown by the model's Undo toast. Refusals before the
    * request are the only toast here. `regenerate` words the confirmation for undoing so the same
    * prompt can be sent again. */
-  async undoTurn(snap: OpenSnapshot, edit?: { missingImages: number; stillCurrent: () => boolean; regenerate?: boolean }): Promise<UndoReply | null> {
+  async undoTurn(snap: OpenSnapshot, edit?: { missingImages: number; stillCurrent: () => boolean; regenerate?: boolean; model?: RetryModel }): Promise<UndoReply | null> {
     const prompt = lastPrompt(snap);
     const stillCurrent = () => {
       const current = snapshot.value;
@@ -687,7 +705,7 @@ export const engine = {
     const regenerate = !!edit?.regenerate;
     const confirmed = await ask(
       (regenerate
-        ? 'Dial restores the files the last turn changed, removes its answer, and sends the same prompt again.'
+        ? 'Dial restores the files the last turn changed, removes its answer, and sends the same prompt again' + (edit?.model ? ` with ${edit.model.label}. The chat keeps its own model.` : '.')
         : 'Dial restores the files the last turn changed and removes that prompt and its answer from the conversation.') +
         (edit?.missingImages ? `\n\nOnly the prompt text can be restored. You’ll need to attach ${edit.missingImages === 1 ? 'the image' : `all ${edit.missingImages} images`} again. Cancel to keep the original turn.` : ''),
       {
@@ -698,6 +716,7 @@ export const engine = {
       },
     ).catch(() => false);
     if (!confirmed) return null;
+    if (edit?.model && !await edit.model.prepare()) return null;
     if (!stillCurrent()) {
       showToast('The turn changed. Nothing was undone.');
       return null;
@@ -749,8 +768,9 @@ export const engine = {
   refreshSessions: () => call("refresh_sessions"),
   refreshModels: (snap?: OpenSnapshot) => call("discover_models", { force: true, ...(snap && sessionDestination(snap)) }),
   discoverModels: () => call("discover_models"),
-  setModel: (snap: OpenSnapshot, provider: string, modelId: string, inventory = false) =>
-    call("set_model", { ...sessionDestination(snap), provider, modelId, inventory }, true),
+  /** `thinking` also sets that model's level. While a turn runs, both wait for it to end. */
+  setModel: (snap: OpenSnapshot, provider: string, modelId: string, inventory = false, thinking?: string | null) =>
+    call("set_model", { ...sessionDestination(snap), provider, modelId, inventory, ...(thinking ? { thinking } : {}) }, true),
   /** `default` restores the model's own level. */
   setThinking: (snap: OpenSnapshot, level: string) => call("set_thinking", { ...sessionDestination(snap), level }, true),
   setApproval: (snap: OpenSnapshot, mode: ApprovalMode) => call("set_approval", { ...sessionDestination(snap), mode }),

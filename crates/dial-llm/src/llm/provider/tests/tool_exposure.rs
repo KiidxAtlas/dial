@@ -1,5 +1,7 @@
 use super::*;
 
+mod schema_fit;
+
 #[test]
 fn grouped_actions_retain_branch_requirements_in_provider_conversions() {
     let mut req = request();

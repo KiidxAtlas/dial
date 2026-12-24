@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod commands;
 pub(in crate::agent) use commands::broad_check;
 pub(in crate::agent) use commands::compact_command;
+pub(in crate::agent) use commands::whole_test_run;
 
 /// Bounded controller-observed call identities, not evidence freshness or model comprehension.
 #[derive(Default, Serialize, Deserialize)]

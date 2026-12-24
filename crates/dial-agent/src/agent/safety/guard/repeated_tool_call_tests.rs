@@ -575,6 +575,60 @@ fn recurrence_compares_full_results_and_counts_a_batch_once() {
 }
 
 #[test]
+fn recurrence_ignores_the_elapsed_time_dial_appends() {
+    let timed = irregular("ABACAADAEA", |n| format!("1 failed\n[elapsed {n}.2s]"));
+    let found = RecurringCall::detect(&timed, &["wait"]).expect("same outcome, different time");
+    assert_eq!((found.count, found.reworded), (6, false));
+    let changed = irregular("ABACAADAEA", |n| format!("{n} failed\n[elapsed 1.2s]"));
+    assert!(RecurringCall::detect(&changed, &["wait"]).is_none());
+}
+
+#[test]
+fn a_lookup_reworded_without_a_new_answer_is_a_recurrence() {
+    let rounds = |tool: &str, args: &dyn Fn(usize) -> serde_json::Value, count: usize| {
+        (0..count)
+            .flat_map(|n| turn_with(&format!("c{n}"), tool, &args(n).to_string(), "no matches\n"))
+            .collect::<Vec<_>>()
+    };
+    let grep = |n: usize| json!({"pattern": format!("load_config{n}")});
+    let messages = rounds("grep", &grep, 6);
+    assert!(RepeatedToolCall::detect(&messages, 5, &["wait"]).is_none());
+    assert!(CallCycle::detect(&messages, &["wait"]).is_none());
+    let found = RecurringCall::detect(&messages, &["wait"]).expect("six reworded searches");
+    assert_eq!((found.count, found.reworded), (6, true));
+    assert!(found.guidance().contains("different arguments"));
+    assert!(found.guidance().contains("tool_call_id `c5`"));
+
+    let read_only = |n: usize| json!({"command": format!("grep -n load_config{n} src/main.rs")});
+    assert!(RecurringCall::detect(&rounds("bash", &read_only, 6), &["wait"]).is_some());
+
+    // Below the limit, or a tool whose unchanged reply does not mean lack of progress.
+    assert!(RecurringCall::detect(&rounds("grep", &grep, 5), &["wait"]).is_none());
+    let write = |n: usize| json!({"path": format!("f{n}"), "content": "x"});
+    assert!(RecurringCall::detect(&rounds("write", &write, 8), &["wait"]).is_none());
+    let todo = |n: usize| json!({"op": "done", "index": n});
+    assert!(RecurringCall::detect(&rounds("todo", &todo, 8), &["wait"]).is_none());
+    let build = |n: usize| json!({"command": format!("cargo build -p crate{n}")});
+    assert!(RecurringCall::detect(&rounds("bash", &build, 8), &["wait"]).is_none());
+
+    // New answers are progress, and varied failures belong to the failure guard.
+    let mut varied = messages.clone();
+    let mut failed = messages;
+    for (n, message) in varied.iter_mut().enumerate() {
+        if message["role"] == "tool" {
+            message["content"] = json!(format!("src/{n}.rs:1: hit"));
+        }
+    }
+    for message in &mut failed {
+        if message["role"] == "tool" {
+            message["is_error"] = json!(true);
+        }
+    }
+    assert!(RecurringCall::detect(&varied, &["wait"]).is_none());
+    assert!(RecurringCall::detect(&failed, &["wait"]).is_none());
+}
+
+#[test]
 fn call_cycle_detects_period_four_loops() {
     let mut history = Vec::new();
     for cycle in 0..3 {

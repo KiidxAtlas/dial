@@ -217,3 +217,16 @@ fn delete_overflow_resets_only_the_project_unless_many_projects_are_queued() {
         assert!(previews.file("/p0", "new").unwrap().exists());
     }
 }
+
+#[test]
+fn typed_prompts_are_newest_first_and_leave_out_received_mail() {
+    let messages = vec![
+        json!({"role": "user", "content": "first"}),
+        json!({"role": "assistant", "content": "answer"}),
+        json!({"role": "user", "content": "worker report", "dial_worker_result": "Scout"}),
+        json!({"role": "user", "content": "draft", "dial_turn_draft": {"original": "as typed"}}),
+        json!({"role": "user", "content": "  "}),
+    ];
+    assert_eq!(typed_prompts(Some(&messages)), ["as typed", "first"]);
+    assert!(typed_prompts(None).is_empty());
+}

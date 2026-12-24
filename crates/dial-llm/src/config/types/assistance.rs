@@ -201,11 +201,20 @@ pub struct LocalAssistance {
     /// One actionable notice when the server serves a smaller window than configured. Dial does not
     /// raise the server's window on its own; the window comes from the server, a model profile or `context_window`.
     pub context_advice: bool,
-    /// Retry a generation the repetition detector stopped with a presence/repetition penalty.
+    /// Add a presence/repetition penalty when retrying a generation the repetition detector stopped.
+    /// Off, the retry only lowers reasoning effort where the request may choose it.
     pub loop_penalty: bool,
     /// Record per-model evidence in `local-profile.json` and offer evidence-backed setting suggestions
     /// (including a speculative-decoding draft model) in `/model` settings. Never applied silently.
     pub suggestions: bool,
+    /// Loop detection, repeated-call refusals, stall stops, recovery advice and completion
+    /// reminders for local main models. Independent of `enabled`. Off, approvals, edit safety,
+    /// step/time/cost limits, configured checks and the uncertain-effects stop still apply.
+    pub guards: bool,
+    /// Offer local main models a short system prompt and six tools with only their common arguments.
+    /// Everything else stays loadable, and omitted arguments are still accepted. Needs the lean
+    /// profile (`assistance.lean_local`) and the default tool list.
+    pub simple: bool,
 }
 
 impl Default for LocalAssistance {
@@ -223,6 +232,8 @@ impl Default for LocalAssistance {
             context_advice: true,
             loop_penalty: false,
             suggestions: true,
+            guards: false,
+            simple: true,
         }
     }
 }

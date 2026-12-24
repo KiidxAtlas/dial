@@ -1947,7 +1947,11 @@ impl ActorRuntime<'_> {
                 serde_json::to_value(dial_core::platform::capabilities::probe()).map_err(Into::into)
             }
             "session_panel" if !self.acp => {
-                check_keys(params, &["session_id", "view", "pending"], "session_panel")?;
+                check_keys(
+                    params,
+                    &["session_id", "view", "pending", "tool"],
+                    "session_panel",
+                )?;
                 let session = params["session_id"]
                     .as_str()
                     .filter(|id| !id.is_empty())
@@ -1964,9 +1968,10 @@ impl ActorRuntime<'_> {
                     ));
                 }
                 let pending = super::session_panel::pending(params)?;
+                let tool = super::session_panel::tool(params)?;
                 let view = params["view"].as_str().unwrap_or_default();
                 let (text, state) =
-                    super::session_panel::render(&self.agent, view, &pending, || {
+                    super::session_panel::render(&self.agent, view, &pending, tool, || {
                         state_projection(&self.agent)
                     })?;
                 let mut result = json!({"session_id": session, "view": view, "text": text});
@@ -2054,7 +2059,7 @@ impl ActorRuntime<'_> {
             }
             "set_host_tools" => self.set_host_tools(params),
             "set_host_uri_schemes" => self.set_host_uri_schemes(params),
-            "new_session" => self.new_session(),
+            "new_session" => self.new_session(params),
             "save_session" if !self.acp => {
                 if crate::collab::room::is_guest() {
                     return Err(coded(ErrorCode::Refused, "Guests cannot save sessions"));

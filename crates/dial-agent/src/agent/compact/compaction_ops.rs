@@ -204,13 +204,14 @@ impl<'a> Agent<'a> {
             .min(accounting.tokens);
         let gap = |tokens| self.context_meter.predict(tokens).saturating_sub(tokens);
         let calibration_tokens = gap(survivor_raw).min(gap(accounting.tokens));
-        let retained_overhead_tokens = notes_tokens
-            .saturating_add(crate::llm::wire::estimate(&critical))
-            .saturating_add(files_tokens)
-            .saturating_add(calibration_tokens);
+        let overhead = crate::agent::compact::compaction::CommitOverhead {
+            carry: crate::llm::wire::estimate(&critical).saturating_add(files_tokens),
+            notes: notes_tokens,
+            calibration: calibration_tokens,
+        };
         Ok(crate::agent::compact::compaction::CompactionSnapshot {
             evidence_notes,
-            retained_overhead_tokens,
+            overhead,
             source,
             native_request,
             visible_history,

@@ -653,6 +653,22 @@ fn remote_chat_tools_type_root_union_branches_and_local_prompts_stay_as_authored
 }
 
 #[test]
+fn remote_chat_tools_omit_forbidden_properties_and_local_prompts_stay_as_authored() {
+    let authored = json!({"type": "object", "properties": {"call": {}, "command": {}}, "oneOf": [
+        {"type": "object", "required": ["call"], "properties": {"command": false}}]});
+    let tool = json!({"type": "function", "function": {"name": "jobs", "parameters": authored}});
+    let req = request(vec![tool], None);
+    let sent = |url| {
+        let body = wire_body("grok-4", &req, false, Some((url, Default::default()))).unwrap();
+        body["tools"][0]["function"]["parameters"].clone()
+    };
+    let mut relaxed = authored.clone();
+    relaxed["oneOf"][0]["properties"] = json!({});
+    assert_eq!(sent("https://api.x.ai/v1/chat/completions"), relaxed);
+    assert_eq!(sent("http://127.0.0.1:1234/v1/chat/completions"), authored);
+}
+
+#[test]
 fn chat_wire_rules_shape_stream_usage_tool_ids_and_reasoning_history() {
     let call = |id: &str| json!({"id": id, "type": "function", "function": {"name": "read", "arguments": "{}"}});
     let mut req = request(vec![], None);

@@ -9,12 +9,12 @@ import { hasQueuedFollowUp } from "../queue";
 import { hasDraft } from '../drafts';
 import RecentlyDeleted from "./RecentlyDeleted.vue";
 import { engineUpdateAvailable, installEngine, needsEngineInstall, updateEngine, updates } from "../updates";
-import { focusComposer, openMenu, ui } from "../ui";
+import { focusComposer, openMenu, ui, type MenuItem } from "../ui";
 import { SIDEBAR_MIN } from "../layoutRoom";
 import { dismissSidebarDrawer, sidebarWidth, sidebarWidthLimit, setSidebarWidth, toggleSidebar } from "../workspace";
 import { sidebarSections } from "../sidebarSections";
 import { clickKind, pickAfter } from "../picking";
-import { activeRoutineCount, activityFilter, changeChatFolders, copyText, useEmptyChatCleanup, fileChatsItem, historyFilter, historyLimit, historySize, isRoutineChat, listRoutines, useSessionRename, goToSession, nameChatFolderItem, newChatInFolder, visibleHistory, sessionItems, sessionStatus, startRename } from "../sessionActions";
+import { activeRoutineCount, activityFilter, changeChatFolders, copyText, useEmptyChatCleanup, fileChatsItem, historyFilter, historyLimit, historySize, isRoutineChat, listRoutines, useSessionRename, goToSession, nameChatFolderItem, newChatInFolder, visibleHistory, sessionItems, sessionNote, sessionStatus, startRename } from "../sessionActions";
 import { dismissType, isTypeSession } from "../savedTypes";
 import { clearRecentProjects, forgetProject, loadRecentProjects, projectItems, recentProjects as recent } from "../projects";
 import Icon from "./Icon.vue";
@@ -22,8 +22,10 @@ import MiddleTruncate from "./MiddleTruncate.vue";
 import SidebarTypes from "./types/SidebarTypes.vue";
 import SidebarIdentities from "./identities/SidebarIdentities.vue";
 import CompanionChatControls from "../features/companion/CompanionChatControls.vue";
-import { sidebarTitle, type SidebarView } from '../sidebarView';
-import { chatFolders, deleteChatFolders, fileChats, reorderChatFolder, setChatFolderIdentity, toggleChatFolder, type ChatFolder } from "../chatFolders";
+import { chatName, type SidebarView } from '../sidebarView';
+import { modelShortlist, startWithModel } from "../modelRetry";
+import { modelKey } from "../modelPicker";
+import { chatFolders, deleteChatFolders, fileChats, reorderChatFolder, setChatFolderIdentity, setChatFolderModel, toggleChatFolder, type ChatFolder, type FolderModel } from "../chatFolders";
 import { identities } from "../identities";
 import { motionReduced } from '../autoplay';
 
@@ -117,6 +119,8 @@ const searchInput = ref<HTMLInputElement | null>(null);
 // The search field folds into the Chats heading until it is wanted, or still holds a query.
 const searchOpen = ref(false);
 const viewingActivity = computed(() => activityFilter(historyFilter.value));
+/** Filtering to active chats only helps while some listed chat is idle. */
+const hasQuietChats = computed(() => sessions.value.some(s => !s.running && !s.waiting));
 const showSearch = computed(() => searchOpen.value || !!ui.sessionFilter || (!!historyFilter.value && !viewingActivity.value));
 const openTray = ref<'identities' | 'types' | null>(null);
 /** A section hidden in settings cannot stay open. */
@@ -249,6 +253,18 @@ function sidebarActions(event: MouseEvent) {
   ], null, 'Chats');
 }
 
+/** The folder's own choice stays listed even when it is no longer among the suggestions. */
+function folderModelItems(root: string, folder: ChatFolder): MenuItem[] {
+  const chosen = folder.defaultModel;
+  const choose = (model?: FolderModel) => changeChatFolders(() => setChatFolderModel(root, folder.id, model));
+  const others = modelShortlist(null, 9).filter(m => !chosen || modelKey(m) !== modelKey(chosen));
+  return [
+    { label: 'Same as the open chat', hint: chosen ? undefined : '✓', run: () => choose() },
+    ...(chosen ? [{ label: chosen.label, hint: '✓', run: () => choose(chosen) }] : []),
+    ...others.map(m => ({ label: m.label, run: () => choose(m) })),
+  ];
+}
+
 function folderActions(event: MouseEvent, folder: ChatFolder) {
   const root = project.value.root;
   if (ui.picked.has(folderKey(folder)) && ui.picked.size > 1) {
@@ -260,12 +276,13 @@ function folderActions(event: MouseEvent, folder: ChatFolder) {
   openMenu(event, [
     { label: 'New chat in folder', icon: 'plus', disabled: !live.value, run: () => {
       ui.settingsOpen = false;
-      void newChatInFolder(root, folder.id);
+      void newChatInFolder(root, folder.id).then(id => { if (id && folder.defaultModel) return startWithModel(id, folder.defaultModel); });
     } },
     { label: 'Default Identity', icon: 'identity', submenu: [
       { label: 'Default Dial', hint: defaultId ? undefined : '✓', run: () => choose() },
       ...identities.list.map(item => ({ label: item.name, hint: item.id === defaultId ? '✓' : undefined, run: () => choose(item.id) })),
     ] },
+    { label: 'Default model', icon: 'chip', submenu: folderModelItems(root, folder) },
     nameChatFolderItem(root, folder),
     createFolderItem(root),
     { label: 'Remove folder (keep chats)', icon: 'trash', danger: true,
@@ -689,12 +706,12 @@ function resizeByKey(event: KeyboardEvent) {
       <span v-if="dragGhost?.item.kind === 'chat' && dragGhost.item.canUnfile" class="unfile-drop"
         :class="{ 'over': dropTarget?.side === 'unfile' }">Drop to remove from folder</span>
     </div>
-    <div v-if="!showSearch && (page.active || viewingActivity)" class="chat-activity" role="group" aria-label="Chat activity">
-      <button class="head-act" :aria-pressed="historyFilter === 'Active'" @click="toggleActivity('Active')">
-        Active · {{ page.active }}
+    <div v-if="!showSearch && (viewingActivity || page.waiting || (page.active && hasQuietChats))" class="chat-activity" role="group" aria-label="Chat activity">
+      <button class="head-act" :aria-pressed="historyFilter === 'Active'" :title="historyFilter === 'Active' ? 'Show all chats' : 'Show only active chats'" @click="toggleActivity('Active')">
+        Active · {{ page.active }}<Icon v-if="historyFilter === 'Active'" name="cross" :size="11" />
       </button>
-      <button v-if="page.waiting || historyFilter === 'Needs you'" class="head-act" :aria-pressed="historyFilter === 'Needs you'" @click="toggleActivity('Needs you')">
-        <i class="activity waiting" aria-hidden="true" />Needs you · {{ page.waiting }}
+      <button v-if="page.waiting || historyFilter === 'Needs you'" class="head-act" :aria-pressed="historyFilter === 'Needs you'" :title="historyFilter === 'Needs you' ? 'Show all chats' : 'Show only chats that need you'" @click="toggleActivity('Needs you')">
+        <i class="activity waiting" aria-hidden="true" />Needs you · {{ page.waiting }}<Icon v-if="historyFilter === 'Needs you'" name="cross" :size="11" />
       </button>
     </div>
     <form v-if="showSearch" class="item search" @submit.prevent="searchTranscripts">
@@ -765,7 +782,7 @@ function resizeByKey(event: KeyboardEvent) {
           :aria-pressed="ui.picked.has(s.id)"
           :aria-current="s.selected && !ui.settingsOpen && !ui.typeOpen ? 'true' : undefined"
           :aria-busy="openingId === s.id || undefined"
-          :aria-label="renamingHere(s.id) ? undefined : [s.title || 'Untitled session', sessionStatus(s, snap), draft(s) && 'Draft', queuedFollowUp(s) && 'Queued'].filter(Boolean).join(', ')"
+          :aria-label="renamingHere(s.id) ? undefined : [s.title || chatName('', s.empty), sessionStatus(s, snap), draft(s) && 'Draft', queuedFollowUp(s) && 'Queued'].filter(Boolean).join(', ')"
           :title="`${s.title}\n${sessionStatus(s, snap) || s.meta}`"
           @pointerdown="startChatDrag($event, s)"
           @click="renamingHere(s.id) || pickOnClick($event, kind => pick(s, kind))"
@@ -787,21 +804,21 @@ function resizeByKey(event: KeyboardEvent) {
           />
           <template v-else>
             <span class="name">
-              <span class="chat-title">{{ !query && s.empty && (!s.title || s.title === 'Untitled session') ? (draft(s) ? 'Unsent draft' : 'Empty chat') : (query ? s.title : sidebarTitle(s.title)) || 'Untitled session' }}</span>
+              <span class="chat-title">{{ !query && s.empty && draft(s) && (!s.title || s.title === 'Untitled session') ? 'Unsent draft' : (query && s.title) || chatName(s.title, s.empty) }}</span>
               <span class="doing">
-                <i v-if="s.waiting || s.running" class="activity" :class="s.waiting ? 'waiting' : 'running'" aria-hidden="true" />
-                <span v-if="sessionStatus(s, snap)" class="truncate">{{ sessionStatus(s, snap) }}</span>
+                <span v-if="sessionNote(s, snap)" class="truncate">{{ sessionNote(s, snap) }}</span>
                 <span v-if="draft(s)">Draft</span>
                 <span v-if="queuedFollowUp(s)" title="Follow-up queued for this session">Queued</span>
               </span>
             </span>
+            <i v-if="s.waiting || s.running" class="activity" :class="s.waiting ? 'waiting' : 'running'" aria-hidden="true" />
             <kbd v-if="ui.jumpHints && jumpNumber.has(s.id)" class="jump-hint">{{ mod }}{{ jumpNumber.get(s.id) }}</kbd>
             <button
               type="button"
               class="row-btn pin-btn"
               :title="s.pinned ? 'Unpin' : 'Pin to top'"
               :aria-label="s.pinned ? 'Unpin chat' : 'Pin chat'"
-              :aria-description="s.title || 'Untitled session'"
+              :aria-description="s.title || chatName('', s.empty)"
               @click.stop="engine.pinSession(s.id, !s.pinned)"
               @dblclick.stop
             >
@@ -828,7 +845,7 @@ function resizeByKey(event: KeyboardEvent) {
         <template v-if="results">
           <p v-if="!visibleHits.length" class="empty" role="status">{{ results.has_more ? 'No visible messages in these results.' : 'No matching messages.' }}</p>
           <button v-for="(hit, index) in visibleHits" :key="`${hit.session_id}:${hit.entry_id}:${index}`" class="hit" @click="openHit(hit)">
-            <strong class="truncate" :title="hit.title">{{ sidebarTitle(hit.title || 'Untitled session') }}</strong>
+            <strong class="truncate" :title="hit.title">{{ chatName(hit.title) }}</strong>
             <span>{{ hit.snippet }}</span>
           </button>
           <button v-if="canExpand" class="btn btn-secondary" :disabled="searching" @click="loadMore">{{ searching ? 'Loading more…' : 'Show more matches' }}</button>
@@ -1095,7 +1112,7 @@ function resizeByKey(event: KeyboardEvent) {
   place-items: center;
   width: 24px;
   height: 28px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-faint);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
@@ -1113,7 +1130,7 @@ function resizeByKey(event: KeyboardEvent) {
   font-size: var(--text-xs);
   color: var(--text-muted);
 }
-.chat-activity .head-act[aria-pressed="true"] { background: var(--hover); color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
+.chat-activity .head-act[aria-pressed="true"] { background: var(--text); color: var(--bg); box-shadow: none; font-weight: 550; }
 .new-chat {
   display: flex;
   align-items: center;
@@ -1188,7 +1205,7 @@ function resizeByKey(event: KeyboardEvent) {
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--text);
-  box-shadow: 0 4px 16px #0004;
+  box-shadow: var(--shadow-soft);
   font-size: var(--text-ui);
 }
 .drag-ghost svg, .drag-ghost small { flex: none; }
@@ -1220,7 +1237,7 @@ function resizeByKey(event: KeyboardEvent) {
   margin: 0 -6px;
   padding: 0 var(--space-xs-sm);
   border: 1px solid var(--accent);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   outline: none;
   background: var(--bg);
   color: var(--text);
@@ -1282,22 +1299,13 @@ function resizeByKey(event: KeyboardEvent) {
 .session:not(.editing) { user-select: none; }
 .list .session:not(.editing) { gap: var(--space-xs-sm); padding-right: var(--space-xs); }
 .collab-session:disabled { opacity: .5; }
-/* A session at work or waiting gets a second line saying which, so the list reads as a board. */
-.session.busy {
-  min-height: 50px;
-}
-.list .session.busy + .session.busy::after {
-  content: '';
-  position: absolute;
-  inset: -2px var(--space-sm-md) auto;
-  height: 1px;
-  background: var(--border);
-  pointer-events: none;
-}
+/* A dot marks a chat at work; only a chat with more to say (it needs you, it failed, a draft)
+   gets a second line. */
+.list .session > .activity { margin-inline: var(--space-xs) var(--space-xs-sm); }
 .chat-ico { flex: none; color: var(--text-faint); }
 .session .name { font-size: inherit; gap: 3px; color: inherit; }
 .session:hover .chat-ico { color: var(--text-muted); }
-.session.selected .chat-ico { color: var(--accent); }
+.session.selected .chat-ico { color: var(--text); }
 .session .name {
   display: flex;
   flex: 1;
@@ -1331,7 +1339,7 @@ function resizeByKey(event: KeyboardEvent) {
   outline-offset: -2px;
 }
 .session.selected {
-  background: color-mix(in srgb, var(--active) 80%, var(--accent) 5%);
+  background: var(--active);
   color: var(--text-strong);
 }
 .session.selected:not(.picked, :disabled):is(:hover, :focus-within) {
@@ -1346,7 +1354,7 @@ function resizeByKey(event: KeyboardEvent) {
   height: 52%;
   width: 3px;
   border-radius: 2px;
-  background: var(--accent);
+  background: var(--text-muted);
 }
 @keyframes select-row {
   from { opacity: 0; transform: scaleY(0.3); }
@@ -1385,7 +1393,7 @@ function resizeByKey(event: KeyboardEvent) {
   gap: var(--space-xs);
   height: 22px;
   padding: 0 var(--space-sm);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-xs);
   color: var(--text-muted);
 }
@@ -1420,13 +1428,13 @@ function resizeByKey(event: KeyboardEvent) {
   flex: none;
   min-width: 22px;
   padding: 0 6px;
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--hover);
   font: 600 var(--text-xs)/20px var(--font-label);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
-.routine-count.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.routine-count.on { color: var(--text); background: var(--active); }
 .routines-row {
   display: flex; align-items: center; gap: var(--space-sm-md); width: 100%;
   padding: 7px var(--space-sm-md);
@@ -1449,7 +1457,8 @@ function resizeByKey(event: KeyboardEvent) {
   color: var(--text);
 }
 .collab-session.busy { height: auto; min-height: 50px; padding-block: 7px; }
-.collab-session.busy .doing { flex-wrap: wrap; gap: 2px 8px; color: var(--accent); font-weight: 500; }
+.collab-session.busy .doing { flex-wrap: wrap; gap: 2px 8px; color: var(--text-muted); font-weight: 500; }
+.collab-session.busy.waiting .doing { color: var(--warning); }
 .collab-session.busy .doing > span { white-space: nowrap; }
 .rail-tray {
   flex: none;
@@ -1465,8 +1474,8 @@ function resizeByKey(event: KeyboardEvent) {
   margin-left: auto;
   padding: 0 5px;
   border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  font: 500 10px/16px var(--font-mono);
+  border-radius: var(--radius-xs);
+  font: 500 var(--text-xs)/16px var(--font-mono);
   color: var(--text-muted);
   background: var(--raised);
   animation: hint-in var(--dur-fast) var(--ease);
@@ -1481,7 +1490,7 @@ function resizeByKey(event: KeyboardEvent) {
   border-radius: 50%;
 }
 .activity.running {
-  background: var(--accent);
+  background: var(--success);
   animation: pulse 1.2s ease-in-out infinite;
 }
 .activity.waiting {

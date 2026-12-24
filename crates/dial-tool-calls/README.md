@@ -37,7 +37,8 @@ assert!(calls[0].malformed_arguments);
 
 - `Hider` forwards streamed text but withholds call markup, so a UI never flashes raw syntax.
 - `Healer` separates leaked `<think>` / `<thinking>` reasoning (and Inkling frames) from visible text,
-  without rewriting tags inside tool-call arguments.
+  without rewriting tags inside tool-call arguments. `Healer::with_framing` adds one model's own
+  reasoning markers (`ReasoningFraming`) at the start of a reply.
 - `extract_trailing` reads calls that close a model's reasoning when it wrote no answer.
 
 ## Explicit dialects

@@ -299,7 +299,7 @@ function reviewChanges(path?: string) {
   align-items: center;
   gap: 6px;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }
 .added { color: var(--success); }

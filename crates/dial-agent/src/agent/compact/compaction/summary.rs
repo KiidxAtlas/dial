@@ -10,8 +10,8 @@ use crate::agent::compact::compaction::{
     with_ui,
 };
 use crate::agent::prompts::compaction::{
-    BRANCH_PREAMBLE, BRANCH_PROMPT, FILE_TARGETS_NOTE, HANDOFF_UPDATE, SUMMARY_LENGTH,
-    SYSTEM_PROMPT, TURN_PREFIX_PROMPT, UPDATE_PROMPT,
+    BRANCH_PREAMBLE, BRANCH_PROMPT, FILE_TARGETS_NOTE, HANDOFF_UPDATE, SYSTEM_PROMPT,
+    TURN_PREFIX_PROMPT, UPDATE_PROMPT, summary_length,
 };
 use crate::config::compaction::{CompactionConfig, CompactionMethod};
 use crate::storage::transcript::is_history;
@@ -509,22 +509,29 @@ fn escape_boundaries(text: &str) -> Cow<'_, str> {
     )
 }
 
-fn prompt_text(prompt: Prompt, method: CompactionMethod, focus: &str, updating: bool) -> String {
+fn prompt_text(
+    prompt: Prompt,
+    method: CompactionMethod,
+    focus: &str,
+    room: u64,
+    updating: bool,
+) -> String {
+    let length = summary_length(room);
     let instructions = match prompt {
-        Prompt::TurnPrefix => format!("{SUMMARY_LENGTH}\n\n{TURN_PREFIX_PROMPT}"),
+        Prompt::TurnPrefix => format!("{length}\n\n{TURN_PREFIX_PROMPT}"),
         Prompt::Branch if focus.is_empty() => BRANCH_PROMPT.to_owned(),
         Prompt::Branch => {
             format!("{BRANCH_PROMPT}\n\nAdditional summary focus from the operator:\n{focus}")
         }
-        Prompt::Main if !updating => summary_instructions(method, focus),
+        Prompt::Main if !updating => summary_instructions(method, focus, room),
         Prompt::Main if method == CompactionMethod::Handoff => format!(
             "{}\n\n{HANDOFF_UPDATE}",
-            summary_instructions(method, focus)
+            summary_instructions(method, focus, room)
         ),
-        Prompt::Main if focus.is_empty() => format!("{SUMMARY_LENGTH}\n\n{UPDATE_PROMPT}"),
+        Prompt::Main if focus.is_empty() => format!("{length}\n\n{UPDATE_PROMPT}"),
         Prompt::Main => {
             format!(
-                "{SUMMARY_LENGTH}\n\n{UPDATE_PROMPT}\n\nAdditional summary focus from the operator:\n{focus}"
+                "{length}\n\n{UPDATE_PROMPT}\n\nAdditional summary focus from the operator:\n{focus}"
             )
         }
     };
@@ -790,6 +797,8 @@ pub(super) struct SummaryOptions<'a, 'c> {
     pub(super) context: &'a CompactionContext<'c>,
     pub(super) method: CompactionMethod,
     pub(super) focus: &'a str,
+    /// Tokens the summary may take before it stops saving space; `u64::MAX` when unbounded.
+    pub(super) room: u64,
     pub(super) interrupt: &'a Arc<AtomicBool>,
 }
 
@@ -935,6 +944,13 @@ pub(super) fn summarize_prefix_with_worker(
         let (history, prefix) = source.split_at(at);
         let history = parts(history)?;
         let prefix = parts(prefix)?;
+        // Both parts are committed together, so they share the room.
+        let room = if history.is_empty() {
+            options.room.saturating_sub(previous.map_or(0, text_tokens))
+        } else {
+            options.room / 2
+        };
+        let options = SummaryOptions { room, ..options };
         let fork = if !history.is_empty()
             && !backend.local_inference()
             && method != CompactionMethod::Remote
@@ -1199,6 +1215,7 @@ pub fn summarize_branch(
             context,
             method: CompactionMethod::Soft,
             focus,
+            room: u64::MAX,
             interrupt,
         },
         ui,
@@ -1239,6 +1256,7 @@ fn fold(
         context,
         method,
         focus,
+        room,
         interrupt,
     } = options;
     ensure!(!parts.is_empty(), "nothing to summarize");
@@ -1291,7 +1309,7 @@ fn fold(
         }
         interrupted(interrupt)?;
         let halved = window_budget.min(tokens) / 2;
-        let instructions = prompt_text(prompt, method, focus, carried.is_some());
+        let instructions = prompt_text(prompt, method, focus, room, carried.is_some());
         let request = summary_request(&joined, carried.as_deref(), &instructions, output, context);
         if request_estimate(&request).saturating_add(u64::from(output)) > window {
             ensure!(

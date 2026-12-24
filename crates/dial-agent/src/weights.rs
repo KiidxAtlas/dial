@@ -71,10 +71,12 @@ pub enum Operation {
     Analyze,
     /// Bounded case-specific layer-output interventions with an intact restoration check.
     Investigate,
+    /// KV-prefixed window replay and pivot diagnosis of a captured loop or wandering trace.
+    DiagnoseLoop,
 }
 
 impl Operation {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Map,
         Self::Stats,
         Self::Activations,
@@ -86,6 +88,7 @@ impl Operation {
         Self::Attribute,
         Self::Analyze,
         Self::Investigate,
+        Self::DiagnoseLoop,
     ];
 
     pub fn name(self) -> &'static str {
@@ -101,6 +104,7 @@ impl Operation {
             Self::Attribute => "attribute",
             Self::Analyze => "analyze",
             Self::Investigate => "investigate",
+            Self::DiagnoseLoop => "diagnose_loop",
         }
     }
 
@@ -110,7 +114,7 @@ impl Operation {
             .find(|op| op.name() == name)
             .with_context(|| {
                 format!(
-                    "unknown weights operation {name:?}; expected map, stats, analyze, investigate, activations, trace, generate, direction, edit, try or attribute"
+                    "unknown weights operation {name:?}; expected map, stats, analyze, investigate, diagnose_loop, activations, trace, generate, direction, edit, try or attribute"
                 )
             })
     }
@@ -127,6 +131,7 @@ impl Operation {
                 | Self::Attribute
                 | Self::Analyze
                 | Self::Investigate
+                | Self::DiagnoseLoop
         )
     }
 
@@ -283,6 +288,95 @@ pub fn arguments(op: Operation, input: &Value) -> Result<Value> {
                 (cases * (layers + 2)) as u64 <= budget,
                 "investigate budget must cover every case for baseline, selected layers and restoration"
             );
+        }
+        Operation::DiagnoseLoop => {
+            if let (Some(prompt), Some(generated)) =
+                (field("prompt_tokens"), field("generated_tokens"))
+            {
+                let prompt = prompt
+                    .as_array()
+                    .context("prompt_tokens must be an array of token IDs")?;
+                let generated = generated
+                    .as_array()
+                    .context("generated_tokens must be an array of token IDs")?;
+                ensure!(
+                    !prompt.is_empty()
+                        && generated.len() >= 2
+                        && prompt.iter().all(Value::is_u64)
+                        && generated.iter().all(Value::is_u64),
+                    "prompt_tokens (1+) and generated_tokens (2+) must be non-negative integer arrays"
+                );
+                out["prompt_tokens"] = json!(prompt);
+                out["generated_tokens"] = json!(generated);
+            } else {
+                let messages = field("messages")
+                    .and_then(Value::as_array)
+                    .filter(|list| !list.is_empty())
+                    .context(
+                        "diagnose_loop needs either prompt_tokens+generated_tokens or messages+reply",
+                    )?;
+                let reply = field("reply")
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.trim().is_empty())
+                    .context("diagnose_loop needs a non-empty `reply` string")?;
+                out["messages"] = json!(messages);
+                out["reply"] = json!(reply);
+                if let Some(tools) = field("tools") {
+                    out["tools"] = tools.clone();
+                }
+            }
+            if let Some(window) = field("window") {
+                let window = window
+                    .as_u64()
+                    .filter(|n| (16..=2048).contains(n))
+                    .context("window must be 16–2048")?;
+                out["window"] = json!(window);
+            }
+            if let Some(top) = field("top") {
+                let top = top
+                    .as_u64()
+                    .filter(|n| (1..=MAX_ATTRIBUTION_ROWS as u64).contains(n))
+                    .context("top must be 1–100")?;
+                out["top"] = json!(top);
+            }
+            if let Some(explain) = field("explain") {
+                out["explain"] = json!(explain.as_bool().context("explain must be true or false")?);
+            }
+            if let Some(attribute) = field("attribute") {
+                out["attribute"] = json!(
+                    attribute
+                        .as_bool()
+                        .context("attribute must be true or false")?
+                );
+            }
+            if let Some(pivots) = field("pivots") {
+                let list = pivots
+                    .as_array()
+                    .context("pivots must be an array of regex strings")?;
+                ensure!(
+                    (1..=32).contains(&list.len())
+                        && list
+                            .iter()
+                            .all(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 128)),
+                    "pivots must be 1–32 non-empty regex strings"
+                );
+                out["pivots"] = json!(list);
+            }
+            if let Some(bits) = field("compare_kv_bits") {
+                let bits = bits
+                    .as_u64()
+                    .filter(|n| matches!(n, 2 | 3 | 4 | 6 | 8))
+                    .context("compare_kv_bits must be one of 2, 3, 4, 6, 8")?;
+                out["compare_kv_bits"] = json!(bits);
+            }
+            if field("neutral").is_some() {
+                out["neutral"] = json!(conversations(
+                    field("neutral"),
+                    "neutral",
+                    MAX_NEUTRAL_CASES,
+                    "assistant"
+                )?);
+            }
         }
         Operation::Stats => {
             if let Some(prefix) = field("prefix") {
@@ -459,6 +553,13 @@ pub fn arguments(op: Operation, input: &Value) -> Result<Value> {
             }
             if let Some(explain) = field("explain") {
                 out["explain"] = json!(explain.as_bool().context("explain must be true or false")?);
+            }
+            if let Some(attribute) = field("attribute") {
+                out["attribute"] = json!(
+                    attribute
+                        .as_bool()
+                        .context("attribute must be true or false")?
+                );
             }
             if let Some(top) = field("top") {
                 let top = top
@@ -1159,6 +1260,88 @@ pub fn render(value: &Value) -> String {
                 out.push(limits.into());
             }
             out.push("Use --json for case fingerprints, baseline losses and measured per-case effects; `weights history` retains this run.".into());
+        }
+        "diagnose_loop" => {
+            out.push(format!(
+                "{} total tokens ({} prompt + {} generated) · window {} (from {}) · frozen KV cache: {}",
+                value["total_tokens"],
+                value["prompt_tokens"],
+                value["generated_tokens"],
+                value["window_tokens"],
+                value["window_start"],
+                value["used_frozen_kv_cache"]
+            ));
+            out.push(format!(
+                "Target: {} · {} hesitation pivots · {} verbatim repeats · escape token: {}",
+                value["target_kind"].as_str().unwrap_or("?"),
+                value["hesitation_pivots_found"],
+                value["verbatim_repeats_found"],
+                value["escape_token"].as_str().unwrap_or("none")
+            ));
+            if !value["peak_commit_layer"].is_null() || !value["flip_layer"].is_null() {
+                out.push(format!(
+                    "Logit lens: peak commit layer {} → backtracking flip layer {}",
+                    value["peak_commit_layer"], value["flip_layer"]
+                ));
+            }
+            if let Some(pivots) = value["pivots"].as_array()
+                && !pivots.is_empty()
+            {
+                out.push("Pivots (chosen vs escape token):".into());
+                for p in pivots.iter().take(8) {
+                    out.push(format!(
+                        "  #{} pos {} {:?} · P(chosen)={} · P(escape)={} (rank {}) · margin={}",
+                        p["pivot"],
+                        p["position"],
+                        p["phrase"]
+                            .as_str()
+                            .or_else(|| p["text"].as_str())
+                            .unwrap_or("?"),
+                        p["prob"],
+                        p["escape_prob"],
+                        p["escape_rank"],
+                        p["margin"]
+                    ));
+                }
+            }
+            let attr = &value["attribution"];
+            if attr["skipped"].as_bool() == Some(true) {
+                out.push("Attribution: skipped (--no-attribute)".into());
+            }
+            for (label, key, field) in [
+                ("Top heads pushing backtrack over escape:", "heads", "head"),
+                (
+                    "Top neurons pushing backtrack over escape:",
+                    "neurons",
+                    "neuron",
+                ),
+                (
+                    "Top experts pushing backtrack over escape:",
+                    "experts",
+                    "expert",
+                ),
+            ] {
+                if let Some(items) = attr[key].as_array()
+                    && !items.is_empty()
+                {
+                    out.push(label.into());
+                    for item in items.iter().take(6) {
+                        out.push(format!(
+                            "  layer {} {field} {} · margin_push={}",
+                            item["layer"], item[field], item["margin_push"]
+                        ));
+                    }
+                }
+            }
+            if let Some(ab) = value["kv_ab"].as_object() {
+                out.push("KV precision A/B replay:".into());
+                for (name, res) in ab {
+                    out.push(format!(
+                        "  {name}: {} tokens · closed_thinking={} · hesitation_pivots={}",
+                        res["tokens"], res["closed_thinking"], res["hesitation_pivots"]
+                    ));
+                }
+            }
         }
         "stats" => {
             out.push("Weight norm per layer:".into());

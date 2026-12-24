@@ -98,7 +98,7 @@ const showMetrics = ref(false);
 .glyph {
   display: flex;
   flex: none;
-  color: var(--accent);
+  color: var(--success);
 }
 .show-metrics {
   display: grid;

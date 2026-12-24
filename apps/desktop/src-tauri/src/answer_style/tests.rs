@@ -29,6 +29,19 @@ fn guidance_follows_the_switches() {
 }
 
 #[test]
+fn local_models_get_a_short_guide_that_follows_the_diagram_switch() {
+    let style = AnswerStyle::default();
+    let local = style.local_guidance().unwrap();
+    assert!(local.contains("mermaid") && !local.contains("dial-app"));
+    assert!(local.len() * 10 < style.guidance().unwrap().len());
+    let off = AnswerStyle {
+        cards: true,
+        diagrams: false,
+    };
+    assert_eq!(off.local_guidance(), None);
+}
+
+#[test]
 fn explore_cards_must_explain_every_node() {
     let cards = AnswerStyle {
         cards: true,
@@ -119,8 +132,10 @@ fn only_engines_that_know_the_flag_get_it() {
     );
     let old = engine("old", "exit 2");
     let support = Support::default();
-    assert!(support.accepts(&new));
-    assert!(!support.accepts(&old));
-    assert!(!support.accepts(&dir.join("missing")));
+    assert!(support.accepts(&new, FLAG));
+    assert!(!support.accepts(&old, FLAG));
+    // An engine that knows only the first flag still starts, without the second.
+    assert!(!support.accepts(&new, LOCAL_FLAG));
+    assert!(!support.accepts(&dir.join("missing"), FLAG));
     let _ = std::fs::remove_dir_all(dir);
 }

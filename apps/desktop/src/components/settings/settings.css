@@ -157,7 +157,7 @@
   padding: 0 var(--space-xs-sm);
   border: 1px solid var(--border-strong);
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   line-height: 16px;
   color: var(--text-faint);
   white-space: nowrap;
@@ -293,7 +293,7 @@
 .s-seg button {
   height: 26px;
   padding: 0 11px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   color: var(--text-muted);
   white-space: nowrap;
@@ -305,7 +305,7 @@
 .s-seg button.on {
   background: var(--raised);
   color: var(--text);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 14%), 0 0 0 1px var(--border);
+  box-shadow: var(--shadow-lift);
 }
 
 .s-link {

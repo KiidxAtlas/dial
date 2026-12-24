@@ -74,7 +74,7 @@ pub(super) fn run(
     if let Some(result) = run_settings(shell, app, Some(&mut *agent), name, args) {
         return Some(result);
     }
-    if let Some(result) = extensions::run(shell, app, agent, name) {
+    if let Some(result) = extensions::run(shell, app, agent, name, args) {
         return Some(result);
     }
     if let Some(result) = commit::run(shell, app, agent, name, args) {

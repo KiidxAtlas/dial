@@ -124,6 +124,43 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &WeightsCommand) -> Result
             }
             (Operation::Investigate, input, None, *json)
         }
+        WeightsCommand::DiagnoseLoop {
+            loop_file,
+            window,
+            top,
+            compare_kv_bits,
+            neutral,
+            no_attribute,
+            json,
+        } => {
+            let captured = read(loop_file)?;
+            let mut input = json!({"window": window, "top": top});
+            if captured.get("prompt_tokens").is_some() && captured.get("generated_tokens").is_some()
+            {
+                input["prompt_tokens"] = captured["prompt_tokens"].clone();
+                input["generated_tokens"] = captured["generated_tokens"].clone();
+            } else {
+                let messages = captured["request"]["messages"]
+                    .as_array()
+                    .or_else(|| captured["messages"].as_array())
+                    .context("loop file must contain prompt_tokens+generated_tokens or request.messages+reply")?;
+                input["messages"] = json!(messages);
+                input["reply"] = captured["reply"].clone();
+                if let Some(tools) = captured["request"].get("tools").filter(|v| !v.is_null()) {
+                    input["tools"] = tools.clone();
+                }
+            }
+            if let Some(bits) = compare_kv_bits {
+                input["compare_kv_bits"] = json!(bits);
+            }
+            if let Some(path) = neutral {
+                input["neutral"] = read(path)?;
+            }
+            if *no_attribute {
+                input["attribute"] = json!(false);
+            }
+            (Operation::DiagnoseLoop, input, None, *json)
+        }
         WeightsCommand::Improve { .. } => {
             anyhow::bail!("`weights improve` starts a session and is handled before this point")
         }

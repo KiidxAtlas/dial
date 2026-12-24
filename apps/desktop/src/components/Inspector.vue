@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, h, nextTick, reactive, ref, watch } from "vue";
 import type { Change, OpenSnapshot, ToolEntry } from "../types";
 import { entryKey, openMenu, runItemKey, toggle, ui, type DockPanel, type InspectorTab } from "../ui";
-import { activeReview, addToPrompt, inspectorLimit, inspectorWidth, mention, MIN_WIDTH, projectPref, setInspectorWidth, setProjectPref, showDiff, showPanel, workspace } from "../workspace";
+import { activeReview, addToPrompt, inspectorLimit, inspectorWidth, mention, MIN_WIDTH, projectPref, restoredDiff, setInspectorWidth, setProjectPref, showDiff, showPanel, workspace } from "../workspace";
 import { boardPrefs } from "../panelPreferences";
 import { changeRows, gitLabel, inNestedRepo, otherNestedChanges, stagedCount, stageState, type GitFileStatus } from "../workspaceGit";
 import { workspaceGitApi, type CommitReview, type GitBranchInfo, type GitStashEntry } from "../workspaceGitApi";
@@ -465,7 +465,7 @@ const expanded = computed(() => shown("changes") && !!ui.diffPath && ui.diffExpa
 watch(
   () => ui.diffPath,
   (path, before) => {
-    if (path && !before) ui.diffExpanded = projectPref<boolean>("diffExpanded", props.snap.workspace.root) === true;
+    if (path && !before && !restoredDiff.value) ui.diffExpanded = projectPref<boolean>("diffExpanded", props.snap.workspace.root) === true;
   },
   { immediate: true },
 );
@@ -1140,7 +1140,7 @@ function resizeByKey(event: KeyboardEvent) {
   font-family: var(--font-mono);
   font-size: 0.86em;
   padding: 0.1em 0.36em;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   background: var(--active);
   color: var(--code-inline);
 }

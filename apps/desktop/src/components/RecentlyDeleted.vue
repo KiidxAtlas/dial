@@ -38,7 +38,7 @@ summary { display: flex; align-items: center; gap: var(--space-xs-sm); min-width
 summary::-webkit-details-marker { display: none; }
 .chevron { flex: none; color: var(--text-faint); transition: transform var(--dur-base) var(--ease); }
 .trash[open] .chevron { transform: rotate(90deg); }
-.count { flex: none; margin-left: auto; border-radius: 8px; padding: 0 var(--space-xs-sm); background: var(--surface); font-variant-numeric: tabular-nums; }
+.count { flex: none; margin-left: auto; border-radius: var(--radius-sm); padding: 0 var(--space-xs-sm); background: var(--surface); font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { .chevron { transition: none; } }
 p, small { color: var(--text-muted); }
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
@@ -48,7 +48,7 @@ small { margin-left: auto; }
 .entries { max-height: 14vh; overflow-y: auto; }
 .entries label:hover { background: var(--surface); }
 .actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
-button { padding: 4px 7px; border: 1px solid var(--border); border-radius: 5px; }
+button { padding: 4px 7px; border: 1px solid var(--border); border-radius: var(--radius-xs); }
 .danger { color: var(--danger); }
 button:disabled { opacity: .45; }
 </style>

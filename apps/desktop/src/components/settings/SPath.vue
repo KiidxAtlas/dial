@@ -74,7 +74,7 @@ async function choose() {
   width: 24px;
   height: 24px;
   flex: none;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-faint);
 }
 .clear:hover {

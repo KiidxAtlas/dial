@@ -433,6 +433,29 @@ pub(crate) enum WeightsCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Diagnose why a local MLX model looped or wandered on a captured loop or trace file.
+    DiagnoseLoop {
+        /// Path to a `<state>/loops/*.json` capture or a `dial_server.py` `trace-*.json` file.
+        #[arg(long)]
+        loop_file: PathBuf,
+        /// Tokens in the wandering window to inspect/attribute (prefix is frozen in KV cache).
+        #[arg(long, default_value_t = 512)]
+        window: u64,
+        /// Top attributed heads/neurons/experts to list per kind.
+        #[arg(long, default_value_t = 15)]
+        top: u64,
+        /// Optional KV quantization bits (2, 3, 4, 6, 8) to A/B compare against FP16 KV.
+        #[arg(long)]
+        compare_kv_bits: Option<u8>,
+        /// Optional JSON array of neutral/productive reasoning conversations to subtract.
+        #[arg(long)]
+        neutral: Option<PathBuf>,
+        /// Skip backward pivot-margin attribution (forward-only mode for low-memory runs).
+        #[arg(long)]
+        no_attribute: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Give the model a goal in plain words; it runs the whole weight-editing loop itself.
     Improve {
         /// What to change, e.g. "stop endless repetition in long lists".

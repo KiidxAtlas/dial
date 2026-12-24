@@ -44,6 +44,78 @@ class EngineTests(unittest.TestCase):
         dial_server.install_embedding_remapping(loader)
         self.assertEqual(loader.EMBEDDING_MODEL_REMAPPING["qwen3_vl"], "upstream")
 
+    def test_lm_remapping_adds_qwen4_moe_without_overwriting_upstream(self):
+        utils = SimpleNamespace(MODEL_REMAPPING={"llama": "llama"})
+        dial_server.install_lm_remapping(utils)
+        self.assertEqual(utils.MODEL_REMAPPING["qwen4_moe"], "qwen4_exp")
+        upstream = SimpleNamespace(MODEL_REMAPPING={"qwen4_moe": "qwen4_native"})
+        dial_server.install_lm_remapping(upstream)
+        self.assertEqual(upstream.MODEL_REMAPPING["qwen4_moe"], "qwen4_native")
+
+    def test_stats_endpoints_report_redirects_and_cache_hits_for_lm_and_vlm(self):
+        import io
+        class Handler:
+            def __init__(self, path):
+                self.path = path
+                self.status = None
+                self.headers = {}
+                self.wfile = io.BytesIO()
+            def send_response(self, code): self.status = code
+            def send_header(self, k, v): self.headers[k] = v
+            def end_headers(self): pass
+            def do_GET(self): self.status = 404
+        lm_server = SimpleNamespace(APIHandler=Handler)
+        dial_server.install_stats_endpoint(lm_server)
+        dial_server.SERVER_STATS.record_request(prompt_cache_count=64)
+        h = Handler("/dial/stats")
+        h.do_GET()
+        self.assertEqual(h.status, 200)
+        payload = json.loads(h.wfile.getvalue().decode("utf-8"))
+        self.assertGreaterEqual(payload["requests"], 1)
+        self.assertGreaterEqual(payload["prompt_cache_hits"], 1)
+        self.assertIn("redirects", payload)
+
+        routes = {}
+        vlm_server = SimpleNamespace(app=SimpleNamespace(add_api_route=lambda p, fn, methods=None: routes.setdefault(p, fn)))
+        dial_server.install_vision_stats(vlm_server)
+        self.assertIn("/dial/stats", routes)
+        self.assertEqual(routes["/dial/stats"]()["requests"], payload["requests"])
+
+    def test_vision_thinking_control_wraps_sampler_and_respects_disabled_thinking(self):
+        class FakeTok:
+            eos_token_ids = (2,)
+            def decode(self, ids): return "x" * len(ids)
+        class FakeGen:
+            tokenizer = FakeTok()
+            def _thinking_token_ids(self, args): return (100, 101)
+            def _make_sampler(self, args): return None if args.temperature == 0 else (lambda lp: lp)
+            def generate(self, *args, **kwargs):
+                return SimpleNamespace(prompt_cache_count=12), iter(["ok"])
+        vlm_server = SimpleNamespace(ResponseGenerator=FakeGen)
+        dial_server.install_vision_thinking_control(vlm_server)
+        gen = FakeGen()
+        fake_mx = SimpleNamespace(argmax=lambda lp, axis=-1: lp, full=lambda *a, **kw: 101, uint32="u32")
+        with mock.patch.dict(sys.modules, {"mlx": SimpleNamespace(core=fake_mx), "mlx.core": fake_mx}):
+            wrapped = gen._make_sampler(SimpleNamespace(enable_thinking=True, temperature=0, max_tokens=200))
+            self.assertIsInstance(wrapped, dial_server._ThinkingSampler)
+            disabled = gen._make_sampler(SimpleNamespace(enable_thinking=False, temperature=0, max_tokens=200))
+            self.assertIsNone(disabled)
+        ctx, stream = gen.generate()
+        self.assertEqual(list(stream), ["ok"])
+        self.assertEqual(ctx.prompt_cache_count, 12)
+
+    def test_metal_cache_relief_clears_only_above_threshold(self):
+        cleared = []
+        fake_mx = SimpleNamespace(get_cache_memory=lambda: 600 * 1024 * 1024, clear_cache=lambda: cleared.append(1))
+        with mock.patch.dict(sys.modules, {"mlx": SimpleNamespace(core=fake_mx), "mlx.core": fake_mx}), \
+             mock.patch.dict(os.environ, {"DIAL_METAL_CACHE_RELIEF_MB": "512"}):
+            self.assertTrue(dial_server._maybe_clear_metal_cache())
+            self.assertEqual(len(cleared), 1)
+        with mock.patch.dict(sys.modules, {"mlx": SimpleNamespace(core=fake_mx), "mlx.core": fake_mx}), \
+             mock.patch.dict(os.environ, {"DIAL_METAL_CACHE_RELIEF_MB": "0"}):
+            self.assertFalse(dial_server._maybe_clear_metal_cache())
+            self.assertEqual(len(cleared), 1)
+
 
 class ParentLifetimeTests(unittest.TestCase):
     def test_model_processes_exit_when_their_dial_parent_is_killed(self):

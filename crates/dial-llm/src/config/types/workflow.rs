@@ -122,6 +122,10 @@ pub struct ExperimentalConfig {
     pub streaming_dispatch: bool,
     /// On a local reasoning stall, ask the same model to choose one trace-grounded next action.
     pub local_recovery_advisor: bool,
+    /// Stop a reasoning stream when spaced self-interruption pivots repeat inside a rolling window.
+    pub hesitation_loop_guard: bool,
+    /// Spaced hesitation pivots inside the rolling reasoning window before stopping (3..=30).
+    pub hesitation_loop_pivots: u8,
     /// Present exact native edit calls as a finite one-shot approval batch.
     pub batch_approvals: bool,
     /// Schedule only operations with trusted resource contracts across independent calls.
@@ -158,6 +162,8 @@ impl Default for ExperimentalConfig {
             outcome_gradient_rounds: 0,
             streaming_dispatch: true,
             local_recovery_advisor: true,
+            hesitation_loop_guard: false,
+            hesitation_loop_pivots: 10,
             batch_approvals: false,
             dependency_dispatch: true,
             background_checks: false,

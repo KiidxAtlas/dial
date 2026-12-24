@@ -144,8 +144,11 @@ struct Inner {
     journal: revisions::Journal,
     /// Pre-image shell commands of `current` are compared against, when one was taken.
     shell: Option<shell_snapshot::ShellSnapshot>,
+    /// What this session wrote, as published to the project's other sessions.
+    claims: claims::Claims,
 }
 
+mod claims;
 mod deferred;
 mod review;
 mod revisions;
@@ -268,6 +271,7 @@ impl Checkpoints {
             .last()
             .map_or(1, |t| t + 1)
             .max(recorded_next.unwrap_or(1));
+        let claims = claims::Claims::load(&dir);
         let checkpoints = Self {
             dir,
             root,
@@ -277,6 +281,7 @@ impl Checkpoints {
                 current: None,
                 journal: Default::default(),
                 shell: None,
+                claims,
             }),
             flusher: deferred::Flusher::default(),
         };
@@ -967,7 +972,12 @@ impl Checkpoints {
                 ));
             }
             for (index, entry) in manifest.entries.iter().enumerate().rev() {
-                match self.restore_entry(manifest.turn, index, entry) {
+                let restored = self.restore_entry(manifest.turn, index, entry);
+                if restored.is_ok() {
+                    let path = entry.root.as_ref().unwrap_or(&self.root).join(&entry.rel);
+                    inner.claims.wrote(&path, revisions::state_of(&path).0);
+                }
+                match restored {
                     Ok(true) => report.restored.push(entry.display()),
                     Ok(false) => report.removed.push(entry.display()),
                     Err(e) => {
@@ -980,6 +990,7 @@ impl Checkpoints {
                     }
                 }
             }
+            inner.claims.publish(&self.dir);
             // Only discard a checkpoint whose files all came back; otherwise keep it for a retry.
             // Older checkpoints are never reached past a failed newer one: a retry would replay
             // this manifest's saved content after an older manifest had already been restored.

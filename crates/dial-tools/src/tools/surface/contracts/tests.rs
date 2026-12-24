@@ -1997,7 +1997,12 @@ fn codebase_navigate_action_resumes_pre_navigate_memory_contracts() {
         std::sync::Arc::new(crate::tools::knowledge::codebase::Codebase::open(&layout).unwrap());
     let tool = crate::tools::knowledge::codebase::tool(cache, "session".into());
     let current = tool.schema();
-    let mut pre_guardrails = current.clone();
+    let mut pre_unused = current.clone();
+    pre_unused["function"]["parameters"]["properties"]["action"]["enum"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|value| value != "unused");
+    let mut pre_guardrails = pre_unused.clone();
     for prop in ["guardrail_id", "signature"] {
         pre_guardrails["function"]["parameters"]["properties"]
             .as_object_mut()
@@ -2029,7 +2034,7 @@ fn codebase_navigate_action_resumes_pre_navigate_memory_contracts() {
     assert_eq!(actions.len() + 1, count);
     let mut registry = Registry::new();
     registry.register(tool);
-    for historical in [pre_guardrails, before] {
+    for historical in [pre_unused, pre_guardrails, before] {
         let identity = identities(&[historical], &registry)["codebase_memory"].clone();
         let history = vec![json!({"role":"assistant","dial_tool_contracts":{"call":identity}})];
         assert!(

@@ -215,6 +215,16 @@ pub trait Backend: Send {
         caps: &CaptureCaps,
         selector: Option<&DisplaySelector>,
     ) -> CoreResult<(RgbaImage, FrameGeometry)>;
+    /// The desktop for screen replay, polled every `interval`. `None` means the backend knows
+    /// nothing was drawn since the previous call; others capture each time.
+    fn replay_pixels(
+        &mut self,
+        caps: &CaptureCaps,
+        _interval: std::time::Duration,
+    ) -> CoreResult<Option<RgbaImage>> {
+        self.capture(&Target::Desktop, caps, None)
+            .map(|(pixels, _)| Some(pixels))
+    }
     fn pointer(
         &mut self,
         target: &Target,

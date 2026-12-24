@@ -17,6 +17,141 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.14] - 2026-12-24
+
+- Local models now start with a much shorter system prompt and six simple tools: read, edit, write,
+  search, shell and tools. Everything Dial sends before your first message drops from about 20 KB to
+  about 5.5 KB, not counting your project instructions. Other tools can still be loaded when needed,
+  and hosted models are unchanged. To go back, turn off **Settings → Local model assistance → Short
+  prompt and simple tools** (`assistance.local.simple`). [Agent loop](docs/agent-loop.md)
+- Local models now run without Dial's guards and reminders by default: no loop detection, session
+  review, repeated-call refusals, stall stops, recovery advice or completion reminders. Approvals, edit
+  safety, step/time/cost limits and configured checks still apply, and hosted models are unchanged. A
+  stuck local model now runs until you stop it or a limit is reached. Turn guards back on under
+  **Settings → Local model assistance → Guards and reminders** (`assistance.local.guards`). The effect
+  on task success is unmeasured; `enable-local_guards` in `dial benchmark --ablate-assistance` compares
+  the two. [Agent loop](docs/agent-loop.md)
+- When a local model gets stuck thinking, Dial now lowers thinking for the retry even if you saved a
+  thinking level for that model, and keeps limiting thinking on later retries and later steps. Your
+  saved level is unchanged. [Agent loop](docs/agent-loop.md)
+- Unattended runs no longer send finished work back just because no check was recorded. The model plans
+  how to confirm the result, does it while producing it, and can finish by saying what it compared.
+  Dial still records whether it observed a check, and a failed check still blocks finishing. Turn on
+  **Settings → Verification → Require verification evidence to finish** to require a check.
+- Experimental provider-agnostic hesitation-loop guard (`experimental.hesitation_loop_guard`, off by
+  default, with configurable threshold `experimental.hesitation_loop_pivots`, default `10`, under
+  **Settings → Experimental → Agent loop**) plus empty-answer recovery after loop redirects across
+  all providers (LM Studio, Ollama, llama.cpp, OpenAI-compatible endpoints, MLX, and hosted models).
+  Benchmark `loop_hits` tracks `hesitation` stops alongside other loop kinds.
+- When a model keeps repeating itself, Dial now tells it what it repeated and what is already done, and
+  lowers thinking for the retry on local servers that support it, LM Studio included. Repeating no
+  longer ends the turn: Dial keeps asking until the model moves on, within the turn's step, time and
+  cost limits. Only 26 repeating replies in a row stop it, with an explanation. Each stop is saved
+  privately on this computer; the `loop_probe` example shows where the repetition began and replays
+  the request with one setting changed at a time. The effect on task success is unmeasured.
+- Benchmark reports count loop stops again. `loop_hits` showed 0 because it looked for old notice text.
+- The `replay_scheduling`, `runtime_baseline` and `snapcompact_demo` examples run again.
+- Compaction: when removing old tool output and reasoning saves less than the state Dial must carry
+  forward, Dial now goes on to write a summary. It used to stop with "compaction would not reduce the
+  actual next projected request", most often in short sessions with local models. Summaries of short
+  histories also get a smaller word limit, so they are less likely to come out longer than the original.
+- `make bench` benchmarks the `dial` on your `PATH` without building it. Choose a local or cloud model
+  from a list, or name one with `MODEL=`; a model LM Studio has not loaded is loaded for the run. Each
+  run saves its summary, full reports and a `metrics.csv` with every recorded metric under
+  `benchmarks/results/`. `make bench-suite` reports now include `metrics.csv` too. Results end with one
+  line of totals: passed and failed, time, tokens and requests.
+- Symbol index: Dial now keeps a local index of the project's functions, types and constants and of the
+  code that uses them, updated in the background without model calls. Ranked search shows matching
+  declarations and their users. After a file edit, Dial tells the model which other code uses what
+  changed. `codebase_memory` `impact` also accepts a function or type name. Uses are matched by name,
+  not resolved by a compiler.
+- Possibly dead code: `codebase_memory` `action="unused"` lists declarations that nothing, or only tests,
+  appear to use, with any place the name still appears as text. It makes no model calls and deletes
+  nothing. Limit it to files or folders with `sources`.
+- Testing: after a small change, Dial is told to run the tests for what it changed instead of moving on
+  to every test. If it starts a whole Cargo, pytest or Go run anyway, it is shown the related tests.
+- Screen replay uses much less energy on macOS 14 and later. It keeps one capture stream open instead of
+  taking a new screenshot for every frame, and `replay.fps` is unchanged. In Desktop, only the chat that is
+  recording holds the frames, where each open chat used to keep its own copy. If that chat closes, the
+  history starts again in another one.
+- Sessions: each session now lists only the files it changed itself. With several chats open on one
+  project, the Changes panel, the finished-turn file list and `/review files` also showed the other
+  chats' edits, and `/undo` could revert them. Sessions of one project now record which files they
+  wrote so that others can leave them out. An edit from another program that lands while a command
+  runs is still listed.
+- Outdated saved notes no longer block edits repeatedly. An edit is held at most once per file each turn,
+  and not at all if the file was already read, including batched, line-range and `@fN` reads. A failed
+  notes lookup no longer refuses the edit, edits sent as `input` or `files` are covered too, and the
+  project is scanned only when a saved note cites the file.
+- Shell commands that print several files or ranges (`sed -n`, `cat`, `head`, `tail`, with `echo`
+  separators, `| head` or `| cut -c`) are now shown to the model as native reads, as a single `cat FILE`
+  already was. It can edit those lines without reading them again. The shell result is kept if any file
+  is refused or no longer matches the output, or if the batch does not fit the limit.
+- When the model uses the shell only to look things up (`sed -n`, `cat`, `grep`, `find -name`, also
+  with `| head` or `| cut -c`), the hint after the result now gives the exact `read` and `search` calls
+  that replace the command, grouped to send together. Before, it only named the tools.
+- Local models: `assistance.local.sampling = "model"` (the default) now outranks the global temperature
+  and phase sampling, so a value chosen for a hosted model no longer changes a local one. A temperature
+  in the model's own settings still wins.
+- Local models: thinking from earlier turns stays in the history when the model's template keeps it, and
+  a finished answer gets at most one reminder for missing evidence or optional advice.
+- When a hosted provider rejects a tool's schema, Dial now retries with a simpler copy instead of failing
+  the message: first without the rejected keywords, then with basic types, and last without the one tool
+  the provider names. It tells you what changed and remembers what worked for that model for 30 days.
+  `/tools schema [name]` (and the `schemas` view of `session_panel`) shows the schemas as sent.
+- Local models: an answer no longer starts with a stray word such as Gemma's `thought` when the server
+  drops the model's special tokens. Dial now learns a model's reasoning markers from its own chat
+  template, for its own runtime, LM Studio on the same machine and llama.cpp, without running the model.
+- A model that goes round in circles is now stopped and asked to take the next step. Dial already caught
+  text repeated back to back; it now also catches a reply that quotes the same code block three times, or
+  keeps restating the same few sentences, with different text in between. This works for every model.
+- Local models: Desktop sends a much shorter guide for drawing answers, and Identity tools load only
+  when needed on every model. Clients can do the same with `--append-system-prompt-local`.
+- Model settings: each model can have its own added system instructions, sent after Dial's prompt and
+  your project's instructions. Local models (Dial's runtime, LM Studio and Ollama) also get stop strings.
+  Changes apply on the next request.
+- Grok: requests no longer fail with HTTP 400 "property schema 'false' is not supported" when the
+  `jobs` or `agent` tool is offered. Calls are still checked against the full rules before they run.
+- Background jobs: waits now notice polling loops and jobs that only repeat the same status line as
+  possible stalls. A wait without a time limit checks in after 10 minutes, then less often, and an
+  `until_exit` wait no longer holds back another job's result for more than 30 seconds.
+- Background jobs: when a build or test step is done but the command goes on silently, the job now says so
+  and names what is still running, instead of looking finished.
+- Builds: all Dial sessions on a machine now share a limit on heavy builds, in any project and for most
+  build tools. Extra builds queue, say so and start by themselves. The limit follows CPU cores and memory;
+  set `shell.build_slots` to choose it. Starting a build with under 10 GiB free adds a low-disk note.
+  [Build slots](docs/background-services.md#build-slots-shared-by-all-sessions)
+- `/clear` keeps your setup. The new chat has the same model, reasoning level, extra folders, plan mode
+  and approval mode, and in Desktop the same Identity and sidebar folder. `/clear <prompt>` starts it with
+  that prompt. In the terminal, `/new` does the same, and both show the `/resume` command that returns to the
+  previous session.
+- Desktop: **New chat** uses the current chat's model and reasoning level, even while that chat is working.
+- Desktop: **Undo** after `/clear`, or after deleting the open chat, opens the old chat again. `/clear`
+  during a turn offers **Stop and clear**.
+- Desktop: a chat reopens where you were reading, with the diff you left open. In a new chat, **↑**
+  recalls prompts from the project's other recent chats.
+- Desktop: the model picker has **Use for new chats** and remembers its sort order, and chat folders can
+  have a default model.
+- Desktop: **Regenerate with another model** regenerates the last answer without changing the chat's model.
+  When a turn fails, one click switches to the last model that answered and retries.
+- RPC: `new_session` accepts `keep_from`, `keep_folders`, `plan_mode` and `approval`.
+- Desktop: conversations sit on a soft column over background artwork, and the starters on an empty
+  chat have their own pane. Animated backgrounds keep moving.
+- Desktop: sidebar chats take one line. A green dot means working and an amber dot means it needs you;
+  a second line appears only when there is more to say. An active filter is filled in and has a cross.
+- Desktop: chats you have not named show a short form of the first message, without openings such as
+  "can you". An empty chat is called "New chat" everywhere.
+- Desktop: live tool activity stays on one line, and engine notes set their source apart.
+- Desktop: the model picker lists each model on one line in wide windows, with reasoning beside the
+  current model.
+- Desktop: the smallest interface text is 12px, and amber is kept for the main accent and for things
+  that need you.
+- Local models: Dial no longer sends llama.cpp's DRY repetition sampler, which made models misspell
+  file paths and code they had to copy exactly. A reply stopped for looping is retried without
+  penalties unless `assistance.local.loop_penalty` is on.
+- The agent is told when it keeps rewording a search or read that returns the same answer, and when a
+  repeated command differs only in how long it took.
+
 ## [0.4.13] - 2026-12-23
 
 - Desktop: the latest answer shows its speed and the output tokens for the whole request again,
@@ -4128,7 +4263,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.13...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.14...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -4198,3 +4333,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.11]: https://github.com/KiidxAtlas/dial/tree/v0.4.11
 [0.4.12]: https://github.com/KiidxAtlas/dial/tree/v0.4.12
 [0.4.13]: https://github.com/KiidxAtlas/dial/tree/v0.4.13
+[0.4.14]: https://github.com/KiidxAtlas/dial/tree/v0.4.14

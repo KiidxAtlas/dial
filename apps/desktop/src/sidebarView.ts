@@ -31,11 +31,20 @@ export function historyPage<T extends { sessions: Session[]; folder?: unknown }>
   return { visible, remaining };
 }
 
+/** How a request opens before it says what it wants. A name someone chose would not start this way. */
+const OPENER = /^(?:(?:hey|hi|ok|okay|so),? )?(?:(?:can|could|would|will) you (?:please )?|please |i(?:['’]d| would)? (?:want|need|like) you to |help me (?:to )?)(?:really |just )?/i;
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** A chat's visible name: one wording for a chat without a title, wherever it is shown. */
+export function chatName(title: string, empty = false): string {
+  if (!title || title === 'Untitled session') return empty ? 'New chat' : 'Untitled chat';
+  return sidebarTitle(title);
+}
+
 /** Only shorten the visible label. Search, rename and assistive text use the original. */
 export function sidebarTitle(title: string): string {
   title = title.trim().replace(/\s+/g, ' ');
-  if (title.length <= 36) return title;
-  const link = title.match(/^https?:\/\/\S+/i)?.[0];
+  const link = title.length > 36 && title.match(/^https?:\/\/\S+/i)?.[0];
   if (link) {
     try {
       const url = new URL(link);
@@ -51,11 +60,14 @@ export function sidebarTitle(title: string): string {
       return title;
     }
   }
-  // Native summaries clip the first message mid-word. Prefer a whole-word excerpt.
+  const request = title.replace(OPENER, '');
+  const name = request === title ? title : sentence(request);
+  // Native summaries clip the first message mid-word. Prefer its first clause, then whole words.
   if (title.endsWith('…') && [80, 81].includes(Array.from(title).length)) {
-    const excerpt = title.replace(/^(?:can|could|would) you (?:please )?|^please /i, '');
-    const end = excerpt.lastIndexOf(' ', 52);
-    if (end >= 32) return `${excerpt.slice(0, end)}…`;
+    const clause = /^(.{12,48}?)(?:[.!?;,:]\s|\s[—–-]\s)/.exec(name)?.[1];
+    if (clause) return sentence(clause);
+    const end = name.lastIndexOf(' ', 52);
+    if (end >= 32) return `${sentence(name.slice(0, end))}…`;
   }
-  return title;
+  return name;
 }

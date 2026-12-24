@@ -357,6 +357,8 @@ fn adaptive_settings_follow_real_reads_edits_checks_and_review_handoff() {
     e.config.harness.max_tokens = 8192;
     e.config.verification.enabled = false;
     e.config.adaptive.sampling = true;
+    // Local models keep their own sampling by default; phase sampling applies to Dial's.
+    e.config.assistance.local.sampling = dial::config::types::LocalSamplingSource::Harness;
     e.config.adaptive.output_limits = true;
     let profile = dial::llm::profiles::ModelProfile {
         provider: e.config.selection().provider,

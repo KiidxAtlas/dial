@@ -130,7 +130,7 @@ function add() {
   width: 22px;
   height: 22px;
   margin-left: auto;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   color: var(--text-faint);
   opacity: 0;
 }

@@ -650,9 +650,9 @@ fn a_large_calibration_gap_on_history_does_not_block_compaction() {
             .complete(raw, raw, Some(raw * 13 / 10), anchor);
         let snapshot = agent.compaction_snapshot(None).unwrap();
         assert!(
-            snapshot.retained_overhead_tokens < u64::from(window) / 4,
+            snapshot.overhead.total() < u64::from(window) / 4,
             "only the surviving share of the gap is reserved: {}",
-            snapshot.retained_overhead_tokens
+            snapshot.overhead.total()
         );
         let options = CompactionOptions {
             method: Some(CompactionMethod::Soft),
@@ -686,5 +686,149 @@ fn a_large_calibration_gap_on_history_does_not_block_compaction() {
         agent.backend = Some(backend);
         outcome.unwrap_or_else(|error| panic!("the commit check must pass: {error:#}"));
         assert!(agent.session.model_history().len() < 121);
+    });
+}
+
+/// Prepare with the default method order and a scripted summary model, then commit.
+/// Returns the outcome and how many summaries were requested.
+fn compact_by_default_order(
+    agent: &mut crate::agent::Agent<'_>,
+    summary: &str,
+) -> (anyhow::Result<CompactionOutcome>, usize) {
+    compact_with_model(agent, &mut |_| summary.to_owned())
+}
+
+/// As `compact_by_default_order`, with a model that answers each summary prompt.
+fn compact_with_model(
+    agent: &mut crate::agent::Agent<'_>,
+    model: &mut dyn FnMut(&str) -> String,
+) -> (anyhow::Result<CompactionOutcome>, usize) {
+    let snapshot = agent.compaction_snapshot(None).unwrap();
+    assert_eq!(snapshot.policy.method_order[0], CompactionMethod::Shake);
+    let options = CompactionOptions {
+        keep_recent_tokens: Some(0),
+        ..Default::default()
+    };
+    let mut backend = agent.backend.take().unwrap();
+    let mut summaries = 0;
+    let prepared = crate::agent::compact::compaction::compact_history(
+        &mut backend,
+        crate::agent::compact::compaction::HistoryCompaction {
+            request: &snapshot.source,
+            policy: &snapshot.policy,
+            context: snapshot.context(),
+            options: &options,
+        },
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        &mut crate::agent::NullUi,
+        &mut |_, request, _| {
+            summaries += 1;
+            let prompt = request.messages.last().unwrap()["content"].as_str();
+            Ok(model(prompt.unwrap()))
+        },
+        None,
+    );
+    let outcome = prepared.and_then(|prepared| {
+        agent.commit_compaction(
+            &mut crate::agent::NullUi,
+            &snapshot,
+            prepared,
+            &options,
+            None,
+            Some(&mut backend),
+        )
+    });
+    agent.backend = Some(backend);
+    (outcome, summaries)
+}
+
+fn push_archival_session(agent: &mut crate::agent::Agent<'_>, reasoning: &str) {
+    for message in [
+        json!({"role":"user","content":"Archival log entry: replicated to cold storage. ".repeat(160)}),
+        json!({"role":"user","content":"Explain why the log is not the goal."}),
+        json!({"role":"assistant","content":"","reasoning_content":reasoning,
+            "tool_calls":[{"id":"r1","type":"function","function":{"name":"read","arguments":"{}"}}]}),
+        json!({"role":"tool","tool_call_id":"r1","content":"no such file"}),
+        json!({"role":"assistant","content":"The log is a record, not an instruction."}),
+    ] {
+        agent.push(message).unwrap();
+    }
+}
+
+/// Shake strips a little stale reasoning, but the commit adds an exact carry that costs more.
+/// The default order must move on to a summary instead of stopping at that refusal.
+#[test]
+fn a_shake_smaller_than_the_commit_carry_falls_through_to_a_summary() {
+    with_agent("", |agent| {
+        push_archival_session(agent, &"Consider the log. ".repeat(12));
+        let (outcome, summaries) =
+            compact_by_default_order(agent, "The goal is ORCHID-739; the log is archival.");
+        let outcome = outcome.unwrap_or_else(|error| panic!("must make room: {error:#}"));
+        // The cut lands inside a turn, whose prefix may get its own summary.
+        assert!(summaries > 0);
+        assert_eq!(outcome.method, Some(CompactionMethod::Soft));
+        assert!(outcome.tokens_after < outcome.tokens_before, "{outcome:?}");
+    });
+}
+
+/// The near miss: a Shake that still saves space after the carry commits without a model call.
+#[test]
+fn a_shake_larger_than_the_commit_carry_needs_no_summary() {
+    with_agent("", |agent| {
+        push_archival_session(agent, &"Consider the log. ".repeat(400));
+        let (outcome, summaries) = compact_by_default_order(agent, "unused");
+        let outcome = outcome.unwrap_or_else(|error| panic!("must make room: {error:#}"));
+        assert_eq!(summaries, 0);
+        assert_eq!(outcome.method, Some(CompactionMethod::Shake));
+        assert!(outcome.tokens_after < outcome.tokens_before, "{outcome:?}");
+    });
+}
+
+/// A repeated compaction replaces the earlier file carry, so its old copy is not counted twice.
+#[test]
+fn a_repeated_shake_does_not_count_the_file_carry_it_replaces() {
+    with_agent("", |agent| {
+        let source = "fn edited() {}\n".repeat(300);
+        std::fs::write(agent.workspace.root().join("a.rs"), &source).unwrap();
+        for message in [
+            json!({"role":"user","content":"survey the code"}),
+            json!({"role":"user","dial_compaction_files":true,"content":source}),
+            json!({"role":"user","content":"edit a.rs"}),
+            json!({"role":"assistant","content":"","reasoning_content":"Consider the edit. ".repeat(150),
+                "tool_calls":[{"id":"w1","type":"function","function":{"name":"write","arguments":"{\"path\":\"a.rs\",\"content\":\"\"}"}}]}),
+            json!({"role":"tool","tool_call_id":"w1","content":"wrote a.rs"}),
+            json!({"role":"assistant","content":"done"}),
+        ] {
+            agent.push(message).unwrap();
+        }
+        let (outcome, summaries) = compact_by_default_order(agent, "unused");
+        let outcome = outcome.unwrap_or_else(|error| panic!("must make room: {error:#}"));
+        assert_eq!(summaries, 0);
+        assert_eq!(outcome.method, Some(CompactionMethod::Shake));
+        let history = agent.session.model_history();
+        let carried = history
+            .iter()
+            .filter(|m| m["dial_compaction_files"] == true);
+        assert_eq!(carried.count(), 1);
+    });
+}
+
+/// A model that uses its whole word allowance must still save space when the history is short,
+/// including when a split turn gets two summaries.
+#[test]
+fn a_summary_that_fills_its_word_target_still_shrinks_a_short_history() {
+    with_agent("", |agent| {
+        push_archival_session(agent, "Consider the log.");
+        let mut targets = Vec::new();
+        let (outcome, _) = compact_with_model(agent, &mut |prompt| {
+            let (before, _) = prompt.rsplit_once(" words").expect("a word target");
+            let words: usize = before.rsplit(' ').next().unwrap().parse().unwrap();
+            targets.push(words);
+            "summary ".repeat(words)
+        });
+        let outcome = outcome.unwrap_or_else(|error| panic!("{targets:?}: {error:#}"));
+        assert_eq!(outcome.method, Some(CompactionMethod::Soft), "{targets:?}");
+        assert!(outcome.tokens_after < outcome.tokens_before, "{outcome:?}");
+        assert!(targets.iter().all(|words| *words < 600), "{targets:?}");
     });
 }

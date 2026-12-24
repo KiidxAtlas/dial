@@ -198,7 +198,7 @@ watch(() => props.id, () => (expandedDocId.value = null));
 .item-card.disabled { opacity: 0.62; }
 .topic-pill {
   flex: none;
-  font: 11px / 1.3 var(--font-label);
+  font: var(--text-xs) / 1.3 var(--font-label);
   padding: 1px 8px;
   border-radius: 999px;
   color: var(--text);

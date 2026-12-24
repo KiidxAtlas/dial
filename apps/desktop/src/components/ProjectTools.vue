@@ -1430,5 +1430,5 @@ onBeforeUnmount(() => {
 .dot { flex: none; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); }
 .dot.on { background: var(--success); }
 .dot.warn { background: var(--warning); }
-.log { max-height: 220px; overflow: auto; margin: 0; padding: var(--space-sm) var(--space-sm-md); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); font-family: var(--font-mono); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.log { max-height: 220px; overflow: auto; margin: 0; padding: var(--space-sm) var(--space-sm-md); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); font-family: var(--font-mono); font-size: var(--text-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

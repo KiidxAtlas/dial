@@ -212,8 +212,8 @@ pub enum Command {
         offset: u64,
         after: RequestId,
     },
-    /// Start a fresh session.
-    NewSession,
+    /// Start a fresh session with what it keeps from an earlier one.
+    NewSession(NewSessionSetup),
     /// Switch to a persisted session.
     Resume(String),
     /// Read a saved session's conversation without opening it (`session_messages`).
@@ -427,18 +427,45 @@ pub fn managed_local_provider(provider: &str) -> bool {
     provider == "mlx"
 }
 
-pub fn supports_local_preparation(ready: &Ready) -> bool {
-    ready.raw["features"]["prepare_local_model"].as_bool() == Some(true)
+/// What a new session keeps from an earlier one (`new_session` params). The default asks for
+/// nothing, which every engine understands.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct NewSessionSetup {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_from: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_folders: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub plan_mode: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<String>,
+}
+
+/// Optional request fields this running engine accepts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OptionalFields {
+    pub prepare_local_model: bool,
+    pub new_session_setup: bool,
+}
+
+impl OptionalFields {
+    pub fn of(ready: &Ready) -> Self {
+        let supported = |name: &str| ready.raw["features"][name].as_bool() == Some(true);
+        Self {
+            prepare_local_model: supported("prepare_local_model"),
+            new_session_setup: supported("new_session_setup"),
+        }
+    }
 }
 
 impl Command {
     /// Optional request fields must be negotiated with this running engine, not its version.
-    pub fn negotiated_request(
-        &self,
-        prepare_local_model_supported: bool,
-    ) -> (Purpose, &'static str, Value) {
+    pub fn negotiated_request(&self, supported: OptionalFields) -> (Purpose, &'static str, Value) {
         let (purpose, method, mut params) = self.request();
-        if prepare_local_model_supported
+        if matches!(self, Self::NewSession(_)) && !supported.new_session_setup {
+            params = json!({});
+        }
+        if supported.prepare_local_model
             && matches!(self, Self::SetModel { provider, .. } if managed_local_provider(provider))
         {
             params["prepare_local_model"] = json!(true);
@@ -541,7 +568,7 @@ impl Command {
                 "list_sessions",
                 json!({ "limit": SESSION_PAGE, "offset": offset, "include_empty": true }),
             ),
-            Self::NewSession => (Purpose::NewSession, "new_session", json!({})),
+            Self::NewSession(setup) => (Purpose::NewSession, "new_session", json!(setup)),
             Self::Resume(id) => (Purpose::Resume, "resume", json!({ "session_id": id })),
             Self::SessionMessages(id) => (
                 Purpose::SessionMessages,
@@ -1471,7 +1498,7 @@ fn run(
         }
     };
     let _ = poll_waker.set(client.waker());
-    let prepare_local_model_supported = supports_local_preparation(client.ready());
+    let supported = OptionalFields::of(client.ready());
     let mut board = watch::Board::new(client.ready().session_id.clone());
     emit(Update::Connected(Box::new(client.ready().clone())));
     let mut replies = HashMap::new();
@@ -1491,8 +1518,7 @@ fn run(
                     let mut board_read = None;
                     let (command, method, params) = match call {
                         Call::Command(command) => {
-                            let (_, method, mut params) =
-                                command.negotiated_request(prepare_local_model_supported);
+                            let (_, method, mut params) = command.negotiated_request(supported);
                             // Only the engine can distinguish an absent journal from an unreadable one.
                             if reply.is_some() && matches!(&*command, Command::DeleteSession(_)) {
                                 params["missing_ok"] = json!(true);
@@ -1564,7 +1590,7 @@ fn run(
                                 roles,
                                 main,
                                 atomic_model_supported,
-                                prepare_local_model_supported,
+                                supported.prepare_local_model,
                             );
                             // Role defaults may have changed even if applying them failed.
                             let _ = send_projection(&mut client, &emit, Command::GetSettings);

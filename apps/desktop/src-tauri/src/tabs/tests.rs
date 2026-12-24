@@ -324,7 +324,7 @@ fn session_creation_blocks_another_transition_until_settled() {
     let mut tab = tab("old", false);
     let id = request_id(2);
     tab.apply(Update::Requested {
-        command: Command::NewSession,
+        command: Command::NewSession(Default::default()),
         id,
     });
     assert!(tab.opening_session());
@@ -337,7 +337,7 @@ fn session_creation_blocks_another_transition_until_settled() {
     assert!(!tab.transitioning());
     for end in [
         Update::RequestFailed {
-            command: Command::NewSession,
+            command: Command::NewSession(Default::default()),
             error: "not sent".into(),
         },
         Update::Message(Message::Disconnected {
@@ -347,7 +347,7 @@ fn session_creation_blocks_another_transition_until_settled() {
         let (reply, receipt) = mpsc::channel();
         tab.new_session_reply = Some(reply);
         tab.apply(Update::Requested {
-            command: Command::NewSession,
+            command: Command::NewSession(Default::default()),
             id,
         });
         tab.apply(end);
@@ -1192,10 +1192,17 @@ fn normal_new_chat_retries_actor_busy_once_without_losing_its_receipt() {
         let id = request_id(2);
         let (reply, receipt) = mpsc::channel();
         let starts = std::cell::Cell::new(0);
+        // The new worker stays connecting, so its queue accepts the new session's setup.
+        let (_worker_guard, worker_stopped) = mpsc::channel::<()>();
+        let worker_stopped = std::sync::Arc::new(std::sync::Mutex::new(worker_stopped));
         let spawn = || {
             starts.set(starts.get() + 1);
+            let stopped = worker_stopped.clone();
             Some(Engine::spawn_checked(
-                || Err("test worker does not launch a child".into()),
+                move || {
+                    let _ = stopped.lock().unwrap().recv();
+                    Err("test worker does not launch a child".into())
+                },
                 Arc::new(|| {}),
                 None,
                 false,
@@ -1203,6 +1210,11 @@ fn normal_new_chat_retries_actor_busy_once_without_losing_its_receipt() {
         };
         tabs.start_new_session(
             only_if_idle,
+            crate::engine::NewSessionSetup {
+                keep_from: Some("source".into()),
+                approval: Some("auto".into()),
+                ..Default::default()
+            },
             &spawn,
             "unavailable",
             confirm.then_some(reply),
@@ -1211,7 +1223,7 @@ fn normal_new_chat_retries_actor_busy_once_without_losing_its_receipt() {
         drop(stop_guard);
         assert_eq!(starts.get(), 0);
         tabs.active_mut().apply(Update::Requested {
-            command: Command::NewSession,
+            command: Command::NewSession(Default::default()),
             id,
         });
         tabs.active_mut().apply(Update::Message(Message::Response {
@@ -1231,7 +1243,25 @@ fn normal_new_chat_retries_actor_busy_once_without_losing_its_receipt() {
             if confirm {
                 assert_eq!(receipt.try_recv(), Err(mpsc::TryRecvError::Empty));
             }
-            tabs.active_mut().apply(ready("fresh"));
+            tabs.active_mut().apply(ready("deferred"));
+            tabs.active_mut().apply(Update::Requested {
+                command: Command::NewSession(Default::default()),
+                id,
+            });
+            if confirm {
+                // Connecting is not the receipt: the session with the kept setup follows it.
+                assert_eq!(receipt.try_recv(), Err(mpsc::TryRecvError::Empty));
+            }
+            tabs.active_mut()
+                .apply(Update::Message(Message::Event(Event {
+                    kind: "active_session".into(),
+                    body: json!({"session_id": "fresh"}),
+                })));
+            tabs.active_mut().apply(Update::Message(Message::Response {
+                id,
+                method: "new_session".into(),
+                result: Ok(json!({"session_id": "fresh"})),
+            }));
             assert_eq!(tabs.active().session(), Some("fresh"));
             if confirm {
                 assert_eq!(receipt.try_recv(), Ok(Ok("fresh".into())));
@@ -1243,6 +1273,29 @@ fn normal_new_chat_retries_actor_busy_once_without_losing_its_receipt() {
             assert_eq!(receipt.try_recv(), Ok(Err("actor unavailable".into())));
         }
     }
+}
+
+#[test]
+fn a_new_chat_keeps_only_the_setup_its_kind_of_start_asks_for() {
+    let mut source = tab("source", false);
+    source.model.approval = Some("auto".into());
+    let unrelated = source.new_session_setup(false, true);
+    assert_eq!(unrelated.keep_from.as_deref(), Some("source"));
+    assert!(!unrelated.keep_folders && !unrelated.plan_mode);
+    assert_eq!(unrelated.approval, None);
+    let cleared = source.new_session_setup(true, true);
+    assert_eq!(cleared.keep_from.as_deref(), Some("source"));
+    assert!(cleared.keep_folders && cleared.plan_mode);
+    assert_eq!(cleared.approval.as_deref(), Some("auto"));
+
+    // An unused chat has no journal for another worker to read; the rest still applies.
+    let elsewhere = source.setup_for_worker(cleared.clone());
+    assert_eq!(elsewhere.keep_from, None);
+    assert!(!elsewhere.keep_folders && elsewhere.plan_mode);
+    let used = tab("source", true);
+    let kept = used.setup_for_worker(cleared);
+    assert_eq!(kept.keep_from.as_deref(), Some("source"));
+    assert!(kept.keep_folders);
 }
 
 #[test]

@@ -208,12 +208,12 @@ fn each_shell_command_reports_only_the_files_it_changed() {
     cp.begin_turn("shell").unwrap();
     covered(&cp);
 
-    cp.begin_shell_command().unwrap();
+    assert!(cp.begin_shell_command(false).unwrap());
     fx.write("a.txt", "first change");
     fx.write("new.txt", "created");
     assert_eq!(cp.finish_shell_command().unwrap(), ["a.txt", "new.txt"]);
 
-    cp.begin_shell_command().unwrap();
+    assert!(cp.begin_shell_command(false).unwrap());
     fx.write("a.txt", "a second, longer change");
     fs::remove_file(fx.path("b.txt")).unwrap();
     assert_eq!(
@@ -222,7 +222,7 @@ fn each_shell_command_reports_only_the_files_it_changed() {
         "a file changed again is reported again; an untouched earlier change is not"
     );
 
-    cp.begin_shell_command().unwrap();
+    assert!(cp.begin_shell_command(false).unwrap());
     fs::remove_file(fx.path("touched.txt")).unwrap();
     fx.write("touched.txt", "before");
     assert!(
@@ -230,14 +230,211 @@ fn each_shell_command_reports_only_the_files_it_changed() {
         "rewriting identical bytes is not a change"
     );
 
-    // Changed between commands: recorded for undo, but not this command's doing.
+    // Changed between commands: someone else's, so undo leaves it alone.
     fx.write("touched.txt", "edited elsewhere");
-    cp.begin_shell_command().unwrap();
+    assert!(cp.begin_shell_command(false).unwrap());
     assert!(cp.finish_shell_command().unwrap().is_empty());
 
     cp.rollback(1).unwrap();
-    for name in ["a.txt", "b.txt", "touched.txt"] {
+    for name in ["a.txt", "b.txt"] {
         assert_eq!(fx.read(name).as_deref(), Some("before"), "{name}");
     }
+    assert_eq!(fx.read("touched.txt").as_deref(), Some("edited elsewhere"));
     assert_eq!(fx.read("new.txt"), None);
+}
+
+/// Two sessions of one project, as two chats open side by side.
+fn sessions(fx: &Fixture) -> (Checkpoints, Checkpoints) {
+    let mine = fx.open();
+    let theirs = Checkpoints::new(mine.dir.with_file_name("session-2"), fx.root()).unwrap();
+    mine.begin_turn("mine").unwrap();
+    theirs.begin_turn("theirs").unwrap();
+    (mine, theirs)
+}
+
+/// One session's edit tool changing `rel`.
+fn tool_edit(fx: &Fixture, cp: &Checkpoints, rel: &str, text: &str) {
+    cp.before_write(&fx.path(rel)).unwrap();
+    fx.write(rel, text);
+    cp.settle_changes();
+}
+
+#[test]
+fn another_sessions_edits_during_a_command_are_not_this_sessions() {
+    let fx = Fixture::new();
+    for name in [
+        "mine.txt",
+        "theirs.txt",
+        "gone.txt",
+        "unsettled.txt",
+        "both.txt",
+    ] {
+        fx.write(name, "before");
+    }
+    let (mine, theirs) = sessions(&fx);
+    covered(&mine);
+    assert!(mine.begin_shell_command(false).unwrap());
+    fx.write("mine.txt", "my script");
+    tool_edit(&fx, &theirs, "theirs.txt", "their edit");
+    tool_edit(&fx, &theirs, "made.txt", "their file");
+    theirs.before_write(&fx.path("gone.txt")).unwrap();
+    fs::remove_file(fx.path("gone.txt")).unwrap();
+    theirs.settle_changes();
+    // Their file, then changed by my command: mine as it now stands.
+    tool_edit(&fx, &theirs, "both.txt", "their edit");
+    fx.write("both.txt", "my formatter ran after");
+    // Announced and written, but their call has not returned.
+    theirs.before_write(&fx.path("unsettled.txt")).unwrap();
+    fx.write("unsettled.txt", "their edit");
+    assert_eq!(
+        mine.finish_shell_command().unwrap(),
+        ["both.txt", "mine.txt"]
+    );
+    assert_eq!(mine.changed_files(1), ["both.txt", "mine.txt"]);
+
+    mine.rollback(1).unwrap();
+    assert_eq!(fx.read("mine.txt").as_deref(), Some("before"));
+    for name in ["theirs.txt", "unsettled.txt"] {
+        assert_eq!(fx.read(name).as_deref(), Some("their edit"), "{name}");
+    }
+    assert_eq!(fx.read("made.txt").as_deref(), Some("their file"));
+    assert_eq!(fx.read("gone.txt"), None);
+}
+
+#[test]
+fn a_claim_that_changed_nothing_does_not_hide_a_change() {
+    let fx = Fixture::new();
+    fx.write("a.txt", "before");
+    let (mine, theirs) = sessions(&fx);
+    covered(&mine);
+    assert!(mine.begin_shell_command(false).unwrap());
+    fx.write("a.txt", "my script");
+    theirs.before_write(&fx.path("a.txt")).unwrap();
+    theirs.settle_changes();
+    assert_eq!(mine.finish_shell_command().unwrap(), ["a.txt"]);
+}
+
+#[test]
+fn an_earlier_claim_does_not_hide_a_command_that_restores_that_state() {
+    let fx = Fixture::new();
+    fx.write("a.txt", "before");
+    let (mine, theirs) = sessions(&fx);
+    tool_edit(&fx, &theirs, "a.txt", "their edit");
+    fx.write("a.txt", "changed since");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    covered(&mine);
+    assert!(mine.begin_shell_command(false).unwrap());
+    fx.write("a.txt", "their edit");
+    assert_eq!(mine.finish_shell_command().unwrap(), ["a.txt"]);
+}
+
+#[test]
+fn a_change_seen_by_two_overlapping_commands_belongs_to_the_first_to_end() {
+    let fx = Fixture::new();
+    fx.write("a.txt", "before");
+    let (build, script) = sessions(&fx);
+    covered(&build);
+    covered(&script);
+    assert!(build.begin_shell_command(false).unwrap());
+    assert!(script.begin_shell_command(false).unwrap());
+    fx.write("a.txt", "scripted");
+    assert_eq!(script.finish_shell_command().unwrap(), ["a.txt"]);
+    assert!(build.finish_shell_command().unwrap().is_empty());
+    assert!(build.changed_files(1).is_empty());
+}
+
+#[test]
+fn a_command_is_compared_with_what_others_left_before_it() {
+    let fx = Fixture::new();
+    fx.write("a.txt", "before");
+    fx.write("gone.txt", "before");
+    let cp = fx.open();
+    cp.begin_turn("shell").unwrap();
+    covered(&cp);
+    fx.write("a.txt", "an editor saved this");
+    fx.write("new.txt", "an editor made this");
+    fs::remove_file(fx.path("gone.txt")).unwrap();
+
+    assert!(cp.begin_shell_command(false).unwrap());
+    fx.write("a.txt", "my script");
+    fx.write("new.txt", "my script too");
+    fx.write("gone.txt", "my script made it again");
+    assert_eq!(
+        cp.finish_shell_command().unwrap(),
+        ["a.txt", "gone.txt", "new.txt"]
+    );
+    cp.rollback(1).unwrap();
+    assert_eq!(fx.read("a.txt").as_deref(), Some("an editor saved this"));
+    assert_eq!(fx.read("new.txt").as_deref(), Some("an editor made this"));
+    assert_eq!(fx.read("gone.txt"), None);
+}
+
+#[test]
+fn background_work_keeps_its_changes_between_commands_but_not_claimed_ones() {
+    let fx = Fixture::new();
+    fx.write("a.txt", "before");
+    fx.write("theirs.txt", "before");
+    let (mine, theirs) = sessions(&fx);
+    covered(&mine);
+    fx.write("a.txt", "my background job");
+    tool_edit(&fx, &theirs, "theirs.txt", "their edit");
+    assert!(mine.begin_shell_command(true).unwrap());
+    assert!(mine.finish_shell_command().unwrap().is_empty());
+    assert_eq!(mine.changed_files(1), ["a.txt"]);
+    fx.write("late.txt", "my background job");
+    assert_eq!(mine.record_shell_changes().unwrap(), ["late.txt"]);
+}
+
+#[test]
+fn undo_in_one_session_is_not_another_sessions_change() {
+    let fx = Fixture::new();
+    fx.write("a.txt", "before");
+    let (mine, theirs) = sessions(&fx);
+    tool_edit(&fx, &theirs, "a.txt", "their edit");
+    covered(&mine);
+    assert!(mine.begin_shell_command(false).unwrap());
+    theirs.rollback(1).unwrap();
+    assert_eq!(fx.read("a.txt").as_deref(), Some("before"));
+    assert!(mine.finish_shell_command().unwrap().is_empty());
+}
+
+#[test]
+fn turn_paths_are_attributed_by_comparison_or_else_by_claims() {
+    let fx = Fixture::new();
+    fx.write(".gitignore", "*.log\n");
+    for name in ["mine.txt", "editor.txt", "theirs.txt", "gone.txt"] {
+        fx.write(name, "before");
+    }
+    let started = SystemTime::now();
+    let (mine, theirs) = sessions(&fx);
+    covered(&mine);
+    assert!(mine.begin_shell_command(false).unwrap());
+    fx.write("mine.txt", "my script");
+    fx.write("mine.log", "ignored, so not compared");
+    tool_edit(&fx, &theirs, "theirs.txt", "their edit");
+    mine.finish_shell_command().unwrap();
+    fx.write("editor.txt", "saved after my command");
+    fx.write("made.txt", "saved after my command");
+    fs::remove_file(fx.path("gone.txt")).unwrap();
+
+    let paths = [
+        "editor.txt",
+        "gone.txt",
+        "made.txt",
+        "mine.log",
+        "mine.txt",
+        "theirs.txt",
+    ]
+    .map(str::to_owned);
+    let others = |all_compared| {
+        mine.changed_by_others(1, started, all_compared, &paths)
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        others(true),
+        ["editor.txt", "gone.txt", "made.txt", "theirs.txt"]
+    );
+    // A command without a pre-image may have made any of the unclaimed changes.
+    assert_eq!(others(false), ["theirs.txt"]);
 }

@@ -1005,6 +1005,10 @@ pub struct AssistanceOverrides {
     /// Maps to `assistance.local.enabled`: the local-model profile (tiers, edit default, sampling,
     /// reasoning cap, escalation) for locally served models. Absent in older reports.
     pub local_profile: Option<bool>,
+    /// Maps to `assistance.local.guards`. Absent in older reports.
+    pub local_guards: Option<bool>,
+    /// Maps to `assistance.local.simple`. Absent in older reports.
+    pub local_simple: Option<bool>,
     /// Pins `harness.tools` to the bash-only roster (`config::tools::BASH_ONLY`) when `true`, or to the
     /// shipped default roster when `false`. Absent in older reports.
     pub bash_only: Option<bool>,

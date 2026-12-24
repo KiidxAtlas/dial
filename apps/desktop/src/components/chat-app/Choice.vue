@@ -21,7 +21,7 @@ defineProps<{ index: number; label: string; ask?: boolean }>();
 }
 .key {
   flex: none; display: grid; place-items: center;
-  width: 20px; height: 20px; border-radius: 6px;
+  width: 20px; height: 20px; border-radius: var(--radius-sm);
   font: 500 var(--text-xs) / 1 var(--font-mono);
   color: var(--text-muted);
   box-shadow: inset 0 0 0 1px var(--border-strong);

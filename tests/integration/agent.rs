@@ -395,6 +395,11 @@ fn env(url: &str, approval: &str) -> Env {
     // Scripted fixtures deliberately call named tools without discovery. Economy selection
     // gets explicit coverage below; unrelated approval/worker tests keep their original toolbox.
     config.assistance.compact_tools = false;
+    // The scripted server is on loopback, so it counts as a local model. These fixtures exercise
+    // the guarded loop that hosted routes always get.
+    config.assistance.local.guards = true;
+    // These tests cover the full offer; the short local default has its own unit tests.
+    config.assistance.local.simple = false;
     Env {
         _home: home,
         project,
