@@ -19,6 +19,10 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [0.4.14] - 2026-12-24
 
+- `dial update` verifies the active version after a Homebrew or Cargo update and fails when
+  the package manager reported success without installing a newer build, instead of saying the
+  update finished while the old version remains active. With `--version`, it checks for the version
+  you asked for. (#201)
 - Local models now start with a much shorter system prompt and six simple tools: read, edit, write,
   search, shell and tools. Everything Dial sends before your first message drops from about 20 KB to
   about 5.5 KB, not counting your project instructions. Other tools can still be loaded when needed,

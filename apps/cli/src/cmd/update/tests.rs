@@ -62,6 +62,109 @@ fn a_source_build_is_current_only_when_clean_and_built_from_head() {
     assert!(!built_from(head, "", "false"));
 }
 
+#[test]
+fn package_manager_update_rejects_a_noop_when_a_newer_release_exists() {
+    let error = confirm_package_update(
+        Installation::Homebrew,
+        "0.4.10",
+        None,
+        Some("0.4.10"),
+        Some("v0.4.13"),
+        "brew upgrade dial",
+    )
+    .unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("Dial is still 0.4.10"), "{message}");
+    assert!(message.contains("latest release: 0.4.13"), "{message}");
+    assert!(message.contains("brew upgrade dial"), "{message}");
+    assert!(
+        message.contains("may not have this version yet"),
+        "{message}"
+    );
+}
+
+#[test]
+fn package_manager_update_reports_the_installed_version() {
+    let message = confirm_package_update(
+        Installation::Homebrew,
+        "0.4.10",
+        None,
+        Some("0.4.13"),
+        None,
+        "brew upgrade dial",
+    )
+    .unwrap();
+    assert_eq!(message, "Updated Dial to 0.4.13.");
+}
+
+#[test]
+fn package_manager_update_accepts_an_already_current_install() {
+    let message = confirm_package_update(
+        Installation::Homebrew,
+        "0.4.13",
+        None,
+        Some("0.4.13"),
+        Some("v0.4.13"),
+        "brew upgrade dial",
+    )
+    .unwrap();
+    assert!(message.contains("up to date"), "{message}");
+}
+
+#[test]
+fn package_manager_update_refuses_to_claim_success_without_a_version() {
+    let error = confirm_package_update(
+        Installation::Homebrew,
+        "0.4.10",
+        None,
+        None,
+        None,
+        "brew upgrade dial",
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("could not be checked"));
+}
+
+#[test]
+fn package_manager_update_checks_a_requested_version_against_itself() {
+    let confirm = |before, installed| {
+        confirm_package_update(
+            Installation::Cargo,
+            before,
+            Some("v0.4.12"),
+            Some(installed),
+            Some("v0.4.13"),
+            "cargo install",
+        )
+    };
+    // Reinstalling, downgrading and upgrading to an older release all succeed.
+    for before in ["0.4.12", "0.4.13", "0.4.11"] {
+        assert_eq!(
+            confirm(before, "0.4.12").unwrap(),
+            "Dial 0.4.12 is installed."
+        );
+    }
+    // Neither an unchanged nor an unexpected version counts as the requested one.
+    for (before, installed) in [("0.4.13", "0.4.13"), ("0.4.11", "0.4.13")] {
+        let message = format!("{:#}", confirm(before, installed).unwrap_err());
+        assert!(
+            message.contains("Dial is 0.4.13, not the requested 0.4.12"),
+            "{message}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn executable_version_reads_the_version_token() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("dial");
+    fs::write(&path, "#!/bin/sh\necho 'dial 0.4.13 (abc; dirty=false)'\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(executable_version(&path).as_deref(), Some("0.4.13"));
+}
+
 mod activation_fixtures {
     use super::*;
     use std::path::PathBuf;

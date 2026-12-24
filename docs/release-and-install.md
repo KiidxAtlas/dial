@@ -230,8 +230,8 @@ On Unix, the updater saves a digest-verified rollback copy, renames the candidat
 
 Other installations are updated by their owners, which `dial update` runs for you:
 
-- **Homebrew** runs `brew upgrade dial` (`--version` is refused; the formula pins the version).
-- **Cargo** runs `cargo install --locked --git https://github.com/KiidxAtlas/dial dial`, because Dial is not published on crates.io; `--version` adds `--tag v<version>`.
+- **Homebrew** runs `brew upgrade dial` (`--version` is refused; the formula pins the version), then checks the linked binary's `--version`: an unchanged version is an error when GitHub has a newer release, and otherwise it reports Dial is up to date.
+- **Cargo** runs `cargo install --locked --git https://github.com/KiidxAtlas/dial dial`, because Dial is not published on crates.io; `--version` adds `--tag v<version>`. It also checks the installed binary's `--version` after the command finishes; with `--version`, that must be the version you asked for.
 - **Source builds** carry no release verification key. If the checkout the binary was built from still exists, `dial update` refuses when tracked files have uncommitted changes, runs `git pull --ff-only` there (so a diverged branch is never merged), and then runs `make update`, which rebuilds and reinstalls with its usual backups. If the build already matches the checkout's commit and was clean, it stops without rebuilding. `--version` is refused; check out a tag and run `make update` instead. This applies to a source build in `~/.cargo/bin` too, since `make update` refreshes that copy. Without the checkout, `dial update` refuses before downloading anything and points to the signed release installer.
   On Windows a running checkout build cannot safely replace itself. `dial update` leaves the checkout untouched. Close Dial, then run `git pull --ff-only && make update` in the checkout from a POSIX shell with GNU Make and Python 3 (for example Git Bash). The development installer uses `dial.exe` for every managed copy.
 - **Nix** is not changed; update the dial flake input and rebuild.
