@@ -247,10 +247,12 @@ fn run_package_manager(
     let installed =
         package_executable(installation, executable).and_then(|path| executable_version(&path));
     let before = release::CURRENT;
-    let latest = if installed
-        .as_deref()
-        .map(|installed| installed.trim_start_matches('v'))
-        == Some(before.trim_start_matches('v'))
+    // A requested version is checked against itself, so the latest release does not matter.
+    let latest = if tag.is_none()
+        && installed
+            .as_deref()
+            .map(|installed| installed.trim_start_matches('v'))
+            == Some(before.trim_start_matches('v'))
     {
         release::latest_tag(CHECK_TIMEOUT).ok()
     } else {
@@ -261,6 +263,7 @@ fn run_package_manager(
         confirm_package_update(
             installation,
             before,
+            tag.as_deref(),
             installed.as_deref(),
             latest.as_deref(),
             &argv.join(" ")
@@ -302,10 +305,12 @@ fn executable_version(path: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The report after a package-manager update, rejecting a silent no-op as an error.
+/// The report after a package-manager update, rejecting a silent no-op as an error. An explicitly
+/// `requested` version must be the one installed, even when it is older than the latest release.
 fn confirm_package_update(
     installation: Installation,
     before: &str,
+    requested: Option<&str>,
     installed: Option<&str>,
     latest: Option<&str>,
     command: &str,
@@ -318,14 +323,28 @@ fn confirm_package_update(
     };
     let before = before.trim_start_matches('v');
     let installed = installed.trim_start_matches('v');
+    if let Some(requested) = requested {
+        let requested = requested.trim_start_matches('v');
+        ensure!(
+            installed == requested,
+            "{} finished, but Dial is {installed}, not the requested {requested}. Run `{command}` yourself to see why.",
+            installation.name()
+        );
+        return Ok(format!("Dial {installed} is installed."));
+    }
     if installed != before {
         return Ok(format!("Updated Dial to {installed}."));
     }
     match latest {
         Some(latest) if release::is_newer(latest, before) => bail!(
-            "{} finished, but Dial is still {before}; no newer version was installed (latest release: {}). Run `{command}` yourself to see why.",
+            "{} finished, but Dial is still {before}; no newer version was installed (latest release: {}). {}Run `{command}` yourself to see why.",
             installation.name(),
-            latest.trim_start_matches('v')
+            latest.trim_start_matches('v'),
+            if installation == Installation::Homebrew {
+                "The Homebrew formula is updated after each release, so it may not have this version yet; try again later. "
+            } else {
+                ""
+            }
         ),
         Some(latest) => Ok(format!(
             "Dial {before} is up to date (latest release: {}).",
