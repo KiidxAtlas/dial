@@ -17,6 +17,10 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+- `dial update` verifies the active version after a Homebrew or Cargo update and fails when
+  the package manager reported success without installing a newer build, instead of saying the
+  update finished while the old version remains active.
+
 ## [0.4.13] - 2026-12-23
 
 - Desktop: the latest answer shows its speed and the output tokens for the whole request again,

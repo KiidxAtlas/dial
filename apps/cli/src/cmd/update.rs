@@ -7,7 +7,11 @@ use dial::release::{self, Installation, REPOSITORY, SIGNING_KEY, UpdatePlan};
 use dial_core::units::human_bytes;
 use ring::signature;
 use std::process::Command;
-use std::{fs, path::Path, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 #[cfg(windows)]
 mod windows;
@@ -137,7 +141,9 @@ pub fn run(version: Option<&str>) -> Result<()> {
         release::source_checkout().as_deref(),
     ) {
         UpdatePlan::Release => install_release(&executable, version),
-        UpdatePlan::PackageManager(installation) => run_package_manager(installation, version),
+        UpdatePlan::PackageManager(installation) => {
+            run_package_manager(installation, &executable, version)
+        }
         UpdatePlan::Checkout(root) => update_checkout(&root, version),
         UpdatePlan::Manual(how)
             if matches!(installation, Installation::Nix | Installation::Pacman) =>
@@ -222,7 +228,11 @@ fn run_visible(program: &str, args: &[&str], cwd: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-fn run_package_manager(installation: Installation, version: Option<&str>) -> Result<()> {
+fn run_package_manager(
+    installation: Installation,
+    executable: &Path,
+    version: Option<&str>,
+) -> Result<()> {
     let tag = version.map(release::tag).transpose()?;
     ensure!(
         tag.is_none() || installation != Installation::Homebrew,
@@ -234,11 +244,98 @@ fn run_package_manager(installation: Installation, version: Option<&str>) -> Res
     println!("Updating Dial with {}.", installation.name());
     let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
     run_visible(&argv[0], &args, None)?;
+    let installed =
+        package_executable(installation, executable).and_then(|path| executable_version(&path));
+    let before = release::CURRENT;
+    let latest = if installed
+        .as_deref()
+        .map(|installed| installed.trim_start_matches('v'))
+        == Some(before.trim_start_matches('v'))
+    {
+        release::latest_tag(CHECK_TIMEOUT).ok()
+    } else {
+        None
+    };
     println!(
-        "{} finished. Run `dial --version` to check the active version.",
-        installation.name()
+        "{}",
+        confirm_package_update(
+            installation,
+            before,
+            installed.as_deref(),
+            latest.as_deref(),
+            &argv.join(" ")
+        )?
     );
     Ok(())
+}
+
+/// The executable a package manager left active after updating.
+fn package_executable(installation: Installation, executable: &Path) -> Option<PathBuf> {
+    match installation {
+        Installation::Homebrew => {
+            let output = Command::new("brew")
+                .args(["--prefix", "dial"])
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let prefix = String::from_utf8(output.stdout).ok()?;
+            let path = Path::new(prefix.trim()).join("bin").join("dial");
+            path.is_file().then_some(path)
+        }
+        Installation::Cargo => Some(executable.to_owned()),
+        _ => None,
+    }
+}
+
+/// The version printed by `path --version`, when it answers successfully.
+fn executable_version(path: &Path) -> Option<String> {
+    let output = run_version_check(path).ok()?;
+    if !output.success {
+        return None;
+    }
+    output
+        .stdout
+        .lines()
+        .find_map(dial_version_token)
+        .map(str::to_owned)
+}
+
+/// The report after a package-manager update, rejecting a silent no-op as an error.
+fn confirm_package_update(
+    installation: Installation,
+    before: &str,
+    installed: Option<&str>,
+    latest: Option<&str>,
+    command: &str,
+) -> Result<String> {
+    let Some(installed) = installed else {
+        bail!(
+            "{} finished, but the installed Dial version could not be checked; run `dial --version` to confirm the update.",
+            installation.name()
+        );
+    };
+    let before = before.trim_start_matches('v');
+    let installed = installed.trim_start_matches('v');
+    if installed != before {
+        return Ok(format!("Updated Dial to {installed}."));
+    }
+    match latest {
+        Some(latest) if release::is_newer(latest, before) => bail!(
+            "{} finished, but Dial is still {before}; no newer version was installed (latest release: {}). Run `{command}` yourself to see why.",
+            installation.name(),
+            latest.trim_start_matches('v')
+        ),
+        Some(latest) => Ok(format!(
+            "Dial {before} is up to date (latest release: {}).",
+            latest.trim_start_matches('v')
+        )),
+        None => bail!(
+            "{} finished, but Dial is still {before}; could not confirm whether a newer release exists.",
+            installation.name()
+        ),
+    }
 }
 
 /// Whether the build from `revision` (dirty state `dirty`) is already `head`.
