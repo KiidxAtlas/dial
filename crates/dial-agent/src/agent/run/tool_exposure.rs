@@ -1739,7 +1739,8 @@ impl Agent<'_> {
                             EvalLanguage::Both => "py (sync); js: use var, await tool calls and dial I/O",
                         };
                         Some(format!(
-                            "Persistent code ({runtime}). {} Print summaries; failures can leave changes.",
+                            "Persistent code ({runtime}). {} {} Print summaries; failures can leave changes.",
+                            tools::exec::eval::NO_SUBPROCESS_GUIDANCE,
                             tools::exec::eval::DATA_GUIDANCE
                         ))
                     }

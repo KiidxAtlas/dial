@@ -47,6 +47,9 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
   instead of saying the request is too large for the model's context.
 - The short prompt for local models now has one rule for final answers: when you ask for an exact reply,
   the model is told to send only that, with no added summary.
+- Eval's description now says that cells cannot start processes and that programs belong in the shell.
+  It no longer recommends installed utilities, which led models to try `subprocess` and fail.
+  [Eval](docs/execution-and-web.md)
 
 ## [0.4.14] - 2026-12-24
 

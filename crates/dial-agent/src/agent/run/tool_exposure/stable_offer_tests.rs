@@ -69,6 +69,16 @@ fn projected_eval_defaults_language_but_still_requires_code_for_cells() {
                             || prompt.contains("JavaScript not found"),
                         js
                     );
+                    // The compact unattended text replaces the full one; both state the fence.
+                    for unattended in [false, true] {
+                        agent.modes.launch.unattended = unattended;
+                        let tools = agent.schemas(&["eval".into()]).unwrap();
+                        let help = tools[0]["function"]["description"].as_str().unwrap();
+                        assert!(
+                            help.contains(crate::tools::exec::eval::NO_SUBPROCESS_GUIDANCE),
+                            "unattended={unattended}: {help}"
+                        );
+                    }
                 },
             );
         }

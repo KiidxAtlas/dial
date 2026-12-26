@@ -134,7 +134,9 @@ arbitrary input records or every acceptance condition are correct.
 
 ### Reuse cases across cells
 
-Use Eval for calculations and data processing, and Shell for external programs.
+Use Eval for calculations and data processing, and Shell for external programs. Eval cells cannot
+start processes, so `subprocess`, `os.system` and `child_process` fail; Dial tells the model this
+in Eval's description.
 Eval keeps variables between cells of the same language (Python or JavaScript).
 Keep the examples and checker in one cell, then change only the candidate in later cells:
 
