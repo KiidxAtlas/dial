@@ -3,7 +3,7 @@
 // take effect and validates each edit; this only draws them, with a real control for every kind.
 import { computed, nextTick, onMounted, ref, useId } from "vue";
 import type { OpenSnapshot } from "../types";
-import { engineCall, readable } from "../engineTools";
+import { applySettingsChange, engineCall, readable } from "../engineTools";
 import Icon from "./Icon.vue";
 import SChips from "./settings/SChips.vue";
 import SCombo from "./settings/SCombo.vue";
@@ -160,11 +160,12 @@ async function commit(path: string, value: string | null, label: string, where: 
         ? `${label} saved for all projects, but this project keeps its own value.`
         : `${label} saved.`;
     if (!unapplied) return;
-    // A running turn picks the change up when it ends.
-    if (props.snap.turnRunning) {
-      if (saved) status.value += " It applies after the current turn.";
-    } else await engineCall("apply_settings", {}, root);
-    unapplied = false;
+    const outcome = await applySettingsChange(props.snap);
+    if (outcome === "unconfirmed") status.value = `${label} saved, but could not be applied yet.`;
+    else {
+      unapplied = false;
+      if (outcome === "queued" && saved) status.value += " It applies after the current turn.";
+    }
   } catch (e) {
     status.value = saved ? `${label} saved, but could not be applied yet: ${readable(e)}` : readable(e);
   }

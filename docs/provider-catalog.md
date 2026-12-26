@@ -106,7 +106,7 @@ Changes apply between turns through the existing settings reload, without restar
 
 ```toml
 [providers.anthropic]
-base_url = "https://api.anthropic.com"
+base_url = "https://api.anthropic.com/v1"
 auth = "api-key" # or "oauth" for Claude subscription sign-in
 ```
 
@@ -150,6 +150,12 @@ For a custom endpoint with no setup URL, use **Edit configuration / endpoint** t
 Open `/providers`, select **Anthropic**, choose **Sign in with Claude subscription**, and complete
 authorization in your browser. Select **Use sign-in or subscription** to pin that route, or
 **Use API key** to keep the subscription signed in while using API billing.
+
+In Desktop, with an Anthropic model active, open the composer’s model picker, choose **Claude
+Subscription** or **Anthropic API Key** under **Billing**, then **Save**. The label shows whether
+this changes Anthropic for this project or all projects, including role models. **Auto** prefers
+subscription sign-in when available. The selector is for the official endpoint only.
+
 For Claude or ChatGPT, if no browser opens, close the providers panel and use the sign-in
 URL in the terminal notice. The browser must be able to reach Dial's localhost callback. If the
 callback port 54545 is already in use, Dial asks you to paste the redirect URL from the browser's

@@ -19,6 +19,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ### Changed
 
+- Desktop: choose Claude subscription or Anthropic API billing in the model picker without
+  removing either credential. [Providers](docs/provider-catalog.md)
 - Text search for a function, type or constant name now also shows where it is declared and which files
   use it, when the matches listed do not already show that.
 - Subagents that work in the project folder now get the same notes as the main agent about code affected

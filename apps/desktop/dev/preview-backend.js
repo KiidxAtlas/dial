@@ -354,9 +354,9 @@ export async function startPreview() {
     for (const [scope, layer] of [['global', globalSettings], ['project', project]]) {
       for (const [key, value] of layer) {
         if (!key.startsWith('providers.')) continue;
-        const id = key.slice('providers.'.length);
+        const [id, ...fields] = key.slice('providers.'.length).split('.');
         if (!Object.hasOwn(providers, id)) Object.defineProperty(providers, id, { value: {}, enumerable: true });
-        merge(providers[id], value, id, scope);
+        merge(providers[id], fields.reduceRight((child, field) => ({ [field]: child }), value), id, scope);
         Object.defineProperty(memberSources, id, { value: scope, enumerable: true, configurable: true });
       }
     }

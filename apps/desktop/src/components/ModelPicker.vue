@@ -14,6 +14,7 @@ import { lastRequestLabel, selectedRoute, type RequestObservation } from '../set
 import { pickerReadinessLabel } from "../roleInventory";
 import { normalizeArrowKey } from "../macKeys";
 import Icon from "./Icon.vue";
+import AnthropicBilling from "./AnthropicBilling.vue";
 import ModelSettings from "./ModelSettings.vue";
 import ModesMenu from "./ModesMenu.vue";
 import PiperVoiceSetup from "./PiperVoiceSetup.vue";
@@ -433,7 +434,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
         <header class="picker-head">
           <div>
             <h2 :id="titleId">{{ page === 'voice' ? 'Voice' : page === 'modes' ? 'Session modes' : 'Choose a model' }}</h2>
-            <p>{{ role?.label ?? (page === 'voice' ? voiceHint : page === 'modes' ? 'How Dial works in this conversation.' : (widget?.working ?? snap?.turnRunning) ? 'Your choice applies to the next turn.' : widget ? 'For this Companion chat only.' : 'For this conversation only.') }}</p>
+            <p>{{ role?.label ?? (page === 'voice' ? voiceHint : page === 'modes' ? 'How Dial works in this conversation.' : (widget?.working ?? snap?.turnRunning) ? 'Your choice applies to the next turn.' : widget ? 'For this Companion chat only.' : 'Model choice is for this conversation only.') }}</p>
           </div>
           <button class="refresh dismiss" aria-label="Close picker" @click="close()"><Icon name="cross" :size="16" /></button>
         </header>
@@ -464,6 +465,8 @@ watch([query, filter, () => ui.modelPickerSort], () => {
           </div>
           <div v-if="defaultModel">New sessions: {{ defaultModel.route ?? 'Engine default' }}<template v-if="defaultModel.source"> · {{ defaultModel.source }}</template></div>
         </details>
+        <AnthropicBilling v-if="canTune && snap && !snap.historyLoading && current?.provider === 'anthropic'"
+          :key="JSON.stringify([snap.workspace.root, snap.engineId, snap.sessionId])" :snap="snap" />
         <div v-if="levels.length" class="thinking">
           <span class="section-label">Reasoning</span>
           <div class="chips">

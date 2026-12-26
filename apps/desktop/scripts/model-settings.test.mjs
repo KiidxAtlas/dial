@@ -6,6 +6,32 @@ import { browserName, preview } from './transcript-preview.mjs';
 const shots = process.env.DIAL_UI_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
 
+test(`${browserName}: Anthropic billing is explicitly saved and scoped to the official provider`, async t => {
+  const page = await preview(t, { viewport: { width: 380, height: 760 } });
+  await page.evaluate(() => {
+    const p = window.__preview;
+    p.patch({ connection: { state: 'live' }, turnRunning: false,
+      model: { ...p.snap.model, provider: 'anthropic', modelId: 'claude-test', label: 'Claude Test' } });
+  });
+  await page.locator('button.trigger').filter({ hasText: 'Claude Test' }).click();
+  const picker = page.getByRole('dialog', { name: 'Choose a model' });
+  const select = picker.getByLabel('Anthropic billing');
+  assert.equal(await select.inputValue(), 'auto');
+  for (const method of ['oauth', 'api-key']) {
+    await select.selectOption(method);
+    const save = picker.getByRole('button', { name: 'Save', exact: true });
+    await save.focus();
+    if (shots) await page.screenshot({ path: `${shots}/billing-${method}.png` });
+    await save.press('Enter');
+    await picker.getByText('Saved.', { exact: true }).waitFor();
+    assert.equal(await select.inputValue(), method);
+    assert.equal(await page.evaluate(() => window.__preview.snap.settingsPage.settings.find(s => s.key === 'providers').value.anthropic.auth), method);
+  }
+  await page.evaluate(() => window.__preview.patch({ turnRunning: true }));
+  assert.ok(await select.isDisabled());
+  await page.evaluate(() => window.__preview.patch({ model: { ...window.__preview.snap.model, provider: 'openrouter' } }));
+  await select.waitFor({ state: 'detached' });
+});
 async function open(t, provider, viewport) {
   const page = await preview(t, { viewport });
   await page.evaluate(async provider => {
@@ -15,7 +41,7 @@ async function open(t, provider, viewport) {
     const { default: ModelSettings } = await import('/src/components/ModelSettings.vue');
     const host = document.body.appendChild(document.createElement('div'));
     const app = createApp({ render: () => h(ModelSettings, {
-      snap: { workspace: { root: '/preview' }, turnRunning: false }, provider, modelId: 'test-model', label: 'Test model',
+      snap: { ...window.__preview.snap, turnRunning: false }, provider, modelId: 'test-model', label: 'Test model',
     }) });
     // Keep useId() values apart from the page's own app, or the dialog is named by another element.
     app.config.idPrefix = 'model-settings-test';
