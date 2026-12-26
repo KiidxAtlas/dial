@@ -38,6 +38,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
   there. [Transport](docs/llm-transport.md)
 - Model lists load faster when you have GGUF models. Reading a model's header no longer rereads the file
   for every word in its vocabulary.
+- When a local model server runs out of memory, Dial now says so and suggests ways to free memory,
+  instead of saying the request is too large for the model's context.
 
 ## [0.4.14] - 2026-12-24
 

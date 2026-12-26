@@ -898,6 +898,14 @@ fn a_local_out_of_memory_overflow_lowers_the_planning_window() {
             after < before && after >= 8_192,
             "the window must drop below the served size after an out-of-memory prefill"
         );
+        assert!(
+            report.text.contains("ran out of memory")
+                && report.text.contains("Insufficient Memory")
+                && !report.text.contains("too large for its context")
+                && !report.text.contains("larger context window"),
+            "the stop names memory, not the token window: {}",
+            report.text
+        );
     });
 }
 
