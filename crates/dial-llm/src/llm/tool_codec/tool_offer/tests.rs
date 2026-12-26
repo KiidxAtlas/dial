@@ -59,7 +59,7 @@ fn remote_projection_drops_forbidden_properties_but_not_other_booleans() {
         ]}],
         "not":{"properties":{"kept":false}}
     });
-    project_remote_parameters(&mut schema);
+    project_remote_parameters("gpt-5", &mut schema);
     assert_eq!(
         schema,
         json!({"type":"object","additionalProperties":false,
@@ -69,8 +69,8 @@ fn remote_projection_drops_forbidden_properties_but_not_other_booleans() {
                 "list":{"type":"array","items":{"properties":{}}}
             },
             "oneOf":[{"type":"object","properties":{"action":{}},"oneOf":[
-                {"required":["command"],"not":{"required":["call"]}},
-                {"required":["call"],"properties":{}}
+                {"type":"object","required":["command"],"not":{"required":["call"]}},
+                {"type":"object","required":["call"],"properties":{}}
             ]}],
             "not":{"properties":{"kept":false}}
         })

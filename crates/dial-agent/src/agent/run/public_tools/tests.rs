@@ -182,6 +182,43 @@ fn hosted_requests_carry_no_false_property_schemas_and_still_accept_each_launch_
 }
 
 #[test]
+fn grok_jobs_offer_has_one_object_root_without_changing_dispatch() {
+    let mut tools: Vec<_> = crate::tools::exec::background::tools(&Default::default())
+        .iter()
+        .map(|tool| tool.schema())
+        .collect();
+    project(&mut tools);
+    let chat = crate::llm::Chat {
+        messages: vec![json!({"role":"user","content":"hello"})],
+        tools,
+        temperature: 0.0,
+        max_tokens: 16,
+        seed: None,
+    };
+    let jobs = |model| {
+        let body = crate::llm::responses::request(model, &chat, None).unwrap();
+        body["tools"][0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "jobs")
+            .unwrap()["parameters"]
+            .clone()
+    };
+    let params = jobs("grok-4.7");
+    assert_eq!(params["type"], "object");
+    for keyword in ["oneOf", "anyOf"] {
+        assert!(params.get(keyword).is_none(), "unexpected {keyword}");
+    }
+    for key in ["action", "command", "call"] {
+        assert!(params["properties"].get(key).is_some(), "missing {key}");
+    }
+    assert!(jobs("gpt-5")["oneOf"].is_array());
+    let mut invalid = call("jobs", json!({"action":"start"}));
+    assert!(decode(&mut invalid, &chat.tools).is_err());
+}
+
+#[test]
 fn grouped_projection_cannot_gain_an_owner_or_weaken_its_schema_through_a_hook() {
     let offer = crate::tools::schemas(&["glob"], Default::default()).unwrap();
     let mut rewritten = crate::tools::schemas(&["glob", "grep"], Default::default()).unwrap();

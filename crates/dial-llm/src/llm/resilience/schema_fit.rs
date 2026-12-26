@@ -539,7 +539,7 @@ fn uses(value: &Value, keywords: &BTreeSet<String>) -> bool {
 
 /// `parameters` using only `type`, `description`, `properties`, `required`, `items` and string
 /// `enum`: the subset every tool-calling provider is expected to take.
-fn basic(parameters: &Value) -> Value {
+pub(in crate::llm) fn basic(parameters: &Value) -> Value {
     let mut flattener = Flattener {
         root: parameters,
         references: Vec::new(),

@@ -26,6 +26,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
   with the required Grok CLI token-auth and client-identity headers (including on legacy configs saved
   with `https://api.x.ai/v1` and on native compaction requests), discovers OIDC endpoints dynamically,
   and preserves account identity when refreshing grants.
+- Grok: Dial sends a single object schema for tools with root alternatives, preventing HTTP 400
+  on `jobs` even when it loads mid-conversation. Local validation still enforces each action's rules.
 
 ## [0.4.14] - 2026-12-24
 

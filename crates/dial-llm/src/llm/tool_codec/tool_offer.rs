@@ -38,7 +38,18 @@ pub const REFERENCES: &str = "dial_tool_references";
 
 /// Rewrite one tool's `parameters` into the JSON Schema subset hosted providers accept. Only the
 /// request copy changes: dispatch still validates calls against the authored schema.
-pub(in crate::llm) fn project_remote_parameters(parameters: &mut Value) {
+pub(in crate::llm) fn project_remote_parameters(model: &str, parameters: &mut Value) {
+    // Grok can reject a root union even with explicit object branches, and forbids a retry.
+    // Use the existing schema fallback up front, including for gateway-qualified model IDs.
+    if (parameters["oneOf"].is_array() || parameters["anyOf"].is_array())
+        && model
+            .rsplit('/')
+            .next()
+            .is_some_and(|id| id.starts_with("grok-"))
+    {
+        *parameters = crate::llm::schema_fit::basic(parameters);
+        return;
+    }
     type_root_branches(parameters);
     drop_forbidden_properties(parameters);
 }
@@ -71,9 +82,9 @@ fn drop_forbidden_properties(schema: &mut Value) {
     }
 }
 
-/// State `type: object` on each root union branch of an object schema. The root already requires
-/// it, so the accepted arguments are the same, but xAI refuses the whole request when a branch
-/// leaves it out, on its own API and behind gateways.
+/// State `type: object` on each root union branch of an object schema, including unions nested in
+/// those branches. The root already requires it, so the accepted arguments are the same, but xAI
+/// refuses the whole request when a branch leaves it out, on its own API and behind gateways.
 fn type_root_branches(parameters: &mut Value) {
     if parameters["type"] != "object" {
         return;
@@ -81,10 +92,11 @@ fn type_root_branches(parameters: &mut Value) {
     for key in ["anyOf", "oneOf"] {
         let branches = parameters.get_mut(key).and_then(Value::as_array_mut);
         for branch in branches.into_iter().flatten() {
-            if let Some(branch) = branch.as_object_mut()
-                && !branch.contains_key("$ref")
+            if let Some(object) = branch.as_object_mut()
+                && !object.contains_key("$ref")
             {
-                branch.entry("type").or_insert_with(|| json!("object"));
+                object.entry("type").or_insert_with(|| json!("object"));
+                type_root_branches(branch);
             }
         }
     }

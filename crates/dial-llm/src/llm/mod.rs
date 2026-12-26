@@ -1321,7 +1321,7 @@ fn wire_body(
     for tool in body["tools"].as_array_mut().into_iter().flatten() {
         tool_offer::strip_bookkeeping(tool);
         if remote && let Some(parameters) = tool.pointer_mut("/function/parameters") {
-            tool_offer::project_remote_parameters(parameters);
+            tool_offer::project_remote_parameters(model_label, parameters);
         }
     }
     let replay = route.map(|(url, _)| replay_route(url, model_label));

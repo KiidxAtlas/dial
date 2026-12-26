@@ -346,6 +346,10 @@ reconstructed, Dial reports its position before sending the request and leaves t
 - Codex requests (HTTP SSE, the websocket handshake and V2 compaction) share one identity: account, beta, originator, version, `x-codex-routing-hint` (`model=<slug>`, plus `;tier=<tier>` when a service tier is sent), and `x-openai-internal-codex-residency` when the access token names a data residency, so region-pinned enterprise workspaces are not refused. The backend's `x-codex-turn-state` (an SSE response header, or the websocket `response.metadata` event) is echoed on later requests of the same turn: as a header over SSE and in `client_metadata` over the websocket. A new user turn drops it.
 - Responses requests with a reasoning effort other than `none` ask for `reasoning.summary: "auto"` on `api.openai.com`, Azure OpenAI hosts, and Codex models from gpt-5.4 on, so reasoning summaries stream. api.x.ai and other hosts are left unchanged, since some reject the field.
 - Host-specific Responses wire: `api.abliteration.ai` and `api.sakana.ai` never return encrypted reasoning and stream long reasoning without keepalives, so Dial omits `include: ["reasoning.encrypted_content"]` and applies no idle limit there (cancellation still works). `api.meta.ai` rejects `tool_choice`, so a forced text-only handoff sends an empty tool list instead. `api.x.ai` requests carry the session's prompt-cache key as `x-grok-conv-id`.
+- Grok on Responses and hosted Chat Completions receives a single object for tool parameters with
+  root `oneOf` or `anyOf` alternatives. Dial flattens only the outgoing schema before the first
+  request, since xAI can reject these tools without permitting a retry. Calls are still checked
+  against the original action-specific rules.
 
 ### Anthropic cache-control refusal and cache warming
 

@@ -658,14 +658,22 @@ fn remote_chat_tools_omit_forbidden_properties_and_local_prompts_stay_as_authore
         {"type": "object", "required": ["call"], "properties": {"command": false}}]});
     let tool = json!({"type": "function", "function": {"name": "jobs", "parameters": authored}});
     let req = request(vec![tool], None);
-    let sent = |url| {
-        let body = wire_body("grok-4", &req, false, Some((url, Default::default()))).unwrap();
+    let sent = |model, url| {
+        let body = wire_body(model, &req, false, Some((url, Default::default()))).unwrap();
         body["tools"][0]["function"]["parameters"].clone()
     };
     let mut relaxed = authored.clone();
     relaxed["oneOf"][0]["properties"] = json!({});
-    assert_eq!(sent("https://api.x.ai/v1/chat/completions"), relaxed);
-    assert_eq!(sent("http://127.0.0.1:1234/v1/chat/completions"), authored);
+    let remote = "https://api.x.ai/v1/chat/completions";
+    assert_eq!(sent("other", remote), relaxed);
+    for model in ["grok-4.7", "x-ai/grok-4.7"] {
+        let params = sent(model, remote);
+        assert_eq!(params["type"], "object");
+        assert!(params.get("oneOf").is_none());
+        assert_eq!(params["properties"], authored["properties"]);
+    }
+    let local = "http://127.0.0.1:1234/v1/chat/completions";
+    assert_eq!(sent("grok-4", local), authored);
 }
 
 #[test]

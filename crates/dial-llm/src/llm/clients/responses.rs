@@ -771,7 +771,7 @@ fn request_inner(
             function["type"] = json!("function");
             function["strict"] = json!(false);
             if let Some(parameters) = function.get_mut("parameters") {
-                super::tool_offer::project_remote_parameters(parameters);
+                super::tool_offer::project_remote_parameters(model, parameters);
             }
             if profile.is_some_and(|p| p.capabilities.strict_tools)
                 && let Some(parameters) = crate::llm::reliability::strict_tool_parameters(
