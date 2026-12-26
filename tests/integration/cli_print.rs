@@ -306,6 +306,42 @@ impl Env {
     }
 }
 
+#[test]
+fn explicit_mcp_tool_waits_for_concurrent_registration() {
+    let env = Env::new();
+    let server = Server::new(vec![text("ready")]);
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    std::fs::write(
+        env.home.path().join("config.toml"),
+        format!(
+            "[mcp.trial]\nprogram = '{python}'\nargs = ['-c', '''
+import json, sys, time
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    if req['method'] == 'initialize':
+        result = dict(protocolVersion=req['params']['protocolVersion'],
+                      serverInfo=dict(name='trial', version='1'), capabilities=dict(tools=dict()))
+    elif req['method'] == 'tools/list':
+        time.sleep(0.3)
+        result = dict(tools=[dict(name='terminal', inputSchema=dict(type='object'))])
+    else:
+        raise RuntimeError(req['method'])
+    print(json.dumps(dict(jsonrpc='2.0', id=req['id'], result=result)), flush=True)
+''']\n"
+        ),
+    )
+    .unwrap();
+    let out = env.run(
+        &server,
+        &["--tools", "tool_search,mcp__trial__terminal", "hello"],
+        "",
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(server.requests.lock().len(), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn commit_dry_run_tolerates_non_unicode_environment() {

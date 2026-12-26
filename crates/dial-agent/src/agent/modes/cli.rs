@@ -197,6 +197,15 @@ impl Agent<'_> {
     /// before the next model request. Explicit prompt text replaces the discovered
     /// override; an absent value keeps whatever discovery found.
     pub fn set_launch(&mut self, launch: Launch) -> Result<()> {
+        // Prefetch can still be registering servers when launch restrictions arrive.
+        // Only an unresolved explicit MCP selector needs to wait for that pass.
+        if launch.deferred_tools.iter().any(|name| {
+            name.starts_with("mcp__")
+                && !self.ext.contains(name)
+                && !self.config.tools.contains_key(name)
+        }) {
+            self.ext.adopt_mcp(true);
+        }
         let unknown: Vec<&str> = launch
             .deferred_tools
             .iter()

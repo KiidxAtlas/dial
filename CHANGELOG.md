@@ -21,6 +21,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 - Baseten Chat Completions profiles can now select `max` when explicitly declared by the model profile.
   [Transport](docs/llm-transport.md)
+- Explicit `--tools` MCP selections no longer fail just because the server is still connecting at startup.
 - Claude, Amazon Bedrock and Devin: a reply that hits the output limit partway through a tool call now
   retries with a larger limit when space permits. Dial now knows Sonnet 5.6's 128K output ceiling.
   [Transport](docs/llm-transport.md)
