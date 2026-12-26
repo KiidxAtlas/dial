@@ -13,6 +13,77 @@ const MAX_LINES: usize = 3;
 /// Files examined for one name. A name used more widely than this is reported by count.
 const MAX_CANDIDATES: usize = 400;
 const MAX_MATCHES: usize = 60;
+/// Declarations shown for one name in a text search. A name declared more often is too common to
+/// say which one is meant, so none are shown.
+const MAX_NAMESAKES: usize = 4;
+/// Names taken from one text-search pattern.
+const MAX_NAMES: usize = 3;
+/// Text search never waits longer than this for an index that is being updated.
+const TEXT_SEARCH_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+/// Words that may precede the name in a pattern such as `pub fn name`.
+const LEADING_WORDS: &[&str] = &[
+    "async",
+    "class",
+    "const",
+    "def",
+    "enum",
+    "export",
+    "fn",
+    "func",
+    "function",
+    "impl",
+    "interface",
+    "let",
+    "mod",
+    "pub",
+    "self",
+    "static",
+    "struct",
+    "this",
+    "trait",
+    "type",
+    "var",
+];
+
+/// The identifiers a text-search pattern asks for, each with the type written before it as in
+/// `Queue::push`. Only alternatives that spell out one name count; anything else is ordinary text.
+fn pattern_names(pattern: &str) -> Vec<(Option<String>, String)> {
+    let identifier = |word: &str| {
+        word.len() >= 3
+            && !word.starts_with(|c: char| c.is_ascii_digit())
+            && word.chars().all(|c| c == '_' || c.is_alphanumeric())
+    };
+    let mut names = Vec::new();
+    for alternative in pattern.split('|') {
+        let text = ["\\b", "\\s+", "\\s*", "\\(", "\\)", "\\."]
+            .iter()
+            .fold(alternative.to_owned(), |text, escape| {
+                text.replace(escape, " ")
+            });
+        let words: Vec<&str> = text
+            .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '.'))
+            .filter(|word| !word.is_empty())
+            .collect();
+        let Some((last, before)) = words.split_last() else {
+            continue;
+        };
+        if !before.iter().all(|word| LEADING_WORDS.contains(word)) {
+            continue;
+        }
+        let mut parts = last.rsplit("::");
+        let name = parts.next().unwrap_or_default();
+        // A lowercase qualifier is a module, which the index does not record as an owner.
+        let owner = parts
+            .next()
+            .filter(|owner| owner.starts_with(char::is_uppercase));
+        let found = (owner.map(str::to_owned), name.to_owned());
+        if identifier(name) && !LEADING_WORDS.contains(&name) && !names.contains(&found) {
+            names.push(found);
+        }
+    }
+    names.truncate(MAX_NAMES);
+    names
+}
 
 pub(super) struct Found {
     pub path: String,
@@ -484,40 +555,90 @@ impl Index {
         };
         let mut out = format!("Matching declarations (project symbol index; {NOTE}):\n");
         let header = out.len();
-        for Found {
+        for found in matches {
+            push_within(&mut out, &self.declaration_row(&found)?, max_bytes);
+        }
+        if out.len() == header {
+            out.clear();
+        }
+        Ok(out)
+    }
+
+    /// One declaration with its lines, header, comment and the files that use it.
+    fn declaration_row(&self, found: &Found) -> Result<String> {
+        let Found {
             path,
             family,
             symbol,
             ..
-        } in matches
-        {
-            let users = dependents(&self.conn.lock(), &path, &family, &symbol)?;
-            let others: Vec<&str> = users
-                .files
-                .iter()
-                .filter(|file| file.path != path)
-                .take(MAX_LINES)
-                .map(|file| file.path.as_str())
-                .collect();
-            let doc = if symbol.doc.is_empty() {
-                String::new()
-            } else {
-                format!(" — {}", symbol.doc)
-            };
-            let used = if others.is_empty() {
-                String::new()
-            } else {
-                format!(" [used in {}: {}]", users.count(), others.join(", "))
-            };
-            let row = format!(
-                "{path}:{}-{} {} {}: {}{doc}{used}\n",
-                symbol.start,
-                symbol.end,
-                symbol.kind.label(),
-                symbol.qualified(),
-                symbol.clipped_header()
-            );
-            push_within(&mut out, &row, max_bytes);
+        } = found;
+        let users = dependents(&self.conn.lock(), path, family, symbol)?;
+        let others: Vec<&str> = users
+            .files
+            .iter()
+            .filter(|file| file.path != *path)
+            .take(MAX_LINES)
+            .map(|file| file.path.as_str())
+            .collect();
+        let doc = if symbol.doc.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", symbol.doc)
+        };
+        let used = if others.is_empty() {
+            String::new()
+        } else {
+            format!(" [used in {}: {}]", users.count(), others.join(", "))
+        };
+        Ok(format!(
+            "{path}:{}-{} {} {}: {}{doc}{used}\n",
+            symbol.start,
+            symbol.end,
+            symbol.kind.label(),
+            symbol.qualified(),
+            symbol.clipped_header()
+        ))
+    }
+
+    /// Declarations of the names a text-search `pattern` spells out, anywhere in the project, so a
+    /// capped or too narrow search still says where to look. `shown` files are left out: the
+    /// caller already listed their matching lines.
+    pub(in crate::tools) fn declared(
+        &self,
+        pattern: &str,
+        shown: &BTreeSet<String>,
+        max_bytes: usize,
+    ) -> Result<String> {
+        let names = pattern_names(pattern);
+        if names.is_empty() || self.conn.try_lock_for(TEXT_SEARCH_WAIT).is_none() {
+            return Ok(String::new());
+        }
+        let find = || -> Result<Vec<Found>> {
+            let mut all = Vec::new();
+            for (owner, name) in &names {
+                let found = load(
+                    &self.conn.lock(),
+                    "JOIN files f ON f.id=s.file WHERE s.name=?1 AND (?2 IS NULL OR s.owner=?2) ORDER BY f.test,f.path,s.start LIMIT ?3",
+                    params![name, owner, MAX_NAMESAKES as i64 + 1],
+                )?;
+                if found.len() <= MAX_NAMESAKES {
+                    all.extend(
+                        found
+                            .into_iter()
+                            .filter(|found| !shown.contains(&found.path)),
+                    );
+                }
+            }
+            Ok(all)
+        };
+        let mut found = find()?;
+        if self.reread_stale(found.iter().map(|found| &found.path))? {
+            found = find()?;
+        }
+        let mut out = format!("Declared in (project symbol index; {NOTE}):\n");
+        let header = out.len();
+        for found in &found {
+            push_within(&mut out, &self.declaration_row(found)?, max_bytes);
         }
         if out.len() == header {
             out.clear();

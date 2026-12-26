@@ -19,6 +19,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ### Changed
 
+- Text search for a function, type or constant name now also shows where it is declared and which files
+  use it, when the matches listed do not already show that.
 - `dial understanding` and `/understanding` show how many of the project's files are indexed and the size
   of the symbol index. `project_understanding` returns them as `source_files` and `symbol_index`.
 

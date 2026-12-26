@@ -366,6 +366,101 @@ fn ranked_search_and_the_impact_action_use_the_index() {
     assert!(!text.contains("function backoff"), "{text}");
 }
 
+#[test]
+fn text_search_for_a_name_says_where_it_is_declared() {
+    let many: String = (0..30)
+        .map(|n| format!("fn call_{n}() {{ backoff({n}); }}\n"))
+        .collect();
+    let mut files = vec![
+        ("src/queue.rs".to_owned(), QUEUE.to_owned()),
+        ("src/worker.rs".to_owned(), WORKER.to_owned()),
+        ("src/calls.rs".to_owned(), many),
+    ];
+    for n in 0..5 {
+        files.push((
+            format!("src/common_{n}.rs"),
+            "pub fn common() {}\n".to_owned(),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let fixture = Fixture::new(&files);
+    let cache = super::super::Codebase::open(&fixture.layout).unwrap();
+    let plain = Workspace::new(fixture.project.path()).unwrap();
+    let ws = plain.clone().with_symbols(&cache);
+    let grep = |ws: &Workspace, args: serde_json::Value| {
+        crate::tools::fs::search::grep_tool(ws, &args).unwrap()
+    };
+    let row = "src/queue.rs:2-2 function backoff";
+    for (label, args, declared) in [
+        (
+            "capped result",
+            serde_json::json!({"pattern": "backoff"}),
+            true,
+        ),
+        (
+            "call syntax",
+            serde_json::json!({"pattern": "\\bbackoff\\("}),
+            true,
+        ),
+        (
+            "module path",
+            serde_json::json!({"pattern": "queue::backoff"}),
+            true,
+        ),
+        (
+            "no match here",
+            serde_json::json!({"pattern": "fn backoff", "path": "src/worker.rs"}),
+            true,
+        ),
+        (
+            "one of several",
+            serde_json::json!({"pattern": "missing_name|backoff"}),
+            true,
+        ),
+        (
+            "already listed",
+            serde_json::json!({"pattern": "fn backoff"}),
+            false,
+        ),
+        (
+            "prose",
+            serde_json::json!({"pattern": "wait backoff"}),
+            false,
+        ),
+        (
+            "wildcards",
+            serde_json::json!({"pattern": "back.*off"}),
+            false,
+        ),
+        (
+            "common name",
+            serde_json::json!({"pattern": "common"}),
+            false,
+        ),
+        (
+            "counts",
+            serde_json::json!({"pattern": "backoff", "output": "count"}),
+            false,
+        ),
+    ] {
+        let found = grep(&ws, args.clone());
+        assert_eq!(found.contains(row), declared, "{label}: {found}");
+        assert_eq!(found.contains("Declared in"), declared, "{label}: {found}");
+        assert!(!grep(&plain, args).contains("Declared in"), "{label}");
+    }
+    // Rows follow the file as it is now, and an index being updated never holds up the search.
+    fixture.write("src/queue.rs", &format!("\n\n{QUEUE}"));
+    let query = serde_json::json!({"pattern": "backoff"});
+    assert!(grep(&ws, query.clone()).contains("src/queue.rs:4-4 function backoff"));
+    let index = cache.symbols().unwrap();
+    let busy = index.conn.lock();
+    assert!(!grep(&ws, query).contains("Declared in"));
+    drop(busy);
+}
+
 /// `DIAL_SYMBOL_REPO=<path> cargo test --release … -- --ignored --nocapture measure_repository`
 #[test]
 #[ignore = "manual measurement over a real repository; no model calls"]
