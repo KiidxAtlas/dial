@@ -402,7 +402,10 @@ In Desktop chat, Companion, wake requests, terminal toggle and RPC, a pause prop
 not a send. `voice.stt.end_silence_ms` defaults to 540 ms (100–5000 ms). Continuous
 listening allows at least 900 ms after four seconds of speech and internal pauses, to avoid
 splitting longer requests between sentences. These are check times, not response times.
-Set `DIAL_VOICE_STYLE` before launching the engine. `natural` (default) adds 180 ms to the longest resumed pause of at least 300 ms, capped at 1.2 seconds. `fast` uses 90 ms (cap 900 ms) and a 600 ms long-request minimum. `patient` uses 360 ms (cap 1.8 seconds), at least 900 ms for short requests and 1.35 seconds for long ones. No style shortens your configured minimum or overrides a model hold. English continuation cues like “and” after a phrase or “um” can also hold the turn until more speech arrives.
+Set `DIAL_VOICE_STYLE` before launching the engine. `natural` (default) adds 180 ms to the longest resumed pause of at least 300 ms, capped at 1.2 seconds. `fast` uses 90 ms (cap 900 ms) and a 600 ms long-request minimum. `patient` uses 360 ms (cap 1.8 seconds), at least 900 ms for short requests and 1.35 seconds for long ones. No style shortens your configured minimum.
+
+A hold delays a turn but does not block it. If you stay silent, Dial sends a held turn after 5 seconds, or after 2 when it already has the words and they read as a complete sentence (`fast`: 3.5 and 1.5; `patient`: 7 and 3.5). Speaking again restarts the count.
+
 Native live microphones in voice-enabled builds also check speech onset with streaming
 Earshot votes (four of eight 16 ms frames), retaining audio from before confirmation.
 Custom capture, wake standby and talk-over have separate onset rules.
@@ -411,18 +414,24 @@ Live recognition preloads local workers alongside capture. Wake standby waits un
 is needed. After two minutes without a turn check, Dial releases idle models and loads them again
 on demand. Automatic dictation reuses them within a recording. Cancelled or failed inference never authorizes a send. The next check
 can start a fresh worker. The detector checks the last eight seconds of audio locally for
-speech and semantic completion. After transcription a local text classifier can veto completion
-using up to 512 tokens of the last sentence. In Desktop chat and Companion with local recognition,
-Dial keeps the full decode of a held utterance. After at least 3.5 seconds of captured silence,
-a sentence ending in terminal punctuation without a continuation cue can still go through.
-An unfinished phrase such as “I would like you to…” waits for more speech. In the Desktop voice
+speech and semantic completion, then reads the transcript. Words that end like a finished
+sentence or question send the turn unless the audio clearly says you are still going. Words that
+trail off (“…”, a dash, or an English cue like “the”, “and” or “um”) hold it. Otherwise both the
+audio model and a local text classifier, using up to 512 tokens of the last sentence, must agree.
+
+In live voice, once Dial has heard you, loud sound that the speech detector keeps rejecting, such
+as music or clatter, stops counting as speech after about half a second, so it does not hold the
+turn open. Talk from other people still counts.
+
+In Desktop chat and Companion with local recognition,
+Dial keeps the full decode of a held utterance and sends it when the silence above runs out. In the Desktop voice
 panel, **Send Now** works during “Hearing you…” and “Listening for more…” without closing
 the microphone. Focus it with Tab (Option-Tab in some macOS settings), then press Enter or
 Space. Dial checks an active draft against the full local recording. If the words change,
 review the updated draft and choose **Send Now** again. Speech resuming during the check
 cancels the send. The microphone meter shows sound, not just speech: a steady low hum
-can remain visible during a pause. Remote recognition, wake standby and dictation do not
-use this recovery. The recording limit can still discard an unfinished turn.
+can remain visible during a pause. Remote recognition, wake standby and dictation have no **Send Now**,
+but the same silence limits apply. The recording limit can still discard an unfinished turn.
 Bare wake addresses open the follow-up window without submitting a request.
 
 <details>

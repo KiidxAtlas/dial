@@ -42,6 +42,11 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Dial Desktop no longer fails to start with "handshake failed: provider credentials are missing" when the
   selected model's provider has no API key. The engine now starts, so you can add a key or choose another
   model without restarting. [RPC](docs/rpc-and-acp.md)
+- Voice no longer keeps listening indefinitely when turn detection thinks you are not finished. A held
+  turn is sent after about five seconds of silence, or two when its words already read as a complete
+  sentence. [Voice](docs/voice.md)
+- Voice turns that read as a finished sentence or question are sent sooner, and words that trail off
+  are held. Background music or clatter no longer keeps a live turn open. [Voice](docs/voice.md)
 - Grok: Dial sends a single object schema for tools with root alternatives, preventing HTTP 400
   on `jobs` even when it loads mid-conversation. Local validation still enforces each action's rules.
 - Local models no longer stop with "The model request reported no progress for 30s" while writing a large

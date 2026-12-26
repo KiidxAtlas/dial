@@ -338,6 +338,25 @@ fn steady_hum_after_speech_allows_a_pause_but_not_a_soft_restart() {
 
 #[cfg(feature = "voice")]
 #[test]
+fn loud_background_sound_does_not_hold_a_turn_open() {
+    let mut p = pipeline();
+    p.defer_endpoint();
+    run(&mut p, &silence(600), Gate::Open);
+    run(&mut p, &voiced(9600, 0.1), Gate::Open);
+    p.endpointer.enable_speech_gate();
+    // A tone of uneven level, unlike a steady room hum.
+    let noise: Vec<_> = (0..16 * 2400)
+        .map(|i| {
+            let level = if (i / 3200) % 2 == 0 { 0.1 } else { 0.05 };
+            level * (i as f32 * 0.25).sin()
+        })
+        .collect();
+    run(&mut p, &noise, Gate::Open);
+    assert!(p.ready());
+}
+
+#[cfg(feature = "voice")]
+#[test]
 fn native_onset_rejects_a_tone_even_after_talk_over() {
     let mut p = pipeline();
     p.endpointer.enable_speech_gate();
@@ -928,15 +947,18 @@ fn grace_respects_continuation_and_revision_bound_send_now() {
     p.defer_endpoint();
     run(&mut p, &silence(600), Gate::Open);
     run(&mut p, &voiced(9600, 0.1), Gate::Open);
-    run(&mut p, &silence(2000), Gate::Open);
+    run(&mut p, &silence(1500), Gate::Open);
     let revision = p.endpointer.revision();
     let sentence = Held::new(1, revision, "Open the window.".into());
     assert!(sentence.matches(Some(1), &p));
     assert!(!sentence.matches(Some(2), &p));
     assert!(!sentence.ready(&p, None));
     assert!(sentence.ready(&p, Some(&sentence.token)));
-    run(&mut p, &silence(4000), Gate::Open);
+    run(&mut p, &silence(600), Gate::Open);
     assert!(sentence.ready(&p, None));
+    let mut review = Held::new(1, revision, "Open the window.".into());
+    review.review = true;
+    assert!(!review.ready(&p, None));
     for text in [
         "I would like you to.",
         "Um…",
@@ -950,6 +972,9 @@ fn grace_respects_continuation_and_revision_bound_send_now() {
         assert!(!pause.ready(&p, None), "{text}");
         assert!(!pause.ready(&p, Some(&sentence.token)), "{text}");
     }
+    run(&mut p, &silence(3000), Gate::Open);
+    let unfinished = Held::new(1, revision, "I would like you to.".into());
+    assert!(unfinished.ready(&p, None));
     run(&mut p, &voiced(9600, 0.011), Gate::Open);
     assert!(!sentence.ready(&p, Some(&sentence.token)));
     run(&mut p, &silence(4000), Gate::Open);
@@ -966,8 +991,21 @@ fn held_sentence_recovers_without_a_new_revision() {
 
 #[cfg(unix)]
 #[test]
-fn held_continuation_requires_explicit_release() {
+fn held_continuation_accepts_explicit_release() {
     exercise_hold("I would like you to.", Release::Held);
+}
+
+#[cfg(unix)]
+#[test]
+fn held_continuation_is_sent_after_a_long_silence() {
+    exercise_hold("I would like you to.", Release::Automatic);
+}
+
+// Without previews there is no draft to release: the hold itself must expire.
+#[cfg(unix)]
+#[test]
+fn held_turn_without_a_draft_is_sent_after_a_long_silence() {
+    exercise_hold("Open the window.", Release::NoDraft);
 }
 
 #[cfg(unix)]
@@ -995,6 +1033,7 @@ enum Release {
     Automatic,
     Held,
     Active,
+    NoDraft,
 }
 
 #[cfg(unix)]
@@ -1002,12 +1041,18 @@ fn exercise_hold(transcript: &str, release: Release) {
     let active = matches!(release, Release::Active);
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    install_turn_worker(dir.path(), "0.2");
+    // A clear acoustic hold, whatever the words say.
+    install_turn_worker(dir.path(), "0.02");
     let speech = dir.path().join("mic.pcm");
     let pcm: Vec<_> = silence(600)
         .into_iter()
         .chain(voiced(9600, 0.2))
-        .chain(silence(if active { 0 } else { 6000 }))
+        .chain(silence(match release {
+            Release::Active => 0,
+            // Short of the unfinished-sentence timeout, so only the click sends it.
+            Release::Held => 3000,
+            Release::Automatic | Release::NoDraft => 6000,
+        }))
         .flat_map(|s| ((s * 32767.0) as i16).to_le_bytes())
         .collect();
     std::fs::write(&speech, pcm).unwrap();
@@ -1032,24 +1077,37 @@ fn exercise_hold(transcript: &str, release: Release) {
         speech.display().to_string(),
     ];
     let (send, events) = mpsc::channel();
-    let listener = Listener::start_preview(
-        &env,
-        Arc::default(),
-        Arc::new(move |event| {
-            if !matches!(event, ListenEvent::Level(_) | ListenEvent::Opened { .. })
-                && (active || !matches!(event, ListenEvent::Preview { .. }))
-            {
-                let _ = send.send(event);
-            }
-        }),
-    )
-    .unwrap();
+    let sink: EventSink = Arc::new(move |event| {
+        if !matches!(event, ListenEvent::Level(_) | ListenEvent::Opened { .. })
+            && (active || !matches!(event, ListenEvent::Preview { .. }))
+        {
+            let _ = send.send(event);
+        }
+    });
+    let start = if matches!(release, Release::NoDraft) {
+        Listener::start
+    } else {
+        Listener::start_preview
+    };
+    let listener = start(&env, Arc::default(), sink).unwrap();
     let next = || {
         events
             .recv_timeout(Duration::from_secs(4))
             .expect("speech settles before capture stalls")
     };
     assert!(matches!(next(), ListenEvent::Hearing { id: 1, .. }));
+    if matches!(release, Release::NoDraft) {
+        assert_eq!(next(), ListenEvent::Heard { id: 1 });
+        assert_eq!(
+            next(),
+            ListenEvent::Transcript {
+                id: 1,
+                text: Ok(transcript.into())
+            }
+        );
+        listener.stop();
+        return;
+    }
     let (token, text) = match (release, next()) {
         (
             Release::Active,
