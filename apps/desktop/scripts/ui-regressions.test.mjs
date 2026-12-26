@@ -7005,6 +7005,57 @@ test(`${browserName}: Activity updates Outcome and Behavior without reopening th
   } finally { await page.close(); }
 });
 
+test(`${browserName}: choices made during a turn show at once and apply when it ends`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+      window.engineModes = { plan: false, external_thinking: false, advisor: { enabled: false, completion_only: false, model: null },
+        modes: { vibe: false, skillful: false, goal: { goal: null } }, settings: {} };
+      ipc.invoke = (command, args) => {
+        if (command === 'engine_call' && args.method === 'get_modes') return Promise.resolve(structuredClone(window.engineModes));
+        if (command === 'engine_call' && args.method === 'plan') { window.engineModes.plan = args.params.enabled; return Promise.resolve({}); }
+        return invoke(command, args);
+      };
+      const { snap, patch } = window.__preview;
+      const next = { ...snap.models[0], provider: 'preview', modelId: 'next', label: 'Next model', local: false, thinkingLevels: ['low', 'max'], defaultThinking: 'low' };
+      patch({ model: { ...snap.model, thinking: 'low', levels: ['low', 'high'], thinkingSettable: true }, models: [...snap.models, next], turnRunning: true });
+    });
+    const trigger = page.locator('.picker .trigger').first();
+    await trigger.click();
+    const picker = page.getByRole('dialog', { name: 'Choose a model' });
+    const level = name => picker.locator('.thinking').getByRole('button', { name, exact: true });
+    await level('high').click();
+    await level('high').and(page.locator('[aria-pressed=true]')).waitFor();
+    assert.match(await trigger.innerText(), /high/);
+    assert.equal(await page.evaluate(() => window.__preview.snap.model.thinking), 'low');
+    if (process.env.DIAL_QUEUE_SCREENSHOT) await page.screenshot({ path: process.env.DIAL_QUEUE_SCREENSHOT, animations: 'disabled' });
+
+    // A queued model offers its own levels, and the effort picked for it stays with it.
+    await picker.getByRole('textbox', { name: 'Search models' }).fill('Next model');
+    await picker.getByRole('textbox', { name: 'Search models' }).press('Enter');
+    await page.waitForFunction(() => window.__preview.snap.pendingChanges?.model?.modelId === 'next');
+    if (!await picker.isVisible()) await trigger.click();
+    await level('max').click();
+    await level('max').and(page.locator('[aria-pressed=true]')).waitFor();
+    assert.match(await trigger.innerText(), /Next model[\s\S]*max/);
+
+    await picker.getByRole('button', { name: 'Session modes', exact: true }).click();
+    const plan = page.getByRole('dialog', { name: 'Session modes' }).getByRole('switch', { name: /^Plan mode/ });
+    await plan.click();
+    await plan.and(page.getByRole('switch', { checked: true })).waitFor();
+    assert.equal(await page.evaluate(() => window.engineModes.plan), false);
+
+    await page.evaluate(() => window.__preview.patch({ turnRunning: false }));
+    await page.waitForFunction(() => window.engineModes.plan && !window.__preview.snap.pendingChanges);
+    assert.deepEqual(await page.evaluate(() => { const { modelId, thinking } = window.__preview.snap.model; return { modelId, thinking }; }), { modelId: 'next', thinking: 'max' });
+    await plan.and(page.getByRole('switch', { checked: true })).waitFor();
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: Activity saves chat thresholds and sends a scoped manual nudge`, async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
   try {
@@ -7033,7 +7084,10 @@ test(`${browserName}: Activity saves chat thresholds and sends a scoped manual n
     await page.evaluate(first => window.__preview.patch({ ...first, turnRunning: true }), first);
     await chart.getByText('Manual nudges are available during a turn.', { exact: false }).waitFor();
     assert.equal(await slider.inputValue(), '0');
-    assert.equal(await slider.isDisabled(), true);
+    await slider.press('End');
+    await page.waitForFunction(() => window.__preview.snap.pendingChanges?.changes[0]?.params.value === 9);
+    assert.equal(await slider.inputValue(), '9');
+    assert.equal(await page.evaluate(() => window.__preview.snap.sessionReview.thresholds.repeats), 0);
     await nudge.click();
     await page.getByText('Repeats nudge queued for the next turn step.', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => window.__preview.snap.entries.at(-1).message),

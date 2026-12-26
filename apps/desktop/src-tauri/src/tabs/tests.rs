@@ -153,19 +153,10 @@ fn busy_tab_keeps_latest_model_and_effort_until_both_settle() {
         level: level.into(),
     };
     let high = thinking("high");
-    let (next, mut model_receipt) = tabs
-        .active_mut()
-        .select_model_setting(model.clone())
-        .unwrap();
+    let (next, mut model_receipt) = tabs.active_mut().queue_edit(model.clone()).unwrap();
     assert_eq!(next, None);
-    let (_, mut discarded) = tabs
-        .active_mut()
-        .select_model_setting(thinking("low"))
-        .unwrap();
-    let (_, mut effort_receipt) = tabs
-        .active_mut()
-        .select_model_setting(high.clone())
-        .unwrap();
+    let (_, mut discarded) = tabs.active_mut().queue_edit(thinking("low")).unwrap();
+    let (_, mut effort_receipt) = tabs.active_mut().queue_edit(high.clone()).unwrap();
     assert_eq!(discarded.try_recv().unwrap(), Ok(false));
     assert!(model_receipt.try_recv().is_err());
     assert!(effort_receipt.try_recv().is_err());
@@ -234,7 +225,7 @@ fn failed_local_selection_can_retry_in_its_original_tab() {
         inventory: false,
     };
     tab.model.prepare_local_model_supported = true;
-    let (next, mut receipt) = tab.select_model_setting(pick.clone()).unwrap();
+    let (next, mut receipt) = tab.queue_edit(pick.clone()).unwrap();
     assert_eq!(next, Some(pick.clone()));
     tab.apply(Update::RequestFailed {
         command: pick.clone(),
@@ -251,10 +242,7 @@ fn failed_local_selection_can_retry_in_its_original_tab() {
         ("m.gguf", "one", "missing llama-server")
     );
     assert!(!tab.transitioning());
-    assert_eq!(
-        tab.select_model_setting(pick.clone()).unwrap().0,
-        Some(pick)
-    );
+    assert_eq!(tab.queue_edit(pick.clone()).unwrap().0, Some(pick));
     assert!(tab.local_load_failure().is_none());
     assert_eq!(tab.loading_local_model().as_deref(), Some("m.gguf"));
 }
@@ -272,8 +260,8 @@ fn model_edits_do_not_outlive_the_worker_or_pass_effort_to_the_old_model() {
         level: "high".into(),
     };
     let mut first = tab("one", false);
-    let (_, mut chosen) = first.select_model_setting(pick.clone()).unwrap();
-    let (next, mut waiting) = first.select_model_setting(effort.clone()).unwrap();
+    let (_, mut chosen) = first.queue_edit(pick.clone()).unwrap();
+    let (next, mut waiting) = first.queue_edit(effort.clone()).unwrap();
     assert_eq!(next, None);
     first.apply(Update::Requested {
         command: pick.clone(),
@@ -295,7 +283,7 @@ fn model_edits_do_not_outlive_the_worker_or_pass_effort_to_the_old_model() {
     assert_eq!(waiting.try_recv().unwrap(), Ok(false));
 
     let mut disconnected = tab("one", true);
-    let (_, mut receipt) = disconnected.select_model_setting(pick.clone()).unwrap();
+    let (_, mut receipt) = disconnected.queue_edit(pick.clone()).unwrap();
     disconnected.apply(Update::Message(Message::Disconnected {
         outstanding: vec![],
     }));
@@ -304,14 +292,14 @@ fn model_edits_do_not_outlive_the_worker_or_pass_effort_to_the_old_model() {
     assert!(!disconnected.transitioning());
 
     let mut vanished = tab("one", true);
-    let (_, mut receipt) = vanished.select_model_setting(pick.clone()).unwrap();
+    let (_, mut receipt) = vanished.queue_edit(pick.clone()).unwrap();
     let follow = vanished.apply(Update::Message(Message::Response {
         id: request_id(1),
         method: "send".into(),
         result: Ok(json!({"outcome": "completed"})),
     }));
     assert!(follow.contains(&pick));
-    assert!(vanished.dispatch_model_edit(pick).is_ok()); // The awaiting caller owns the error.
+    assert!(vanished.dispatch_edit(pick).is_ok()); // The awaiting caller owns the error.
     assert_eq!(
         receipt.try_recv().unwrap(),
         Err("Dial is not connected".into())
@@ -1515,4 +1503,100 @@ fn a_busy_refused_tool_registration_is_sent_again_before_the_prompt() {
         // The pending registration is consumed; a later prompt does not wait or retry again.
         assert!(tab.settle_host_tools_with(|_| panic!("{label}: retried twice")));
     }
+}
+
+fn change(method: &'static str, params: serde_json::Value) -> Command {
+    Command::ChangeSession {
+        session_id: "one".into(),
+        method,
+        params,
+    }
+}
+
+fn effort(level: &str) -> Command {
+    Command::SetThinking {
+        session_id: "one".into(),
+        level: level.into(),
+    }
+}
+
+fn respond(tab: &mut Tab, id: u64, method: &str, error: Option<&str>) -> Vec<Command> {
+    let result = match error {
+        None => Ok(json!({})),
+        Some(code) => Err(dial_client::RpcError {
+            code: Some(code.into()),
+            message: "refused".into(),
+        }),
+    };
+    tab.apply(Update::Message(Message::Response {
+        id: request_id(id),
+        method: method.into(),
+        result,
+    }))
+}
+
+#[test]
+fn an_effort_picked_during_a_turn_shows_at_once_and_applies_when_it_ends() {
+    let mut tab = tab("one", true);
+    assert_eq!(tab.pending_changes(), None);
+    let (now, mut receipt) = tab.queue_edit(effort("high")).unwrap();
+    assert_eq!(now, None);
+    assert_eq!(
+        tab.pending_changes().unwrap().thinking.as_deref(),
+        Some("high")
+    );
+
+    let follow = respond(&mut tab, 1, "send", None);
+    assert!(follow.contains(&effort("high")));
+    assert_eq!(
+        tab.pending_changes().unwrap().thinking.as_deref(),
+        Some("high")
+    );
+    assert!(receipt.try_recv().is_err());
+}
+
+#[test]
+fn session_changes_wait_in_order_and_only_a_matching_one_is_replaced() {
+    let mut tab = tab("one", true);
+    let vibe = |on: bool| change("set_mode", json!({"mode": "vibe", "enabled": on}));
+    let (_, mut first) = tab.queue_edit(vibe(true)).unwrap();
+    let (_, mut plan) = tab
+        .queue_edit(change("plan", json!({"enabled": true})))
+        .unwrap();
+    let (_, _last) = tab.queue_edit(vibe(false)).unwrap();
+    assert_eq!(first.try_recv().unwrap(), Ok(false));
+    let shown = tab.pending_changes().unwrap().changes;
+    assert_eq!(
+        shown.iter().map(|c| c.method).collect::<Vec<_>>(),
+        ["plan", "set_mode"]
+    );
+    assert_eq!(shown[1].params["enabled"], false);
+
+    assert!(tab.cancel_edit(&change("plan", json!({"enabled": true}))));
+    assert!(!tab.cancel_edit(&change("plan", json!({"enabled": true}))));
+    assert_eq!(plan.try_recv().unwrap(), Ok(false));
+    assert!(respond(&mut tab, 1, "send", None).contains(&vibe(false)));
+}
+
+#[test]
+fn a_queued_change_never_reaches_another_session() {
+    let mut tab = tab("one", true);
+    let foreign = Command::ChangeSession {
+        session_id: "two".into(),
+        method: "plan",
+        params: json!({"enabled": true}),
+    };
+    assert!(tab.queue_edit(foreign).is_err());
+    assert_eq!(tab.pending_changes(), None);
+}
+
+#[test]
+fn a_disconnect_drops_what_was_waiting() {
+    let mut tab = tab("one", true);
+    let (_, mut receipt) = tab.queue_edit(effort("high")).unwrap();
+    tab.apply(Update::Message(Message::Disconnected {
+        outstanding: vec![],
+    }));
+    assert!(receipt.try_recv().is_err());
+    assert_eq!(tab.pending_changes(), None);
 }

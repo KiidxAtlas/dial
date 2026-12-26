@@ -258,6 +258,12 @@ pub enum Command {
         session_id: String,
         level: String,
     },
+    /// Change this session through one of `SESSION_CHANGES`.
+    ChangeSession {
+        session_id: String,
+        method: &'static str,
+        params: Value,
+    },
     /// Set the approval mode: `ask`, `write`, `auto` or `readonly`.
     SetApproval(String),
     /// Tell the engine the open question is on screen; its answer timeout starts now.
@@ -403,6 +409,7 @@ pub enum Purpose {
     ImageModels,
     SetModel,
     SetThinking,
+    ChangeSession,
     SetApproval,
     QuestionPresented,
     Answer,
@@ -623,6 +630,9 @@ impl Command {
                 "set_thinking",
                 json!({ "session_id": session_id, "level": level }),
             ),
+            Self::ChangeSession { method, params, .. } => {
+                (Purpose::ChangeSession, method, params.clone())
+            }
             Self::SetApproval(mode) => (
                 Purpose::SetApproval,
                 "set_approval",
@@ -1022,9 +1032,9 @@ impl ForkBefore {
 
 #[derive(serde::Deserialize)]
 pub struct PresetModel {
-    provider: String,
-    model: String,
-    thinking: Option<String>,
+    pub(crate) provider: String,
+    pub(crate) model: String,
+    pub(crate) thinking: Option<String>,
 }
 
 fn apply_preset(

@@ -40,11 +40,10 @@ const used = computed(() => {
 function menu(event: MouseEvent) {
   const g = shown.value;
   if (!g) return;
-  const busy = props.snap.turnRunning;
   const items: MenuItem[] = [];
   if (g.status === "active") items.push({ label: "Pause the goal", icon: "stop", run: () => void goalAction({ action: "pause" }) });
   if (g.status === "paused" || g.status === "budget-limited")
-    items.push({ label: "Resume the goal", icon: "refresh", disabled: busy, run: () => void goalAction({ action: "resume" }) });
+    items.push({ label: "Resume the goal", icon: "refresh", run: () => void goalAction({ action: "resume" }) });
   items.push({
     label: g.token_budget ? `Change the budget (${compact(g.token_budget)} tokens)…` : "Set a token budget…",
     icon: "activity",

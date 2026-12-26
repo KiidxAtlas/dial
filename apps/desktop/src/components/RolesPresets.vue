@@ -320,7 +320,10 @@ function finishRename(p: Preset) {
 }
 function use(p: Preset) {
   const { workspace, sessionId, engineId } = props.snap;
-  if (sessionId && engineId != null) return busyWith(p.name, () => applyPreset(p, workspace.root, sessionId, engineId));
+  if (!sessionId || engineId == null) return;
+  const apply = () => applyPreset(p, workspace.root, sessionId, engineId);
+  // During a turn the preset waits for it to end; keep the page usable meanwhile.
+  return props.snap.turnRunning ? apply().then(() => load()) : busyWith(p.name, apply);
 }
 /** Whether the preset matches what is in use now. */
 function inUse(p: Preset) {
@@ -445,7 +448,7 @@ function inUse(p: Preset) {
             </p>
           </div>
           <div class="s-control">
-            <button class="btn btn-primary" :disabled="!!busy || !snap.sessionId || snap.turnRunning" :title="snap.turnRunning ? 'Wait for the turn to end' : 'Use these models'" @click="use(p)">Apply</button>
+            <button class="btn btn-primary" :disabled="!!busy || !snap.sessionId || snap.pendingChanges?.preset === p.name" :title="snap.turnRunning ? 'Use these models when this turn ends' : 'Use these models'" @click="use(p)">{{ snap.pendingChanges?.preset === p.name ? snap.turnRunning ? 'Applies after this turn' : 'Applying…' : 'Apply' }}</button>
             <button class="s-link" :disabled="!!busy" title="Replace with the current models" @click="update(p)">Update</button>
             <button class="s-link" :disabled="!!busy" @click="startRename(p)">Rename</button>
             <button class="s-link danger" :disabled="!!busy" @click="remove(p)">Delete</button>

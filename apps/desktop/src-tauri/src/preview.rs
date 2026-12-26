@@ -370,6 +370,8 @@ fn models() -> Vec<ModelOption> {
         },
         context_window: Some(window),
         reasoning: true,
+        thinking_levels: vec![],
+        default_thinking: None,
         vision: Some(true),
         audio: None,
         video: None,

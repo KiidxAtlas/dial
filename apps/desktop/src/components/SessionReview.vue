@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { engine, showToast } from '../bridge';
-import { engineCall, readable } from '../engineTools';
+import { changeSession, readable } from '../engineTools';
 import type { OpenSnapshot } from '../types';
 
 const props = defineProps<{ snap: OpenSnapshot }>();
@@ -13,11 +13,14 @@ const categories = [
 ] as const;
 type Category = typeof categories[number];
 const draft = reactive<Partial<Record<Category['id'], number>>>({});
-const saving = ref(false);
 const sending = ref(false);
 const ready = () => props.snap.connection.state === 'live' && !props.snap.historyLoading
   && !!props.snap.sessionId && props.snap.engineId != null;
-const saved = (category: Category) => props.snap.sessionReview?.thresholds?.[category.id] ?? category.initial;
+// Another chat's unsaved position must not show here; its queued changes come with its snapshot.
+watch(() => props.snap.sessionId, () => { for (const { id } of categories) delete draft[id]; });
+const queued = (category: Category): number | undefined => props.snap.pendingChanges?.changes
+  .find(c => c.method === 'set_session_review_threshold' && c.params.signal === category.id)?.params.value;
+const saved = (category: Category) => queued(category) ?? props.snap.sessionReview?.thresholds?.[category.id] ?? category.initial;
 const threshold = (category: Category) => draft[category.id] ?? saved(category);
 const thresholdText = (category: Category) => threshold(category) ? `${threshold(category)}${category.unit}` : 'Off';
 const rows = computed(() => categories.map(category => ({
@@ -26,20 +29,11 @@ const rows = computed(() => categories.map(category => ({
 })));
 
 async function save(category: Category, value: number) {
-  const { workspace, sessionId, engineId, turnRunning } = props.snap;
-  if (!ready() || turnRunning || saving.value || value === saved(category)) {
-    delete draft[category.id];
-    return;
+  if (ready() && value !== saved(category)) {
+    draft[category.id] = value;
+    await changeSession(props.snap, 'set_session_review_threshold', { session_id: props.snap.sessionId, signal: category.id, value }, 'Could not save threshold');
   }
-  saving.value = true;
-  try {
-    await engineCall('set_session_review_threshold', { session_id: sessionId, signal: category.id, value }, workspace.root, { sessionId, engineId });
-  } catch (error) {
-    showToast(`Could not save threshold: ${readable(error)}`);
-  } finally {
-    delete draft[category.id];
-    saving.value = false;
-  }
+  if (draft[category.id] === value) delete draft[category.id];
 }
 
 async function nudge(category: Category) {
@@ -66,7 +60,7 @@ async function nudge(category: Category) {
     <p v-if="!snap.sessionReview">Waiting for the first model or tool observation.</p>
     <p v-else>Across this session: longest visible reasoning and cumulative tool rates. Higher bars show more of each signal; Actions / reads shows read imbalance.</p>
     <p v-if="snap.sessionReview?.live_reasoning_ms != null">Reasoning now · {{ (snap.sessionReview.live_reasoning_ms / 1000).toFixed(1) }}s</p>
-    <p>Auto-nudge thresholds are saved per chat and can be changed between turns. Manual nudges are available during a turn.</p>
+    <p>Auto-nudge thresholds are saved per chat; a change made during a turn applies when it ends. Manual nudges are available during a turn.</p>
     <div v-for="{ category, metric } in rows" :key="category.id" class="metric">
       <div class="metric-label">
         <span>{{ category.label }}</span>
@@ -86,7 +80,7 @@ async function nudge(category: Category) {
         <span>Threshold</span>
         <input type="range" min="0" :max="category.max" :step="category.step" :value="threshold(category)"
           :aria-label="`${category.label} nudge threshold`" :aria-valuetext="thresholdText(category)"
-          :disabled="!ready() || snap.turnRunning || saving"
+          :disabled="!ready()"
           @input="draft[category.id] = ($event.target as HTMLInputElement).valueAsNumber"
           @change="save(category, ($event.target as HTMLInputElement).valueAsNumber)" />
         <span class="threshold-value">{{ thresholdText(category) }}</span>

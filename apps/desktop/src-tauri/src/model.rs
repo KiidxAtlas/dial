@@ -351,6 +351,11 @@ pub struct ModelOption {
     pub created_at: Option<u64>,
     pub context_window: Option<u64>,
     pub reasoning: bool,
+    /// Levels `set_thinking` accepts once this model runs, so a queued model can offer them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub thinking_levels: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_thinking: Option<String>,
     #[serde(serialize_with = "serialize_supported")]
     pub vision: Option<bool>,
     /// Native audio and video input, as the catalog or provider declares it.
@@ -453,6 +458,8 @@ impl ModelOption {
             created_at: value["created_at"].as_u64().filter(|date| *date > 0),
             context_window: value["context_window"].as_u64(),
             reasoning: value["reasoning"].as_bool().unwrap_or_default(),
+            thinking_levels: strings(&value["thinking_levels"]),
+            default_thinking: value["default_thinking"].as_str().map(str::to_owned),
             vision: value["vision"].as_bool(),
             audio: value["audio"].as_bool(),
             video: value["video"].as_bool(),
@@ -2065,6 +2072,7 @@ impl Model {
                         }
                     }
                     // A switch can change the model, its reasoning levels and the approval mode.
+                    (Purpose::ChangeSession, Ok(_)) => follow.push(Command::State),
                     (Purpose::SetModel | Purpose::SetThinking, Ok(result)) => {
                         if let Some(model) = result["model"].as_str() {
                             self.media_input = MediaInput::reported(result, model);
@@ -2834,6 +2842,7 @@ fn describe(command: &Command) -> &'static str {
         Command::ListImageModels => "load image models",
         Command::SetModel { .. } => "switch the model",
         Command::SetThinking { .. } => "set the reasoning level",
+        Command::ChangeSession { .. } => "change the session",
         Command::SetApproval(_) => "set the approval mode",
         Command::QuestionPresented(_) => "show the question",
         Command::AnswerQuestion { .. } => "answer the question",
@@ -2878,6 +2887,7 @@ fn purpose_label(purpose: Purpose) -> &'static str {
         Purpose::ImageModels => "Could not load image models",
         Purpose::SetModel => "Could not switch the model",
         Purpose::SetThinking => "Could not set the reasoning level",
+        Purpose::ChangeSession => "Could not change the session",
         Purpose::SetApproval => "Could not set the approval mode",
         Purpose::QuestionPresented => "Could not show the question",
         Purpose::Answer => "Answer not accepted",

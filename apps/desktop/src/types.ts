@@ -211,6 +211,9 @@ export interface ModelOption {
   createdAt?: number;
   contextWindow: number | null;
   reasoning: boolean;
+  /** Reasoning levels this model accepts, and its own default. */
+  thinkingLevels?: string[];
+  defaultThinking?: string;
   vision: boolean;
   /** Native audio and video input. */
   audio?: boolean;
@@ -376,6 +379,15 @@ export type CompanionChatChange = { expected: string } & (
   | { action: 'rename'; chatId: string; title: string }
 );
 
+export interface PendingChange { method: string; params: Record<string, any> }
+export interface PendingChanges {
+  model: { provider: string; modelId: string } | null;
+  /** A level, or `default` for the model's own. */
+  thinking: string | null;
+  preset: string | null;
+  changes: PendingChange[];
+}
+
 export interface Snapshot {
   platform: string;
   appleSilicon: boolean;
@@ -389,6 +401,8 @@ export interface Snapshot {
   settingsPage: SettingsPage | null;
   approval: ApprovalMode | null;
   loadingLocalModel?: string | null;
+  /** Choices the engine has not confirmed yet, usually because a turn is running. */
+  pendingChanges?: PendingChanges | null;
   localLoadFailure?: { sessionId: string; provider: string; modelId: string; error: string } | null;
   sessionId: string | null;
   collabSessionId?: string | null;

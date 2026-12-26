@@ -148,6 +148,49 @@ export async function startPreview() {
   const terminals = new Map();
   let nextTerminal = 1;
   const publish = () => emit('snapshot', { seq: ++seq, base: seq - 1, full: JSON.parse(JSON.stringify(snap)) });
+  /** Changes made during a turn wait for it, and show in `pendingChanges`, as in the app. */
+  let waiting = [];
+  const showWaiting = () => {
+    const pendingChanges = { model: null, thinking: null, preset: null, changes: [] };
+    for (const { cmd, args } of waiting) {
+      if (cmd === 'set_model') Object.assign(pendingChanges, { model: { provider: args.provider, modelId: args.modelId }, thinking: args.thinking ?? null });
+      else if (cmd === 'set_thinking') pendingChanges.thinking = args.level;
+      else if (cmd === 'apply_model_preset') pendingChanges.preset = args.name;
+      else pendingChanges.changes.push({ method: args.method, params: args.params });
+    }
+    patch({ pendingChanges: waiting.length ? pendingChanges : null });
+  };
+  const sameChange = (a, b) => a.cmd === b.cmd && (a.cmd !== 'change_session' || (a.args.method === b.args.method &&
+    (['plan', 'restart_model'].includes(a.args.method) || ['mode', 'signal', 'path', 'index'].some(k => a.args.params[k] !== undefined && a.args.params[k] === b.args.params[k]))));
+  const applyChange = ({ cmd, args }) => {
+    if (cmd === 'set_thinking' && snap.model) patch({ model: { ...snap.model, thinking: args.level === 'default' ? null : args.level } });
+    if (cmd === 'set_model') {
+      const option = snap.models.find(m => m.provider === args.provider && m.modelId === args.modelId);
+      patch({ model: { ...snap.model, ...option, provider: args.provider, modelId: args.modelId, label: option?.label ?? args.modelId, thinking: args.thinking ?? null,
+        levels: option?.thinkingLevels ?? [], thinkingSettable: !!option?.thinkingLevels?.length, defaultThinking: option?.defaultThinking ?? null } });
+    }
+    if (cmd !== 'change_session') return true;
+    const { cancel: _, ...call } = args;
+    return Promise.resolve(window.__dialDevInternals.invoke('engine_call', call)).then(() => true);
+  };
+  const changeAfterTurn = (cmd, args) => {
+    const next = { cmd, args };
+    if (!snap.turnRunning) return applyChange(next);
+    const replaced = waiting.filter(w => sameChange(next, w) || (cmd === 'set_model' && w.cmd === 'set_thinking'));
+    waiting = waiting.filter(w => !replaced.includes(w));
+    for (const w of replaced) w.resolve(false);
+    const done = new Promise((resolve, reject) => Object.assign(next, { resolve, reject }));
+    waiting.push(next);
+    showWaiting();
+    return done;
+  };
+  const applyWaiting = () => {
+    const ready = waiting;
+    waiting = [];
+    if (!ready.length) return;
+    for (const w of ready) Promise.resolve().then(() => applyChange(w)).then(w.resolve, w.reject);
+    showWaiting();
+  };
   /** Send only what changed, as the app does while text streams. */
   const patch = (change) => {
     const { entriesFrom, entriesTail, entriesUpdates, ...fields } = change;
@@ -159,6 +202,7 @@ export async function startPreview() {
     }
     if ('turnRunning' in change || 'connection' in change) change.canSend = snap.canSend = canSend();
     emit('snapshot', { seq: ++seq, base: seq - 1, patch: JSON.parse(JSON.stringify(change)) });
+    if (change.turnRunning === false) applyWaiting();
   };
   /** Stream a Markdown answer for `ms`, `chars` per frame; resolves to the frame times seen. */
   const stream = (ms = 3000, chars = 24) => new Promise((done) => {
@@ -883,9 +927,14 @@ export async function startPreview() {
         patch({ voice: { ...snap.voice, muted: args.muted, spokenReplies: !args.muted } });
         return;
       }
-      if (cmd === 'set_model' || cmd === 'set_thinking') {
+      if (cmd === 'set_model' || cmd === 'set_thinking' || cmd === 'change_session' || (cmd === 'apply_model_preset' && snap.turnRunning)) {
         checkDestination(args);
-        return true;
+        if (!args.cancel) return changeAfterTurn(cmd, args);
+        const withdrawn = waiting.find(w => w.args.method === args.method && JSON.stringify(w.args.params) === JSON.stringify(args.params));
+        waiting = waiting.filter(w => w !== withdrawn);
+        withdrawn?.resolve(false);
+        showWaiting();
+        return !!withdrawn;
       }
       if (cmd === 'write_setting') {
         checkDestination(args);

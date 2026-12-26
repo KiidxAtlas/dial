@@ -4,8 +4,8 @@
 import { reactive } from "vue";
 import { ask } from "./confirmation";
 import type { Update } from "@tauri-apps/plugin-updater";
-import { engine, showToast, snapshot, updatesApi } from "./bridge";
-import type { EngineProblem, EngineUpdateView } from "./types";
+import { engine, restartQueued, restartWhenIdle, showToast, snapshot, updatesApi } from "./bridge";
+import type { EngineProblem, EngineUpdateView, OpenSnapshot } from "./types";
 import { createAppInstaller, restartBlocked } from "./appInstaller";
 
 const RECHECK_MS = 6 * 60 * 60 * 1000;
@@ -109,9 +109,15 @@ async function finishEngineChange(message: string) {
   // Supersede any check of the previous engine that was still in flight.
   await refreshEngineStatus();
   if (snapshot.value?.workspace) {
+    if (snapshot.value.turnRunning) {
+      // Asking twice withdraws a queued restart, so keep one that is already waiting.
+      if (!restartQueued(snapshot.value)) void restartWhenIdle(snapshot.value as OpenSnapshot);
+      showToast(`${message} This session reconnects when its turn ends.`);
+      return;
+    }
     updates.engineProgress = "Reconnecting this session…";
-    if (snapshot.value.turnRunning || !(await engine.reconnect())) {
-      showToast(`${message} Use Reconnect this session in Settings › Updates when idle.`);
+    if (!(await engine.reconnect())) {
+      showToast(`${message} Use Reconnect this session in Settings › Updates.`);
       return;
     }
   }

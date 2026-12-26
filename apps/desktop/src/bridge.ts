@@ -911,6 +911,49 @@ export const settings = {
 };
 
 /** Restart this worker and confirm it reopened the conversation before clearing its reminders. */
+/** The worker to restart when its turn ends; asking again withdraws the request. */
+export const queuedRestart = shallowRef<OpenSnapshot | null>(null);
+export const restartQueued = (snap?: Snapshot | null) => !!snap && !!queuedRestart.value &&
+  sameSessionWorker(snap, queuedRestart.value);
+let stopRestartWatch: (() => void) | undefined;
+
+/** Restart this chat's engine now, or once its running turn ends. */
+export async function restartWhenIdle(snap: OpenSnapshot): Promise<boolean> {
+  stopRestartWatch?.();
+  const again = restartQueued(snap);
+  queuedRestart.value = null;
+  if (!snap.turnRunning) return restartForSettings(snap);
+  if (again) return false;
+  queuedRestart.value = snap;
+  return new Promise(resolve => {
+    let trying = false;
+    const stop = watch(snapshot, async now => {
+      if (trying || !now || !sameSessionWorker(now, snap)) return; // Resumes when this chat is shown again.
+      if (now.connection.state !== 'live') return finish(false);
+      if (!now.canSend) return;
+      trying = true;
+      try {
+        await invoke('reconnect', sessionDestination(snap));
+        restartDone(settingOwner(snap));
+        finish(true);
+      } catch (error) {
+        trying = false;
+        // Another turn, such as a queued message, started first. Keep waiting for that one.
+        if (snapshot.value?.turnRunning) return;
+        showToast(String(error));
+        finish(false);
+      }
+    });
+    function finish(done: boolean) {
+      stop();
+      if (stopRestartWatch === cancel) { stopRestartWatch = undefined; queuedRestart.value = null; }
+      resolve(done);
+    }
+    const cancel = () => finish(false);
+    stopRestartWatch = cancel;
+  });
+}
+
 export async function restartForSettings(snap: OpenSnapshot) {
   const restarted = await call("reconnect", sessionDestination(snap));
   if (restarted) restartDone(settingOwner(snap));

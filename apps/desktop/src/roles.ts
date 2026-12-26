@@ -300,7 +300,8 @@ export function renamePreset(preset: Preset, to: string) {
 /** Use a preset: its roles everywhere, and its conversation model and level in this session. */
 export async function applyPreset(preset: Preset, workspaceRoot: string, sessionId: string, engineId: number) {
   try {
-    await invoke("apply_model_preset", { workspaceRoot, expectSession: { sessionId, engineId }, roles: preset.roles, main: preset.main });
+    // `false`: another preset replaced this one while a turn was running.
+    if (await invoke("apply_model_preset", { workspaceRoot, expectSession: { sessionId, engineId }, name: preset.name, roles: preset.roles, main: preset.main }) === false) return false;
     showToast(`Using preset ${preset.name}`);
     return true;
   } catch (error) {

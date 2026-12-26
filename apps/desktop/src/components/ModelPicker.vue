@@ -4,9 +4,9 @@
 import { computed, nextTick, onUnmounted, ref, toRef, useId, watch } from "vue";
 import type { LocalModelRemoval, ModelOption, OpenSnapshot } from "../types";
 import { dismissToast, engine, models, runtimeProgress, runtimeSetup, settings, settingsPage, showToast } from "../bridge";
-import { engineCall, loadModes, modes, READ_ONLY_TOOLS_LABEL } from "../engineTools";
+import { changeSession, engineCall, loadModes, modes, READ_ONLY_TOOLS_LABEL } from "../engineTools";
 import { focusComposer, ui } from "../ui";
-import { buildPickerGroups, isOnDeviceModel, modelDefault, modelDefaultHint, modelKey, pickerProviders, sessionReasoning, usableModels } from "../modelPicker";
+import { buildPickerGroups, chosenModel, isOnDeviceModel, modelDefault, modelDefaultHint, modelKey, pickerProviders, sessionReasoning, usableModels } from "../modelPicker";
 import { isFavoriteModel, recentModelKeys, rememberRecentModel, toggleFavoriteModel, useForNewChats } from "../modelPreferences";
 import { displayModelName } from "../modelName";
 import { engineName, engineOptionLabel, isCurrentConversationModel, useConversationModelChoice } from "../conversationModelChoice";
@@ -113,13 +113,16 @@ async function removeModel() {
 function cannotRemove(row: ModelOption) {
   if (props.snap?.connection.state !== "live") return "Connect to Dial to remove models.";
   if (props.snap.turnRunning) return "Wait for the running turn to finish.";
-  if (isCurrent(row) || row.configured) return "Switch away from this model and remove it from Dial’s configuration before deleting it.";
+  if (isCurrent(row) || isCurrentConversationModel(row, applied.value) || row.configured) return "Switch away from this model and remove it from Dial’s configuration before deleting it.";
   return "";
 }
 
 watch([() => props.snap?.workspace.root, () => props.snap?.sessionId, filter, opened], () => { details.value = null; });
 
-const current = computed(() => props.snap?.model ?? null);
+/** What the engine runs now. `current` is the user's choice, which may wait for the turn to end. */
+const applied = computed(() => props.snap?.model ?? null);
+const current = computed(() => chosenModel(props.snap, models.value));
+const choiceWaits = computed(() => !!props.snap?.turnRunning && !!(props.snap.pendingChanges?.model || props.snap.pendingChanges?.thinking));
 /** The `model` setting: what new sessions start with (Settings › Overview › Default model). */
 const defaultModel = computed(() => modelDefault(settingsPage.value?.settings.find(s => s.key === "model")));
 const canBeDefault = computed(() => !!current.value && !!defaultModel.value &&
@@ -140,7 +143,7 @@ function manageModels(event: Event) {
 const lastRequest = ref<RequestObservation | null>(null);
 watch([
   () => props.snap?.workspace.root, () => props.snap?.sessionId, () => props.snap?.engineId,
-  () => current.value?.provider, () => current.value?.modelId, () => props.snap?.connection.state,
+  () => applied.value?.provider, () => applied.value?.modelId, () => props.snap?.connection.state,
   () => ui.modelPickerOpen, () => props.snap?.turnRunning,
 ], async ([root, sessionId, engineId, provider, modelId, state, open], old, cleanup) => {
   const [oldRoot, oldSession, oldEngine, oldProvider, oldModel, oldState] = old ?? [];
@@ -196,6 +199,7 @@ const flat = computed(() => [...(props.role ? [null] : []), ...groups.value.flat
 const levels = computed(() => props.role ? props.role.selected?.row?.thinking_levels ?? [] : (current.value?.thinkingSettable ? current.value.levels : []));
 const selectedThinking = computed(() => props.role ? props.role.thinking : current.value?.thinking);
 const reasoning = computed(() => sessionReasoning(current.value));
+const appliedReasoning = computed(() => sessionReasoning(applied.value));
 const thinkingHint = computed(() => reasoning.value ? `\nReasoning: ${reasoning.value.label} (${reasoning.value.source}).` : "");
 function readiness(m: ModelOption) {
   const route = roleOption(m)?.row;
@@ -224,25 +228,24 @@ function fitBadge(m: ModelOption): { label: string; tone: string; tip: string } 
 }
 
 const unloading = ref(false);
+const unloadWaits = computed(() => !!props.snap?.pendingChanges?.changes.some(c => c.method === "restart_model"));
 async function unloadCurrentModel() {
-  if (!props.snap || unloading.value || props.snap.turnRunning || !current.value?.managedLocal) return;
+  const model = applied.value;
+  if (!props.snap || unloading.value || unloadWaits.value || !model?.managedLocal) return;
   unloading.value = true;
   try {
-    await engineCall("restart_model", {}, props.snap.workspace.root);
-    showToast(`Unloaded ${current.value.label}. Memory freed.`);
-  } catch (error) {
-    showToast(String(error));
+    if (await changeSession(props.snap, "restart_model", {}, "Could not unload the model")) showToast(`Unloaded ${model.label}. Memory freed.`);
   } finally {
     unloading.value = false;
   }
 }
 const warming = ref(false);
 async function warmCurrentModel() {
-  if (!props.snap || warming.value || props.snap.turnRunning || !current.value?.managedLocal || current.value.resident) return;
+  if (!props.snap || warming.value || props.snap.turnRunning || !applied.value?.managedLocal || applied.value.resident) return;
   warming.value = true;
   try {
     const res = await engineCall<{ warmed?: boolean; resident?: boolean }>("warm_local_model", {}, props.snap.workspace.root);
-    if (res?.resident || res?.warmed) showToast(`${current.value.label} is loaded and ready.`);
+    if (res?.resident || res?.warmed) showToast(`${applied.value.label} is loaded and ready.`);
   } catch (error) {
     showToast(String(error));
   } finally {
@@ -408,7 +411,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
       class="trigger"
       aria-haspopup="dialog"
       :disabled="!usable"
-      :title="snap.loadingLocalModel ? `Loading ${snap.loadingLocalModel}` : current && snap.connection.state === 'live' ? `${current.label} · ${current.provider || 'unknown provider'}/${current.modelId}\n${selectedRoute(current, models)}. ${lastRequestLabel(current, lastRequest)}.${thinkingHint}` : `Model and session modes · ${current?.label ?? 'Choose model'}`" :aria-expanded="ui.modelPickerOpen"
+      :title="snap.loadingLocalModel ? `Loading ${snap.loadingLocalModel}` : current && snap.connection.state === 'live' ? `${current.label} · ${current.provider || 'unknown provider'}/${current.modelId}\n${choiceWaits ? 'Applies when this turn ends' : `${selectedRoute(current, models)}. ${lastRequestLabel(current, lastRequest)}`}.${thinkingHint}` : `Model and session modes · ${current?.label ?? 'Choose model'}`" :aria-expanded="ui.modelPickerOpen"
       @click.stop="ui.modelPickerOpen ? close() : open()"
     >
       <Icon name="chip" :size="14" />
@@ -449,10 +452,10 @@ watch([query, filter, () => ui.modelPickerSort], () => {
           <p v-else class="s-desc">Voice settings aren’t available from this engine.</p>
         </div>
         <template v-else>
-        <details v-if="!role && !widget && current && snap?.connection.state === 'live'" class="session-model">
-          <summary>Current: {{ current.label }} · {{ current.provider || 'unknown provider' }}</summary>
-          <div>{{ current.modelId }} · {{ selectedRoute(current, models) }} · {{ lastRequestLabel(current, lastRequest) }}</div>
-          <div v-if="reasoning">Reasoning: {{ reasoning.label }} · {{ reasoning.source }}</div>
+        <details v-if="!role && !widget && applied && snap?.connection.state === 'live'" class="session-model">
+          <summary>Current: {{ applied.label }} · {{ applied.provider || 'unknown provider' }}</summary>
+          <div>{{ applied.modelId }} · {{ selectedRoute(applied, models) }} · {{ lastRequestLabel(applied, lastRequest) }}</div>
+          <div v-if="appliedReasoning">Reasoning: {{ appliedReasoning.label }} · {{ appliedReasoning.source }}</div>
           <div v-if="snap.context?.window || snap.context?.loadedWindow || snap.context?.requestedWindow">
             Context (tokens):
             <span v-if="snap.context.window">{{ snap.context.window.toLocaleString() }} limit </span>
@@ -487,14 +490,14 @@ watch([query, filter, () => ui.modelPickerSort], () => {
             </button>
           </div>
         </div>
-        <div v-if="!role && current?.managedLocal && snap?.connection.state === 'live'" class="resident-bar">
+        <div v-if="!role && applied?.managedLocal && snap?.connection.state === 'live'" class="resident-bar">
           <span class="resident-status">
-            <span class="dot" :class="{ on: current.resident }" aria-hidden="true" />
-            {{ current.resident ? 'Loaded in memory' : 'Idle (loads on next turn)' }}
-            <template v-if="current.systemMemoryBytes"> · {{ Math.round(current.systemMemoryBytes / 1024 ** 3) }} GB RAM</template>
+            <span class="dot" :class="{ on: applied.resident }" aria-hidden="true" />
+            {{ applied.resident ? 'Loaded in memory' : 'Idle (loads on next turn)' }}
+            <template v-if="applied.systemMemoryBytes"> · {{ Math.round(applied.systemMemoryBytes / 1024 ** 3) }} GB RAM</template>
           </span>
-          <button v-if="current.resident" class="btn btn-secondary unload-btn" :disabled="unloading || snap.turnRunning" @click="unloadCurrentModel">
-            {{ unloading ? 'Unloading…' : 'Unload' }}
+          <button v-if="applied.resident" class="btn btn-secondary unload-btn" :disabled="unloading || unloadWaits" @click="unloadCurrentModel">
+            {{ snap.turnRunning && (unloading || unloadWaits) ? 'Unloads after this turn' : unloading ? 'Unloading…' : 'Unload' }}
           </button>
           <button v-else class="btn btn-secondary unload-btn" :disabled="warming || snap.turnRunning" title="Load weights into memory now so your first message starts immediately" @click="warmCurrentModel">
             {{ warming ? 'Loading…' : 'Pre-warm' }}
@@ -604,7 +607,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
               >
                 <Icon name="star" :size="13" :filled="isFavoriteModel(m)" />
               </button>
-              <select v-if="!role && m.local && m.localEngine && snap?.connection.state === 'live'" class="engine-select" :aria-label="`Inference engine for ${m.label}`" title="Choose an inference engine for this model (uninstalled runtimes download on select)" :value="m.localEngine.choices.includes(m.localEngine.selected) ? m.localEngine.selected : ''" :disabled="changingEngine || snap.turnRunning" @change="changeEngine(m, $event)">
+              <select v-if="!role && m.local && m.localEngine && snap?.connection.state === 'live'" class="engine-select" :aria-label="`Inference engine for ${m.label}`" title="Choose an inference engine for this model (uninstalled runtimes download on select)" :value="m.localEngine.choices.includes(m.localEngine.selected) ? m.localEngine.selected : ''" :disabled="changingEngine" @change="changeEngine(m, $event)">
                 <option v-if="!m.localEngine.choices.includes(m.localEngine.selected)" value="" disabled>Choose an engine…</option>
                 <option v-for="id in m.localEngine.choices" :key="id" :value="id">{{ engineOptionLabel(m.localEngine, id) }}</option>
               </select>

@@ -38,7 +38,8 @@ const rows = computed<{ title: string; items: Row[] }[]>(() => {
 });
 
 async function run(row: Row) {
-  if (busy.value) return;
+  // A change made during a turn waits for it, so it must not hold up the next one.
+  if (busy.value && !props.snap.turnRunning) return;
   busy.value = row.id;
   try {
     await row.run();
@@ -63,19 +64,18 @@ watch(() => [props.snap.sessionId, live.value] as const, ([, now]) => now && voi
             class="row"
             role="switch"
             :aria-checked="r.on"
-            :disabled="!live || !!busy || snap.turnRunning"
-            :title="snap.turnRunning ? 'Modes change between turns' : ''"
+            :disabled="!live || (!!busy && !snap.turnRunning)"
             @click="run(r)"
           >
             <span class="text">
               <span class="label">{{ r.label }}</span>
               <span class="detail">{{ r.detail }}</span>
             </span>
-            <span class="switch" :class="{ on: r.on, busy: busy === r.id }"><i /></span>
+            <span class="switch" :class="{ on: r.on, busy: busy === r.id && !snap.turnRunning }"><i /></span>
           </button>
         </template>
         <p v-if="!live" class="note">Reconnect to change modes.</p>
-        <p v-else-if="snap.turnRunning" class="note">Modes change between turns.</p>
+        <p v-else-if="snap.turnRunning" class="note">Changes apply when this turn ends.</p>
       </div>
 </template>
 

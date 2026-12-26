@@ -3,7 +3,8 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { installPercent } from "../modelDownloadProgress";
-import { diagnosticsApi, engine, showToast, snapshot, type EngineChoice, type EngineOrigin, type StartupReport } from "../bridge";
+import { diagnosticsApi, restartQueued, restartWhenIdle, showToast, snapshot, type EngineChoice, type EngineOrigin, type StartupReport } from "../bridge";
+import type { OpenSnapshot } from "../types";
 import {
   checkApp,
   checkEngine,
@@ -188,9 +189,11 @@ function selectEngine(event: Event) {
 }
 const restarting = ref(false);
 async function restartNow() {
-  restarting.value = true;
+  const snap = snapshot.value as OpenSnapshot | null;
+  if (!snap?.workspace) return;
+  restarting.value = !snap.turnRunning;
   try {
-    if (await engine.reconnect()) {
+    if (await restartWhenIdle(snap)) {
       switched.value = false;
       choiceNotice.value = "This session restarted with the chosen engine.";
       void checkEngine();
@@ -258,8 +261,8 @@ async function copyReport() {
       <button class="btn btn-secondary" :disabled="updates.engineChecking || !!updates.engineBusy" @click="checkEngine">
         <Icon name="refresh" :size="14" /> Check
       </button>
-      <button v-if="updates.engineChanged && snapshot?.workspace" class="btn btn-secondary" :disabled="!!updates.engineBusy || snapshot.turnRunning" @click="engine.reconnect()">
-        Reconnect this session
+      <button v-if="updates.engineChanged && snapshot?.workspace" class="btn btn-secondary" :disabled="!!updates.engineBusy || restarting" @click="restartNow">
+        {{ restartQueued(snapshot) ? 'Reconnects after this turn · Cancel' : snapshot.turnRunning ? 'Reconnect after this turn' : 'Reconnect this session' }}
       </button>
       <template #below-text>
         <p v-if="updates.engineBusy" class="s-desc" role="status">{{ updates.engineProgress }}</p>
@@ -284,10 +287,9 @@ async function copyReport() {
         <button
           v-if="switched && snapshot?.workspace"
           class="btn btn-primary restart"
-          :disabled="restarting || snapshot.turnRunning || !!updates.engineBusy"
-          :title="snapshot.turnRunning ? 'Wait for the running turn to finish' : undefined"
+          :disabled="restarting || !!updates.engineBusy"
           @click="restartNow"
-        >{{ restarting ? "Restarting…" : "Restart engine now" }}</button>
+        >{{ restartQueued(snapshot) ? "Restarts after this turn · Cancel" : restarting ? "Restarting…" : snapshot.turnRunning ? "Restart after this turn" : "Restart engine now" }}</button>
       </template>
     </SRow>
     <template #after>

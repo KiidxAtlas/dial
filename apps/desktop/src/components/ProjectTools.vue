@@ -31,12 +31,12 @@ import { formatTps } from "../turnProgress";
 import { installPercent } from "../modelDownloadProgress";
 import { ask } from "../confirmation";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import type { OpenSnapshot } from "../types";
+import type { OpenSnapshot, PendingChange } from "../types";
 import { openExternal, providerApi, showToast, type ProviderEvent } from "../bridge";
 import { mcpLoginRequest, openScheduleLog, openTaskTerminal, words as commandWords } from "../commandRunner";
 import { dueLabel, nextRun, saveSchedule, schedulerHeadline, type SchedulerService, type SchedulerStatus } from "../schedules";
 import { whenLabel } from "../routines";
-import { applySaved, count, engineCall, loadEngineCommands, readable, tryEngine, usd, type SessionScope } from "../engineTools";
+import { applySaved, cancelSessionChange, changeSession, count, engineCall, loadEngineCommands, readable, tryEngine, usd, type SessionScope } from "../engineTools";
 import { installedPackages, listedSkills, type SkillPackage } from "../skills";
 import { ui } from "../ui";
 import { addToPrompt } from "../workspace";
@@ -112,7 +112,8 @@ async function load() {
         [data.value, extra.value] = await Promise.all([engineCall("list_schedules"), engineCall("schedule_status").catch(() => null)]);
         break;
       case "permissions":
-        data.value = await engineCall("list_permission_rules");
+        // Reviewed rows say which rules are saved, so a queued removal can name the exact rule.
+        data.value = await engineCall("list_permission_rules", props.snap.sessionId ? { review_session: props.snap.sessionId } : {});
         break;
     }
   } catch (e) {
@@ -427,14 +428,19 @@ async function loadConnectors() {
     if (generation === connectorGeneration) reviewError.value = readable(e);
   }
 }
+const waitingChanges = computed(() => props.snap.pendingChanges?.changes ?? []);
+const undoChange = (change: PendingChange) => void cancelSessionChange(props.snap, change);
+function blockChange(row: ConnectorRow) {
+  return waitingChanges.value.find(({ method, params }) => method === "add_permission_rule" ? params.effect === "deny" && params.tool === row.deny_selector
+    : method === "remove_permission_rule" && params.expected?.rule.tool === row.deny_selector);
+}
 function blockFor(row: ConnectorRow) {
   return connectorBlock(row, connectorReview.value);
 }
 async function changeBlock(row: ConnectorRow) {
   const review = connectorReview.value, selector = row.deny_selector;
-  if (!review || !selector || mcpLocked.value || props.snap.turnRunning) return;
-  const root = props.snap.workspace.root;
-  const scope = { sessionId: review.session_id, engineId: props.snap.engineId };
+  if (!review || !selector || mcpLocked.value) return;
+  const snap = { ...props.snap, sessionId: review.session_id };
   const rule = blockFor(row);
   if (rule && (rule.saved !== false || rule.tool !== selector)) return;
   const verb = rule ? "Unblock" : "Block";
@@ -442,21 +448,21 @@ async function changeBlock(row: ConnectorRow) {
   const names = affected.map(other => other.id).join(", ");
   if (!await ask(`${verb} tool calls for ${names} in this session?\n\nThis affects every tool matching ${selector}, including future tools sharing this prefix. It does not disconnect servers or stop running calls. Other permission rules still apply.`,
     { title: `${verb} connector calls`, kind: "warning", okLabel: verb })) return;
-  if (unmounted || review !== connectorReview.value || mcpLocked.value || props.snap.turnRunning) return;
-  busy.value = `change:${row.id}`;
+  if (unmounted || review !== connectorReview.value || mcpLocked.value) return;
+  // During a turn the change waits for it to end, and the other connectors stay usable.
+  const locks = !props.snap.turnRunning;
+  if (locks) busy.value = `change:${row.id}`;
   mcpError.value = "";
   try {
     if (rule) {
       const { index, saved, tool, effect, paths, command_prefix } = rule;
       const expected = { session_id: review.session_id, saved, rule: { tool, effect, paths, command_prefix } };
-      await engineCall("remove_permission_rule", { index, expected, persist: false }, root, scope);
+      await changeSession(snap, "remove_permission_rule", { index, expected, persist: false }, `${verb} failed`);
     } else {
-      await engineCall("add_permission_rule", { effect: "deny", tool: selector, persist: false }, root, scope);
+      await changeSession(snap, "add_permission_rule", { effect: "deny", tool: selector, persist: false }, `${verb} failed`);
     }
-  } catch (e) {
-    mcpError.value = `${verb} failed: ${readable(e)}`;
   } finally {
-    busy.value = "";
+    if (locks) busy.value = "";
     releaseOperation();
     if (!unmounted && review === connectorReview.value) await load();
   }
@@ -760,16 +766,19 @@ async function removeCheck(name: string) {
 async function addFolder() {
   const path = await openDialog({ directory: true, multiple: false, title: "Let Dial use another folder" });
   if (typeof path !== "string") return;
-  if ((await tryEngine("add_dir", { path }, "Could not add the folder")) !== null) await load();
+  if (await changeSession(props.snap, "add_dir", { path }, "Could not add the folder") && !unmounted) await load();
 }
 async function removeFolder(path: string) {
   if (!(await ask(`Stop letting Dial read and write ${path}?`, { title: "Remove folder", kind: "warning", okLabel: "Remove" }))) return;
-  if ((await tryEngine("remove_dir", { path }, "Could not remove the folder")) !== null) await load();
+  if (await changeSession(props.snap, "remove_dir", { path }, "Could not remove the folder") && !unmounted) await load();
 }
 const dirs = computed<string[]>(() => (data.value?.dirs ?? []).map((d: any) => (typeof d === "string" ? d : d.path ?? JSON.stringify(d))));
 
+const removingDir = (path: string) => waitingChanges.value.find(c => c.method === "remove_dir" && c.params.path === path);
+const addingDirs = computed(() => waitingChanges.value.filter(c => c.method === "add_dir" && !dirs.value.includes(c.params.path)));
+
 // ── Permission rules ──
-interface Rule { index: number; effect: string; tool: string; command_prefix?: string[]; paths?: string[]; scope?: string }
+interface Rule { saved?: boolean; index: number; effect: string; tool: string; command_prefix?: string[]; paths?: string[]; scope?: string }
 const rules = computed<Rule[]>(() => data.value?.rules ?? []);
 const EFFECTS = [{ value: "allow", label: "Always allow" }, { value: "deny", label: "Never allow" }];
 const ruleEffect = ref("allow");
@@ -793,10 +802,14 @@ async function addRule() {
       paths: rulePaths.value.split(",").map((p) => p.trim()).filter(Boolean),
       persist: rulePersist.value,
     };
-    if ((await tryEngine("add_permission_rule", params, "Could not add the rule")) !== null) {
-      rulePrefix.value = "";
-      rulePaths.value = "";
-      await load();
+    const adding = changeSession(props.snap, "add_permission_rule", params, "Could not add the rule");
+    if (props.snap.turnRunning) {
+      // It is listed as waiting; the form is free for the next rule.
+      rulePrefix.value = rulePaths.value = "";
+      void adding.then(added => { if (added && !unmounted) void load(); });
+    } else if (await adding) {
+      rulePrefix.value = rulePaths.value = "";
+      if (!unmounted) await load();
     }
   } finally {
     ruleBusy.value = false;
@@ -804,8 +817,16 @@ async function addRule() {
 }
 async function removeRule(rule: Rule) {
   if (!(await ask(`Remove the rule “${ruleText(rule)}”? It is also removed from this project's saved rules.`, { title: "Remove rule", kind: "warning", okLabel: "Remove" }))) return;
-  if ((await tryEngine("remove_permission_rule", { index: rule.index, persist: true }, "Could not remove the rule")) !== null) await load();
+  const { index, saved, effect, tool, command_prefix, paths } = rule;
+  const params = saved === undefined ? { index, persist: true }
+    : { index, persist: saved, expected: { session_id: props.snap.sessionId, saved, rule: { effect, tool, command_prefix, paths } } };
+  await changeSession(props.snap, "remove_permission_rule", params, "Could not remove the rule");
+  if (!unmounted) await load();
 }
+const sameRule = (a: Partial<Rule>, b: Partial<Rule>) => a.effect === b.effect && a.tool === b.tool && ruleText(a as Rule) === ruleText(b as Rule);
+const removingRule = (rule: Rule) => waitingChanges.value.find(({ method, params }) => method === "remove_permission_rule" &&
+  (params.expected ? sameRule(params.expected.rule, rule) : params.index === rule.index));
+const addingRules = computed(() => waitingChanges.value.filter(c => c.method === "add_permission_rule"));
 function ruleText(rule: Rule) {
   const prefix = (rule.command_prefix ?? []).join(" ");
   const paths = (rule.paths ?? []).join(", ");
@@ -1185,7 +1206,8 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="s-control connector-actions">
                   <button v-if="mentionable(x) && !blockFor(x) && (!x.deny_selector || connectorReview)" class="s-link" :disabled="mcpLocked" @click="useConnector(x.id)">Use in chat</button>
-                  <button v-if="x.deny_selector && connectorReview && (!blockFor(x) || (blockFor(x)?.saved === false && blockFor(x)?.tool === x.deny_selector))" class="s-link" :disabled="mcpLocked || snap.turnRunning" @click="changeBlock(x)">{{ blockFor(x) ? 'Unblock in session' : 'Block in session' }}</button>
+                  <button v-if="blockChange(x)" class="s-link" title="Applies when this turn ends" @click="undoChange(blockChange(x)!)">{{ blockChange(x)!.method === 'add_permission_rule' ? 'Blocks after this turn · Undo' : 'Unblocks after this turn · Undo' }}</button>
+                  <button v-else-if="x.deny_selector && connectorReview && (!blockFor(x) || (blockFor(x)?.saved === false && blockFor(x)?.tool === x.deny_selector))" class="s-link" :disabled="mcpLocked" @click="changeBlock(x)">{{ blockFor(x) ? 'Unblock in session' : 'Block in session' }}</button>
                   <button v-if="remote(x)" class="s-link" :disabled="mcpLocked" @click="signOut(x.id)">Sign out</button>
                   <button v-if="remote(x)" class="s-link" :disabled="mcpLocked || !!signing" title="Sign in to this server in your browser" @click="signIn(String(x.id))">{{ signing?.server === x.id ? "Signing in…" : "Sign in" }}</button>
                   <button class="s-link" :disabled="mcpLocked" @click="extension(x, { op: 'test_mcp', id: x.id }, 'Test')">Test</button>
@@ -1294,10 +1316,15 @@ onBeforeUnmount(() => {
         <SGroup :title="embedded ? 'Extra folders' : 'Folders'" :description="embedded ? TITLES.folders[1] : undefined">
           <template #aside><button class="btn btn-secondary" @click="addFolder">Add folder…</button></template>
           <div class="s-row"><span class="grow text mono">{{ data.root }}</span><span class="s-tag">Project</span></div>
-          <div v-if="!dirs.length" class="s-empty">No extra folders. Dial works only inside this project.</div>
+          <div v-if="!dirs.length && !addingDirs.length" class="s-empty">No extra folders. Dial works only inside this project.</div>
           <div v-for="d in dirs" :key="d" class="s-row">
             <span class="grow text mono">{{ d }}</span>
-            <button class="s-link danger" @click="removeFolder(d)">Remove</button>
+            <button v-if="removingDir(d)" class="s-link" @click="undoChange(removingDir(d)!)">Removes after this turn · Undo</button>
+            <button v-else class="s-link danger" @click="removeFolder(d)">Remove</button>
+          </div>
+          <div v-for="c in addingDirs" :key="`add:${c.params.path}`" class="s-row">
+            <span class="grow text mono">{{ c.params.path }}</span>
+            <button class="s-link" @click="undoChange(c)">Adds after this turn · Undo</button>
           </div>
         </SGroup>
       </template>
@@ -1305,11 +1332,17 @@ onBeforeUnmount(() => {
       <!-- Permission rules -->
       <template v-else-if="which === 'permissions'">
         <SGroup title="Rules">
-          <div v-if="!rules.length" class="s-empty">No rules. Dial asks according to the approval mode in the composer.</div>
+          <div v-if="!rules.length && !addingRules.length" class="s-empty">No rules. Dial asks according to the approval mode in the composer.</div>
           <div v-for="r in rules" :key="r.index" class="s-row">
             <span class="s-tag" :class="r.effect === 'deny' ? 'bad' : 'ok'">{{ r.effect === "deny" ? "Never" : "Always" }}</span>
             <span class="grow text mono">{{ ruleText(r) }}</span>
-            <button class="s-link danger" @click="removeRule(r)">Remove</button>
+            <button v-if="removingRule(r)" class="s-link" @click="undoChange(removingRule(r)!)">Removes after this turn · Undo</button>
+            <button v-else class="s-link danger" @click="removeRule(r)">Remove</button>
+          </div>
+          <div v-for="(c, i) in addingRules" :key="`add:${i}`" class="s-row">
+            <span class="s-tag" :class="c.params.effect === 'deny' ? 'bad' : 'ok'">{{ c.params.effect === "deny" ? "Never" : "Always" }}</span>
+            <span class="grow text mono">{{ ruleText(c.params as Rule) }}</span>
+            <button class="s-link" @click="undoChange(c)">Adds after this turn · Undo</button>
           </div>
         </SGroup>
         <SGroup title="Add a rule" description="Use the exact engine permission ID, not a model tool name or action selector. For Shell commands use bash and enter a command prefix. Supported path rules accept comma-separated globs.">

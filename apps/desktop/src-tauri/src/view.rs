@@ -1051,6 +1051,8 @@ pub struct Snapshot {
     pub last_inference: Option<crate::model::ModelProgress>,
     pub turn_output_tokens: Option<u64>,
     pub loading_local_model: Option<String>,
+    /// Changes made but not applied yet, usually because a turn is running.
+    pub pending_changes: Option<crate::tabs::PendingChanges>,
     pub local_load_failure: Option<crate::tabs::LocalLoadFailure>,
     pub can_send: bool,
     pub sessions: Vec<SessionView>,
@@ -1281,6 +1283,7 @@ impl Snapshot {
             last_inference: model.last_inference,
             turn_output_tokens: model.turn_output_tokens,
             loading_local_model: None,
+            pending_changes: None,
             local_load_failure: None,
             can_send: model.can_send(),
             sessions,
@@ -1623,6 +1626,7 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
         last_inference,
         turn_output_tokens,
         loading_local_model,
+        pending_changes,
         local_load_failure,
         can_send,
         sessions,
@@ -1678,6 +1682,7 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
     field!(last_inference, "lastInference");
     field!(turn_output_tokens, "turnOutputTokens");
     field!(loading_local_model, "loadingLocalModel");
+    field!(pending_changes, "pendingChanges");
     field!(local_load_failure, "localLoadFailure");
     field!(can_send, "canSend");
     field!(sessions, "sessions");

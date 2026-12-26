@@ -203,6 +203,7 @@ export const TAURI_COMMANDS = [
   "discover_models",
   "set_model",
   "set_thinking",
+  "change_session",
   "set_approval",
   "question_presented",
   "answer_question",

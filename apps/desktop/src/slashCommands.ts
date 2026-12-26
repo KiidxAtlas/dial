@@ -5,7 +5,7 @@
 // task can be typed after them (sending expands them as in the terminal); terminal-only commands
 // stay discoverable and say why, except compatibility commands that users must type explicitly.
 
-import { engine, folders, showToast } from "./bridge";
+import { engine, folders } from "./bridge";
 import { copyText, conversationMarkdown, canCompact, canRetry, canUndo, openSession, startRename } from "./sessionActions";
 import { isRetiredBuiltin, modes, loadModes, setMode, setPlanMode, type EngineCommand } from "./engineTools";
 import { hasHandler, runInTerminal, runTyped, typedCommand } from "./commandRunner";
@@ -49,11 +49,10 @@ async function toggleMode(id: string, label: string) {
     drafter: m.settings.turn_optimizer,
   };
   const next = !on[id];
-  const done =
-    id === "plan" ? await setPlanMode(next)
-    : id === "fast" ? await setMode({ mode: "fast", state: next ? "on" : "off" })
-    : await setMode({ mode: id.replace("-", "_"), enabled: next });
-  if (done) showToast(`${label} ${next ? "on" : "off"}`);
+  const done = `${label} ${next ? "on" : "off"}`;
+  if (id === "plan") await setPlanMode(next, done);
+  else if (id === "fast") await setMode({ mode: "fast", state: next ? "on" : "off" }, done);
+  else await setMode({ mode: id.replace("-", "_"), enabled: next }, done);
 }
 
 /** Desktop actions for engine command names; `null` hides the command (nothing to show here). */
@@ -110,7 +109,7 @@ function desktopAction(name: string, c: SlashContext): (() => void) | null | und
     ["plan", "Plan mode"], ["fast", "Fast mode"], ["slow", "Slow mode"],
     ["extended-context", "Extended context"], ["drafter", "Prompt drafting"],
   ] as const)
-    map[id] = live && !snap.turnRunning ? () => void toggleMode(id, label) : null;
+    map[id] = live ? () => void toggleMode(id, label) : null;
   return name in map ? map[name] : undefined;
 }
 

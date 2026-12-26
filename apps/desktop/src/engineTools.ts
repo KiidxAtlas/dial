@@ -2,7 +2,8 @@
 // folders, jobs, checks, skills, extensions, memory, schedules, usage, stats and checkpoints.
 
 import { invoke } from "@tauri-apps/api/core";
-import { ref } from "vue";
+import { computed, ref, shallowRef } from "vue";
+import type { OpenSnapshot, PendingChange } from "./types";
 import { showToast, snapshot } from "./bridge";
 
 /** Desktop label for the engine's `vibe` session mode. */
@@ -27,6 +28,28 @@ export async function tryEngine<T = Record<string, unknown>>(method: string, par
     return null;
   }
 }
+
+/** Change a session now, or as soon as its running turn ends. Until then the change is listed in
+ *  `snapshot.pendingChanges`. Resolves to whether it was applied: `false` means that it failed
+ *  (already reported) or that a later change replaced it. */
+export async function changeSession(snap: OpenSnapshot, method: string, params: Record<string, unknown>, what: string): Promise<boolean> {
+  try {
+    return await invoke<boolean>("change_session", { ...changeScope(snap), method, params });
+  } catch (error) {
+    showToast(`${what}: ${readable(error)}`);
+    return false;
+  }
+}
+
+/** Withdraw a change that is still waiting for the turn. */
+export async function cancelSessionChange(snap: OpenSnapshot, change: PendingChange) {
+  try {
+    if (!await invoke<boolean>("change_session", { ...changeScope(snap), method: change.method, params: change.params, cancel: true }))
+      showToast("That change was already applied");
+  } catch (error) { showToast(readable(error)); }
+}
+
+const changeScope = (snap: OpenSnapshot) => ({ workspaceRoot: snap.workspace.root, expectSession: { sessionId: snap.sessionId, engineId: snap.engineId } });
 
 /** An engine error as one sentence. The app forwards the engine's message; where a reply still
  *  arrives as `code: message`, the code is dropped. */
@@ -119,29 +142,66 @@ export interface ModesState {
   settings: { extended_context: boolean; fast_mode: boolean; slow_mode: boolean; turn_optimizer: boolean; service_tier: string };
 }
 
-export const modes = ref<ModesState | null>(null);
+const appliedModes = ref<ModesState | null>(null);
+/** Mode changes made here, from the click until the modes are read again. */
+const landing = shallowRef<{ session: string | null; change: PendingChange }[]>([]);
+
+function withChange(state: ModesState, { method, params }: PendingChange): ModesState {
+  if (method === "plan") return { ...state, plan: !!params.enabled };
+  if (method !== "set_mode") return state;
+  const on = params.enabled ?? !["off", "completion"].includes(params.state);
+  switch (params.mode) {
+    case "external_thinking": return { ...state, external_thinking: on };
+    case "advisor": return { ...state, advisor: { ...state.advisor, enabled: params.state !== "off", completion_only: params.state === "completion" } };
+    case "vibe": case "skillful": return { ...state, modes: { ...state.modes, [params.mode]: on } };
+    case "fast": case "slow": return { ...state, settings: { ...state.settings, [`${params.mode}_mode`]: on } };
+    case "extended_context": return { ...state, settings: { ...state.settings, extended_context: on } };
+    case "drafter": return { ...state, settings: { ...state.settings, turn_optimizer: on } };
+    default: return state;
+  }
+}
+
+/** The session's modes as the user last set them, including changes waiting for the turn to end. */
+export const modes = computed<ModesState | null>(() => {
+  const state = appliedModes.value;
+  if (!state) return null;
+  const session = snapshot.value?.sessionId;
+  return [...(snapshot.value?.pendingChanges?.changes ?? []), ...landing.value.filter(l => l.session === session).map(l => l.change)]
+    .reduce(withChange, state);
+});
 
 export async function loadModes() {
   try {
-    modes.value = await engineCall<ModesState>("get_modes");
+    appliedModes.value = await engineCall<ModesState>("get_modes");
   } catch {
-    modes.value = null;
+    appliedModes.value = null;
   }
   return modes.value;
 }
 
-/** Switch one mode, then re-read every mode (one change can turn another off). */
-export async function setMode(params: Record<string, unknown>) {
-  const done = await tryEngine("set_mode", params, "Could not change the mode");
-  await loadModes();
-  return done !== null;
+/** Make a mode change, then re-read every mode (one change can turn another off). `done` is
+ *  announced when it applies, and at once when it has to wait for a turn. */
+async function changeMode(change: PendingChange, what: string, done?: string) {
+  const snap = snapshot.value as OpenSnapshot | null;
+  if (!snap?.workspace) return false;
+  const entry = { session: snap.sessionId, change };
+  landing.value = [...landing.value, entry];
+  if (done && snap.turnRunning) showToast(`${done} after this turn`);
+  try {
+    const applied = await changeSession(snap, change.method, change.params, what);
+    if (applied && done && !snap.turnRunning) showToast(done);
+    await loadModes();
+    return applied;
+  } finally {
+    landing.value = landing.value.filter(l => l !== entry);
+  }
 }
 
-export async function setPlanMode(enabled: boolean) {
-  const done = await tryEngine("plan", { enabled }, "Could not change plan mode");
-  await loadModes();
-  return done !== null;
-}
+export const setMode = (params: Record<string, unknown>, done?: string) =>
+  changeMode({ method: "set_mode", params }, "Could not change the mode", done);
+
+export const setPlanMode = (enabled: boolean, done?: string) =>
+  changeMode({ method: "plan", params: { enabled } }, "Could not change plan mode", done);
 
 // ── Goal ──────────────────────────────────────────────────────────────────────
 

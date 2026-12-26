@@ -10,6 +10,8 @@ engine are released separately; the engine's notes are in its own
 
 ### Fixed
 
+- You no longer have to wait for a turn to finish before changing things. The reasoning level or model you pick shows right away and applies when the turn ends. So do presets, session modes, project folders, permission rules, connector blocks, review thresholds, unloading a model and engine restarts.
+- A goal can be paused, resumed, dropped or given a new budget while Dial is working on it, and schedules can be added or removed. This needs the updated engine.
 - Permanently deleting many chats at once no longer fails with “RPC request queue is full” and leaves some behind.
 
 ## [0.4.13] - 2026-12-22

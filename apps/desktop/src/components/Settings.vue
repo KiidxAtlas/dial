@@ -9,7 +9,7 @@ import { boardPrefs, vmPrefs } from "../panelPreferences";
 import { showPanel } from "../workspace";
 import { refreshReplay, replayStatus } from "../replay";
 import type { OpenSnapshot, Setting, SettingScope, Snapshot } from "../types";
-import { resetSettingRow, restartForSettings, restoreSettingChange, settings, settingsPage } from "../bridge";
+import { resetSettingRow, restartQueued, restartWhenIdle, restoreSettingChange, settings, settingsPage } from "../bridge";
 import { appearance, type Theme } from "../appearance";
 import { notifications, setNotifications } from "../notifications";
 import { canRestore, settingFeedback, settingOwner } from "../settingsFeedback";
@@ -376,8 +376,8 @@ const recent = computed(() => {
 /** Restart-tagged settings changed since this worker started. */
 async function restartEngine() {
   if (!project.value) return;
-  restarting.value = true;
-  try { await restartForSettings(project.value); }
+  restarting.value = !project.value.turnRunning;
+  try { await restartWhenIdle(project.value); }
   finally { restarting.value = false; }
 }
 </script>
@@ -460,10 +460,10 @@ async function restartEngine() {
           <div class="s-banner" role="status">
             <span>
               {{ restartLabels.length === 1 ? `“${restartLabels[0]}” applies` : `${restartLabels.length} changed settings apply` }}
-              after the engine restarts.<template v-if="snap.turnRunning"> Wait for the running turn to finish.</template>
+              after the engine restarts.
             </span>
-            <button class="btn btn-primary" :disabled="snap.turnRunning || restarting" @click="restartEngine">
-              {{ restarting ? "Restarting…" : "Restart engine now" }}
+            <button class="btn btn-primary" :disabled="restarting" @click="restartEngine">
+              {{ restartQueued(snap) ? "Restarts after this turn · Cancel" : restarting ? "Restarting…" : snap.turnRunning ? "Restart after this turn" : "Restart engine now" }}
             </button>
           </div>
         </div>

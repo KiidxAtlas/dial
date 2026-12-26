@@ -322,7 +322,8 @@ stdio (see `src-tauri/src/tabs.rs`). No separate service is required:
 - Settings writes, engine restarts, and model/reasoning changes name the workspace, engine worker,
   and conversation they started from. Reopening the same conversation does not make a stale
   request valid. A Settings save confirms persistence separately from applying it or restarting.
-  Model and reasoning changes made during a turn wait on that worker. A superseded queued choice
+  Model, reasoning, preset, mode, folder, permission-rule and review-threshold changes made during
+  a turn show at once and wait on that worker until the turn ends. A superseded queued choice
   is not reported as applied; confirmation comes from the matching engine reply.
 - Stop, approval decisions, approval mode, and question responses also name the worker that
   showed them. Stop, approval decisions, approval mode, and answers wait for that engine's

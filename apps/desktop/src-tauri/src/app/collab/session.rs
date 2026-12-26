@@ -184,10 +184,10 @@ fn apply(
         model_id,
         inventory: false,
     };
-    let (next, receipt) = tab.select_model_setting(command)?;
+    let (next, receipt) = tab.queue_edit(command)?;
     drop(receipt); // Companion reports failures through the tab, not the awaited bridge.
     if let Some(command) = next {
-        tab.dispatch_model_edit(command)?;
+        tab.dispatch_edit(command)?;
     }
     Ok(())
 }

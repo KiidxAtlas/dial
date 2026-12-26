@@ -97,9 +97,10 @@ Model capabilities and supported reasoning levels come from the bundled catalog 
 
 ## Model roles in the picker
 
-In Dial Desktop, picking a model in the composer while a turn is running queues it for
-the next turn. Reopen the picker to replace that choice, including by choosing the
-current model again. The running turn keeps its original model.
+In Dial Desktop, picking a model or reasoning level in the composer while a turn is running
+shows your choice at once and queues it for the next turn. Reopen the picker to replace that
+choice, including by choosing the current model again. The running turn keeps its original
+model and level.
 
 The model picker (`/roles`) assigns the shared chat/helper roles; `/improve models` also exposes learning controls. Each row shows its assigned model or fallback identity, not proof that a consumer is enabled or has run. Unassigned roles use main except `decision` (small, then main), `memory` (required for model-backed memory), and `embedding` (lexical recall when unset). Vision tool models are feature settings, not role rows. Clearing a role removes its explicit assignment.
 Missing memory model assignments do not prevent Dial from opening: the selected memory backend stays inactive with a setup error. Assign its required roles in /roles; the terminal reopens memory when the saved roles take effect, without a restart (a running `dial rpc` keeps its launch configuration until it is restarted). No backend or chat-model fallback is silently selected.

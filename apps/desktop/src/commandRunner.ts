@@ -13,7 +13,7 @@ import { workspaceGitApi, type ReviewTarget } from "./workspaceGitApi";
 import { clearChat, newChat } from "./freshChat";
 import { copyText } from "./sessionActions";
 import { addToPrompt } from "./workspace";
-import { applySaved, engineCall, engineTooOld, isRetiredBuiltin, loadModes, noteGoal, readable, setMode, setPlanMode, type EngineCommand, type SessionScope } from "./engineTools";
+import { applySaved, engineCall, engineTooOld, isRetiredBuiltin, loadModes, noteGoal, readable, changeSession, setMode, setPlanMode, type EngineCommand, type SessionScope } from "./engineTools";
 import { moveChatToProject, openSession, startRename } from "./sessionActions";
 import { editQueued, queueFor, removeQueued } from "./queue";
 import { showPanel, showSidebar } from "./workspace";
@@ -213,6 +213,15 @@ export interface RunContext {
 
 type Handler = (c: RunContext) => unknown;
 
+/** Queue a folder change behind a running turn; `null` when the session is idle. */
+function folderAfterTurn(method: "add_dir" | "remove_dir", path: string) {
+  const snap = snapshot.value as OpenSnapshot | null;
+  if (!snap?.turnRunning) return null;
+  const [did, what] = method === "add_dir" ? ["Adding", "Could not add the folder"] : ["Removing", "Could not remove the folder"];
+  showToast(`${did} ${path} after this turn`);
+  return changeSession(snap, method, { path }, what);
+}
+
 const TOGGLES: Record<string, { mode: string; label: string }> = {
   slow: { mode: "slow", label: "Slow mode" },
   "extended-context": { mode: "extended_context", label: "Extended context" },
@@ -232,7 +241,7 @@ function toggle(name: string): Handler {
       return modeStatus(label, (m) => ({ [label]: m.modes?.[mode] ?? m.settings?.[mode] ?? m[mode] }));
     const enabled = onOff(args[0]);
     if (enabled === null) return usage(name, "[on|off|status]");
-    if (await setMode({ mode, enabled })) showToast(`${label} ${enabled ? "on" : "off"}`);
+    await setMode({ mode, enabled }, `${label} ${enabled ? "on" : "off"}`);
   };
 }
 
@@ -805,19 +814,19 @@ const HANDLERS: Record<string, Handler> = {
   plan: async ({ args }) => {
     const on = args.length ? onOff(args[0]) : !(await loadModes())?.plan;
     if (on === null) return usage("plan", "[on|off]");
-    if (await setPlanMode(on)) showToast(`Plan mode ${on ? "on" : "off"}`);
+    await setPlanMode(on, `Plan mode ${on ? "on" : "off"}`);
   },
   fast: async ({ args }) => {
     const state = (args[0] ?? "on").toLowerCase();
     if (state === "status") return modeStatus("Fast mode", (m) => ({ fast: m.settings.fast_mode, tier: m.settings.service_tier }));
     if (!["on", "ultra", "off"].includes(state)) return usage("fast", "[on|ultra|off|status]");
-    if (await setMode({ mode: "fast", state })) showToast(`Fast mode ${state}`);
+    await setMode({ mode: "fast", state }, `Fast mode ${state}`);
   },
   advisor: async ({ args }) => {
     const state = (args[0] ?? "status").toLowerCase();
     if (state === "status") return modeStatus("Advisor", (m) => m.advisor);
     if (!["on", "completion", "off"].includes(state)) return usage("advisor", "on|completion|off|status");
-    if (await setMode({ mode: "advisor", state })) showToast(`Advisor ${state}`);
+    await setMode({ mode: "advisor", state }, `Advisor ${state}`);
   },
   ...Object.fromEntries(Object.keys(TOGGLES).map((name) => [name, toggle(name)])),
 
@@ -947,8 +956,8 @@ const HANDLERS: Record<string, Handler> = {
     if (args[0] === "list") return call("Folders", "list_dirs");
     settingsAt("folders");
   },
-  "add-dir": ({ rest }) => (rest.trim() ? call("Add folder", "add_dir", { path: rest.trim() }, (r) => ({ text: r.changed ? `Added ${r.path}.` : `${r.path} was already in this session.` })) : settingsAt("folders")),
-  "remove-dir": ({ rest }) => (rest.trim() ? call("Remove folder", "remove_dir", { path: rest.trim() }, (r) => ({ text: r.changed ? `Removed ${r.path}.` : `${r.path} was not added.` })) : settingsAt("folders")),
+  "add-dir": ({ rest }) => (rest.trim() ? folderAfterTurn("add_dir", rest.trim()) ?? call("Add folder", "add_dir", { path: rest.trim() }, (r) => ({ text: r.changed ? `Added ${r.path}.` : `${r.path} was already in this session.` })) : settingsAt("folders")),
+  "remove-dir": ({ rest }) => (rest.trim() ? folderAfterTurn("remove_dir", rest.trim()) ?? call("Remove folder", "remove_dir", { path: rest.trim() }, (r) => ({ text: r.changed ? `Removed ${r.path}.` : `${r.path} was not added.` })) : settingsAt("folders")),
   schedule: async ({ snap, args }) => {
     const [action = "list", id] = args;
     if (action === "list" && args.length <= 1) return call("Schedules", "list_schedules", {}, undefined, snap.workspace.root);

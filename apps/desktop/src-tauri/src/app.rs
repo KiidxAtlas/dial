@@ -838,8 +838,9 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
     let opening_id = tab
         .opening_id()
         .or_else(|| shown.map(|shown| shown.id.as_str()));
+    let tab_opening = opening_id.is_some();
     let now = time::now();
-    let mut snapshot = if opening_id.is_some() {
+    let mut snapshot = if tab_opening {
         Snapshot::without_transcript(&tab.model, workspace, now)
     } else {
         Snapshot::reusing(&tab.model, workspace, now, &mut inner.entry_views)
@@ -875,6 +876,9 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
         snapshot.can_send = false;
     }
     snapshot.loading_local_model = inner.sessions.tabs().active().loading_local_model();
+    if !tab_opening {
+        snapshot.pending_changes = inner.sessions.tabs().active().pending_changes();
+    }
     snapshot.voice.wake_enabled = inner.wake_enabled;
     snapshot.local_load_failure = inner.sessions.tabs().active().local_load_failure().cloned();
     snapshot.can_send &= !inner.sessions.tabs().active().transitioning();
@@ -1088,9 +1092,11 @@ fn drain_project(
             for command in follow {
                 if matches!(
                     command,
-                    Command::SetModel { .. } | Command::SetThinking { .. }
+                    Command::SetModel { .. }
+                        | Command::SetThinking { .. }
+                        | Command::ChangeSession { .. }
                 ) {
-                    if let Err(error) = tab.dispatch_model_edit(command) {
+                    if let Err(error) = tab.dispatch_edit(command) {
                         messages.push(error);
                     }
                 } else if let Some(engine) = &tab.engine {
@@ -1592,15 +1598,16 @@ fn apply_saved_settings(
     Ok(true)
 }
 
-/// Apply the preset on the selected tab's worker and wait for the engine's result.
+/// Apply the preset on the selected tab's worker, after any running turn, and wait for the engine's result.
 #[tauri::command]
 async fn apply_model_preset(
     shared: State<'_, Shared>,
     workspace_root: String,
     expect_session: SessionScope,
+    name: Option<String>,
     roles: serde_json::Value,
     main: Option<engine::PresetModel>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let reply = {
         let mut inner = shared.lock();
         check_settings_destination(&inner, &workspace_root, &expect_session)
@@ -1612,10 +1619,13 @@ async fn apply_model_preset(
             .sessions
             .tabs_mut()
             .active_mut()
-            .apply_preset(session_id, roles, main)?
+            .apply_preset(session_id, name, roles, main)?
     };
     shared.poke();
-    rpc_reply(reply, None).await.map(|_| ())
+    // `false`: another preset replaced this one before the turn ended.
+    rpc_reply(reply, None)
+        .await
+        .map(|applied| applied.as_bool() != Some(false))
 }
 
 #[tauri::command]
@@ -4555,18 +4565,17 @@ async fn set_model(
     inventory: bool,
     thinking: Option<String>,
 ) -> Result<bool, String> {
-    let mut receipt =
-        select_model_setting(&shared, &workspace_root, &expect_session, |session_id| {
-            Command::SetModel {
-                session_id,
-                provider,
-                model_id,
-                inventory,
-            }
-        })?;
+    let mut receipt = queue_edit(&shared, &workspace_root, &expect_session, |session_id| {
+        Command::SetModel {
+            session_id,
+            provider,
+            model_id,
+            inventory,
+        }
+    })?;
     if let Some(level) = thinking {
         // Follows the model edit, which resets effort; a failed model edit drops it.
-        select_model_setting(&shared, &workspace_root, &expect_session, |session_id| {
+        queue_edit(&shared, &workspace_root, &expect_session, |session_id| {
             Command::SetThinking { session_id, level }
         })?;
     }
@@ -4580,7 +4589,7 @@ async fn set_thinking(
     expect_session: SessionScope,
     level: String,
 ) -> Result<bool, String> {
-    select_model_setting(&shared, &workspace_root, &expect_session, |session_id| {
+    queue_edit(&shared, &workspace_root, &expect_session, |session_id| {
         Command::SetThinking { session_id, level }
     })?
     .recv()
@@ -4588,11 +4597,63 @@ async fn set_thinking(
     .unwrap_or_else(model_edit_unconfirmed)
 }
 
-fn model_edit_unconfirmed() -> Result<bool, String> {
-    Err("Dial disconnected before confirming the model setting".into())
+/// Session changes that wait for the running turn instead of being refused as busy.
+const SESSION_CHANGES: &[&str] = &[
+    "set_mode",
+    "plan",
+    "add_dir",
+    "remove_dir",
+    "add_permission_rule",
+    "remove_permission_rule",
+    "set_session_review_threshold",
+    "restart_model",
+];
+
+/// Change the session now, or as soon as its running turn ends; the snapshot shows it meanwhile.
+/// Resolves once the engine applied it, or `false` if a later change replaced or withdrew it.
+/// `cancel` withdraws an identical change that is still waiting.
+#[tauri::command]
+async fn change_session(
+    shared: State<'_, Shared>,
+    workspace_root: String,
+    expect_session: SessionScope,
+    method: String,
+    params: serde_json::Value,
+    cancel: Option<bool>,
+) -> Result<bool, String> {
+    let method = SESSION_CHANGES
+        .iter()
+        .copied()
+        .find(|name| *name == method)
+        .ok_or_else(|| format!("`{method}` is not a session change"))?;
+    let build = |session_id| Command::ChangeSession {
+        session_id,
+        method,
+        params,
+    };
+    if cancel == Some(true) {
+        let mut inner = shared.lock();
+        check_scope(&inner, &workspace_root, &expect_session).map_err(|e| e.to_string())?;
+        let session = expect_session
+            .session_id
+            .ok_or("Wait for the conversation to open")?;
+        let tab = inner.sessions.tabs_mut().active_mut();
+        let cancelled = tab.cancel_edit(&build(session));
+        drop(inner);
+        shared.poke();
+        return Ok(cancelled);
+    }
+    queue_edit(&shared, &workspace_root, &expect_session, build)?
+        .recv()
+        .await
+        .unwrap_or_else(model_edit_unconfirmed)
 }
 
-fn select_model_setting(
+fn model_edit_unconfirmed() -> Result<bool, String> {
+    Err("Dial disconnected before confirming the change".into())
+}
+
+fn queue_edit(
     shared: &Shared,
     root: &str,
     scope: &SessionScope,
@@ -4611,9 +4672,9 @@ fn select_model_setting(
     if tab.engine.is_none() {
         return Err("Dial is not connected".into());
     }
-    let (next, receipt) = tab.select_model_setting(command)?;
+    let (next, receipt) = tab.queue_edit(command)?;
     if let Some(command) = next {
-        let _ = tab.dispatch_model_edit(command); // Failure is sent to the waiting caller.
+        let _ = tab.dispatch_edit(command); // Failure is sent to the waiting caller.
     }
     drop(inner);
     shared.poke();
@@ -5415,6 +5476,7 @@ fn run_app(
             discover_models,
             set_model,
             set_thinking,
+            change_session,
             set_approval,
             question_presented,
             answer_question,

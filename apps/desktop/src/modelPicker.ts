@@ -1,4 +1,4 @@
-import type { ModelInfo, ModelOption, Setting } from "./types";
+import type { ModelInfo, ModelOption, OpenSnapshot, Setting } from "./types";
 import type { ListedRoleModel, Selection } from "./roles";
 
 export const DEFAULT_INLINE_LIMIT = 12;
@@ -17,6 +17,24 @@ export function modelDefault(setting?: Setting) {
   return {
     route: setting.value || null,
     source: setting.source === "project" ? "Project" : setting.source === "global" ? "Global" : null,
+  };
+}
+
+/** The model and effort the user last chose, even while a running turn still uses the previous ones. */
+export function chosenModel(snap: OpenSnapshot | null | undefined, models: ModelOption[]): ModelInfo | null {
+  const applied = snap?.model ?? null;
+  const pending = snap?.pendingChanges;
+  if (!pending?.model && !pending?.thinking) return applied;
+  const thinking = pending.thinking && pending.thinking !== "default" ? pending.thinking : null;
+  const next = pending.model;
+  if (!next || (applied && next.provider === applied.provider && next.modelId === applied.modelId))
+    return applied && { ...applied, thinking };
+  const option = models.find(m => m.provider === next.provider && m.modelId === next.modelId);
+  const levels = option?.thinkingLevels ?? [];
+  return {
+    provider: next.provider, modelId: next.modelId, label: option?.label ?? next.modelId, local: option?.local,
+    thinking, defaultThinking: option?.defaultThinking ?? null, levels, thinkingSettable: levels.length > 0,
+    acceptsImages: option?.vision ?? null,
   };
 }
 

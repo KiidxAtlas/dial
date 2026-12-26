@@ -1248,6 +1248,7 @@ done
         let reply = owner
             .apply_preset(
                 "s1".into(),
+                Some("fast".into()),
                 json!({}),
                 Some(PresetModel {
                     provider: "mlx".into(),
@@ -1279,17 +1280,16 @@ done
         );
         assert!(tabs.active().transitioning());
         assert_eq!(tabs.route_new(), Route::Spawn);
-        let edit_refused = tabs
-            .active_mut()
-            .select_model_setting(Command::SetThinking {
-                session_id: "s1".into(),
-                level: "low".into(),
-            })
-            .is_err();
+        let edit = Command::SetThinking {
+            session_id: "s1".into(),
+            level: "low".into(),
+        };
+        let (sent, _receipt) = tabs.active_mut().queue_edit(edit.clone()).unwrap();
+        let withdrawn = tabs.active_mut().cancel_edit(&edit);
         fs::write(script.with_extension("preparing.go"), "").unwrap();
         assert!(
-            edit_refused,
-            "an independent reasoning edit must not overtake a preset"
+            sent.is_none() && withdrawn,
+            "an independent reasoning edit must wait behind a preset"
         );
         tabs.open(Tab::new(Model::starting(), None));
 
