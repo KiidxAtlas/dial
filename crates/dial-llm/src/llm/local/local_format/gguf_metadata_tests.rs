@@ -56,6 +56,33 @@ fn header_metadata_is_read_past_tokenizer_arrays_and_mixed_value_types() {
 }
 
 #[test]
+fn skipping_a_vocabulary_keeps_the_read_buffer() {
+    struct Counting(std::io::Cursor<Vec<u8>>, usize);
+    impl Read for Counting {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.1 += 1;
+            self.0.read(buffer)
+        }
+    }
+    impl Seek for Counting {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+    let bytes = header(&[
+        ("general.architecture", string("qwen3")),
+        ("tokenizer.ggml.tokens", string_array(&["token"; 20_000])),
+        ("qwen3.block_count", uint32(36)),
+    ]);
+    let buffers = bytes.len() / 8192 + 2;
+    let mut reader = BufReader::with_capacity(8192, Counting(std::io::Cursor::new(bytes), 0));
+    let (_, numbers, _) = read_gguf_metadata(&mut reader).unwrap();
+    assert_eq!(numbers.get("qwen3.block_count"), Some(&36));
+    let reads = reader.get_ref().1;
+    assert!(reads <= buffers, "{reads} reads for {buffers} buffers");
+}
+
+#[test]
 fn truncated_or_oversized_headers_are_rejected_without_panicking() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("m.gguf");

@@ -30,6 +30,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
   and preserves account identity when refreshing grants.
 - Grok: Dial sends a single object schema for tools with root alternatives, preventing HTTP 400
   on `jobs` even when it loads mid-conversation. Local validation still enforces each action's rules.
+- Model lists load faster when you have GGUF models. Reading a model's header no longer rereads the file
+  for every word in its vocabulary.
 
 ## [0.4.14] - 2026-12-24
 

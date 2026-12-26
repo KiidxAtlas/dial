@@ -914,7 +914,8 @@ fn seek_forward<R: Seek>(reader: &mut R, bytes: u64) -> std::io::Result<()> {
     let bytes = i64::try_from(bytes).map_err(|_| {
         std::io::Error::new(std::io::ErrorKind::InvalidData, "GGUF length out of range")
     })?;
-    reader.seek(std::io::SeekFrom::Current(bytes)).map(|_| ())
+    // `BufReader::seek` always drops its buffer; tokenizer tables skip one string at a time.
+    reader.seek_relative(bytes)
 }
 
 fn read_u32<R: Read>(reader: &mut R) -> std::io::Result<u32> {
