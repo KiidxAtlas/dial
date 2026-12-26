@@ -459,6 +459,7 @@ impl Backend {
                 Some("api.groq.com") => Some("GROQ_API_KEY"),
                 Some("api.mistral.ai") => Some("MISTRAL_API_KEY"),
                 Some("api.deepseek.com") => Some("DEEPSEEK_API_KEY"),
+                Some("api.x.ai") => Some("XAI_API_KEY"),
                 _ => None,
             };
             // The provider error usually carries the repair advice already; say it once, and add

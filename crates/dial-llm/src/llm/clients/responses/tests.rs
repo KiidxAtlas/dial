@@ -233,6 +233,16 @@ fn dialects_follow_the_provider_host() {
             },
         ),
         (
+            "xai-oauth",
+            "https://cli-chat-proxy.grok.com/v1/responses",
+            false,
+            "grok-4.6",
+            Dialect {
+                grok_conversation: true,
+                ..plain
+            },
+        ),
+        (
             "abliteration",
             "https://api.abliteration.ai/v1/responses",
             false,

@@ -392,7 +392,7 @@ pub(in crate::llm) fn dialect(url: &str, codex: bool, model: &str) -> Dialect {
         encrypted_reasoning: !quiet,
         tool_choice: !host_within(url, "meta.ai"),
         idle_limit: !quiet,
-        grok_conversation: !codex && host_within(url, "x.ai"),
+        grok_conversation: !codex && (host_within(url, "x.ai") || host_within(url, "grok.com")),
     }
 }
 

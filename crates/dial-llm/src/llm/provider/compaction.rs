@@ -443,7 +443,13 @@ impl Backend {
                 token,
             ));
             let headers = llm::model_config::resolve_validated_headers(&self.headers)?;
-            let pairs: Vec<_> = headers.pairs().collect();
+            let mut pairs: Vec<_> = headers.pairs().collect();
+            pairs.extend(prepared_auth.oauth_access.iter().flat_map(|access| {
+                access
+                    .headers
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str()))
+            }));
             let account = state
                 .active_account
                 .as_deref()

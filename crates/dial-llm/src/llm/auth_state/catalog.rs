@@ -465,8 +465,10 @@ pub fn discover(
             && (spec.auth == super::model_config::AuthMethod::OAuth || spec.api_key_env.is_none())
             && spec.headers.as_ref().is_none_or(|h| h.is_empty())
             && super::oauth::selected_auth(&layout.user_dir, id, spec.auth).unwrap_or(false)
-            && super::oauth::flow(id)
-                .is_some_and(|flow| super::oauth::same_origin(&spec.base_url, flow.base_url)))
+            && super::oauth::flow(id).is_some_and(|flow| {
+                super::oauth::same_origin(&spec.base_url, flow.base_url)
+                    || super::oauth::grant_route(&layout.user_dir, id).is_some()
+            }))
     });
     let storage_safe = layout.ensure_project_outside_storage().is_ok();
     if !storage_safe {

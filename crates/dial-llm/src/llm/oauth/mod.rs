@@ -39,7 +39,7 @@ use providers::{
     alibaba_coding_plan, alibaba_token_plan, cloudflare_ai_gateway, perplexity, snowflake,
 };
 pub use providers::{muse_code, xiaomi};
-mod xai;
+pub(in crate::llm) mod xai;
 mod zai;
 
 /// Refresh grants this long before their recorded expiry.
