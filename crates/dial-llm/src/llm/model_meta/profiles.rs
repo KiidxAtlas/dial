@@ -734,9 +734,12 @@ impl ModelProfile {
                 "reasoning effort is not declared supported for this exact model"
             );
             if self.capabilities.reasoning == ReasoningApi::OpenaiEffort {
+                // Baseten uses the Chat Completions wire format but accepts a native max
+                // effort on supporting models. The exact profile must declare it above.
                 ensure!(
-                    !matches!(effort, ReasoningEffort::Max | ReasoningEffort::Ultra),
-                    "this OpenAI chat profile does not accept max or ultra"
+                    effort != ReasoningEffort::Ultra
+                        && (effort != ReasoningEffort::Max || self.provider == "baseten"),
+                    "unsupported reasoning effort for this chat provider"
                 );
             } else if matches!(
                 self.capabilities.reasoning,

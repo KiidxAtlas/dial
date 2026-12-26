@@ -543,6 +543,9 @@ reasoning_efforts = ["low"]
 output_limit = "max-completion-tokens"
 ```
 
+For Baseten Chat Completions models that support Max (such as `deepseek-ai/DeepSeek-V4.1-Flash-1017`),
+use `provider = "baseten"` and include `"max"` in the exact model profile's `reasoning_efforts`.
+
 #### Local tool formats
 
 Leave **Tool call format** unset when the server handles structured tools. This is the default for every model. If a tool-trained checkpoint instead emits calls as text, choose its format in model settings, or set it on the exact `[model_profiles.NAME]` table:

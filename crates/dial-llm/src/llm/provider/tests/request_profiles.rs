@@ -211,6 +211,38 @@ fn request_controls_rearm_only_one_shot_settings() {
 }
 
 #[test]
+fn baseten_max_requires_an_explicit_effort_declaration() {
+    use llm::profiles::*;
+    for (provider, effort, declared, valid) in [
+        ("baseten", ReasoningEffort::Max, true, true),
+        ("baseten", ReasoningEffort::Max, false, false),
+        ("baseten", ReasoningEffort::Ultra, true, false),
+        ("openai", ReasoningEffort::Max, true, false),
+    ] {
+        let profile = ModelProfile {
+            provider: provider.into(),
+            model: "deepseek-ai/DeepSeek-V4.1-Flash-1017".into(),
+            capabilities: ModelCapabilities {
+                reasoning: ReasoningApi::OpenaiEffort,
+                reasoning_efforts: vec![if declared {
+                    effort
+                } else {
+                    ReasoningEffort::High
+                }],
+                ..Default::default()
+            },
+            reasoning_effort: Some(effort),
+            ..Default::default()
+        };
+        assert_eq!(
+            profile.validate().is_ok(),
+            valid,
+            "{provider} {effort:?} declared={declared}"
+        );
+    }
+}
+
+#[test]
 fn explicit_openai_reasoning_profile_and_cached_usage_reach_wire_and_reply() {
     use llm::profiles::*;
     let profile = ModelProfile {
