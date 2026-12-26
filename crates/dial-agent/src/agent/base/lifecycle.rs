@@ -562,6 +562,7 @@ impl<'a> Agent<'a> {
             todo: TodoList::default(),
             memory: None,
             codebase: None,
+            worker_index: None,
             guardrails: Default::default(),
             history: None,
             memory_runtime: None,

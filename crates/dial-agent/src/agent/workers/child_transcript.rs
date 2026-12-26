@@ -271,6 +271,14 @@ impl ChildTranscript {
         self.write_line(&json!({"type":"worker_settings", "model":settings.model, "thinking":settings.thinking}))
     }
 
+    /// Records what became of an automatic post-edit hint. Not a message: readers skip it.
+    pub fn edit_hint(&self, hint: &Value) -> Result<()> {
+        let mut record = hint.clone();
+        redact_value(&mut record);
+        record["type"] = json!("edit_hint");
+        self.write_line(&record)
+    }
+
     /// Closes the transcript with its final status.
     pub fn finish(&self, status: Value) -> Result<()> {
         self.flush_pending()?;

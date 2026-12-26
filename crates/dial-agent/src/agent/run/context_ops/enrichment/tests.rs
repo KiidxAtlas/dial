@@ -47,6 +47,20 @@ fn ready_hints_are_polled_once_without_waiting() {
     assert!(text.contains("consumer.rs"));
     assert!(hints.poll(stamp()).is_none());
     assert!(hints.pending.is_none());
+
+    // Only the request a reply answered decides whether the hint was delivered, and only once.
+    let merged =
+        json!({"role":"user","dial_transient":true,"content":format!("Other note.\n\n{text}")});
+    let stored = json!({"role":"tool","content":text});
+    for (sent, outcome) in [(merged, "delivered"), (stored, "not_sent")] {
+        hints.offered = vec![text.clone()];
+        let records = hints.settle_offered(&[sent]);
+        assert_eq!(
+            records,
+            [json!({"version":1,"outcome":outcome,"text":text})]
+        );
+        assert!(hints.settle_offered(&[]).is_empty());
+    }
 }
 
 #[test]

@@ -207,3 +207,29 @@ fn consultation_attempts_span_repair_state_and_reset_with_next_user_turn() {
     assert!(!checks.auto_escalation.round(true, &settings, true));
     assert!(checks.auto_escalation.round(true, &settings, true));
 }
+
+#[test]
+fn edit_hint_outcomes_are_kept_in_the_session_but_not_in_model_history() {
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut agent = agent(&config, root.path());
+    let layout =
+        crate::config::paths::Layout::with_user_dir(root.path(), home.path().join("state"))
+            .unwrap();
+    agent.session = crate::storage::session::Session::create(
+        &layout,
+        crate::storage::session::SessionMeta {
+            model: "test".into(),
+        },
+    )
+    .unwrap();
+    let hint = json!({"version":1,"outcome":"delivered","text":"Change impact"});
+    let before = agent.session.message_count();
+    agent.record_edit_hints(vec![hint.clone()], &mut crate::agent::ui::surface::NullUi);
+    let kept = agent
+        .session
+        .custom_records(crate::agent::run::enrichment::RECORD);
+    assert_eq!(kept, [(before, hint)]);
+    assert_eq!(agent.session.message_count(), before);
+}

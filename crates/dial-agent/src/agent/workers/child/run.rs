@@ -238,20 +238,32 @@ pub(super) fn prepare<'a>(
     for note in advice {
         agent.queue_hook_context(note["content"].as_str().map(str::to_owned));
     }
+    let index = env
+        .layout
+        .filter(|_| env.config.codebase.enabled)
+        .map(|layout| crate::tools::knowledge::codebase::Codebase::open(layout).map(Arc::new));
+    if let Some(Ok(cache)) = &index
+        && env
+            .layout
+            .is_some_and(|layout| layout.project_root == env.workspace.root())
+    {
+        // Its own handle: edits are compared with what this worker started from, whatever its
+        // owner or siblings change. An isolated copy has another root, which the index does not
+        // describe. The owner refreshed the index when its turn began.
+        agent.workspace = agent.workspace.clone().with_symbols(cache);
+        agent.worker_index = Some(cache.clone());
+    }
     // A resumed conversation already carries its first retrieval.
     if job.resume_messages.is_empty()
-        && env.config.codebase.enabled
         && env.config.codebase.ambient_context
-        && let Some(layout) = env.layout
+        && let Some(index) = index
     {
         use crate::agent::workflow::efficiency::byte_limit;
         let mut limit = byte_limit(env.config.codebase.context_max_bytes);
         if env.config.efficiency.enabled {
             limit = limit.min(byte_limit(env.config.efficiency.ambient_context_bytes));
         }
-        match crate::tools::knowledge::codebase::Codebase::open(layout)
-            .and_then(|cache| cache.task_context(&job.prompt, limit))
-        {
+        match index.and_then(|cache| cache.task_context(&job.prompt, limit)) {
             // Stored with the assignment, so every later request still carries it.
             Ok(context) if !context.is_empty() => {
                 message["dial_type_context"] =

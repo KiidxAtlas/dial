@@ -1670,6 +1670,15 @@ the local symbol index, makes no model call and arrives with a later request. An
 recorded until its report is taken, so a busy worker or a second edit delays the report instead of
 losing it. Edits made by shell commands are indexed but not reported.
 
+Workers that share the project folder get the same reports about their own edits, and their searches
+use the same index. A worker in an isolated copy gets neither, because the index describes the
+project folder and not the copy.
+
+Each report leaves an `edit_hint` record in the session, or in the worker's transcript, with its text
+and an `outcome`: `delivered` when a request the model answered carried it, or `not_sent` when more
+important advice took its place. The record sits before that answer, so later tool calls can be
+compared with the files the report named. It is never sent to the model.
+
 Automatic post-edit related-source hints are best effort, not part of edit settlement or verification.
 Each cache owns at most one hint worker, using an independent read-only database connection;
 busy admission skips optional work. Turns poll without waiting and cancel pending hints on effects,

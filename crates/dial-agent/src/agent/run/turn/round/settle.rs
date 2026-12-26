@@ -662,7 +662,7 @@ impl Agent<'_> {
         if !self.hermetic
             && !output.is_error
             && crate::tools::surface::families::is_file_edit(&call.name)
-            && let Some(cache) = self.codebase.as_ref()
+            && let Some(cache) = self.codebase.as_ref().or(self.worker_index.as_ref())
         {
             let candidates: Vec<String> = if !output.execution.changed_paths.is_empty() {
                 output

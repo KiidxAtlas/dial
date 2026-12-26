@@ -1,7 +1,12 @@
 //! Optional post-edit hints are polled, never awaited. Exact effect and instruction identities
 //! bind results to the context that requested them; they never become verification evidence.
+use crate::agent::Agent;
 use crate::agent::verify::evidence::Revision;
 use crate::tools::knowledge::codebase::{Codebase, enrichment::Task};
+use serde_json::{Value, json};
+
+/// Session record and worker transcript line: one hint, and whether a request carried it.
+pub(in crate::agent) const RECORD: &str = "edit_hint";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::agent) struct Stamp {
@@ -12,6 +17,8 @@ pub(in crate::agent) struct Stamp {
 #[derive(Default)]
 pub(in crate::agent) struct Enrichment {
     pending: Option<(Stamp, Task)>,
+    /// Hints handed out by `poll` that no answered request has settled yet.
+    offered: Vec<String>,
 }
 
 impl Enrichment {
@@ -59,7 +66,55 @@ impl Enrichment {
             }
         };
         self.pending = None;
-        (!hints.text.is_empty()).then_some(hints.text)
+        if hints.text.is_empty() {
+            return None;
+        }
+        self.offered.push(hints.text.clone());
+        Some(hints.text)
+    }
+
+    /// Settle offered hints against `sent`, the exact request a reply answered. Higher-priority
+    /// advice can displace a queued hint, so being queued does not mean the model saw it.
+    pub fn settle_offered(&mut self, sent: &[Value]) -> Vec<Value> {
+        std::mem::take(&mut self.offered)
+            .into_iter()
+            .map(|text| {
+                let delivered = sent.iter().any(|message| {
+                    message["dial_transient"] == true
+                        && message["content"]
+                            .as_str()
+                            .is_some_and(|content| content.contains(&text))
+                });
+                let outcome = if delivered { "delivered" } else { "not_sent" };
+                json!({"version":1,"outcome":outcome,"text":text})
+            })
+            .collect()
+    }
+}
+
+impl Agent<'_> {
+    /// Keep hint outcomes for later measurement, placed before the reply that could act on them.
+    /// A worker's private session is discarded, so its records go to its transcript.
+    pub(in crate::agent) fn record_edit_hints(
+        &mut self,
+        hints: Vec<Value>,
+        ui: &mut dyn crate::agent::Ui,
+    ) {
+        for hint in hints {
+            let saved = match &self.grant {
+                Some(grant) => grant
+                    .transcript
+                    .as_ref()
+                    .map_or(Ok(()), |transcript| transcript.edit_hint(&hint)),
+                None if self.session.owns_journal() => {
+                    self.session.append_custom_entry(RECORD, hint).map(|_| ())
+                }
+                None => Ok(()),
+            };
+            if let Err(error) = saved {
+                ui.diagnostic(&format!("Post-edit hint was not recorded: {error:#}"));
+            }
+        }
     }
 }
 

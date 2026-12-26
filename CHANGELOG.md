@@ -21,6 +21,9 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 - Text search for a function, type or constant name now also shows where it is declared and which files
   use it, when the matches listed do not already show that.
+- Subagents that work in the project folder now get the same notes as the main agent about code affected
+  by their edits. Subagents in isolated copies do not.
+- Sessions and subagent transcripts record whether each of those notes reached the model.
 - `dial understanding` and `/understanding` show how many of the project's files are indexed and the size
   of the symbol index. `project_understanding` returns them as `source_files` and `symbol_index`.
 

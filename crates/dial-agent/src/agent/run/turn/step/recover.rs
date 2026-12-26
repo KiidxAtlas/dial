@@ -55,6 +55,8 @@ impl Agent<'_> {
                         ),
                     ));
                     let history_len = self.session.message_count();
+                    let hints = turn.enrichment.settle_offered(&sent.context_before);
+                    self.record_edit_hints(hints, ui);
                     self.push(json!({"role":"assistant","content":partial}))?;
                     // The partial answer kept in history responded to this request's notes.
                     turn.reply_received(history_len);
@@ -87,6 +89,8 @@ impl Agent<'_> {
             }
             Ok(reply) => {
                 turn.reply_received(self.session.message_count());
+                let hints = turn.enrichment.settle_offered(&sent.context_before);
+                self.record_edit_hints(hints, ui);
                 self.admit_rule_triggers(turn, &reply, rule_deferred, ui)?;
                 reply
             }

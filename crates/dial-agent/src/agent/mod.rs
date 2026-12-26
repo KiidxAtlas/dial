@@ -537,6 +537,9 @@ pub struct Agent<'a> {
     memory: Option<Arc<ProvenanceMemory>>,
     memory_runtime: Option<Arc<crate::storage::memory_backend::MemoryRuntime>>,
     codebase: Option<Arc<Codebase>>,
+    /// A worker's handle on its owner's project index, for searches and post-edit hints only. The
+    /// saved notes, checks and guardrails behind `codebase` stay with the owner.
+    worker_index: Option<Arc<Codebase>>,
     guardrails: memory::knowledge::GuardrailState,
     /// Per-turn code diffs searchable across sessions (`code_history`); `None` when disabled.
     history: Option<Arc<crate::tools::knowledge::history::ChangeHistory>>,
