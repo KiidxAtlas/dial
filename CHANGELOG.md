@@ -33,6 +33,9 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
   model without restarting. [RPC](docs/rpc-and-acp.md)
 - Grok: Dial sends a single object schema for tools with root alternatives, preventing HTTP 400
   on `jobs` even when it loads mid-conversation. Local validation still enforces each action's rules.
+- Local models no longer stop with "The model request reported no progress for 30s" while writing a large
+  file. LM Studio can send nothing until the whole tool call is ready, so Dial now waits up to 10 minutes
+  there. [Transport](docs/llm-transport.md)
 - Model lists load faster when you have GGUF models. Reading a model's header no longer rereads the file
   for every word in its vocabulary.
 

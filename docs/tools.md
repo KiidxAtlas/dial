@@ -557,7 +557,7 @@ cursor. Results are sorted only over entries the walk examined; omitted entries 
 
   ```toml
   [request_recovery]
-  silence_secs = 30  # 0 disables this watchdog and permits unlimited silent waiting; at least 600 while a tool call's arguments are buffered server-side
+  silence_secs = 30  # 0 disables this watchdog and permits unlimited silent waiting; at least 600 while a local server may be holding back a tool call
   retry_once = true  # false requires direction without an automatic retry
   ```
 - **Reasoning.** Dial does not cut off, discard or retry a generation because of how long the model thinks, how much it thinks, or whether its reasoning repeats. The removed `[reasoning_guard]` table and `assistance.local.reasoning_share`/`time_budget` keys are dropped when an older config is loaded. Wrapping up thinking from the UI still cancels the current generation and asks the model to act immediately; Ctrl-C or Esc still cancels. Ordinary provider timeouts, retries and output-limit recovery are unchanged.

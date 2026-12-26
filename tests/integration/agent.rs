@@ -274,9 +274,11 @@ fn answer(
         }
         Reply::Think { reasoning, pause } => {
             assert!(streaming);
+            // A stalled token counter distinguishes silence from an unannounced buffered call.
             let first = format!(
-                "data: {}\n\n",
-                json!({"choices":[{"index":0,"delta":{"reasoning_content":reasoning},"finish_reason":null}]})
+                "data: {}\n\ndata: {}\n\n",
+                json!({"choices":[{"index":0,"delta":{"reasoning_content":reasoning},"finish_reason":null}]}),
+                json!({"dial_progress":{"phase":"generating","output_tokens":1}})
             );
             // A fully formed write appears later in the cancelled response; it must never run.
             let tail = format!(

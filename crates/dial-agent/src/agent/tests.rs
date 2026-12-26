@@ -1352,11 +1352,13 @@ fn a_stalled_stream_after_partial_text_continues_the_turn() {
     let mut config = Config::default();
     config.request_recovery.silence_secs = 1;
     let partial = json!({"choices":[{"delta":{"content":"partial answer"}}]});
+    // Reported token counts rule out a held-back tool call, so the ordinary limit applies.
+    let counted = json!({"dial_progress":{"phase":"generating","output_tokens":3}});
     let (text, outcome, requests) = scripted_turn(
         &config,
         vec![
             crate::llm::fake::Script::StallAfter {
-                first: format!("data: {partial}\n\n"),
+                first: format!("data: {partial}\n\ndata: {counted}\n\n"),
                 silence: Duration::from_millis(1500),
             },
             sse_reply("resumed"),
@@ -1663,11 +1665,13 @@ fn a_stalled_partial_drops_external_thinking_before_it_is_kept() {
     let mut config = Config::default();
     config.request_recovery.silence_secs = 1;
     let partial = json!({"choices":[{"delta":{"content":"<scratchpad>zebraSecret</scratchpad>visible answer"}}]});
+    // Reported token counts rule out a held-back tool call, so the ordinary limit applies.
+    let counted = json!({"dial_progress":{"phase":"generating","output_tokens":3}});
     let (text, outcome, requests) = scripted_turn_with(
         &config,
         vec![
             crate::llm::fake::Script::StallAfter {
-                first: format!("data: {partial}\n\n"),
+                first: format!("data: {partial}\n\ndata: {counted}\n\n"),
                 silence: Duration::from_millis(1500),
             },
             sse_reply("resumed"),

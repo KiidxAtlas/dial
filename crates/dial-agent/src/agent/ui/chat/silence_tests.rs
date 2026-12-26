@@ -763,20 +763,20 @@ fn anthropic_signed_thinking_activity_prevents_false_silence_retries() {
     );
 }
 
-#[test]
-fn buffered_tool_arguments_are_not_a_silent_stall() {
+/// Streams `opening`, stays silent past the 1 s limit, then delivers a complete `write` call.
+fn silence_before_a_tool_call(opening: &[Value], tools: Vec<Value>) -> (Result<llm::Reply>, usize) {
     struct QuietUi;
     impl Ui for QuietUi {}
-    // LM Studio sends a call's name, then holds every argument byte until the call is complete.
-    let opened = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function",
-        "function":{"name":"write","arguments":""}}]}}]});
-    let arguments = json!({"choices":[{"delta":{"tool_calls":[{"index":0,
-        "function":{"arguments":"{\"path\":\"game.py\",\"content\":\"print(1)\"}"}}]}}]});
+    let call = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function",
+        "function":{"name":"write","arguments":"{\"path\":\"game.py\",\"content\":\"print(1)\"}"}}]}}]});
     let server = llm::fake::serve(vec![llm::fake::Script::SseSlow {
         pieces: vec![
-            format!("data: {opened}\n\n"),
+            opening
+                .iter()
+                .map(|event| format!("data: {event}\n\n"))
+                .collect(),
             format!(
-                "data: {arguments}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                "data: {call}\n\ndata: {}\n\ndata: [DONE]\n\n",
                 json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})
             ),
         ],
@@ -793,9 +793,7 @@ fn buffered_tool_arguments_are_not_a_silent_stall() {
     );
     let request = Chat {
         messages: vec![json!({"role":"user","content":"write the game"})],
-        tools: vec![
-            json!({"type":"function","function":{"name":"write","parameters":{"type":"object"}}}),
-        ],
+        tools,
         temperature: 0.0,
         max_tokens: 128,
         seed: None,
@@ -817,22 +815,69 @@ fn buffered_tool_arguments_are_not_a_silent_stall() {
         Arc::new(AtomicBool::new(false)),
         &mut QuietUi,
         &mut |_| {},
-    )
-    .unwrap();
-    assert_eq!(reply.tool_calls[0].name, "write");
-    assert_eq!(
-        reply.tool_calls[0].arguments,
-        json!({"path":"game.py","content":"print(1)"})
     );
-    assert_eq!(
-        server.requests().len(),
-        1,
-        "the buffered call was not cancelled"
-    );
+    (reply, server.requests().len())
+}
+
+fn write_tool() -> Vec<Value> {
+    vec![json!({"type":"function","function":{"name":"write","parameters":{"type":"object"}}})]
 }
 
 #[test]
-fn buffered_tool_arguments_extend_but_keep_a_bound() {
+fn a_buffered_tool_call_is_not_a_silent_stall() {
+    let delta = |delta: Value| json!({"choices":[{"delta":delta}]});
+    for (case, opening) in [
+        (
+            "the name arrives before the held arguments",
+            delta(
+                json!({"tool_calls":[{"index":0,"id":"call_1","type":"function",
+                "function":{"name":"write","arguments":""}}]}),
+            ),
+        ),
+        (
+            "nothing arrives after the reasoning",
+            delta(json!({"reasoning_content":"Let me write it now."})),
+        ),
+        (
+            "nothing arrives after the preamble",
+            delta(json!({"content":"Writing the game now."})),
+        ),
+    ] {
+        let (reply, requests) = silence_before_a_tool_call(&[opening], write_tool());
+        let reply = reply.unwrap_or_else(|error| panic!("{case}: {error:#}"));
+        assert_eq!(reply.tool_calls.len(), 1, "{case}");
+        assert_eq!(reply.tool_calls[0].name, "write", "{case}");
+        assert_eq!(
+            reply.tool_calls[0].arguments,
+            json!({"path":"game.py","content":"print(1)"}),
+            "{case}"
+        );
+        assert_eq!(requests, 1, "{case}: the buffered call was cancelled");
+    }
+}
+
+#[test]
+fn silence_that_cannot_be_a_buffered_tool_call_still_stalls() {
+    let reasoning = json!({"choices":[{"delta":{"reasoning_content":"Let me think."}}]});
+    let counted = json!({"dial_progress":{"phase":"generating","output_tokens":3}});
+    for (case, opening, tools) in [
+        ("no tools offered", vec![reasoning.clone()], vec![]),
+        (
+            "the server reports output tokens",
+            vec![reasoning, counted],
+            write_tool(),
+        ),
+    ] {
+        let (reply, _) = silence_before_a_tool_call(&opening, tools);
+        let error = reply
+            .err()
+            .unwrap_or_else(|| panic!("{case}: not cancelled"));
+        assert!(error.is::<SilentRequest>(), "{case}: {error:#}");
+    }
+}
+
+#[test]
+fn buffered_tool_calls_extend_but_keep_a_bound() {
     assert_eq!(generation_silence_limit(30, false), 30);
     assert_eq!(
         generation_silence_limit(30, true),

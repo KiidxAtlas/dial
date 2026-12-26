@@ -112,19 +112,20 @@ pub(in crate::agent) fn silence_exceeded(
         && idle.as_secs() >= limit_secs
 }
 
-/// Generation-silence bound while a tool call is open but none of its arguments have streamed.
-/// Some local servers (LM Studio) send a call's name, then hold every argument byte until the call
-/// is complete, so writing a large file is silent by design. Mirrors the Anthropic open-call ping
-/// patience: generous, but still bounded so a truly stuck server is recovered.
+/// Generation-silence bound while a server may be holding back a tool call it is generating.
+/// Some local servers (LM Studio) hold every argument byte, and for some models the call's name
+/// too, until the call is complete, so writing a large file is silent by design. Mirrors the
+/// Anthropic open-call ping patience: generous, but still bounded so a truly stuck server is
+/// recovered.
 pub(in crate::agent) const BUFFERED_TOOL_ARGUMENTS_PATIENCE_SECS: u64 = 600;
 
-/// The generation-silence limit in force: `limit_secs`, extended while a tool call's arguments
-/// are buffered server-side. `0` (disabled) stays disabled; a larger configured limit is kept.
+/// The generation-silence limit in force: `limit_secs`, extended while a tool call may be
+/// buffered server-side. `0` (disabled) stays disabled; a larger configured limit is kept.
 pub(in crate::agent) fn generation_silence_limit(
     limit_secs: u64,
-    buffering_tool_arguments: bool,
+    buffering_tool_call: bool,
 ) -> u64 {
-    if buffering_tool_arguments && limit_secs > 0 {
+    if buffering_tool_call && limit_secs > 0 {
         limit_secs.max(BUFFERED_TOOL_ARGUMENTS_PATIENCE_SECS)
     } else {
         limit_secs
@@ -704,6 +705,10 @@ pub(in crate::agent) fn chat_attempt_with_ui(
         let mut generating = false;
         // A tool call is open (its name arrived) and no argument bytes have streamed since.
         let mut buffering_tool_arguments = false;
+        // Reasoning or text streamed with tools on offer and no call seen since: silence here may
+        // be a call the server has not announced. Ignored once the server reports output tokens,
+        // because then a hidden call would still show as advancing counts.
+        let mut call_may_be_unannounced = false;
         let mut telemetry = TelemetryProgress::default();
         // True while the provider waits out a retry delay (`Retry { waiting: true }`).
         let mut backing_off = false;
@@ -785,6 +790,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     generating = false;
                     reasoning_only = true;
                     buffering_tool_arguments = false;
+                    call_may_be_unannounced = false;
                     telemetry = TelemetryProgress::default();
                     backing_off = waiting;
                     last_response = last_progress;
@@ -877,6 +883,8 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     if !text.is_empty() {
                         ui.request_content();
                         last_progress = Instant::now();
+                        // The call itself is streaming, so it is not being held back.
+                        call_may_be_unannounced = false;
                         generating = true;
                         ui.request_phase(RequestPhase::Generating);
                         if let Some(progress) = &mut progress {
@@ -932,6 +940,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     }
                     if !text.is_empty() {
                         generating = true;
+                        call_may_be_unannounced = !request.tools.is_empty();
                         ui.request_phase(RequestPhase::Generating);
                     }
                     last_progress = Instant::now();
@@ -1005,6 +1014,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                             review.reasoning(last_progress, &text);
                         }
                         generating = true;
+                        call_may_be_unannounced = !request.tools.is_empty();
                         ui.request_phase(RequestPhase::Generating);
                     }
                     if let Some(progress) = &mut progress {
@@ -1062,6 +1072,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                         generating = true;
                         ui.request_phase(RequestPhase::Generating);
                     }
+                    call_may_be_unannounced = false;
                     if !delta.is_empty() {
                         buffering_tool_arguments = false;
                     } else if !name.is_empty() {
@@ -1212,7 +1223,11 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     break Err(nudge.into());
                 } else if stalled.is_none()
                     && silence_exceeded(
-                        generation_silence_limit(silence_limit, buffering_tool_arguments),
+                        generation_silence_limit(
+                            silence_limit,
+                            buffering_tool_arguments
+                                || (call_may_be_unannounced && telemetry.output == 0),
+                        ),
                         local_model,
                         generating,
                         backing_off,
