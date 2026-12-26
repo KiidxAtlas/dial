@@ -17,6 +17,12 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude, Amazon Bedrock and Devin: a reply that hits the output limit partway through a tool call now
+  retries with a larger limit when space permits. Dial now knows Sonnet 5.6's 128K output ceiling.
+  [Transport](docs/llm-transport.md)
+
 ## [0.4.14] - 2026-12-24
 
 - `dial update` verifies the active version after a Homebrew or Cargo update and fails when

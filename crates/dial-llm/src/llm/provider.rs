@@ -2682,7 +2682,7 @@ pub(super) fn anthropic_exchange(
         let patience = patience.unwrap_or_else(|| llm::Patience::for_stream(timeout_secs, false));
         let quiet = patience.clone();
         let mut progress = llm::anthropic::ReplyProgress::default();
-        llm::stream::read_events_with_progress(
+        let read = llm::stream::read_events_with_progress(
             response.body_mut().as_reader(),
             llm::MAX_STREAM_BYTES,
             llm::stream::MAX_LINE_BYTES,
@@ -2693,15 +2693,23 @@ pub(super) fn anthropic_exchange(
                 advanced
             },
             |data| accumulator.feed(data, &mut forward, on_event),
-        )
-        .map_err(|error| {
-            if error.downcast_ref::<llm::stream::StalledStream>().is_some() {
-                anyhow::Error::new(llm::stream::IncompleteStream("incomplete Anthropic stream"))
-                    .context(progress.stall_detail())
-            } else {
-                llm::response_error(error, api_key)
+        );
+        if let Err(error) = read {
+            let stalled = error.downcast_ref::<llm::stream::StalledStream>().is_some();
+            let disconnected = error
+                .downcast_ref::<llm::stream::IncompleteStream>()
+                .is_some();
+            // The stop reason already settled a cut-off reply; losing only the closing event must
+            // not discard and regenerate it.
+            if !(accumulator.cut_off() && (stalled || disconnected)) {
+                return Err(if stalled {
+                    anyhow::Error::new(llm::stream::IncompleteStream("incomplete Anthropic stream"))
+                        .context(progress.stall_detail())
+                } else {
+                    llm::response_error(error, api_key)
+                });
             }
-        })?;
+        }
         let mut reply = accumulator
             .finish()
             .map_err(|error| llm::response_error(error, api_key))?;

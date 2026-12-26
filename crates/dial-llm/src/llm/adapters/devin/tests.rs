@@ -662,3 +662,23 @@ fn devin_counts_decoded_frames_and_rejects_gzip_expansion() {
     let packed = gzip(&vec![0; MAX_FRAME_PAYLOAD + 1]).unwrap();
     assert!(Stream::default().feed(FLAG_COMPRESSED, &packed).is_err());
 }
+
+#[test]
+fn an_output_limit_wins_over_the_calls_it_cut_off() {
+    for (stop_reason, arguments, finish) in [
+        (STOP_REASON_MAX_TOKENS, "{\"path\":", "length"),
+        (STOP_REASON_MAX_TOKENS, "", "length"),
+        (0, "{}", "tool_calls"),
+    ] {
+        let stream = Stream {
+            stop_reason,
+            tools: vec![ToolAccumulator {
+                id: "c".into(),
+                name: "write".into(),
+                arguments: arguments.into(),
+            }],
+            ..Stream::default()
+        };
+        assert_eq!(stream.finish("s").finish_reason, finish, "{arguments:?}");
+    }
+}

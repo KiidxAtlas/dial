@@ -591,7 +591,10 @@ impl Accumulator {
                 super::usage::capture(super::provider::anthropic_usage_snapshot(&self.usage));
             }
             "message_stop" => {
-                if !(self.started && self.open.is_empty() && self.stop_reason.is_some()) {
+                if !(self.started
+                    && self.stop_reason.is_some()
+                    && (self.open.is_empty() || self.cut_off()))
+                {
                     return Err(IncompleteStream.into());
                 }
                 self.stopped = true;
@@ -607,13 +610,38 @@ impl Accumulator {
         }
         Ok(false)
     }
-    pub(in crate::llm) fn finish(self) -> Result<Reply> {
-        if !self.stopped {
+    /// Whether the provider reported that it stopped generating early. Such a reply is final even
+    /// with a block still open or `message_stop` missing: resending the same request would hit the
+    /// same stop, so it must reach the agent's recovery instead of the transport's retry.
+    pub(in crate::llm) fn cut_off(&self) -> bool {
+        matches!(
+            self.stop_reason.as_deref(),
+            Some("max_tokens" | "model_context_window_exceeded" | "refusal")
+        )
+    }
+    pub(in crate::llm) fn finish(mut self) -> Result<Reply> {
+        if !(self.stopped || self.cut_off()) {
             return Err(IncompleteStream.into());
         }
-        super::provider::anthropic_reply(
+        let unfinished = !self.open.is_empty();
+        for index in std::mem::take(&mut self.open) {
+            let raw = self.arguments.remove(&index).unwrap_or_default();
+            if let Some(block) = self.blocks.get_mut(&index)
+                && block["type"] == "tool_use"
+            {
+                // Text, never an object: input that happens to parse is still an unfinished call.
+                block["input"] = Value::String(raw);
+            }
+        }
+        let mut reply = super::provider::anthropic_reply(
             &json!({"content":self.blocks.into_values().collect::<Vec<_>>(),"stop_reason":self.stop_reason,"stop_details":self.stop_details,"usage":self.usage}),
-        )
+        )?;
+        if unfinished {
+            // An unsigned thinking block or partial call is not valid native history; the
+            // portable text is replayed instead.
+            reply.provider_content.clear();
+        }
+        Ok(reply)
     }
 }
 

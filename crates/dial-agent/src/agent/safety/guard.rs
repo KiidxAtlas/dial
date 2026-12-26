@@ -1409,7 +1409,7 @@ pub fn recover_from_length(
         return nudge(
             None,
             &format!(
-                "Your last tool call was cut off at the {current}-token output limit, {}; nothing ran.",
+                "Your last tool call was cut off at the {current}-token output limit, {}; nothing ran. Use a smaller complete call now. For large writes, build incrementally and verify each step.",
                 limit_reason(current, model_max)
             ),
         );

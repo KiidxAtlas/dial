@@ -56,6 +56,13 @@ compacts instead of resending the same prompt.
 Gemini keeps partial answer text on an output-limit stop but drops unfinished calls from both
 the reply and its replay history. Proxied Gemini streams surface provider errors inside the
 response envelope just as direct streams do.
+Anthropic and Bedrock can stop at the output limit with a content block still open. That reply is
+complete but truncated, not a dropped stream, so it is not resent unchanged. On Anthropic this holds
+even if the connection closes before `message_stop`. An open block with any normal stop reason is
+still an incomplete stream.
+Sonnet 5.6 has a documented [128K output limit](https://platform.claude.com/docs/en/models/sonnet-5-6/overview).
+Recovery respects profile and live limits and remaining context. When no further increase fits,
+Dial asks for a smaller complete call rather than running the fragment.
 On Responses, an unfinished function item is discarded on a token-limit stop even if its `output_item.done` arrived without arguments. A normal completion still rejects an unfinished call. An explicit refusal in a completed Responses message ends the turn without executing or replaying its tool calls. On local Chat Completions routes, text that looks like a tool call cannot override truncation or filtering. An explicit Chat Completions refusal or `content_filter` stop ends the turn instead of prompting for a missing answer or tool.
 
 While a turn is running, `/retry` skips the remaining provider retry wait and requests the next
