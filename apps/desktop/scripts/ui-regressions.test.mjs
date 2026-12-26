@@ -6184,6 +6184,51 @@ for (const [name, path, expected] of [
   });
 }
 
+test(`${browserName}: saved roles and presets show before a slow model list, and saving one doesn't wait for it`, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+  await page.evaluate(async () => {
+    const ipc = window.__dialDevInternals;
+    const invoke = ipc.invoke.bind(ipc);
+    const save = (key, value) => invoke('engine_call', { method: 'set_setting', params: { key, value, scope: 'global' } });
+    const saved = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
+    await save('model_roles.small', saved);
+    await save('model_roles.embedding', { provider: 'fixture', model: 'saved-embedder' });
+    window.pendingLists = [];
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === 'engine_call' && args.method === 'list_models' && args.params?.inventory && !args.params.purpose)
+        await new Promise(resolve => window.pendingLists.push(resolve));
+      const reply = await invoke(cmd, args);
+      if (cmd === 'engine_call' && args.method === 'get_settings' && !args.params?.key)
+        reply.settings.push(...Object.entries(saved).map(([field, value]) => ({ key: `model_presets.everyday.main.${field}`, value, redacted: false })));
+      return reply;
+    };
+    const { ui } = await import('/src/ui.ts');
+    ui.settingsTab = 'roles';
+    ui.settingsOpen = true;
+  });
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  const small = settings.getByRole('button', { name: 'Small model', exact: true });
+  await small.getByText('Claude Sonnet 4.5').waitFor();
+  await settings.getByText('everyday', { exact: true }).waitFor();
+  await settings.getByRole('button', { name: 'Loading models…' }).waitFor();
+  assert.ok(await small.isDisabled(), 'choices wait for the model list');
+  assert.doesNotMatch(await settings.innerText(), /not listed|No compatible/, 'an unfinished list is not evidence of a missing model');
+
+  await page.evaluate(() => window.pendingLists.splice(0).forEach(resolve => resolve()));
+  await settings.getByRole('button', { name: 'Refresh models' }).waitFor();
+  await small.click();
+  await settings.getByRole('option', { name: 'Unassigned', exact: true }).click();
+  await small.getByText('Unassigned').waitFor();
+  await page.waitForFunction(() => window.pendingLists.length > 0);
+  await page.waitForFunction(() => !document.querySelector('[aria-label="Small model"]').disabled);
+  await page.evaluate(() => window.pendingLists.splice(0).forEach(resolve => resolve()));
+  await settings.getByRole('button', { name: 'Refresh models' }).waitFor();
+});
+
 test(`${browserName}: Companion settings reuse role settings, link to voice settings and open project memory`, async () => {
   const page = await browser.newPage();
   try {

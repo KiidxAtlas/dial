@@ -12,6 +12,7 @@ engine are released separately; the engine's notes are in its own
 
 - You no longer have to wait for a turn to finish before changing things. The reasoning level or model you pick shows right away and applies when the turn ends. So do presets, session modes, project folders, permission rules, connector blocks, review thresholds, unloading a model and engine restarts.
 - A goal can be paused, resumed, dropped or given a new budget while Dial is working on it, and schedules can be added or removed. This needs the updated engine.
+- **Roles & presets** shows your saved roles and presets right away instead of waiting for the model list, and changing a role no longer locks the page while the list reloads.
 - Permanently deleting many chats at once no longer fails with “RPC request queue is full” and leaves some behind.
 
 ## [0.4.13] - 2026-12-22
