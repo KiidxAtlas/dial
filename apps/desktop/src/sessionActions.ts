@@ -1,6 +1,6 @@
 // What can be done to a session, shared by its sidebar menu, the title bar menu and the palette.
 
-import { engine, type RetryModel, files, folders, hiddenSessions, lastSubmission, showToast, snapshot, trashEmptySessions, wasRestored } from './bridge';
+import { engine, type RetryModel, files, folders, hiddenSessions, lastSubmission, restoreSessions, showToast, snapshot, trashEmptySessions, wasRestored } from './bridge';
 import { engineCall, engineTooOld, goal, goalAction, readable } from './engineTools';
 import { beginSend, draftFor, draftIndexReady, hasDraft } from './drafts';
 import { draftReady, lastPrompt, readyForFollowUp, restoreInput, sameSessionWorker } from './draftInput';
@@ -11,7 +11,7 @@ import { dismissType, isTypeSession, typeIdFor, typeState } from "./savedTypes";
 import { ref, watch } from "vue";
 import { undoFollowUp } from "./undoReport";
 import { ask } from "./confirmation";
-import { chatFolders, fileChats, nameChatFolder, type ChatFolder } from './chatFolders';
+import { chatFolders, deleteChatFolders, fileChats, nameChatFolder, restoreChatFolders, type ChatFolder } from './chatFolders';
 import { hasQueuedFollowUp, queueIndexReady } from './queue';
 import { selectIdentityForNewSession } from './identities';
 import { historyPage } from './sidebarView';
@@ -194,7 +194,8 @@ export function visibleHistory(snap: SidebarSnapshot) {
   const active = snap.sessions.filter(s => (s.running || s.waiting || s.activity === 'queued') && ordinarySession(s, snap));
   const matches = (s: Session) => filter === 'Pinned' ? s.pinned : ageGroup(s.meta ?? '') === filter;
   const groups = activityFilter(filter) ? activityGroups(active, filter, ui.sessionFilter)
-    : sessionGroups(filter ? { ...snap, sessions: snap.sessions.filter(matches) } : snap, ui.sessionFilter);
+    // Like a search, a filter shows its matches in collapsed folders too.
+    : sessionGroups(filter ? { ...snap, sessions: snap.sessions.filter(matches) } : snap, ui.sessionFilter, !!filter);
   const page = historyPage(groups, historyLimit.value, s => hasDraft(root, s.id) || hasQueuedFollowUp(root, s.id) ||
     (ui.opening?.root === root && s.id === ui.opening.id) || s.id === ui.renaming?.id);
   return { ...page, active: active.length, waiting: active.filter(s => s.waiting).length };
@@ -509,6 +510,26 @@ export async function editFromHere(snap: OpenSnapshot, index: number) {
 
 export function changeChatFolders(action: () => void) {
   try { action(); } catch (error) { showToast(readable(error)); }
+}
+
+/** Remove folders but keep their chats. Returns the undo, or nothing if they could not be removed. */
+export function removeChatFolders(root: string, ids: string[]): (() => void) | undefined {
+  const trashed = new Set(hiddenSessions);
+  let undo: (() => void) | undefined;
+  changeChatFolders(() => {
+    const removed = deleteChatFolders(root, ids);
+    if (!removed.length) return;
+    undo = () => changeChatFolders(() => {
+      restoreChatFolders(root, removed);
+      const snap = snapshot.value;
+      if (snap?.workspace?.root !== root) return;
+      // Out of a folder, a blank chat is tidied into Recently Deleted; bring those back with it.
+      const filed = new Set(removed.flatMap(({ folder }) => folder.sessions));
+      const blanks = snap.sessions.filter(s => s.empty && filed.has(s.id) && hiddenSessions.has(s.id) && !trashed.has(s.id));
+      if (blanks.length) restoreSessions(root, blanks.map(s => s.id));
+    });
+  });
+  return undo;
 }
 
 export function nameChatFolderItem(root: string, folder?: ChatFolder, ids: string[] = [], onSaved?: () => void): MenuItem {

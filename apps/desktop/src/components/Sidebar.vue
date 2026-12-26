@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import type { OpenSnapshot, Session, TranscriptHit, Workspace } from "../types";
-import { engine, folders, hiddenSessions, snapshot } from "../bridge";
+import { engine, folders, hiddenSessions, showToast, snapshot } from "../bridge";
 import { changeMainCompanionChat, openCollabChat, startFreshCollab } from "../commands";
 import { commandKey, shortcutLabel } from "../keysGuard";
 import { useTranscriptSearch } from "../transcriptSearch";
@@ -14,7 +14,7 @@ import { SIDEBAR_MIN } from "../layoutRoom";
 import { dismissSidebarDrawer, sidebarWidth, sidebarWidthLimit, setSidebarWidth, toggleSidebar } from "../workspace";
 import { sidebarSections } from "../sidebarSections";
 import { clickKind, pickAfter } from "../picking";
-import { activeRoutineCount, activityFilter, changeChatFolders, copyText, useEmptyChatCleanup, fileChatsItem, historyFilter, historyLimit, historySize, isRoutineChat, listRoutines, useSessionRename, goToSession, nameChatFolderItem, newChatInFolder, visibleHistory, sessionItems, sessionNote, sessionStatus, startRename } from "../sessionActions";
+import { activeRoutineCount, activityFilter, changeChatFolders, copyText, useEmptyChatCleanup, fileChatsItem, historyFilter, historyLimit, historySize, isRoutineChat, listRoutines, useSessionRename, goToSession, nameChatFolderItem, newChatInFolder, removeChatFolders, visibleHistory, sessionItems, sessionNote, sessionStatus, startRename } from "../sessionActions";
 import { dismissType, isTypeSession } from "../savedTypes";
 import { clearRecentProjects, forgetProject, loadRecentProjects, projectItems, recentProjects as recent } from "../projects";
 import Icon from "./Icon.vue";
@@ -25,7 +25,7 @@ import CompanionChatControls from "../features/companion/CompanionChatControls.v
 import { chatName, type SidebarView } from '../sidebarView';
 import { modelShortlist, startWithModel } from "../modelRetry";
 import { modelKey } from "../modelPicker";
-import { chatFolders, deleteChatFolders, fileChats, reorderChatFolder, setChatFolderIdentity, setChatFolderModel, toggleChatFolder, type ChatFolder, type FolderModel } from "../chatFolders";
+import { chatFolders, fileChats, reorderChatFolder, setChatFolderIdentity, setChatFolderModel, toggleChatFolder, type ChatFolder, type FolderModel } from "../chatFolders";
 import { identities } from "../identities";
 import { motionReduced } from '../autoplay';
 
@@ -89,6 +89,7 @@ async function openHit(hit: TranscriptHit) {
   const jump = { ...hit, root: props.snap.workspace.root };
   ui.settingsOpen = false;
   dismissType();
+  dismissSidebarDrawer(); // A match in the open chat switches nothing that would put it away.
   ui.transcriptJump = jump;
   const pending = ui.transcriptJump;
   if (hit.session_id !== props.snap.sessionId && await engine.resume(hit.session_id, jump.root) !== "local") {
@@ -103,6 +104,8 @@ const companionSessions = computed(() => props.snap.collabSessions);
 const project = computed(() => props.snap.workspace);
 useEmptyChatCleanup(() => props.snap);
 watch(() => project.value.root, () => { historyFilter.value = ''; }, { immediate: true });
+/** A chat just started, by any route, must be on the list: a filter would hide it. */
+watch(() => props.snap.sessions.find(s => s.selected && s.empty)?.id, id => { if (id) historyFilter.value = ''; });
 watch([query, historyFilter, () => project.value.root], () => { historyLimit.value = historySize; }, { immediate: true });
 const draft = (s: Session) => hasDraft(project.value.root, s.id);
 const page = computed(() => visibleHistory({ sessions: rows.value, workspace: project.value,
@@ -137,7 +140,31 @@ function toggleSearch() {
 }
 function closeIdleSearch(event: FocusEvent) {
   if (event.relatedTarget instanceof Element && event.relatedTarget.closest('.history-tools, .item.search')) return;
+  if (!ui.sessionFilter) searchIdle.value = true; // Left with text in it, the field stays.
+}
+/** Folding the search field moves the list, so it waits until a press has been delivered to what it
+ * landed on, and until a menu that press opened has closed. */
+const searchIdle = ref(false);
+const pressing = ref(false);
+watch(() => searchIdle.value && !pressing.value && !ui.menu, fold => {
+  if (!fold) return;
+  searchIdle.value = false;
   if (!ui.sessionFilter) searchOpen.value = false;
+});
+watch(pressing, (down, _, cleanup) => {
+  if (!down) return;
+  // The click follows the release within the same task.
+  const release = () => setTimeout(() => { pressing.value = false; });
+  window.addEventListener('pointerup', release, true);
+  window.addEventListener('pointercancel', release, true);
+  cleanup(() => {
+    window.removeEventListener('pointerup', release, true);
+    window.removeEventListener('pointercancel', release, true);
+  });
+}, { flush: 'sync' });
+function startPress() {
+  suppressDragClick = false;
+  pressing.value = true;
 }
 // The list is newest first, so age groups run together without headings.
 const quietGroups = new Set(["Recents", "New chat", "Today", "Yesterday", "This week", "Older"]);
@@ -236,8 +263,9 @@ function newSession() {
 function createFolderItem(root: string) {
   return nameChatFolderItem(root, undefined, [], () => {
     if (project.value.root !== root) return;
-    // A search hides empty folders; reveal the new one after it is saved.
+    // A search hides empty folders and an activity filter hides them all; reveal the new one.
     ui.sessionFilter = '';
+    historyFilter.value = '';
   });
 }
 
@@ -286,7 +314,7 @@ function folderActions(event: MouseEvent, folder: ChatFolder) {
     nameChatFolderItem(root, folder),
     createFolderItem(root),
     { label: 'Remove folder (keep chats)', icon: 'trash', danger: true,
-      run: () => changeChatFolders(() => deleteChatFolders(root, [folder.id])),
+      run: () => removeFolders(root, [folder]),
     },
   ], event.type === 'click' ? event.currentTarget as HTMLElement : null, folder.name);
 }
@@ -298,6 +326,9 @@ const rowKeys = computed(() => groups.value.flatMap(g => [
 ]));
 const anchor = ref<string | null>(null);
 
+/** A search or filter opens every folder to show its matches, without changing the saved state. */
+const foldersForcedOpen = computed(() => !!query.value || !!historyFilter.value);
+
 function pickRow(id: string, kind: ReturnType<typeof clickKind>) {
   const current = props.snap.sessions.find(s => s.selected)?.id ?? null;
   const next = pickAfter({ picked: ui.picked, anchor: anchor.value }, rowKeys.value, id, kind, current);
@@ -308,7 +339,7 @@ function pickRow(id: string, kind: ReturnType<typeof clickKind>) {
 
 function pickFolder(folder: ChatFolder, kind: ReturnType<typeof clickKind>) {
   pickRow(folderKey(folder), kind);
-  if (kind === 'open' && !ui.sessionFilter.trim()) changeChatFolders(() => toggleChatFolder(project.value.root, folder.id));
+  if (kind === 'open' && !foldersForcedOpen.value) changeChatFolders(() => toggleChatFolder(project.value.root, folder.id, !folder.collapsed));
 }
 
 function pick(session: Session, kind: ReturnType<typeof clickKind>) {
@@ -395,14 +426,17 @@ function finishDrag(event: PointerEvent) {
   if (!drag || drag.pointer !== event.pointerId) return;
   const moved = !!dragGhost.value;
   clearDrag();
-  // A click that wobbled past the drag threshold but lands on the row it began on is still a
-  // click. Pointer capture sends the browser's own click to the sidebar, so deliver it here.
-  const hit = moved ? document.elementFromPoint(event.clientX, event.clientY) : null;
+  // Deliver the click here when the browser will not. Past the drag threshold, pointer capture
+  // sends it to the sidebar; it still counts if it lands on the row it began on. Without a drag,
+  // the list can move or redraw under a still pointer (another chat starts or finishes), so the
+  // release misses the pressed row and no click reaches it.
+  const hit = document.elementFromPoint(event.clientX, event.clientY);
   const row = drag.origin.closest('.folder-toggle, .session');
+  const onRow = !!hit && !!row?.contains(hit);
   suppressDragClick = moved;
-  if (hit && row?.contains(hit)) {
+  if (row?.isConnected && (moved ? onRow : !onRow)) {
     suppressDragClick = false;
-    drag.origin.dispatchEvent(new MouseEvent('click', {
+    row.dispatchEvent(new MouseEvent('click', {
       bubbles: true, cancelable: true, detail: 1, button: 0, clientX: event.clientX, clientY: event.clientY,
       shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey,
     }));
@@ -428,14 +462,22 @@ function stopDragClick(event: MouseEvent) {
   event.stopPropagation();
 }
 
+function removeFolders(root: string, list: ChatFolder[]) {
+  const undo = removeChatFolders(root, list.map(folder => folder.id));
+  if (undo) showToast(list.length === 1 ? `Removed folder “${list[0].name}”` : `Removed ${list.length} folders`,
+    { action: { label: 'Undo', run: undo } });
+}
+
 async function remove(root: string, list: Session[], selectedFolders: ChatFolder[]) {
   if (project.value.root !== root) return;
-  if (list.length && !await engine.deleteSessions(list)) return;
-  if (project.value.root === root) for (const s of list) ui.picked.delete(s.id);
-  if (selectedFolders.length) changeChatFolders(() => {
-    deleteChatFolders(root, selectedFolders.map(folder => folder.id));
-    if (project.value.root === root) for (const folder of selectedFolders) ui.picked.delete(folderKey(folder));
-  });
+  if (!list.length) removeFolders(root, selectedFolders);
+  else if (!await engine.deleteSessions(list, undefined,
+    () => selectedFolders.length ? removeChatFolders(root, selectedFolders.map(folder => folder.id)) : undefined)) return;
+  // Folders that could not be removed are still listed, and stay picked.
+  const kept = new Set(chatFolders(root).map(folder => folder.id));
+  if (project.value.root !== root) return;
+  for (const s of list) ui.picked.delete(s.id);
+  for (const folder of selectedFolders) if (!kept.has(folder.id)) ui.picked.delete(folderKey(folder));
 }
 
 function removePicked() {
@@ -553,7 +595,7 @@ function resizeByKey(event: KeyboardEvent) {
 <template>
   <aside class="sidebar" :class="{ 'dragging-sidebar': dragGhost }"
     :style="{ '--sidebar-width': `${width}px` }"
-    @pointerdown.capture="suppressDragClick = false" @pointermove="trackDrag" @pointerup="finishDrag"
+    @pointerdown.capture="startPress" @pointermove="trackDrag" @pointerup="finishDrag"
     @pointercancel="clearDrag" @lostpointercapture="clearDrag" @pointerleave="dragGhost || clearDrag($event)"
     @click.capture="stopDragClick" @contextmenu="sidebarActions"
   >
@@ -716,11 +758,11 @@ function resizeByKey(event: KeyboardEvent) {
     </div>
     <form v-if="showSearch" class="item search" @submit.prevent="searchTranscripts">
       <Icon name="search" :size="16" />
-      <input ref="searchInput" v-model="ui.sessionFilter" placeholder="Search chats and messages" aria-label="Search sessions" spellcheck="false" @keydown="onSearchKey" @blur="closeIdleSearch" />
+      <input ref="searchInput" v-model="ui.sessionFilter" placeholder="Search chats and messages" aria-label="Search sessions" spellcheck="false" @keydown="onSearchKey" @focus="searchIdle = false" @blur="closeIdleSearch" />
       <button v-if="ui.sessionFilter" type="button" class="icon-btn" aria-label="Clear search"
         @click="ui.sessionFilter = ''; searchInput?.focus()"><Icon name="cross" :size="12" /></button>
     </form>
-    <div v-if="showSearch" class="history-tools" @focusout="closeIdleSearch">
+    <div v-if="showSearch" class="history-tools" @focusin="searchIdle = false" @focusout="closeIdleSearch">
       <select v-model="historyFilter" aria-label="Filter chat titles">
         <option value="">All chats</option>
         <option v-for="name in ['Pinned', 'Active', 'Needs you', 'Today', 'Yesterday', 'This week', 'Older']" :key="name">{{ name }}</option>
@@ -746,11 +788,11 @@ function resizeByKey(event: KeyboardEvent) {
           :class="{ picked: ui.picked.has(folderKey(group.folder)) }"
           @pointerdown="startDrag($event, { kind: 'folder', title: group.name, id: group.folder.id })"
           @contextmenu="rowContextMenu($event, () => pickFolder(group.folder!, 'toggle'), () => folderActions($event, group.folder!))">
-          <button class="folder-toggle" :aria-expanded="!!ui.sessionFilter.trim() || !group.folder.collapsed"
+          <button class="folder-toggle" :aria-expanded="foldersForcedOpen || !group.folder.collapsed"
             :aria-pressed="ui.picked.has(folderKey(group.folder))"
             @click="pickOnClick($event, kind => pickFolder(group.folder!, kind))"
             @keydown.space.prevent="pickFolder(group.folder, 'toggle')">
-            <Icon :name="!ui.sessionFilter.trim() && group.folder.collapsed ? 'chevronRight' : 'chevronDown'" :size="12" />
+            <Icon :name="!foldersForcedOpen && group.folder.collapsed ? 'chevronRight' : 'chevronDown'" :size="12" />
             <Icon name="folder" :size="17" />
             <span class="folder-text">
               <span class="truncate">{{ group.name }}</span>
@@ -764,6 +806,9 @@ function resizeByKey(event: KeyboardEvent) {
         </div>
         <!-- Recency needs no heading: the list is already newest first. Status groups keep theirs. -->
         <div v-else-if="!quietGroups.has(group.name)" class="label">{{ group.name }}</div>
+        <p v-if="group.folder && (historyFilter || !group.folder.collapsed) && !query && !group.sessions.length" class="empty">
+          {{ historyFilter ? 'No chats in this folder match.' : 'No chats in this folder.' }}
+        </p>
         <div
           v-for="s in group.sessions"
           :key="s.id"
@@ -786,7 +831,7 @@ function resizeByKey(event: KeyboardEvent) {
           :title="`${s.title}\n${sessionStatus(s, snap) || s.meta}`"
           @pointerdown="startChatDrag($event, s)"
           @click="renamingHere(s.id) || pickOnClick($event, kind => pick(s, kind))"
-          @dblclick="!renamingHere(s.id) && startRename(s.id, 'sidebar')"
+          @dblclick="!renamingHere(s.id) && clickKind($event) === 'open' && startRename(s.id, 'sidebar')"
           @contextmenu="rowContextMenu($event, () => !renamingHere(s.id) && pick(s, 'toggle'), () => menuFor($event, s))"
           @keydown.self.enter.prevent="pick(s, 'open')"
           @keydown.self.f2.prevent="startRename(s.id, 'sidebar')"

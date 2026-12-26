@@ -170,7 +170,7 @@ chat history. Both actions keep Companion open if you’re already viewing it. S
 Companion turn before clearing; a full reset also requires its background work to be idle.
 New chat does not wait for the current turn to finish; that turn stays in its own chat.
 Deleting the chat on screen opens another chat from the sidebar, including chats in collapsed folders.
-If none remain, Desktop starts a fresh chat. Deleting a background chat leaves the current chat open.
+If none remain, or the rest are open in another Dial process, Desktop starts a fresh chat. Deleting a background chat leaves the current chat open.
 Rename a chat from its title menu or the sidebar (select a row and press **F2**). Renaming does
 not switch chats or interrupt a turn. A chat you have not named shows a short form of its first
 message, without openings such as “can you”; hover it for the full text. A chat open in another Dial process must be renamed there.
@@ -234,7 +234,8 @@ project is a separate choice. Dial refuses guarded checkouts with executable Git
 filters (including globally configured Git LFS), even if this branch uses no filtered files.
 
 Right-click the sidebar background for **New chat** and **New chat folder…**. The folder icon also
-creates a folder. Creating an empty folder exits an active search so the new folder is visible.
+creates a folder. Creating an empty folder exits an active search and clears the chat filter so the new
+folder is visible; starting a chat clears the filter too. Filters show matches in collapsed folders.
 Drop a chat anywhere on a folder, including over chats already in it, or use
 **Move to chat folder…** in the chat’s menu. To remove a chat from its folder, drag it onto the
 **Drop to remove from folder** target on the Chats heading, onto an unfiled chat, or into the
@@ -243,7 +244,8 @@ Drag a folder by its header and drop it before or after another folder to change
 
 Use **Shift-click** to select a range of chats and folders, or **Ctrl-click** (**⌘-click** on Mac)
 to toggle individual rows. **Delete** removes selected folders and moves selected chats to
-**Recently Deleted**. Chats you didn't select are kept, even if their folder is removed.
+**Recently Deleted**. Chats you didn't select are kept, even if their folder is removed. **Undo**
+puts removed folders back in place with their chats.
 Permanent deletion asks for confirmation once for the selection. If only some deletions succeed,
 the failed sessions stay in Recently Deleted so you can retry them.
 

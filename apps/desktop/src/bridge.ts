@@ -596,8 +596,9 @@ export const engine = {
     return true;
   },
   /** Move chats to Recently Deleted. When the open one goes, `openFresh` (or else the next chat)
-   * replaces it, and Undo returns to it unless the user has moved on to another chat. */
-  async deleteSessions(sessions: Deletable[], openFresh?: () => Promise<string>): Promise<boolean> {
+   * replaces it, and Undo returns to it unless the user has moved on to another chat. `alongside`
+   * runs once the chats are moved; the undo it returns shares their Undo. */
+  async deleteSessions(sessions: Deletable[], openFresh?: () => Promise<string>, alongside?: () => (() => void) | undefined): Promise<boolean> {
     const snap = snapshot.value, root = snap?.workspace?.root;
     if (!root || !sessions.length) return false;
     const ids = sessions.map(s => s.id);
@@ -613,7 +614,8 @@ export const engine = {
       const left = current.sessionId;
       // Use the Chats list, including collapsed folders, regardless of the current search.
       const remaining = openFresh ? [] : sessionGroups({ ...current, workspace: current.workspace }, '', true).flatMap(group => group.sessions);
-      const next = remaining.find(s => !s.openElsewhere) ?? remaining[0];
+      // A chat open in another process would open in a terminal and leave this one on screen.
+      const next = remaining.find(s => !s.openElsewhere);
       let landed: string | null = null;
       try {
         if (!next) landed = await (openFresh ?? (() => engine.createSession(root, { onlyIfIdle: true })))();
@@ -631,7 +633,9 @@ export const engine = {
         if (now?.workspace?.root === root && now.sessionId === landed) void goToSession({ id: left });
       };
     }
-    showToast(`Moved ${ids.length === 1 ? 'session' : `${ids.length} sessions`} to Recently Deleted`, { action: { label: 'Undo', run: undo } });
+    const undoAlongside = alongside?.();
+    showToast(`Moved ${ids.length === 1 ? 'session' : `${ids.length} sessions`} to Recently Deleted`,
+      { action: { label: 'Undo', run: () => { undoAlongside?.(); undo(); } } });
     return true;
   },
   async renameSession(sessionId: string, title: string) {

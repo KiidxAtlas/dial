@@ -1668,6 +1668,76 @@ test(`${browserName}: a chat folder toggles even when the click wobbles past the
   } finally { await page.close(); }
 });
 
+test(`${browserName}: a chat folder opens on one click after the layout shifts, another window changes it, or it is empty`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(async () => {
+      const { chatFolders, nameChatFolder, toggleChatFolder } = await import('/src/chatFolders.ts');
+      const root = window.__preview.snap.workspace.root;
+      nameChatFolder(root, 'Review', undefined, ['preview-2']);
+      nameChatFolder(root, 'Nothing here');
+      for (const folder of chatFolders(root)) toggleChatFolder(root, folder.id);
+    });
+    const folder = page.locator('.session-group[data-chat-folder]').filter({ hasText: 'Review' });
+    const toggle = folder.locator('.folder-toggle');
+    const press = async () => {
+      const box = await toggle.boundingBox();
+      await page.mouse.move(box.x + 40, box.y + box.height / 2);
+      await page.mouse.down();
+      // Let the list settle under the held pointer, as it does during a real click.
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await page.mouse.up();
+    };
+
+    // Pressing the folder blurs the idle search field, which folds away and moves the list up.
+    await page.locator('.sidebar').getByRole('button', { name: /^Search chats/ }).click();
+    await page.locator('.sidebar .item.search input').waitFor();
+    await press();
+    await page.locator('.sidebar .item.search input').waitFor({ state: 'detached' });
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true', 'layout shift');
+    await press();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false', 'exactly one toggle per click');
+
+    // Another window expanded it and this one has not heard: the click follows what is on screen.
+    await page.evaluate(() => {
+      const key = `dial.chat-folders:${window.__preview.snap.workspace.root}`;
+      localStorage.setItem(key, JSON.stringify(JSON.parse(localStorage.getItem(key)).map(f => ({ ...f, collapsed: false }))));
+    });
+    await press();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true', 'stale window');
+
+    const empty = page.locator('.session-group[data-chat-folder]').filter({ hasText: 'Nothing here' });
+    if (await empty.locator('.folder-toggle').getAttribute('aria-expanded') === 'false') await empty.locator('.folder-toggle').click();
+    await empty.getByText('No chats in this folder.', { exact: true }).waitFor();
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: the open chat can be deleted when every other chat is open elsewhere`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    const result = await page.evaluate(async () => {
+      const p = window.__preview, current = p.snap.sessionId;
+      p.snap = { ...p.snap, sessions: p.snap.sessions.map(s => s.id === current ? s : { ...s, openElsewhere: true, running: false, waiting: false }) };
+      await new Promise(done => setTimeout(done, 100));
+      const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc), switches = [];
+      ipc.invoke = (command, args) => {
+        if (command === 'new_session' || command === 'resume') switches.push(command);
+        return command === 'resume' ? Promise.resolve('external') : invoke(command, args);
+      };
+      const { engine, hiddenSessions } = await import('/src/bridge.ts');
+      const deleted = await engine.deleteSessions([{ id: current, title: 'Open chat' }]);
+      return { deleted, hidden: hiddenSessions.has(current), switches };
+    });
+    assert.deepEqual(result, { deleted: true, hidden: true, switches: ['new_session'] });
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: the agent's browser loads out of sight and lights up the panel buttons`, async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   page.setDefaultTimeout(5000);

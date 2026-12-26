@@ -18,6 +18,14 @@ engine are released separately; the engine's notes are in its own
 - A goal can be paused, resumed, dropped or given a new budget while Dial is working on it, and schedules can be added or removed. This needs the updated engine.
 - **Roles & presets** shows your saved roles and presets right away instead of waiting for the model list, and changing a role no longer locks the page while the list reloads.
 - Permanently deleting many chats at once no longer fails with “RPC request queue is full” and leaves some behind.
+- You can delete the open chat when every other chat is open in another Dial process. Desktop starts a fresh chat instead of putting the deleted one back.
+- One click opens or closes a chat folder even if the sidebar moves while you press or another window changed the folder. An open folder with nothing to show now says so.
+- Removing a chat folder offers **Undo**, which brings the folder back in its place with its chats. Undo after deleting folders and chats together restores both.
+- A chat's pin and **…** buttons work on the first click while the empty search box is open.
+- **Pinned** and date filters show matching chats inside collapsed folders.
+- New chats and folders appear in the sidebar right away when a chat filter is on; the filter is cleared.
+- Choosing a message result from the open chat closes the sidebar in a narrow window.
+- Quickly **⌘-clicking** or **Ctrl-clicking** a chat twice selects and deselects it instead of renaming it.
 
 ## [0.4.13] - 2026-12-22
 
