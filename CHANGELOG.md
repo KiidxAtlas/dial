@@ -17,6 +17,11 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+### Changed
+
+- `dial understanding` and `/understanding` show how many of the project's files are indexed and the size
+  of the symbol index. `project_understanding` returns them as `source_files` and `symbol_index`.
+
 ### Fixed
 
 - Baseten Chat Completions profiles can now select `max` when explicitly declared by the model profile.
@@ -39,6 +44,10 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
   there. [Transport](docs/llm-transport.md)
 - Model lists load faster when you have GGUF models. Reading a model's header no longer rereads the file
   for every word in its vocabulary.
+- The automatic source map now covers projects with more than 2,048 files. It fills in over a few messages
+  and stays complete, instead of dropping files to make room for others.
+- The project files Dial adds to your messages are now chosen by words that few other files use, at most
+  three at a time. Everyday words no longer pull in unrelated files. [Memory](docs/memory-and-learning.md)
 - Edits sent as patch text no longer fail because the model also gave the file's `path`. A path that
   doesn't match the patch is still refused.
 - An edit or write no longer fails when the model puts a shell check (`name` and `command`) in `verify`.

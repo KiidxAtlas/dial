@@ -320,6 +320,17 @@ impl Index {
             .is_some_and(|value| value == "true"))
     }
 
+    /// Size and coverage, for people inspecting the index.
+    pub(in crate::tools::knowledge::codebase) fn summary(&self) -> Result<serde_json::Value> {
+        let complete = self.complete()?;
+        let (files, declarations): (i64, i64) = self.conn.lock().query_row(
+            "SELECT (SELECT COUNT(*) FROM files),(SELECT COUNT(*) FROM symbols)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(serde_json::json!({"files":files,"declarations":declarations,"complete":complete}))
+    }
+
     /// What the undelivered edits changed and which code uses it, with the files compared.
     pub(in crate::tools::knowledge::codebase) fn edit_impact(
         &self,

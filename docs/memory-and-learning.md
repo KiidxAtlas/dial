@@ -29,11 +29,11 @@ provenance. Ambient outline retrieval remains task-scoped and checks a matched f
 only when needed. Reads observe current bytes rather than cached modification times; they do not
 provide an atomic filesystem view or authority to edit.
 
-Codebase refresh is budgeted: each refresh reads for at most a few seconds and 16 MiB of source,
-and the index holds at most 2048 files. When a refresh stops at a limit it records where it
-stopped, and the next refresh resumes there and wraps around, so repeated refreshes cover the
-workspace up to the 2048-file cap. Unchanged indexed files are reused rather than re-outlined;
-an outline format upgrade rebuilds each row once. While the last refresh is partial, navigation
+Codebase refresh is budgeted: each refresh reads at most 2,048 files and 16 MiB of source, for at
+most a few seconds. The index holds up to 20,000 files. When a refresh stops at a limit it records
+where it stopped, and the next refresh resumes there and wraps around. Files whose size and
+timestamps have not changed are reused without being read, so a large project fills in over a few
+messages and then stays complete. An outline format upgrade rebuilds each row once. While the last refresh is partial, navigation
 packets say that index coverage is partial, so an owner that is not found may be in an unread file.
 
 ### Path-scoped invariants and failure-triggered dead ends
@@ -270,6 +270,10 @@ dial understanding
 dial understanding routing
 dial understanding --json > understanding.json
 ```
+
+The header shows how many of the project's files the source map holds, and the size of the separate
+symbol index used by code search and change-impact hints. In Desktop, choose **Project index** in
+the command palette, or **Settings → Memory → Project understanding**.
 
 This inspects existing saved knowledge without refreshing the index or generating new claims.
 Coverage is limited to supported, permitted indexed files; it does not imply the model knows every

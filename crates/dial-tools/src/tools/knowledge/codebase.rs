@@ -37,6 +37,8 @@ use std::{
 const MAX_FILE: u64 = 256 * 1024;
 const MAX_SCAN_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FILES: usize = 2048;
+/// Files the source map holds. One refresh reads at most `MAX_FILES`; later ones add the rest.
+const MAX_ROWS: usize = 20_000;
 const MAX_NOTES: i64 = 128;
 // Fit a full 4,000-character todo finding, its question and labels, including UTF-8.
 const MAX_SUMMARY_BYTES: usize = 20_000;
@@ -53,7 +55,7 @@ struct ScanLimits {
 }
 const PRODUCTION_LIMITS: ScanLimits = ScanLimits {
     files: MAX_FILES,
-    rows: MAX_FILES,
+    rows: MAX_ROWS,
     bytes: MAX_SCAN_BYTES,
     time: SCAN_TIME,
 };
@@ -62,6 +64,11 @@ const AMBIENT_FINDINGS: usize = 4;
 const AMBIENT_SUMMARY_CHARS: usize = 700;
 /// Most records (findings and sources together) one ambient brief carries.
 const AMBIENT_RECORDS: usize = 6;
+/// Source files in one brief. A few likely files help; a long list of guesses costs attention.
+const AMBIENT_FILES: usize = 3;
+/// Least specificity a file needs. One word found in only a handful of paths reaches it; two words
+/// spread over a few percent of the project do not.
+const AMBIENT_MIN_SPECIFICITY: f64 = 1.4;
 
 #[cfg(test)]
 thread_local! {
@@ -126,9 +133,25 @@ pub fn render_understanding(report: &Value, limit: usize) -> String {
         } else {
             ""
         };
+        let total = report["source_files"]
+            .as_u64()
+            .filter(|total| *total > indexed)
+            .map_or(String::new(), |total| format!(" of {total}"));
         out.push_str(&format!(
-            "\n{indexed} files read · {saved} saved notes{partial}\n"
+            "\n{indexed}{total} files read · {saved} saved notes{partial}\n"
         ));
+        if let Some(symbols) = report["symbol_index"].as_object() {
+            out.push_str(&format!(
+                "Symbol index: {} declarations in {} files{}\n",
+                symbols["declarations"],
+                symbols["files"],
+                if symbols["complete"] == true {
+                    ""
+                } else {
+                    " · still being built"
+                }
+            ));
+        }
     }
     if findings.is_empty() && files.is_empty() && (indexed > 0 || saved > 0) {
         out.push_str("\nNo saved entries match this query.\n");
@@ -628,6 +651,79 @@ fn ambient_file(
         || ambient_overlap(query, evidence_overlap)
 }
 
+/// Files worth volunteering for a message in a project large enough to tell rare words from common
+/// ones, with an integer rank. Each word counts by how few files use it, and double when it is in
+/// the path. A file must be named outright, or share a distinctive path word and reach
+/// `AMBIENT_MIN_SPECIFICITY`; everyday words that occur across the project select nothing.
+fn specific_files(
+    query: &str,
+    terms: &BTreeSet<String>,
+    rows: &[(String, String, String)],
+) -> BTreeMap<String, usize> {
+    let tokens: Vec<(BTreeSet<String>, BTreeSet<String>)> = rows
+        .iter()
+        .map(|(path, _, outline)| (navigation::tokens(path), navigation::tokens(outline)))
+        .collect();
+    let total = rows.len() as f64;
+    let common = (rows.len() / 50).max(8);
+    let weights: BTreeMap<&String, f64> = terms
+        .iter()
+        .filter_map(|term| {
+            let files = tokens
+                .iter()
+                .filter(|(path, outline)| path.contains(term) || outline.contains(term))
+                .count();
+            (1..=common)
+                .contains(&files)
+                .then(|| (term, (total / files as f64).ln() / total.ln()))
+        })
+        .collect();
+    let required = if terms.len() > SHORT_QUERY_TERMS {
+        2
+    } else {
+        1
+    };
+    let lower = query.to_lowercase();
+    let wants_auxiliary = terms.iter().any(|term| AUXILIARY.contains(&term.as_str()));
+    let mut found: Vec<(f64, &str)> = rows
+        .iter()
+        .zip(&tokens)
+        .filter_map(|((path, _, _), (in_path, in_outline))| {
+            let (mut matched, mut path_matched, mut score) = (0, false, 0.0);
+            for (term, weight) in &weights {
+                if in_path.contains(*term) {
+                    path_matched = true;
+                    score += weight * 2.0;
+                } else if in_outline.contains(*term) {
+                    score += weight;
+                } else {
+                    continue;
+                }
+                matched += 1;
+            }
+            if document(Path::new(path)) {
+                score /= 2.0;
+            }
+            if names_file(&lower, &path.to_lowercase()) {
+                return Some((score + 10.0, path.as_str()));
+            }
+            (path_matched
+                && matched >= required
+                && score >= AMBIENT_MIN_SPECIFICITY
+                && (wants_auxiliary || !auxiliary(path)))
+            .then_some((score, path.as_str()))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    let best = found.first().map_or(0.0, |(score, _)| *score);
+    found
+        .into_iter()
+        .take(AMBIENT_FILES)
+        .take_while(|(score, _)| *score >= best * 0.7)
+        .map(|(score, path)| (path.to_owned(), (score * 10.0) as usize))
+        .collect()
+}
+
 fn document(path: &Path) -> bool {
     path.extension().is_some_and(|e| {
         matches!(
@@ -816,13 +912,19 @@ fn outline(path: &Path, text: &str) -> String {
     out
 }
 
-/// Stamps `outline_version` on a database created before the column existed. Those rows are
+/// Adds columns to a database created before they existed. Rows without `outline_version` are
 /// version 1, unless the legacy completed-scan marker proves a full scan already rebuilt them.
-fn migrate_outline_version(conn: &Connection) -> Result<()> {
+/// Rows without an `identity` are read once more.
+fn migrate_files(conn: &Connection) -> Result<()> {
     let columns = conn
         .prepare("PRAGMA table_info(codebase_files)")?
         .query_map([], |r| r.get::<_, String>(1))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !columns.iter().any(|name| name == "identity") {
+        conn.execute_batch(
+            "ALTER TABLE codebase_files ADD COLUMN identity TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
     if columns.iter().any(|name| name == "outline_version") {
         return Ok(());
     }
@@ -857,11 +959,11 @@ impl Codebase {
             0,
         )?;
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS codebase_files(path TEXT PRIMARY KEY,digest TEXT NOT NULL,outline TEXT NOT NULL,outline_version INTEGER NOT NULL DEFAULT 1);
+            "CREATE TABLE IF NOT EXISTS codebase_files(path TEXT PRIMARY KEY,digest TEXT NOT NULL,outline TEXT NOT NULL,outline_version INTEGER NOT NULL DEFAULT 1,identity TEXT NOT NULL DEFAULT '');
             CREATE TABLE IF NOT EXISTS codebase_notes(topic TEXT PRIMARY KEY,content TEXT NOT NULL,sources TEXT NOT NULL,session_id TEXT NOT NULL,revision INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS codebase_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);",
         )?;
-        migrate_outline_version(&conn)?;
+        migrate_files(&conn)?;
         guardrails::init_tables(&conn)?;
         Ok(Self {
             root: layout.project_root.clone(),
@@ -968,80 +1070,89 @@ impl Codebase {
         // Resume after the last path a partial scan reached, then wrap around, so repeated refreshes
         // cover the whole workspace even when one scan can afford only a prefix of it.
         let resume = cursor.map_or(0, |cursor| order.partition_point(|path| *path <= cursor));
-        let mut seen = BTreeSet::new();
+        // Drop rows first so a removed file frees its place. A truncated walk cannot tell an excluded
+        // path from an unvisited one, so then only rows whose file is gone are dropped: a deleted or
+        // moved file, or a removed worktree, can only mislead later retrieval.
+        let mut saved = tx
+            .prepare("SELECT path,digest,outline_version,identity FROM codebase_files")?
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+            })?
+            .collect::<rusqlite::Result<BTreeMap<String, (String, i64, String)>>>()?;
+        let gone: Vec<String> = saved
+            .keys()
+            .filter(|path| order.binary_search(path).is_err())
+            .filter(|path| !walk.truncated || !self.root.join(path).is_file())
+            .cloned()
+            .collect();
+        for path in gone {
+            stats.removed += tx.execute("DELETE FROM codebase_files WHERE path=?1", [&path])?;
+            saved.remove(&path);
+        }
         let mut last = None;
-        let mut bytes = 0usize;
-        let mut error = None;
+        let (mut reads, mut bytes) = (0usize, 0usize);
         for path in order[resume..].iter().chain(&order[..resume]) {
-            if cancel.load(Ordering::SeqCst)
-                || started.elapsed() >= limits.time
-                || seen.len() >= limits.files
-                || bytes >= limits.bytes
-            {
+            if cancel.load(Ordering::SeqCst) || started.elapsed() >= limits.time {
                 stats.partial = true;
                 break;
             }
-            seen.insert(path.clone());
-            last = Some(path.clone());
+            // Observed before the read, so an edit during the read is picked up next time.
+            let identity = fs::symlink_metadata(self.root.join(path))
+                .map(|meta| navigation::file_identity(&meta))
+                .unwrap_or_default();
+            let old = saved.get(path);
+            // Unchanged files cost no read budget, so a large project converges on full coverage.
+            // Retrieval still compares current bytes before it relies on any row.
+            if old.is_some_and(|(_, version, known)| {
+                *version == OUTLINE_VERSION && !known.is_empty() && *known == identity
+            }) {
+                stats.reused += 1;
+                last = Some(path);
+                continue;
+            }
+            if reads >= limits.files || bytes >= limits.bytes {
+                stats.partial = true;
+                break;
+            }
+            last = Some(path);
+            if old.is_none() && saved.len() >= limits.rows {
+                stats.partial = true;
+                continue;
+            }
+            reads += 1;
             let Some((text, digest)) = source(&self.root, path) else {
-                match tx.execute("DELETE FROM codebase_files WHERE path=?1", [path]) {
-                    Ok(removed) => stats.removed += removed,
-                    Err(e) => {
-                        error = Some(e.into());
-                        break;
-                    }
-                }
+                stats.removed += tx.execute("DELETE FROM codebase_files WHERE path=?1", [path])?;
+                saved.remove(path);
                 continue;
             };
             bytes += text.len();
-            let result = (|| -> Result<()> {
-                let old: Option<(String, i64)> = tx
-                    .query_row(
-                        "SELECT digest,outline_version FROM codebase_files WHERE path=?1",
-                        [path],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?;
-                if matches!(&old, Some((old_digest, version)) if *old_digest == digest && *version == OUTLINE_VERSION)
-                {
-                    stats.reused += 1;
-                    return Ok(());
-                }
+            if old
+                .is_some_and(|(known, version, _)| *known == digest && *version == OUTLINE_VERSION)
+            {
                 tx.execute(
-                    "INSERT INTO codebase_files(path,digest,outline,outline_version) VALUES(?1,?2,?3,?4)
-                    ON CONFLICT(path) DO UPDATE SET digest=excluded.digest,outline=excluded.outline,outline_version=excluded.outline_version",
-                    params![path, digest, outline(&self.root.join(path), &text), OUTLINE_VERSION],
+                    "UPDATE codebase_files SET identity=?2 WHERE path=?1",
+                    [path, &identity],
                 )?;
-                stats.indexed += 1;
-                Ok(())
-            })();
-            if let Err(e) = result {
-                error = Some(e);
-                break;
+                stats.reused += 1;
+                continue;
             }
-        }
-        if let Some(error) = error {
-            return Err(error);
+            tx.execute(
+                "INSERT INTO codebase_files(path,digest,outline,outline_version,identity) VALUES(?1,?2,?3,?4,?5)
+                ON CONFLICT(path) DO UPDATE SET digest=excluded.digest,outline=excluded.outline,outline_version=excluded.outline_version,identity=excluded.identity",
+                params![path, digest, outline(&self.root.join(path), &text), OUTLINE_VERSION, identity],
+            )?;
+            saved.insert(path.clone(), (digest, OUTLINE_VERSION, identity));
+            stats.indexed += 1;
         }
         if cancel.load(Ordering::SeqCst) {
             return Err(crate::llm::Interrupted.into());
         }
-        let paths = tx
-            .prepare("SELECT path FROM codebase_files ORDER BY path")?
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut excess = paths.len().saturating_sub(limits.rows);
-        for path in paths {
-            // A partial scan keeps unvisited rows, but never ones whose file is gone (a deleted or
-            // moved file, a removed worktree): those can only mislead later retrieval.
-            if !seen.contains(&path)
-                && (!stats.partial || excess > 0 || !self.root.join(&path).is_file())
-            {
-                stats.removed += tx.execute("DELETE FROM codebase_files WHERE path=?1", [path])?;
-                excess = excess.saturating_sub(1);
-            }
+        for (key, value) in [
+            ("partial", stats.partial.to_string()),
+            ("source_files", order.len().to_string()),
+        ] {
+            tx.execute("INSERT INTO codebase_meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, value.as_str()])?;
         }
-        tx.execute("INSERT INTO codebase_meta(key,value) VALUES('partial',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [stats.partial.to_string()])?;
         // A complete scan starts the next one from the beginning; a partial one remembers where it stopped.
         if !stats.partial {
             tx.execute("DELETE FROM codebase_meta WHERE key='scan_cursor'", [])?;
@@ -1070,6 +1181,20 @@ impl Codebase {
             .iter()
             .map(|(p, d, _)| (p.clone(), d.clone()))
             .collect();
+        // A database that no writer has migrated yet has no identities; its files are read instead.
+        let identities: BTreeMap<String, String> = conn
+            .prepare("SELECT path,identity FROM codebase_files WHERE identity<>''")
+            .and_then(|mut rows| {
+                rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
+            .unwrap_or_default();
+        let unchanged = |path: &str| {
+            identities.get(path).is_some_and(|known| {
+                fs::symlink_metadata(self.root.join(path))
+                    .is_ok_and(|meta| navigation::file_identity(&meta) == *known)
+            })
+        };
         let mut checked = BTreeMap::<String, Option<String>>::new();
         let mut remaining = MAX_SCAN_BYTES;
         let mut status = |sources: &[Source]| -> Result<&'static str> {
@@ -1085,6 +1210,10 @@ impl Codebase {
                     continue;
                 }
                 if !checked.contains_key(&saved.path) {
+                    if unchanged(&saved.path) {
+                        checked.insert(saved.path.clone(), Some(saved.digest.clone()));
+                        continue;
+                    }
                     if remaining < MAX_FILE as usize {
                         unchecked = true;
                         continue;
@@ -1155,9 +1284,23 @@ impl Codebase {
             )
             .optional()?
             .unwrap_or_else(|| "true".into());
+        // Absent until a refresh by this version has counted them.
+        let source_files: Option<usize> = conn
+            .query_row(
+                "SELECT value FROM codebase_meta WHERE key='source_files'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|value| value.parse().ok());
         let mut architecture = architecture_view(&findings, &files);
         drop(notes);
         drop(conn);
+        let symbol_index = self
+            .symbols
+            .as_ref()
+            .map(|index| index.summary())
+            .transpose()?;
         let synthesis = self.architecture_report()?;
         if synthesis["sections"]
             .as_array()
@@ -1168,8 +1311,8 @@ impl Codebase {
         }
         Ok(
             json!({"project":self.root,"query":query,"view":if architecture_mode {"architecture"} else {"all"},"architecture":architecture,"synthesis":synthesis,"coverage_partial":partial!="false",
-            "indexed_files":indexed.len(),"saved_findings":total_findings,"findings":findings,"files":files,
-            "scope":"Saved project source outlines and agent findings, not exhaustive knowledge or verified truth. No model call or index refresh. Freshness is checked against current sources within a 16 MiB read budget; unchecked entries exhausted that budget."}),
+            "indexed_files":indexed.len(),"source_files":source_files,"symbol_index":symbol_index,"saved_findings":total_findings,"findings":findings,"files":files,
+            "scope":"Saved project source outlines and agent findings, not exhaustive knowledge or verified truth. No model call or index refresh. Files whose size and timestamps are unchanged since indexing count as fresh; others are compared with current sources within a 16 MiB read budget, and unchecked entries exhausted that budget."}),
         )
     }
 
@@ -1357,9 +1500,16 @@ impl Codebase {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let common = common_path_tokens(rows.iter().map(|(path, _, _)| path.as_str()));
+        // Word rarity means nothing in a tiny project, where the lexical rule below decides.
+        let specific = (scoped && rows.len() >= COMMON_PATH_MIN_FILES)
+            .then(|| specific_files(query, &terms, &rows));
         let mut ranked_files = Vec::new();
         let mut architecture_files = Vec::new();
         for (path, digest, outline) in rows {
+            let specificity = specific.as_ref().map(|found| found.get(&path).copied());
+            if specificity == Some(None) {
+                continue;
+            }
             if screen(&path).is_err() || screen(&outline).is_err() {
                 continue;
             }
@@ -1369,15 +1519,12 @@ impl Codebase {
             // Paths and file names are the strongest locator: weight their tokens above outline
             // text, and prefer files the query names outright ("approval.rs", "src/agent").
             let path_rank = path_relevance(query, &path, &terms, &common);
-            let rank = score(&format!("{path} {outline}")) + path_rank;
-            let admitted = if scoped {
-                ambient_file(
-                    query,
-                    &path,
-                    &terms,
-                    score(&format!("{path} {outline}")),
-                    path_rank,
-                )
+            let evidence = score(&format!("{path} {outline}"));
+            let rank = specificity.flatten().unwrap_or(evidence + path_rank);
+            let admitted = if specificity.is_some() {
+                true
+            } else if scoped {
+                ambient_file(query, &path, &terms, evidence, path_rank)
             } else {
                 terms.is_empty() || rank > 0 || (!path.contains('/') && document(Path::new(&path)))
             };
