@@ -646,6 +646,44 @@ pub(crate) enum HttpDeadline {
     },
 }
 
+fn tls_root_certs_from_env() -> Option<ureq::tls::RootCerts> {
+    let mut paths: Vec<std::path::PathBuf> = [
+        "SSL_CERT_FILE",
+        "REQUESTS_CA_BUNDLE",
+        "NODE_EXTRA_CA_CERTS",
+    ]
+    .into_iter()
+    .filter_map(std::env::var_os)
+    .filter(|value| !value.is_empty())
+    .map(std::path::PathBuf::from)
+    .collect();
+    if paths.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        let system_bundle = std::path::PathBuf::from("/etc/ssl/certs/ca-certificates.crt");
+        if system_bundle.is_file() && !paths.contains(&system_bundle) {
+            paths.push(system_bundle);
+        }
+    }
+    let mut certs = Vec::new();
+    for path in paths {
+        if let Ok(bytes) = std::fs::read(&path) {
+            for item in ureq::tls::parse_pem(&bytes).flatten() {
+                if let ureq::tls::PemItem::Certificate(cert) = item {
+                    certs.push(cert);
+                }
+            }
+        }
+    }
+    if certs.is_empty() {
+        None
+    } else {
+        Some(ureq::tls::RootCerts::new_with_certs(&certs))
+    }
+}
+
 pub(crate) fn agent_with_policy(
     policy: HttpPolicy,
     interrupt: Option<Arc<AtomicBool>>,
@@ -657,6 +695,15 @@ pub(crate) fn agent_with_policy(
             RedirectPolicy::Refuse => 0,
             RedirectPolicy::Follow(limit) => limit,
         });
+    let builder = if let Some(root_certs) = tls_root_certs_from_env() {
+        builder.tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(root_certs)
+                .build(),
+        )
+    } else {
+        builder
+    };
     let builder = match &policy.deadline {
         HttpDeadline::WholeRequest(timeout) => builder.timeout_global(*timeout),
         // `recv_*` ceilings are set (not left unset) so ureq reports the phase in each timeout; the transport reads
