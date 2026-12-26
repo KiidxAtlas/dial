@@ -1016,6 +1016,11 @@ impl ActorRuntime<'_> {
                 .worker_query_cache
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            // Under this lock no further goal edit can be queued behind the turn that just ended.
+            if let Err(error) = self.agent.apply_queued_goal_edits() {
+                self.ui
+                    .diagnostic(&format!("The goal change was not saved: {error}"));
+            }
             query_snapshot(&self.agent, &mut projection);
             projection.turn_running = false;
             if !self.worker_closing.load(Ordering::SeqCst) {
@@ -2614,10 +2619,13 @@ impl ActorRuntime<'_> {
         let text = spoken;
         if !self.acp {
             self.sides.bind(&self.agent, Some(&text))?;
-            self.worker_query_cache
+            let mut projection = self
+                .worker_query_cache
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .turn_running = true;
+                .unwrap_or_else(|p| p.into_inner());
+            // This request may have just set the goal; edits made during its turn need to see it.
+            projection.goal = self.agent.modes().goal.clone();
+            projection.turn_running = true;
         }
         let previous_run = self.agent.session().latest_run().map(|run| run.run_id);
         let completed_before = self.agent.metrics().turns_completed;

@@ -1349,3 +1349,34 @@ fn records_at_the_frame_limit_are_kept_whole_and_larger_ones_are_refused_by_name
         }
     }
 }
+
+#[test]
+fn goal_edits_queue_only_while_a_turn_runs() {
+    let mut projection = QueryProjection {
+        state: json!({"working_modes": {"modes": {"goal": {"goal": null}}}}),
+        ..Default::default()
+    };
+    projection.goal.start("ship it", None);
+    let pause = json!({"action": "pause"});
+    assert!(goal_edit_during_turn(&projection, &pause).is_none());
+
+    projection.turn_running = true;
+    let reply = goal_edit_during_turn(&projection, &pause).unwrap().unwrap();
+    assert_eq!(reply["queued"], true);
+    assert_eq!(reply["goal"]["goal"]["status"], "paused");
+    // A read made before the turn ends agrees with the accepted edit.
+    assert_eq!(
+        goal_get_reply(&projection).unwrap()["goal"]["goal"]["status"],
+        "paused"
+    );
+    assert!(goal_edit_during_turn(&projection, &pause).unwrap().is_err());
+    assert!(
+        goal_edit_during_turn(&projection, &json!({"action": "budget", "token_budget": 0}))
+            .unwrap()
+            .is_err()
+    );
+    // Setting a goal starts its own turn, so it is still refused as busy.
+    assert!(
+        goal_edit_during_turn(&projection, &json!({"action": "set", "objective": "x"})).is_none()
+    );
+}

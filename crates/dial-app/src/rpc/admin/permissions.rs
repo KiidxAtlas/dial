@@ -65,10 +65,11 @@ fn stale() -> anyhow::Error {
 }
 
 fn saved_rules(agent: &Agent<'_>) -> Result<Vec<PermissionRule>> {
-    agent.layout().map_or_else(
-        || Ok(Vec::new()),
-        |layout| crate::agent::safety::approval::load(&layout.state_dir.join("permissions.toml")),
-    )
+    agent.layout().map_or_else(|| Ok(Vec::new()), load_saved)
+}
+
+fn load_saved(layout: &crate::config::paths::Layout) -> Result<Vec<PermissionRule>> {
+    crate::agent::safety::approval::load(&layout.state_dir.join("permissions.toml"))
 }
 
 /// One rule as the wire shows it: its zero-based index, the persisted fields and the `/permissions` wording.
@@ -85,17 +86,37 @@ fn rule_json(index: usize, rule: &PermissionRule) -> Value {
 
 /// Every session rule, in evaluation order. Result: `{rules:[{index, effect, tool, command_prefix, paths, scope}]}`.
 pub(in crate::rpc) fn list(agent: &Agent<'_>, params: &Value) -> Result<Value> {
+    rules_reply(
+        agent.session().id(),
+        agent.permission_rules(),
+        || saved_rules(agent),
+        params,
+    )
+}
+
+/// The same reply from a published copy of the rules, so it also answers during a turn.
+pub(in crate::rpc) fn list_rules(
+    session: &str,
+    rules: &[PermissionRule],
+    layout: &crate::config::paths::Layout,
+    params: &Value,
+) -> Result<Value> {
+    rules_reply(session, rules, || load_saved(layout), params)
+}
+
+fn rules_reply(
+    session: &str,
+    rules: &[PermissionRule],
+    saved: impl FnOnce() -> Result<Vec<PermissionRule>>,
+    params: &Value,
+) -> Result<Value> {
     let params: ListRequest = request(params)?;
-    let saved = if let Some(session) = &params.review_session {
-        if agent.session().id() != session {
-            return Err(stale());
-        }
-        Some(saved_rules(agent)?)
-    } else {
-        None
+    let saved = match &params.review_session {
+        Some(reviewed) if reviewed != session => return Err(stale()),
+        Some(_) => Some(saved()?),
+        None => None,
     };
-    let rules: Vec<Value> = agent
-        .permission_rules()
+    let rules: Vec<Value> = rules
         .iter()
         .enumerate()
         .map(|(index, rule)| {

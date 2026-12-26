@@ -2911,3 +2911,42 @@ fn query_snapshot_matches_actor_modes_goal_and_evidence_queries() {
         },
     );
 }
+
+#[test]
+fn a_goal_set_by_the_running_request_can_be_paused_from_its_snapshot() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            // Cancellation keeps the real turn off the fixture's unreachable backend.
+            runtime.flag.store(true, Ordering::SeqCst);
+            runtime
+                .agent
+                .goal_mutate(|state| state.start("ship it", None))
+                .unwrap();
+            runtime
+                .handle_request(
+                    &json!({"method":"goal","params":{"action":"budget","token_budget":500}}),
+                )
+                .unwrap();
+            runtime
+                .handle_request(&json!({"method":"send","params":{"text":"go"}}))
+                .unwrap();
+            // The request has not settled, so clients still see its turn running.
+            let edit = {
+                let projection = runtime.worker_query_cache.lock().unwrap();
+                assert!(projection.turn_running);
+                super::super::goal_edit_during_turn(&projection, &json!({"action": "pause"}))
+            };
+            assert_eq!(edit.unwrap().unwrap()["goal"]["goal"]["status"], "paused");
+            runtime.agent.apply_queued_goal_edits().unwrap();
+            let goal = json!(runtime.agent.modes().goal);
+            assert_eq!(goal["goal"]["status"], "paused");
+            assert_eq!(goal["goal"]["token_budget"], 500);
+            assert_eq!(
+                runtime.agent.session().control_state()["modes"]["goal"],
+                goal
+            );
+        },
+    );
+}

@@ -395,6 +395,8 @@ struct QueryProjection {
     tasks: Option<crate::agent::LiveTaskControl>,
     approval: Option<crate::config::types::LiveApproval>,
     title: Option<crate::storage::session::LiveTitle>,
+    rules: Vec<crate::agent::safety::approval::PermissionRule>,
+    goal: crate::agent::modes::goal::State,
     turn_running: bool,
 }
 
@@ -409,6 +411,8 @@ impl Default for QueryProjection {
             tasks: None,
             approval: None,
             title: None,
+            rules: Vec::new(),
+            goal: Default::default(),
             turn_running: false,
         }
     }
@@ -803,6 +807,8 @@ impl Admin {
             "list_checks" => Ok(checks::list(&config)),
             "add_check" => checks::add(&layout, params),
             "remove_check" => checks::remove(&layout, params),
+            "add_schedule" => maintenance::schedule_add(&layout, params),
+            "remove_schedule" => maintenance::schedule_remove(&layout, params),
             "list_skills" => skills::list(&layout, &config.skills.registries, params),
             "code_history" => reports::code_history(&layout, &config, params),
             "stats" => reports::stats(&layout, params),
@@ -838,6 +844,8 @@ fn query_snapshot(agent: &Agent<'_>, projection: &mut QueryProjection) {
     projection.tasks = Some(agent.live_task_control());
     projection.approval = Some(agent.live_approval());
     projection.title = agent.session().live_title();
+    projection.rules = agent.permission_rules().to_vec();
+    projection.goal = agent.modes().goal.clone();
     projection.evidence = diagnostics::snapshot(agent);
     projection.todo = agent.todo().snapshot();
     refresh_messages(agent.session(), projection);
@@ -887,7 +895,27 @@ fn modes_reply(projection: &QueryProjection) -> Result<Value> {
 fn goal_get_reply(projection: &QueryProjection) -> Result<Value> {
     let goal = &projection.state["working_modes"]["modes"]["goal"];
     anyhow::ensure!(goal.is_object(), "RPC state snapshot is unavailable");
+    if projection.turn_running {
+        return Ok(json!({ "goal": projection.goal.with_queued() }));
+    }
     Ok(json!({ "goal": goal.clone() }))
+}
+
+/// Queue a goal edit behind the running turn. `None` leaves it to the agent's own request path.
+/// The caller holds the projection lock, which the agent also takes to end a turn, so an edit
+/// accepted here is always applied by that turn.
+fn goal_edit_during_turn(projection: &QueryProjection, params: &Value) -> Option<Result<Value>> {
+    if !projection.turn_running || crate::collab::room::is_guest() {
+        return None;
+    }
+    let edit = workflows::queueable_goal_edit(params)?;
+    Some(edit.and_then(|edit| {
+        let goal = projection
+            .goal
+            .queue(edit)
+            .map_err(|error| coded(ErrorCode::Refused, error))?;
+        Ok(json!({ "goal": goal, "queued": true }))
+    }))
 }
 
 /// Page the cached history without copying unrelated messages. Invalid cursors must not silently
@@ -1779,6 +1807,28 @@ fn run_control(
                     };
                     out.result(&id, result);
                 }
+                "goal"
+                    if !acp
+                        && let Some(result) = goal_edit_during_turn(
+                            &query_cache.lock().unwrap_or_else(|p| p.into_inner()),
+                            params,
+                        ) =>
+                {
+                    out.result(&id, result);
+                }
+                "list_permission_rules" if !acp => {
+                    let result = stable_projection(&query_cache, &busy, &prompt_queued).and_then(
+                        |projection| {
+                            permissions::list_rules(
+                                projection.state["session_id"].as_str().unwrap_or(""),
+                                &projection.rules,
+                                &admin.layout(),
+                                params,
+                            )
+                        },
+                    );
+                    out.result(&id, result);
+                }
                 "evidence" if !acp && diagnostics::is_cached_action(params) => {
                     let result = {
                         let projection = query_cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -2575,6 +2625,8 @@ fn run_control(
                 | "reset_setting"
                 | "add_check"
                 | "remove_check"
+                | "add_schedule"
+                | "remove_schedule"
                 | "import_session"
                     if !acp =>
                 {

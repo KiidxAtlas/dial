@@ -356,7 +356,7 @@ Session control (native `dial rpc` only, `session_control` group):
 - `retry`: as with `/retry`, an unanswered last prompt is rewound locally and sent again, without a provider request for a branch summary. If a recorded failed or interrupted turn already has tool results or assistant messages after the prompt, Retry continues with that history intact. Returns the same shape as `send`, or `invalid_params` when there is no eligible turn.
 - `restart_model`: unloads this session's Dial-managed local model; it reloads on the next request. External endpoints are never restarted (`invalid_params`).
 
-Permission rules (native RPC): `list_permission_rules` returns the active `rules` with zero-based `index`, `effect`, `tool`, `command_prefix`, `paths` and a readable `scope`. `add_permission_rule` takes `effect` (`allow` or `deny`), `tool`, optional `command_prefix` (shell words) or `paths` (path globs), and optional `persist`. `remove_permission_rule` takes a returned `index` and optional `persist`. A change is session-only unless `persist: true` is requested. Re-list before removing a rule, since indices change after removal.
+Permission rules (native RPC): `list_permission_rules` (also answered during a turn) returns the active `rules` with zero-based `index`, `effect`, `tool`, `command_prefix`, `paths` and a readable `scope`. `add_permission_rule` takes `effect` (`allow` or `deny`), `tool`, optional `command_prefix` (shell words) or `paths` (path globs), and optional `persist`. `remove_permission_rule` takes a returned `index` and optional `persist`. A change is session-only unless `persist: true` is requested. Re-list before removing a rule, since indices change after removal.
 
 For MCP only, `effect: "deny"` accepts a tool-name prefix of the form `mcp__<prefix>*` (nonempty ASCII letters, digits, `_` or `-`). Use the configured row's `deny_selector` from `list_extensions`, not a guessed server ID. Display every affected namespace before confirmation: normalized or truncated names may overlap. The rule also applies to subsequently discovered tools. This restricts calls, not server startup or lifecycle notifications. Never use these selectors for grants.
 
@@ -404,6 +404,9 @@ turn rather than silently queueing a session change behind it.
 - **Goals:** `goal {action: get|set|guided|pause|resume|drop|budget, ...}` uses the existing
   coordinator. Actions that return a continuation run through the ordinary turn lifecycle,
   with cancellation and compute admission; they are not completion shortcuts.
+  During a turn, `pause`, `resume`, `drop` and `budget` reply at once with `queued:true` and the
+  goal they will leave. They apply when the current turn ends, before the goal continues, so a
+  pause stops a goal that keeps working. `set` and `guided` are still refused as `busy`.
 - **Side conversations:** `side_thread` supports `list`, `ask`, `open`, `answer` and `cancel`.
   During a main turn, asking uses its frozen pre-turn context, not half-written history.
   `side_state` events report persisted streaming prefixes and structured exchange outcomes.
@@ -432,7 +435,7 @@ turn rather than silently queueing a session change behind it.
   `schedule_status` and `schedule_log` reuse the project scheduler store. `schedule_log {id}`
   returns `{id, found, text, truncated}` for the exact attached-project schedule ID, including
   removed definitions with retained logs. It reads up to the last 32 KiB of the current log; a
-  missing log returns `found:false`. Add/remove require explicit `confirm:true`; confirmation does not grant tool permissions. `add_schedule` with `replace:true` and an `id` edits that schedule in place, and `paused:true` saves it switched off (`list_schedules` then reports `next_run: null`). Status probes the existing lease; these requests do not start a scheduler.
+  missing log returns `found:false`. All of these answer during a turn. Add/remove require explicit `confirm:true`; confirmation does not grant tool permissions. `add_schedule` with `replace:true` and an `id` edits that schedule in place, and `paused:true` saves it switched off (`list_schedules` then reports `next_run: null`). Status probes the existing lease; these requests do not start a scheduler.
 - **Learning:** `research_status` reports stored versions, metrics, admission evidence and the
   session's actual version/steering state. `research_action` evaluates a pending candidate or
   promotes an evaluated steering vector with explicit confirmation and the existing admission

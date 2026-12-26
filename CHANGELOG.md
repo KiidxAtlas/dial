@@ -52,6 +52,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Local models no longer stop with "The model request reported no progress for 30s" while writing a large
   file. LM Studio can send nothing until the whole tool call is ready, so Dial now waits up to 10 minutes
   there. [Transport](docs/llm-transport.md)
+- `dial rpc` accepts goal pause, resume, drop and budget changes during a turn and applies them before the
+  goal continues. Permission rules can be listed, and schedules added or removed, during a turn too.
 - Model lists load faster when you have GGUF models. Reading a model's header no longer rereads the file
   for every word in its vocabulary.
 - The automatic source map now covers projects with more than 2,048 files. It fills in over a few messages

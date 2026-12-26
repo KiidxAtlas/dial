@@ -236,6 +236,29 @@ pub(in crate::rpc) fn is_goal_get(params: &Value) -> bool {
     matches!(parse::<GoalRequest>(params), Ok(GoalRequest::Get {}))
 }
 
+/// An edit to an existing goal, which can wait for the running turn. Setting or guiding a goal
+/// starts a turn of its own, so those stay with the agent.
+pub(in crate::rpc) fn queueable_goal_edit(params: &Value) -> Option<Result<Edit<'static>>> {
+    let budget = |tokens| NonZeroU64::new(tokens).ok_or_else(invalid_budget);
+    Some(Ok(match parse::<GoalRequest>(params).ok()? {
+        GoalRequest::Pause {} => Edit::Pause,
+        GoalRequest::Resume {} => Edit::Resume,
+        GoalRequest::Drop {} => Edit::Drop,
+        GoalRequest::Budget { token_budget } => match token_budget.map(budget).transpose() {
+            Ok(tokens) => Edit::Budget(tokens),
+            Err(error) => return Some(Err(error)),
+        },
+        GoalRequest::Get {} | GoalRequest::Set { .. } | GoalRequest::Guided { .. } => return None,
+    }))
+}
+
+fn invalid_budget() -> anyhow::Error {
+    coded(
+        ErrorCode::InvalidParams,
+        "token_budget must be positive or null",
+    )
+}
+
 /// Prepare the transition once. The actor uses the result for admission, then commits it.
 pub(in crate::rpc) fn prepare_goal(
     agent: &Agent<'_>,
@@ -253,14 +276,7 @@ pub(in crate::rpc) fn prepare_goal(
 fn goal_edit(request: &GoalRequest) -> Result<Option<Edit<'_>>> {
     let budget = |value: Option<u64>| {
         value
-            .map(|tokens| {
-                NonZeroU64::new(tokens).ok_or_else(|| {
-                    coded(
-                        ErrorCode::InvalidParams,
-                        "token_budget must be positive or null",
-                    )
-                })
-            })
+            .map(|tokens| NonZeroU64::new(tokens).ok_or_else(invalid_budget))
             .transpose()
     };
     Ok(Some(match request {

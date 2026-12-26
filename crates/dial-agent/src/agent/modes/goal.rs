@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -68,6 +69,10 @@ pub struct State {
     progress: Option<Value>,
     #[serde(skip)]
     progress_unchanged: bool,
+    /// Edits made while a turn holds the agent. Clones share the queue, so a published snapshot
+    /// can accept them; the owner applies them after the turn, before any goal continuation.
+    #[serde(skip)]
+    queued: Arc<Mutex<Vec<Edit<'static>>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -278,6 +283,38 @@ impl State {
     /// Whether a goal is in the autonomous loop right now.
     pub fn running(&self) -> bool {
         self.goal.as_ref().is_some_and(|goal| goal.status.running())
+    }
+
+    /// This state with its queued edits applied. An edit the goal no longer allows is skipped.
+    pub fn with_queued(&self) -> Self {
+        self.after(&self.queued.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// Queue an edit behind the running turn and return the state it will leave.
+    pub fn queue(&self, edit: Edit<'static>) -> Result<Self, EditRefusal> {
+        let mut queued = self.queued.lock().unwrap_or_else(|p| p.into_inner());
+        let next = edit.prepare(&self.after(&queued))?.next;
+        queued.push(edit);
+        Ok(next)
+    }
+
+    fn after(&self, edits: &[Edit<'static>]) -> Self {
+        edits
+            .iter()
+            .fold(self.clone(), |state, edit| match edit.prepare(&state) {
+                Ok(edit) => edit.next,
+                Err(_) => state,
+            })
+    }
+
+    /// Take the edits in one step, so one queued meanwhile stays for the next call.
+    fn apply_queued(&mut self) -> bool {
+        let edits = std::mem::take(&mut *self.queued.lock().unwrap_or_else(|p| p.into_inner()));
+        if edits.is_empty() {
+            return false;
+        }
+        *self = self.after(&edits);
+        true
     }
 
     /// Starts a goal, replacing a dropped or completed one.
@@ -539,6 +576,7 @@ impl Agent<'_> {
         let mut previous = None;
         let mut continued = false;
         loop {
+            self.apply_queued_goal_edits()?;
             let interview = self.modes.goal.interview;
             let next = self.modes.goal.follow_up(
                 report.halts_automation(),
@@ -647,6 +685,14 @@ impl Agent<'_> {
     pub fn commit_goal_edit(&mut self, edit: PreparedEdit) -> Result<Option<String>> {
         self.goal_mutate(|state| *state = edit.next)?;
         Ok(edit.prompt)
+    }
+
+    /// Applies goal edits queued while a turn held the agent.
+    pub fn apply_queued_goal_edits(&mut self) -> Result<()> {
+        if self.modes.goal.apply_queued() {
+            self.save_modes()?;
+        }
+        Ok(())
     }
 
     /// Edits the goal state and persists it.

@@ -892,3 +892,26 @@ fn goal_turns_mirror_progress_to_the_configured_workspace_file_only() {
         }
     }
 }
+
+#[test]
+fn edits_queued_on_a_snapshot_apply_to_the_live_goal_in_order() {
+    let mut live = State::default();
+    live.start("ship it", None);
+    let snapshot = live.clone();
+    let paused = snapshot.queue(Edit::Pause).unwrap();
+    assert_eq!(paused.goal.unwrap().status, Status::Paused);
+    // The running turn still sees the applied goal.
+    assert!(live.running());
+    // Later edits are checked against what is already queued.
+    assert!(snapshot.queue(Edit::Pause).is_err());
+    snapshot.queue(Edit::Budget(NonZeroU64::new(500))).unwrap();
+
+    live.account(10, 1);
+    assert!(live.apply_queued());
+    let goal = live.goal.clone().unwrap();
+    assert_eq!(
+        (goal.status, goal.token_budget, goal.tokens_used),
+        (Status::Paused, Some(500), 10)
+    );
+    assert!(!live.apply_queued());
+}
