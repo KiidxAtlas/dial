@@ -1881,6 +1881,9 @@ limits, reasoning budgets, approvals or verification requirements:
       are unchanged. Set it to `false`, or use **Settings → Local model assistance → Short prompt and
       simple tools**, for the longer version; `ablate-local_simple` in
       `dial benchmark --ablate-assistance` compares the two.
+    - Measured on `local-tasks` with `qwen/qwen4-35b-a3b` and hashline editing, three rounds each: 12 of 18
+      cases passed with it and 10 of 18 without, using about 35% fewer prompt tokens. That is too few
+      runs to show a difference in task success; other models and `replace` editing are unmeasured.
   - Guards (`assistance.local.guards`, default `false`): local main models run without Dial's loop
     detection, session review, repeated-call refusals, stall stops, recovery advice, edit holds, result
     review and completion reminders. The key works even when `enabled = false`. The effect of this

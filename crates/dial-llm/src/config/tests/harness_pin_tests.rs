@@ -163,6 +163,18 @@ fn local_edit_mode_default_yields_to_explicit_edit_mode() {
     );
 }
 
+#[test]
+fn the_simple_local_prompt_is_on_by_default_and_can_be_turned_off() {
+    assert!(Config::default().assistance.local.simple);
+    let config: Config = toml::from_str("[assistance.local]\nsimple=false").unwrap();
+    assert!(!config.assistance.local.simple);
+    // Turning it off changes nothing else in the section.
+    assert_eq!(
+        config.assistance.local.guards,
+        Config::default().assistance.local.guards
+    );
+}
+
 /// Guards ship off for local main models only, and independently of the local profile switch.
 #[test]
 fn local_guards_are_off_by_default_only_on_local_routes() {

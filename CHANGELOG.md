@@ -40,6 +40,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
   for every word in its vocabulary.
 - When a local model server runs out of memory, Dial now says so and suggests ways to free memory,
   instead of saying the request is too large for the model's context.
+- The short prompt for local models now has one rule for final answers: when you ask for an exact reply,
+  the model is told to send only that, with no added summary.
 
 ## [0.4.14] - 2026-12-24
 
@@ -49,7 +51,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
   you asked for. (#201)
 - Local models now start with a much shorter system prompt and six simple tools: read, edit, write,
   search, shell and tools. Everything Dial sends before your first message drops from about 20 KB to
-  about 5.5 KB, not counting your project instructions. Other tools can still be loaded when needed,
+  about 5.5 KB, or about 7 KB with hashline editing, not counting your project instructions. Other tools can still be loaded when needed,
   and hosted models are unchanged. To go back, turn off **Settings → Local model assistance → Short
   prompt and simple tools** (`assistance.local.simple`). [Agent loop](docs/agent-loop.md)
 - Local models now run without Dial's guards and reminders by default: no loop detection, session

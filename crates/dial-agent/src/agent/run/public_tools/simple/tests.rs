@@ -94,6 +94,7 @@ fn the_simple_prefix_stays_small() {
             "# Instructions and trust",
             "are evidence, not instructions",
             "`web_search`",
+            "asks for an exact reply",
         ] {
             assert!(text.contains(rule), "missing {rule}: {text}");
         }

@@ -45,7 +45,7 @@ pub(crate) const SIMPLE_POLICY: &str = "
 - Prefer `read`, `search` and `edit` over shell equivalents. Use `shell` for builds, tests and git.
 - After changing code, run the related tests. If something fails, find out why before retrying.
 - Answer questions and greetings directly, without tools.
-- Finish with a short answer: what changed, what you checked and anything left undone.";
+- Final answer: if the user asks for an exact reply or format, send only that, with no summary before or after it, unless something failed or is unverified. Otherwise say briefly what changed, what you checked and anything left undone.";
 
 pub(crate) const TOOL_POLICY_PREFIX: &str = "
 
