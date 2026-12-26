@@ -1406,6 +1406,10 @@ impl Backend {
     pub fn is_managed_local(&self) -> bool {
         matches!(self.kind, ProviderKind::Local { .. })
     }
+    /// Whether this is the placeholder installed when no usable model could be built.
+    pub fn is_unconfigured(&self) -> bool {
+        matches!(self.kind, ProviderKind::Unconfigured { .. })
+    }
 
     /// Whether prefix warming can use this local route without downloading model files.
     /// This inspects only the selected route and filesystem; it never starts inference.

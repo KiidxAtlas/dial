@@ -771,6 +771,67 @@ fn private_ask_requires_consent_and_leaves_messages_unchanged() {
     assert_eq!(client.call("messages", json!({}), WAIT).unwrap(), before);
 }
 
+/// A missing key must not stop the engine: the client needs it running to add the key or switch.
+#[test]
+fn missing_provider_key_starts_the_engine_and_recovers_without_a_restart() {
+    for switch in [false, true] {
+        let env = Env::new();
+        let server = Server::new(vec![text("recovered")]);
+        let config = env.home.path().join("config.toml");
+        let previous = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(
+            &config,
+            format!(
+                "provider = 'keyed'\nmodel = 'scripted'\n{previous}\n\
+                 [providers.keyed]\nbase_url = '{url}'\napi_key_env = 'DIAL_TEST_ABSENT_PROVIDER_KEY'\n\
+                 [providers.open]\nbase_url = '{url}'\n\
+                 [model_roles.small]\nprovider = 'open'\nmodel = 'scripted'\n",
+                url = server.url
+            ),
+        )
+        .unwrap();
+        let launch = Launch::new(env!("CARGO_BIN_EXE_dial"))
+            .args(["--sandbox", "off"])
+            .env("DIAL_HOME", env.home.path())
+            .current_dir(env.project.path());
+        let mut client = Client::connect(&launch, WAIT).unwrap();
+        loop {
+            if let Message::Event(event) = next(&mut client)
+                && event.kind == "notice"
+                && event.body["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("credentials are missing"))
+            {
+                break;
+            }
+        }
+        let error = client
+            .call("send", json!({"text":"too early"}), WAIT)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("credentials are missing"),
+            "{error}"
+        );
+        assert_eq!(code(error), "refused");
+        assert!(server.requests.lock().is_empty());
+        if switch {
+            client
+                .call(
+                    "set_model",
+                    json!({"provider":"open","model_id":"scripted"}),
+                    WAIT,
+                )
+                .unwrap();
+        } else {
+            dial::llm::catalog::save_credential(env.home.path(), &server.url, "fixture-key")
+                .unwrap();
+        }
+        client.call("send", json!({"text":"hello"}), WAIT).unwrap();
+        assert!(!server.requests.lock().is_empty());
+        assert!(client.shutdown(WAIT).unwrap().success());
+    }
+}
+
 #[test]
 fn first_run_client_can_connect_and_list_sign_in_providers_without_a_model() {
     let env = Env::new();

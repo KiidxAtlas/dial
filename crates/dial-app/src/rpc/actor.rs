@@ -252,7 +252,8 @@ impl Actor {
                             if !acp
                                 && print.is_none()
                                 && handoff.is_none()
-                                && error.is::<crate::agent::LocalWeightsUnavailable>() =>
+                                && (error.is::<crate::agent::LocalWeightsUnavailable>()
+                                    || error.is::<crate::llm::catalog::MissingCredential>()) =>
                         {
                             let reason = format!("{error:#}");
                             (
@@ -2592,6 +2593,11 @@ impl ActorRuntime<'_> {
                 ErrorCode::Refused,
                 "Choose a chat model before sending. If none are listed, connect a provider or download a local model.",
             ));
+        }
+        if print.is_none() {
+            self.agent
+                .retry_unconfigured_model()
+                .map_err(|error| coded(ErrorCode::Refused, error))?;
         }
         let started = Instant::now();
         let goal = spoken.clone();

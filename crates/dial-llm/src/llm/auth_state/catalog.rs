@@ -28,7 +28,7 @@ use cache::{cached, persist_cache, probe_cache_key, same_model};
 pub use cache::{same_route, saved_listing_models, saved_subscription_models};
 pub(crate) use credentials::origin;
 pub use credentials::{
-    EndpointSettings, KeyEndpoint, configured_key_endpoints, credential_token,
+    EndpointSettings, KeyEndpoint, MissingCredential, configured_key_endpoints, credential_token,
     fill_endpoint_template, known_key_env, remove_credential, remove_provider_credentials,
     resolve_credential, save_credential, saved_credential_urls, set_cli_api_key,
     stored_credential_urls,

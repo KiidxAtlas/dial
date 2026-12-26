@@ -6,7 +6,7 @@ Unlike the interactive terminal, whose engine runs in the terminal process, Dial
 other native RPC clients launch this child themselves. Starting another child does not attach
 to a running turn or transfer a session's writer lock.
 
-Native RPC can negotiate `ready` with an empty `model` on first run. Clients can list sign-in providers and choose a model without sending an inference request. ACP still requires a configured model.
+Native RPC can negotiate `ready` with an empty `model` on first run. Clients can list sign-in providers and choose a model without sending an inference request. If the configured model's API key is missing, native RPC still starts and sends a `notice` with the reason. `send` is `refused` until a key is saved or another model is chosen; neither needs a restart. ACP still requires a configured model and its credentials.
 
 `list_models` without `refresh` reads offline listings. With `refresh: true`, the chat list includes available models from the provider scan, even when the signed-in provider has no explicit configuration or its subscription catalog wasn’t written to disk. Discovery does not make an inference request or change the active model.
 

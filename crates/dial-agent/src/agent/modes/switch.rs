@@ -318,6 +318,19 @@ impl Agent<'_> {
         Ok(())
     }
 
+    /// Rebuilds the session's model if it was unusable at startup, so a key saved since then takes
+    /// effect without a restart. On failure the placeholder stays and reports why requests fail.
+    pub fn retry_unconfigured_model(&mut self) -> Result<()> {
+        if self
+            .backend
+            .as_ref()
+            .is_some_and(|backend| backend.is_unconfigured())
+        {
+            self.install_model_override(self.model_override.clone())?;
+        }
+        Ok(())
+    }
+
     /// Drops the session's reasoning-level choice: the current model keeps running, at the level
     /// its configuration gives it. Refused while a turn holds the backend.
     pub fn reset_thinking(&mut self) -> Result<()> {

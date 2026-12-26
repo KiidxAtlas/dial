@@ -325,6 +325,17 @@ fn snowflake_account_label(value: &str) -> &str {
         .strip_suffix(".snowflakecomputing.com")
         .unwrap_or(value)
 }
+/// No key is saved or set for an endpoint that needs one. Clients can repair this in provider
+/// setup; unreadable stores and invalid or mismatched keys are different errors.
+#[derive(Debug)]
+pub struct MissingCredential;
+impl std::fmt::Display for MissingCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("provider credentials are missing; configure an API key in /providers or set its credential environment variable")
+    }
+}
+impl std::error::Error for MissingCredential {}
+
 /// Shared inference/discovery credential precedence, with provider-origin checks for known env keys.
 pub fn resolve_credential(
     user_dir: &Path,
@@ -354,9 +365,8 @@ pub fn resolve_credential(
     } else {
         credential_token(user_dir, base_url)?
     };
-    ensure!(
-        variable.is_none() || token.is_some(),
-        "provider credentials are missing; configure an API key in /providers or set its credential environment variable"
-    );
+    if variable.is_some() && token.is_none() {
+        return Err(MissingCredential.into());
+    }
     Ok(token)
 }
