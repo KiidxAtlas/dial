@@ -8,6 +8,10 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+### Fixed
+
+- Permanently deleting many chats at once no longer fails with “RPC request queue is full” and leaves some behind.
+
 ## [0.4.13] - 2026-12-22
 
 - **Activity → Background jobs** shows live session job progress and timing when available. Expand a job for recent output, or confirm Stop for that exact process.

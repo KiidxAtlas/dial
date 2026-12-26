@@ -34,6 +34,8 @@ const RECOVERY_RETRY_MAX: Duration = Duration::from_secs(5);
 const PREVIOUS_SHUTDOWN_POLL: Duration = Duration::from_millis(5);
 /// Maximum ready engine messages drained in one batch before re-checking outbound UI commands.
 const MAX_DRAIN_BATCH: usize = 32;
+/// How soon to look again for room in the client's writer queue while commands wait for it.
+const REQUEST_SLOT_POLL: Duration = Duration::from_millis(5);
 /// Grace for a graceful `shutdown` before the engine is killed.
 const SHUTDOWN: Duration = Duration::from_secs(5);
 /// Sessions fetched for the sidebar.
@@ -1509,7 +1511,14 @@ fn run(
             mode.close(client);
             return;
         }
+        // A burst (a bulk delete, say) can outrun the client's bounded writer queue. Leave the
+        // rest in `commands`, in order, until the writer catches up; a refusal would drop them.
+        let mut held = false;
         while !stop.load(Ordering::SeqCst) {
+            if !client.has_request_slot() {
+                held = true;
+                break;
+            }
             match commands.try_recv() {
                 Ok(Work { call, reply }) => {
                     let settings_write = matches!(&call, Call::Settings(..));
@@ -1664,7 +1673,12 @@ fn run(
                 return;
             }
             let wait = if first {
-                recovery_retries.poll_wait(Instant::now())
+                let wait = recovery_retries.poll_wait(Instant::now());
+                if held {
+                    wait.min(REQUEST_SLOT_POLL)
+                } else {
+                    wait
+                }
             } else {
                 Duration::ZERO
             };

@@ -1038,6 +1038,55 @@ done
 
 #[cfg(unix)]
 #[test]
+fn a_bulk_delete_larger_than_the_request_queue_waits_instead_of_failing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("fake-dial");
+    // Start reading late, so the pipe and then the bounded request queue really fill up.
+    std::fs::write(
+        &script,
+        r##"#!/bin/sh
+printf '%s\n' '{"event":"ready","session_id":"s1","model":"m","supported_protocol_versions":[1],"methods":["delete_session","shutdown"]}'
+sleep 1
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"delete_session"'*) n=$((n+1)); printf '{"id":%d,"result":{"deleted":true}}\n' "$n" ;;
+    *'"method":"shutdown"'*) exit 0 ;;
+  esac
+done
+"##,
+    )
+    .expect("write fake dial script");
+    let mut perms = std::fs::metadata(&script).expect("metadata").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).expect("chmod");
+
+    let mut engine = Engine::spawn(Launch::new(&script), Arc::new(|| {}));
+    let update = engine
+        .updates
+        .recv_timeout(Duration::from_secs(5))
+        .expect("connected update");
+    assert!(matches!(update, Update::Connected(_)), "{update:?}");
+
+    let replies: Vec<_> = (0..40)
+        .map(|n| {
+            let id = format!("{n}-{}", "x".repeat(4096));
+            engine.submit(Command::DeleteSession(id)).expect("queue")
+        })
+        .collect();
+    for (n, reply) in replies.into_iter().enumerate() {
+        let answer = reply
+            .recv_timeout(Duration::from_secs(20))
+            .expect("delete reply");
+        assert_eq!(answer, Ok(json!({"deleted": true})), "delete {n}");
+    }
+    engine.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
 fn rpc_replies_keep_error_codes_and_protect_runtime_installs() {
     use std::os::unix::fs::PermissionsExt;
 

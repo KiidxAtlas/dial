@@ -1015,6 +1015,13 @@ impl Client {
             .collect()
     }
 
+    /// Whether the bounded writer queue has a free slot, so a caller with a backlog can hold its
+    /// next request instead of having it refused. `true` once closed: the request then reports
+    /// the disconnect. A request over the queue's byte budget can still be refused.
+    pub fn has_request_slot(&self) -> bool {
+        self.stdin.as_ref().is_none_or(SyncSender::has_slot)
+    }
+
     /// Queue a request without waiting for transport I/O. Its reply arrives as a [`Message::Response`].
     ///
     /// # Errors
