@@ -171,6 +171,11 @@ paths and bytes: resolve a recorded `target/harbor-*` path under `benchmarks/har
 
 **Invalid runs.** A benchmark run in which no case shows any model activity (for example, every case fails immediately with an agent error before a model request) is reported as an invalid run and fails the command, instead of being reported as a 0 score. The JSON report records the reason in `invalid_run`, and each case keeps its `evidence.agent_error_detail`; fix the setup problem before comparing results.
 
+**Failure text.** `evidence.tool_error_details` holds the error text of up to 16 failed tool calls per case,
+and `evidence.failed_response` holds the final reply of a case that did not pass. Each text is limited to
+2 KiB and recognized secrets are redacted, but it can still quote file contents, paths or arguments.
+Check a report before sharing it.
+
 ## Harbor pilot diagnostic records
 
 The local Harbor comparison at `benchmarks/harbor-current/` attaches versioned `diagnostics` to

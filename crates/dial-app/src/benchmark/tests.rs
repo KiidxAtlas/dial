@@ -608,3 +608,38 @@ fn percentage_efficiency_gate_and_three_state_verdicts_work() {
     assert_eq!(inc.verdict, ComparisonVerdict::Inconclusive);
     assert!(!inc.regressed);
 }
+
+#[test]
+fn only_a_failed_case_keeps_its_response_text() {
+    let source = tempfile::tempdir().unwrap();
+    for passed in [false, true] {
+        let report = two_case_suite()
+            .run(
+                source.path(),
+                |_, workspace| {
+                    if passed {
+                        std::fs::write(workspace.join("answer"), "ok")?;
+                    }
+                    Ok(RunMetrics {
+                        agent_succeeded: passed,
+                        turns_completed: 1,
+                        final_response: Some("DONE\n\nA summary".into()),
+                        tool_error_details: vec![ToolErrorDetail {
+                            tool: "edit".into(),
+                            error: "invalid tool call".into(),
+                        }],
+                        ..Default::default()
+                    })
+                },
+                |_, _| Ok(true),
+            )
+            .unwrap();
+        assert_eq!(report.cases[0].passed, passed);
+        let evidence = report.cases[0].evidence.as_ref().unwrap();
+        assert_eq!(
+            evidence.failed_response.as_deref(),
+            (!passed).then_some("DONE\n\nA summary")
+        );
+        assert_eq!(evidence.tool_error_details.len(), 1);
+    }
+}

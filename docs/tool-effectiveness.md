@@ -80,8 +80,8 @@ Each benchmark case's `metrics.tool_trace` records what the **main agent** did i
   of the canonical arguments), `input_keys` (only argument names the offered schema or the tool's
   accepted names declare), `input_keys_omitted` (count of other names), `duration_ms`, `outcome`
   (`ok` or `error`), `executed`, `cache` (`reused` when a read was answered from held evidence) and,
-  for errors, `error_sha256`. Raw argument values, paths, error text and undeclared argument names are
-  never stored. Digests let identical calls be correlated, but a low-entropy value can be guessed by
+  for errors, `error_sha256`. The trace never stores raw argument values, paths, error text or undeclared
+  argument names; benchmark reports keep redacted error text separately in `evidence.tool_error_details`. Digests let identical calls be correlated, but a low-entropy value can be guessed by
   someone who enumerates candidates, so treat digests as sensitive metadata rather than anonymous.
 
 `tool_trace.recovery` (absent on older builds) counts published compatibility corrections,

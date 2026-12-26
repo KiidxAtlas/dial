@@ -814,3 +814,28 @@ fn kept_evidence_includes_loop_records_beside_the_session() {
         assert!(target.join(path).is_file(), "{path}");
     }
 }
+
+#[test]
+fn failed_tool_calls_keep_bounded_redacted_error_text() {
+    let mut metrics = RunMetrics::default();
+    observe(
+        &mut metrics,
+        &json!({"event":"tool_result","name":"read","is_error":false,"text":"contents"}),
+    );
+    assert!(metrics.tool_error_details.is_empty());
+    let secret = "abcdefghijklmnopqrstuvwxyz012345";
+    for index in 0..MAX_TOOL_ERROR_DETAILS + 3 {
+        observe(
+            &mut metrics,
+            &json!({"event":"tool_result","name":"edit","is_error":true,
+                "text":format!("invalid tool call: {index} Authorization: Bearer {secret} {}", "x".repeat(5_000))}),
+        );
+    }
+    assert_eq!(metrics.tool_errors as usize, MAX_TOOL_ERROR_DETAILS + 3);
+    assert_eq!(metrics.tool_error_details.len(), MAX_TOOL_ERROR_DETAILS);
+    let first = &metrics.tool_error_details[0];
+    assert_eq!(first.tool, "edit");
+    assert!(first.error.starts_with("invalid tool call: 0"));
+    assert!(first.error.len() <= dial::benchmark::MAX_FAILURE_DETAIL_BYTES);
+    assert!(!first.error.contains(secret), "{}", first.error);
+}
