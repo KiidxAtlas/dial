@@ -1828,6 +1828,10 @@ limits, reasoning budgets, approvals or verification requirements:
     an explicit `assistance.local.edit_mode` other than `inherit`, then `[edit] mode` (an explicitly
     configured `[edit] mode` wins over the built-in local default). Hermetic evaluation ignores the local
     override. The single `edit` tool also accepts the other native edit grammars without loading more tools.
+    The mode only chooses which grammar the model is shown, so a run may mix them call by call. Patch text
+    in `input` may also carry a `path` when it names the only file in the patch; a different path is refused.
+    A single `{name, command}` check sent as `verify` runs as the call's `acceptance` check, with the same
+    shell approval.
   - Sampling: `model` (default) leaves externally hosted local models to their serving host's API
     defaults, including LM Studio and Ollama. Dial omits `temperature` instead of substituting a
     learned harness value or guessing the host's numeric default. It outranks the global

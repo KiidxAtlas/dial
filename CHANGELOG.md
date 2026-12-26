@@ -38,6 +38,10 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
   there. [Transport](docs/llm-transport.md)
 - Model lists load faster when you have GGUF models. Reading a model's header no longer rereads the file
   for every word in its vocabulary.
+- Edits sent as patch text no longer fail because the model also gave the file's `path`. A path that
+  doesn't match the patch is still refused.
+- An edit or write no longer fails when the model puts a shell check (`name` and `command`) in `verify`.
+  Dial runs it as the edit's `acceptance` check, with the usual shell approval.
 - When a local model server runs out of memory, Dial now says so and suggests ways to free memory,
   instead of saying the request is too large for the model's context.
 - The short prompt for local models now has one rule for final answers: when you ask for an exact reply,
