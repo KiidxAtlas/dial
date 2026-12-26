@@ -4,7 +4,8 @@ import { count, engineCall, readable } from "../engineTools";
 import { citesPath, needsReview, reviewPaths, type ProjectUnderstandingReport, type UnderstandingSource } from "../projectUnderstanding";
 import SGroup from "./settings/SGroup.vue";
 
-const props = defineProps<{ root: string; engineId?: number | null }>();
+/** `active`: the view is on screen, so it loads by itself. */
+const props = defineProps<{ root: string; engineId?: number | null; active?: boolean }>();
 const report = shallowRef<ProjectUnderstandingReport | null>(null);
 const loading = ref(false);
 const error = ref("");
@@ -78,6 +79,10 @@ async function load() {
   }
 }
 
+watch(() => [props.active, props.root, props.engineId], () => {
+  if (props.active && !report.value && !loading.value) void load();
+}, { immediate: true });
+
 interface Entry {
   key: string;
   title: string;
@@ -134,6 +139,7 @@ const impact = computed(() => {
   };
 });
 const display = (entries: Entry[], page: number) => entries.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+const exact = (n: number) => n.toLocaleString();
 const freshness = (status: string) => status.replaceAll("_", " ");
 </script>
 
@@ -150,6 +156,8 @@ const freshness = (status: string) => status.replaceAll("_", " ");
       <div class="s-row-text">
         <div class="s-label">{{ count(report.indexed_files) }} indexed {{ report.indexed_files === 1 ? 'file' : 'files' }} · {{ count(report.saved_findings) }} saved {{ report.saved_findings === 1 ? 'finding' : 'findings' }}</div>
         <p class="s-desc">Loaded {{ loadedAt }} · {{ report.coverage_partial ? 'Partial index coverage' : 'Index scan complete' }}. Freshness reflects the last load, not verified behavior.</p>
+        <p class="s-desc">Source map: {{ exact(report.indexed_files) }}<template v-if="report.source_files"> of {{ exact(report.source_files) }}</template> files. Matching outlines go with your messages when automatic project context is on.</p>
+        <p v-if="report.symbol_index" class="s-desc">Symbol index: {{ exact(report.symbol_index.declarations) }} declarations in {{ exact(report.symbol_index.files) }} code files{{ report.symbol_index.complete ? '' : ', still being built' }}. Used by code search and change-impact hints.</p>
         <p v-if="report.synthesis.partial != null" class="s-desc">
           {{ report.synthesis.partial ? 'Partial synthesis coverage' : 'Full synthesis input coverage' }}<template v-if="report.synthesis.supplied_files != null && report.synthesis.indexed_files != null"> · {{ count(report.synthesis.supplied_files) }} of {{ count(report.synthesis.indexed_files) }} indexed files supplied at synthesis</template>.
         </p>

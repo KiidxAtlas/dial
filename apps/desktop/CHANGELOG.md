@@ -8,6 +8,10 @@ engine are released separately; the engine's notes are in its own
 
 ## [Unreleased]
 
+### Added
+
+- **Project index** in the command palette opens what Dial has indexed about the project: files covered, declarations, and each file's outline and freshness. The view now loads by itself.
+
 ### Fixed
 
 - You no longer have to wait for a turn to finish before changing things. The reasoning level or model you pick shows right away and applies when the turn ends. So do presets, session modes, project folders, permission rules, connector blocks, review thresholds, unloading a model and engine restarts.

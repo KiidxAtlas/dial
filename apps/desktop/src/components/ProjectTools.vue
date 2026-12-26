@@ -193,6 +193,12 @@ interface Fact { ref: string; content: string; revision: number }
 interface Bank { scope: string; facts: Fact[]; total: number }
 const banks = computed<Bank[]>(() => data.value?.view?.banks ?? []);
 const memoryView = ref("facts");
+// A command can ask for a view, even while this page is open. The request is consumed.
+watch(() => ui.memoryView, view => {
+  if (!view) return;
+  memoryView.value = view;
+  ui.memoryView = "";
+}, { immediate: true });
 const MEMORY_VIEWS = [{ value: "facts", label: "Facts" }, { value: "understanding", label: "Project understanding" }];
 const newFact = ref("");
 const newGlobal = ref(false);
@@ -1013,7 +1019,7 @@ onBeforeUnmount(() => {
     <template v-else-if="which === 'memory'">
       <SSegmented v-model="memoryView" :options="MEMORY_VIEWS" class="memory-switcher" label="Saved memory view" />
       <div v-show="memoryView === 'understanding'">
-        <ProjectUnderstanding :root="snap.workspace.root" :engine-id="snap.engineId" />
+        <ProjectUnderstanding :root="snap.workspace.root" :engine-id="snap.engineId" :active="memoryView === 'understanding'" />
       </div>
       <template v-if="memoryView === 'facts'">
         <SGroup v-if="error" title="Remembered facts"><div class="s-empty"><span class="bad">{{ error }}</span> <button class="btn btn-secondary" :disabled="loading" @click="load">Try again</button></div></SGroup>

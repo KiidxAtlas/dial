@@ -24,7 +24,7 @@ label for that turn. A later failure does not erase that success. Interrupted at
 have no recorded outcome. The history follows the chat branch, not the current account or
 endpoint, and does not establish that the model is available now.
 
-In **Project understanding**, use **Needs review** to inspect evidence gaps. Select a source
+To see what Dial has indexed, choose **Project index** in the command palette, or **Settings → Memory → Project understanding**. In that view, use **Needs review** to inspect evidence gaps. Select a source
 to see its citations and indexed outline, then return to the original filtered list. Reading
 the report does not regenerate it.
 

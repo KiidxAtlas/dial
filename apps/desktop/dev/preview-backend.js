@@ -816,7 +816,7 @@ export async function startPreview() {
         }
         const fixtures = {
           project_understanding: {
-            coverage_partial: true, indexed_files: 8, saved_findings: 1,
+            coverage_partial: true, indexed_files: 8, source_files: 1240, symbol_index: { files: 1105, declarations: 18342, complete: true }, saved_findings: 1,
             architecture: { summary: 'API server', components: [], gaps: [], relationships: [{ path: 'src/server/router.rs', line: 3, declaration: 'use crate::server::limiter;', status: 'stale' }] },
             synthesis: { status: 'model observations; source and dependency freshness checked, semantics unverified', partial: true, indexed_files: 8, supplied_files: 3,
               sections: [

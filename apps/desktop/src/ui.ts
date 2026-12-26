@@ -112,6 +112,8 @@ export const ui = reactive({
   settingsOpen: false,
   /** The requested settings page, or `""` for the usual first tab. */
   settingsTab: "" as SettingsTab,
+  /** The requested view of the Memory settings page, or `""` for the current one. */
+  memoryView: "" as "" | "facts" | "understanding",
   modelLibrarySection: "Language models" as (typeof MODEL_LIBRARY_SECTIONS)[number],
   /** The saved type (`savedTypes`) shown in place of the transcript while open, by id. */
   typeOpen: null as string | null,

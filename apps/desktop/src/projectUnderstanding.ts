@@ -42,6 +42,9 @@ export interface ProjectUnderstandingReport {
   files: UnderstandingFile[];
   coverage_partial: boolean;
   indexed_files: number;
+  /** Files the source map could hold. Older engines and maps not refreshed since omit it. */
+  source_files?: number | null;
+  symbol_index?: { files: number; declarations: number; complete: boolean } | null;
   saved_findings: number;
   architecture?: {
     summary: string;
