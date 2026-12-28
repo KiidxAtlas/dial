@@ -1,6 +1,7 @@
 //! Verified direct downloads of prebuilt runtimes, the fallback when no package manager is present.
 //!
-//! Each archive is the project's own release asset, pinned by version and SHA-256 per platform.
+//! Each archive is a release asset pinned by version and SHA-256 per platform: the project's own,
+//! except FFmpeg, which publishes source only (see [`FFMPEG`]).
 //! The download is refused unless its digest matches, then extracted into a staging directory
 //! inside Dial's install directory. Extraction rejects absolute paths, `..`, hard links and
 //! symlinks that leave the install directory. Nothing is fetched unless the user confirms the plan.
@@ -13,8 +14,11 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-/// Largest archive Dial will unpack, before and after decompression.
-const MAX_EXTRACTED_BYTES: u64 = 1 << 30;
+/// Most bytes one archive may unpack to. Digests are checked first, so this only bounds a bad pin;
+/// Ollama's builds with GPU libraries need several GiB.
+const MAX_EXTRACTED_BYTES: u64 = 8 << 30;
+/// Memory limit for the XZ decoder's dictionary, in KiB.
+const XZ_MEMORY_KIB: u32 = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -26,12 +30,19 @@ pub enum Format {
     Zip,
     /// `.zip` with the files at its root and no top-level folder (llama.cpp's Windows builds).
     FlatZip,
+    /// `.zip` with one top-level folder whose `bin` holds these programs. Only they are kept, at the
+    /// install root.
+    ZipPrograms(&'static [&'static str]),
     /// `.tar.gz` with the files at its root and no top-level folder.
     FlatTarGz,
+    /// `.tar.zst` with the files at its root and no top-level folder (Ollama's Linux builds).
+    FlatTarZst,
     /// `.tar.xz` with the files at its root and no top-level folder (zls).
     FlatTarXz,
     /// The download is the executable itself, saved under this plain file name.
     Binary(&'static str),
+    /// The download is the gzip-compressed executable, saved under this plain file name.
+    Gz(&'static str),
 }
 
 /// One release archive for one platform.
@@ -161,6 +172,180 @@ pub const WHISPER_CPP: Prebuilt = Prebuilt {
             url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-win-cpu-arm64.zip",
             sha256: "28c37e7b598c3d9bbfef94f3bd67f2ee6f12b7c86f3da5edcf5e4308d615ff6d",
             format: Format::Zip,
+        },
+    ],
+};
+
+/// Ollama 0.40.26, for computers without Homebrew. Digests are the release's asset digests.
+/// The Linux builds need glibc and find their libraries through `../lib/ollama`, so `bin` is kept.
+/// There is no musl build.
+pub const OLLAMA: Prebuilt = Prebuilt {
+    version: "0.40.26",
+    binary: if cfg!(windows) {
+        "ollama.exe"
+    } else if cfg!(target_os = "linux") {
+        "bin/ollama"
+    } else {
+        "ollama"
+    },
+    assets: &[
+        Asset {
+            platform: "darwin-arm64",
+            url: "https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-darwin.tgz",
+            sha256: "9398294c675959cbe0e01aa87682dc01efd36a38d307eaa7ce1ba4bae040ab3c",
+            format: Format::FlatTarGz,
+        },
+        Asset {
+            platform: "darwin-x64",
+            url: "https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-darwin.tgz",
+            sha256: "9398294c675959cbe0e01aa87682dc01efd36a38d307eaa7ce1ba4bae040ab3c",
+            format: Format::FlatTarGz,
+        },
+        Asset {
+            platform: "win32-arm64",
+            url: "https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-windows-arm64.zip",
+            sha256: "fe1fd4d173883f2f4cc2dee2b33df05412afdc7ca4635690a3048aaa67687984",
+            format: Format::FlatZip,
+        },
+        Asset {
+            platform: "win32-x64",
+            url: "https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-windows-amd64.zip",
+            sha256: "29af00634c3e9122d0c48bc4973b96b5a1fd62ce359b0a25043c36c522bfc891",
+            format: Format::FlatZip,
+        },
+        Asset {
+            platform: "linux-x64",
+            url: "https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-amd64.tar.zst",
+            sha256: "af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d",
+            format: Format::FlatTarZst,
+        },
+        Asset {
+            platform: "linux-arm64",
+            url: "https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-arm64.tar.zst",
+            sha256: "9be76f2e6c315b9d60b4a4bdcf6620e91bb742ab238f0daffb71a4c8e110aaaa",
+            format: Format::FlatTarZst,
+        },
+    ],
+};
+
+const FFMPEG_PROGRAM: &str = if cfg!(windows) {
+    "ffmpeg.exe"
+} else {
+    "ffmpeg"
+};
+const FFPROBE_PROGRAM: &str = if cfg!(windows) {
+    "ffprobe.exe"
+} else {
+    "ffprobe"
+};
+
+/// Static GPL builds from the ffmpeg-static project's release `b6.1.1`. That is its release name:
+/// the FFmpeg version inside differs per platform. Digests are the release's asset digests. The
+/// Linux builds are fully static, so they also serve musl. That project has no Windows Arm64 build:
+/// it comes from BtbN/FFmpeg-Builds, whose one zip also holds ffprobe. BtbN deletes daily builds
+/// after two weeks and month-end builds after two years, so pin only month-end tags.
+pub const FFMPEG: Prebuilt = Prebuilt {
+    version: "b6.1.1",
+    binary: FFMPEG_PROGRAM,
+    assets: &[
+        Asset {
+            platform: "darwin-arm64",
+            url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-arm64.gz",
+            sha256: "8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa",
+            format: Format::Gz(FFMPEG_PROGRAM),
+        },
+        Asset {
+            platform: "darwin-x64",
+            url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-x64.gz",
+            sha256: "929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106",
+            format: Format::Gz(FFMPEG_PROGRAM),
+        },
+        Asset {
+            platform: "linux-x64",
+            url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-x64.gz",
+            sha256: "bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa",
+            format: Format::Gz(FFMPEG_PROGRAM),
+        },
+        Asset {
+            platform: "linux-arm64",
+            url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-arm64.gz",
+            sha256: "754a678672298bc68156adff58aa7385a592c2b30b1d0ae8750c45c915c4bac0",
+            format: Format::Gz(FFMPEG_PROGRAM),
+        },
+        Asset {
+            platform: "linux-x64-musl",
+            url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-x64.gz",
+            sha256: "bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa",
+            format: Format::Gz(FFMPEG_PROGRAM),
+        },
+        Asset {
+            platform: "linux-arm64-musl",
+            url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-arm64.gz",
+            sha256: "754a678672298bc68156adff58aa7385a592c2b30b1d0ae8750c45c915c4bac0",
+            format: Format::Gz(FFMPEG_PROGRAM),
+        },
+        Asset {
+            platform: "win32-x64",
+            url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-win32-x64.gz",
+            sha256: "8883a3dffbd0a16cf4ef95206ea05283f78908dbfb118f73c83f4951dcc06d77",
+            format: Format::Gz(FFMPEG_PROGRAM),
+        },
+        Asset {
+            platform: "win32-arm64",
+            url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-winarm64-gpl-8.1.zip",
+            sha256: "2c33782b84f6f6693a6a850a0905cfe570cc49016514c72c4c20b71ae52bfdd8",
+            format: Format::ZipPrograms(&["ffmpeg.exe", "ffprobe.exe"]),
+        },
+    ],
+};
+
+/// `ffprobe` from the same release as [`FFMPEG`]; setup installs the two together. Windows Arm64 has
+/// no entry because its FFmpeg archive already holds both.
+pub const FFPROBE: Prebuilt = Prebuilt {
+    version: "b6.1.1",
+    binary: FFPROBE_PROGRAM,
+    assets: &[
+        Asset {
+            platform: "darwin-arm64",
+            url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-arm64.gz",
+            sha256: "d986a8ec7b030899fe66a8a288ed809a3543338705a3ce178cfb85869c5d80be",
+            format: Format::Gz(FFPROBE_PROGRAM),
+        },
+        Asset {
+            platform: "darwin-x64",
+            url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-x64.gz",
+            sha256: "d4da574d6e2e197bd259b47d69cf262df9e312af24ad960444f6d806d3d4c186",
+            format: Format::Gz(FFPROBE_PROGRAM),
+        },
+        Asset {
+            platform: "linux-x64",
+            url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-linux-x64.gz",
+            sha256: "25d9b6ccb05e3d9de9e04e31e2506d8dd7f9f0418981965ac6df12e8d3afd067",
+            format: Format::Gz(FFPROBE_PROGRAM),
+        },
+        Asset {
+            platform: "linux-arm64",
+            url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-linux-arm64.gz",
+            sha256: "2ab6aba60ee84412dff9188720703376cb4e7aaf7e0b5e43aa8249f2acae5bf8",
+            format: Format::Gz(FFPROBE_PROGRAM),
+        },
+        Asset {
+            platform: "linux-x64-musl",
+            url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-linux-x64.gz",
+            sha256: "25d9b6ccb05e3d9de9e04e31e2506d8dd7f9f0418981965ac6df12e8d3afd067",
+            format: Format::Gz(FFPROBE_PROGRAM),
+        },
+        Asset {
+            platform: "linux-arm64-musl",
+            url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-linux-arm64.gz",
+            sha256: "2ab6aba60ee84412dff9188720703376cb4e7aaf7e0b5e43aa8249f2acae5bf8",
+            format: Format::Gz(FFPROBE_PROGRAM),
+        },
+        Asset {
+            platform: "win32-x64",
+            url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-win32-x64.gz",
+            sha256: "f309e6223ad89d2fe54bccd420a7709b66fd27540674e92309578ed491a43c8d",
+            format: Format::Gz(FFPROBE_PROGRAM),
         },
     ],
 };
@@ -479,6 +664,17 @@ pub fn fetch(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<()> {
+    fetch_together(&[asset], dest, cancel, progress)
+}
+
+/// [`fetch`] for several downloads that share `dest`: all are verified and unpacked before any of
+/// them is installed.
+pub(super) fn fetch_together(
+    assets: &[&Asset],
+    dest: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<()> {
     let parent = dest.parent().context("install directory has no parent")?;
     fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     let name = dest
@@ -489,19 +685,27 @@ pub fn fetch(
     let archive = parent.join(format!("{name}.download"));
     let staging = parent.join(format!("{name}.part"));
     let result: Result<()> = (|| {
-        progress(&format!("downloading {}", asset.url));
-        download_to(asset.url, &archive, 0, cancel, progress)?;
-        progress("Verifying archive checksum…");
-        let got = sha256_file(&archive)?;
-        ensure!(
-            got == asset.sha256,
-            "download checksum mismatch: expected {}, got {got}",
-            asset.sha256
-        );
-        progress("Archive verified (SHA-256). Unpacking…");
         let _ = fs::remove_dir_all(&staging);
         fs::create_dir_all(&staging)?;
-        unpack(&archive, asset.format, &staging)?;
+        for asset in assets {
+            progress(&format!("downloading {}", asset.url));
+            download_to(asset.url, &archive, 0, cancel, progress)?;
+            progress("Verifying archive checksum…");
+            let got = sha256_file(&archive)?;
+            ensure!(
+                got == asset.sha256,
+                "download checksum mismatch: expected {}, got {got}",
+                asset.sha256
+            );
+            progress("Archive verified (SHA-256). Unpacking…");
+            unpack(&archive, asset.format, &staging)?;
+            // Large archives unpack for a while; a stop in that time must not install anything.
+            ensure!(
+                !cancel.load(std::sync::atomic::Ordering::Acquire),
+                "cancelled while unpacking {}",
+                asset.url
+            );
+        }
         progress(&format!("Installing into {}…", dest.display()));
         let _ = fs::remove_dir_all(dest);
         fs::rename(&staging, dest).with_context(|| format!("installing {}", dest.display()))?;
@@ -652,7 +856,19 @@ pub(super) fn unpack(archive: &Path, format: Format, dest: &Path) -> Result<()> 
             false,
         ),
         Format::FlatTarXz => extract_tar_xz(archive, dest),
-        Format::Binary(name) => install_binary(archive, dest, name),
+        Format::FlatTarZst => extract_tar(
+            ruzstd::decoding::StreamingDecoder::new(io::BufReader::new(File::open(archive)?))
+                .context("invalid zstd archive")?,
+            dest,
+            false,
+        ),
+        Format::ZipPrograms(names) => extract_zip_programs(archive, dest, names),
+        Format::Binary(name) => install_binary(File::open(archive)?, dest, name),
+        Format::Gz(name) => install_binary(
+            flate2::read::GzDecoder::new(File::open(archive)?),
+            dest,
+            name,
+        ),
     }
 }
 
@@ -681,7 +897,7 @@ fn extract_tar_xz(archive: &Path, dest: &Path) -> Result<()> {
     let reader = lzma_rust2::XzReader::new_mem_limit(
         io::BufReader::new(File::open(archive)?),
         true,
-        (MAX_EXTRACTED_BYTES / 1024) as u32,
+        XZ_MEMORY_KIB,
     );
     let size = io::copy(&mut reader.take(MAX_EXTRACTED_BYTES + 1), &mut tar)
         .context("invalid xz archive")?;
@@ -694,13 +910,20 @@ fn extract_tar_xz(archive: &Path, dest: &Path) -> Result<()> {
 }
 
 /// Saves a verified single-file download as the executable `name` inside `dest`.
-fn install_binary(archive: &Path, dest: &Path, name: &str) -> Result<()> {
+fn install_binary(program: impl Read, dest: &Path, name: &str) -> Result<()> {
     ensure!(
         inside_top(Path::new(name), false)?.is_some_and(|rel| rel.components().count() == 1),
         "unsafe executable name: {name}"
     );
     let target = dest.join(name);
-    fs::copy(archive, &target).with_context(|| format!("creating {}", target.display()))?;
+    let mut file =
+        File::create(&target).with_context(|| format!("creating {}", target.display()))?;
+    let size = io::copy(&mut program.take(MAX_EXTRACTED_BYTES + 1), &mut file)
+        .with_context(|| format!("unpacking {name}"))?;
+    ensure!(
+        size <= MAX_EXTRACTED_BYTES,
+        "download expands beyond {MAX_EXTRACTED_BYTES} bytes"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -806,6 +1029,38 @@ fn extract_zip(archive: &Path, dest: &Path, top_folder: bool) -> Result<()> {
             fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
         }
     }
+    Ok(())
+}
+
+/// Installs `<top folder>/bin/<name>` for each of `names` at the root of `dest`.
+fn extract_zip_programs(archive: &Path, dest: &Path, names: &[&str]) -> Result<()> {
+    let file = File::open(archive).with_context(|| format!("reading {}", archive.display()))?;
+    let mut zip = zip::ZipArchive::new(file).context("reading the runtime archive")?;
+    let mut missing = names.to_vec();
+    for index in 0..zip.len() {
+        let entry = zip.by_index(index).context("reading the runtime archive")?;
+        let raw = PathBuf::from(
+            entry
+                .name()
+                .context("the runtime archive has a member name that is not UTF-8")?
+                .as_ref(),
+        );
+        let Some(rel) = inside_top(&raw, true)? else {
+            continue;
+        };
+        let Some(at) = missing
+            .iter()
+            .position(|name| entry.is_file() && rel == Path::new("bin").join(name))
+        else {
+            continue;
+        };
+        install_binary(entry, dest, missing.swap_remove(at))?;
+    }
+    ensure!(
+        missing.is_empty(),
+        "the archive does not contain {}",
+        missing.join(", ")
+    );
     Ok(())
 }
 

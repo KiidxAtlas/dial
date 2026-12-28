@@ -24,8 +24,7 @@ use std::time::Duration;
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "m4v", "mov", "webm", "mkv", "avi"];
-const FFMPEG_HINT: &str =
-    "video reads need ffmpeg and ffprobe (install with `brew install ffmpeg`)";
+const FFMPEG_HINT: &str = "video reads need ffmpeg and ffprobe; set them up with /setup ffmpeg";
 /// Smallest longest edge for a rasterized SVG, so icons stay legible.
 const MIN_SVG_EDGE: f32 = 1024.0;
 /// Frames on the whole-video preview sheet, and the most on any sheet a read asks for.
@@ -243,7 +242,12 @@ fn read_source(path: &Path) -> Result<Vec<u8>> {
 }
 
 fn tool(name: &str, hint: &str) -> Result<PathBuf> {
-    which(Path::new(name)).with_context(|| format!("{name} is not installed; {hint}"))
+    which(Path::new(name))
+        .or_else(|| {
+            let user_dir = crate::config::types::default_user_dir();
+            crate::setup::deps::managed_media_program(name, &user_dir)
+        })
+        .with_context(|| format!("{name} is not installed; {hint}"))
 }
 
 fn bounded_output(path: &Path) -> Result<Vec<u8>> {

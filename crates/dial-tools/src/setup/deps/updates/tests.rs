@@ -1167,3 +1167,20 @@ site = Path(__file__).parent
     fake_pypi(&env);
     confirm_fake("piper", &env, "piper-tts==2.0.0", &marker);
 }
+
+#[test]
+fn ollama_reports_the_installed_client_not_the_running_server() {
+    for (output, expected) in [
+        ("ollama version is 0.40.26", "0.40.26"),
+        (
+            "Warning: could not connect to a running Ollama instance\nWarning: client version is 0.40.26",
+            "0.40.26",
+        ),
+        (
+            "ollama version is 0.39.0\nWarning: client version is 0.40.26",
+            "0.40.26",
+        ),
+    ] {
+        assert_eq!(archive_reported_version("ollama", output), expected);
+    }
+}

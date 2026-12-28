@@ -174,7 +174,7 @@ fn summary_counts_missing_capabilities_on_one_line_and_the_full_list_names_each(
     assert!(full.contains("dial doctor --fix bun"), "{full}");
     let summary = summary_text(&env, "dial doctor --all");
     assert!(
-        summary.contains(&format!("Not installed: {missing} optional capabilit")),
+        summary.contains(&format!("Not set up: {missing} optional capabilit")),
         "{summary}"
     );
     assert!(
@@ -328,4 +328,81 @@ fn native_voice_setup_round_trip_without_homebrew() {
     .unwrap();
     assert_eq!(locate(recipe("whisper-cpp").unwrap(), &env), Some(whisper));
     assert!(is_ready(recipe("whisper-cpp").unwrap(), &env));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chosen_executable_is_checked_saved_and_forgotten() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let script = |name: &str, body: &str| {
+        let path = tmp.path().join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let env = Env {
+        path: Vec::new(),
+        user_dir: tmp.path().join("user"),
+    };
+    let target = recipe("vllm").unwrap();
+    let good = script("my vllm", "echo usage");
+    let broken = script("broken", "exit 3");
+    let saved = || crate::llm::local_format::chosen_server("vllm", &env.user_dir);
+
+    assert!(choose_executable(&env, "vllm", Some(&broken)).is_err());
+    assert!(choose_executable(&env, "vllm", Some(&tmp.path().join("missing"))).is_err());
+    assert!(choose_executable(&env, "gopls", Some(&good)).is_err());
+    assert_eq!(saved(), None, "a rejected program must not be saved");
+
+    choose_executable(&env, "vllm", Some(&good)).unwrap();
+    assert_eq!(saved().as_ref(), Some(&good));
+    // Ready even where Dial could never install it.
+    assert_eq!(locate(target, &env).as_ref(), Some(&good));
+
+    // A choice that stops working is reported, not replaced by another install.
+    fs::remove_file(&good).unwrap();
+    assert_eq!(locate(target, &env), None);
+    let blocker = super::super::plan::setup_blocker(target, &env).unwrap();
+    assert!(blocker.contains("my vllm"), "{blocker}");
+
+    choose_executable(&env, "vllm", None).unwrap();
+    assert_eq!(saved(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn ffmpeg_is_checked_with_its_own_version_flag_and_with_its_ffprobe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = super::super::install_dir(tmp.path(), "ffmpeg");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, body: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        crate::platform::fs::set_mode(&path, 0o755).unwrap();
+        path
+    };
+    let answers = "#!/bin/sh\n[ \"$1\" = -version ] || exit 8\necho \"ffmpeg version 7\"\n";
+    let ffmpeg = write("ffmpeg", answers);
+    assert_eq!(health("ffmpeg", &ffmpeg, None).unwrap(), "ffmpeg version 7");
+    let ffprobe = write("ffprobe", answers);
+    assert!(health("ffmpeg", &ffmpeg, None).is_ok());
+    let managed = |name| super::super::managed_media_program(name, tmp.path());
+    assert_eq!(managed("ffmpeg"), Some(ffmpeg.clone()));
+    assert_eq!(managed("ffprobe"), Some(ffprobe));
+    assert_eq!(managed("sox"), None);
+    write("ffprobe", "#!/bin/sh\nexit 1\n");
+    assert!(health("ffmpeg", &ffmpeg, None).is_err());
+}
+
+#[test]
+#[ignore = "downloads the pinned FFmpeg and ffprobe builds (about 50 MB) into a temporary user folder"]
+fn installs_the_pinned_ffmpeg_and_ffprobe_and_they_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = Env {
+        path: Vec::new(),
+        user_dir: tmp.path().to_path_buf(),
+    };
+    install("ffmpeg", &env, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert!(super::super::managed_media_program("ffprobe", tmp.path()).is_some());
 }

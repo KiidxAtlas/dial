@@ -20,6 +20,8 @@ const STEERING: &str = include_str!("../../../runtimes/python/dial_steering.py")
 const WEIGHTS: &str = include_str!("../../../runtimes/python/dial_weights.py");
 const PYPROJECT: &str = include_str!("../../../runtimes/python/pyproject.toml");
 const UV_LOCK: &[u8] = include_bytes!("../../../runtimes/python/uv.lock");
+/// Git install spec for the experimental HorizonKV (ashhart/HKV) MLX offload package.
+pub const HORIZON_KV_PACKAGE: &str = "git+https://github.com/ashhart/HKV.git";
 
 /// Preview or run the official Glimmer pull. Runtime installation is a separate approval.
 pub fn muse_glimmer(confirmed: bool) -> Result<String> {
@@ -163,6 +165,65 @@ pub fn ensure_runtime_with(
     ensure!(
         dir.join(".venv/bin/python").is_file(),
         "MLX installation did not produce a Python interpreter"
+    );
+    Ok(())
+}
+
+/// Install the optional `horizonkv` package into Dial's private MLX Python environment.
+pub fn install_horizon_kv_with(
+    layout: &Layout,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(&str),
+) -> Result<()> {
+    ensure!(
+        !cancel.load(Ordering::SeqCst),
+        "HorizonKV installation cancelled"
+    );
+    ensure!(
+        cfg!(target_os = "macos") && cfg!(target_arch = "aarch64"),
+        "HorizonKV (ashhart/HKV) requires macOS on Apple Silicon with Dial's local MLX runtime"
+    );
+    let dir = crate::config::paths::python_dir(&layout.user_dir);
+    let python = dir.join(".venv").join("bin").join("python");
+    ensure!(
+        python.is_file(),
+        "Dial's local MLX Python environment is not set up at {}",
+        python.display()
+    );
+    let env = deps::Env::for_layout(layout);
+    let uv_recipe = deps::recipe("uv").expect("registered uv");
+    let uv = match deps::locate(uv_recipe, &env) {
+        Some(path) => path,
+        None => {
+            progress("Installing uv for HorizonKV…");
+            deps::run::install("uv", &env, cancel, &mut |line| progress(line))
+                .context("installing uv before setting up HorizonKV")?
+        }
+    };
+    progress("Installing HorizonKV (ashhart/HKV) into Dial's MLX runtime…");
+    let mut command = std::process::Command::new(uv);
+    command
+        .args(["pip", "install", "--python"])
+        .arg(&python)
+        .arg(HORIZON_KV_PACKAGE)
+        .env("UV_NO_CONFIG", "1");
+    let timeout = Duration::from_secs(600);
+    let output = crate::runtime::process::run(
+        command,
+        None,
+        timeout,
+        1024 * 1024,
+        cancel,
+        &mut |_, bytes| {
+            progress(&String::from_utf8_lossy(bytes));
+        },
+    )
+    .map_err(anyhow::Error::msg)
+    .context("installing HorizonKV; uv, git, and network access are required")?;
+    ensure!(
+        output.success(),
+        "{}",
+        output.failure("installing HorizonKV", timeout)
     );
     Ok(())
 }

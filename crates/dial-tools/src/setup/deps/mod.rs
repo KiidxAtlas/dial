@@ -35,7 +35,8 @@ pub enum Method {
     Npm(&'static [&'static str]),
     /// A Python tool installed with `uv tool install` into the install dir.
     Uv(&'static str),
-    /// npm packages installed in npm's configured global prefix.
+    /// npm packages installed in npm's configured global prefix, or in Dial's install directory
+    /// when the only npm is the one from Dial's own Node.js.
     NpmGlobal(&'static [&'static str]),
     /// A Python CLI installed in uv's normal tool environment and bin directory.
     UvTool(&'static str),
@@ -199,6 +200,17 @@ pub const RECIPES: &[Recipe] = &[
         )],
     },
     Recipe {
+        id: "horizon-kv",
+        title: "HorizonKV (MLX NVMe offload)",
+        requires: &[],
+        program: "",
+        base: Base::UserDir,
+        artifact: "python/.venv/bin/python",
+        methods: &[Method::Manual(
+            "run `/setup horizon-kv yes` (needs Apple Silicon, uv and git)",
+        )],
+    },
+    Recipe {
         id: "espeak-ng",
         title: "eSpeak NG (standalone voice; not needed for Kokoro)",
         requires: &[],
@@ -258,6 +270,7 @@ pub const RECIPES: &[Recipe] = &[
         artifact: "",
         methods: &[
             Method::Brew("ffmpeg"),
+            Method::Download(prebuilt::FFMPEG),
             Method::Manual("install FFmpeg from https://ffmpeg.org/download.html"),
         ],
     },
@@ -564,9 +577,10 @@ pub const RECIPES: &[Recipe] = &[
         program: "ollama",
         base: Base::Install,
         artifact: "",
-        // Homebrew first; otherwise the official installer page is the only hint Dial can give.
+        // Homebrew first, then the pinned archive (not on musl), then the official page.
         methods: &[
             Method::Brew("ollama"),
+            Method::Download(prebuilt::OLLAMA),
             Method::Manual("install Ollama from https://ollama.com/download"),
         ],
     },
@@ -865,6 +879,20 @@ pub fn install_dir(user_dir: &Path, id: &str) -> PathBuf {
     crate::config::paths::tools_dir(user_dir).join(id)
 }
 
+/// `ffmpeg` or `ffprobe`: on `PATH`, or the copy setup downloaded into `user_dir`.
+pub fn media_program(name: &str, user_dir: &Path) -> Option<PathBuf> {
+    crate::platform::fs::system_program(name).or_else(|| managed_media_program(name, user_dir))
+}
+
+/// Setup's own `ffmpeg` or `ffprobe`; `None` for any other name.
+pub(crate) fn managed_media_program(name: &str, user_dir: &Path) -> Option<PathBuf> {
+    if !matches!(name, "ffmpeg" | "ffprobe") || user_dir.as_os_str().is_empty() {
+        return None;
+    }
+    let program = install_dir(user_dir, "ffmpeg").join(name);
+    crate::platform::fs::executable_candidate(&program)
+}
+
 /// What `PATH` and the user directory look like at one moment.
 #[derive(Clone, Debug)]
 pub struct Env {
@@ -961,6 +989,9 @@ fn installed(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
     if recipe.id == "kokoro" {
         return crate::voice::kokoro::installed(&env.user_dir);
     }
+    if recipe.id == "horizon-kv" {
+        return horizon_kv_installed(&env.user_dir);
+    }
     let dir = install_dir(&env.user_dir, recipe.id);
     if !recipe.artifact.is_empty() {
         let base = match recipe.base {
@@ -981,6 +1012,44 @@ fn installed(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
             _ => None,
         })
         .find_map(|path| crate::platform::fs::executable_candidate(&path))
+}
+
+/// Detect whether `horizonkv` is installed inside Dial's private MLX Python environment without
+/// spawning Python on every `dial doctor` check.
+fn horizon_kv_installed(user_dir: &Path) -> Option<PathBuf> {
+    let venv = crate::config::paths::python_dir(user_dir).join(".venv");
+    let python = crate::platform::fs::executable_candidate(&venv.join("bin").join("python"))?;
+    let lib_dir = venv.join("lib");
+    let entries = std::fs::read_dir(&lib_dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with("python") {
+            continue;
+        }
+        let site_packages = entry.path().join("site-packages");
+        if site_packages
+            .join("horizonkv")
+            .join("__init__.py")
+            .is_file()
+        {
+            return Some(python);
+        }
+        if let Ok(pkgs) = std::fs::read_dir(&site_packages) {
+            for pkg in pkgs.flatten() {
+                let pkg_name = pkg.file_name();
+                let Some(pkg_name) = pkg_name.to_str() else {
+                    continue;
+                };
+                if pkg_name.starts_with("horizonkv-") && pkg_name.ends_with(".dist-info") {
+                    return Some(python);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The default whisper.cpp model (`ggml-base.en.bin`) from whisper.cpp's own download source.
@@ -1012,6 +1081,8 @@ fn ready_location(recipe: &Recipe, env: &Env) -> Option<PathBuf> {
 pub enum Status {
     Ready,
     Missing,
+    /// Cannot run on this computer, so there is nothing to set up.
+    Unavailable,
 }
 
 #[derive(Clone, Debug)]
@@ -1026,26 +1097,24 @@ pub struct Row {
 pub fn report(env: &Env) -> Vec<Row> {
     RECIPES
         .iter()
-        .map(|recipe| match ready_location(recipe, env) {
-            Some(path) => Row {
+        .map(|recipe| {
+            let (status, detail) = if let Some(path) = ready_location(recipe, env) {
+                (Status::Ready, path.display().to_string())
+            } else if let Some(reason) = plan::unavailable(recipe, env) {
+                (Status::Unavailable, reason.to_owned())
+            } else {
+                let hint = recipe.methods.iter().find_map(|method| match method {
+                    Method::Manual(hint) => Some(*hint),
+                    _ => None,
+                });
+                (Status::Missing, hint.unwrap_or("not installed").to_owned())
+            };
+            Row {
                 id: recipe.id,
                 title: recipe.title,
-                status: Status::Ready,
-                detail: path.display().to_string(),
-            },
-            None => Row {
-                id: recipe.id,
-                title: recipe.title,
-                status: Status::Missing,
-                detail: recipe
-                    .methods
-                    .iter()
-                    .find_map(|method| match method {
-                        Method::Manual(hint) => Some((*hint).to_owned()),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| "not installed".to_owned()),
-            },
+                status,
+                detail,
+            }
         })
         .collect()
 }
@@ -1120,6 +1189,22 @@ pub fn managed_program(user_dir: &Path, program: &str) -> Option<PathBuf> {
     }
     let dir = located.parent()?;
     crate::platform::fs::find_program(Path::new(base), Some(dir.as_os_str()))
+}
+
+/// The `PATH` for a program npm installed into Dial's tools directory
+/// (`<tools>/<id>/node_modules/.bin/<program>`), with Dial's own Node.js first. Those launchers
+/// start `node` by name, which may not be on the user's `PATH`. `None` for any other program.
+pub(crate) fn private_node_path(program: &Path) -> Option<std::ffi::OsString> {
+    let bin = program.parent()?;
+    if !bin.ends_with("node_modules/.bin") {
+        return None;
+    }
+    let tools = bin.ancestors().nth(3)?;
+    let node =
+        crate::platform::fs::executable_candidate(&tools.join("node").join(prebuilt::NODE.binary))?;
+    let dirs = std::iter::once(node.parent()?.to_path_buf())
+        .chain(crate::platform::fs::system_program_dirs());
+    std::env::join_paths(dirs).ok()
 }
 
 /// Use a compatible Node, provisioning a managed runtime when necessary.

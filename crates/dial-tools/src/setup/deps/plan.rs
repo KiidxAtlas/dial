@@ -52,6 +52,8 @@ pub struct Plan {
 pub enum Blocked {
     /// Nothing automatic is possible; the hint tells the user what to do.
     Manual(String),
+    /// This computer can never run it; the reason completes "Not available on this computer: …".
+    Unavailable(&'static str),
     /// Required package managers are not on `PATH`.
     NoPackageManager(Vec<&'static str>),
 }
@@ -60,6 +62,7 @@ impl std::fmt::Display for Blocked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Manual(hint) => write!(f, "{hint}"),
+            Self::Unavailable(reason) => write!(f, "Not available on this computer: {reason}"),
             Self::NoPackageManager(tools) => write!(
                 f,
                 "needs {} on PATH; install one of them first, then retry",
@@ -69,14 +72,83 @@ impl std::fmt::Display for Blocked {
     }
 }
 
+/// Why `recipe` can never run on this computer, or `None` when setup (or a manual step) could
+/// provide it. An executable the user configured is reported as such instead.
+pub(super) fn unavailable(recipe: &Recipe, env: &Env) -> Option<&'static str> {
+    if crate::llm::local_format::server_override(recipe.id, &env.user_dir).is_some() {
+        return None;
+    }
+    let bundled = !matches!(recipe.id, "kokoro" | "hey-dial") || super::keyword_supported();
+    unavailable_on(recipe.id, std::env::consts::OS, std::env::consts::ARCH)
+        .or_else(|| (!bundled).then_some("its speech runtime has no build for this platform."))
+}
+
+/// Keep the inference servers in step with `LocalEngine::choices`.
+fn unavailable_on(id: &str, os: &str, arch: &str) -> Option<&'static str> {
+    let apple = (os, arch) == ("macos", "aarch64");
+    match id {
+        "mlx-runtime" | "horizon-kv" | "mlx-serve" | "vllm-mlx" | "mlx-whisper"
+        | "atomic-engine"
+            if !apple =>
+        {
+            Some("it needs a Mac with Apple Silicon.")
+        }
+        "vllm" | "sglang" if os != "linux" => Some("it runs on Linux only."),
+        "exl3" if os == "macos" => Some("it needs an NVIDIA GPU on Linux or Windows."),
+        "muse-inference" if !apple && os != "linux" => {
+            Some("it needs a Mac with Apple Silicon, or Linux.")
+        }
+        "nixd" if os == "windows" => {
+            Some("Nix does not support native Windows. Use Dial and Nix in WSL instead.")
+        }
+        _ => None,
+    }
+}
+
+/// The status name every client shows for a `dial doctor` row.
+pub fn status_label(row: &super::Row, env: &Env) -> &'static str {
+    match row.status {
+        super::Status::Ready => "Ready",
+        super::Status::Unavailable => "Not available on this computer",
+        super::Status::Missing
+            if super::recipe(row.id).is_some_and(|recipe| setup_blocker(recipe, env).is_some()) =>
+        {
+            "Manual step needed"
+        }
+        super::Status::Missing => "Not set up",
+    }
+}
+
+/// One `dial doctor` row as the CLI's `--json` output and the `doctor` RPC report it.
+pub fn capability_json(row: &super::Row, env: &Env) -> serde_json::Value {
+    let installed = row.status == super::Status::Ready;
+    let blocker = super::recipe(row.id)
+        .filter(|_| !installed)
+        .and_then(|recipe| setup_blocker(recipe, env));
+    serde_json::json!({
+        "id": row.id,
+        "name": row.title,
+        "installed": installed,
+        "status": status_label(row, env),
+        "supported": row.status != super::Status::Unavailable,
+        "path": installed.then_some(&row.detail),
+        "setupBlocker": blocker.unwrap_or_default(),
+        "takesExecutable": super::run::takes_executable(row.id),
+        "chosenExecutable": crate::llm::local_format::chosen_server(row.id, &env.user_dir),
+    })
+}
+
 /// Check before planning or installing prerequisites: a blocked server must not install uv.
-pub(super) fn check_install(recipe: &Recipe) -> Result<(), Blocked> {
-    if let Some(path) = crate::llm::local_format::server_override(recipe.id) {
+pub(super) fn check_install(recipe: &Recipe, env: &Env) -> Result<(), Blocked> {
+    if let Some(path) = crate::llm::local_format::server_override(recipe.id, &env.user_dir) {
         return Err(Blocked::Manual(format!(
-            "Check the configured {} executable at {} or unset the override before installing.",
+            "Check the configured {} executable at {}, or choose another one or unset it before installing.",
             recipe.title,
             path.display()
         )));
+    }
+    if let Some(reason) = unavailable(recipe, env) {
+        return Err(Blocked::Unavailable(reason));
     }
     if recipe.id == "muse-inference" && !super::run::muse_host_supported() {
         return Err(Blocked::Manual(super::MUSE_INSTALL_HINT.into()));
@@ -88,7 +160,7 @@ pub(super) fn check_install(recipe: &Recipe) -> Result<(), Blocked> {
 /// download is the last resort, and only on platforms that have a pinned archive.
 /// Callers check `requires` themselves, because readiness depends on other recipes.
 pub fn plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
-    check_install(recipe)?;
+    check_install(recipe, env)?;
     plan_methods(recipe, env)
 }
 
@@ -121,9 +193,13 @@ fn plan_methods(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
                 Some(uv) => return Ok(uv_plan(recipe, &destination, package, &uv)),
                 None => missing.push("uv"),
             },
-            Method::NpmGlobal(packages) => match env.find("npm") {
-                Some(npm) => return Ok(global_plan(recipe, packages, &npm, env)),
-                None => missing.push("npm"),
+            // Without npm on PATH, install privately: Dial's own Node must not gain global packages.
+            Method::NpmGlobal(packages) => match (env.find("npm"), find_npm(env)) {
+                (Some(npm), _) => return Ok(global_plan(recipe, packages, &npm, env)),
+                (None, Some(npm)) => {
+                    return Ok(npm_plan(recipe, env, &destination, packages, &npm));
+                }
+                (None, None) => missing.push("npm"),
             },
             Method::UvTool(package) => match find_uv(env) {
                 Some(uv) => return Ok(tool_plan(recipe, package, &uv)),
@@ -403,19 +479,39 @@ fn download_plan(
     Plan {
         id: recipe.id,
         method: format!(
-            "download {} {version} into {} (sha256 checked)",
+            "download {} {version} into {} ({}sha256 checked)",
             recipe.title,
-            destination.display()
+            destination.display(),
+            // Ollama bundles its GPU libraries on these platforms; say so before anyone confirms.
+            match (recipe.id, asset.platform) {
+                ("ollama", "linux-x64" | "linux-arm64" | "win32-x64") =>
+                    "about 1.8 GB, more once unpacked; ",
+                _ => "",
+            }
         ),
         destination: destination.to_path_buf(),
         fetch: Some(Fetch {
             asset: *asset,
             dest: destination.to_path_buf(),
-            also: Vec::new(),
+            also: companion(recipe, asset.platform)
+                .map(|asset| Fetch {
+                    asset: *asset,
+                    dest: destination.to_path_buf(),
+                    also: Vec::new(),
+                })
+                .into_iter()
+                .collect(),
         }),
         steps: Vec::new(),
         expected: destination.join(download_binary(recipe)),
     }
+}
+
+/// A second download the recipe needs in the same directory: video tools use ffprobe with ffmpeg.
+fn companion(recipe: &Recipe, platform: &str) -> Option<&'static Asset> {
+    (recipe.id == "ffmpeg")
+        .then(|| super::prebuilt::FFPROBE.asset(platform))
+        .flatten()
 }
 
 /// `JAVA_HOME` when set; jdtls' launcher prefers it over `java` on `PATH`.
@@ -468,12 +564,25 @@ fn download_binary(recipe: &Recipe) -> &'static str {
         .unwrap_or("")
 }
 
+/// What must be set up before `recipe`: its declared prerequisites, plus Node.js for an npm
+/// language server when no npm is available. A working npm is used whatever its Node version.
+pub(super) fn requirements(recipe: &Recipe, env: &Env) -> Vec<&'static str> {
+    let mut required = recipe.requires.to_vec();
+    if recipe
+        .methods
+        .iter()
+        .any(|method| matches!(method, Method::NpmGlobal(_)))
+        && find_npm(env).is_none()
+    {
+        required.push("node");
+    }
+    required
+}
+
 /// Required dependencies that are not ready yet.
 pub fn unmet_requirements(recipe: &Recipe, env: &Env) -> Vec<&'static str> {
-    recipe
-        .requires
-        .iter()
-        .copied()
+    requirements(recipe, env)
+        .into_iter()
         .filter(|id| super::recipe(id).is_none_or(|required| locate(required, env).is_none()))
         .collect()
 }
@@ -481,7 +590,7 @@ pub fn unmet_requirements(recipe: &Recipe, env: &Env) -> Vec<&'static str> {
 /// Plan a preview for a missing tool, accounting for `uv` or `node` that the runner installs first.
 /// The actual installer always resolves the executable again after the prerequisite is installed.
 pub(super) fn preview_plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> {
-    check_install(recipe)?;
+    check_install(recipe, env)?;
     let planned = plan_methods(recipe, env);
     if planned.is_ok() {
         return planned;
@@ -537,7 +646,8 @@ pub(super) fn preview_plan(recipe: &Recipe, env: &Env) -> Result<Plan, Blocked> 
                 .parent()
                 .map(|dir| dir.join(npm_name))
                 .unwrap_or_else(|| PathBuf::from(npm_name));
-            return Ok(if is_global {
+            // A package manager puts npm on PATH; a direct download stays private to Dial.
+            return Ok(if is_global && node.expected.as_os_str().is_empty() {
                 global_plan(recipe, packages, &command, env)
             } else {
                 npm_plan(
@@ -558,7 +668,7 @@ pub fn setup_blocker(recipe: &Recipe, env: &Env) -> Option<String> {
     if super::is_ready(recipe, env) {
         return None;
     }
-    if let Err(blocked) = check_install(recipe) {
+    if let Err(blocked) = check_install(recipe, env) {
         return Some(blocked.to_string());
     }
     if recipe.id == "piper"
@@ -572,6 +682,21 @@ pub fn setup_blocker(recipe: &Recipe, env: &Env) -> Option<String> {
             .is_none()
             .then(|| setup_blocker(uv, env))
             .flatten();
+    }
+    if recipe.id == "horizon-kv" && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        let uv = super::recipe("uv").expect("registered uv");
+        if locate(uv, env).is_none()
+            && let Some(blocker) = setup_blocker(uv, env)
+        {
+            return Some(blocker);
+        }
+        if env.find("git").is_none() {
+            return Some(
+                "git is required to install HorizonKV from https://github.com/ashhart/HKV.git. Install Xcode Command Line Tools (`xcode-select --install`), then try again."
+                    .into(),
+            );
+        }
+        return None;
     }
     for id in unmet_requirements(recipe, env) {
         let Some(required) = super::recipe(id) else {

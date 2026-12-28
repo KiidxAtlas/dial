@@ -491,6 +491,47 @@ fn failed_or_cancelled_piper_preparation_never_writes_settings() {
 
 #[cfg(unix)]
 #[test]
+fn blocked_kokoro_offers_piper_without_switching_until_confirmed() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().to_owned()).unwrap();
+    let program = home.path().join("piper");
+    fake_piper(&program, 0);
+    let changes = [
+        Change::Set {
+            path: "voice.tts.backend".into(),
+            value: "kokoro".into(),
+        },
+        Change::Set {
+            path: "voice.tts.piper_program".into(),
+            value: program.display().to_string().into(),
+        },
+    ];
+    settings_store::save_config(&layout, Scope::Project, &changes).unwrap();
+    let backend = || {
+        settings_store::load_config(&layout, &toml::Table::new())
+            .unwrap()
+            .voice
+            .tts
+            .backend
+    };
+    let setup = PiperSetup {
+        blocker: |recipe, _| (recipe.id == "kokoro").then(|| "Unsupported".into()),
+        download: fake_download,
+        ..PIPER_SETUP
+    };
+    let check = |choice| desktop_setup_with(&layout, "speaker", choice, &mut |_| {}, &setup);
+    let report = check(None).unwrap();
+    assert_eq!(report["ready"], false);
+    assert_eq!(report["options"][0]["id"], "piper:jarvis", "{report}");
+    assert_eq!(backend(), TtsBackendChoice::Kokoro);
+    assert!(check(Some("kokoro")).is_err());
+    assert_eq!(check(Some("piper:jarvis")).unwrap()["ready"], true);
+    assert_eq!(backend(), TtsBackendChoice::Piper);
+}
+
+#[cfg(unix)]
+#[test]
 fn desktop_piper_download_preserves_existing_paths_and_checks_before_writing() {
     use std::fs;
     let setup = PiperSetup {
@@ -679,6 +720,7 @@ fn desktop_piper_fresh_machine_installs_then_downloads_and_saves_only_on_success
         let setup = PiperSetup {
             locate: |_| None,
             install,
+            blocker: deps::plan::setup_blocker,
             download: if offline {
                 offline_download
             } else {

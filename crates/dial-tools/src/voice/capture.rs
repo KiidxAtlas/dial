@@ -316,7 +316,11 @@ fn recorder(config: &SttConfig) -> Result<CommandSpec> {
         bail!("A named microphone needs native capture or an explicit capture command");
     }
     for candidate in candidates {
-        if let Some(resolved) = process::which(&candidate.program) {
+        let resolved = process::which(&candidate.program).or_else(|| {
+            let user_dir = crate::config::types::default_user_dir();
+            crate::setup::deps::managed_media_program(candidate.program.to_str()?, &user_dir)
+        });
+        if let Some(resolved) = resolved {
             return Ok(CommandSpec {
                 program: resolved,
                 args: candidate.args,

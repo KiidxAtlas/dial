@@ -202,5 +202,87 @@ pub fn installable(
     })
 }
 
+/// Whether one of this project's languages can be debugged, and the single next step if not.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDebugger {
+    /// The adapter Dial would use, or the preferred one when none is installed.
+    pub adapter: String,
+    /// File extensions it debugs, such as `.py`.
+    pub file_types: Vec<String>,
+    pub installed: bool,
+    /// Setup capability that installs `adapter`, when Dial has one.
+    pub setup_id: Option<String>,
+    /// What to do when nothing is installed; empty when it is ready.
+    pub fix: String,
+}
+
+/// Debuggers for the languages `root`'s markers name, one row per language family. Adapters that
+/// share a file type are alternatives, so any installed one makes that family ready. Read-only:
+/// nothing is started or installed.
+pub fn project_debuggers(
+    configured: &BTreeMap<String, DapAdapterConfig>,
+    root: &Path,
+) -> Vec<ProjectDebugger> {
+    let catalogue = crate::config::tools::dap::catalogue(configured);
+    let mut families: Vec<Vec<(&String, &DapAdapterConfig)>> = Vec::new();
+    for (name, config) in ranked(&catalogue, None, root) {
+        // `.git` marks any repository, not a language.
+        if !config
+            .root_markers
+            .iter()
+            .any(|marker| marker != ".git" && marker_present(root, marker))
+        {
+            continue;
+        }
+        let family = families.iter_mut().find(|family| {
+            family.iter().any(|(_, other)| {
+                config
+                    .file_types
+                    .iter()
+                    .any(|file_type| other.file_types.contains(file_type))
+            })
+        });
+        match family {
+            Some(family) => family.push((name, config)),
+            None => families.push(vec![(name, config)]),
+        }
+    }
+    families
+        .into_iter()
+        .map(|family| {
+            let ready = family
+                .iter()
+                .find(|(_, config)| resolved(config, root).is_some());
+            let setup = family.iter().find_map(|(name, _)| {
+                installable(&catalogue, Some(name.as_str()), None, root).map(|(_, id)| (*name, id))
+            });
+            let (adapter, setup_id, fix) = match (ready, setup) {
+                (Some((name, _)), _) => (*name, None, String::new()),
+                (None, Some((name, id))) => {
+                    let fix = format!("Set up {id} with `dial doctor --fix {id}`");
+                    (name, Some(id), fix)
+                }
+                (None, None) => {
+                    let mut programs: Vec<String> = family
+                        .iter()
+                        .map(|(_, config)| format!("`{}`", config.program.display()))
+                        .collect();
+                    programs.dedup();
+                    let fix = format!("Install {} and put it on PATH", programs.join(" or "));
+                    (family[0].0, None, fix)
+                }
+            };
+            ProjectDebugger {
+                adapter: adapter.clone(),
+                file_types: catalogue[adapter].file_types.clone(),
+                installed: ready.is_some(),
+                setup_id,
+                fix,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests;

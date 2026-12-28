@@ -42,7 +42,7 @@ pub fn tools(config: &Config) -> Vec<Arc<dyn Tool>> {
             error: None,
         },
         Ok(None) => EmbeddingSlot::unavailable(
-            "ranking=embedding needs an embedding model: assign the embedding model role (Alt+M, or `/setup embeddings` for a local Ollama model) or set memory.semantic.embedding_base_url and embedding_model".into(),
+            "ranking=embedding needs an embedding model: assign the embedding model role (/roles, or `/setup embeddings` for a local Ollama model) or set memory.semantic.embedding_base_url and embedding_model".into(),
         ),
         Err(error) => EmbeddingSlot::unavailable(format!(
             "ranking=embedding is unavailable: {error:#}"

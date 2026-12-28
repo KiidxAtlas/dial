@@ -130,7 +130,7 @@ fn report_marks_missing_and_manual_hint() {
     let hindsight = rows.iter().find(|row| row.id == "hindsight").unwrap();
     assert_eq!(hindsight.status, Status::Missing);
     assert!(hindsight.detail.contains("Docker"));
-    assert!(rows.iter().all(|row| row.status == Status::Missing));
+    assert!(rows.iter().all(|row| row.status != Status::Ready));
 }
 
 #[test]
@@ -253,4 +253,39 @@ fn hub_recipe_skips_bootstrap_only_for_compatible_interpreters() {
         python
     );
     assert!(!env.user_dir.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn horizon_kv_detects_package_inside_mlx_venv() {
+    let tmp = tempfile::tempdir().unwrap();
+    let user = tmp.path().join("user");
+    let venv = crate::config::paths::python_dir(&user).join(".venv");
+    fake_bin(&venv.join("bin"), "python");
+    let env = Env {
+        path: Vec::new(),
+        user_dir: user.clone(),
+    };
+    let hkv = recipe("horizon-kv").unwrap();
+    // Having only the MLX venv python is not enough: horizonkv must be installed inside it.
+    assert!(!is_ready(hkv, &env));
+
+    let pkg = venv.join("lib/python3.12/site-packages/horizonkv");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(pkg.join("__init__.py"), "def attach(*a, **kw): pass\n").unwrap();
+    assert_eq!(locate(hkv, &env), Some(venv.join("bin/python")));
+    assert!(is_ready(hkv, &env));
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let missing_env = plan::tests::fake_tools(tmp.path(), &["uv"]);
+        let blocker = plan::setup_blocker(hkv, &missing_env).unwrap();
+        assert!(blocker.contains("git"), "expected git blocker: {blocker}");
+
+        let ready_env = plan::tests::fake_tools(tmp.path(), &["uv", "git"]);
+        assert!(plan::setup_blocker(hkv, &ready_env).is_none());
+        let preview = run::preview_text("horizon-kv", &ready_env);
+        assert!(preview.contains("Method: uv pip install"));
+        assert!(preview.contains("/setup horizon-kv yes"));
+    }
 }
