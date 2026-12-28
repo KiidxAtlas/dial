@@ -20,6 +20,7 @@ use super::comparison;
 use super::contracts::{self, AccountRef, Disposition, ModelRef, Plan, Scan, label};
 use super::coordinator;
 use super::preflight::{self, PlanRequest, TargetRequest};
+mod report;
 use super::sarif;
 use super::scan;
 use super::store::Store;
@@ -157,7 +158,7 @@ fn reviewer(env: &Env, args: &Value) -> Result<Reviewer> {
 }
 
 /// Repository-local store, rooted at the Git toplevel of the project.
-fn open_store(env: &Env) -> Result<Store> {
+pub(super) fn open_store(env: &Env) -> Result<Store> {
     let root = repository_root(env)?;
     Store::open(&env.user_dir, &root)
 }
@@ -244,16 +245,30 @@ fn preflight_op(env: &Env, args: &Value) -> Result<String> {
     ))
 }
 
-fn scan_op(
+/// Stored scans for clients, newest first.
+pub fn scan_list(env: &Env) -> Result<Vec<Value>> {
+    let store = open_store(env)?;
+    let scans = store.scans()?;
+    Ok(scans
+        .iter()
+        .rev()
+        .map(|scan| report::summary(&store, scan))
+        .collect())
+}
+
+/// One stored scan's report for clients.
+pub fn scan_report(env: &Env, id: &str) -> Result<Value> {
+    let store = open_store(env)?;
+    let scan = store.load_scan(id)?;
+    Ok(report::report(&store, &scan, &env.project_root))
+}
+
+/// Runs a scan to its end and returns the stored result. `args` are those of the `scan` operation.
+pub fn run_scan(
     env: &Env,
     args: &Value,
-    runner: Option<&mut dyn super::review::Reviewer>,
-) -> Result<String> {
-    let Some(runner) = runner else {
-        bail!(
-            "Security scans run the reviewer agent; start them from an interactive session with `/security scan`."
-        );
-    };
+    runner: &mut dyn super::review::Reviewer,
+) -> Result<coordinator::Run> {
     reviewer(env, args)?;
     let store = open_store(env)?;
     let plan = match str_arg(args, "plan") {
@@ -268,7 +283,20 @@ fn scan_op(
         &plan,
         json!({ "model": env.model, "provider": env.provider }),
     )?;
-    let run = coordinator::start(&store, &plan, runner)?;
+    coordinator::start(&store, &plan, runner)
+}
+
+fn scan_op(
+    env: &Env,
+    args: &Value,
+    runner: Option<&mut dyn super::review::Reviewer>,
+) -> Result<String> {
+    let Some(runner) = runner else {
+        bail!(
+            "Security scans run the reviewer agent; start them from an interactive session with `/security scan`."
+        );
+    };
+    let run = run_scan(env, args, runner)?;
     let scan = &run.scan;
     let mut lines = vec![
         format!("Scan {}", scan.id),
@@ -489,7 +517,7 @@ fn show(env: &Env, args: &Value) -> Result<String> {
         scan.created_at,
         scan.findings.len(),
     );
-    for finding in &scan.findings {
+    for finding in report::by_severity(&scan) {
         out.push_str(&format!(
             "\n- {}  [{}] {}  ({}, {})",
             finding.id,
@@ -499,9 +527,17 @@ fn show(env: &Env, args: &Value) -> Result<String> {
             finding
                 .locations
                 .first()
-                .map(|l| l.path.as_str())
-                .unwrap_or("no location"),
+                .map_or("no location".to_owned(), |at| match at.start_line {
+                    Some(line) => format!("{}:{line}", at.path),
+                    None => at.path.clone(),
+                }),
         ));
+    }
+    if !scan.not_reviewed.is_empty() {
+        out.push_str(&format!("\nNot reviewed: {}", scan.not_reviewed.len()));
+        for item in &scan.not_reviewed {
+            out.push_str(&format!("\n  {item}"));
+        }
     }
     Ok(out)
 }

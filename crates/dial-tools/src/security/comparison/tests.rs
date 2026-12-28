@@ -48,6 +48,7 @@ fn scan(id: &str, status: ScanStatus, findings: Vec<Finding>) -> Scan {
         revision: None,
         cloud: None,
         findings,
+        not_reviewed: Vec::new(),
     }
 }
 

@@ -402,12 +402,14 @@ pub fn start(store: &Store, plan: &Plan, reviewer: &mut dyn Reviewer) -> Result<
         revision: plan.target.revision.clone(),
         cloud: None,
         findings: Vec::new(),
+        not_reviewed: Vec::new(),
     };
     store.save_scan(&scan)?;
     match execute(store, &mut scan, plan, &cancel, reviewer) {
         Ok((status, deferred)) => {
             scan.status = status;
             scan.completed_at = Some(scan::now());
+            scan.not_reviewed.clone_from(&deferred);
             store.save_scan(&scan)?;
             Ok(Run { scan, deferred })
         }

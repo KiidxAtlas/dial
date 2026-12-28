@@ -725,6 +725,7 @@ fn build_scan(
             environment_id: configuration.environment_id.clone(),
         }),
         findings,
+        not_reviewed: Vec::new(),
     }
 }
 
