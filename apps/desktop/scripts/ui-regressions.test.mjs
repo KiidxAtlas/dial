@@ -1493,6 +1493,15 @@ test(`${browserName}: New chat leads the sidebar and chat header icons stay visi
     assert.ok(newChatBox.y + newChatBox.height <= searchBox.y, 'New chat sits above the list');
     const searchGap = folderBox.x - (searchBox.x + searchBox.width);
     assert.ok(searchGap >= 0 && searchGap <= 8, `Search-to-folder gap: ${searchGap}px`);
+    const plus = header.getByRole('button', { name: 'New chat', exact: true });
+    assert.equal(await plus.count(), 1);
+    assert.equal(await plus.evaluate(el => getComputedStyle(el).opacity), '1');
+    const plusBox = await plus.boundingBox();
+    assert.equal(plusBox.y, folderBox.y);
+    assert.ok(plusBox.x >= folderBox.x + folderBox.width);
+    const current = await page.evaluate(() => window.__preview.snap.sessionId);
+    await plus.click();
+    await page.waitForFunction(id => window.__preview.snap.sessionId !== id, current, { timeout: 3000 });
   } finally { await page.close(); }
 });
 

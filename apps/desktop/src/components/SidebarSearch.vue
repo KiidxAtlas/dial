@@ -6,12 +6,13 @@ import Icon from "./Icon.vue";
 
 defineProps<{
   mod: string;
+  live: boolean;
   query: string;
   page: Pick<ReturnType<typeof visibleHistory>, "active" | "waiting">;
   activityHelps: boolean;
   unfile: 'available' | 'over' | null;
 }>();
-const emit = defineEmits<{ findMessages: []; newChatFolder: [event: MouseEvent] }>();
+const emit = defineEmits<{ findMessages: []; newChatFolder: [event: MouseEvent]; newChat: [] }>();
 
 // ⇧⌘F focuses search. Esc clears the query, then leaves.
 const searchInput = ref<HTMLInputElement | null>(null);
@@ -81,6 +82,9 @@ function onSearchKey(event: KeyboardEvent) {
       </button>
       <button class="head-act" title="New chat folder" aria-label="New chat folder" @click="emit('newChatFolder', $event)">
         <Icon name="folder" :size="14" />
+      </button>
+      <button type="button" class="head-act" :disabled="!live" :title="`New chat (${mod}N)`" aria-label="New chat" @click="emit('newChat')">
+        <Icon name="plus" :size="16" />
       </button>
     </div>
     <span v-if="unfile" class="unfile-drop"

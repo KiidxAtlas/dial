@@ -237,7 +237,7 @@ const width = computed(sidebarWidth);
     </button>
 
     <SidebarSearch ref="search" :mod="mod" :query="query" :page="page" :activity-helps="activityHelps" :unfile="unfile"
-      @find-messages="findMessages" @new-chat-folder="newChatFolder" />
+      :live="live" @find-messages="findMessages" @new-chat-folder="newChatFolder" @new-chat="newSession" />
     <nav class="list" aria-label="Chats" data-unfile-drop @keydown="onKey">
       <div v-if="query" class="label"><span>Chat titles</span>
         <button v-if="live" type="button" class="message-jump" @click="findMessages">Messages ↓</button>

@@ -19,6 +19,8 @@ request dismisses it permanently. Its marker is kept in Dial's private user stat
 
 The outlined button at the top of the sidebar shows the selected project folder and, on the right, the Dial Desktop version when available. Select it to switch projects.
 
+Select **+** on the right of **Chats** to start a new chat in the selected project.
+
 Your prompts appear on the right. Replies use the full reading column and default to 16 px unless you’ve saved a different size. On touch screens, message controls stay visible.
 
 Expand a work group to inspect individual calls. During generation, **Model metrics** reveals token counts and speed when available. A low cache warning or measured prompt progress stays visible. After a turn, select a file to inspect changes or open the check details to see the evidence. **Unknown** means Dial couldn’t confirm the result, not that a check passed.

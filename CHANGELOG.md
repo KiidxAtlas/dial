@@ -19,6 +19,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ### Added
 
+- Desktop: restored the **+** button to the right of the folder icon in the **Chats** heading.
 - Desktop: read long answers at three levels of detail, pause incoming text without stopping generation, and jump between related requests in Find.
 - `/help` names the matching `dial` command for every slash command that shares a name with one, such as `/search` and `dial sessions search`.
 - A failed hook names its event and command, and `/hooks` shows which config file defines each hook. `/evidence` separates stale check results from unknown ones.
