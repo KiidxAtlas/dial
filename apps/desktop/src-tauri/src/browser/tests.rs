@@ -312,17 +312,20 @@ fn restoring_tabs_requires_the_original_active_blank() {
 
 #[test]
 fn local_servers_lists_only_ports_that_answer_as_web_servers() {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     let serve = |reply: &'static str| {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let mut stream = stream;
-                let _ = stream.read(&mut [0; 512]);
-                let _ = stream.write_all(reply.as_bytes());
+            // Closing with unread request bytes can reset the connection on Windows.
+            let (mut stream, _) = listener.accept().unwrap();
+            for line in BufReader::new(&stream).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
             }
+            stream.write_all(reply.as_bytes()).unwrap();
         });
         port
     };

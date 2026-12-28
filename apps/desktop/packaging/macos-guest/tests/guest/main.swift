@@ -218,16 +218,15 @@ for testCase in requestCases {
 
 // MARK: - Key table
 
-let hostQcodes: [String] =
-    (0..<26).map { String(UnicodeScalar(UInt8(ascii: "a") + UInt8($0))) }
-    + (0..<10).map { String($0) }
-    + (1...12).map { "f\($0)" }
-    + [
-        "ret", "esc", "backspace", "tab", "spc", "minus", "equal", "bracket_left",
-        "bracket_right", "backslash", "semicolon", "apostrophe", "grave_accent", "comma",
-        "dot", "slash", "up", "down", "left", "right", "home", "end", "pgup", "pgdn", "delete",
-        "shift", "shift_r", "ctrl", "ctrl_r", "alt", "alt_r", "meta_l", "meta_r", "caps_lock",
-    ]
+let letterQcodes = Array("abcdefghijklmnopqrstuvwxyz").map { String($0) }
+let digitQcodes = (0..<10).map { String($0) }
+let functionQcodes = (1...12).map { "f\($0)" }
+let hostQcodes = letterQcodes + digitQcodes + functionQcodes + [
+    "ret", "esc", "backspace", "tab", "spc", "minus", "equal", "bracket_left",
+    "bracket_right", "backslash", "semicolon", "apostrophe", "grave_accent", "comma",
+    "dot", "slash", "up", "down", "left", "right", "home", "end", "pgup", "pgdn", "delete",
+    "shift", "shift_r", "ctrl", "ctrl_r", "alt", "alt_r", "meta_l", "meta_r", "caps_lock",
+]
 for qcode in hostQcodes {
     check(keyCodes[qcode] != nil, "key table: \(qcode) has a macOS key code")
 }
