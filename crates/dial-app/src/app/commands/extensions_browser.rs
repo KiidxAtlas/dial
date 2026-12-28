@@ -50,11 +50,12 @@ pub(crate) fn snapshot(layout: &Layout, config: &Config) -> Snapshot {
 pub(crate) fn overlay(
     layout: &Layout,
     config: &Config,
+    launch: &toml::Table,
     running: Option<&InstallJob>,
 ) -> ExtensionsOverlay {
     let mut panel = ExtensionsOverlay::new();
     panel.discovery_paths = foreign::source_labels().collect();
-    refresh(&mut panel, layout, config);
+    refresh(&mut panel, layout, config, launch);
     if let Some(job) = running {
         panel.attach(job.progress.clone());
     }
@@ -62,7 +63,12 @@ pub(crate) fn overlay(
 }
 
 /// Replace the rows with what is on disk and in config now, and restart the catalog listings.
-pub(crate) fn refresh(panel: &mut ExtensionsOverlay, layout: &Layout, config: &Config) {
+pub(crate) fn refresh(
+    panel: &mut ExtensionsOverlay,
+    layout: &Layout,
+    config: &Config,
+    launch: &toml::Table,
+) {
     let mut rows = snapshot(layout, config);
     // Smithery search results live only in the overlay until the next search.
     let found = panel
@@ -78,11 +84,11 @@ pub(crate) fn refresh(panel: &mut ExtensionsOverlay, layout: &Layout, config: &C
         tags: vec!["configured".into()], origin: Origin::Installed, state: State::Enabled,
         details: vec!["Configured tool group. /tools shows which tools the current agent actually offers; /settings manages integrations.".into()],
     }).collect());
-    let hooks = super::maintenance::hooks_text(config);
+    let hooks = super::maintenance::hook_lines(config, layout, launch);
     panel.browser.set_rows(
         Tab::Hooks,
         hooks
-            .lines()
+            .into_iter()
             .enumerate()
             .map(|(index, text)| Row {
                 id: format!("hook-{index}"),
@@ -91,11 +97,11 @@ pub(crate) fn refresh(panel: &mut ExtensionsOverlay, layout: &Layout, config: &C
                     .get(index)
                     .map_or("Lifecycle hooks", |hook| hook.event.as_str())
                     .into(),
-                summary: text.into(),
+                summary: text.clone(),
                 tags: vec![],
                 origin: Origin::Installed,
                 state: State::Enabled,
-                details: vec![text.into()],
+                details: vec![text],
             })
             .collect(),
     );
@@ -667,6 +673,22 @@ fn run_at(
         }
         Intent::InstallMcp { id, values } => install_mcp(endpoints, config, id, values, progress),
         Intent::TestMcp { id } => test_mcp(config, id, progress),
+        Intent::McpResources
+        | Intent::McpPrompts
+        | Intent::McpNotifications
+        | Intent::McpPrompt { .. } => {
+            let message = match intent {
+                Intent::McpResources => super::extensions::live_listing("resources", config),
+                Intent::McpPrompts => super::extensions::live_listing("prompts", config),
+                Intent::McpPrompt { request } => super::extensions::live_prompt(config, request)?,
+                _ => super::extensions::live_listing("notifications", config),
+            };
+            Ok(Outcome {
+                ok: true,
+                message,
+                changes: Vec::new(),
+            })
+        }
         Intent::ToggleMcp { id, enable } => Ok(Outcome {
             ok: true,
             message: format!("{} `{id}`", if *enable { "Enabled" } else { "Disabled" }),
@@ -957,10 +979,14 @@ fn test_mcp(config: &Config, id: &str, progress: &SharedProgress) -> Result<Outc
         .cloned()
         .ok_or_else(|| anyhow!("`{id}` is not configured"))?;
     say(progress, format!("testing `{id}`"));
-    Ok(match catalog::check(config, id, &server) {
-        Ok(count) => Outcome {
+    Ok(match catalog::check_tools(config, id, &server) {
+        Ok(tools) => Outcome {
             ok: true,
-            message: format!("`{id}` connected with {count} tool(s)"),
+            message: format!(
+                "`{id}` connected with {} tool(s): {}",
+                tools.len(),
+                tools.join(", ")
+            ),
             changes: Vec::new(),
         },
         Err(CheckFailure::SignIn(why)) => Outcome {

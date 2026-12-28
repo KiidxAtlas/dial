@@ -15,9 +15,18 @@ use crate::security::command;
 const TITLE: &str = "Security";
 
 /// Runs reviewer tasks through the active agent runtime and observes `/security` cancellation.
-struct AgentReviewer<'a, 'b> {
+pub(crate) struct AgentReviewer<'a, 'b> {
     interrupt: Arc<AtomicBool>,
     agent: &'a mut Agent<'b>,
+}
+
+impl<'a, 'b> AgentReviewer<'a, 'b> {
+    pub(crate) fn new(agent: &'a mut Agent<'b>) -> Self {
+        Self {
+            interrupt: agent.interrupt_flag(),
+            agent,
+        }
+    }
 }
 
 impl Reviewer for AgentReviewer<'_, '_> {
@@ -36,10 +45,7 @@ pub(in crate::app::commands) fn run(
     agent: &mut Agent<'_>,
     args: &str,
 ) -> Result<Step> {
-    let mut reviewer = AgentReviewer {
-        interrupt: agent.interrupt_flag(),
-        agent,
-    };
+    let mut reviewer = AgentReviewer::new(agent);
     report(
         shell,
         command::execute(&app.config, args, Some(&mut reviewer)),

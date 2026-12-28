@@ -346,7 +346,10 @@ pub(super) fn opening_message(launcher: &Launcher, command: &str) -> String {
 }
 
 pub(super) fn opened_message(launcher: &Launcher) -> String {
-    format!("Opened the live feed in a {} split.", launcher.name())
+    format!(
+        "Following this session only in a {} split. Press q in the pane to close it without stopping the session.",
+        launcher.name()
+    )
 }
 
 pub(super) fn failed_message(launcher: &Launcher, error: &anyhow::Error, command: &str) -> String {

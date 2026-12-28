@@ -42,3 +42,12 @@ fn worktree_clean_source_defaults_off() {
             .clean_source
     );
 }
+
+#[test]
+fn dirs_text_states_access_and_lifetime() {
+    let text = dirs_text(Path::new("/p"), &["/w".into()], &["/r".into()]);
+    assert_eq!(
+        text,
+        "/p (working directory)\n/w (read and write; saved with this session)\n/r (read-only; until Dial exits)"
+    );
+}

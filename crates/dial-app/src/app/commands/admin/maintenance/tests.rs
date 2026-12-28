@@ -97,3 +97,42 @@ fn the_weights_driver_picker_offers_the_current_model_then_other_chat_models() {
     assert!(spec.items[0].current && !spec.items[1].current);
     assert_eq!((spec.command.as_str(), spec.verb), ("weights", "improve"));
 }
+
+#[test]
+fn hook_lines_name_every_config_source_that_defines_the_hook() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout =
+        crate::config::paths::Layout::with_user_dir(project.path(), home.path().into()).unwrap();
+    let hook =
+        |event: &str, name: &str| format!("[[hooks]]\nevent='{event}'\ncommand=['{name}']\n");
+    let table = |text: String| text.parse::<toml::Table>().unwrap();
+    let global = hook("tool_call", "global") + &hook("stop", "both");
+    let local = hook("stop", "both") + &hook("stop", "project");
+    let launch = table(hook("stop", "launch"));
+    let files = layout.config_files();
+    for (path, text) in files.iter().zip([&global, &local]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::platform::atomic::write_private(path, text.as_bytes()).unwrap();
+    }
+    let mut config =
+        crate::config::Config::from_layers(&layout, &table(global), &table(local), &launch)
+            .unwrap();
+    let [global, local] = files.map(|path| path.display().to_string());
+    let lines = hook_lines(&config, &layout, &launch);
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    // The alias `tool_call` is `pre_tool_use`, which fails closed by default.
+    assert!(lines[0].contains("fails closed"), "{}", lines[0]);
+    for (line, source) in lines.iter().zip([
+        format!("defined in {global}"),
+        format!("defined in more than one place: {global}, {local}"),
+        format!("defined in {local}"),
+        "defined in this launch's options".to_owned(),
+    ]) {
+        assert!(line.ends_with(&source), "{line}\nexpected {source}");
+    }
+    // A hook the files no longer define is not attributed to either of them.
+    config.hooks[0].command = vec!["edited".into()];
+    let lines = hook_lines(&config, &layout, &launch);
+    assert!(lines[0].contains("source unknown"), "{}", lines[0]);
+}

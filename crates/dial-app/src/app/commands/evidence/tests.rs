@@ -17,8 +17,13 @@ fn commands_parse_citations_without_reopening_paths() {
 #[test]
 fn named_checks_use_only_the_recorded_immutable_reference() {
     let reference = format!("artifact://{}", "a".repeat(64));
-    for current in [true, false] {
-        let summary = json!({"checks_current": current, "recorded_checks": [
+    for (current, effects_unknown, freshness) in [
+        (json!(true), false, "covered the final edits"),
+        (json!(false), false, "stale"),
+        (Value::Null, false, "unknown"),
+        (json!(true), true, "unknown"),
+    ] {
+        let summary = json!({"checks_current": current, "effects_unknown": effects_unknown, "recorded_checks": [
             {"name":"cargo test", "status":"passed", "evidence_ref":reference, "reused":true},
             {"name":"lint", "status":"failed", "evidence_ref":"artifact://other"}
         ]});
@@ -30,11 +35,7 @@ fn named_checks_use_only_the_recorded_immutable_reference() {
         assert!(list.contains(&reference));
         assert!(list.contains("reused, not rerun"));
         assert!(list.contains("/evidence check cargo test"));
-        assert!(list.contains(if current {
-            "live freshness unknown"
-        } else {
-            "Not current"
-        }));
+        assert!(list.lines().next().unwrap().contains(freshness), "{list}");
     }
 }
 
@@ -52,9 +53,6 @@ fn absent_and_ambiguous_checks_do_not_fall_back_to_other_output() {
             "{summary}"
         );
     }
-    assert!(check_list(&Value::Null).contains("Exact logs unavailable"));
-    assert!(
-        check_list(&json!({"recorded_checks":[{"name":"test"}]}))
-            .contains("exact retained log unavailable")
-    );
+    assert!(check_list(&Value::Null).contains("No checks were recorded"));
+    assert!(check_list(&json!({"recorded_checks":[{"name":"test"}]})).contains("Log: not saved"));
 }

@@ -11,10 +11,17 @@ fn empty_env(root: &std::path::Path) -> Env {
 fn doctor_diagnostics_only_offer_review_and_never_create_state() {
     let temp = tempfile::tempdir().unwrap();
     let env = empty_env(temp.path());
-    let spec = doctor_choices(&env, &Config::default());
+    let spec = doctor_choices(&Config::default());
     assert_eq!(spec.command, "setup");
     assert_eq!(spec.verb, "choose");
-    assert_eq!(spec.items.len(), deps::RECIPES.len() + 4);
+    let values: Vec<_> = spec.items.iter().map(|item| item.value.as_str()).collect();
+    assert_eq!(values.last(), Some(&"capabilities"));
+    assert!(
+        deps::RECIPES
+            .iter()
+            .all(|recipe| !values.contains(&recipe.id)),
+        "capabilities are listed by /setup alone: {values:?}"
+    );
     assert_eq!(spec.items[0].value, "models");
     assert_eq!(spec.items[1].value, "providers");
     assert_eq!(spec.items[2].value, "verify-model");
@@ -60,8 +67,9 @@ fn choices_only_dispatch_review_and_cover_every_capability() {
     assert_eq!(spec.command, "setup");
     assert_eq!(spec.verb, "choose");
     assert!(spec.remove.is_none());
-    assert_eq!(spec.items.len(), deps::RECIPES.len() + 7);
+    assert_eq!(spec.items.len(), deps::RECIPES.len() + 8);
     for id in [
+        "doctor",
         "local-model",
         "presets",
         "providers",
@@ -107,7 +115,7 @@ fn local_model_checklist_uses_existing_review_and_navigation_without_writes() {
     assert!(
         spec.items[..3]
             .iter()
-            .all(|item| item.detail.starts_with("Needs setup"))
+            .all(|item| item.detail.starts_with("Not set up"))
     );
     assert!(spec.items[4].detail.starts_with("Unknown"));
     assert!(!env.user_dir.exists());
@@ -204,7 +212,13 @@ fn review_rejects_unknown_malformed_and_manual_targets_without_writes() {
         review_plan("hindsight", &env).unwrap_err(),
         run::preview_text("hindsight", &env)
     );
-    assert!(review_plan("embeddings:nomic-embed-text", &env).is_err());
+    // Without a package manager, embeddings can be set up only where Ollama has a pinned download.
+    let downloads_ollama = cfg!(target_os = "macos") || cfg!(all(windows, target_arch = "aarch64"));
+    let review = review_plan("embeddings:nomic-embed-text", &env);
+    assert_eq!(review.is_ok(), downloads_ollama, "{review:?}");
+    if let Ok(preview) = review {
+        assert!(preview.contains("sha256"), "{preview}");
+    }
     assert!(!env.user_dir.exists());
 }
 
@@ -275,7 +289,7 @@ fn memory_choices_list_every_backend_with_status_and_mark_the_current_one() {
         .find(|item| item.value == "memory:local")
         .unwrap();
     assert!(local.detail.contains("Not ready"), "{}", local.detail);
-    assert!(local.detail.contains("/roles (Alt+M)"), "{}", local.detail);
+    assert!(local.detail.contains("/roles"), "{}", local.detail);
     let hindsight = spec
         .items
         .iter()
@@ -349,4 +363,27 @@ fn backend_missing_separates_blocking_and_optional_steps() {
         report.contains("Ready: nothing else to set up."),
         "{report}"
     );
+}
+
+#[test]
+fn an_existing_executable_is_named_by_the_rest_of_the_line() {
+    for (args, want) in [
+        ("vllm use /opt/v/vllm", Some(("vllm", Some("/opt/v/vllm")))),
+        (
+            "llama-cpp  use  /My Apps/llama-server ",
+            Some(("llama-cpp", Some("/My Apps/llama-server"))),
+        ),
+        (
+            "llama-cpp use \"/My Apps/llama-server\"",
+            Some(("llama-cpp", Some("/My Apps/llama-server"))),
+        ),
+        ("vllm use default", Some(("vllm", None))),
+        ("vllm use", None),
+        ("vllm user", None),
+        ("vllm yes", None),
+        ("vllm", None),
+    ] {
+        let want = want.map(|(id, path)| (id, path.map(std::path::PathBuf::from)));
+        assert_eq!(executable_choice(args), want, "{args}");
+    }
 }

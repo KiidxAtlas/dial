@@ -1,5 +1,6 @@
 //! `/shake [elide]`: elide archived tool results from context.
-//! Runs Dial's `Shake` compaction method (archived tool results are replaced by artifact references).
+//! Previews and runs the `Shake` method (archived tool results become artifact references) as
+//! `/compact shake` does.
 
 use crate::agent::Agent;
 use crate::app::{App, Shell, Step};
@@ -16,7 +17,7 @@ pub(super) fn run(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, args: &st
                 require_method: true,
                 ..CompactionOptions::default()
             };
-            shell.run_manual_compaction(app, agent, options)
+            shell.compact_with_review(app, agent, options)
         }
         "images" | "thinking" => bail!(
             "/shake {mode} is not supported: Dial's shake engine only elides archived tool results (use /shake or /shake elide)"

@@ -225,6 +225,7 @@ fn schedule(shell: &mut Shell, app: &App, args: &str) -> Result<()> {
                 entries
                     .iter()
                     .map(|entry| schedule::describe(entry, state.get(&entry.id).copied()))
+                    .chain([scheduler_note(store.running()?).to_owned()])
                     .collect::<Vec<_>>()
                     .join("\n")
             };
@@ -243,7 +244,8 @@ fn schedule(shell: &mut Shell, app: &App, args: &str) -> Result<()> {
             shell.note(
                 TITLE,
                 format!(
-                    "Added {id} ({access}). Runs happen while `dial schedule run` (or /schedule run) is active."
+                    "Added {id} ({access}). {}",
+                    scheduler_note(store.running()?)
                 ),
             );
         }
@@ -265,6 +267,15 @@ fn schedule(shell: &mut Shell, app: &App, args: &str) -> Result<()> {
         _ => shell.note(TITLE, USAGE),
     }
     Ok(())
+}
+
+/// Saved schedules run only while a scheduler process does.
+fn scheduler_note(running: bool) -> &'static str {
+    if running {
+        "A scheduler is running for this project, so due schedules run on their own."
+    } else {
+        "No scheduler is running, so nothing runs on its own. Keep `dial schedule run` open in a terminal, or turn on Routines in Dial Desktop. /schedule run runs what is due once."
+    }
 }
 
 /// The run log of schedule `id`, or the text saying it has none. As in `dial schedule log`, the id
@@ -899,42 +910,107 @@ fn await_relay_ready(child: &mut Child) -> Result<()> {
 }
 
 fn hooks(shell: &mut Shell, app: &App) -> Result<()> {
-    shell.note("Hooks", hooks_text(&app.config));
+    shell.note(
+        "Hooks",
+        hook_lines(&app.config, &app.layout, &app.overlay).join("\n"),
+    );
     Ok(())
 }
 
-pub(in crate::app::commands) fn hooks_text(config: &crate::config::Config) -> String {
-    let hooks = &config.hooks;
-    if hooks.is_empty() {
-        "No lifecycle hooks are configured. Add `[[hooks]]` entries (event, matcher, command) in the user config; see README → Hooks.".to_owned()
-    } else {
-        hooks
-            .iter()
-            .map(|hook| {
-                format!(
-                    "{}{}: {} (timeout {}, {})",
-                    hook.event,
-                    hook.matcher
-                        .as_deref()
-                        .map(|m| format!(" [{m}]"))
-                        .unwrap_or_default(),
-                    hook.command.join(" "),
-                    if hook.timeout_secs == 0 {
-                        "none".to_owned()
-                    } else {
-                        format!("{}s", hook.timeout_secs)
-                    },
-                    match hook.fail_closed {
-                        Some(true) => "fails closed",
-                        Some(false) => "fails open",
-                        None if hook.event == "pre_tool_use" => "fails closed",
-                        None => "fails open",
-                    }
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+/// One line per configured hook, in `config.hooks` order, ending with where it is defined; a
+/// single explanatory line when there are none. `launch` holds this launch's own settings.
+pub(in crate::app::commands) fn hook_lines(
+    config: &crate::config::Config,
+    layout: &crate::config::paths::Layout,
+    launch: &toml::Table,
+) -> Vec<String> {
+    if config.hooks.is_empty() {
+        return vec!["No lifecycle hooks are configured. Add `[[hooks]]` entries (event, matcher, command) in the user config; see README → Hooks.".to_owned()];
     }
+    let sources = HookSources::load(layout, launch);
+    config
+        .hooks
+        .iter()
+        .map(|hook| {
+            crate::ui::text::one_line(&format!(
+                "{}{}: {} (timeout {}, {}) · {}",
+                hook.event,
+                hook.matcher
+                    .as_deref()
+                    .map(|m| format!(" [{m}]"))
+                    .unwrap_or_default(),
+                hook.command.join(" "),
+                if hook.timeout_secs == 0 {
+                    "none".to_owned()
+                } else {
+                    format!("{}s", hook.timeout_secs)
+                },
+                if crate::agent::safety::hooks::fail_closed(hook) {
+                    "fails closed"
+                } else {
+                    "fails open"
+                },
+                sources.describe(hook)
+            ))
+        })
+        .collect()
+}
+
+/// The hooks each configuration layer defines now. Merging drops this, so it is read again.
+struct HookSources {
+    layers: Vec<(String, Vec<crate::config::types::HookConfig>)>,
+    unreadable: Vec<String>,
+}
+
+impl HookSources {
+    fn load(layout: &crate::config::paths::Layout, launch: &toml::Table) -> Self {
+        use crate::config::settings_store::{Scope, load_layer};
+        let [global, project] = layout.config_files();
+        let mut sources = Self {
+            layers: Vec::new(),
+            unreadable: Vec::new(),
+        };
+        for (scope, path) in [(Scope::Global, global), (Scope::Project, project)] {
+            let path = path.display().to_string();
+            match load_layer(layout, scope) {
+                Ok(table) => sources.layers.push((path, defined_hooks(&table))),
+                Err(_) => sources.unreadable.push(path),
+            }
+        }
+        sources
+            .layers
+            .push(("this launch's options".to_owned(), defined_hooks(launch)));
+        sources
+    }
+
+    /// Identical hooks in several layers are merged into one, so every candidate is named.
+    fn describe(&self, hook: &crate::config::types::HookConfig) -> String {
+        let found: Vec<&str> = self
+            .layers
+            .iter()
+            .filter(|(_, hooks)| hooks.contains(hook))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let mut text = match found.as_slice() {
+            [] => "source unknown: no current config file defines it".to_owned(),
+            [one] => format!("defined in {one}"),
+            several => format!("defined in more than one place: {}", several.join(", ")),
+        };
+        if !self.unreadable.is_empty() {
+            text.push_str(&format!(" (could not read {})", self.unreadable.join(", ")));
+        }
+        text
+    }
+}
+
+fn defined_hooks(table: &toml::Table) -> Vec<crate::config::types::HookConfig> {
+    table
+        .get("hooks")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|hook| hook.clone().try_into().ok())
+        .collect()
 }
 
 #[cfg(test)]

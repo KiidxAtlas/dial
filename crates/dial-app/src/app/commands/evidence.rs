@@ -102,27 +102,35 @@ fn parse(args: &str) -> Result<Option<(&'static str, Value)>> {
 pub(in crate::app) fn check_list(summary: &Value) -> String {
     let checks = summary["recorded_checks"].as_array();
     let Some(checks) = checks.filter(|checks| !checks.is_empty()) else {
-        return "No checks recorded. Exact logs unavailable; no check was run by this view.".into();
+        return "No checks were recorded for the last turn. Viewing this list does not run any."
+            .into();
     };
-    let mut lines = vec![if summary["checks_current"] == true {
-        "Current with final edits when recorded; live freshness unknown. This view does not rerun checks.".to_owned()
-    } else {
-        "Not current with final edits, or currentness unknown. This view does not rerun checks."
-            .to_owned()
-    }];
+    // An uncertain tool effect may have changed files after a check that was current.
+    let current = summary["checks_current"]
+        .as_bool()
+        .filter(|_| summary["effects_unknown"] != true);
+    let mut lines = vec![match current {
+        Some(true) => "These results covered the final edits when they were recorded. Files may have changed since; nothing is rerun here.",
+        Some(false) => "These results are stale: they may not cover the final edits. Nothing is rerun here.",
+        None => "Whether these results cover the final edits is unknown. Nothing is rerun here.",
+    }.to_owned()];
     for check in checks {
         let name = check["name"].as_str().unwrap_or("unnamed check");
-        let status = check["status"].as_str().unwrap_or("unverified");
+        let status =
+            dial_core::text::check_status_label(check["status"].as_str().unwrap_or("unknown"));
         let reuse = if check["reused"] == true {
-            " · reused, not rerun"
+            " (reused, not rerun)"
         } else {
             ""
         };
-        let reference = check["evidence_ref"].as_str().filter(|r| !r.is_empty());
-        lines.push(format!(
-            "{name}: {status}{reuse} · {} · /evidence check {name}",
-            reference.unwrap_or("exact retained log unavailable")
-        ));
+        lines.push(format!("\n{name}: {status}{reuse}"));
+        match check["evidence_ref"].as_str().filter(|r| !r.is_empty()) {
+            Some(reference) => {
+                lines.push(format!("  Log: /evidence check {name}"));
+                lines.push(format!("  Citation: {reference}"));
+            }
+            None => lines.push("  Log: not saved".into()),
+        }
     }
     crate::storage::redact::redact_text(&lines.join("\n")).into_owned()
 }
