@@ -298,8 +298,10 @@ export function useResourceDrafts<K extends string>(
 }
 
 export function confirmResourceRemoval(kind: "file" | "link" | "doc" | "action", label: string) {
-  return ask(`Remove “${label}” from this Identity? This cannot be undone.`, {
-    title: `Remove ${kind}?`, okLabel: "Remove", kind: "warning",
+  // A doc exists only here. A file is a copy, and links and actions are entries in a list.
+  const verb = kind === "doc" ? "Delete" : "Remove";
+  return ask(`${verb} “${label}” from this Identity? This cannot be undone.`, {
+    title: `${verb} ${kind}?`, okLabel: verb, kind: "warning",
   });
 }
 

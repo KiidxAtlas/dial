@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Ref } from "vue";
+import Icon from "../../components/Icon.vue";
 import WakePreview from "../../components/WakePreview.vue";
 const props = defineProps<{
   view: Ref<{ stage: string; title: string; preview: string | null } | null>;
@@ -9,7 +10,7 @@ const props = defineProps<{
 
 <template>
   <aside v-if="props.view.value" :data-stage="props.view.value.stage">
-    <button class="open" title="Open conversation" @click="act(true)">
+    <button class="open" title="Open chat" @click="act(true)">
       <span class="wave" aria-hidden="true"><i v-for="n in 5" :key="n" /></span>
       <span class="label" aria-live="polite">
         <strong>{{ props.view.value.stage }}</strong>
@@ -17,29 +18,29 @@ const props = defineProps<{
         <span v-else class="title" dir="auto">{{ props.view.value.title }}</span>
       </span>
     </button>
-    <button class="dismiss" title="Dismiss (Esc)" aria-label="Dismiss voice indicator" @click="act(false)">×</button>
+    <button class="dismiss" title="Dismiss (Esc)" aria-label="Dismiss voice indicator" @click="act(false)"><Icon name="cross" :size="14" /></button>
   </aside>
 </template>
 
 <style scoped>
 aside {
-  --signal: #77e4ca;
+  --signal: var(--voice-listening);
   display: flex; align-items: center; box-sizing: border-box;
-  width: min(100vw, 300px); height: 60px; padding: 4px 10px 4px 4px;
-  border: 1px solid #ffffff30; border-radius: 16px;
-  color: #fafaff; background: #181a22;
-  font: 13px/1.3 "Space Grotesk Variable", sans-serif; user-select: none;
+  width: min(100vw, 300px); height: 60px; padding: var(--space-xs) var(--space-sm-md) var(--space-xs) var(--space-xs);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-xl);
+  color: var(--text); background: var(--surface);
+  font: var(--text-ui)/1.3 var(--font-ui); user-select: none;
 }
-[data-stage="Thinking"] { --signal: #c1afff; }
-[data-stage="Working"] { --signal: #ffca88; }
-[data-stage="Speaking"] { --signal: #92caff; }
-button { background: transparent; border: 0; color: inherit; cursor: pointer; font: inherit; border-radius: 12px; }
-button:hover { background: #ffffff12; }
-.open { display: flex; gap: 14px; align-items: center; flex: 1; min-width: 0; height: 100%; padding: 0 12px; text-align: left; }
+[data-stage="Thinking"] { --signal: var(--voice-thinking); }
+[data-stage="Working"] { --signal: var(--voice-working); }
+[data-stage="Speaking"] { --signal: var(--voice-speaking); }
+button { background: transparent; border: 0; color: inherit; cursor: pointer; font: inherit; border-radius: var(--radius-lg); }
+button:hover { background: var(--hover); }
+.open { display: flex; gap: var(--space-md-lg); align-items: center; flex: 1; min-width: 0; height: 100%; padding: 0 var(--space-md); text-align: left; }
 .label { min-width: 0; }
-.title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #bcc1d3; }
-strong { font-size: 15px; color: var(--signal); }
-.dismiss { width: 32px; height: 32px; font-size: 21px; color: #bcc1d3; }
+.title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-muted); }
+strong { font-size: var(--text-base); color: var(--signal); }
+.dismiss { display: grid; place-items: center; flex: none; width: 32px; height: 32px; color: var(--text-muted); }
 .wave { display: flex; align-items: center; gap: 3px; }
 i { width: 3px; height: 9px; border-radius: 4px; background: var(--signal); animation: pulse .75s ease-in-out infinite alternate; }
 i:nth-child(even) { height: 20px; animation-delay: -.35s; }

@@ -5,7 +5,7 @@ import { draftFor } from '../../drafts';
 import { focusComposer } from '../../ui';
 import type { CollabFinding, CollabMind, OpenSnapshot } from '../../types';
 import CompanionResearchResults from './CompanionResearchResults.vue';
-import { stateLabel, stateTone } from './boardPresentation';
+import { stateText, stateTone } from './boardPresentation';
 
 const props = defineProps<{
   snap: OpenSnapshot;
@@ -40,7 +40,7 @@ function addToDraft(finding: CollabFinding) {
       <button type="button" class="btn btn-quiet companion-push" :disabled="busy"
         :aria-label="mind.held ? 'Resume background research' : 'Pause background research'" @click="autonomy()">{{ mind.held ? 'Resume' : 'Pause' }}</button>
     </div>
-    <p class="companion-hint">Read-only research that runs beside your chat. Pausing holds the queue, not work already running.</p>
+    <p class="companion-hint">Research is read-only. Reports are saved under Finished for this project. Add to draft copies a report without sending it. Pause holds the queue; use Stop research for a running task.</p>
     <form class="companion-toolbar" @submit.prevent="start">
       <input v-model="topic" type="text" placeholder="Topic, or leave empty for a project review" aria-label="Research topic" />
       <button class="btn btn-primary" :disabled="busy">Start research</button>
@@ -52,7 +52,7 @@ function addToDraft(finding: CollabFinding) {
         <li v-for="task in tasks" :key="task.id" class="companion-row">
           <div class="companion-row-head">
             <span :id="`companion-task-${task.id}`" class="companion-title" :title="task.goal">{{ task.goal }}</span>
-            <span class="companion-meta"><span class="companion-chip" :data-tone="stateTone(task.state)">{{ task.state === 'queued' && mind.held ? 'Paused' : stateLabel[task.state] ?? task.state }}</span></span>
+            <span class="companion-meta"><span class="companion-chip" :data-tone="stateTone(task.state)">{{ task.state === 'queued' && mind.held ? 'Paused' : stateText(task.state) }}</span></span>
           </div>
           <div class="companion-actions">
             <button type="button" class="btn btn-quiet" :aria-describedby="`companion-task-${task.id}`" :disabled="busy" @click="manage({ kind: task.state === 'running' ? 'stopResearch' : 'removeQueuedTask', id: task.id })">{{ task.state === 'running' ? 'Stop research' : 'Remove from queue' }}</button>

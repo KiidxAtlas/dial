@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue';
-import { displayModelName } from "../../modelName";
+import { friendlyModelName } from "../../modelName";
 import type { CollabFinding, CompanionChatChange, ModelOption } from '../../types';
 import Icon from "../../components/Icon.vue";
 import ContextMenu from '../../components/ContextMenu.vue';
@@ -114,13 +114,15 @@ const primaryLabel = computed(() => stopping.value ? 'Stopping…' : canStop.val
 // No conversation text in the compact surface. Capture controls remain accessible even
 // when a question temporarily replaces Stop with Send answer in the full composer.
 const liveShare = computed(() => !!remote.value || sharing.value);
+/** The state names the voice island shows too; other voice labels are longer sentences. */
+const voiceState = computed(() => ['Listening', 'Thinking', 'Speaking'].find(state => state === view.value.voice));
 const pillLabel = computed(() => {
   if (liveShare.value) return 'Live';
   if (live.value.approval || live.value.question) return 'Review';
-  if (view.value.voice) return live.value.wakeWord ? 'Wake' : 'Voice';
+  if (view.value.voice) return live.value.wakeWord ? 'Wake' : voiceState.value ?? 'Voice';
   if (stopping.value) return 'Stopping';
   if (live.value.reading) return 'Reading';
-  if (live.value.working) return 'Working';
+  if (live.value.working) return 'Running';
   if (unread.value) return 'New reply';
   if (status.value || (view.value.notice && view.value.notice[0] !== notice.value)) return 'Update';
   if (isResearching.value) return 'Research';
@@ -317,6 +319,10 @@ async function act<T>(run: (generation: number) => Promise<T>): Promise<T | unde
 }
 
 const hasDraft = computed(() => !!(draft.value || images.value.length || researchTopic.value));
+const hideOpenHint = ref(false);
+const openHint = computed(() => hasDraft.value
+  ? 'Open this chat in Dial. Unsent drafts stay in the widget.'
+  : 'Open this same Companion chat in the main Dial window.');
 
 // A generation change clears local inputs. Never carry them into a different owner.
 async function leaveWidget(run: (generation: number) => Promise<void>) {
@@ -648,7 +654,7 @@ function pickModel(option: ModelOption) {
   void act((generation) => transport.chooseModel(generation, option.provider, option.modelId));
 }
 
-const chipModel = computed(() => view.value.model ? displayModelName(view.value.model) : 'Default');
+const chipModel = computed(() => view.value.model ? friendlyModelName(view.value.model) : 'Default');
 
 function drag(event: MouseEvent) {
   const { generation } = view.value;
@@ -669,7 +675,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
 </script>
 
 <template>
-  <main v-if="view.generation !== null" class="widget" :class="{ working: live.working, folded: !view.expanded }" aria-label="Dial Companion" @focusin="focusEditor" @pointerdown.left="focusEditor">
+  <main v-if="view.generation !== null" class="widget" :class="{ working: live.working, folded: !view.expanded }" :data-voice="voiceState" aria-label="Dial Companion" @focusin="focusEditor" @pointerdown.left="focusEditor">
     <template v-if="!view.expanded">
       <button ref="expandButton" class="pill-open" type="button" aria-expanded="false"
         :aria-label="unread ? 'Expand · new reply' : 'Expand'" aria-describedby="pill-state"
@@ -700,9 +706,12 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         <button v-if="text && !live.working" type="button" class="icon-btn" title="Copy reply" aria-label="Copy reply" @click="copyReply">
           <Icon name="copy" :size="13" />
         </button>
-        <button type="button" class="icon-btn" title="Open Companion chat in Dial" aria-label="Open Companion chat in Dial" @click="act((g) => transport.open(g))">
-          <Icon name="external" :size="13" />
-        </button>
+        <div class="open-chat" @mouseenter="hideOpenHint = false" @focusin="hideOpenHint = false" @keydown.esc.stop="hideOpenHint = true">
+          <button type="button" class="icon-btn" aria-label="Open Companion chat in Dial" :aria-description="openHint" @click="act((g) => transport.open(g))">
+            <Icon name="external" :size="13" />
+          </button>
+          <span v-if="!hideOpenHint" aria-hidden="true">{{ openHint }}</span>
+        </div>
         <button type="button" class="icon-btn fold" aria-expanded="true" aria-label="Collapse" title="Minimize to pill" @click="toggleReply">
           <Icon name="chevronDown" :size="16" />
         </button>
@@ -744,8 +753,8 @@ function focusEditor(event: FocusEvent | PointerEvent) {
           <button v-if="canPause" type="button" class="btn btn-secondary" @click="pause">Pause checks</button>
           <button v-if="canCheck" type="button" class="btn btn-secondary" title="Send a fresh screenshot for guidance without tools" @click="checkProgress()">Check progress</button>
         </div>
-        <div v-if="live.speechPreview && live.hearingId && !live.wakeWord" class="voice-transcript">
-          <div class="voice-phrase" role="status"><strong>Hearing…</strong> {{ live.speechPreview }}</div>
+        <div v-if="live.speechPreview && live.hearingId != null && !live.wakeWord" class="voice-transcript">
+          <div class="voice-phrase" role="status"><strong>Draft · sends automatically:</strong> {{ live.speechPreview }}</div>
         </div>
         <div v-else-if="live.transcript" class="voice-transcript">
           <div class="voice-phrase" role="log" aria-label="Voice transcript">
@@ -833,7 +842,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
 
     <div v-if="line || aside || live.working" class="status" role="status" :title="line || aside">
       <span v-if="live.working" class="status-dot" aria-hidden="true" />
-      <span class="status-line">{{ line || aside }}</span>
+      <span class="status-line">{{ line || aside }}<template v-if="line === 'Listening' && voiceState === 'Listening' && !live.wakeWord && !view.pttArmed && !live.speechPreview"> · Speech sends automatically</template></span>
       <button
         v-if="hasResearch"
         type="button"
@@ -918,8 +927,8 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         class="tool-btn mic"
         :aria-pressed="!!view.voice"
         :disabled="view.pttArmed || opening || checking || stopping || startingVoice || (!view.voice && (setup.busy.value || (sharing && liveMode !== 'Collaborate')))"
-        :title="view.voice ? `${view.voice} · Turn microphone off` : 'Turn microphone on'"
-        aria-label="Microphone"
+        :title="view.voice ? `${view.voice} · Turn microphone off` : 'Turn microphone on · Speech sends automatically'"
+        aria-label="Microphone" :aria-description="!view.voice ? 'Speech sends automatically.' : undefined"
         @click="toggleVoice"
       >
         <Icon name="mic" :size="14" />
@@ -1007,8 +1016,8 @@ function focusEditor(event: FocusEvent | PointerEvent) {
 </template>
 
 <style scoped>
-.live-toggle { padding: 3px 7px; border-radius: 12px; background: var(--hover); color: var(--text); font-size: 11px; white-space: nowrap; }
-.live-toggle.sharing { background: #932e39; color: white; }
+.live-toggle { padding: 3px 7px; border-radius: 12px; background: var(--hover); color: var(--text); font-size: var(--text-xs); white-space: nowrap; }
+.live-toggle.sharing { background: var(--danger); color: var(--bg); }
 .live-strip, .live-consent { max-height: 42vh; overflow: auto; flex: none; background: var(--surface); border-radius: var(--radius-md); padding: 8px; font-size: var(--text-sm); }
 .live-strip { max-height: 50vh; text-align: center; color: var(--text-muted); }
 .live-consent { max-height: 65vh; padding-bottom: 0; }
@@ -1103,9 +1112,9 @@ html[data-companion-panel] .widget:not(.folded) {
 .signal i:nth-child(4) { height: 10px; animation-delay: -0.05s; }
 .signal.unread::after, .signal.attention::after {
   content: ''; position: absolute; top: 0; right: -2px; width: 6px; height: 6px;
-  border-radius: 50%; background: #80f2c1; box-shadow: 0 0 0 2px #25252a;
+  border-radius: 50%; background: var(--success); box-shadow: 0 0 0 2px var(--surface);
 }
-.signal.attention::after { background: #ff997a; }
+.signal.attention::after { background: var(--danger); }
 @media (prefers-reduced-motion: no-preference) {
   .working .signal:not(.attention) i { animation-name: breathe; animation-duration: .7s; animation-iteration-count: infinite; animation-direction: alternate; }
   .widget:not(.folded) .card { animation: reveal .18s var(--ease); }
@@ -1152,6 +1161,22 @@ html[data-companion-panel] .widget:not(.folded) {
   align-items: center;
   gap: var(--space-xxs);
 }
+
+.open-chat span {
+  display: none;
+  position: absolute;
+  z-index: 2;
+  right: 12px;
+  max-width: min(26ch, 85%);
+  padding: var(--space-sm);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  cursor: default;
+}
+.open-chat:hover span, .open-chat:has(:focus-visible) span { display: block; }
 
 .icon-btn {
   width: 26px;
@@ -1236,7 +1261,7 @@ html[data-companion-panel] .widget:not(.folded) {
 }
 
 .widget-prose {
-  font-size: 14px;
+  font-size: var(--text-md);
   line-height: 1.58;
   color: var(--text);
   overflow-wrap: anywhere;
@@ -1275,7 +1300,7 @@ html[data-companion-panel] .widget:not(.folded) {
 
 .widget-prose :deep(code) {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--code-inline);
   background: var(--bubble);
   padding: 1px 4px;
@@ -1726,8 +1751,8 @@ textarea::placeholder {
 }
 
 .tool-btn.mic[aria-pressed="true"] {
-  background: #f59a46;
-  color: #251507;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 .model-chip {
@@ -1765,29 +1790,35 @@ textarea::placeholder {
   align-items: center;
   gap: 2px;
   border-radius: 999px;
-  border: 1px solid #ffffff40;
-  background: linear-gradient(155deg, #38383e, #19191e 74%);
-  color: #fff;
-  box-shadow: inset 0 1px 0 #ffffff12;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
 }
 .pill-open {
   flex: 1; min-width: 0; height: 100%; display: flex; gap: 5px; align-items: center;
   padding: 0 0 0 4px; border-radius: 20px; font: 600 12px/1 var(--font-ui); color: inherit;
 }
-.pill-open:hover, .pill-grip:hover { background: #ffffff14; }
-.pill-open .signal { color: #ffca82; }
-.pill-open :deep(svg) { margin-left: auto; color: #cccbd1; flex: none; }
-.pill-open [role=status] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pill-open:hover, .pill-grip:hover { background: var(--hover); }
+.pill-open .signal { color: var(--accent); }
+[data-voice="Listening"] .pill-open .signal { color: var(--voice-listening); }
+[data-voice="Thinking"] .pill-open .signal { color: var(--voice-thinking); }
+[data-voice="Speaking"] .pill-open .signal { color: var(--voice-speaking); }
+.pill-open :deep(svg) { margin-left: auto; color: var(--text-muted); flex: none; }
+.pill-open [role=status] { line-height: 1.4; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pill-grip { display: grid; place-items: center; width: 23px; height: 100%; cursor: grab; border-radius: 0 20px 20px 0; }
 .pill-grip:active { cursor: grabbing; }
-.pill-grip span { width: 10px; height: 15px; background: radial-gradient(circle, #b0afb8 1px, transparent 1.4px) 0 0/5px 5px; }
-.quick-stop { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; color: white; background: #ffffff26; }
-.quick-stop.screen { background: #c12e46; }
-.quick-stop.voice { color: #251507; background: #f59a46; }
+.pill-grip span { width: 10px; height: 15px; background: radial-gradient(circle, var(--text-faint) 1px, transparent 1.4px) 0 0/5px 5px; }
+.quick-stop { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; color: var(--text); background: var(--active); }
+.quick-stop.screen { color: var(--bg); background: var(--danger); }
+.quick-stop.voice { color: var(--on-accent); background: var(--accent); }
 .quick-stop:hover { filter: brightness(1.18); }
-.folded button:focus-visible { outline-color: white; }
 .folded .pill-open:not(:has(svg)) .signal { width: 16px; gap: 1px; }
 .folded .pill-open:not(:has(svg)) { font-size: 11px; gap: 4px; padding-left: 2px; }
+/* The pill is a fixed 124px: the longest state name needs the room of two bars and half the grip. */
+.folded[data-voice] .pill-open .signal { width: 10px; }
+.folded[data-voice] .pill-open .signal i:nth-child(n+4) { display: none; }
+.folded[data-voice] .pill-open { gap: 3px; }
+.folded[data-voice] .pill-grip { width: 14px; }
 .folded:has(.quick-stop:not(.voice)) .signal { display: none; }
 .folded:has(.quick-stop:not(.voice)) .pill-open { justify-content: center; }
 

@@ -20,7 +20,7 @@ function openSettings() {
   <Overlay :open="open" label="Routines" width="640px" max-height="86vh" top teleport class="routines" @close="emit('close')">
     <header class="head">
       <div class="head-text">
-        <h2><Icon name="sun" :size="18" /> Routines</h2>
+        <h2><Icon name="clock" :size="18" /> Routines</h2>
         <p>Schedule recurring tasks for this project.</p>
       </div>
       <button type="button" class="icon-btn" aria-label="Routine settings" title="Routine settings" @click="openSettings"><Icon name="gear" :size="14" /></button>

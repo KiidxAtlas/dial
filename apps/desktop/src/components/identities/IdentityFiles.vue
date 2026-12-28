@@ -118,7 +118,7 @@ async function removeFile(file: IdentityFile) {
     <div class="pane-head">
       <div class="pane-copy">
         <strong>Reference files & PDFs</strong>
-        <span>Copied into this Identity and mounted read-only for the agent across every session and project.</span>
+        <span>Copied into this Identity and mounted read-only for the agent across every chat and project.</span>
       </div>
       <div class="pane-actions">
         <button type="button" class="btn btn-primary" :disabled="addingFiles" @click="attachFiles()">
@@ -200,7 +200,7 @@ async function removeFile(file: IdentityFile) {
 .card-item-sub {
   max-width: 100%;
   text-align: left;
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-style: italic;
   color: var(--text-faint);
 }
@@ -218,8 +218,8 @@ async function removeFile(file: IdentityFile) {
   color: var(--text-muted);
 }
 .kind-badge.pdf {
-  background: #d23b30;
-  color: #fff;
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger);
 }
 .note-input {
   width: 100%;
@@ -229,7 +229,7 @@ async function removeFile(file: IdentityFile) {
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--text-xs);
   outline: none;
 }
 .note-input:focus { border-color: var(--id-accent); }

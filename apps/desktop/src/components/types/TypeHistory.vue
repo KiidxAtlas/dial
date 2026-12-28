@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
+import LoadingRows from "../LoadingRows.vue";
 import { onBeforeUnmount, ref, watch } from "vue";
 import { showToast } from "../../bridge";
 import { ask } from "../../confirmation";
@@ -46,7 +47,7 @@ async function restore(version: Version) {
   busy.value = true;
   try {
     const confirmed = await ask(
-      `Replace the design, items and app state with version ${version.sequence} from ${date(version)}? Your current version will be saved in History. Conversations won’t change.`,
+      `Replace the design, items and app state with version ${version.sequence} from ${date(version)}? Your current version will be saved in History. Chats won’t change.`,
       { title: "Restore this version?", okLabel: "Restore", kind: "warning" }, signal,
     );
     if (!confirmed || signal.aborted || id !== props.id) return;
@@ -75,9 +76,9 @@ async function restore(version: Version) {
         <p>{{ error }}</p>
         <button class="btn btn-secondary" :disabled="busy" @click="open">Reload history</button>
       </div>
-      <p v-else-if="!history" role="status">Loading versions…</p>
+      <LoadingRows v-else-if="!history" label="Loading versions" />
       <p v-else-if="!history.versions.length">No earlier versions yet. Changes to the design, items or app state will appear here.</p>
-      <ol v-if="history?.versions.length">
+      <ol v-else>
         <li v-for="version in history.versions" :key="version.key">
           <div>
             Before {{ labels[version.before] }} · {{ version.count }} {{ version.count === 1 ? 'item' : 'items' }}
@@ -103,7 +104,7 @@ dialog {
   box-shadow: var(--shadow-pop);
 }
 dialog[open] { display: flex; flex-direction: column; gap: var(--space-md); }
-dialog::backdrop { background: #0006; }
+dialog::backdrop { background: var(--scrim); }
 header, li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-sm); }
 h2 { margin: 0; font-size: var(--text-lg); }
 p { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }

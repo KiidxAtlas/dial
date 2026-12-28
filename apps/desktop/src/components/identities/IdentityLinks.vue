@@ -341,7 +341,7 @@ watch(() => props.id, () => (expandedLinkId.value = null));
   flex-direction: column;
   gap: 1px;
 }
-.item-title-col strong { font-size: 13px; font-weight: 500; }
+.item-title-col strong { font-size: var(--text-base); font-weight: 500; }
 .url-link {
   text-align: left;
   font-size: var(--text-xs);
@@ -361,12 +361,12 @@ watch(() => props.id, () => (expandedLinkId.value = null));
   color: var(--text);
 }
 .status-badge.err {
-  background: color-mix(in srgb, #ef4444 15%, transparent);
-  color: #ef4444;
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger);
 }
 .usage-line {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-muted);
   padding-left: 22px;
 }

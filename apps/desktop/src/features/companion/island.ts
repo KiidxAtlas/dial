@@ -1,6 +1,7 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { createApp, ref } from "vue";
-import "@fontsource-variable/space-grotesk/wght.css";
+import "../../styles.css";
+import { appearancePreference, applyAppearanceTo, systemThemeQuery } from "../../appearancePrefs";
 import VoiceIsland from "./VoiceIsland.vue";
 
 type View = {
@@ -10,6 +11,13 @@ type View = {
   preview: string | null;
 };
 
+const darkQuery = systemThemeQuery();
+const applyTheme = () => applyAppearanceTo(document.documentElement, appearancePreference.read(), darkQuery?.matches ?? true);
+applyTheme();
+darkQuery?.addEventListener("change", applyTheme);
+window.addEventListener("storage", event => {
+  if (event.key === null || event.key === appearancePreference.key) applyTheme();
+});
 const native = isTauri() && !(import.meta.env.DEV && new URLSearchParams(location.search).has("preview"));
 const view = ref<View | null>(null);
 function act(open: boolean) {
@@ -25,5 +33,6 @@ if (native) {
   const updates = new Channel<View | null>(next => { view.value = next; });
   void invoke("voice_island_subscribe", { updates });
 } else if (import.meta.env.DEV) {
-  view.value = { generation: 1, stage: "Listening", title: "Dial", preview: new URLSearchParams(location.search).get("preview") };
+  const query = new URLSearchParams(location.search);
+  view.value = { generation: 1, stage: (query.get("stage") as View["stage"]) ?? "Listening", title: "Dial", preview: query.get("preview") };
 }

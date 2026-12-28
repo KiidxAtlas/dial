@@ -14,6 +14,12 @@ const pending = ref(false);
 const error = ref('');
 const template = ref('Growth plan');
 const pasted = ref('');
+const templatePreview = computed(() => {
+  if (template.value !== 'Paste JSON') return { layout: starters[template.value] };
+  if (!pasted.value.trim()) return {};
+  try { return { layout: parseTemplate(pasted.value) }; }
+  catch (failure) { return { error: String(failure) }; }
+});
 const url = ref('');
 const sources = ref<OriginalSummary[]>([]);
 const selected = ref('');
@@ -49,7 +55,8 @@ function open(mode: typeof panel.value) {
 function apply() {
   void attempt(async () => {
     if (panel.value === 'Templates' && blank.value && !props.busy) {
-      const layout = template.value === 'Paste JSON' ? parseTemplate(pasted.value) : starters[template.value];
+      const layout = templatePreview.value.layout;
+      if (!layout) return;
       await typeApi.update(id.value, { ...layout, requireBlank: true });
     } else if (panel.value === 'Refresh' && props.canSend && !props.busy) {
       if (!await sendInType(id.value, refreshRequest(url.value))) throw Error('Refresh not sent. Check the Type chat and try again.');
@@ -99,11 +106,12 @@ function apply() {
             <option>Paste JSON</option>
           </select>
           <textarea v-if="template === 'Paste JSON'" v-model="pasted" required rows="7" placeholder="Paste a shared template" aria-label="Shared template JSON"></textarea>
-          <p v-else>{{ starters[template].fields.map(f => f.label).join(' · ') }}</p>
-          <button class="btn btn-primary" :disabled="pending || busy || !blank">Use template</button>
+          <p v-if="templatePreview.error" role="alert">{{ templatePreview.error }}</p>
+          <p v-if="templatePreview.layout" role="status">{{ templatePreview.layout.layout }} · {{ templatePreview.layout.fields.map(f => f.label).join(' · ') }}</p>
+          <button class="btn btn-primary" :disabled="pending || busy || !blank || !templatePreview.layout">Use template</button>
         </template>
         <template v-else>
-          <p>Ask Dial to read one public page and update matching records in {{ full.def.name }}. The address goes to this Type’s chat. Normal web and write approvals apply. No scheduled access.</p>
+          <p>Send a public HTTPS address to this Type’s model to fetch the page once and update matching records in {{ full.def.name }}. Normal web and write approvals apply. Check the Type chat for changes or failures.</p>
           <label>Public page<input v-model="url" required type="url" placeholder="https://example.org/data" /></label>
           <button class="btn btn-primary" :disabled="pending || busy || !canSend">Request one refresh</button>
         </template>
@@ -119,11 +127,12 @@ function apply() {
 .tools { margin: 0 var(--space-md) var(--space-xs); overflow-x: auto; flex: none; white-space: nowrap; }
 .tools :deep(button) { flex: none; font-size: var(--text-sm); }
 header { justify-content: space-between; margin-bottom: var(--space-md); }
-h2 { font-size: 18px; margin: 0; }
+h2 { font-size: var(--text-lg); margin: 0; }
 dialog { width: min(480px, 92vw); max-height: 82vh; margin: auto; padding: var(--space-lg); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); color: var(--text); font-size: var(--text-base); overflow-wrap: anywhere; }
-dialog::backdrop { background: #0006; }
+dialog::backdrop { background: var(--scrim); }
 p, details { margin: var(--space-md) 0; color: var(--text-muted); line-height: 1.55; }
 summary { cursor: pointer; }
-input, select, textarea, pre { display: block; width: 100%; background: var(--surface); border: 1px solid var(--border-strong); padding: 10px; color: inherit; font: inherit; border-radius: var(--radius-md); margin: var(--space-sm) 0 var(--space-md); }
+select { display: block; width: 100%; margin: var(--space-sm) 0 var(--space-md); }
+input, textarea, pre { display: block; width: 100%; background: var(--surface); border: 1px solid var(--border-strong); padding: 10px; color: inherit; font: inherit; border-radius: var(--radius-md); margin: var(--space-sm) 0 var(--space-md); }
 pre, textarea { max-height: 36vh; white-space: pre-wrap; overflow: auto; user-select: text; font: var(--text-sm)/1.55 var(--font-mono); }
 </style>

@@ -113,7 +113,7 @@ const ask = (text: string) => void sendInType(props.id, text);
 .fresh h2 {
   margin: var(--space-xs) 0 0;
   color: var(--text);
-  font-size: 22px;
+  font-size: var(--text-title);
   font-weight: 600;
 }
 .fresh p {

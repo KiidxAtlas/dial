@@ -44,7 +44,7 @@ const locking = ref(false);
 /** Until preferences load, `agentLocked` is only the client default, so don't state it. */
 const lockUnknown = computed(() => !identities.preferencesLoaded && !identities.preferencesError);
 const lockLabel = computed(() => identities.preferencesError ? 'Retry lock'
-  : lockUnknown.value ? 'Agent lock' : identities.agentLocked ? 'Agents locked' : 'Agents unlocked');
+  : lockUnknown.value ? 'Agent lock' : identities.agentLocked ? 'Only you can edit' : 'Dial can edit');
 
 async function toggleAgentLock() {
   locking.value = true;
@@ -133,7 +133,7 @@ function resourceSummary(item: IdentitySummary): string {
   if (item.linkCount) parts.push(`${item.linkCount} ${item.linkCount === 1 ? "link" : "links"}`);
   if (item.docCount) parts.push(`${item.docCount} ${item.docCount === 1 ? "doc" : "docs"}`);
   const detail = parts.length ? parts.join(" · ") : "No resources yet";
-  const prefix = activeId.value === item.id ? "Active in this session · click to turn off" : "Click to turn on for this session";
+  const prefix = activeId.value === item.id ? "Active in this chat · click to turn off" : "Click to turn on for this chat";
   return `${item.description ? `${item.description}\n` : ""}${detail}\n${prefix}`;
 }
 
@@ -149,8 +149,8 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   const isActive = activeId.value === item.id;
   openMenu(event, [
     isActive
-      ? { label: "Clear from this session", icon: "cross", run: () => void chooseIdentity(null, "default Dial") }
-      : { label: "Use in this session", icon: "check", run: () => void chooseIdentity(item.id, item.name) },
+      ? { label: "Remove from this chat", icon: "cross", run: () => void chooseIdentity(null, "default Dial") }
+      : { label: "Use in this chat", icon: "check", run: () => void chooseIdentity(item.id, item.name) },
     { label: "Edit files, AGENTS.md & links…", icon: "pencil", run: () => void openIdentityEditor(item.id) },
     { label: "Rename", icon: "pencil", run: () => void startNaming(item.id, item.name) },
     {
@@ -187,7 +187,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
         :aria-label="lockLabel"
         :disabled="locking || lockUnknown"
         :title="identities.preferencesError || (lockUnknown ? 'The Identity lock setting has not loaded yet.'
-          : identities.agentLocked ? 'Agents cannot edit or switch Identities. Click to unlock.' : 'Agents can request Identity changes. Click to lock.')"
+          : identities.agentLocked ? 'Dial cannot edit or switch Identities. Click to let it ask.' : 'Dial can ask to edit or switch Identities. Click to stop that.')"
         @click="toggleAgentLock"
       >
         <Icon class="lock-icon" name="shield" :size="12" />
@@ -221,6 +221,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
         <span class="glyph">✦</span>
         <span class="truncate">New Identity…</span>
       </button>
+      <p v-if="!naming && identities.loaded && !identities.listError && !listed.length" class="about">Give Dial a role with its own instructions and files. For example, a Reviewer that knows your style guide.</p>
       <template v-for="item in listed" :key="item.id">
         <div v-if="naming?.id === item.id" class="row naming">
           <span class="glyph" :style="{ color: item.accent || 'var(--accent)' }">{{ item.icon || "✦" }}</span>
@@ -251,7 +252,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
             <span class="glyph">{{ item.icon || "✦" }}</span>
             <span class="truncate name">{{ item.name }}</span>
             <span v-if="item.changedByAgent" class="agent-badge" title="Changed by agent" aria-label="Changed by agent">Agent</span>
-            <span v-if="activeId === item.id" class="active-badge" title="Active in this session">On</span>
+            <span v-if="activeId === item.id" class="active-badge" title="Active in this chat">On</span>
             <span v-else-if="resourceCount(item)" class="count">{{ resourceCount(item) }}</span>
           </button>
           <button
@@ -305,7 +306,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   padding: var(--space-xs) var(--space-xs-sm);
   border-radius: var(--radius-sm);
   color: var(--text-muted);
-  /* The UI face, not the mono label face: "Agents unlocked" has to fit beside the heading. */
+  /* The UI face, not the mono label face: "Only you can edit" has to fit beside the heading. */
   font: var(--text-xs) / 1.4 var(--font-ui);
   white-space: nowrap;
 }
@@ -318,7 +319,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
 }
 .agent-lock[aria-pressed="false"] { color: var(--text); background: var(--hover); }
 .agent-lock:hover { background: var(--hover); color: var(--text); }
-.agent-lock:disabled { opacity: 0.65; }
+.agent-lock:disabled { opacity: var(--disabled); }
 .agent-badge { flex: none; color: var(--text-muted); font-size: var(--text-xs); }
 .add {
   flex: none;
@@ -379,6 +380,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
 }
 .row:hover { color: var(--text); }
 .row-wrap.active .row { color: var(--text); font-weight: 500; }
+.about { margin: 0; padding: var(--space-xs) var(--space-sm-md) var(--space-sm); color: var(--text-faint); font-size: var(--text-sm); line-height: 1.4; }
 .row.hint { color: var(--text-faint); }
 .row.hint:hover { background: var(--hover); color: var(--text-muted); }
 .row.naming { padding: 0 var(--space-sm) 0 var(--space-sm-md); background: var(--hover); }
@@ -388,7 +390,7 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   flex: none;
   width: 16px;
   text-align: center;
-  font-size: 17px;
+  font-size: var(--text-lg);
   line-height: 1;
   color: var(--id-accent, var(--accent));
 }
@@ -432,6 +434,6 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-base);
 }
 </style>

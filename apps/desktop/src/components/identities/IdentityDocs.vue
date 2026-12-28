@@ -174,7 +174,7 @@ watch(() => props.id, () => (expandedDocId.value = null));
           >
             {{ expandedDocId === doc.id ? "Hide" : "Edit" }}
           </button>
-          <button type="button" class="icon-btn danger" title="Remove doc" aria-label="Remove doc" @click="removeDoc(doc)">
+          <button type="button" class="icon-btn danger" title="Delete doc" aria-label="Delete doc" @click="removeDoc(doc)">
             <Icon name="trash" :size="14" />
           </button>
         </div>

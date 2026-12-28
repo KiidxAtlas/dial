@@ -66,13 +66,15 @@ function stopTest() {
 watch(() => props.voice.phase, (phase) => { if (phase !== 'off') stopTest(); });
 onBeforeUnmount(stopTest);
 
+const SAMPLE = 'Hi, this is Dial. If you can hear me, spoken replies are working.';
+
 /** Speech levels span decades, so the meter shows decibels: -60 dB is empty, -10 dB is full. */
 const percent = (level: number | null | undefined) =>
   level ? Math.max(0, Math.min(100, (20 * Math.log10(level) + 60) * 2)) : 0;
 </script>
 
 <template>
-  <SGroup title="Microphone check">
+  <SGroup title="Voice check">
     <SRow :label="status" stacked>
       <div class="health">
         <template v-if="voice.listening">
@@ -98,6 +100,9 @@ const percent = (level: number | null | undefined) =>
           <span>The test shows levels only. Nothing is recorded or sent, and opening settings never starts it.</span>
         </template>
       </div>
+    </SRow>
+    <SRow label="Speaker" description="Hear a short sentence in the voice Dial replies with.">
+      <button type="button" class="btn btn-secondary" @click="engine.readAloud(voice.reading ? null : SAMPLE)">{{ voice.reading ? 'Stop' : 'Play sample' }}</button>
     </SRow>
   </SGroup>
 </template>

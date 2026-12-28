@@ -113,7 +113,7 @@ test('recent sessions group by age once they span more than one', async t => {
   assert.deepEqual(names([external], 'external'), ['Recents:external'], 'explicit search still allows attachment');
   assert.deepEqual(names([row('attach 1234567890abcdef', ''), row('attach -- 1234567890abcdef', ''), row('attach a file', '')]), ['Recents:attach a file']);
   const busy = [...rows, row('run', 'just now', { running: true }), row('ask', '2d ago', { waiting: true, running: true, pinned: true })];
-  assert.deepEqual(names(busy).slice(0, 3), ['Pinned:p,ask', 'Working:run', 'Today:a,b'], 'waiting pins stay pinned without a duplicate status row');
+  assert.deepEqual(names(busy).slice(0, 3), ['Pinned:p,ask', 'Running:run', 'Today:a,b'], 'waiting pins stay pinned without a duplicate status row');
 });
 
 test('a busy session row says what it is doing; the one on screen says what exactly', async t => {
@@ -127,8 +127,8 @@ test('a busy session row says what it is doing; the one on screen says what exac
   assert.equal(sessionStatus({ running: true, waiting: true, selected: true }, { ...snap, question: {} }), 'Has a question for you');
   assert.equal(sessionStatus({ running: true, waiting: true, selected: false }, snap), 'Waiting for you');
   assert.equal(sessionStatus({ running: true, waiting: false, selected: true }, snap), 'Write tests');
-  assert.equal(sessionStatus({ running: true, waiting: false, selected: true }, idle), 'Working');
-  assert.equal(sessionStatus({ running: true, waiting: false, selected: false }, snap), 'Working');
+  assert.equal(sessionStatus({ running: true, waiting: false, selected: true }, idle), 'Running');
+  assert.equal(sessionStatus({ running: true, waiting: false, selected: false }, snap), 'Running');
   // The row's second line leaves plain work to the dot, and keeps everything that needs reading.
   assert.equal(sessionNote({ running: true, waiting: false, selected: true }, snap), '');
   assert.equal(sessionNote({ running: true, waiting: true, selected: true }, snap), 'Approve: git push');
@@ -137,7 +137,7 @@ test('a busy session row says what it is doing; the one on screen says what exac
   for (const [activity, label] of [
     ['needsApproval', 'Needs approval'], ['needsAnswer', 'Has a question for you'],
     ['queued', 'Queued'], ['waitingForBackground', 'Waiting for background work'],
-    ['done', 'Turn completed'], ['failed', 'Turn failed'], ['cancelled', 'Turn cancelled'], ['unknown', 'Status unknown'],
+    ['done', 'Turn done'], ['failed', 'Turn failed'], ['cancelled', 'Turn stopped'], ['unknown', 'Status unknown'],
   ]) {
     assert.equal(sessionStatus({ activity, selected: activity !== 'needsApproval' }, snap), label);
   }
@@ -167,12 +167,12 @@ test('abandoned blanks disappear from history, title search, shortcuts and delet
   assert.equal(sessionGroups(snap, '', true).some(g => g.sessions.includes(sessions[0])), false);
 });
 
-test('opening a working session does not reorder the Working group', async t => {
+test('opening a working session does not reorder the Running group', async t => {
   const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
   t.after(() => vite.close());
   const { sessionGroups } = await vite.ssrLoadModule('/src/sessionActions.ts');
   const row = (id, extra = {}) => ({ id, title: id, meta: 'just now', empty: false, running: true, waiting: false, ...extra });
-  const working = (sessions, filter) => sessionGroups({ sessions, workspace: { root: 'busy' } }, filter).find(g => g.name === 'Working')?.sessions.map(s => s.id);
+  const working = (sessions, filter) => sessionGroups({ sessions, workspace: { root: 'busy' } }, filter).find(g => g.name === 'Running')?.sessions.map(s => s.id);
   assert.deepEqual(working([row('a'), row('b'), row('c')]), ['a', 'b', 'c']);
   // The engine lists the opened session first; the group keeps its order.
   assert.deepEqual(working([row('c', { selected: true }), row('a'), row('b')]), ['a', 'b', 'c']);
@@ -226,7 +226,7 @@ test('sidebar and shortcuts put pins first, then folders, then remaining chats',
     'Alpha:filed',
     'Empty:',
     'Needs you:ask',
-    'Working:work',
+    'Running:work',
     'Recents:recent',
   ]);
   assert.deepEqual(sessionOrder(snap).map(s => s.id), ['pinned', 'filed', 'ask', 'work', 'recent']);
@@ -239,7 +239,7 @@ test('sidebar and shortcuts put pins first, then folders, then remaining chats',
   historyFilter.value = 'Active';
   const page = visibleHistory(snap);
   assert.deepEqual([page.active, page.waiting], [4, 2]);
-  assert.deepEqual(page.visible.map(g => g.name), ['Needs you', 'Working', 'Queued']);
+  assert.deepEqual(page.visible.map(g => g.name), ['Needs you', 'Running', 'Queued']);
   assert.deepEqual(sessionOrder(snap).map(s => s.id), ['ask', 'filed', 'work', 'queued']);
   historyFilter.value = 'Needs you';
   assert.deepEqual(sessionOrder(snap).map(s => s.id), ['ask', 'filed']);

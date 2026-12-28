@@ -219,10 +219,10 @@ function preview(): Transport {
         publish({ voice: wakeLabel, live: { ...idle, wakeWord } });
         return;
       }
-      publish({ voice: 'Microphone listening', live: { ...idle, utteranceImages: true, working: true, activity: 'Microphone listening' } });
+      publish({ voice: 'Listening', live: { ...idle, utteranceImages: true, working: true, activity: 'Listening' } });
       later(500, () => publish({ live: { ...idle, utteranceImages: true, hearingId: 1, working: true, activity: 'Hearing you…' } }));
-      later(1200, () => publish({ voice: 'Processing voice message', live: { ...idle, utteranceImages: true, working: true, activity: 'Thinking…', transcript: 'What did we decide?', acceptedVoiceImages: voiceImageIds.splice(0) } }));
-      later(2800, () => publish({ voice: 'Microphone listening', live: { ...idle, utteranceImages: true, transcript: 'What did we decide?' }, reply: [view.revision + 1, 'Preview reply: let’s keep that plan.'] }));
+      later(1200, () => publish({ voice: 'Thinking', live: { ...idle, utteranceImages: true, working: true, activity: 'Thinking…', transcript: 'What did we decide?', acceptedVoiceImages: voiceImageIds.splice(0) } }));
+      later(2800, () => publish({ voice: 'Listening', live: { ...idle, utteranceImages: true, transcript: 'What did we decide?' }, reply: [view.revision + 1, 'Preview reply: let’s keep that plan.'] }));
     },
     async voiceSetup(_generation, kind, choice) {
       if (choice) voiceReady[kind] = true;

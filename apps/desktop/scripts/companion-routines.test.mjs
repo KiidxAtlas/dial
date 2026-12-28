@@ -17,6 +17,17 @@ test(`${browserName}: folded Companion protects an unsent widget draft before sw
   await button('Collapse').click();
   await widget.getByText('Draft', { exact: true }).waitFor();
   await button('Expand').press('Enter');
+  const open = button('Open Companion chat in Dial');
+  await button('Collapse').press('Shift+Tab');
+  assert.ok(await open.evaluate(el => el === document.activeElement));
+  const hint = widget.locator('.open-chat span');
+  await hint.waitFor();
+  await open.press('Escape');
+  await hint.waitFor({ state: 'hidden' });
+  await open.press('Enter');
+  await widget.getByRole('status').filter({ hasText: /Companion chat in Dial/ }).waitFor();
+  assert.equal(await draft.inputValue(), 'Keep this draft');
+  assert.equal(await prompt.inputValue(), 'Separate main draft');
   await button('New Companion chat').press('Enter');
   const discard = widget.getByRole('dialog', { name: 'Discard widget draft?' });
   await discard.getByRole('button', { name: 'Cancel' }).press('Enter');
@@ -48,6 +59,35 @@ test(`${browserName}: changing projects cancels routine deletion and a failed lo
   await dialog.getByText(/Schedule lookup failed/).waitFor();
   assert.equal(await removal.isVisible(), false);
   assert.equal(await dialog.getByText(/No routines yet|Routines are on|Routines are off/).count(), 0);
+});
+
+test(`${browserName}: an unavailable scheduler probe does not offer to start a second scheduler`, async t => {
+  const page = await preview(t, { state: 'session', ready: '.sidebar .routines-row' });
+  await page.evaluate(() => {
+    const ipc = window.__dialDevInternals;
+    const invoke = ipc.invoke.bind(ipc);
+    let retry = false;
+    ipc.invoke = async (command, args) => {
+      if (command === 'scheduler_status') return { phase: 'stopped' };
+      if (command === 'engine_call' && args.method === 'schedule_status') {
+        if (retry) return { running: true };
+        retry = true;
+        throw new Error('No lease information');
+      }
+      return invoke(command, args);
+    };
+  });
+  await page.locator('.sidebar .routines-row').press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Routines', exact: true });
+  const toggle = dialog.getByRole('switch', { name: 'Run routines' });
+  const retry = dialog.getByRole('button', { name: 'Retry' });
+  await retry.waitFor();
+  assert.equal(await toggle.count(), 0);
+  await dialog.getByRole('button', { name: /^Remove Read my email/ }).waitFor();
+  await retry.press('Enter');
+  await toggle.waitFor();
+  assert.ok(await toggle.isChecked());
+  assert.ok(await toggle.isDisabled());
 });
 
 test(`${browserName}: parking the sidebar preserves a routine draft and invalid time blocks saving`, async t => {

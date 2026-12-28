@@ -1,5 +1,11 @@
 import { computed, ref, watch } from 'vue';
-import type { VoiceView } from './types';
+import type { CompanionChats, VoiceView } from './types';
+
+/** The selected Companion owns wake capture; “Hey Dial” routes to the foreground chat. */
+export function wakeMicrophoneOwner(catalog?: CompanionChats) {
+  const title = catalog?.chats.find(chat => chat.id === catalog.selected)?.title.trim();
+  return title ? `Companion mic: ${title}` : 'Companion mic';
+}
 
 export function waitingForMic(voice: VoiceView) {
   if (voice.micPending === 'recovering') {

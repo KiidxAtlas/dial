@@ -76,7 +76,7 @@
 }
 .card-foot > .card-add { margin-left: auto; }
 .card-add:hover:not(:disabled) { border-color: var(--id-accent); background: color-mix(in srgb, var(--id-accent) 8%, transparent); }
-.card-add:disabled { opacity: 0.5; }
+.card-add:disabled { opacity: var(--disabled); }
 
 .pane {
   flex: 1;
@@ -99,8 +99,8 @@
   flex-direction: column;
   gap: 3px;
 }
-.pane-copy strong { font-size: 13.5px; font-weight: 600; }
-.pane-copy span { font-size: 12px; color: var(--text-faint); }
+.pane-copy strong { font-size: var(--text-ui); font-weight: 600; }
+.pane-copy span { font-size: var(--text-xs); color: var(--text-faint); }
 .pane-actions {
   display: flex;
   align-items: center;
@@ -130,8 +130,8 @@
 }
 .empty-box.muted { cursor: default; }
 .empty-box.muted:hover { border-color: var(--border-strong); background: transparent; }
-.empty-box strong { font-size: 13.5px; color: var(--text); }
-.empty-box span { font-size: 12px; color: var(--text-faint); max-width: 440px; }
+.empty-box strong { font-size: var(--text-ui); color: var(--text); }
+.empty-box span { font-size: var(--text-xs); color: var(--text-faint); max-width: 440px; }
 
 .add-card {
   display: flex;
@@ -174,7 +174,7 @@
 .item-title {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--text-base);
   font-weight: 500;
 }
 .item-meta {
@@ -191,7 +191,7 @@
   border-top: 1px solid var(--border);
 }
 .icon-btn.danger:hover {
-  color: #ef4444;
+  color: var(--danger);
 }
 .card-head {
   display: flex;
@@ -203,7 +203,7 @@
 .card-head > svg { color: color-mix(in srgb, var(--id-accent), var(--ink) var(--glyph-shade)); }
 .card-title {
   font-family: var(--font-label);
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -253,11 +253,12 @@
   padding: 0 var(--space-sm-md);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
-  background: var(--bg);
+  background-color: var(--bg);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   outline: none;
 }
+select.field-input { padding-right: 28px; }
 .field-input:focus { border-color: var(--id-accent); }
 .mini-area {
   width: 100%;
@@ -268,7 +269,7 @@
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.5;
   outline: none;
 }

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { engine, repairDesktopMicrophone } from "../bridge";
+import { engine, repairDesktopMicrophone, snapshot } from "../bridge";
 import type { VoiceView } from "../types";
 import { ui } from '../ui';
-import { useVoiceSignal, useVoiceWaveform, waitingForMic } from '../voiceSignal';
+import { useVoiceSignal, useVoiceWaveform, waitingForMic, wakeMicrophoneOwner } from '../voiceSignal';
 import Icon from "./Icon.vue";
 import WakePreview from "./WakePreview.vue";
 
@@ -23,8 +23,9 @@ const waiting = computed(() => waitingForMic(props.voice));
 const requested = computed(() => open.value || !!waiting.value);
 const canToggle = computed(() => !background.value && props.voice.phase !== 'starting' && !props.voice.pushToTalk);
 const retry = computed(() => canToggle.value && !requested.value && !!props.voice.problem);
-const micAction = computed(() => retry.value ? 'Retry microphone' : requested.value ? 'Turn the microphone off' : 'Turn the microphone on');
+const micAction = computed(() => retry.value ? 'Retry microphone' : requested.value ? 'Mute microphone' : 'Unmute microphone');
 const correcting = computed(() => props.voice.phase === 'thinking' && props.turnRunning && !!props.voice.heard && wake.value !== 'active');
+const sent = computed(() => !wake.value && !background.value && !!props.voice.heard);
 const preview = computed(() => {
   const v = props.voice;
   if (wake.value === 'active') return v.wakePreview;
@@ -43,17 +44,16 @@ const status = computed(() => {
   return quiet.value ? 'Listening · Low input' : 'Listening';
 });
 const hint = computed(() => {
-  if (wake.value === 'active') return 'Dial sends your request when you finish speaking.';
-  if (wake.value === 'standby') return 'Wake word uses your local speech recognizer.';
-  if (background.value) return 'Check capture privacy and Settings → Companion → Wake word.';
+  if (wake.value) return wake.value === 'active' ? 'Sends when you finish speaking.' : '“Hey Dial” sends to the selected chat.';
+  if (background.value) return 'Check capture privacy and Settings → Voice → Wake word.';
   if (!open.value) return '';
-  return props.voice.muted ? 'Dial replies in chat.' : 'Speak naturally. Dial replies out loud.';
+  return props.voice.muted ? 'Speech sends automatically. Dial replies in chat.' : 'Speech sends automatically. Dial replies out loud.';
 });
 const queue = computed(() => props.voice.queued.map(text => `“${text}”`).join(' · '));
 function editHeard() {
   const text = props.voice.heard;
-  if (!text) return;
-  void engine.voiceCancel();
+  if (!text || (!correcting.value && !sent.value)) return;
+  if (correcting.value) void engine.voiceCancel();
   emit('edit', text);
 }
 </script>
@@ -65,15 +65,15 @@ function editHeard() {
         :aria-label="canToggle ? micAction : status" :title="canToggle ? micAction : status"
         @click="engine.voiceTap({ microphone: !requested })">
         <Icon name="mic" :size="18" />
-        <span v-if="retry">Retry</span>
+        <span v-if="canToggle">{{ retry ? 'Retry' : requested ? 'Mute' : 'Unmute' }}</span>
       </button>
       <div class="text">
-        <div role="status" class="status">{{ status }}<span v-if="voice.phase === 'thinking'"> · Working</span><span v-else-if="voice.phase === 'speaking'"> · Speaking</span></div>
-        <button v-if="!background && (source || quiet || waiting || voice.problem)" class="mic-source truncate"
+        <div role="status" class="status">{{ status }}<span v-if="voice.phase === 'thinking'" class="thinking"> · Thinking</span><span v-else-if="voice.phase === 'speaking'" class="speaking"> · Speaking</span></div>
+        <button v-if="!background && (voice.phase === 'speaking' || source || quiet || waiting || voice.problem)" class="mic-source truncate"
           :aria-label="source ? `Input: ${source}. Open voice settings` : 'Open voice settings'"
-          :title="source ? `Input: ${source} · Voice settings` : 'Voice settings'"
+          :title="voice.phase === 'speaking' ? 'Voice settings · Speech program and speed' : source ? `Input: ${source} · Voice settings` : 'Voice settings'"
           @click="ui.settingsTab = 'voice'; ui.settingsOpen = true">
-          <template v-if="source">Input: <bdi>{{ source }}</bdi></template><template v-else>Voice settings</template>
+          <template v-if="source && voice.phase !== 'speaking'">Input: <bdi>{{ source }}</bdi></template><template v-else>Voice settings</template>
         </button>
       </div>
       <div v-if="levels.length" class="meter" aria-hidden="true">
@@ -88,15 +88,20 @@ function editHeard() {
     </div>
     <div v-if="!background && voice.problem" role="alert" class="detail problem">{{ voice.problem }}</div>
     <div v-else-if="quiet" class="detail">If you’re speaking, check your input and microphone permissions.</div>
-    <div v-else-if="!preview && hint && !correcting && (wake || background || !voice.heard)" class="detail">{{ hint }}</div>
+    <div v-else-if="wake" class="detail">
+      <bdi class="wake-owner truncate" :title="wakeMicrophoneOwner(snapshot?.collabChats)">{{ wakeMicrophoneOwner(snapshot?.collabChats) }}</bdi>
+      {{ hint }}
+    </div>
+    <div v-else-if="preview" class="detail">Speech sends automatically.</div>
+    <div v-else-if="hint && !correcting && (background || !voice.heard)" class="detail">{{ hint }}</div>
     <div v-if="preview" class="transcript draft">
       <strong>Draft</strong><WakePreview :text="preview" :title="preview" />
-      <button v-if="!voice.wakeWord && !voice.pushToTalk && !waiting"
+      <button v-if="!wake && !voice.pushToTalk && !waiting"
         type="button" class="btn btn-primary send-now" :disabled="!voice.heldToken"
         :title="voice.heldToken ? undefined : 'This voice engine has not provided a sendable draft'"
         @click="voice.heldToken && engine.voiceTap({ heldToken: voice.heldToken })">Send Now</button>
     </div>
-    <div v-if="correcting || (!preview && !wake && !background && voice.heard)" class="transcript">
+    <div v-if="correcting || (!preview && sent)" class="transcript">
       <strong>{{ correcting ? 'Working on' : 'Last sent' }}</strong>
       <bdi class="truncate" :title="voice.heard ?? undefined">{{ voice.heard }}</bdi>
     </div>
@@ -105,8 +110,10 @@ function editHeard() {
     </div>
     <div v-if="!background" class="actions">
       <button v-if="voice.problem?.includes('Set up voice') && !voice.pushToTalk" class="btn btn-secondary" @click="repairDesktopMicrophone">Set up voice…</button>
+      <button v-if="sent && !preview && !turnRunning && voice.phase !== 'speaking'" class="btn btn-secondary"
+        title="Add the last voice message to your draft without sending" @click="editHeard">Edit in composer</button>
       <template v-if="correcting">
-        <button class="btn btn-secondary" title="Stop this request" @click="engine.voiceCancel()">Cancel request</button>
+        <button class="btn btn-secondary" title="Stop this request" @click="engine.voiceCancel()">Stop request</button>
         <button class="btn btn-secondary" title="Stop this request and append it to your draft" @click="editHeard">Edit</button>
       </template>
     </div>
@@ -140,10 +147,13 @@ function editHeard() {
 .text { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .status { font-weight: 600; font-size: var(--text-base); }
 .detail, .status span, .transcript strong { color: var(--text-muted); }
+.status .thinking { color: var(--voice-thinking); }
+.status .speaking { color: var(--voice-speaking); }
 .detail, .transcript { margin-top: var(--space-sm); overflow-wrap: anywhere; }
 .problem { color: var(--danger); max-height: 5lh; overflow-y: auto; }
 .transcript { border-top: 1px solid var(--border); padding-top: var(--space-sm); font-size: var(--text-base); }
 .transcript strong { flex: none; font-size: var(--text-sm); }
+.wake-owner { display: block; }
 .draft strong { color: var(--accent); }
 .draft .preview { min-width: 0; mask-image: linear-gradient(to right, transparent, black 6px); padding-left: 6px; }
 .send-now { flex: none; margin-left: auto; font-size: var(--text-sm); }
@@ -156,6 +166,8 @@ function editHeard() {
   .line { flex-wrap: wrap; }
   .interrupt { order: 2; width: 100%; }
   .meter { width: 58px; }
+}
+@container (max-width: 240px) {
   .line .end span { display: none; }
   .line .end { padding: 0; width: 36px; }
 }

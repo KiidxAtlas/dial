@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { openExternal, snapshot } from "../../bridge";
+import { appearance, resolvedTheme } from "../../appearance";
 import { ask } from "../../confirmation";
 import { loadAsset, sendInType, typeApi, type Fields, type Full } from "../../savedTypes";
 import { ui } from "../../ui";
@@ -61,6 +62,14 @@ function post(message: object) {
   frame.value?.contentWindow?.postMessage({ dial: 1, ...message }, "*");
 }
 
+/** The app's colours as they are now, which the runtime sets as `--dial-*` on the page. */
+const THEME = ["bg", "surface", "raised", "hover", "border", "border-strong", "text", "text-muted", "accent", "on-accent", "success", "warning", "danger", "font-ui", "font-mono"];
+function theme() {
+  const style = getComputedStyle(frame.value ?? document.documentElement);
+  return { scheme: resolvedTheme(), values: Object.fromEntries(THEME.map((name) => [name, style.getPropertyValue(`--${name}`).trim()])) };
+}
+watch([resolvedTheme, () => appearance.palette], () => { if (ready) post({ kind: "theme", theme: theme() }); }, { flush: "post" });
+
 let dataRevision = 0;
 async function sendData() {
   if (!ready) return;
@@ -70,6 +79,7 @@ async function sendData() {
   const type = { id: def.id, name: def.name, description: def.description, icon: def.icon, accent: def.accent, fields: def.fields };
   const preview = !!props.previewKey;
   const data = JSON.parse(JSON.stringify({ kind: "data", type, items, state, revision, preview, builtIn: preview && !!def.layout }));
+  data.theme = theme();
   data.images = await images();
   if (ready && revision === dataRevision) post(data);
 }
@@ -109,7 +119,7 @@ async function requestAction(op: string, args: Record<string, unknown>, port?: M
       title: action.title, okLabel: action.okLabel, kind: op === 'generate' ? 'info' : 'warning',
     }, signal);
     if (!approved) return false;
-    if (!active()) throw Error('The active conversation changed. Try again.');
+    if (!active()) throw Error('The active chat changed. Try again.');
     if (action.op === 'schedule') return proposeTypeRoutine(hostId, action.text, root);
     if (action.op === 'connect') {
       openInBrowser(action.url);

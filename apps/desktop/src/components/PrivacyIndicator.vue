@@ -6,6 +6,7 @@ import { engineCall } from '../engineTools';
 import { refreshReplay, replayStatus } from '../replay';
 import { readSettings } from '../roles';
 import { focusComposer } from '../ui';
+import { useLiveLease } from '../features/companion/liveLease';
 import type { OpenSnapshot } from '../types';
 import HearingGuidance from './HearingGuidance.vue';
 import Icon from './Icon.vue';
@@ -26,7 +27,18 @@ const wake = computed(() => voice.value.wakeWord && voice.value.listening
   ? voice.value.wakeActive ? 'active' : 'standby' : voice.value.companionWake);
 const controlling = computed(() => props.snap.entries.some(entry => entry.kind === 'tool'
   && entry.state === 'running' && /^(desktop|computer)$/i.test(entry.label)));
-const active = computed(() => replay.value?.recording || voice.value.listening || waitingForMic(voice.value) || wake.value || controlling.value);
+// Observe only: this never acquires the lease, so any Live share, in this window or another, is remote to it.
+const { remote: sharing } = useLiveLease('Chat', () => {});
+/** Everything in use now, in the order the panel lists it. */
+const inUse = computed(() => {
+  const names: string[] = [];
+  if (sharing.value) names.push('screen sharing');
+  if (replay.value?.recording) names.push('screen replay');
+  if (voice.value.listening || waitingForMic(voice.value) || wake.value) names.push('microphone');
+  if (controlling.value) names.push('computer control');
+  return names;
+});
+const active = computed(() => inUse.value.length > 0);
 /** Shown only while something captures, is paused or failed. The composer menu opens it otherwise. */
 const relevant = computed(() => active.value || !!pauseRequested.value || !!problem.value);
 function show() {
@@ -40,7 +52,7 @@ function dismiss() {
 }
 defineExpose({ show });
 const pauseRequested = computed(() => paused.value ?? replay.value?.capture_paused);
-const summary = computed(() => problem.value || (busy.value ? 'Changing capture…' : active.value ? 'Capture or computer use active'
+const summary = computed(() => problem.value || (busy.value ? 'Changing capture…' : active.value ? `In use: ${inUse.value.join(', ')}`
   : pauseRequested.value ? 'Capture pause requested' : 'Capture privacy'));
 function audio(enabled?: boolean, error?: string | null, seconds?: number) {
   if (!replay.value) return 'Unknown';
@@ -119,14 +131,15 @@ async function changePause(next: boolean) {
         </button>
       </header>
       <p v-if="problem" role="alert">{{ problem }}</p>
-      <p>Pause stops Desktop voice, wake standby and replay across projects and clears replay history. Resume restores saved replay and wake settings. Other windows sync separately. Tasks and computer tools continue.</p>
+      <p>Pause stops Live screen sharing, Desktop voice, wake standby and replay across projects and clears replay history. Resume restores saved replay and wake settings. Other windows sync separately. Tasks and computer tools continue.</p>
       <strong>This chat and project</strong>
       <dl>
+        <dt>Screen sharing</dt><dd>{{ sharing ? `Sharing · ${sharing.surface}` : 'Off' }}</dd>
         <dt>Screen replay</dt><dd>{{ !replay ? 'Unknown' : replay.capture_paused ? 'Paused' : replay.error ? 'Unavailable' : replay.recording ? 'Recording' : 'Off' }}</dd>
         <dt>System audio</dt><dd>{{ audio(replay?.audio, replay?.audio_error, replay?.audio_secs) }}</dd>
         <dt>Replay microphone</dt><dd>{{ audio(replay?.microphone, replay?.microphone_error, replay?.microphone_secs) }}</dd>
         <dt>Voice microphone</dt><dd>{{ waitingForMic(voice) ?? (voice.listening || wake ? 'Listening' : voice.phase === 'paused' ? 'Paused' : 'Not listening') }}</dd>
-        <dt>Wake word</dt><dd>{{ wake === 'active' ? 'Awake · local' : wake ? 'Standby · local' : 'Not armed' }}</dd>
+        <dt>Wake word</dt><dd>{{ wake === 'active' ? 'Heard · local' : wake ? 'Standby · local' : 'Not listening' }}</dd>
         <dt>Recognition setting</dt><dd>{{ recognition }}</dd>
         <dt>Computer control</dt><dd>{{ controlling ? 'Running' : computer == null ? 'Unknown' : computer ? 'Enabled' : 'Disabled in settings' }}</dd>
       </dl>

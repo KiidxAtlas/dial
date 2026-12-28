@@ -61,7 +61,7 @@ async function remove(id: number) {
       <h2>Project memory</h2>
       <button type="button" class="btn btn-secondary companion-push" :disabled="busy || editor === 'new'" @click="openEditor()">Add note</button>
     </div>
-    <p class="companion-hint">What Companion remembers about this project. Forget anything wrong or out of date.</p>
+    <p class="companion-hint">Companion saves notes, open leads and recent history for this project across restarts. Forget outdated notes here.</p>
     <div class="companion-toolbar">
       <input v-model="query" type="search" placeholder="Search memory…" aria-label="Search memory" />
       <select v-model="filter" aria-label="Filter note kind">

@@ -64,7 +64,7 @@ function onKey(event: KeyboardEvent) {
 }
 
 async function remove(t: Summary) {
-  const sure = await ask(`“${t.name}” and everything saved in it will be removed. This cannot be undone.`, {
+  const sure = await ask(`“${t.name}” and everything saved in it will be deleted. This cannot be undone.`, {
     title: "Delete type?", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel",
   }).catch(() => false);
   if (!sure) return;
@@ -103,6 +103,7 @@ function menu(event: MouseEvent, t: Summary) {
         <span class="glyph">✦</span>
         <span class="truncate">New type…</span>
       </button>
+      <p v-if="!naming && types.loaded && !types.listError && !types.list.length" class="about">Small apps for things you keep. For example, a Cookbook that saves recipes from your chats.</p>
       <template v-for="t in types.list" :key="t.id">
         <div v-if="naming?.id === t.id" class="row naming">
           <span class="glyph">{{ t.icon }}</span>
@@ -154,7 +155,9 @@ function menu(event: MouseEvent, t: Summary) {
 .add:hover {
   color: var(--text);
 }
+.head .add { margin-left: auto; }
 .add {
+  flex: none;
   display: grid;
   place-items: center;
   width: 24px;
@@ -195,10 +198,12 @@ function menu(event: MouseEvent, t: Summary) {
   color: var(--text);
 }
 .glyph {
-  width: 18px;
   flex: none;
-  font-size: var(--text-md);
+  width: 16px;
   text-align: center;
+  font-size: var(--text-lg);
+  line-height: 1;
+  color: var(--type-accent, var(--accent));
 }
 .name {
   flex: 1;
@@ -208,6 +213,7 @@ function menu(event: MouseEvent, t: Summary) {
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }
+.about { margin: 0; padding: var(--space-xs) var(--space-sm-md) var(--space-sm); color: var(--text-faint); font-size: var(--text-sm); line-height: 1.4; }
 .hint {
   color: var(--text-faint);
   font-size: var(--text-sm);

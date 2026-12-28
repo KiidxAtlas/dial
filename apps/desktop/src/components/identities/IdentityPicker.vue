@@ -118,7 +118,7 @@ watch(open, (isOpen, _, cleanup) => {
       class="pill-btn"
       :class="{ on: !!active }"
       :style="active ? { '--id-accent': active.accent || 'var(--accent)' } : undefined"
-      :title="active ? `Active Identity: ${active.name} — click to switch or edit` : 'Switch agent Identity for this session'"
+      :title="active ? `Active Identity: ${active.name} — click to switch or edit` : 'Switch agent Identity for this chat'"
       :aria-label="`${active ? `Identity: ${active.name}` : 'Identity: Default Dial'}${switchedByAgent ? ' — changed by agent' : ''}`"
       aria-haspopup="menu"
       :aria-expanded="open"
@@ -134,7 +134,7 @@ watch(open, (isOpen, _, cleanup) => {
     <Transition name="pop">
       <div v-if="open" class="popover" role="menu" aria-label="Choose Identity">
         <div class="pop-head">
-          <span>{{ switchedByAgent ? 'Session Identity · Changed by agent' : 'Session Identity' }}</span>
+          <span>{{ switchedByAgent ? 'Chat Identity · Changed by agent' : 'Chat Identity' }}</span>
           <button
             v-if="active"
             type="button"
@@ -253,7 +253,7 @@ watch(open, (isOpen, _, cleanup) => {
 }
 .glyph {
   flex: none;
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1;
   color: color-mix(in srgb, var(--id-accent, var(--accent)), var(--ink) var(--glyph-shade));
 }
@@ -338,7 +338,7 @@ watch(open, (isOpen, _, cleanup) => {
   display: grid;
   place-items: center;
   border-radius: var(--radius-sm);
-  font-size: 13px;
+  font-size: var(--text-base);
   color: var(--id-accent, var(--accent));
   background: color-mix(in srgb, var(--id-accent, var(--accent)) 14%, transparent);
 }
@@ -354,7 +354,7 @@ watch(open, (isOpen, _, cleanup) => {
   gap: 1px;
 }
 .opt-name {
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   font-weight: 500;
   color: var(--text);
 }
@@ -394,7 +394,7 @@ watch(open, (isOpen, _, cleanup) => {
   height: 30px;
   padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
@@ -414,7 +414,7 @@ watch(open, (isOpen, _, cleanup) => {
   border: 1px solid var(--border-strong);
   background: var(--bg);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   outline: none;
 }
 .create-input:focus { border-color: var(--accent); }
@@ -423,10 +423,10 @@ watch(open, (isOpen, _, cleanup) => {
   height: 28px;
   padding: 0 var(--space-sm-md);
   border-radius: var(--radius-sm);
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 500;
   background: var(--accent);
   color: var(--on-accent);
 }
-.create-go:disabled { opacity: 0.45; }
+.create-go:disabled { opacity: var(--disabled); }
 </style>

@@ -55,6 +55,7 @@ const firstLine = (text: string) => text.split('\n').find(line => line.trim()) ?
   <details v-else-if="displayed.length" ref="disclosure" class="research-results" aria-label="Research results">
     <summary>Research results ({{ displayed.length }})</summary>
     <div class="reports">
+      <p class="destination">{{ findings.length > displayed.length ? `Latest ${displayed.length} of ${findings.length}. ` : '' }}Saved in Dial → Companion → Research.</p>
       <details v-for="finding in displayed" :key="finding.id" class="report" :class="{ failed: finding.failed }">
         <summary :title="finding.goal">{{ finding.failed ? 'Could not finish' : 'Finished' }}: {{ finding.goal }}</summary>
         <p>{{ finding.result }}</p>
@@ -87,6 +88,7 @@ summary {
   overflow: auto;
   overscroll-behavior: contain;
 }
+.destination { margin: var(--space-xs) var(--space-sm); color: var(--text-muted); }
 .report { padding: var(--space-xs) var(--space-sm); }
 .report + .report { border-top: 1px solid var(--border); }
 .report.failed > summary { color: var(--danger); }
