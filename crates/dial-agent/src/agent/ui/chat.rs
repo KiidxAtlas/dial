@@ -319,7 +319,7 @@ pub(in crate::agent) fn chat_with_ui_streaming(
             && !interrupt.load(Ordering::SeqCst)
             && backend.recover_stalled_stream()
         {
-            ui.diagnostic("Codex WebSocket made no progress; recovery will use HTTP streaming. Completed tools are not replayed.");
+            ui.diagnostic("The model's WebSocket made no progress; recovery will use HTTP streaming. Completed tools are not replayed.");
         }
         let mut error = match result {
             Ok(reply) => {

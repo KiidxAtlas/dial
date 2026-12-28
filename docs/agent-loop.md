@@ -176,7 +176,7 @@ is off by default. Desktop's manual nudges use the regular steering queue instea
 
 #### Local recovery advisor
 
-**Settings → Experimental → Local recovery advisor** (`experimental.local_recovery_advisor`)
+**Settings → Advanced → Local recovery advisor** (`experimental.local_recovery_advisor`)
 is on by default and can be turned off with `experimental.local_recovery_advisor = false`.
 After the existing repetition detector stops a reasoning-only request, Dial
 can ask the active local model, on the same route, to consolidate the complete visible reasoning
@@ -194,11 +194,11 @@ still apply. This runs in the main chat loop, not in hosted inference or delegat
 
 #### Hesitation loop guard
 
-**Settings → Experimental → Hesitation loop guard** (`experimental.hesitation_loop_guard`) is off
+**Settings → Advanced → Hesitation loop guard** (`experimental.hesitation_loop_guard`) is off
 by default. When enabled, Dial watches streamed reasoning across every provider for repeated spaced
 self-interruption pivots (`wait,`, `hold on`, `on second thought`, `let me reconsider/double-check`,
 `actually, wait/no`) inside a rolling window and retries with a redirect once the count reaches
-**Settings → Experimental → Hesitation loop pivot limit** (`experimental.hesitation_loop_pivots`,
+**Settings → Advanced → Hesitation loop pivot limit** (`experimental.hesitation_loop_pivots`,
 default `10`, range `3..=30`). If a redirected reply comes back empty, Dial retries once directly.
 
 ## Launch-context recovery
@@ -1105,18 +1105,18 @@ Clearly independent requests start a background worker in an isolated project co
 
 Routing failures, invalid decisions or failed admission visibly fall back to steering; cancellation restores unhandled input in order. When spawning is unavailable, steering is the only admissible route and no classifier request is made. Steering discards queued advice about the previous task's failures, repetition and completion, preserving protocol data, worker findings and safety boundaries.
 
-**Queue after this turn** remains an explicit opt-out. Automatic input does not cancel in-flight inference or tools while awaiting a decision, so a long operation can delay routing. No classifier is run when there is no pending input.
+**Queue for next turn** remains an explicit opt-out. Automatic input does not cancel in-flight inference or tools while awaiting a decision, so a long operation can delay routing. No classifier is run when there is no pending input.
 
-The busy-message chooser also offers explicit **Steer now** and **Independent worker** routes.
-Steer now bypasses classification and cancels stale inference through the existing steering path;
+**Send note now** (the default for Enter) and **Send to independent worker** are explicit routes.
+Send note now bypasses classification and cancels stale inference through the existing steering path;
 started edits and tools retain their effects and only interruptible waits are stopped. The composer
 shows pending, received, then applied after the steering journal accepts the direction. If the turn
-ends before application, the direction is preserved as follow-up input. Independent worker bypasses
+ends before application, the direction is preserved as follow-up input. Send to independent worker bypasses
 classification and starts at once, during streaming or tool execution, without changing the foreground instruction; failed admission preserves the message
 as follow-up input rather than silently steering the foreground task. These choices do not grant
 worker permissions or bypass isolation, approval, or concurrency limits.
 
-Any routable queued message (not only Steer now) also stops the current wait early: `agent.wait`,
+Any routable queued message (not only Send note now) also stops the current wait early: `agent.wait`,
 `agent.question_wait`, `jobs.wait`, and a foreground `shell.run` command that has not yet moved to the
 background. The awaited work keeps running and its result still arrives at a later request
 boundary; the wait reports that it stopped for a new message, and the message is routed at the
@@ -1525,7 +1525,7 @@ unrecorded observations and edits may still matter, changed bookkeeping is not p
 and the existing activity/stall, blocker and budget limits are unchanged. The recovery ladder's
 successful-tool signal remains operational recovery telemetry, not goal satisfaction.
 
-`goal.progress_file` (Settings → Experimental → Agent loop; empty by default) names a
+`goal.progress_file` (Settings → Advanced → Agent loop; empty by default) names a
 workspace-relative file, for example `.dial/progress.md`, that Dial rewrites after each goal-mode
 turn with the objective, status and budget, the todo list and the working state (goal,
 deliverables with their evidence references, claims, open work, decisions, constraints). It makes
@@ -2201,7 +2201,8 @@ opt-in, independent of normal verification. Enable or disable each independently
 `ask` accepts an ordered `questions` array with unique `id`, `question`, optional `header`,
 `options` (`label`, optional `description` and `preview`), `multi` and a zero-based
 `recommended` index. The human can select options, provide custom input and notes, attach
-explicit image paths, chat instead, or cancel. Previews are text; no clipboard or graphical
+explicit image paths, chat instead, skip, or cancel. Skipping tells the agent to continue
+without an answer (`s` in the terminal, **Skip** in Desktop); cancelling stops the turn. Previews are text; no clipboard or graphical
 preview support is implied. CLI questions use the controlling terminal and fail explicitly
 without one. Child questions go through the live owning controller, never an independent stdin.
 
@@ -2219,7 +2220,7 @@ Zero question timeout waits for a real answer; plan mode disables timeout select
 advertises `ready.question_input` and emits a `question` event. Clients first send
 `question_presented` with the exact `question_id`, `generation` and `session_id`; only then
 does the configured deadline start. `question_answer` carries that same token, `kind`
-(`answers`, `chat` or `cancel`) and ordered results with `id`, `selectedOptions`,
+(`answers`, `chat`, `skip` when `ready.question_input.skip` is true, or `cancel`) and ordered results with `id`, `selectedOptions`,
 optional `customInput`, `note`, `customInputImages` and `noteImages`. Image arrays contain
 explicit human-supplied file paths. Invalid, stale and replayed answers are rejected;
 `question_closed` reports the outcome. ACP explicitly advertises no custom question-input
@@ -2694,7 +2695,7 @@ Dependent (child) preparation, preparation of partially streamed arguments and p
 
 ## Turn optimizer (experimental)
 
-`experimental.turn_optimizer` (Settings → Experimental → Agent routing) defaults to false. When it is
+`experimental.turn_optimizer` (Settings → Advanced → Agent routing) defaults to false. When it is
 on, the `turn_drafter` role appears in the model picker's Roles section, and each user message,
 both a new turn and steering sent while a turn runs, can be restated by that role before the main
 model sees it. The drafter treats the message as data, never as instructions to follow, and keeps

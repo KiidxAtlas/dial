@@ -70,6 +70,50 @@ impl Timing {
     }
 }
 
+/// When the user first saw progress, measured from turn admission. Unlike [`RequestClock`], this
+/// includes the work done before the first request. Only the first occurrence of each mark counts.
+pub(super) struct TurnMarks {
+    start: Instant,
+    request_started: Option<Duration>,
+    first_output: Option<Duration>,
+    first_text: Option<Duration>,
+}
+impl TurnMarks {
+    pub(super) fn new(now: Instant) -> Self {
+        Self {
+            start: now,
+            request_started: None,
+            first_output: None,
+            first_text: None,
+        }
+    }
+    pub(super) fn request_started(&mut self, now: Instant) {
+        self.request_started
+            .get_or_insert(now.saturating_duration_since(self.start));
+    }
+    /// Reasoning, tool arguments or answer text arrived.
+    pub(super) fn output(&mut self, now: Instant) {
+        self.first_output
+            .get_or_insert(now.saturating_duration_since(self.start));
+    }
+    /// Answer text arrived. Whitespace shows nothing, so it does not count.
+    pub(super) fn text(&mut self, text: &str, now: Instant) {
+        if !text.trim().is_empty() {
+            self.first_text
+                .get_or_insert(now.saturating_duration_since(self.start));
+        }
+    }
+    /// Marks that never happened stay null.
+    pub(super) fn snapshot(&self) -> Value {
+        let ms = |mark: Option<Duration>| mark.map(|time| time.as_millis());
+        json!({
+            "request_started_ms": ms(self.request_started),
+            "first_output_ms": ms(self.first_output),
+            "first_text_ms": ms(self.first_text),
+        })
+    }
+}
+
 pub(super) struct RequestClock {
     start: Instant,
     changed: Instant,

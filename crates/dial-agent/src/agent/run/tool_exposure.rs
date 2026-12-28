@@ -1947,11 +1947,20 @@ impl Agent<'_> {
 
     /// Append to the durable session; training capture happens at the inference boundary.
     pub(in crate::agent) fn push(&mut self, message: Value) -> Result<String> {
-        let id = self.session.append(message)?;
+        let id = self.append_history(message)?;
         if let Some(memory) = &self.memory_runtime {
             memory.resume(memory_authority(&self.session, 0));
         }
         Ok(id)
+    }
+
+    /// The only way a turn adds conversation history. A worker's private session is discarded, so
+    /// its transcript is what resume, `--restore` and the worker viewer read; it is written first.
+    pub(in crate::agent) fn append_history(&mut self, message: Value) -> Result<String> {
+        if let Some(grant) = &self.grant {
+            grant.archive(&message)?;
+        }
+        self.session.append(message)
     }
 }
 /// A capability gap the controller observed during a turn. Each gap maps to one fixed query owned

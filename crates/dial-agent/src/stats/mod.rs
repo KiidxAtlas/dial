@@ -10,7 +10,6 @@
 //!
 //! Raw request/tool rows are rolled up per hour, project and model (or tool) in the same
 //! transaction that records them, so range queries read only the rollups and stay exact.
-use crate::config::stats::StatsConfig;
 
 pub mod local_models;
 pub mod requests;
@@ -326,6 +325,8 @@ pub fn speed_summary(rates: &[f64]) -> DecodeSpeed {
 pub struct ModelUsage {
     pub totals: Totals,
     pub speed: DecodeSpeed,
+    /// When the latest request was recorded, in Unix milliseconds.
+    pub last_used_ms: Option<i64>,
 }
 
 impl ModelUsage {
@@ -534,11 +535,24 @@ impl Db {
         let totals: Vec<(String, Totals)> = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, read_totals(r, 1)?)))?
             .collect::<rusqlite::Result<_>>()?;
+        let mut latest = self
+            .conn
+            .prepare("SELECT model, MAX(ts) FROM requests GROUP BY model")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<BTreeMap<String, i64>>>()?;
         totals
             .into_iter()
             .map(|(model, totals)| {
                 let speed = self.decode_speed(&[model.as_str()])?;
-                Ok((model, ModelUsage { totals, speed }))
+                let last_used_ms = latest.remove(&model);
+                Ok((
+                    model,
+                    ModelUsage {
+                        totals,
+                        speed,
+                        last_used_ms,
+                    },
+                ))
             })
             .collect()
     }
@@ -1442,7 +1456,7 @@ impl ReportRange {
 
 // ---------------------------------------------------------------- text output
 
-fn tokens(n: u64) -> String {
+pub fn tokens(n: u64) -> String {
     match n {
         n if n >= 1_000_000_000 => format!("{:.2}B", n as f64 / 1e9),
         n if n >= 1_000_000 => format!("{:.2}M", n as f64 / 1e6),
@@ -1451,13 +1465,13 @@ fn tokens(n: u64) -> String {
     }
 }
 
-fn percent(value: Option<f64>) -> String {
+pub fn percent(value: Option<f64>) -> String {
     value.map_or("-".into(), |v| format!("{v:.1}%"))
 }
 
 /// Subscription requests are reported as such: they have no per-request cost, which is different
 /// from an API request whose price is unknown.
-fn cost_text(totals: &Totals) -> String {
+pub fn cost_text(totals: &Totals) -> String {
     let billable = totals.requests - totals.errors.min(totals.requests);
     let subscription = totals.subscription_requests;
     let priced = totals.priced_requests;
@@ -1467,6 +1481,12 @@ fn cost_text(totals: &Totals) -> String {
             s if s >= billable => "subscription".into(),
             s => format!("unpriced ({s} subscription)"),
         }
+    } else if subscription * 2 > billable {
+        // Leading with the few priced requests would read as the whole bill.
+        format!(
+            "mostly subscription, ${:.4} for {priced} priced",
+            totals.cost_usd
+        )
     } else if priced + subscription < billable {
         let mut text = format!(
             "${:.4} ({} of {} priced",
@@ -1484,7 +1504,7 @@ fn cost_text(totals: &Totals) -> String {
     }
 }
 
-fn duration_text(ms: u64) -> String {
+pub fn duration_text(ms: u64) -> String {
     let secs = ms / 1000;
     match secs {
         s if s >= 3600 => format!("{}h{:02}m", s / 3600, s % 3600 / 60),
@@ -1652,27 +1672,6 @@ pub fn render_text(report: &Report) -> String {
         out.push_str("\nNo recorded model requests yet; usage is recorded while Dial runs with [stats] enabled = true.\n");
     }
     out
-}
-
-/// `dial stats`: sync transcripts, then print, emit JSON, or serve the dashboard.
-pub fn cli(
-    user_dir: &Path,
-    config: &StatsConfig,
-    json: bool,
-    serve: bool,
-    port: Option<u16>,
-    range: Option<&str>,
-) -> Result<()> {
-    if serve {
-        return server::serve(user_dir.to_path_buf(), port.unwrap_or(config.port));
-    }
-    let report = ReportRange::parse(range.unwrap_or("all"))?.report(user_dir)?;
-    if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else {
-        print!("{}", render_text(&report));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

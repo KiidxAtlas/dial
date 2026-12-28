@@ -177,6 +177,24 @@ pub fn fail_closed(hook: &HookConfig) -> bool {
         .unwrap_or_else(|| canonical(&hook.event) == "pre_tool_use")
 }
 
+/// Longest command shown when a hook fails (bytes).
+const MAX_COMMAND: usize = 160;
+
+/// Why a hook failed, naming its event and command. The configuration file is not known here
+/// because the layers are already merged, so the text points to `/hooks`, which looks it up.
+/// The command is redacted: a fail-closed refusal also reaches the model.
+fn failure_text(event: &str, hook: &HookConfig, how: &str, why: &str) -> String {
+    let command = hook.command.join(" ");
+    let command = crate::storage::redact::redact_text(&command)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "{event} hook `{}` {how}: {why} (/hooks shows where it is configured)",
+        clip_to(command, MAX_COMMAND)
+    )
+}
+
 /// Matchers compile once per distinct pattern; capped to prevent unbounded growth across config edits.
 const MAX_CACHED_MATCHERS: usize = 256;
 static MATCHERS: LazyLock<parking_lot::Mutex<HashMap<String, Option<regex::Regex>>>> =
@@ -729,12 +747,14 @@ pub fn fire_with(
             Err(why) if fail_closed(hook) => {
                 block(
                     &mut outcome,
-                    format!("{event} hook failed and is fail-closed: {why}"),
+                    failure_text(event, hook, "failed and is fail-closed", &why),
                     "hook",
                 );
                 return outcome;
             }
-            Err(why) => outcome.notices.push(format!("{event} hook failed: {why}")),
+            Err(why) => outcome
+                .notices
+                .push(failure_text(event, hook, "failed", &why)),
         }
         if interrupt.load(Ordering::Acquire) {
             break;

@@ -331,7 +331,7 @@ fn confirmed_cancel_and_redefinition_record_their_receipt_with_the_question() {
 
 #[test]
 fn anything_short_of_an_explicit_confirm_leaves_the_whole_state_unchanged() {
-    let cases: [(&str, QuestionOutcome); 8] = [
+    let cases: [(&str, QuestionOutcome); 9] = [
         ("keep existing scope", picked(KEEP)),
         (
             "timed out",
@@ -361,6 +361,7 @@ fn anything_short_of_an_explicit_confirm_leaves_the_whole_state_unchanged() {
             }]),
         ),
         ("chat", QuestionOutcome::Chat),
+        ("skipped", QuestionOutcome::Skipped),
         ("cancelled", QuestionOutcome::Cancelled),
         ("disconnected", QuestionOutcome::Disconnected),
         (

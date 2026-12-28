@@ -668,6 +668,7 @@ impl<'a> Agent<'a> {
             active_identity_context: None,
             identity_read_only_root: None,
             last_vcs_notice: None,
+            vcs_probe: None,
             session_date: String::new(),
             last_route_notice: None,
             image_input_supported: init.image_input_supported,

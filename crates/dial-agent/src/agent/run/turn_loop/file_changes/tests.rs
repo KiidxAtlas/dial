@@ -306,3 +306,31 @@ fn paths_of_other_sessions_are_left_out_with_their_line_counts() {
     );
     assert_eq!(result.incomplete, None);
 }
+
+#[test]
+fn a_settled_baseline_excludes_writes_made_after_it_and_a_failed_scan_is_incomplete() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("kept.txt"), "old").unwrap();
+    let ws = Workspace::new(root.path()).unwrap();
+    let first = Baseline::start(&ws, None).settle();
+    fs::write(root.path().join("kept.txt"), "new").unwrap();
+    fs::write(root.path().join("made.txt"), "made").unwrap();
+    let after = Snapshot::capture(&ws, Some(&first));
+    let result = first.changes(&after, ws.root(), &[], &[], &everything_is_own);
+    assert_eq!(result.paths, ["kept.txt", "made.txt"]);
+    assert_eq!(result.incomplete, None);
+
+    // The next turn starts from what the last one ended with.
+    let next = Baseline::start(&ws, Some(Baseline::Ready(after))).settle();
+    let now = Snapshot::capture(&ws, None);
+    let result = next.changes(&now, ws.root(), &[], &[], &everything_is_own);
+    assert!(result.paths.is_empty(), "{:?}", result.paths);
+
+    let failed = Baseline::Scanning(std::thread::spawn(|| -> Snapshot {
+        std::panic::resume_unwind(Box::new("scan failed"))
+    }))
+    .settle();
+    let result = failed.changes(&now, ws.root(), &[], &[], &everything_is_own);
+    assert!(result.paths.is_empty(), "nothing is invented as created");
+    assert!(result.incomplete.is_some());
+}

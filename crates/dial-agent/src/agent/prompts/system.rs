@@ -98,7 +98,7 @@ pub(crate) const DELIVERY_PREFIX: &str = "
 # Delivery
 - Use the user's requested format; for an exact reply send only that, except for a blocker, failed/unverified check or safety gap.";
 pub(crate) const PROGRESS_UPDATES_RULE: &str = "
-- Report meaningful findings, decisions or delays, not routine calls.";
+- Say what you'll do in one line before the first tool call and at phase changes; else only findings, decisions or delays.";
 pub(crate) const DELIVERY_SUFFIX: &str = "
 - Lead with the answer or change. Edits: 1-2 sentences; fixes: 2-4; more only if needed. Cite evidence (path:line), checks and gaps. If blocked, keep unfinished work and name the missing prerequisite.";
 pub(crate) const BRIEF_DELIVERY: &str = "

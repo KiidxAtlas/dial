@@ -712,6 +712,8 @@ impl Agent<'_> {
         // Plan state is fixed for the duration of this dispatch, not a heartbeat source.
         let mut check_plan = cooperative;
         let mut result_held: Option<Instant> = None;
+        // A request made before these calls started was not about them.
+        ui.take_background_request();
         while outputs.iter().any(Option::is_none) {
             turn_cancel.sync();
             let queued = ui.take_steering();
@@ -734,6 +736,11 @@ impl Agent<'_> {
                 for signal in &signals {
                     signal.request_steering();
                     signal.interrupt_waits();
+                }
+            }
+            if ui.take_background_request() {
+                for signal in &signals {
+                    signal.request_steering();
                 }
             }
             // A passed `--max-time` ends cooperative waits once, as in parallel groups.

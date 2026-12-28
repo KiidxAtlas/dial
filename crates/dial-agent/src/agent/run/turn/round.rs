@@ -317,6 +317,12 @@ impl Agent<'_> {
         ui: &mut dyn Ui,
         round: &mut Round,
     ) -> Result<ControlFlow<crate::agent::run::engine::Tick<TurnReport>>> {
+        // Reads may start beside the turn's opening file scan; anything else waits for it.
+        if !round.reply.tool_calls.iter().all(|call| {
+            crate::agent::safety::approval::parallel_read(&self.ext, &call.name, &call.arguments)
+        }) {
+            self.settle_file_baseline();
+        }
         let mut batch = self.prepare_batch(turn, engine, schemas, ui, round)?;
         let mut outcome = ToolOutcome {
             short_circuited: batch.duplicates.is_some(),

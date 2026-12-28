@@ -770,6 +770,8 @@ fn parallel_tools_inner(
         let mut outstanding = results.len();
         let mut input_signalled = false;
         let mut deadline_signalled = false;
+        // A request made before these calls started was not about them.
+        ui.take_background_request();
         while outstanding > 0 {
             while let Ok((index, tool, paths, unbounded, reply)) = requests.try_recv() {
                 let result = match mutation_controller.as_deref_mut() {
@@ -796,6 +798,9 @@ fn parallel_tools_inner(
                 input_signalled = true;
                 signals.request_steering();
                 signals.interrupt_waits();
+            }
+            if ui.take_background_request() {
+                signals.request_steering();
             }
             if interrupt.load(Ordering::SeqCst) {
                 signals.interrupt_waits();

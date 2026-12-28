@@ -253,7 +253,7 @@ fn route_report_shows_only_the_redacted_hosted_endpoint() {
     );
     let rendered = render(&json!({"enabled":true,"route":value}));
     assert!(
-        rendered.contains("endpoint https://api.example.com/v1"),
+        rendered.contains("Endpoint: https://api.example.com/v1"),
         "{rendered}"
     );
     assert!(!rendered.contains("secret"), "{rendered}");

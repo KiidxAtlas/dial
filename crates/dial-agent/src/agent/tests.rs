@@ -212,6 +212,77 @@ fn ordinary_queued_input_ends_a_shared_wait_without_consuming_the_message() {
     assert_eq!(ui.checks, 1, "the signal is raised once, not every poll");
 }
 
+#[test]
+fn a_background_request_steps_running_work_aside_without_ending_waits_or_adding_a_message() {
+    struct Work;
+    impl crate::tools::integrations::ext::Tool for Work {
+        fn name(&self) -> &str {
+            "work_probe"
+        }
+        fn schema(&self) -> Value {
+            json!({"type":"function","function":{"name":"work_probe","description":"fake","parameters":{"type":"object","properties":{}}}})
+        }
+        fn needs_approval(&self, _: &Value) -> bool {
+            false
+        }
+        fn concurrency(&self, _: &Value) -> crate::tools::integrations::ext::Concurrency {
+            crate::tools::integrations::ext::Concurrency::Shared
+        }
+        fn call(&self, _: &ToolContext, _: &Value) -> ToolOutput {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !crate::tools::exec::signals::steering_requested() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(2));
+            }
+            let moved = crate::tools::exec::signals::steering_requested()
+                && !crate::tools::exec::signals::wait_interrupted();
+            ToolOutput {
+                execution: Default::default(),
+                data: None,
+                text: "stepped aside".into(),
+                is_error: !moved,
+            }
+        }
+    }
+    /// The first poll is the drain before the calls start; the request arrives on the second.
+    struct Background {
+        polls: usize,
+    }
+    impl Ui for Background {
+        fn take_background_request(&mut self) -> bool {
+            self.polls += 1;
+            self.polls == 2
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    let mut registry = Registry::new();
+    registry.register(Arc::new(Work));
+    let call = ToolCall {
+        id: "work".into(),
+        name: "work_probe".into(),
+        arguments: json!({}),
+        malformed_arguments: false,
+    };
+    let mut queued = Vec::new();
+    let mut ui = Background { polls: 0 };
+    let results = parallel_tools(
+        ParallelToolContext {
+            workspace: &workspace,
+            config: &Config::default(),
+            ext: &registry,
+            interrupt: &AtomicBool::new(false),
+            ui: &mut ui,
+            pending_steering: &mut queued,
+            deadline: None,
+        },
+        &[call],
+        None,
+        None,
+    );
+    assert!(!results[0].0.is_error, "{}", results[0].0.text);
+    assert!(queued.is_empty(), "no message is added");
+}
+
 #[cfg(unix)]
 #[test]
 fn parallel_hooks_run_per_call_and_block_before_file_reads() {

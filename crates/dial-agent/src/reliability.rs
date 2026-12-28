@@ -327,58 +327,97 @@ pub fn report(config: &AppConfig, control: &Value) -> Value {
     json!({"enabled":config.reliability.enabled,"measured":measured(config),"route":route(config),"session":control["reliability"],"max_contract_failures":config.reliability.max_contract_failures,"strict_tools":config.active_model_profile().is_some_and(|p|p.capabilities.strict_tools),"scope":"fixture tool contracts and execution; not a full coding benchmark"})
 }
 pub fn render(value: &Value) -> String {
-    let mut out = format!(
-        "Reliability {} · constraints {}\nCapability profile: {}\nRun dial reliability check to measure the selected backend; /reliability shows live turn results.",
-        if value["enabled"] == true {
-            "enabled"
-        } else {
-            "disabled"
-        },
-        if value["strict_tools"] == true {
-            "declared strict tools"
-        } else {
-            "post-generation validation; decoding constraints undeclared"
-        },
-        if value["measured"].is_object() {
-            "current measured profile"
-        } else {
-            "unmeasured or stale"
-        }
-    );
-    if value["measured"].is_object() {
-        out.push_str(&format!(
-            "\nFixture cases: {}/{} · batch passed: {}",
-            value["measured"]["passed"],
-            value["measured"]["total"],
-            if value["measured"]["batch_disabled"] == true {
-                "disabled by profile".to_owned()
+    let yes_no = |v: &Value| match v.as_bool() {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unknown",
+    };
+    let measured = &value["measured"];
+    let mut lines = vec![
+        format!(
+            "Reliability controls: {}",
+            if value["enabled"] == true {
+                "on"
             } else {
-                value["measured"]["batch_passed"].to_string()
+                "off"
+            }
+        ),
+        format!(
+            "Tool-call format: {}",
+            if value["strict_tools"] == true {
+                "strict (the model is declared to support it)"
+            } else {
+                "checked by Dial after each reply"
+            }
+        ),
+    ];
+    if measured.is_object() {
+        lines.push(format!(
+            "Last check: {} of {} cases passed · several calls at once: {}",
+            measured["passed"],
+            measured["total"],
+            if measured["batch_disabled"] == true {
+                "turned off for this model"
+            } else {
+                yes_no(&measured["batch_passed"])
             }
         ));
+    } else {
+        lines.push("Last check: none for this model and these settings".into());
     }
-    if value["route"].is_object() {
-        let route = &value["route"];
-        let fact = |v: &Value| v.as_bool().map_or("unknown".to_owned(), |b| b.to_string());
-        out.push_str(&format!(
-            "\nRoute: {}/{} · endpoint {} · context configured {} tokens, effective {} · sampling {}",
+    let route = &value["route"];
+    if route.is_object() {
+        let window = &route["context_window"];
+        lines.push(format!(
+            "Model: {}/{}",
             route["provider"].as_str().unwrap_or("?"),
             route["model"].as_str().unwrap_or("?"),
-            route["endpoint"].as_str().unwrap_or("none (Dial runtime)"),
-            route["context_window"]["configured"],
-            route["context_window"]["effective"].as_u64().map_or("not probed".to_owned(), |t| format!("{t} tokens")),
-            route["sampling"].as_str().map_or("not local".to_owned(), |s| format!("{s} (policy, not measured)")),
         ));
-        out.push_str(&format!(
-            "\nServer: {} · declared strict tools {} · declared parallel calls {} · server native tools {} · server thinking switch {}\nSelected interface: {}",
-            route["server"]["kind"].as_str().unwrap_or("not asked (hosted or unavailable)"),
-            fact(&route["declared"]["strict_tools"]),
-            fact(&route["declared"]["parallel_tool_calls"]),
-            fact(&route["server"]["native_tools"]),
-            fact(&route["server"]["thinking_switch"]),
-            route["selected_interface"].as_str().map_or("unmeasured (no fixture record for this backend)".to_owned(), |s| format!("{s} · {}", route["selected_interface_source"].as_str().unwrap_or("?"))),
+        if let Some(endpoint) = route["endpoint"].as_str() {
+            lines.push(format!("Endpoint: {endpoint}"));
+        }
+        lines.push(match window["effective"].as_u64() {
+            Some(used) => format!(
+                "Context: {} tokens set · {used} in use",
+                window["configured"]
+            ),
+            None => format!("Context: {} tokens set", window["configured"]),
+        });
+        lines.push(format!(
+            "Declared support: strict tools {} · parallel calls {}",
+            yes_no(&route["declared"]["strict_tools"]),
+            yes_no(&route["declared"]["parallel_tool_calls"]),
         ));
+        // Hosted models have no local server or sampling policy to report.
+        if route["local"] == true {
+            if let Some(sampling) = route["sampling"].as_str() {
+                lines.push(format!("Sampling policy: {sampling}"));
+            }
+            if let Some(kind) = route["server"]["kind"].as_str() {
+                lines.push(format!(
+                    "Local server: {kind} · native tools {} · thinking switch {}",
+                    yes_no(&route["server"]["native_tools"]),
+                    yes_no(&route["server"]["thinking_switch"]),
+                ));
+            }
+        }
+        if let Some(interface) = route["selected_interface"].as_str() {
+            lines.push(format!(
+                "Tool calls per reply: {}",
+                match interface {
+                    "one_call" => "one at a time",
+                    "batch" => "several at once",
+                    other => other,
+                }
+            ));
+        }
     }
+    lines.push(if measured.is_object() {
+        "Check again: `dial dev reliability check`".into()
+    } else {
+        "Measure it: `dial dev reliability check`".into()
+    });
+    let mut out = lines.join("\n");
     let session = &value["session"];
     if session.is_object() {
         if session["call_policy"].is_object() {

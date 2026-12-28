@@ -10,7 +10,7 @@ struct ReleaseOnWait {
 }
 impl Ui for ReleaseOnWait {
     fn notice(&mut self, text: &str) {
-        if text.starts_with("Waiting for running work without model polling:") {
+        if text.starts_with("Waiting for ") {
             self.waits += 1;
             // Also exercise a wake before the controller enters its first kernel wait.
             crate::platform::wake::signal();
@@ -152,7 +152,7 @@ fn parked_wait_delivers_failure_once_before_exit_without_consuming_output() {
     }
     impl Ui for Gate {
         fn notice(&mut self, text: &str) {
-            if text.starts_with("Waiting for running work without model polling:") {
+            if text.starts_with("Waiting for ") {
                 std::fs::write(self.root.join("progress"), "").unwrap();
             }
         }
@@ -543,7 +543,7 @@ fn tool_free_yield_waits_for_an_event_before_the_next_model_request() {
     }
     impl Ui for ProgressThenRelease {
         fn notice(&mut self, text: &str) {
-            if text.starts_with("Waiting for running work without model polling:") {
+            if text.starts_with("Waiting for ") {
                 self.waits += 1;
                 live_tasks::route(
                     &self.team,

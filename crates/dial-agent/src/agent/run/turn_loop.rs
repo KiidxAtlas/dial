@@ -289,10 +289,15 @@ impl<'a> Agent<'a> {
         let turn_clock = Instant::now();
         self.coordination_phase("working", Some(user_text));
         let turn_started = std::time::SystemTime::now();
-        let before_files = {
-            let last_turn = self.file_snapshot.take();
-            file_changes::Snapshot::capture(&self.workspace, last_turn.as_ref())
-        };
+        let last_turn = self.file_snapshot.take();
+        self.file_snapshot = Some(file_changes::Baseline::start(&self.workspace, last_turn));
+        // Hooks are arbitrary commands and may run at any point from admission on.
+        if !self.tool_hooks().is_empty() {
+            self.settle_file_baseline();
+        }
+        if !self.hermetic {
+            self.start_vcs_probe();
+        }
         let background_before = self.background_work_since_last_look();
         self.monitor_turn_admitted(origin);
         let result = self.turn_inner(user_text, &mut observed, reset_interrupt, prepared, origin);
@@ -335,7 +340,20 @@ impl<'a> Agent<'a> {
                     .map(|checkpoints| checkpoints.changed_files(turn))
             })
             .unwrap_or_default();
-        let after_files = file_changes::Snapshot::capture(&self.workspace, Some(&before_files));
+        let before_files = match self.file_snapshot.take() {
+            Some(baseline) => baseline.settle(),
+            None => file_changes::Snapshot::capture(&self.workspace, None),
+        };
+        // With a checkpoint, only this session's files are reported. When it wrote none and ran
+        // nothing unobserved, a closing scan could only find other people's changes, all of
+        // which are left out below, so the turn does not wait for one.
+        let nothing_of_ours = self.checkpoints.is_some()
+            && self.step_checks.turn.is_some()
+            && changed_files.is_empty()
+            && !background_before
+            && !self.step_checks.effects.unobserved_work;
+        let after_files = (!nothing_of_ours)
+            .then(|| file_changes::Snapshot::capture(&self.workspace, Some(&before_files)));
         if let (Some(cp), Some(turn)) = (&self.checkpoints, self.step_checks.turn)
             && let Err(error) = cp.seal_review(turn)
         {
@@ -395,15 +413,16 @@ impl<'a> Agent<'a> {
             _ => Default::default(),
         };
         let file_changes = before_files.changes(
-            &after_files,
+            after_files.as_ref().unwrap_or(&before_files),
             self.workspace.root(),
             &changed_files,
             &versions,
             &not_own,
         );
         drop(versions);
-        drop(before_files);
-        self.file_snapshot = Some(after_files);
+        self.file_snapshot = Some(file_changes::Baseline::Ready(
+            after_files.unwrap_or(before_files),
+        ));
         observed.finish(!result.as_ref().is_ok_and(|turn| !turn.interrupted));
         let result = match (result, self.session.flush_runtime()) {
             (Err(error), Err(journal)) => {
@@ -498,6 +517,13 @@ impl<'a> Agent<'a> {
             .collect();
         let contract_required = self.contract_required_checks(&abs_changed);
         let focused_checks = self.current_focused_checks();
+        let reused_commands: Vec<&str> = state["reliability"]["verification_results"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|check| check["reused"] == true)
+            .filter_map(|check| check["command"].as_str())
+            .collect();
         let changeset = crate::agent::verify::changeset::build_turn_changeset(
             crate::agent::verify::changeset::BuildChangesetInput {
                 checkpoint_turn: self.step_checks.turn,
@@ -510,6 +536,7 @@ impl<'a> Agent<'a> {
                 evidence: &self.step_checks.evidence,
                 revision,
                 shell_checks: &shell_checks,
+                reused_commands: &reused_commands,
                 uncheckpointed_shell_commands: edit["uncheckpointed_shell_commands"]
                     .as_u64()
                     .unwrap_or(0),

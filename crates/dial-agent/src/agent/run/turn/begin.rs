@@ -54,16 +54,18 @@ impl Agent<'_> {
                     crate::agent::window::workspace_state::date_rollover_notice(&today),
                 );
             }
-            if let Some((vcs, dirty)) =
-                crate::agent::window::workspace_state::vcs_orientation(self.workspace.root())
-                && self.last_vcs_notice.as_deref() != Some(vcs.as_str())
-            {
-                ui.notice(&vcs);
-                self.last_vcs_notice = Some(vcs);
-                if let Some(dirty) = dirty {
-                    turn.notices.push_protocol(dirty);
-                }
+        }
+        if !self.hermetic
+            && let Some((vcs, dirty)) = self.turn_vcs_state(step)
+            && self.last_vcs_notice.as_deref() != Some(vcs.as_str())
+        {
+            ui.notice(&vcs);
+            self.last_vcs_notice = Some(vcs);
+            if let Some(dirty) = dirty {
+                turn.notices.push_protocol(dirty);
             }
+        }
+        if step == 0 && !self.hermetic {
             let running_jobs: Vec<(String, String, bool)> = self
                 .ext
                 .get("bg")

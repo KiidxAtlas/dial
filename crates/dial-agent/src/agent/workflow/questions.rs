@@ -83,6 +83,8 @@ pub struct QuestionAnswer {
 pub enum QuestionOutcome {
     Answered(Vec<QuestionAnswer>),
     Chat,
+    /// Declined without an answer; the turn continues, unlike [`Self::Cancelled`].
+    Skipped,
     Cancelled,
     Disconnected,
     Unsupported(String),
@@ -457,6 +459,20 @@ pub fn output(
             is_error: false,
             data: Some(json!({"chatRedirect":true,"questions":request.questions})),
         },
+        QuestionOutcome::Skipped => ToolOutput {
+            execution: Default::default(),
+            text: format!(
+                "User skipped without answering. Continue with your best judgment, state any assumption you make, and do not treat this as approval.\nQuestions asked:\n{}",
+                request
+                    .questions
+                    .iter()
+                    .map(|q| q.question.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+            is_error: false,
+            data: Some(json!({"skipped":true,"questions":request.questions})),
+        },
         outcome => {
             cancel.store(true, Ordering::SeqCst);
             let (reason, outcome) = match outcome {
@@ -580,17 +596,13 @@ impl Submission {
         root: &Path,
     ) -> Result<QuestionOutcome, String> {
         match self.kind.as_str() {
-            "cancel" | "chat" if self.results.is_empty() => {
-                return Ok(if self.kind == "cancel" {
-                    QuestionOutcome::Cancelled
-                } else {
-                    QuestionOutcome::Chat
-                });
-            }
+            "cancel" if self.results.is_empty() => return Ok(QuestionOutcome::Cancelled),
+            "chat" if self.results.is_empty() => return Ok(QuestionOutcome::Chat),
+            "skip" if self.results.is_empty() => return Ok(QuestionOutcome::Skipped),
             "answers" => {}
             _ => {
                 return Err(
-                    "kind must be answers, chat or cancel; chat/cancel cannot contain results"
+                    "kind must be answers, chat, skip or cancel; only answers can contain results"
                         .into(),
                 );
             }
@@ -687,3 +699,6 @@ pub fn project_callbacks(message: &mut Value, mut records: Vec<Value>, text_limi
         message["dial_images"] = json!(images);
     }
 }
+
+#[cfg(test)]
+mod tests;

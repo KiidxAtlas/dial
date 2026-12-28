@@ -323,3 +323,40 @@ fn a_cancelled_iteration_pauses_the_loop_and_reports_it() {
         Some("Loop paused. Send a prompt to resume.")
     );
 }
+
+#[test]
+fn status_shows_the_limit_the_next_step_and_how_to_stop() {
+    let t0 = Instant::now();
+    let mut mode = LoopMode::default();
+    assert!(mode.status(t0).starts_with("Loop is off."));
+
+    mode.enable(&parsed("3 go"), t0);
+    mode.turn_started("go");
+    let status = mode.status(t0);
+    assert!(
+        status.starts_with("Loop on; repeats after this turn · 2 of 3 iterations remaining"),
+        "{status}"
+    );
+    assert!(
+        status.ends_with("Esc pauses, /loop stop ends it"),
+        "{status}"
+    );
+    mode.pause();
+    assert!(
+        mode.status(t0)
+            .starts_with("Loop paused; your next prompt resumes it")
+    );
+
+    mode.enable(&parsed("10m"), t0);
+    let status = mode.status(t0 + Duration::from_millis(60_250));
+    assert!(
+        status.starts_with("Loop on; your next prompt will repeat · "),
+        "{status}"
+    );
+    assert!(
+        status.contains(" of 10m left") || status.contains(" of 10 minutes left"),
+        "{status}"
+    );
+    mode.enable(&parsed("--until 'true' go"), t0);
+    assert!(mode.status(t0).contains("no limit · "));
+}

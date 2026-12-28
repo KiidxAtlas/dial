@@ -274,6 +274,14 @@ impl<'a> Agent<'a> {
         backend.warm_local_server(interrupt)
     }
 
+    /// Open the next hosted request's connection in the background; see
+    /// [`crate::llm::provider::Backend::warm_connection`].
+    pub fn warm_connection(&self) {
+        if let Some(backend) = &self.backend {
+            backend.warm_connection();
+        }
+    }
+
     /// Unload any Dial-managed local server that has been idle for at least `max_idle` (skipping
     /// while child jobs are running). Returns `true` when at least one server was released.
     pub fn release_idle_local_models(&mut self, max_idle: std::time::Duration) -> bool {

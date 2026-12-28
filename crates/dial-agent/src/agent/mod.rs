@@ -23,6 +23,7 @@ pub use outcome::completion::TurnOutcome;
 pub mod modes;
 #[cfg(test)]
 mod verification_state_tests;
+pub use verify::verification::test_targets::suggested_checks;
 pub use verify::verification::{plan_with_runner, related_tests_with_runner};
 pub use workers::live_tasks::{LiveTaskControl, WorkerActivity, WorkerActivityKind};
 
@@ -658,6 +659,8 @@ pub struct Agent<'a> {
     identity_read_only_root: Option<PathBuf>,
     /// Last workspace VCS snapshot announced to the model, so unchanged state is not repeated.
     last_vcs_notice: Option<String>,
+    /// The turn's version-control probe while it runs beside admission.
+    vcs_probe: Option<std::thread::JoinHandle<window::workspace_state::VcsState>>,
     /// Local date string embedded in the cached system prompt; checked at turn start for midnight rollover.
     session_date: String,
     /// Last active route/runtime-limits snapshot announced to the model; reset on compaction.
@@ -665,9 +668,9 @@ pub struct Agent<'a> {
     /// Cached capability of the active backend while `self.backend` is borrowed by the turn loop.
     image_input_supported: bool,
     request_prefix: window::request_prefix::Tracker,
-    /// The workspace files as the last turn left them. The next turn's scan reads only the
-    /// files that changed since.
-    file_snapshot: Option<run::turn_loop::file_changes::Snapshot>,
+    /// The workspace files as the last turn left them; during a turn, as it found them. The next
+    /// scan reads only the files that changed since.
+    file_snapshot: Option<run::turn_loop::file_changes::Baseline>,
     /// True while this agent owns the session lifecycle: `session_start` has been fired for the
     /// session and `session_end` is due when the agent goes away.
     session_lifecycle: bool,

@@ -40,9 +40,12 @@ read can therefore add a writable session root. Hermetic runs cannot grant acces
 Other modes and sensitive requests require an interactive one-time decision.
 Denial, cancellation or a directory changing during approval leaves the workspace unchanged.
 The tool is discoverable through `tool_search` / `tool_load` when not offered.
-`/add-dir`, `--add-dir`, `/remove-dir`, and `/dirs` remain available.
+`/add-dir`, `--add-dir`, `/remove-dir`, and `/dirs` remain available. `/dirs list` and Desktop's Extra folders
+show the access and lifetime of each directory.
 
 ## Explicit read-only launch access
+
+Desktop `/status` and `/dirs list` distinguish **Read and write · this chat** from **Read only · this run**. Restarting without the launch flag drops the read-only grant.
 
 For unattended runs, pass `--read-only-dir DIR` once per external directory:
 

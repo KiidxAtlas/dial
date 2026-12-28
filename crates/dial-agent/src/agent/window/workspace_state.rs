@@ -391,9 +391,40 @@ pub(in crate::agent) fn configured_checks_line(config: &Config) -> Option<String
     }
 }
 
+/// The UI roster and, separately, the notice naming dirty roots the model must preserve.
+pub(in crate::agent) type VcsState = Option<(String, Option<String>)>;
+
+impl crate::agent::Agent<'_> {
+    /// Start reading version-control state at the start of a turn, beside its admission work.
+    pub(in crate::agent) fn start_vcs_probe(&mut self) {
+        let root = self.workspace.root().to_path_buf();
+        self.vcs_probe = std::thread::Builder::new()
+            .name("dial-vcs-probe".into())
+            .spawn(move || vcs_orientation(&root))
+            .ok();
+    }
+
+    /// This turn's version-control state, returned once. The first request of a session waits for
+    /// it. Later turns do not: the model already knows the earlier state, so a slow repository's
+    /// update joins the next request of the turn instead.
+    pub(in crate::agent) fn turn_vcs_state(&mut self, step: u32) -> VcsState {
+        match self.vcs_probe.take() {
+            Some(probe) if probe.is_finished() || (step == 0 && self.last_vcs_notice.is_none()) => {
+                probe.join().ok().flatten()
+            }
+            Some(probe) => {
+                self.vcs_probe = Some(probe);
+                None
+            }
+            None if step == 0 => vcs_orientation(self.workspace.root()),
+            None => None,
+        }
+    }
+}
+
 /// Fast, hook-free, time-bounded VCS orientation for a single repo or immediate child repos.
 /// Returns the UI roster and, separately, dirty roots the model must preserve.
-pub(in crate::agent) fn vcs_orientation(root: &Path) -> Option<(String, Option<String>)> {
+pub(in crate::agent) fn vcs_orientation(root: &Path) -> VcsState {
     const MAX_REPOS: usize = 8;
     const TOTAL_BUDGET: Duration = Duration::from_millis(350);
     let started = Instant::now();
@@ -454,7 +485,47 @@ pub(in crate::agent) fn vcs_orientation(root: &Path) -> Option<(String, Option<S
             ),
         )
     });
-    Some((format!("Workspace VCS: {}", json!(entries)), dirty_notice))
+    let roster: Vec<_> = entries.iter().map(describe_repo).collect();
+    // Clients fold this routine notice by its prefix.
+    Some((
+        format!("Workspace VCS: {}", roster.join("; ")),
+        dirty_notice,
+    ))
+}
+
+/// One repository in words, such as `api: main, 2 changed, 1 untracked`.
+fn describe_repo(entry: &serde_json::Value) -> String {
+    let mut parts: Vec<String> = ["branch", "working_copy"]
+        .iter()
+        .filter_map(|key| entry[*key].as_str())
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let mut known = false;
+    let mut clean = true;
+    for (key, word) in [
+        ("tracked_dirty", "changed"),
+        ("changed_files", "changed"),
+        ("untracked", "untracked"),
+    ] {
+        if let Some(count) = entry[key].as_u64() {
+            known = true;
+            if count > 0 {
+                clean = false;
+                parts.push(format!("{count} {word}"));
+            }
+        }
+    }
+    if !known {
+        parts.push("status unavailable".into());
+    } else if clean {
+        parts.push("no changes".into());
+    }
+    let summary = parts.join(", ");
+    match entry["repo"].as_str() {
+        Some(repo) if repo != "." => format!("{repo}: {summary}"),
+        _ => summary,
+    }
 }
 
 fn discover_vcs_roots(root: &Path, limit: usize) -> Vec<(String, PathBuf, bool)> {

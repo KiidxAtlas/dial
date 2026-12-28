@@ -178,6 +178,14 @@ fn failures_and_timeouts_never_block() {
     );
     assert!(matches!(verdict, Verdict::Continue { .. }));
     assert_eq!(notices.len(), 3, "{notices:?}");
+    for (notice, hook) in notices.iter().zip(&hooks) {
+        let command = hook.command.join(" ");
+        assert!(
+            notice.starts_with(&format!("stop hook `{command}` failed: "))
+                && notice.contains("/hooks"),
+            "{notice}"
+        );
+    }
 }
 
 #[test]
@@ -259,6 +267,10 @@ fn crashing_fail_closed_pre_tool_hook_blocks_the_call() {
         );
         let reason = result.expect_err("a crashing policy hook must block");
         assert!(reason.contains("fail-closed"), "{reason}");
+        assert!(
+            reason.contains("pre_tool_use hook `") && reason.contains("/hooks"),
+            "{reason}"
+        );
     }
     // Explicitly fail-open hooks only add a notice.
     let mut open = hook("pre_tool_use", None, "exit 1");
