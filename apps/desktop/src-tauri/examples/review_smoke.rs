@@ -27,6 +27,15 @@ const UPDATED: &[u8] = b"updated\n";
 const RELAUNCH: &str = "DIAL_REVIEW_SMOKE_RELAUNCH";
 /// Typed before quitting, restored and sent after the relaunch. Matches `drive.js`.
 const DRAFT: &str = "Unsent draft 日本語, finished later";
+/// Written by the persistent shell before quitting and after the relaunch.
+#[cfg(unix)]
+const SHELL_BEFORE: &str = "shell-before";
+#[cfg(unix)]
+const SHELL_AFTER: &str = "shell-after";
+/// The workspace copy of the file `drive.js` attaches before quitting; its space is replaced.
+const ATTACHED_COPY: &str = "attached_日本語.txt";
+const ATTACHED_TEXT: &str = "attached bytes survive\n";
+const PLAN: &str = "Replace the notes with one updated line.";
 /// Longest acceptable time from starting the app to a usable message box, in milliseconds.
 /// `DIAL_LAUNCH_MS` replaces it, for example on slow shared runners.
 const LAUNCH_BUDGET_MS: u64 = 1_000;
@@ -96,11 +105,82 @@ fn press(window: &tauri::WebviewWindow, key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The first token of a file the persistent shell wrote: its process id.
+#[cfg(unix)]
+fn shell_pid(path: &Path) -> Option<i32> {
+    fs::read_to_string(path)
+        .ok()?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+#[cfg(unix)]
+fn running(pid: i32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Ends the persistent shell when a failed run leaves it behind; it is meant to outlive the app.
+#[cfg(unix)]
+struct OwnedShell(PathBuf);
+#[cfg(unix)]
+impl Drop for OwnedShell {
+    fn drop(&mut self) {
+        if let Some(pid) = shell_pid(&self.0).filter(|pid| running(*pid)) {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .status();
+        }
+    }
+}
+
+/// Poll for up to five seconds; `what` names the condition in the failure.
+#[cfg(unix)]
+fn until(what: &str, mut ready: impl FnMut() -> bool) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        if Instant::now() > deadline {
+            return Err(format!("timed out waiting for {what}"));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// Kill this process's own Engine children, as a crash would.
+#[cfg(unix)]
+fn kill_engines(engine: &Path) -> Result<(), String> {
+    let status = std::process::Command::new("pkill")
+        .args(["-9", "-P", &std::process::id().to_string(), "-f"])
+        .arg(engine)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("no Engine process to kill".into())
+    }
+}
+
 fn main() {
+    // The app starts its persistent shell host from its own executable, which here is this example.
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(dial_desktop::terminal::HOST_FLAG))
+    {
+        std::process::exit(dial_desktop::terminal::run_host());
+    }
     if let Some(root) = std::env::var_os(RELAUNCH) {
         return run(Path::new(&root), true);
     }
     let root = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let _shell = OwnedShell(root.path().join(SHELL_BEFORE));
     run(root.path(), false);
     let relaunched = std::process::Command::new(std::env::current_exe().unwrap())
         .args(std::env::args_os().skip(1))
@@ -108,6 +188,55 @@ fn main() {
         .status()
         .unwrap();
     assert!(relaunched.success(), "relaunch failed: {relaunched}");
+}
+
+/// What each model request of the relaunched process must carry.
+fn check_relaunched_request(number: usize, request: &serde_json::Value, project: &Path) {
+    let messages = request["messages"].as_array().unwrap();
+    let said = |text: &str| {
+        messages
+            .iter()
+            .filter(|m| m["role"] == "user" && m["content"].to_string().contains(text))
+            .count()
+    };
+    match number {
+        // The restored draft with its file: the interrupted turn is never replayed.
+        1 => {
+            let sent = messages
+                .iter()
+                .rev()
+                .filter_map(|m| m["content"].as_str().filter(|_| m["role"] == "user"))
+                .find(|text| !text.starts_with("<dial-notice kind="))
+                .unwrap();
+            assert!(sent.starts_with(DRAFT), "unexpected inference: {sent}");
+            assert!(
+                sent.contains("Attached files"),
+                "missing attachment: {sent}"
+            );
+            let copy = find_file(project, ATTACHED_COPY).expect("the attachment's workspace copy");
+            assert_eq!(fs::read_to_string(copy).unwrap(), ATTACHED_TEXT);
+        }
+        // Refused, then retried by hand: the prompt is recorded once.
+        2 | 3 => assert_eq!(said("Answer despite a refusal"), 1, "request {number}"),
+        // The killed Engine's replacement keeps the chat, and nothing runs until asked.
+        4 => {
+            assert_eq!(said("Plan the edit"), 1);
+            assert_eq!(said("Answer despite a refusal"), 1);
+        }
+        5 => assert_eq!(said(&format!("Approved plan:\\n{PLAN}")), 1),
+        _ => {}
+    }
+}
+
+fn find_file(directory: &Path, name: &str) -> Option<PathBuf> {
+    fs::read_dir(directory).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            find_file(&path, name)
+        } else {
+            path.file_name()?.to_str()?.contains(name).then_some(path)
+        }
+    })
 }
 
 fn run(root: &Path, relaunched: bool) {
@@ -150,6 +279,7 @@ fn run(root: &Path, relaunched: bool) {
         }
         std::env::set_var("DIAL_NO_BROWSER", "1");
         std::env::set_var("NO_PROXY", "127.0.0.1");
+        std::env::set_var("SHELL", "/bin/sh");
     }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let tool_results = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
@@ -164,8 +294,20 @@ fn run(root: &Path, relaunched: bool) {
         ];
         pieces.extend((1..=60).map(|n| format!("streamed line {n}\n")));
         pieces.push("```\n\nStream finished.".into());
-        // Its first request must be the restored draft: the interrupted turn is never replayed.
-        (vec![json!(pieces)], None, DRAFT)
+        (
+            vec![
+                json!(pieces),
+                json!({"refuse":"scripted refusal"}),
+                json!({"role":"assistant","content":"Answered after a retry."}),
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"plan","type":"function","function":{
+                    "name":"exit_plan","arguments":json!({"plan":PLAN}).to_string()
+                }}]}),
+                tool_fixture::write_call("planned", FILE, "updated\n"),
+                json!({"role":"assistant","content":"Plan carried out."}),
+            ],
+            None,
+            None,
+        )
     } else {
         (
             vec![
@@ -178,32 +320,33 @@ fn run(root: &Path, relaunched: bool) {
                 json!({"role":"assistant","content":"Approved turn finished."}),
             ],
             Some((stalled, released)),
-            "Deny the fixture edit",
+            Some("Deny the fixture edit"),
         )
     };
+    let attachments = project.clone();
+    let mut requests = 0;
     let provider = thread::spawn(move || {
-        provider::scripted_provider(
-            listener,
-            replies,
-            stall,
-            Some(first_prompt),
-            move |request| {
-                if let Some(messages) = request["messages"].as_array() {
-                    let mut results = observed_results.lock().unwrap();
-                    for message in messages {
-                        if message["role"] == "tool"
-                            && let Some(id @ ("read-notes" | "allowed")) =
-                                message["tool_call_id"].as_str()
-                            && let Some(text) = message["content"].as_str()
-                        {
-                            results
-                                .insert(id.to_owned(), text.chars().take(800).collect::<String>());
-                        }
+        provider::scripted_provider(listener, replies, stall, first_prompt, move |request| {
+            requests += 1;
+            if relaunched {
+                check_relaunched_request(requests, request, &attachments);
+            }
+            if let Some(messages) = request["messages"].as_array() {
+                let mut results = observed_results.lock().unwrap();
+                for message in messages {
+                    if message["role"] == "tool"
+                        && let Some(id @ ("read-notes" | "allowed")) =
+                            message["tool_call_id"].as_str()
+                        && let Some(text) = message["content"].as_str()
+                    {
+                        results.insert(id.to_owned(), text.chars().take(800).collect::<String>());
                     }
                 }
-            },
-        )
+            }
+        })
     });
+    #[cfg(unix)]
+    let (engine_path, fixture) = (engine.clone(), root.to_owned());
     let source = Source::Engine {
         program: engine,
         origin: EngineOrigin::Flag,
@@ -229,14 +372,21 @@ fn run(root: &Path, relaunched: bool) {
         std::process::exit(1);
     });
     let phases = if relaunched {
-        let mut phases = vec!["launched", "resumed", "streamed"];
+        let mut phases = vec!["launched", "resumed", "streamed", "retried"];
+        if cfg!(unix) {
+            phases.extend(["kill-engine", "reconnected"]);
+        }
+        phases.extend(["plan-waiting", "plan-done"]);
+        if cfg!(unix) {
+            phases.extend(["shell-after", "shell-closed"]);
+        }
         if cfg!(target_os = "macos") {
             phases.extend(["key-space", "key-tab", "key-enter", "key-escape"]);
         }
         phases.push("relaunch-done");
         phases
     } else {
-        vec![
+        let mut phases = vec![
             "launched",
             "before-companion",
             "companion-open",
@@ -248,10 +398,20 @@ fn run(root: &Path, relaunched: bool) {
             "full-size",
             "after-allow",
             "after-restore",
-            "quit-during-turn",
-        ]
+        ];
+        if cfg!(unix) {
+            phases.push("shell-before");
+        }
+        phases.push("quit-during-turn");
+        phases
     };
     let last_phase = *phases.last().unwrap();
+    // Every phase from the plan's edit onwards sees the updated file.
+    let phases_after_plan: Vec<_> = phases
+        .iter()
+        .copied()
+        .skip_while(|phase| *phase != "plan-done")
+        .collect();
     let state = std::sync::Mutex::new(phases.into_iter());
     let stalling = std::sync::Mutex::new(stalling);
     let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -269,6 +429,13 @@ fn run(root: &Path, relaunched: bool) {
             let setup = started.elapsed();
             let loaded = Arc::new(std::sync::OnceLock::new());
             let page = Arc::clone(&loaded);
+            // macOS keeps this example's web storage outside the fixture directory, so an earlier
+            // run's panel layout would otherwise carry over. The relaunch must keep its own.
+            let builder = if relaunched {
+                builder
+            } else {
+                builder.initialization_script("localStorage.clear();")
+            };
             builder
                 .on_page_load(move |window, payload| {
                     if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
@@ -323,6 +490,24 @@ fn run(root: &Path, relaunched: bool) {
                         if phase.starts_with("key-") {
                             press(&window, phase)?;
                         }
+                        #[cfg(unix)]
+                        match phase {
+                            "shell-before" => until("the persistent shell to run a command", || shell_pid(&fixture.join(SHELL_BEFORE)).is_some())?,
+                            "kill-engine" => kill_engines(&engine_path)?,
+                            "shell-after" => {
+                                until("the reattached shell to run a command", || shell_pid(&fixture.join(SHELL_AFTER)).is_some())?;
+                                let read = |name| fs::read_to_string(fixture.join(name)).map_err(|e| e.to_string());
+                                let (before, after) = (read(SHELL_BEFORE)?, read(SHELL_AFTER)?);
+                                if before != after {
+                                    return Err(format!("the relaunch reached another shell: {before:?}, then {after:?}"));
+                                }
+                            }
+                            "shell-closed" => {
+                                let pid = shell_pid(&fixture.join(SHELL_BEFORE)).ok_or("missing shell id")?;
+                                until("the closed shell to end", || !running(pid))?;
+                            }
+                            _ => {}
+                        }
                         if phase == "quit-during-turn" {
                             stalling.lock().unwrap().recv_timeout(Duration::from_secs(10)).map_err(|e| format!("the turn to interrupt never reached the model: {e}"))?;
                         }
@@ -336,14 +521,16 @@ fn run(root: &Path, relaunched: bool) {
                             _ => Ok(()),
                         };
                         resized.map_err(|e| e.to_string())?;
-                        let want = if phase == "after-allow" {
+                        let edited = phase == "after-allow"
+                            || phases_after_plan.contains(&phase);
+                        let want = if edited {
                             UPDATED
                         } else {
                             ORIGINAL
                         };
                         let bytes = fs::read(&file).map_err(|e| e.to_string())?;
                         if bytes != want {
-                            if phase == "after-allow" {
+                            if edited {
                                 let results = tool_results.lock().unwrap();
                                 return Err(format!("{phase}: unexpected file bytes {bytes:?}; scripted read/write results: {results:?}"));
                             }
@@ -378,7 +565,7 @@ fn run(root: &Path, relaunched: bool) {
     println!(
         "Desktop: {} passed",
         if relaunched {
-            "draft, resume, streaming and Identity keyboard use after a relaunch"
+            "draft, attachments, resume, streaming, retry, reconnect, plan, shell and Identity keyboard use after a relaunch"
         } else {
             "approval, review and exact restore"
         }

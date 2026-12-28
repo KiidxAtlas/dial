@@ -92,6 +92,13 @@ pub(crate) fn scripted_provider(
             released.recv_timeout(WAIT).unwrap();
             return;
         };
+        // A refusal the engine must report instead of retrying by itself.
+        if let Some(message) = delta["refuse"].as_str() {
+            let body =
+                json!({"error":{"message":message,"type":"invalid_request_error"}}).to_string();
+            write!(stream, "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            continue;
+        }
         // An array streams one piece at a time, slowly enough for the app to show each.
         if let Some(pieces) = delta.as_array() {
             assert_eq!(request["stream"], true);
