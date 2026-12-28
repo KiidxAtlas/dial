@@ -6,14 +6,16 @@ import type { LocalModelRemoval, ModelOption, OpenSnapshot } from "../types";
 import { dismissToast, engine, models, runtimeProgress, runtimeSetup, settings, settingsPage, showToast } from "../bridge";
 import { changeSession, engineCall, loadModes, modes, READ_ONLY_TOOLS_LABEL } from "../engineTools";
 import { focusComposer, ui } from "../ui";
-import { buildPickerGroups, chosenModel, isOnDeviceModel, modelDefault, modelDefaultHint, modelKey, pickerProviders, sessionReasoning, usableModels } from "../modelPicker";
+import { transfer, pending as transferPending, progress, cancelTransfer, pollError, cancelError } from "../modelTransfer";
+import { buildPickerGroups, chatReadiness, chosenModel, isOnDeviceModel, modelDefault, modelDefaultHint, modelKey, pickerProviders, sessionReasoning, unavailableForChat, usableModels } from "../modelPicker";
 import { isFavoriteModel, recentModelKeys, rememberRecentModel, toggleFavoriteModel, useForNewChats } from "../modelPreferences";
-import { displayModelName } from "../modelName";
+import { displayModelName, friendlyModelName, providerName } from "../modelName";
 import { engineName, engineOptionLabel, isCurrentConversationModel, useConversationModelChoice } from "../conversationModelChoice";
 import { lastRequestLabel, selectedRoute, type RequestObservation } from '../setupState';
 import { pickerReadinessLabel } from "../roleInventory";
 import { normalizeArrowKey } from "../macKeys";
 import Icon from "./Icon.vue";
+import LoadingRows from "./LoadingRows.vue";
 import AnthropicBilling from "./AnthropicBilling.vue";
 import ModelSettings from "./ModelSettings.vue";
 import ModesMenu from "./ModesMenu.vue";
@@ -202,16 +204,36 @@ const selectedThinking = computed(() => props.role ? props.role.thinking : curre
 const reasoning = computed(() => sessionReasoning(current.value));
 const appliedReasoning = computed(() => sessionReasoning(applied.value));
 const thinkingHint = computed(() => reasoning.value ? `\nReasoning: ${reasoning.value.label} (${reasoning.value.source}).` : "");
-function readiness(m: ModelOption) {
-  const route = roleOption(m)?.row;
-  return (route ? route.role_readiness : m.roleReadiness)?.chat;
-}
 
 function context(m: ModelOption) {
   const n = m.contextWindow;
   if (!n) return "";
   return n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}K`;
 }
+
+const groupTitle = (group: { title: string; provider?: string }) => group.provider ? providerName(group.provider) : group.title;
+/** Name and provider together, as a row shows them. */
+const shownName = (m: ModelOption) => `${friendlyModelName(m.label)} ${providerName(m.provider)}`.toLowerCase();
+const repeatedNames = computed(() => {
+  const seen = new Set<string>(), repeated = new Set<string>();
+  for (const m of cleanedModels.value) {
+    const name = shownName(m);
+    if (seen.has(name)) repeated.add(name);
+    seen.add(name);
+  }
+  return repeated;
+});
+/** The raw ID appears only when it is what the search found, or what tells two rows apart. */
+function showsId(m: ModelOption) {
+  const name = shownName(m);
+  return repeatedNames.value.has(name) || query.value.trim().toLowerCase().split(/\s+/).some(word => !name.includes(word));
+}
+const defaultName = computed(() => {
+  const route = defaultModel.value?.route;
+  if (!route) return null;
+  const known = models.value.find(m => modelKey(m) === route) ?? models.value.find(m => m.modelId === route);
+  return known ? friendlyModelName(known.label) : displayModelName(route);
+});
 
 function gib(bytes: number) {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
@@ -289,7 +311,7 @@ async function changeEngine(m: ModelOption, event: Event) {
     await engineCall('set_setting', { key: pin.setting, value: choice, scope: 'global' }, root);
     if (props.snap?.workspace.root === root) {
       await engine.refreshModels();
-      showToast(`${m.label} will use ${engineName(choice)} on load.`);
+      showToast(`${m.label} will use ${engineName(choice)} on load. Saved everywhere.`);
     }
   } catch (error) { showToast(String(error)); }
   finally { changingEngine.value = false; }
@@ -324,7 +346,7 @@ async function switchModel(m: ModelOption) {
     !ui.typeOpen && !snap.collabMind && !isCurrent(m);
   if (!await chooseConversationModel(m, close) || !eligible || initial !== hintContext) return;
   if (!settingsPage.value?.settings.some(s => s.key === 'model') || !suggestDefault(session, m, defaultModel.value?.route ?? null)) return;
-  hintToast = showToast(`You chose ${modelKey(m)} in two sessions. Use it for new chats too?`, {
+  hintToast = showToast(`You chose ${modelKey(m)} in two chats. Use it for new chats too?`, {
     ms: 12000,
     action: { label: 'Use for new chats', run: () => { if (hintContext === initial) void useForNewChats(snap, m); } },
   });
@@ -412,11 +434,13 @@ watch([query, filter, () => ui.modelPickerSort], () => {
       class="trigger"
       aria-haspopup="dialog"
       :disabled="!usable"
-      :title="snap.loadingLocalModel ? `Loading ${snap.loadingLocalModel}` : current && snap.connection.state === 'live' ? `${current.label} · ${current.provider || 'unknown provider'}/${current.modelId}\n${choiceWaits ? 'Applies when this turn ends' : `${selectedRoute(current, models)}. ${lastRequestLabel(current, lastRequest)}`}.${thinkingHint}` : `Model and session modes · ${current?.label ?? 'Choose model'}`" :aria-expanded="ui.modelPickerOpen"
+      :title="snap.loadingLocalModel ? `Loading ${snap.loadingLocalModel}` : current && snap.connection.state === 'live' ? `${friendlyModelName(current.label)} · ${current.provider || 'unknown provider'}/${current.modelId}\n${choiceWaits ? 'Applies when this turn ends' : `${selectedRoute(current, models)}. ${lastRequestLabel(current, lastRequest)}`}.${thinkingHint}` : `Model and chat modes · ${current?.label ?? 'Choose model'}`" :aria-expanded="ui.modelPickerOpen"
       @click.stop="ui.modelPickerOpen ? close() : open()"
     >
-      <Icon name="chip" :size="14" />
-      <span class="truncate" aria-live="polite">{{ snap.loadingLocalModel ? `Loading ${snap.loadingLocalModel}…` : current?.label ?? 'Model' }}</span>
+      <span v-if="transfer?.running" class="download-badge" :aria-label="`Model download: ${progress?.detail ?? 'Status unavailable'}`">↓{{ progress?.percent != null ? `${progress.percent}%` : '' }}</span>
+      <Icon v-else name="chip" :size="14" />
+      <span v-if="applied?.horizonKv" class="hkv-badge" :title="applied.managedLocal ? 'HorizonKV NVMe offload is on' : 'HorizonKV NVMe offload is on (applies to local MLX models)'">hkv</span>
+      <span class="truncate" aria-live="polite">{{ snap.loadingLocalModel ? `Loading ${snap.loadingLocalModel}…` : current ? friendlyModelName(current.label) : 'Model' }}</span>
       <span v-if="reasoning && !snap.loadingLocalModel" class="level">· {{ reasoning.label }}</span>
       <Icon name="chevronDown" :size="12" />
     </button>
@@ -433,15 +457,23 @@ watch([query, filter, () => ui.modelPickerSort], () => {
       <dialog v-if="opened" ref="dialog" class="menu" :class="{ compact: widget }" :aria-labelledby="titleId" @click.stop="backdropClick" @cancel.prevent="close()" @keydown.esc.stop.prevent="close()">
         <header class="picker-head">
           <div>
-            <h2 :id="titleId">{{ page === 'voice' ? 'Voice' : page === 'modes' ? 'Session modes' : 'Choose a model' }}</h2>
-            <p>{{ role?.label ?? (page === 'voice' ? voiceHint : page === 'modes' ? 'How Dial works in this conversation.' : (widget?.working ?? snap?.turnRunning) ? 'Your choice applies to the next turn.' : widget ? 'For this Companion chat only.' : 'Model choice is for this conversation only.') }}</p>
+            <h2 :id="titleId">{{ page === 'voice' ? 'Voice' : page === 'modes' ? 'Chat modes' : 'Choose a model' }}</h2>
+            <p>{{ role?.label ?? (page === 'voice' ? voiceHint : page === 'modes' ? 'How Dial works in this chat.' : (widget?.working ?? snap?.turnRunning) ? 'Your choice applies to the next turn.' : widget ? 'For this Companion chat only.' : 'Model choice is for this chat only.') }}</p>
           </div>
           <button class="refresh dismiss" aria-label="Close picker" @click="close()"><Icon name="cross" :size="16" /></button>
         </header>
         <div v-if="!role && snap?.connection.state === 'live'" class="filters tabs" role="group" aria-label="Picker tabs">
           <button :aria-pressed="page === 'model'" @click="page = 'model'; nextTick(() => search?.focus())">Model</button>
-          <button :aria-pressed="page === 'modes'" @click="showModes">Session modes</button>
+          <button :aria-pressed="page === 'modes'" @click="showModes">Chat modes</button>
           <button :aria-pressed="page === 'voice'" @click="page = 'voice'">Voice</button>
+        </div>
+        <div v-if="!role && !widget && transfer?.running" class="transfer">
+          <div>
+            <strong>Downloading {{ transfer.file || transfer.repo }}</strong>
+            <div v-if="cancelError || pollError" role="alert">{{ cancelError || `Status unavailable. Retrying… ${pollError}` }}</div>
+            <div v-else role="status">{{ transferPending ? 'Stopping download…' : progress?.detail }}</div>
+          </div>
+          <button class="btn btn-secondary" :disabled="transferPending" @click="cancelTransfer">Stop download</button>
         </div>
         <ModesMenu v-if="page === 'modes' && snap?.connection.state === 'live'" :snap="snap" />
         <div v-else-if="page === 'voice' && snap" class="voice-page">
@@ -449,24 +481,25 @@ watch([query, filter, () => ui.modelPickerSort], () => {
             <SettingRow :setting="speechProgram" :snap="snap" page-scope="project" />
             <PiperVoiceSetup v-if="speechProgram.value === 'piper'" :snap="snap" />
           </div>
-          <p v-else-if="snap.connection.state === 'live' && (!settingsPage || snap.historyLoading)" class="s-desc" role="status">Loading voice settings…</p>
+          <LoadingRows v-else-if="snap.connection.state === 'live' && (!settingsPage || snap.historyLoading)" label="Loading voice settings" />
           <p v-else class="s-desc">Voice settings aren’t available from this engine.</p>
         </div>
         <template v-else>
         <details v-if="!role && !widget && applied && snap?.connection.state === 'live'" class="session-model">
-          <summary>Current: {{ applied.label }} · {{ applied.provider || 'unknown provider' }}</summary>
+          <summary>Current: {{ friendlyModelName(applied.label) }} · {{ applied.provider ? providerName(applied.provider) : 'unknown provider' }}</summary>
           <div>{{ applied.modelId }} · {{ selectedRoute(applied, models) }} · {{ lastRequestLabel(applied, lastRequest) }}</div>
           <div v-if="appliedReasoning">Reasoning: {{ appliedReasoning.label }} · {{ appliedReasoning.source }}</div>
+          <div v-else>Reasoning cannot be adjusted for this model.</div>
           <div v-if="snap.context?.window || snap.context?.loadedWindow || snap.context?.requestedWindow">
             Context (tokens):
             <span v-if="snap.context.window">{{ snap.context.window.toLocaleString() }} limit </span>
             <span v-if="snap.context.loadedWindow">{{ snap.context.loadedWindow.toLocaleString() }} loaded </span>
             <span v-if="snap.context.requestedWindow">{{ snap.context.requestedWindow.toLocaleString() }} requested</span>
           </div>
-          <div v-if="defaultModel">New sessions: {{ defaultModel.route ?? 'Engine default' }}<template v-if="defaultModel.source"> · {{ defaultModel.source }}</template></div>
+          <div v-if="defaultModel">New chats: {{ defaultModel.route ?? 'Engine default' }}<template v-if="defaultModel.source"> · {{ defaultModel.source }}</template></div>
+          <AnthropicBilling v-if="canTune && snap && !snap.historyLoading && applied.provider === 'anthropic'"
+            :key="JSON.stringify([snap.workspace.root, snap.engineId, snap.sessionId])" :snap="snap" />
         </details>
-        <AnthropicBilling v-if="canTune && snap && !snap.historyLoading && current?.provider === 'anthropic'"
-          :key="JSON.stringify([snap.workspace.root, snap.engineId, snap.sessionId])" :snap="snap" />
         <div v-if="levels.length" class="thinking">
           <span class="section-label">Reasoning</span>
           <div class="chips">
@@ -493,6 +526,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
             </button>
           </div>
         </div>
+        <p v-if="levels.length" class="effort-help">{{ role ? 'This role' : 'This chat' }} · Higher effort can take longer and use more tokens.</p>
         <div v-if="!role && applied?.managedLocal && snap?.connection.state === 'live'" class="resident-bar">
           <span class="resident-status">
             <span class="dot" :class="{ on: applied.resident }" aria-hidden="true" />
@@ -533,7 +567,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
               :aria-pressed="filter === p.provider"
               @click="filter = filter === p.provider ? 'all' : p.provider"
             >
-              {{ p.provider }} <span class="count">{{ p.count }}</span>
+              {{ providerName(p.provider) }} <span class="count">{{ p.count }}</span>
             </button>
           </template>
         </div>
@@ -550,20 +584,20 @@ watch([query, filter, () => ui.modelPickerSort], () => {
           <p v-else-if="onDeviceOnly && cleanedModels.length && !hasOnDeviceModels" class="empty">
             No on-device models found by Dial. After adding a local model, reload this list.
           </p>
-          <p v-else-if="widget?.loading && !cleanedModels.length" class="empty" role="status">Loading models…</p>
+          <LoadingRows v-else-if="widget?.loading && !cleanedModels.length" label="Loading models" />
           <div v-else-if="!cleanedModels.length" class="empty none">
             <span>Couldn’t find any models yet. Sign in to a provider or download a model, then reload.</span>
             <button class="btn btn-secondary" @click="refreshModels"><Icon name="refresh" :size="13" /> Reload</button>
           </div>
           <p v-else-if="!groups.length" class="empty">No model matches “{{ query }}”.</p>
           <template v-for="group in groups" :key="group.title">
-            <div class="group">{{ group.title }}</div>
+            <div class="group">{{ groupTitle(group) }}</div>
             <button
               v-if="group.hiddenCount && group.provider"
               class="expand-row"
               @click="expandProvider(group.provider)"
             >
-              Show all {{ group.hiddenCount }} {{ group.title }} models…
+              Show all {{ group.hiddenCount }} {{ groupTitle(group) }} models…
             </button>
             <div v-for="m in group.rows" :key="roleOption(m)?.row?.route_id ?? `${m.provider}/${m.modelId}`" class="model-line">
               <button
@@ -573,11 +607,11 @@ watch([query, filter, () => ui.modelPickerSort], () => {
                 @mouseenter="active = flat.indexOf(m)"
                 @click="choose(m)"
               >
-                <span class="name truncate">{{ m.label }}</span>
-                <span class="id truncate" :title="roleOption(m)?.routeLabel ?? `${m.provider}/${m.modelId}`">{{ m.provider }}/{{ displayModelName(m.modelId) }}<template v-if="roleOption(m)?.routeLabel"> · {{ roleOption(m)?.routeLabel }}</template></span>
-                <span v-if="readiness(m) || m.catalogOnly" class="availability">
-                  {{ pickerReadinessLabel(readiness(m)) || 'Catalog only' }}
-                  <span v-if="readiness(m)?.state !== 'ready' && readiness(m)?.detail" class="reason"> · {{ readiness(m)?.detail }}</span>
+                <span class="name truncate">{{ friendlyModelName(m.label) }}</span>
+                <span class="id truncate" :class="{ mono: showsId(m) }" :title="roleOption(m)?.routeLabel ?? `${m.provider}/${m.modelId}`">{{ showsId(m) ? `${m.provider}/${displayModelName(m.modelId)}` : providerName(m.provider) }}<template v-if="isOnDeviceModel(m)"> · On-device</template><template v-if="roleOption(m)?.routeLabel"> · {{ roleOption(m)?.routeLabel }}</template></span>
+                <span v-if="chatReadiness(m) || m.catalogOnly" class="availability">
+                  {{ unavailableForChat(m) ? 'Unavailable for chat' : pickerReadinessLabel(chatReadiness(m)) || 'Catalog only' }}
+                  <span v-if="chatReadiness(m)?.state !== 'ready' && chatReadiness(m)?.detail" class="reason"> · {{ chatReadiness(m)?.detail }}</span>
                 </span>
                 <span class="tags">
                   <span v-if="fitBadge(m)" class="tag fit" :class="fitBadge(m)!.tone" :title="fitBadge(m)!.tip">{{ fitBadge(m)!.label }}</span>
@@ -633,7 +667,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
               </p>
               <p class="mono" :title="details.plan.folder">{{ details.plan.folder }}</p>
               <p v-if="cannotRemove(details.row)">{{ cannotRemove(details.row) }}</p>
-              <button v-else class="btn btn-danger" :disabled="managing" @click="removeModel">Remove from disk…</button>
+              <button v-else class="btn btn-danger" :disabled="managing" @click="removeModel">Delete from disk…</button>
             </template>
           </template>
         </div>
@@ -641,11 +675,10 @@ watch([query, filter, () => ui.modelPickerSort], () => {
         <div class="foot">
           <template v-if="!role && snap?.connection.state === 'live'">
             <span class="default-model">
-              <template v-if="defaultModel">Default model: <span :class="{ mono: defaultModel.route }" :title="defaultModel.route ?? undefined">{{ defaultModel.route ?? "the engine default" }}</span><template v-if="defaultModel.source"> · {{ defaultModel.source }}</template></template>
-              <template v-else>Default model unavailable</template>
+              <template v-if="defaultModel">Default model: <span :title="defaultModel.route ?? undefined">{{ defaultName ?? "chosen by Dial" }}</span><template v-if="defaultModel.source"> · {{ defaultModel.source }}</template></template>
             </span>
             <button v-if="canBeDefault" class="link" :title="`Start new chats with ${current!.label}`" @click="useForNewChats(snap, current!)">Use for new chats</button>
-            <button class="link" title="Change the default in Settings" @click="openModelSettings('')">Change</button>
+            <button class="link" title="Change the default in Settings" @click="openModelSettings('')">Change default…</button>
           </template>
           <select v-if="!widget" class="manage-models" aria-label="Manage models" @change="manageModels">
             <option value="" disabled selected>Manage models…</option>
@@ -664,7 +697,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 <style scoped>
 .role-trigger { width: 240px; max-width: 100%; text-align: left; }
 .role-trigger .truncate { display: block; }
-.engine-select { max-width: 9em; align-self: center; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); padding: 3px; font-size: var(--text-xs); }
+.engine-select { max-width: 9em; align-self: center; height: 24px; padding-left: var(--space-xs-sm); font-size: var(--text-xs); }
 .session-model { font-size: var(--text-xs); color: var(--text-muted); padding: var(--space-xs) var(--space-lg) var(--space-sm); overflow-wrap: anywhere; }
 .session-model summary { cursor: pointer; }
 .session-model:not([open]) summary { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
@@ -710,7 +743,19 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   transform: rotate(180deg);
 }
 .trigger:disabled {
-  opacity: 0.5;
+  opacity: var(--disabled);
+}
+.hkv-badge {
+  flex: none;
+  padding: 0 var(--space-xs);
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
 }
 .level {
   color: var(--text-faint);
@@ -766,9 +811,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   overscroll-behavior: contain;
 }
 .menu::backdrop {
-  background: var(--scrim, rgb(8 10 12 / 58%));
-  -webkit-backdrop-filter: blur(2px);
-  backdrop-filter: blur(2px);
+  background: var(--scrim);
 }
 @media (prefers-reduced-motion: no-preference) {
   .menu[open] { animation: picker-in var(--dur-base) var(--ease); }
@@ -785,7 +828,7 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 .menu > .modes-list { flex: 0 1 auto; }
 .voice-page { padding: var(--space-md); }
 .picker-head { display: flex; align-items: center; gap: var(--space-sm-md); padding: var(--space-md-lg) var(--space-lg) var(--space-sm); }
-.picker-head h2 { margin: 0; font-size: 16px; line-height: 1.3; }
+.picker-head h2 { margin: 0; font-size: var(--text-lg); line-height: 1.3; }
 .picker-head p { margin: var(--space-xxs) 0 0; font-size: var(--text-sm); color: var(--text-muted); }
 .dismiss { margin-left: auto; }
 .search {
@@ -813,16 +856,14 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 }
 .sort, .manage-models {
   max-width: 42%;
-  padding: var(--space-xxs) var(--space-xs);
+  height: 24px;
+  padding: 0 24px 0 var(--space-xs-sm);
   color: var(--text-muted);
-  background: transparent;
-  border: none;
-  border-radius: var(--radius-sm);
-  font: inherit;
+  background-color: transparent;
+  border-color: transparent;
   font-size: var(--text-sm);
-  cursor: pointer;
 }
-.sort:hover, .manage-models:hover { background: var(--hover); color: var(--text); }
+.sort:hover, .manage-models:hover { background-color: var(--hover); color: var(--text); }
 .refresh {
   display: grid;
   place-items: center;
@@ -857,14 +898,14 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   padding: var(--space-xxs);
   border-bottom: 0;
   border-radius: var(--radius-sm);
-  background: var(--hover);
+  background: var(--active);
 }
 .filters.tabs button {
   flex: 1;
   padding: 5px 8px;
 }
 .filters.tabs button[aria-pressed="true"] {
-  background: var(--surface);
+  background: var(--raised);
   box-shadow: var(--shadow-lift);
   font-weight: 500;
 }
@@ -1055,9 +1096,11 @@ watch([query, filter, () => ui.modelPickerSort], () => {
 }
 .id {
   grid-column: 2;
-  font: var(--text-xs) / 1.4 var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.4;
   color: var(--text-faint);
 }
+.id.mono { font-family: var(--font-mono); }
 .tags {
   grid-row: 1;
   grid-column: 3;
@@ -1082,6 +1125,15 @@ watch([query, filter, () => ui.modelPickerSort], () => {
   align-self: center;
   color: var(--text);
 }
+.download-badge { flex: none; color: var(--accent); }
+.transfer, .effort-help {
+  margin: 0 var(--space-lg) var(--space-sm);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.transfer { display: flex; align-items: center; gap: var(--space-sm); }
+.transfer > div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.transfer strong { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .thinking {
   display: flex;
   align-items: center;

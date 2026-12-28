@@ -2,8 +2,10 @@
 // Per-model settings, opened from the model picker. The engine supplies the rows, says which can
 // take effect and validates each edit; this only draws them, with a real control for every kind.
 import { computed, nextTick, onMounted, ref, useId } from "vue";
+import LoadingRows from "./LoadingRows.vue";
 import type { OpenSnapshot } from "../types";
 import { applySettingsChange, engineCall, readable } from "../engineTools";
+import { providerName } from "../modelName";
 import Icon from "./Icon.vue";
 import SChips from "./settings/SChips.vue";
 import SCombo from "./settings/SCombo.vue";
@@ -157,7 +159,7 @@ async function commit(path: string, value: string | null, label: string, where: 
     const now = rows.value.find((r) => r.path === path)?.value ?? null;
     status.value = !saved ? `${label} was not saved.`
       : where === "global" && value !== null && !same(now, value)
-        ? `${label} saved for all projects, but this project keeps its own value.`
+        ? `${label} saved everywhere, but this project keeps its own value.`
         : `${label} saved.`;
     if (!unapplied) return;
     const outcome = await applySettingsChange(props.snap);
@@ -252,7 +254,7 @@ onMounted(async () => {
     <header>
       <div>
         <h2 :id="uid">{{ label }}</h2>
-        <p>{{ provider }}/{{ modelId }}</p>
+        <p :title="`${provider}/${modelId}`">{{ providerName(provider) }}</p>
       </div>
       <button class="close" aria-label="Close model settings" @click="emit('close')"><Icon name="cross" :size="16" /></button>
     </header>
@@ -260,11 +262,11 @@ onMounted(async () => {
       <input v-model="query" class="s-input find" type="search" aria-label="Find a setting" placeholder="Find a setting" spellcheck="false" />
       <div class="scope">
         <span>Save for</span>
-        <SSegmented v-model="scope" label="Save for" :options="[{ value: 'global', label: 'All projects' }, { value: 'project', label: 'This project' }]" />
+        <SSegmented v-model="scope" label="Save for" :options="[{ value: 'global', label: 'Everywhere' }, { value: 'project', label: 'This project' }]" />
       </div>
     </div>
     <div class="body">
-      <p v-if="loading" class="note" role="status">Loading settings…</p>
+      <LoadingRows v-if="loading" label="Loading settings" :rows="5" />
       <p v-else-if="loadError" class="note error" role="alert">{{ loadError }}</p>
       <p v-else-if="!groups.length" class="note">No setting matches “{{ query }}”.</p>
       <section v-for="group in groups" :key="group.title" class="s-group" :aria-label="group.title">
@@ -337,9 +339,9 @@ onMounted(async () => {
 <style scoped>
 .model-settings { position: fixed; inset: 0; margin: auto; width: min(720px, calc(100vw - 32px)); height: min(760px, calc(100dvh - 48px)); padding: 0; border: 1px solid var(--border); border-radius: 16px; background: var(--raised); color: var(--text); box-shadow: var(--shadow-pop); }
 .model-settings[open] { display: flex; flex-direction: column; }
-.model-settings::backdrop { background: var(--scrim, rgb(8 10 12 / 58%)); }
+.model-settings::backdrop { background: var(--scrim); }
 header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-sm); padding: var(--space-lg) var(--space-lg) var(--space-md); }
-h2 { margin: 0; font-size: 16px; }
+h2 { margin: 0; font-size: var(--text-lg); }
 header p { margin: var(--space-xxs) 0 0; font-size: var(--text-xs); color: var(--text-muted); overflow-wrap: anywhere; }
 .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); padding: 0 var(--space-lg) var(--space-md); border-bottom: 1px solid var(--border); }
 .find { flex: 1 1 180px; max-width: 280px; }
@@ -354,7 +356,7 @@ h3 { margin: 0 0 var(--space-sm); font-size: var(--text-sm); font-weight: 600; c
 .number[aria-invalid="true"] { border-color: var(--danger); }
 .list { width: 100%; }
 .suggest { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin-top: var(--space-sm); }
-.suggest button { display: inline-flex; align-items: center; gap: var(--space-xxs); height: 24px; padding: 0 var(--space-sm); border: 1px dashed var(--border-strong); border-radius: 6px; font-size: 12px; color: var(--text-muted); }
+.suggest button { display: inline-flex; align-items: center; gap: var(--space-xxs); height: 24px; padding: 0 var(--space-sm); border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); font-size: var(--text-xs); color: var(--text-muted); }
 .suggest button:hover { background: var(--hover); color: var(--text); }
 .argument { display: flex; gap: var(--space-sm); width: 100%; }
 .argument input { flex: 1; }

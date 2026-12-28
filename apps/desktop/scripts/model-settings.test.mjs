@@ -10,21 +10,39 @@ test(`${browserName}: Anthropic billing is explicitly saved and scoped to the of
   const page = await preview(t, { viewport: { width: 380, height: 760 } });
   await page.evaluate(() => {
     const p = window.__preview;
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    ipc.invoke = async (cmd, args) => cmd === 'engine_call' && args.method === 'auth_providers'
+      ? { providers: [{ provider: 'anthropic', signed_in: window.signedIn }] } : invoke(cmd, args);
+    window.signedIn = true;
     p.patch({ connection: { state: 'live' }, turnRunning: false,
       model: { ...p.snap.model, provider: 'anthropic', modelId: 'claude-test', label: 'Claude Test' } });
   });
   await page.locator('button.trigger').filter({ hasText: 'Claude Test' }).click();
   const picker = page.getByRole('dialog', { name: 'Choose a model' });
+  await picker.getByText('Current: Claude Test · Anthropic').click();
   const select = picker.getByLabel('Anthropic billing');
   assert.equal(await select.inputValue(), 'auto');
+  const saved = picker.locator('.billing .saved');
+  await saved.filter({ hasText: 'Auto · Claude subscription (signed in)' }).waitFor();
+  for (const [signedIn, label] of [[false, 'Anthropic API key required'], [null, 'Sign-in unknown'], [true, 'Claude subscription (signed in)']]) {
+    await picker.press('Escape');
+    await picker.waitFor({ state: 'hidden' });
+    await page.evaluate(value => { window.signedIn = value; }, signedIn);
+    await page.locator('button.trigger').filter({ hasText: 'Claude Test' }).click();
+    await picker.getByText('Current: Claude Test · Anthropic').click();
+    await saved.filter({ hasText: label }).waitFor();
+  }
   for (const method of ['oauth', 'api-key']) {
     await select.selectOption(method);
+    const chosen = await select.locator('option:checked').innerText();
+    assert.ok(!(await saved.innerText()).includes(`Saved billing: ${chosen}`));
     const save = picker.getByRole('button', { name: 'Save', exact: true });
     await save.focus();
     if (shots) await page.screenshot({ path: `${shots}/billing-${method}.png` });
     await save.press('Enter');
     await picker.getByText('Saved.', { exact: true }).waitFor();
     assert.equal(await select.inputValue(), method);
+    assert.equal(await saved.innerText(), `Saved billing: ${chosen}`);
     assert.equal(await page.evaluate(() => window.__preview.snap.settingsPage.settings.find(s => s.key === 'providers').value.anthropic.auth), method);
   }
   await page.evaluate(() => window.__preview.patch({ turnRunning: true }));

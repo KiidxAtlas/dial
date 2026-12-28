@@ -39,6 +39,15 @@ export function isLocalHost(host: string): boolean {
   return h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".docker.internal");
 }
 
+/** Whether a base URL points at this computer or the local network, where servers rarely need a key. */
+export function localEndpoint(baseUrl: string): boolean {
+  try {
+    return isLocalHost(new URL(baseUrl.trim()).hostname);
+  } catch {
+    return false;
+  }
+}
+
 /** Validate the "Add custom endpoint" form against the providers Dial already knows. */
 export function checkEndpoint(form: EndpointForm, existing: Iterable<string>): EndpointCheck {
   const errors: EndpointCheck["errors"] = {};
@@ -152,6 +161,30 @@ const STATE_TEXT: Record<string, string> = {
   unavailable: "Could not connect",
   disabled: "Turned off in the configuration",
 };
+
+/** Local servers the Providers page looks for. The engine finds them at their usual addresses, or
+ *  at the ones its environment names, so their models need no custom endpoint. */
+const LOCAL_SERVERS = [{ id: "ollama", name: "Ollama" }, { id: "lm-studio", name: "LM Studio" }];
+export interface LocalServer {
+  id: string;
+  name: string;
+  running: boolean;
+  models: number;
+  text: string;
+}
+export function localServers(reply: ListedReply): LocalServer[] {
+  return LOCAL_SERVERS.map(({ id, name }) => {
+    const seen = (reply.checked?.provider_status ?? []).filter((s) => s.id === id);
+    const up = seen.find((s) => s.state === "reachable");
+    const count = Number(up?.models ?? 0);
+    const text = up
+      ? [up.base_url, count ? plural(count) : `No models yet. Download one in ${name}, then check again.`].filter(Boolean).join(" · ")
+      : seen.some((s) => s.state === "auth-required")
+        ? "It is running but asks for a key. Add it as a custom endpoint to save one."
+        : `Start ${name}, then check again.`;
+    return { id, name, running: !!up, models: count, text };
+  });
+}
 
 const plural = (n: number) => `${n} model${n === 1 ? "" : "s"}`;
 

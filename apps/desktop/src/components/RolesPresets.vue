@@ -1,20 +1,22 @@
 <script setup lang="ts">
+import LoadingRows from "./LoadingRows.vue";
 // Model roles and presets: the terminal's Roles tab and /modelpreset.
 import { computed, ref, watch } from "vue";
+import Icon from "./Icon.vue";
 import { ask } from "../confirmation";
 import type { ModelOption, OpenSnapshot } from "../types";
-import { engine, models } from "../bridge";
+import { engine, models, showToast } from "../bridge";
 import { ui } from "../ui";
 import { isCurrentConversationModel } from "../conversationModelChoice";
 import { chatRoleChoices, chatRoleLabel, rolePickerOptions, savedRoleRoute, type ChatRoleChoice, type RolePickerOption } from "../modelPicker";
 import { readable } from "../engineTools";
 import { embeddingCatalog, embeddingSetup, isOllamaModelListed, setupEmbeddingModel } from "../embeddingModels";
-import { installPercent } from "../modelDownloadProgress";
+import SetupProgress from "./SetupProgress.vue";
 import { imageModelLabel, type RoleModel } from "../imageModels";
 import { readinessLabel, roleOffered, roleSelectable } from "../roleInventory";
 import ModelReadiness from "./ModelReadiness.vue";
 import ModelPicker from "./ModelPicker.vue";
-import { displayModelName, modelRowName } from "../modelName";
+import { displayModelName, modelRowName, providerName } from "../modelName";
 import {
   ROLES, applyPreset, assignChatRole, assignDecisionModel, assignListedRole, deletePreset, loadCompanionRoutes, loadRoleModels, presetsIn, readSettings, readinessRole, renamePreset, rolesIn, savePreset, unassignRole, validPresetName,
   isCompanionChatRole,
@@ -27,8 +29,8 @@ import SCombo, { type ComboOption } from "./settings/SCombo.vue";
 
 const props = defineProps<{ snap: OpenSnapshot; companion?: boolean; description?: string }>();
 const shownRoles = computed(() => props.companion ? [
-  { id: "companion", label: "Conversation model", detail: "Handles Companion replies, status and routing. Falls back to the main model when unassigned.", chat: true },
-  { id: "task", label: "Work model", detail: "Handles work Companion delegates to the shared Task role. Falls back to the main model for Companion when unassigned.", chat: true },
+  { id: "companion", label: "Chat model", detail: "Handles Companion replies, status and routing. Falls back to the main model when unassigned.", chat: true },
+  { id: "task", label: "Work model", detail: "Handles work Companion hands off. Shared with Delegated work in Roles & presets. Falls back to the main model for Companion when unassigned.", chat: true },
 ] : ROLES);
 
 const live = computed(() => props.snap.connection.state === "live");
@@ -156,7 +158,7 @@ const companionSelection = (id: string) => savedRoleRoute(companionOptions.value
 const companionLabel = (id: string) => {
   const saved = roles.value[id];
   const { selected } = companionSelection(id);
-  return saved ? [selected?.label ?? displayModelName(saved.model), saved.provider, selected?.routeLabel].filter(Boolean).join(' · ') : undefined;
+  return saved ? [selected?.label ?? displayModelName(saved.model), providerName(saved.provider), selected?.routeLabel].filter(Boolean).join(' · ') : undefined;
 };
 const pickerDisabled = computed(() => !!busy.value || refreshing.value || !modelsReady.value);
 async function refreshCompanion() {
@@ -202,7 +204,10 @@ function readyToAssign<T extends RoleModel>(id: string, row: T): T | null {
 
 function groups<T extends RoleModel>(rows: T[]) {
   const by = new Map<string, T[]>();
-  for (const m of rows) by.set(m.provider_label ?? m.provider, [...(by.get(m.provider_label ?? m.provider) ?? []), m]);
+  for (const m of rows) {
+    const name = providerName(m.provider_label ?? m.provider);
+    by.set(name, [...(by.get(name) ?? []), m]);
+  }
   return [...by.entries()].sort(([a], [b]) => a.localeCompare(b));
 }
 const choicesFor = (role: string) => offered(role, forRole.value[role] ?? []);
@@ -246,7 +251,7 @@ function roleOptions(role: string, chat: boolean): ComboOption[] {
   };
   const helper = chat && role !== "decision";
   return [
-    ...(missing ? [{ value: savedModelKey(role), label: `${displayModelName(s.model)} (${s.provider}${modelsReady.value ? ', not listed' : ''})` }] : []),
+    ...(missing ? [{ value: savedModelKey(role), label: `${displayModelName(s.model)} (${providerName(s.provider)}${modelsReady.value ? ', not listed' : ''})` }] : []),
     ...(helper ? helperChoices.value.map((c) => ({
       value: key(c.option.provider, c.option.modelId),
       label: chatRoleLabel(c.option),
@@ -320,7 +325,7 @@ function saveNew() {
 }
 async function update(p: Preset) {
   if (!main.value) return;
-  if (!(await ask(`Replace ${p.name} with the current conversation model and roles?`, { title: "Update preset", okLabel: "Update" }))) return;
+  if (!(await ask(`Replace ${p.name} with the current chat model and roles?`, { title: "Update preset", okLabel: "Update" }))) return;
   return busyWith(p.name, () => savePreset(p.name, main.value!, roles.value));
 }
 async function remove(p: Preset) {
@@ -337,7 +342,7 @@ function finishRename(p: Preset) {
   const to = renameTo.value.trim();
   renaming.value = "";
   if (!to || to === p.name) return;
-  if (!validPresetName(to) || presets.value.some((x) => x.name === to)) return void ask(`“${to}” is not a free preset name.`, { title: "Rename preset" });
+  if (!validPresetName(to) || presets.value.some((x) => x.name === to)) return void showToast(`“${to}” is not a free preset name.`);
   return busyWith(p.name, () => renamePreset(p, to));
 }
 function use(p: Preset) {
@@ -358,15 +363,15 @@ function inUse(p: Preset) {
 <template>
   <SPage :title="companion ? 'Companion' : 'Roles & presets'" :description="companion ? description : 'Dial hands background work to helper models. Pick one per role, then save the whole set as a preset to switch in one click.'">
     <template v-if="live" #actions>
-      <button class="btn btn-secondary" :disabled="loading || !!busy" @click="companion ? refreshCompanion() : load(true)">{{ !loading ? "Refresh models" : modelsReady ? "Refreshing…" : "Loading models…" }}</button>
+      <button class="btn btn-secondary" :disabled="loading || !!busy" @click="companion ? refreshCompanion() : load(true)"><Icon name="refresh" :size="14" /> {{ !loading ? "Refresh" : modelsReady ? "Refreshing…" : "Loading models…" }}</button>
     </template>
 
     <SGroup v-if="!live"><div class="s-empty">Connect to the Dial engine to change roles.</div></SGroup>
     <SGroup v-else-if="error"><div class="s-empty bad">{{ error }}</div></SGroup>
     <template v-else>
-      <SGroup v-if="!companion" title="Conversation">
-        <SRow label="Main model" description="Chats and writes code with you">
-          <span class="current">{{ snap.model?.label ?? "—" }}<span v-if="snap.model?.thinking" class="s-muted"> · {{ snap.model.thinking }}</span></span>
+      <SGroup v-if="!companion" title="Chat">
+        <SRow label="Main model" description="Chats and writes code with you. Unassigned chat roles use this model unless noted below.">
+          <span class="current">{{ snap.model ? modelRowName(snap.model) : '—' }}<span v-if="snap.model" class="s-muted"> · {{ providerName(snap.model.provider) }}<template v-if="snap.model.local"> · On-device</template><template v-if="snap.model.thinking"> · {{ snap.model.thinking }}</template></span></span>
           <button class="btn btn-secondary" @click="ui.modelLibrarySection = 'Language models'; ui.settingsTab = 'library'">Change…</button>
         </SRow>
       </SGroup>
@@ -383,7 +388,7 @@ function inUse(p: Preset) {
               collapsible
               :model-value="savedModelKey(r.id)"
               :options="roleOptions(r.id, true)"
-              :empty-label="!savedReady ? 'Loading…' : r.id === 'decision' ? 'Unassigned (Small, then main)' : 'Unassigned'"
+              :empty-label="!savedReady ? 'Loading…' : r.id === 'decision' ? 'Unassigned (Quick jobs, then main)' : 'Unassigned'"
               :disabled="pickerDisabled"
               :label="companion ? r.label : `${r.label} model`"
               @update:model-value="pickRole(r.id, $event, true)"
@@ -393,10 +398,10 @@ function inUse(p: Preset) {
               class="s-select level"
               :value="roles[r.id]?.thinking ?? ''"
               :disabled="!!busy"
-              :aria-label="`${r.label} thinking`"
+              :aria-label="`${r.label} reasoning`"
               @change="pickLevel(r.id, ($event.target as HTMLSelectElement).value)"
             >
-              <option value="">Default thinking</option>
+              <option value="">Default reasoning</option>
               <option v-for="l in levels(r.id, roles[r.id])" :key="l" :value="l">{{ l }}</option>
             </select>
           </template>
@@ -412,8 +417,8 @@ function inUse(p: Preset) {
             />
           </template>
           <template v-else>
-            <span class="current">{{ roles[r.id] ? `${shortName(roles[r.id])} · ${roles[r.id].provider}` : savedReady ? "Unassigned" : "Loading…" }}</span>
-            <button v-if="roles[r.id]" class="s-link danger" :disabled="pickerDisabled" @click="busyWith(r.id, () => unassignRole(r.id, root))">Clear</button>
+            <span class="current">{{ roles[r.id] ? `${shortName(roles[r.id])} · ${providerName(roles[r.id].provider)}` : savedReady ? "Unassigned" : "Loading…" }}</span>
+            <button v-if="roles[r.id]" class="s-link danger" :disabled="pickerDisabled" @click="busyWith(r.id, () => unassignRole(r.id, root))">Unassign</button>
           </template>
           <template v-if="showStatus(r.id) || setupError?.id === r.id || (companion && modelsReady && companionSelection(r.id).ambiguous)" #below-text>
             <p v-if="companion && modelsReady && companionSelection(r.id).ambiguous" class="s-desc bad" role="alert">
@@ -428,7 +433,7 @@ function inUse(p: Preset) {
               <summary>{{ r.id === 'small' ? 'Chat model status (all chat helper roles)' : `${r.label} model status` }}</summary>
               <ul>
                 <li v-for="m in statusRows(r.id)" :key="key(m.provider, m.model_id)">
-                  <strong :title="m.model_id">{{ modelRowName(m) }}</strong> · {{ m.provider_label ?? m.provider }}
+                  <strong :title="m.model_id">{{ modelRowName(m) }}</strong> · {{ providerName(m.provider_label ?? m.provider) }}
                   <ModelReadiness :model="m" :role="readinessRole(r.id)" />
                 </li>
               </ul>
@@ -440,8 +445,7 @@ function inUse(p: Preset) {
         <SRow v-if="!companion" label="Local embedding models" description="Download a model through Ollama and assign it to the Embedding role.">
           <template #below-text>
             <button class="s-link" :disabled="busy === downloadId" @click="browseEmbeddings">Browse embedding models</button>
-            <p v-if="embeddingSetup.name" class="s-desc" role="status">{{ embeddingSetup.name }} · {{ embeddingSetup.phase }}</p>
-            <progress v-if="embeddingSetup.name" aria-label="Embedding model setup" :value="installPercent(embeddingSetup.phase)" max="100" />
+            <SetupProgress v-if="embeddingSetup.name" class="s-desc" :id="`embeddings:${embeddingSetup.name}`" :name="embeddingSetup.name" :line="embeddingSetup.phase" label="Embedding model setup" />
             <p v-if="setupReport" class="s-desc setup-report" :class="{ bad: setupReport.failed }" role="status">{{ setupReport.text }}</p>
           </template>
           <template v-if="downloadModel">
@@ -459,7 +463,8 @@ function inUse(p: Preset) {
       </SGroup>
 
       <SGroup v-if="!companion" title="Presets">
-        <div v-if="!presets.length" class="s-empty">{{ savedReady ? "No presets yet. Save the current models below." : "Loading presets…" }}</div>
+        <LoadingRows v-if="!presets.length && !savedReady" label="Loading presets" :rows="2" />
+        <div v-else-if="!presets.length" class="s-empty">No presets yet. Save the current models below.</div>
         <div v-for="p in presets" :key="p.name" class="s-row" :class="{ busy: busy === p.name }">
           <div class="s-row-text">
             <input v-if="renaming === p.name" v-model="renameTo" class="s-input" :aria-label="`Rename ${p.name}`" @keydown.enter="finishRename(p)" @keydown.esc.stop="renaming = ''" @blur="finishRename(p)" />
@@ -482,7 +487,7 @@ function inUse(p: Preset) {
         </form>
         <template #after>
           <p v-if="nameProblem" class="s-note bad">{{ nameProblem }}</p>
-          <p class="s-note">Role defaults are saved for every project. The conversation model and reasoning level change together on supported engines.</p>
+          <p class="s-note">Role defaults are saved for every project. The chat model and reasoning level change together on supported engines.</p>
         </template>
       </SGroup>
     </template>

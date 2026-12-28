@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { settings, settingsPage } from '../bridge';
+import { settings, settingsPage, type ProviderAccount } from '../bridge';
 import { sameSessionWorker } from '../draftInput';
 import { applySettingsChange, engineCall, readable, settingsApplyNote } from '../engineTools';
 import type { OpenSnapshot } from '../types';
@@ -20,6 +20,31 @@ const billing = computed(() => {
   if (method !== 'auto' && method !== 'oauth' && method !== 'api-key') return null;
   const scope = row.leafSources?.['anthropic.auth'] ?? row.memberSources?.anthropic ?? 'global';
   return { method, scope, configured: !!spec };
+});
+// The worker's local sign-in state predicts Auto's route, not the credential used on a past turn.
+const autoRoute = ref('Checking Claude sign-in…');
+watch(() => billing.value?.method, async (method, _, onCleanup) => {
+  if (method !== 'auto') return;
+  let current = true;
+  onCleanup(() => { current = false; });
+  autoRoute.value = 'Checking Claude sign-in…';
+  const target = props.snap;
+  try {
+    const reply = await engineCall<{ providers: ProviderAccount[] }>('auth_providers', {}, target.workspace.root,
+      { engineId: target.engineId, sessionId: target.sessionId });
+    const signedIn = reply.providers?.find(provider => provider.provider === 'anthropic')?.signed_in;
+    if (typeof signedIn !== 'boolean') throw new Error('No sign-in status');
+    if (current) autoRoute.value = signedIn ? 'Claude subscription (signed in)' : 'Anthropic API key required (no sign-in detected)';
+  } catch {
+    if (current) autoRoute.value = 'Sign-in unknown. Check Providers before sending.';
+  }
+}, { immediate: true });
+const savedLabel = computed(() => {
+  switch (billing.value?.method) {
+    case 'oauth': return 'Claude subscription';
+    case 'api-key': return 'Anthropic API key';
+    default: return `Auto · ${autoRoute.value}`;
+  }
 });
 const draft = ref('');
 const busy = ref(false);
@@ -56,11 +81,12 @@ async function save() {
 
 <template>
   <div v-if="billing" class="billing">
-    <label>Billing · {{ billing.scope === 'project' ? 'This project' : 'All projects' }}
+    <div class="saved">Saved billing: {{ savedLabel }}</div>
+    <label>Billing · {{ billing.scope === 'project' ? 'This project' : 'Everywhere' }}
       <select v-model="draft" class="s-select" aria-label="Anthropic billing" :disabled="busy || snap.turnRunning" @change="notice = ''">
         <option value="auto">Auto (sign-in first)</option>
-        <option value="oauth">Claude Subscription</option>
-        <option value="api-key">Anthropic API Key</option>
+        <option value="oauth">Claude subscription</option>
+        <option value="api-key">Anthropic API key</option>
       </select>
     </label>
     <button v-if="draft !== billing.method || busy" class="btn btn-secondary" :disabled="busy || snap.turnRunning" @click="save">{{ busy ? 'Saving…' : 'Save' }}</button>
@@ -74,5 +100,5 @@ async function save() {
 .billing, label { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); }
 .billing { align-items: flex-end; padding: 0 var(--space-lg) var(--space-sm); font-size: var(--text-xs); color: var(--text-muted); }
 label { flex: 1; justify-content: space-between; }
-[role=status] { width: 100%; overflow-wrap: anywhere; }
+.saved, [role=status] { width: 100%; overflow-wrap: anywhere; }
 </style>

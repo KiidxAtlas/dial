@@ -1,5 +1,6 @@
 import type { ModelInfo, ModelOption, OpenSnapshot, Setting } from "./types";
 import type { ListedRoleModel, Selection } from "./roles";
+import { providerName } from "./modelName.ts";
 
 export const DEFAULT_INLINE_LIMIT = 12;
 export const DEFAULT_RECENT_LIMIT = 5;
@@ -41,7 +42,7 @@ export function chosenModel(snap: OpenSnapshot | null | undefined, models: Model
 export function sessionReasoning(model?: ModelInfo | null) {
   if (!model?.thinkingSettable) return null;
   // An explicit level can equal the default but won't follow changes to it.
-  if (model.thinking) return { label: model.thinking, source: "Conversation override" };
+  if (model.thinking) return { label: model.thinking, source: "Chat override" };
   if (model.local) return { label: "Auto", source: "Adaptive local effort" };
   return { label: model.defaultThinking ?? "Default", source: "Model default" };
 }
@@ -157,6 +158,17 @@ export function isOnDeviceModel(m: ModelOption): boolean {
   return m.local || m.provider === "apple" || m.provider === "mlx";
 }
 
+/** Keep an exact role route's evidence separate from the provider-wide listing. */
+export function chatReadiness(m: RolePickerOption) {
+  return (m.row ? m.row.role_readiness : m.roleReadiness)?.chat;
+}
+
+export function unavailableForChat(m: RolePickerOption): boolean {
+  const chat = chatReadiness(m);
+  return chat?.state === 'needs_setup' &&
+    (chat.reason_code === 'chat_loader_unavailable' || chat.reason_code === 'chat_role_not_supported');
+}
+
 /** Distinct providers outside the on-device filter, sorted alphabetically. */
 export function pickerProviders(models: ModelOption[]): PickerProvider[] {
   const counts = new Map<string, number>();
@@ -197,6 +209,7 @@ function floatFavorites(rows: ModelOption[], isFavorite: (m: ModelOption) => boo
  * - The default "all" view leads with Favorites and Recent models, then Your models, Downloaded
  *   models, and compact providers inline, while collapsing large catalogs (such as OpenRouter)
  *   behind a single expand row until searched, filtered by provider, or explicitly expanded.
+ *   Models that cannot answer until something is set up come last.
  */
 export function buildPickerGroups(
   models: ModelOption[],
@@ -211,7 +224,7 @@ export function buildPickerGroups(
   const searching = words.length > 0;
   const matches = (m: ModelOption) => {
     if (!searching) return true;
-    const text = `${m.label} ${m.modelId} ${m.provider} ${(m as RolePickerOption).routeLabel ?? ''}`.toLowerCase();
+    const text = `${m.label} ${m.modelId} ${m.provider} ${providerName(m.provider)} ${(m as RolePickerOption).routeLabel ?? ''}`.toLowerCase();
     return words.every((w) => text.includes(w));
   };
 
@@ -272,6 +285,8 @@ export function buildPickerGroups(
     }
   }
   const topSet = new Set([...favorites, ...recent]);
+  const blocked = rows.filter((m) => !topSet.has(m) && !isCurrent(m) && chatReadiness(m)?.state === 'needs_setup');
+  for (const m of blocked) topSet.add(m);
   const local = rows.filter((m) => m.local && !topSet.has(m));
   const mine = rows.filter((m) => !m.local && !topSet.has(m) && (m.configured || isCurrent(m)));
   const mineSet = new Set(mine);
@@ -295,6 +310,10 @@ export function buildPickerGroups(
       out.push({ title: provider, provider, rows: [], hiddenCount: list.length });
     }
   }
+  const setup = blocked.filter(m => !unavailableForChat(m));
+  const unavailable = blocked.filter(unavailableForChat);
+  if (setup.length) out.push({ title: "Needs setup", rows: setup, hiddenCount: 0 });
+  if (unavailable.length) out.push({ title: "Unavailable for chat", rows: unavailable, hiddenCount: 0 });
   return out;
 }
 
@@ -332,7 +351,7 @@ export function chatRoleChoices<T extends { provider: string; model_id: string }
 
 /** A role option's label names its provider, so the closed picker shows where the route goes. */
 export function chatRoleLabel(option: Pick<ModelOption, "label" | "provider">): string {
-  return `${option.label} · ${option.provider}`;
+  return `${option.label} · ${providerName(option.provider)}`;
 }
 
 export interface RolePickerOption extends ModelOption {

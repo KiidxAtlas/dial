@@ -13,16 +13,16 @@ import { imageChoices, type ImageRoute, type RoleModel } from "./imageModels";
 import { inventoryRows, legacyInventoryNotice, requestInventory, roleSelectable, type ModelRole } from "./roleInventory";
 
 export const ROLES: { id: string; label: string; detail: string; chat: boolean }[] = [
-  { id: "small", label: "Small", detail: "Fast background work: compaction, commit messages, scouts", chat: true },
-  { id: "task", label: "Task", detail: "Implementation tasks and workers", chat: true },
-  { id: "companion", label: "Companion conversation", detail: "Conversation, live status and routing; delegated work uses Task", chat: true },
-  { id: "coach", label: "Coach", detail: "Escalation and feedback", chat: true },
-  { id: "tester", label: "Tester", detail: "Review and verification workers", chat: true },
-  { id: "memory", label: "Memory", detail: "Extracts and consolidates what Dial remembers", chat: true },
-  { id: "decision", label: "Decision", detail: "Quick typed choices; unassigned follows Small, then main", chat: true },
-  { id: "embedding", label: "Embedding", detail: "Vectors for memory and search", chat: false },
-  { id: "image", label: "Image", detail: "Generates images", chat: false },
-  { id: "listen", label: "Hearing", detail: "Hears replay sound clips when the conversation model can't take audio; pick an audio-capable model such as Gemini", chat: true },
+  { id: "small", label: "Quick jobs", detail: "Summarizes long chats, writes commit messages and looks things up. A fast, cheap model works well. The terminal calls this Small.", chat: true },
+  { id: "task", label: "Delegated work", detail: "Does the work Dial hands to helpers, such as building one part of a change. The terminal calls this Task.", chat: true },
+  { id: "companion", label: "Companion chat", detail: "Answers in Companion and reports progress. Work it hands off uses Delegated work.", chat: true },
+  { id: "coach", label: "Second opinion", detail: "Steps in with advice when the chat model gets stuck. A stronger model works well. The terminal calls this Coach.", chat: true },
+  { id: "tester", label: "Review and testing", detail: "Checks changes and runs tests. The terminal calls this Tester.", chat: true },
+  { id: "memory", label: "Memory", detail: "Picks out and tidies what Dial remembers. Unassigned, automatic retention uses Quick jobs or pauses. Local memory and Sharpshooter stay inactive.", chat: true },
+  { id: "decision", label: "Quick decisions", detail: "Makes small yes-or-no and pick-one choices. Unassigned, it uses Quick jobs, then the main model. The terminal calls this Decision.", chat: true },
+  { id: "embedding", label: "Finding by meaning", detail: "Lets memory and search match meaning, not only exact words. This role has no main model fallback. The terminal calls this Embedding.", chat: false },
+  { id: "image", label: "Image", detail: "Generates images.", chat: false },
+  { id: "listen", label: "Hearing", detail: "Hears replay sound clips when the main model can’t take audio. Without an audio-capable model, Dial can’t listen to these clips.", chat: true },
 ];
 
 export interface Selection { provider: string; model: string; thinking?: string | null; [key: string]: unknown }
@@ -97,7 +97,7 @@ async function applyRoleSaved(root: string, scope: SessionScope) {
   try {
     await applySaved(root, scope);
   } catch (error) {
-    showToast(`Role saved, but the original session couldn't reload settings: ${readable(error)}`);
+    showToast(`Role saved, but the original chat couldn't reload settings: ${readable(error)}`);
   }
 }
 
@@ -262,7 +262,7 @@ export async function unassignRole(role: string, root = snapshot.value?.workspac
     const { scope } = await engineCall<{ scope?: "project" | "global" }>("get_settings", { key }, root, session);
     if (scope === "project" || scope === undefined) {
       // Older engines don't report the layer. Never assume global and delete settings for all projects.
-      if (!(await ask("Unassign this role in the current project? Its global assignment, if any, will stay in effect in other projects.", { title: "Clear project role", okLabel: "Unassign here" }))) return false;
+      if (!(await ask("Unassign this role in the current project? Its global assignment, if any, will stay in effect in other projects.", { title: "Unassign project role", okLabel: "Unassign" }))) return false;
       // Replace the whole table: inherit masks any global role without leaving old route fields.
       await engineCall("set_setting", { key, scope: "project", value: { provider: "inherit", model: "" } }, root, session);
     } else if (scope === "global") {
@@ -272,7 +272,7 @@ export async function unassignRole(role: string, root = snapshot.value?.workspac
       throw new Error("Dial couldn't determine which settings layer assigns this role.");
     }
   } catch (error) {
-    showToast(`Could not clear the role: ${readable(error)}`);
+    showToast(`Could not unassign the role: ${readable(error)}`);
     return false;
   }
   await applyRoleSaved(root, session);

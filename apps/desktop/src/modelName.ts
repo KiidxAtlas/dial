@@ -24,3 +24,34 @@ export function displayModelName(id: string): string {
 export function modelRowName(row: { label?: string | null; model_id?: string; modelId?: string }): string {
   return displayModelName(row.label || row.model_id || row.modelId || "");
 }
+
+const titled = (words: string) => words.split("-").filter(Boolean).map((word) => ` ${word[0].toUpperCase()}${word.slice(1)}`).join("");
+
+/**
+ * The name people use for a model whose provider sent only its ID: `claude-opus-5-6` reads
+ * "Claude Opus 5.6". A dated release keeps its date, so two releases never look the same.
+ * Unrecognised names are returned as `displayModelName` gives them. Never show this as an ID.
+ */
+export function friendlyModelName(label: string): string {
+  const name = displayModelName(label);
+  const claude = /^claude-(?:([a-z]+)-(\d+)(?:-(\d{1,2}))?|(\d+)(?:-(\d{1,2}))?-([a-z]+))(?:-(\d{8}))?$/.exec(name);
+  if (claude) {
+    const [, family, major, minor, oldMajor, oldMinor, oldFamily, date] = claude;
+    const version = (a: string, b?: string) => b ? `${a}.${b}` : a;
+    const words = family ? `${titled(family)} ${version(major, minor)}` : ` ${version(oldMajor, oldMinor)}${titled(oldFamily)}`;
+    return `Claude${words}${date ? ` (${date})` : ""}`;
+  }
+  const other = /^(gpt|gemini)-(\d+(?:\.\d+)?[a-z]?)((?:-[a-z]+)*)$/.exec(name);
+  return other ? `${other[1] === "gpt" ? "GPT-" : "Gemini "}${other[2]}${titled(other[3])}` : name;
+}
+
+const PROVIDER_NAMES = new Map(Object.entries({
+  anthropic: "Anthropic", openai: "OpenAI", chatgpt: "ChatGPT", google: "Google", gemini: "Google Gemini",
+  openrouter: "OpenRouter", ollama: "Ollama", lmstudio: "LM Studio", mlx: "MLX", gguf: "GGUF", apple: "Apple",
+  xai: "xAI", groq: "Groq", deepseek: "DeepSeek", mistral: "Mistral",
+}));
+
+/** A provider's own spelling of its name. IDs a user made up are returned unchanged. Display only. */
+export function providerName(id: string): string {
+  return PROVIDER_NAMES.get(id) ?? id;
+}

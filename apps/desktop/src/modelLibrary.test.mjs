@@ -151,6 +151,28 @@ test('model helper setup streams measured bytes, blocks duplicates and clears on
   assert.equal(await modelDownloads.setup(), true);
 });
 
+test('cancelling a shared download ends recommendation setup and ignores a late status', async t => {
+  const server = await bridgeServer(t, { appType: 'custom' });
+  const { transfer, refreshTransfer, cancelTransfer, transferCompleted } = await server.ssrLoadModule('/src/modelTransfer.ts');
+  const running = { repo: 'org/model', running: true, completed: false };
+  const cancelled = { ...running, running: false };
+  const stale = Promise.withResolvers();
+  let calls = 0;
+  fakeIpc(t, async command => {
+    if (command === 'model_download_cancel') return cancelled;
+    assert.equal(command, 'model_download_status');
+    return [running, stale.promise, cancelled][calls++];
+  });
+  await refreshTransfer();
+  const completed = transferCompleted(running.repo);
+  const delayed = refreshTransfer();
+  await cancelTransfer();
+  stale.resolve(running);
+  await delayed;
+  assert.equal(await completed, false);
+  assert.deepEqual(transfer.value, cancelled);
+});
+
 test('a confirmed model selection survives helper setup, but never bypasses either consent', async t => {
   const server = await createServer({ configFile: false, appType: 'custom', server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
   t.after(() => server.close());
@@ -194,7 +216,7 @@ test('image search uses the text-to-image catalog; downloads require consent for
   const [row] = await modelDownloads.search('artist', 'Images');
   assert.deepEqual(calls, [['model_hub_search', { query: 'artist', format: 'Images', sort: 'downloads' }]]);
   await modelDownloads.start(row.id, '4 GB', 4e9);
-  assert.deepEqual(calls[1], ['confirm', 'Download org/artist (about 4 GB) from Hugging Face to this computer? This does not switch your session model.']);
+  assert.deepEqual(calls[1], ['confirm', 'Download org/artist (about 4 GB) from Hugging Face to this computer? This does not switch your chat model.']);
   assert.deepEqual(calls[2], ['model_download_start', { repo: row.id, file: null, expectedBytes: 4e9 }]);
 });
 

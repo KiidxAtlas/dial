@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkEndpoint, editedTable, endpointForm, endpointTable, isLocalHost, testProviderId, testResult } from "./providerEndpoint.ts";
+import { checkEndpoint, editedTable, endpointForm, endpointTable, isLocalHost, localEndpoint, testProviderId, testResult } from "./providerEndpoint.ts";
 
 const form = { id: "my-proxy", label: "", baseUrl: "https://proxy.example.com/v1/", protocol: "chat-completions", apiKeyEnv: "", allowInsecure: false };
 
@@ -37,6 +37,9 @@ test("plain http warns only for non-local hosts without allow_insecure", () => {
   }
   assert.equal(isLocalHost("lab.local"), true);
   assert.equal(isLocalHost("172.32.0.1"), false);
+  for (const [url, local] of [["http://localhost:11434/v1", true], [" http://192.168.1.5:8080 ", true], ["https://proxy.example.com/v1", false], ["not a url", false]]) {
+    assert.equal(localEndpoint(url), local, url);
+  }
 });
 
 test("saved table drops empty fields and trailing slashes", () => {
