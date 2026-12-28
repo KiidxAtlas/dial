@@ -13,6 +13,9 @@ use std::{io::Read, path::PathBuf};
 pub struct Args {
     #[command(subcommand)]
     pub action: Action,
+    /// Print JSON. Only new job ids are printed as plain text without it.
+    #[arg(long, global = true)]
+    pub json: bool,
 }
 #[derive(Debug, Subcommand)]
 pub enum Action {
@@ -62,6 +65,15 @@ pub enum Action {
         id: String,
     },
 }
+
+fn print_id(id: &str, json: bool) -> Result<()> {
+    if json {
+        return crate::cli::out::json(&serde_json::json!({ "id": id }));
+    }
+    println!("{id}");
+    Ok(())
+}
+
 pub fn run(layout: &Layout, args: &Args) -> Result<()> {
     let ledger = Ledger::open(&layout.user_dir)?;
     match &args.action {
@@ -72,7 +84,7 @@ pub fn run(layout: &Layout, args: &Args) -> Result<()> {
                 .read_to_end(&mut bytes)?;
             ensure!(bytes.len() <= MAX_BYTES, "batch plan exceeds byte bound");
             let plan: Plan = serde_json::from_slice(&bytes).context("invalid batch plan")?;
-            println!("{}", ledger.prepare(plan)?.id);
+            print_id(&ledger.prepare(plan)?.id, args.json)?;
         }
         Action::ArchiveSummaries {
             provider,
@@ -86,40 +98,33 @@ pub fn run(layout: &Layout, args: &Args) -> Result<()> {
             };
             let plan =
                 archive_summaries(&Archive::new(&layout.user_dir), provider, model, sessions)?;
-            println!("{}", ledger.prepare(plan)?.id);
+            print_id(&ledger.prepare(plan)?.id, args.json)?;
         }
         Action::Inspect { id } => {
-            println!("{}", serde_json::to_string_pretty(&ledger.load(id)?)?);
+            crate::cli::out::json(&ledger.load(id)?)?;
         }
         Action::Submit { id, yes_paid } => {
             ensure!(*yes_paid, "paid submission requires explicit consent");
             let job = ledger.load(id)?;
             let client = Client::resolve(job.plan.provider, &layout.user_dir)?;
             let job = ledger.submit(id, &client)?;
-            println!("{}", serde_json::to_string_pretty(&job)?);
+            crate::cli::out::json(&job)?;
         }
         Action::Status { id } | Action::Results { id } | Action::Cancel { id } => {
             let job = ledger.load(id)?;
             let client = Client::resolve(job.plan.provider, &layout.user_dir)?;
             match &args.action {
-                Action::Status { .. } => println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &client.status(
-                            job.remote_id
-                                .as_deref()
-                                .context("no remote receipt; inspect provider console")?
-                        )?
-                    )?
-                ),
-                Action::Results { .. } => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&ledger.collect(id, &client)?.results)?
-                ),
-                Action::Cancel { .. } => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&ledger.cancel(id, &client)?)?
-                ),
+                Action::Status { .. } => crate::cli::out::json(
+                    &client.status(
+                        job.remote_id
+                            .as_deref()
+                            .context("no remote receipt; check the provider's console")?,
+                    )?,
+                )?,
+                Action::Results { .. } => {
+                    crate::cli::out::json(&ledger.collect(id, &client)?.results)?;
+                }
+                Action::Cancel { .. } => crate::cli::out::json(&ledger.cancel(id, &client)?)?,
                 _ => unreachable!("matched only remote actions"),
             }
         }

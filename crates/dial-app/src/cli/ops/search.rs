@@ -13,11 +13,12 @@
 //! Approval: the `web_search` tool asks for approval inside a session. This command is an explicit
 //! user invocation, so it does not prompt; the sandbox network policy is still enforced by the tool.
 
+use crate::cli::out;
 use crate::config::paths::Layout;
 use crate::config::types::Config;
 use crate::tools::integrations::ext::ToolContext;
 use crate::tools::{Workspace, net::web};
-use anyhow::Result;
+use anyhow::{Context as _, Error, Result, ensure};
 use serde_json::{Value, json};
 
 const TOOL_NAME: &str = "web_search";
@@ -40,8 +41,11 @@ pub struct SearchArgs {
     #[arg(short = 'l', long, value_name = "N")]
     pub limit: Option<u64>,
     /// Condensed output: cap the synthesized answer at six lines.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "json")]
     pub compact: bool,
+    /// Print the results as JSON.
+    #[arg(long)]
+    pub json: bool,
     /// Search query text; separate words are joined with spaces.
     #[arg(required = true, num_args = 1..)]
     pub query: Vec<String>,
@@ -137,23 +141,18 @@ pub fn compact(text: &str) -> String {
     out.join("\n")
 }
 
-fn fail(message: &str) -> i32 {
-    eprintln!("Error: {message}");
-    1
-}
-
-/// Run one search and print it. Returns the process exit code: 0 on results (including "no
-/// results"), 1 on a usage, configuration or search error.
-pub fn run(layout: &Layout, config: &Config, args: &SearchArgs) -> Result<i32> {
+/// Run one search and print it. "No results" is a success.
+pub fn run(layout: &Layout, config: &Config, args: &SearchArgs) -> Result<()> {
     let tools = web::tools(config);
-    let Some(tool) = tools.iter().find(|tool| tool.name() == TOOL_NAME) else {
-        return Ok(fail("the web_search tool is not available"));
-    };
+    let tool = tools
+        .iter()
+        .find(|tool| tool.name() == TOOL_NAME)
+        .context("the web_search tool is not available")?;
     let known = known_providers(&tool.schema());
-    let arguments = match tool_arguments(args, &known) {
-        Ok(arguments) => arguments,
-        Err(message) => return Ok(fail(&message)),
-    };
+    let arguments = tool_arguments(args, &known).map_err(Error::msg)?;
+    if args.json {
+        return out::json(&web::search_data(config, &arguments).map_err(Error::msg)?);
+    }
     let workspace = Workspace::new(&layout.project_root)?;
     let output = tool.call(
         &ToolContext {
@@ -164,17 +163,14 @@ pub fn run(layout: &Layout, config: &Config, args: &SearchArgs) -> Result<i32> {
         },
         &arguments,
     );
-    if output.is_error {
-        eprintln!("{}", output.text);
-        return Ok(1);
-    }
+    ensure!(!output.is_error, "{}", output.text);
     let text = if args.compact {
         compact(&output.text)
     } else {
         output.text
     };
     println!("{text}");
-    Ok(0)
+    Ok(())
 }
 
 #[cfg(test)]

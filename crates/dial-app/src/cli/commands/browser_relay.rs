@@ -35,6 +35,9 @@ pub enum BrowserRelayAction {
         /// Relay port to check.
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -66,8 +69,17 @@ pub fn run(layout: &Layout, args: BrowserRelayArgs) -> Result<i32> {
                 .context("the browser relay stopped with an error")?;
             Ok(0)
         }
-        BrowserRelayAction::Status { port } => {
+        BrowserRelayAction::Status { port, json } => {
             match client::status_report(port, &layout.user_dir) {
+                report if json => {
+                    let connected = report.is_ok();
+                    crate::cli::out::json(&serde_json::json!({
+                        "connected": connected,
+                        "port": port,
+                        "message": report.unwrap_or_else(|reason| reason),
+                    }))?;
+                    Ok(i32::from(!connected))
+                }
                 Ok(line) => {
                     println!("{line}");
                     Ok(0)

@@ -463,7 +463,7 @@ impl Pane {
                         KeyOutcome::Send(Request::CancelWorker {
                             id: worker.id.clone(),
                         }),
-                        format!("cancel worker {}", worker_name(worker)),
+                        format!("stop worker {}", worker_name(worker)),
                     )
                 }),
             Tab::Threads => state
@@ -660,7 +660,10 @@ impl Pane {
         };
         let age = now_ms.saturating_sub(state.updated_ms);
         if age > STALE_MS {
-            (format!("no update for {}s", age / 1000), Tok::Warning)
+            (
+                format!("session closed or busy · no update for {}s", age / 1000),
+                Tok::Warning,
+            )
         } else if state.busy {
             ("turn running".into(), Tok::Accent)
         } else {
@@ -757,10 +760,16 @@ impl Pane {
     fn feed_view(&self, width: usize, height: usize, theme: &Theme) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         if self.feed.is_empty() {
-            lines.push(Line::styled(
+            for text in [
                 "Edits, reviews, screenshots and turn results appear here.",
-                theme.fg(Tok::Muted),
-            ));
+                "This pane follows one session until you close it. Closing it does not stop the session. After switching sessions, run /watch there.",
+            ] {
+                lines.extend(
+                    text::wrap_words(text, width.max(1))
+                        .into_iter()
+                        .map(|line| Line::styled(line, theme.fg(Tok::Muted))),
+                );
+            }
         }
         for item in &self.feed {
             match item {
@@ -998,7 +1007,7 @@ impl Pane {
                 "No jobs. Background processes and commands such as /update appear here.".into()
             }
             Tab::Workers => "No workers in this session.".into(),
-            Tab::Threads => "No side threads. /btw <question> starts one.".into(),
+            Tab::Threads => "No side questions. /btw <question> starts one.".into(),
             Tab::Peers => String::new(),
         }
     }
@@ -1324,9 +1333,9 @@ fn status_mark(status: Status) -> (&'static str, Tok) {
 
 fn status_label(status: Status) -> &'static str {
     match status {
-        Status::InProgress => "in progress",
-        Status::Completed => "completed",
-        Status::Pending => "pending",
+        Status::InProgress => "running",
+        Status::Completed => "done",
+        Status::Pending => "waiting",
         Status::Blocked => "blocked",
         Status::Abandoned => "dropped",
     }
@@ -1431,7 +1440,7 @@ fn peer_bubbles(peer: &state::PeerRow, own: &str) -> Vec<Bubble> {
                 (Some(n) == last_out).then(|| {
                     // Unknown, not a failure: the peer may simply have ended.
                     if !message.receipt_available {
-                        ("Receipt unavailable".to_owned(), Tok::Muted)
+                        ("Delivery unknown".to_owned(), Tok::Muted)
                     } else if message.unread {
                         ("Delivered".to_owned(), Tok::Muted)
                     } else {

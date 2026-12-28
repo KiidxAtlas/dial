@@ -39,7 +39,7 @@ pub fn run(layout: &Layout, args: &AnnotateArgs) -> Result<()> {
             args.page_start.unwrap_or(1),
             args.count.unwrap_or(100),
         )?;
-        println!("{}", serde_json::to_string_pretty(&notes)?);
+        crate::cli::out::json(&notes)?;
         return Ok(());
     }
     let note = args.note.as_deref().unwrap_or("");
@@ -95,6 +95,6 @@ pub fn run(layout: &Layout, args: &AnnotateArgs) -> Result<()> {
     // Content-addressed records avoid overwriting simultaneous annotations. GC scans their
     // artifact references through the existing state-file traversal, preserving target blobs.
     settings_store::write_private(&root.join(format!("{key}.json")), &bytes)?;
-    println!("{}", serde_json::to_string_pretty(&annotation)?);
+    crate::cli::out::json(&annotation)?;
     Ok(())
 }

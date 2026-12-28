@@ -24,7 +24,8 @@ const MAX_FEED: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct WatchArgs {
-    /// Session ID printed by /watch.
+    /// Session id prefix, title or `latest` (the newest one with a live feed).
+    #[arg(default_value = "latest")]
     pub session: String,
     /// Print the recorded feed and exit instead of following it.
     #[arg(long)]
@@ -82,6 +83,17 @@ pub(crate) fn enabled(layout: &Layout, session: &str) -> bool {
             .symlink_metadata()
             .is_ok_and(|entry| entry.is_file())
     })
+}
+
+/// The most recently active session with a feed: `latest` skips sessions nothing can be read from.
+fn latest_feed(layout: &Layout) -> Result<String> {
+    let mut sessions = crate::storage::session::Session::list_by_activity(layout, usize::MAX)?;
+    sessions.sort_by(|a, b| b.updated.cmp(&a.updated));
+    sessions
+        .into_iter()
+        .map(|session| session.id)
+        .find(|id| enabled(layout, id))
+        .context("no session in this project has a live feed; run /watch in a session first")
 }
 
 /// Explicit opt-in. Other publishers must never create a feed implicitly.
@@ -301,20 +313,15 @@ pub(crate) fn preview_image(
     Ok((Some(thumbnail), warning))
 }
 
-/// Attach to a running session by an unambiguous project-local ID prefix.
-pub fn attach(layout: &Layout, prefix: &str) -> Result<i32> {
+/// Attach to a running session of this project.
+pub fn attach(layout: &Layout, wanted: &str) -> Result<i32> {
     use crate::storage::session::Session;
-    ensure!(!prefix.is_empty(), "a session ID is required");
-    let found = Session::find_prefix(layout, prefix)?;
-    let [info] = found.as_slice() else {
-        anyhow::bail!(
-            "Expected one session matching {prefix:?}, found {}",
-            found.len()
-        )
-    };
+    let info = &crate::cli::session_ref::resolve(layout, false, wanted)?;
     ensure!(
         Session::open_elsewhere(&info.path),
-        "This session is not running; resume it instead"
+        "session {} is not running; continue it with `dial sessions resume {}`",
+        info.id,
+        info.id
     );
     ensure!(
         std::io::stdout().is_terminal(),
@@ -331,7 +338,13 @@ pub fn attach(layout: &Layout, prefix: &str) -> Result<i32> {
     )
 }
 
-pub fn run(layout: &Layout, args: WatchArgs) -> Result<i32> {
+pub fn run(layout: &Layout, mut args: WatchArgs) -> Result<i32> {
+    // A feed can outlive its journal, so an exact feed id needs no saved session.
+    if args.session == "latest" {
+        args.session = latest_feed(layout)?;
+    } else if !enabled(layout, &args.session) {
+        args.session = crate::cli::session_ref::resolve(layout, false, &args.session)?.id;
+    }
     let dir = directory(layout, &args.session)?;
     atomic::validate_private_path(&dir)?;
     let file = platform_fs::open_nofollow_nonblocking(

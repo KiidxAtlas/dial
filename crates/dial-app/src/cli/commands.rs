@@ -1,8 +1,6 @@
 //! Standalone CLI subcommand handlers grouped off the top level of `dial_app::cli`.
 //! Public module paths remain re-exported from `dial_app::cli`.
 
-pub(super) use super::table;
-
 pub mod annotate;
 pub mod anonymize;
 pub mod browser_relay;

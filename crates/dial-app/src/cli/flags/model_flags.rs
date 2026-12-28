@@ -1,5 +1,5 @@
-//! Model/provider CLI flags: `--models`, `--thinking`, `--provider`, `--api-key`, `--smol`,
-//! `--slow`, `--service-tier`, `--max-time`.
+//! Model/provider CLI flags: `--models`, `--thinking`, `--provider`, `--api-key`, `--small`,
+//! `--coach`, `--service-tier`, `--max-time`.
 //!
 //! Parsing is pure and happens at argument time (clap `value_parser`). [`apply`] runs after
 //! `Config::load` and mutates the loaded [`Config`] in memory only, then validates it with
@@ -8,7 +8,7 @@
 //! Per-flag status against Dial:
 //! - `--provider <name>`: implemented. Switches the main selection's provider via `with_selection`,
 //!   keeping the current model and any explicit context cap.
-//! - `--smol <model>`, `--slow <model>`: implemented. Sets `model_roles.small` / `model_roles.coach`
+//! - `--small <model>`, `--coach <model>` (formerly `--smol`, `--slow`, still accepted): implemented. Sets `model_roles.small` / `model_roles.coach`
 //!   to the main selection (after `--provider`) with the given model. Replaces a configured role
 //!   of the same name for this run; no context cap is inherited.
 //! - `--thinking <level>`: implemented for models with a matching `[model_profiles.*]` entry that
@@ -46,7 +46,7 @@ const SERVICE_TIER_VALUES: [(&str, ServiceTier); 7] = [
     ("ultrafast", ServiceTier::Ultrafast),
 ];
 
-/// Longest model reference accepted for `--smol` / `--slow`.
+/// Longest model reference accepted for `--small` / `--coach`.
 const MAX_MODEL_BYTES: usize = 512;
 /// Largest `--max-time` accepted, in seconds (about 31 years). Larger values would overflow `Instant`
 /// arithmetic in [`ModelFlags::deadline`].
@@ -99,12 +99,12 @@ pub struct ModelFlags {
     /// Process-only API key for the active provider's origin; never saved. Prefer --api-key-env.
     #[arg(long, global = true, value_parser = parse_api_key)]
     pub api_key: Option<ApiKey>,
-    /// Model for the `small` role: compaction, commit messages, memory, and scout subagents.
-    #[arg(long, global = true, value_parser = parse_role_model)]
-    pub smol: Option<String>,
-    /// Model for the `coach` role: escalation, self-improvement feedback, and advisor review.
-    #[arg(long, global = true, value_parser = parse_role_model)]
-    pub slow: Option<String>,
+    /// Model for quick background work: summaries, commit messages, memory and scouts.
+    #[arg(long, alias = "smol", global = true, value_name = "MODEL", value_parser = parse_role_model)]
+    pub small: Option<String>,
+    /// Stronger model for reviews, advice and hard problems.
+    #[arg(long, alias = "slow", global = true, value_name = "MODEL", value_parser = parse_role_model)]
+    pub coach: Option<String>,
     /// OpenAI service tier (sent only to providers that accept it).
     #[arg(long, global = true, value_parser = parse_service_tier)]
     pub service_tier: Option<ServiceTier>,
@@ -158,7 +158,7 @@ pub fn parse_api_key(value: &str) -> std::result::Result<ApiKey, String> {
     Ok(ApiKey(value.to_owned()))
 }
 
-/// Parses `--smol` / `--slow`: a non-empty model reference of at most 512 bytes.
+/// Parses `--small` / `--coach`: a non-empty model reference of at most 512 bytes.
 pub fn parse_role_model(value: &str) -> std::result::Result<String, String> {
     let trimmed = value.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_MODEL_BYTES {
@@ -274,7 +274,7 @@ pub fn apply(mut config: Config, flags: &ModelFlags) -> Result<Config> {
             })?;
         crate::llm::catalog::set_cli_api_key(&base_url, key.0.clone())?;
     }
-    for (role, model) in [("small", &flags.smol), ("coach", &flags.slow)] {
+    for (role, model) in [("small", &flags.small), ("coach", &flags.coach)] {
         if let Some(model) = model {
             let mut selection: ModelSelection = config.selection();
             selection.model = model.clone();

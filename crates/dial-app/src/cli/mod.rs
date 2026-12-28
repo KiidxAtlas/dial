@@ -15,9 +15,11 @@ pub mod fuzzy_match;
 pub mod launch;
 mod ops;
 pub use ops::{provider_batches, ps, review, rules, search, session_import, watch};
+pub mod out;
 pub mod print_output;
 pub mod run;
-mod table;
+pub mod session_ref;
+pub mod stats;
 
 /// `--help` sections shared by the root command and the flattened flag groups. Global flags keep
 /// their section in every subcommand's help, so a subcommand's own options stay listed first.
@@ -29,5 +31,6 @@ pub mod help_heading {
     pub const MODES: &str = "Work modes";
     pub const CONTEXT: &str = "Context, prompts and tools";
     pub const EXTENSIONS: &str = "Extensions and hooks";
+    pub const OUTPUT: &str = "Output";
     pub const PROTOCOL: &str = "Protocols and diagnostics";
 }

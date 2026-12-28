@@ -54,7 +54,7 @@ pub fn run(layout: &Layout, workspace: &Path, config: &Config, args: &RulesArgs)
         RulesAction::List => {
             let listing = rule_inspect::list(layout, workspace, config);
             if args.json {
-                println!("{}", serde_json::to_string_pretty(&listing)?);
+                crate::cli::out::json(&listing)?;
             } else {
                 print!("{}", render_listing(&listing));
             }
@@ -71,7 +71,7 @@ pub fn run(layout: &Layout, workspace: &Path, config: &Config, args: &RulesArgs)
             let probe = rule_inspect::test(layout, workspace, config, &agent, &sample)
                 .map_err(anyhow::Error::msg)?;
             if args.json {
-                println!("{}", serde_json::to_string_pretty(&probe)?);
+                crate::cli::out::json(&probe)?;
             } else {
                 print!("{}", render_probe(&probe));
             }

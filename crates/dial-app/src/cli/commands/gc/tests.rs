@@ -762,3 +762,40 @@ fn exit_code_reflects_errors() {
     };
     assert_eq!(report.errors(), vec!["boom", "bang"]);
 }
+
+#[test]
+fn only_a_vanished_shell_snapshot_file_leaves_the_scan_complete() {
+    let gone = || Err::<(), _>(std::io::Error::from(std::io::ErrorKind::NotFound));
+    let denied = Err::<(), _>(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    let snapshot = Path::new("/state/checkpoints/s1")
+        .join(SHELL_SNAPSHOT_DIR)
+        .join("7");
+    assert!(unless_replaced(&snapshot, gone()).unwrap().is_none());
+    assert!(!lost_file(&unless_replaced(&snapshot, denied).unwrap_err()));
+    let journal = Path::new("/state/sessions/s1.jsonl");
+    assert!(lost_file(&unless_replaced(journal, gone()).unwrap_err()));
+}
+
+#[test]
+fn report_names_each_sweep_in_plain_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = layout(dir.path());
+    let plain = Style {
+        color: false,
+        width: Some(60),
+        ascii: false,
+    };
+    let text = render_text(&plain, &execute(&l, &args(), retention::now_ms()).unwrap());
+    for expected in [
+        "Unused saved output",
+        "would delete 0",
+        "Old sessions",
+        "would archive 0 of 0",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert!(
+        text.lines().all(|line| line.chars().count() <= 60),
+        "{text}"
+    );
+}
