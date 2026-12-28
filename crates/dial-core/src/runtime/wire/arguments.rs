@@ -66,22 +66,6 @@ pub fn field_problem(schema: &Value, args: &Value) -> Option<Value> {
 /// full parameter list instead splits here, so the model reads one field list, not two.
 pub const GUIDE_SEPARATOR: &str = ". Argument guide: ";
 
-fn edit_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut curr = vec![0; b.len() + 1];
-    for (i, &ac) in a.iter().enumerate() {
-        curr[0] = i + 1;
-        for (j, &bc) in b.iter().enumerate() {
-            let cost = usize::from(ac != bc);
-            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
-        }
-        std::mem::swap(&mut prev, &mut curr);
-    }
-    prev[b.len()]
-}
-
 fn normalized_key(key: &str) -> String {
     key.chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -102,7 +86,7 @@ fn unknown_key_suggestions(parameters: &Value, args: &Value) -> Option<String> {
             .keys()
             .filter_map(|candidate| {
                 let cand_norm = normalized_key(candidate);
-                let dist = edit_distance(&key_norm, &cand_norm);
+                let dist = crate::suggest::edit_distance(&key_norm, &cand_norm);
                 let max_dist = if cand_norm.len() <= 4 { 1 } else { 2 };
                 (dist <= max_dist).then_some((dist, candidate.as_str()))
             })

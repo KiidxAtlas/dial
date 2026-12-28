@@ -91,6 +91,7 @@ fn managed_tool_installed(tool_id: &str, binary_name: &str) -> bool {
 
 fn probe_local_inference() -> CapabilityStatus {
     let has_managed_llama = managed_tool_installed("llama-cpp", "llama-server");
+    let has_managed_ollama = managed_tool_installed("ollama", "ollama");
     let has_managed_mlx_serve = managed_tool_installed("mlx-serve", "mlx-serve");
     match (env::consts::OS, env::consts::ARCH) {
         ("macos", arch) => {
@@ -98,6 +99,7 @@ fn probe_local_inference() -> CapabilityStatus {
                 || binary_on_path("llama-server").is_some()
                 || binary_on_path("mlx-serve").is_some()
                 || has_managed_llama
+                || has_managed_ollama
                 || has_managed_mlx_serve
                 || managed_python_installed()
             {
@@ -117,6 +119,7 @@ fn probe_local_inference() -> CapabilityStatus {
             if binary_on_path("ollama").is_some()
                 || binary_on_path("llama-server").is_some()
                 || has_managed_llama
+                || has_managed_ollama
             {
                 CapabilityStatus::available("local_server")
             } else {

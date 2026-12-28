@@ -137,3 +137,17 @@ pub fn clip_middle_bytes(
 
 #[cfg(test)]
 mod tests;
+
+/// The words every client shows for a recorded check status (`CheckStatus` in snake case).
+/// Unrecognized statuses are returned unchanged.
+pub fn check_status_label(status: &str) -> &str {
+    match status {
+        "code_failed" => "failed",
+        "failed_unknown_cause" => "failed, cause unknown",
+        "environment_unavailable" => "environment unavailable",
+        "permission_denied" => "permission denied",
+        "timed_out" => "timed out",
+        "not_run" | "not_observed" => "not run",
+        other => other,
+    }
+}

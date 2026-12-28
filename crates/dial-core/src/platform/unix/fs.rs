@@ -336,6 +336,15 @@ pub(in crate::platform) fn try_lock_journal(file: &File, exclusive: bool) -> io:
     }
 }
 
+pub(in crate::platform) fn unlock_journal(file: &File) -> io::Result<()> {
+    // SAFETY: file owns a live descriptor; flock only changes its advisory lock state.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 pub(in crate::platform) fn link_count(file: &File) -> io::Result<u64> {
     Ok(file.metadata()?.nlink())
 }

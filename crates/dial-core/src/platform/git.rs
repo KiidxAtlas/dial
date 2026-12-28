@@ -9,6 +9,15 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Output, Stdio};
 
+/// `-c` overrides that point `core.hooksPath` at the null device, so repository hooks do not run.
+/// Every commit and push that honours `git.bypass_hooks` uses these, in the engine and in Desktop.
+pub fn hooks_off_args() -> [&'static str; 2] {
+    #[cfg(windows)]
+    return ["-c", "core.hooksPath=NUL"];
+    #[cfg(not(windows))]
+    return ["-c", "core.hooksPath=/dev/null"];
+}
+
 /// Builder for a hardened `git` subprocess.
 #[derive(Debug)]
 pub struct GitCommand {

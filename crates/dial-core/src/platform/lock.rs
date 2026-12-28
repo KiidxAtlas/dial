@@ -80,5 +80,29 @@ pub fn locked_for(path: &Path, cancel: Option<&AtomicBool>, timeout: Duration) -
     }
 }
 
+/// An exclusive lock on a whole file, released on drop. Closing the file alone is not enough: a
+/// child being spawned by any thread shares the lock until it execs, so finished work would still
+/// look active.
+#[derive(Debug)]
+pub struct HeldLock(File);
+
+impl HeldLock {
+    /// Locks `file` without blocking; `None` when another owner holds it.
+    pub fn try_acquire(file: File) -> io::Result<Option<Self>> {
+        match file.try_lock().map_err(io::Error::from) {
+            Ok(()) => Ok(Some(Self(file))),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        // Closing the file still releases the lock if this fails.
+        let _ = self.0.unlock();
+    }
+}
+
 #[cfg(test)]
 mod tests;

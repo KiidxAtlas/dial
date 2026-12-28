@@ -1192,12 +1192,34 @@ fn file_info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
 }
 /// Beyond any journal's data, and non-negative as NtLockFile's signed offset requires.
 const JOURNAL_LOCK_OFFSET: u64 = i64::MAX as u64 - 1;
-pub(in crate::platform) fn try_lock_journal(file: &File, exclusive: bool) -> io::Result<()> {
+fn journal_lock_position() -> windows_sys::Win32::System::IO::OVERLAPPED {
     // SAFETY: OVERLAPPED contains scalar/pointer fields whose zero values are valid;
-    // offsets are set below and the event stays null for this synchronous file handle.
+    // offsets are set below and the event stays null for a synchronous file handle.
     let mut overlapped: windows_sys::Win32::System::IO::OVERLAPPED = unsafe { mem::zeroed() };
     overlapped.Anonymous.Anonymous.Offset = JOURNAL_LOCK_OFFSET as u32;
     overlapped.Anonymous.Anonymous.OffsetHigh = (JOURNAL_LOCK_OFFSET >> 32) as u32;
+    overlapped
+}
+pub(in crate::platform) fn unlock_journal(file: &File) -> io::Result<()> {
+    let mut overlapped = journal_lock_position();
+    // SAFETY: file owns the handle; overlapped stays writable for the synchronous call and names
+    // the same single byte that try_lock_journal locks.
+    if unsafe {
+        windows_sys::Win32::Storage::FileSystem::UnlockFileEx(
+            file.as_raw_handle() as HANDLE,
+            0,
+            1,
+            0,
+            &mut overlapped,
+        )
+    } != 0
+    {
+        return Ok(());
+    }
+    Err(io::Error::last_os_error())
+}
+pub(in crate::platform) fn try_lock_journal(file: &File, exclusive: bool) -> io::Result<()> {
+    let mut overlapped = journal_lock_position();
     let flags = LOCKFILE_FAIL_IMMEDIATELY
         | if exclusive {
             LOCKFILE_EXCLUSIVE_LOCK
