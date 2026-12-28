@@ -11,6 +11,7 @@ use crate::llm::markup::ReasoningFraming;
 use minijinja::value::{Kwargs, Serde, Value};
 use minijinja::{Environment, Error, ErrorKind};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,8 +28,13 @@ const MAX_LABEL_BYTES: usize = 64;
 /// How special tokens are written: `<|channel>`, `[THINK]`, `◁think▷`.
 const TOKEN_BRACKETS: [(char, char); 3] = [('<', '>'), ('[', ']'), ('◁', '▷')];
 
-/// Size and modification time of the files a template was read from.
-type Stamp = [Option<(u64, Option<SystemTime>)>; 2];
+#[derive(PartialEq, Eq)]
+enum Stamp {
+    // Avoid scanning a model header on every request.
+    Gguf(PathBuf, u64, Option<SystemTime>),
+    // Equal-length edits can share a filesystem timestamp.
+    Template([u8; 32]),
+}
 type Known = BTreeMap<PathBuf, (Stamp, Option<Arc<ReasoningFraming>>)>;
 /// Derived markers per model, kept until the files holding the template change.
 static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Default::default);
@@ -41,30 +47,28 @@ pub(crate) fn for_model(path: &Path) -> Option<Arc<ReasoningFraming>> {
         // Quantizations of one repository carry the same template.
         local_format::snapshot_ggufs(path).into_iter().next()
     };
-    let stamp = |file: &Path| {
+    let mut template = None;
+    let current = if let Some(file) = &gguf {
         let meta = fs::metadata(file).ok()?;
-        Some((meta.len(), meta.modified().ok()))
+        Stamp::Gguf(file.clone(), meta.len(), meta.modified().ok())
+    } else {
+        let source = catalog::chat_template(path)?;
+        if source.len() > MAX_TEMPLATE_BYTES {
+            return None;
+        }
+        let digest = Sha256::digest(source.as_bytes());
+        template = Some(source);
+        Stamp::Template(digest.into())
     };
-    let current: Stamp = match &gguf {
-        Some(file) => [stamp(file), None],
-        None => [
-            stamp(&path.join("tokenizer_config.json")),
-            stamp(&path.join("chat_template.jinja")),
-        ],
-    };
-    if current == [None, None] {
-        return None;
-    }
     if let Ok(known) = KNOWN.lock()
         && let Some((stamp, framing)) = known.get(path)
         && *stamp == current
     {
         return framing.clone();
     }
-    let template = match &gguf {
-        Some(file) => local_format::gguf_info(file).and_then(|info| info.chat_template),
-        None => catalog::chat_template(path),
-    };
+    if let Some(file) = gguf {
+        template = local_format::gguf_info(&file).and_then(|info| info.chat_template);
+    }
     let framing = template.as_deref().and_then(derive).map(Arc::new);
     if let Ok(mut known) = KNOWN.lock() {
         known.insert(path.to_owned(), (current, framing.clone()));

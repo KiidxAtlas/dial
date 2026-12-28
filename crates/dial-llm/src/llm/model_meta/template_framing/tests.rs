@@ -99,7 +99,15 @@ fn a_changed_template_file_replaces_the_remembered_markers() {
     assert!(Arc::ptr_eq(&first, &for_model(dir.path()).unwrap()));
     fs::write(&file, wrapped("[THINK]", "[/THINK]")).unwrap();
     assert_eq!(for_model(dir.path()).unwrap().open, "[THINK]");
+    // Equal-length rewrites can share a timestamp on coarse filesystems.
+    let modified = fs::metadata(&file).unwrap().modified().unwrap();
     fs::write(&file, wrapped("<think>", "</think>")).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
     assert_eq!(for_model(dir.path()), None);
 }
 
