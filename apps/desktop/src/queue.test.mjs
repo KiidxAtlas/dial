@@ -448,3 +448,42 @@ test('turn end during queue persistence advances the committed head without a ne
   }
   assert.deepEqual(sent, ['first', 'after removal']);
 });
+
+test('Send now steers only the chosen queued prompt and keeps it when refused', async t => {
+  const vite = await bridgeServer(t);
+  const bridge = await vite.ssrLoadModule('/src/bridge.ts');
+  const queue = await vite.ssrLoadModule('/src/queue.ts');
+  const steered = [];
+  const sent = [];
+  let answer = async () => true;
+  bridge.engine.steer = async text => { steered.push(text); return answer(); };
+  bridge.engine.send = async text => { sent.push(text); return true; };
+  const running = snap({ sessionId: 'steer', engineId: 1, turnRunning: true, canSend: false });
+  const show = over => {
+    bridge.snapshot.value = { ...running, ...over };
+    queue.syncQueue(bridge.snapshot.value);
+  };
+  queue.queueFor(running);
+  await setImmediate();
+  show({});
+  for (const text of ['one', 'two', 'three']) assert.ok(await queue.enqueuePrompt(running, text, []));
+  const q = queue.queueFor(running);
+  const texts = () => q.items.map(item => item.text);
+  assert.ok(await queue.steerQueued(running, q.items[1].id));
+  assert.deepEqual([steered, texts()], [['two'], ['one', 'three']]);
+  answer = async () => false;
+  assert.equal(await queue.steerQueued(running, q.items[0].id), false);
+  assert.deepEqual(texts(), ['one', 'three']);
+
+  // The turn ends before the engine answers: the prompt is not also sent as a follow-up.
+  let settle;
+  answer = () => new Promise(resolve => { settle = resolve; });
+  const pending = queue.steerQueued(running, q.items[0].id);
+  show({ turnRunning: false, canSend: true });
+  assert.deepEqual(sent, []);
+  settle(true);
+  assert.ok(await pending);
+  await setImmediate();
+  assert.deepEqual(sent, ['three']);
+  assert.equal(await queue.steerQueued(bridge.snapshot.value, 0), false, 'idle chats cannot be steered');
+});

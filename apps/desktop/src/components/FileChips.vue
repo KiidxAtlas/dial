@@ -107,10 +107,11 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
 .files:not(.detailed) .file:hover, .files:not(.detailed) .file.active { box-shadow: inset 0 0 0 1px var(--border-strong); }
 .files .file.linked { color: var(--text); background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
 .file:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
-.file.settled { opacity: 0.6; }
 .file .mono { min-width: 0; font-size: var(--text-xs); }
 .unknown { flex: none; color: var(--text-muted); font-size: var(--text-xs); }
 .added, .removed { flex: none; font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .added { color: var(--success); }
 .removed { color: var(--danger); }
+/* Quieter through colour, not opacity, so the name stays readable over any background. */
+.file.settled, .file.settled :is(.unknown, .added, .removed) { color: var(--text-faint); }
 </style>

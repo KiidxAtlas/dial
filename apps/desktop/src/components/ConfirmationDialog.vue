@@ -36,7 +36,7 @@ dialog {
   box-shadow: var(--shadow-pop);
 }
 dialog[open] { display: flex; flex-direction: column; gap: var(--space-lg); }
-dialog::backdrop { background: #0006; }
+dialog::backdrop { background: var(--scrim); }
 h2 { margin: 0; font-size: var(--text-lg); overflow-wrap: anywhere; }
 p { margin: 0; white-space: pre-wrap; overflow: auto; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
 footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-sm); }

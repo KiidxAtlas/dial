@@ -14,7 +14,7 @@ interface QuestionDraft {
   picks: Record<string, PickDraft>;
   step: number;
   reading: number;
-  sent: boolean;
+  reply: 'sending' | 'skipping' | 'sent' | 'skipped' | null;
 }
 
 export function questionOwner(snap: OpenSnapshot) {
@@ -34,7 +34,7 @@ export function questionDraft(owner: string, question: Question) {
       const suggested = item.recommended === null ? null : item.options[item.recommended]?.label;
       picks[item.id] = { selected: suggested ? [suggested] : [], preselected: !!suggested, custom: '', attachments: [] };
     }
-    draft = reactive({ id: question.id, picks, step: 0, reading: 0, sent: false });
+    draft = reactive<QuestionDraft>({ id: question.id, picks, step: 0, reading: 0, reply: null });
   }
   drafts.set(owner, draft);
   if (drafts.size > 8) drafts.delete(drafts.keys().next().value!);

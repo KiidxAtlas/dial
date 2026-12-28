@@ -1,0 +1,8 @@
+/* One chip for a file, wherever it appears: attached, sent or mentioned in a prompt. */
+.file-chip {
+  max-width: 100%;
+  font-size: var(--text-xs);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--hover);
+}

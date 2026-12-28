@@ -7,7 +7,6 @@ import VoiceSetupPrompt from './VoiceSetupPrompt.vue';
 import ChatLive from '../features/companion/ChatLive.vue';
 import * as attachments from "../attachments";
 import { clipboardAction, MAX_ATTACHMENTS, MAX_FILE_BYTES } from '../attachmentFormats';
-import { viewAttachment } from "../imageViewer";
 import { installMediaTools, loadMediaTools, mediaKind, mediaTools, missingMediaTools, reviewingMedia } from "../mediaTools";
 import { sendsNatively } from "../attachmentFormats";
 import { openMenu, ui, type MenuItem } from "../ui";
@@ -23,13 +22,19 @@ import { connectorBlock, connectorPrompt, mentionable, reviewConnectors, type Co
 import { hearingExamples } from "../hearing";
 import { lookBack, refreshReplay, replayStatus } from "../replay";
 import { isManualSlash, matchSlash, slashCommands, type SlashCommand } from "../slashCommands";
-import { runTyped, typedCommand } from "../commandRunner";
+import { runTyped, typedAction, typedCommand } from "../commandRunner";
 import CommandPanel from "./CommandPanel.vue";
-import { editQueued, enqueuePrompt, queueFor, removeQueued, resumeQueue, sendQueuedNext, stopTurn } from "../queue";
+import LoopStatus from "./LoopStatus.vue";
+import { editQueued, enqueuePrompt, moveQueued, queueFor, removeQueued, resumeQueue, sendQueuedNext, steerQueued, stopTurn } from "../queue";
 import { awaitingTurn } from "../submissions";
 import { addToPrompt, mention } from "../workspace";
 import { isLegacyFunctionKey, normalizeArrowKey, sanitizeEditable } from "../macKeys";
-import { denyKeyLabel, isDenyKey, mayAnswerFrom } from "../approvalKeys";
+import { denyKeyLabel, isDenyKey } from "../approvalKeys";
+import { approvalActionFor, needsPlace, summaryLine } from '../approvalText';
+import { decisionOwnsKeys } from '../decisionKeys';
+import { localFailureAdvice } from '../setupState';
+import { workspaceGitApi } from '../workspaceGitApi';
+import AttachmentChip from './AttachmentChip.vue';
 import Icon from "./Icon.vue";
 import ModelPicker from "./ModelPicker.vue";
 import ApprovalMenu from "./ApprovalMenu.vue";
@@ -189,6 +194,24 @@ watch(
     cleanup(() => clearTimeout(timer));
   },
 );
+
+/** Hosted models: reopen the connection while the user drafts, so sending does not wait for it. */
+const HOSTED_WARM_MS = 20_000;
+let hostedWarmedAt = 0;
+let hostedWarmedKey = "";
+watch(
+  () => draft.value.text,
+  (text) => {
+    const { snap } = props;
+    if (!text.trim() || snap.connection.state !== "live" || snap.turnRunning || !snap.model?.modelId || snap.model.managedLocal) return;
+    const root = snap.workspace.root;
+    const key = `${root}\0${snap.sessionId ?? ""}\0${snap.model.modelId}`;
+    if (hostedWarmedKey === key && Date.now() - hostedWarmedAt < HOSTED_WARM_MS) return;
+    hostedWarmedKey = key;
+    hostedWarmedAt = Date.now();
+    void engineCall("warm_local_model", {}, root).catch(() => {});
+  },
+);
 const approval = computed(() => props.snap.approvals[0] ?? null);
 // Respect engine-emitted available_actions when present; fall back on legacy snapshots lacking `operation`.
 const canApproveOnce = computed(() => {
@@ -199,11 +222,16 @@ const canDeny = computed(() => {
   const actions = approval.value?.operation?.available_actions;
   return !actions || actions.includes("deny");
 });
-/** The built-in command a typed `/name args` will run (shown in the key hint), else `""`. */
-const typedName = computed(() => {
+/** A local menu action can be the fallback for a bare command, never for its arguments. */
+const bareAction = (name: string) => allCommands.value.find(c => c.name === `/${name}`)?.run;
+const typedHint = computed(() => {
   const text = draft.value.text;
-  if (draft.value.attachments.length || !text.startsWith("/") || /^\/\S*$/.test(text)) return "";
-  return typedCommand(text, engineCommands.value)?.name ?? "";
+  if (draft.value.attachments.length || !text.startsWith("/") || /^\/\S*$/.test(text)) return null;
+  const typed = typedCommand(text, engineCommands.value);
+  if (!typed) return null;
+  const action = typedAction(props.snap, typed.name, typed.rest, engineCommands.value, bareAction(typed.name));
+  const timing = props.snap.turnRunning || action.terminal ? action.timing : "Run";
+  return action.reason || `Enter · ${timing} /${typed.name}`;
 });
 /** Esc closed the menu for this text; typing again opens it. */
 const slashDismissed = ref(false);
@@ -292,6 +320,7 @@ const replay = computed(() => props.snap.connection.state === "live"
   ? replayStatus.value[props.snap.workspace.root] : undefined);
 const replayExample = computed(() => hearingExamples(replay.value)[0]);
 const replayHintId = useId();
+const coversId = useId();
 const replayHintDismissed = ref(false);
 function revealReplayHint() {
   replayHintDismissed.value = false;
@@ -362,13 +391,33 @@ const canSend = computed(() => ready.value && !props.snap.historyLoading && (sha
   : slash.value.length > 0 || steering.value || (
   (props.snap.canSend || starting.value) && hasContent.value
 )));
+/** The next prompt the engine offers for this chat. Only an offer: → fills the box, nothing is sent. */
+const suggestion = shallowRef<{ key: string; prompt: string } | null>(null);
+/** What the offer was worked out for; null while the box is in use or the chat cannot take one. */
+const suggestionKey = computed(() => {
+  const { snap } = props;
+  if (hasContent.value || snap.connection.state !== "live" || snap.turnRunning || snap.historyLoading || !snap.canSend) return null;
+  if (draft.value.pending || draft.value.sending || draft.value.loading || queue.value.items.length || snap.question || snap.approvals.length) return null;
+  if (sharing.value || ui.typeOpen || typeIdFor(snap.sessionId) || (snap.sessionId && snap.sessionId === snap.collabSessionId)) return null;
+  return JSON.stringify([snap.workspace.root, snap.sessionId, snap.entries.length]);
+});
+watch(suggestionKey, async (key) => {
+  if (!key) return;
+  const { workspace, sessionId } = props.snap;
+  // An older engine or a failed read simply offers nothing.
+  const reply = await engineCall<{ session_id?: string | null; prompt?: string | null }>("suggest_prompt", {}, workspace.root).catch(() => null);
+  if (unmounted || suggestionKey.value !== key) return;
+  const own = !!reply?.prompt && (!sessionId || reply.session_id === sessionId);
+  suggestion.value = own ? { key, prompt: reply!.prompt! } : null;
+}, { immediate: true });
+const offered = computed(() => suggestionKey.value && suggestion.value?.key === suggestionKey.value ? suggestion.value.prompt : "");
 /** Files are being dragged over the window. */
 const dropping = ref(false);
 /** A note under the composer while the engine starts or in the design preview. When the engine is
  *  down, the banner above the conversation says so once, with Reconnect; this stays quiet. */
 const caption = computed(() => {
   const c = props.snap.connection;
-  if (props.snap.historyLoading) return 'Connecting to conversation…';
+  if (props.snap.historyLoading) return 'Connecting to chat…';
   if (c.state === 'starting') return draft.value.pending ? 'Queued · sends when Dial is ready' : `Starting Dial in ${props.snap.workspace.display}…`;
   if (c.state === "preview") return "Design preview · prompts are not sent";
   return "";
@@ -438,7 +487,7 @@ function runCommand(command: SlashCommand) {
     return;
   }
   if (!command.run) {
-    showToast(`${command.name} is only in the terminal for now: ${command.reason ?? "no desktop control yet"}`);
+    showToast(`${command.name}: ${command.reason ?? "not available right now"}`);
     return;
   }
   draft.value.text = "";
@@ -456,9 +505,8 @@ async function send(asNote = false) {
   // terminal does; custom commands and skills still go to the engine, which expands them.
   const typed = !target.attachments.length && typedCommand(text, engineCommands.value);
   if (typed) {
-    const bare = allCommands.value.find((c) => c.name === `/${typed.name}` && c.run);
-    runTyped(props.snap, typed.name, typed.rest, engineCommands.value, bare?.run);
-    if (target.text === original) target.text = "";
+    const accepted = runTyped(props.snap, typed.name, typed.rest, engineCommands.value, bareAction(typed.name));
+    if (accepted && target.text === original) target.text = "";
     return;
   }
   const attached = [...target.attachments];
@@ -538,13 +586,39 @@ function addMenu(event: MouseEvent) {
   openMenu(event, items, addButton.value);
 }
 
+// Keep the textarea as the only source of prompt text, including for undo and send.
+const pasted = shallowRef<{ start: number; text: string }>();
+watch(draft, () => { pasted.value = undefined; }, { flush: 'sync' });
+watch(() => draft.value.text, text => {
+  const block = pasted.value;
+  if (block && !text.startsWith(block.text, block.start)) pasted.value = undefined;
+});
+function selectPaste() {
+  const block = pasted.value;
+  if (!block || !input.value?.value.startsWith(block.text, block.start)) return;
+  input.value.focus();
+  input.value.setSelectionRange(block.start, block.start + block.text.length);
+}
+
 /** Only intercept file pastes in the composer or transcript. Text keeps its normal behavior. */
 function onPaste(event: ClipboardEvent) {
   const el = event.target;
   const inTranscript = el instanceof HTMLElement && !!el.closest('.main .scroller') && !el.closest('input, textarea, [contenteditable=true]');
   if (el !== input.value && !inTranscript || ui.settingsOpen || ui.paletteOpen || ui.shortcutsOpen || draft.value.sending) return;
   const action = clipboardAction(event, props.snap.platform);
-  if (action.kind === 'text') return;
+  if (action.kind === 'text') {
+    const field = input.value;
+    if (!field || el !== field) return;
+    const start = field.selectionStart;
+    const owner = draft.value;
+    // Observe the native insertion, not clipboard contents that may never be inserted.
+    setTimeout(() => {
+      if (owner !== draft.value || field !== input.value || event.defaultPrevented) return;
+      const text = field.value.slice(start, field.selectionEnd);
+      if (text.length >= 200 || text.includes('\n')) pasted.value = { start, text };
+    }, 0);
+    return;
+  }
   event.preventDefault();
   void paste(action);
 }
@@ -620,6 +694,12 @@ function onKey(event: KeyboardEvent) {
     event.preventDefault();
     const pick = slash.value[selected.value] ?? slash.value[0];
     draft.value.text = `${pick.name}${pick.insert ? " " : ""}`;
+  } else if (key === "ArrowRight" && offered.value && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    // → rather than Tab, which must keep moving keyboard focus out of an empty box.
+    event.preventDefault();
+    const text = offered.value;
+    draft.value.text = text;
+    nextTick(() => input.value?.setSelectionRange(text.length, text.length));
   } else if ((key === "ArrowUp" || key === "ArrowDown") && !event.altKey && !event.metaKey && !draft.value.attachments.length && browsable()) {
     // Like a shell: ↑ in an empty box walks back through earlier prompts, ↓ forward.
     recall(key === "ArrowUp" ? 1 : -1, event);
@@ -719,14 +799,14 @@ function closeScope(event: KeyboardEvent) {
   scopeTarget.value = null;
   scopeToggle.value?.focus();
 }
-const approvalSummary = computed(() => {
-  const request = approval.value;
+function requestSummary(request: Approval | null) {
   if (!request?.preview) return request?.summary;
-  const { session, project, unavailableReason } = request.preview;
-  const suffix = [session && `Session: ${session}`, project && `Project: ${project}`,
+  const { session, project, unavailableReason, undo } = request.preview;
+  const suffix = [undo && `Undo: ${undo}`, session && `Session: ${session}`, project && `Project: ${project}`,
     unavailableReason && `Reusable approval unavailable: ${unavailableReason}`].filter(Boolean).join("\n");
   return suffix && request.summary.endsWith(`\n${suffix}`) ? request.summary.slice(0, -suffix.length - 1) : request.summary;
-});
+}
+const approvalSummary = computed(() => requestSummary(approval.value));
 /** The folder a directory request names, from its "Canonical directory:" line. */
 const requestedFolder = computed(() => {
   if (!approval.value?.tool.includes("directory")) return null;
@@ -770,14 +850,17 @@ function answer(event: Event, decision: Decision, all = false) {
   }
   if (restoreFocus) input.value?.focus({ preventScroll: true });
 }
-/** Plain words for what a request lets Dial do; tools not listed keep their own name. */
-const TOOL_ACTIONS: Record<string, string> = {
-  bash: "run a command", run: "run a command", shell: "run a command", bg: "start a background job",
-  monitor: "start a watch",
-  edit: "edit files", write: "write a file", ast_edit: "edit code", delete: "delete files", move: "move files",
-  web: "use the web", fetch: "fetch a web page", web_search: "search the web", batch: "run several tools at once",
-};
-const approvalAction = computed(() => (approval.value ? TOOL_ACTIONS[approval.value.tool.toLowerCase()] ?? null : null));
+const approvalAction = computed(() => approval.value && approvalActionFor(approval.value.tool));
+/** Where a push, publish or deletion would land. The command may still name another place itself. */
+const place = ref<{ key: string; branch: string | null } | null>(null);
+watch(approvalKey, async key => {
+  place.value = null;
+  const request = approval.value;
+  if (!key || !request || !needsPlace(request.tool, request.summary)) return;
+  place.value = { key, branch: null };
+  const branch = await workspaceGitApi.branches(props.snap.workspace.root).then(info => info?.current ?? null, () => null);
+  if (place.value?.key === key) place.value = { key, branch };
+}, { immediate: true });
 const scopeTarget = ref<string | null>(null);
 const scopeOpen = computed(() => !!scopeTarget.value && scopeTarget.value === approvalKey.value && !oneTime.value);
 watch([approvalKey, oneTime], () => { scopeTarget.value = null; });
@@ -804,14 +887,6 @@ function noteMenu(event: MouseEvent) {
 }
 const mac = computed(() => props.snap.platform === "macos");
 const denyKey = computed(() => denyKeyLabel(mac.value));
-/** Only an idle composer, the request itself or an unfocused page yields its keys. */
-function approvalOwnsKeys() {
-  if (ui.settingsOpen || ui.paletteOpen || ui.shortcutsOpen || ui.modelPickerOpen || ui.menu ||
-    document.querySelector('[aria-modal="true"], dialog[open]')) return false;
-  const active = document.activeElement;
-  return active === document.body || card.value?.contains(active) ||
-    (active === input.value && mayAnswerFrom(input.value) && !hasContent.value);
-}
 function onApprovalKey(event: KeyboardEvent) {
   if (!approval.value || event.defaultPrevented) return;
   // Consume native button activation on held or composing keys.
@@ -821,7 +896,7 @@ function onApprovalKey(event: KeyboardEvent) {
     event.stopPropagation();
     return;
   }
-  if (!isDenyKey(event, mac.value) || !approvalOwnsKeys()) return;
+  if (!isDenyKey(event, mac.value) || !decisionOwnsKeys(card.value, !hasContent.value)) return;
   event.preventDefault();
   event.stopPropagation();
   if (!event.repeat) answer(event, "deny");
@@ -837,10 +912,6 @@ const sendingTo = computed(() => {
   if (!open || (ui.typeMode === "chat" && typeSessionOnScreen())) return null;
   return `${open.icon ?? ""} ${open.name}`.trim();
 });
-/** First line of an approval's summary, for the list of requests still waiting. */
-function firstLine(text: string) {
-  return text.split("\n").find((line) => line.trim())?.trim() ?? "";
-}
 watch(() => draft.value.text, () => { selected.value = 0; slashDismissed.value = false; });
 watch(() => ui.focusComposer, focus);
 onMounted(focus);
@@ -858,15 +929,21 @@ onMounted(focus);
             <span v-else-if="approvalAction">Allow Dial to <strong>{{ approvalAction }}</strong>? <span class="tool-id mono">{{ approval.tool }}</span></span>
             <span v-else>Allow <strong>{{ approval.tool }}</strong>?</span>
           </div>
+          <p v-if="place" class="place"><Icon name="folder" :size="13" /> In <strong>{{ snap.workspace.name }}</strong><template v-if="place.branch"> on branch <strong class="mono">{{ place.branch }}</strong></template></p>
           <pre v-if="approvalSummary" class="summary">{{ approvalSummary }}</pre>
+          <p v-if="approval.preview?.undo" class="once-note undo-note">{{ approval.preview.undo }}</p>
           <p v-if="approval.preview?.unavailableReason" class="once-note">{{ approval.preview.unavailableReason }}</p>
           <p v-if="offline" class="once-note" role="status">Dial is not connected, so this request can’t be answered.</p>
           <!-- Only offer batch approval alongside the queue it applies to. -->
           <div v-if="!scopeOpen && snap.approvals.length > 1" class="waiting">
-            <p class="waiting-head">{{ snap.approvals.length - 1 }} more waiting</p>
+            <p :id="coversId" class="waiting-head">{{ snap.approvals.length - 1 }} more waiting<span class="covers"> · “Allow all” covers the request above and {{ snap.approvals.length === 2 ? 'this one' : 'these' }}</span></p>
             <ol :aria-label="`${snap.approvals.length - 1} more waiting`">
-              <li v-for="other in snap.approvals.slice(1)" :key="other.approvalId" :title="other.summary">
-                <strong>{{ other.tool }}</strong> <span class="truncate">{{ firstLine(other.summary) }}</span>
+              <li v-for="other in snap.approvals.slice(1)" :key="requestKey(other)">
+                <details>
+                  <summary><strong>{{ approvalActionFor(other.tool) ?? other.tool }}</strong> <span>{{ summaryLine(other.summary) }}</span></summary>
+                  <pre v-if="other.summary.includes('\n')" class="summary">{{ requestSummary(other) }}</pre>
+                  <p v-if="other.preview?.undo" class="once-note undo-note">{{ other.preview.undo }}</p>
+                </details>
               </li>
             </ol>
           </div>
@@ -874,7 +951,7 @@ onMounted(focus);
         <div v-if="scopeOpen" ref="scopeOptions" tabindex="-1" class="actions scope-options" role="group" aria-label="Always allow">
           <p v-if="sharedMatch" class="once-note">Allow without asking: {{ sharedMatch }}</p>
           <button v-if="scopes?.session" class="btn btn-secondary" :disabled="offline" @click="remember($event, 'always')">
-            For this session <small>Not saved</small>
+            For this chat <small>Not saved</small>
             <span v-if="!sharedMatch">{{ sessionMatch }}</span>
           </button>
           <button v-if="scopes?.project" class="btn btn-secondary" :disabled="offline" @click="remember($event, 'project')">
@@ -886,7 +963,7 @@ onMounted(focus);
           <button v-if="canApproveOnce" :disabled="pendingAnswer || offline" class="btn btn-primary" title="Allow this request (Enter while the button has focus)" @click="answer($event, 'allow')">Allow once<kbd class="key" aria-hidden="true">↩</kbd></button>
           <button v-if="canDeny" class="btn btn-danger deny" :title="`Deny this request (${denyKey})`" :aria-keyshortcuts="mac ? 'Meta+Backspace' : 'Control+Backspace'" :disabled="pendingAnswer || offline" @click="answer($event, 'deny')">Deny<kbd class="key" aria-hidden="true">{{ denyKey }}</kbd></button>
           <div class="alternatives">
-            <button v-if="!scopeOpen && snap.approvals.length > 1" class="btn btn-secondary" :title="`Allow each of the ${snap.approvals.length} waiting requests once`" :key="batchKey" :disabled="batchPending || offline" @click="answer($event, 'allow', true)">
+            <button v-if="!scopeOpen && snap.approvals.length > 1" class="btn btn-secondary" :title="`Allow each of the ${snap.approvals.length} waiting requests once`" :aria-describedby="coversId" :key="batchKey" :disabled="batchPending || offline" @click="answer($event, 'allow', true)">
               Allow all {{ snap.approvals.length }} once
             </button>
             <button
@@ -908,9 +985,15 @@ onMounted(focus);
       <section v-if="queue.items.length" class="queue card" aria-label="Follow-up queue">
         <strong>{{ queue.paused ? 'Queue paused' : 'Queued follow-ups' }}</strong>
         <p v-if="queue.recovered" class="faint queue-recovery">Restored after restart. Check the transcript before sending a follow-up that may already have been sent.</p>
-        <p v-else class="faint queue-recovery">{{ queue.paused ? 'Check the conversation before continuing this queue.' : 'Follow-ups send after this turn while this conversation is open. Switching conversations pauses the queue.' }}</p>
-        <div v-for="item in queue.items" :key="item.id" class="queue-row">
+        <p v-else class="faint queue-recovery">{{ queue.paused ? 'Check the chat before continuing this queue.' : 'Follow-ups send after this turn while this chat is open. Switching chats pauses the queue.' }}</p>
+        <div v-for="(item, i) in queue.items" :key="item.id" class="queue-row">
+          <span class="order" aria-hidden="true">{{ i + 1 }}</span>
           <span class="truncate" :title="item.text">{{ item.text || 'File prompt' }}{{ item.attachments.length ? ` · ${item.attachments.length} file${item.attachments.length === 1 ? '' : 's'}` : '' }}</span>
+          <template v-if="queue.items.length > 1">
+            <button class="icon-btn" title="Send earlier" aria-label="Move queued prompt earlier" :disabled="i === 0 || queueBusy" @click="moveQueued(snap, item.id, -1)"><Icon name="chevronUp" :size="14" /></button>
+            <button class="icon-btn" title="Send later" aria-label="Move queued prompt later" :disabled="i === queue.items.length - 1 || queueBusy" @click="moveQueued(snap, item.id, 1)"><Icon name="chevronDown" :size="14" /></button>
+          </template>
+          <button v-if="snap.turnRunning && item.text && !item.attachments.length" class="icon-btn" title="Send now to the running turn" aria-label="Send queued prompt now" :disabled="queueBusy || snap.connection.state !== 'live'" @click="steerQueued(snap, item.id)"><Icon name="send" :size="14" /></button>
           <button class="icon-btn" title="Edit queued prompt" aria-label="Edit queued prompt" :disabled="queue.saving || queue.sending || !ready" @click="editQueued(snap, item.id)"><Icon name="pencil" :size="14" /></button>
           <button class="icon-btn" title="Remove queued prompt" aria-label="Remove queued prompt" :disabled="queue.saving || queue.sending" @click="removeQueued(snap, item.id)"><Icon name="cross" :size="14" /></button>
         </div>
@@ -929,12 +1012,14 @@ onMounted(focus);
       <VoiceSetupPrompt :setup="desktopVoiceSetup" />
       <section v-if="snap.localLoadFailure && snap.connection.state === 'live'" class="card" aria-label="Model load failed">
         <div class="card-head" role="alert"><Icon name="chip" :size="16" /><strong class="truncate" :title="snap.localLoadFailure.modelId">Couldn’t load {{ snap.localLoadFailure.modelId.split(/[\\/]/).pop() }}</strong></div>
+        <p v-if="localFailureAdvice(snap.localLoadFailure.error)">{{ localFailureAdvice(snap.localLoadFailure.error)?.summary }} {{ localFailureAdvice(snap.localLoadFailure.error)?.action }}</p>
         <pre class="summary">{{ snap.localLoadFailure.error }}</pre>
         <div class="actions">
           <button class="btn btn-secondary" :disabled="!snap.canSend || snap.turnRunning" @click="engine.setModel(snap, snap.localLoadFailure.provider, snap.localLoadFailure.modelId)">Retry load</button>
           <button class="btn btn-secondary" @click="ui.modelPickerOpen = true">Choose another model</button>
         </div>
       </section>
+      <LoopStatus />
       <div class="composer" :class="{ dropping, offline }" @click="input?.focus()">
         <div ref="surface" class="composer-surface" aria-hidden="true"></div>
         <div v-if="dropping" class="drop-hint"><Icon name="file" :size="16" /> Drop files to attach</div>
@@ -943,7 +1028,7 @@ onMounted(focus);
         <Transition name="pop">
           <div v-if="slash.length" class="slash" @click.stop>
             <div class="slash-head">Commands</div>
-            <button v-for="(c, i) in slash" :key="c.name" class="slash-row" :class="{ active: i === selected }" :title="c.reason ?? (c.usage ? `${c.name} ${c.usage}` : '')" @click="runCommand(c)" @mouseenter="selected = i">
+            <button v-for="(c, i) in slash" :key="c.name" class="slash-row" :class="{ active: i === selected, off: !c.run && !c.insert }" :aria-disabled="!c.run && !c.insert" :title="c.reason ?? (c.usage ? `${c.name} ${c.usage}` : '')" @click="runCommand(c)" @mouseenter="selected = i">
               <span class="mono">{{ c.name }}<span v-if="c.usage" class="usage">{{ ` ${c.usage}` }}</span></span>
               <span class="slash-detail truncate">{{ c.detail }}</span>
               <span v-if="c.kind !== 'desktop'" class="kind" :class="c.kind">{{ c.kind === 'terminal' ? 'Terminal' : c.kind === 'skill' ? 'Skill' : 'Custom' }}</span>
@@ -961,16 +1046,10 @@ onMounted(focus);
         </div>
         <TransitionGroup tag="div" name="attachment" class="thumbs" :key="JSON.stringify([snap.workspace.root, snap.sessionId])"
           role="group" aria-label="Attachments" @click.stop @before-leave="(el: Element) => el.setAttribute('inert', '')">
-          <div v-for="a in draft.attachments" :key="a.key" class="thumb" :title="a.path || a.name">
-            <button v-if="a.url" class="preview-thumb" :aria-label="`Preview ${a.name}`" :title="`Preview ${a.name}`" @click="viewAttachment({ name: a.name, url: a.url! })">
-              <img :src="a.url" alt="" decoding="async" />
-              <span class="truncate">{{ a.name }}</span>
-            </button>
-            <template v-else><Icon :name="mediaKind(a.name) === 'video' ? 'monitor' : mediaKind(a.name) === 'audio' ? 'volume' : 'file'" :size="17" /><span class="truncate">{{ a.name }}</span></template>
-            <button class="remove" :aria-label="`Remove ${a.name}`" :title="`Remove ${a.name}`" @click="removeAttachment(a.key)">
-              <Icon name="cross" :size="14" />
-            </button>
-          </div>
+          <AttachmentChip v-for="a in draft.attachments" :key="a.key" :name="a.name" :url="a.url" :path="a.path" @remove="removeAttachment(a.key)" />
+          <button v-if="pasted" key="paste" type="button" class="file-chip paste-chip" title="Select pasted text in the prompt" @click="selectPaste">
+            <Icon name="copy" :size="14" /> Pasted text · {{ pasted.text.split('\n').length }} {{ pasted.text.includes('\n') ? 'lines' : 'line' }}
+          </button>
         </TransitionGroup>
         <div v-if="mediaAttached.length" class="media-missing" :role="mediaMissing.length ? 'status' : undefined" @click.stop>
           <template v-if="!mediaNative && mediaMissing.some((t) => t.id === 'ffmpeg')">
@@ -998,13 +1077,14 @@ onMounted(focus);
           spellcheck="true"
           autocorrect="off"
           autocapitalize="off"
-          :placeholder="draft.pending ? 'Write your next message…' : snap.turnRunning ? queuesFirst || draft.attachments.length ? 'Queue a follow-up…' : 'Add a note to this turn…' : ui.typeOpen ? `Ask Dial to change ${types.list.find((t) => t.id === ui.typeOpen)?.name ?? 'this type'}…` : snap.entries.length ? 'Message Dial…' : 'What would you like to do?'"
+          :placeholder="draft.pending ? 'Write your next message…' : snap.turnRunning ? queuesFirst || draft.attachments.length ? 'Queue a follow-up…' : 'Add a note; Dial reads it at its next step…' : ui.typeOpen ? `Ask Dial to change ${types.list.find((t) => t.id === ui.typeOpen)?.name ?? 'this type'}…` : offered ? offered : snap.entries.length ? 'Message Dial…' : 'What would you like to do?'"
           :readonly="draft.sending && !draft.pending"
           @keydown="onKey"
           @input="trackCaret" @click="trackCaret" @select="trackCaret" @keyup.left="trackCaret" @keyup.right="trackCaret"
         />
+        <div v-if="typedHint && !slash.length && !mentionOpen" class="submitting typed-hint" role="status">{{ typedHint }}</div>
         <div v-if="draftStatus" class="submitting" role="status">{{ draftStatus }}</div>
-        <div v-if="sendingTo" class="sending-to" :title="`Prompts go to ${sendingTo}'s own conversation, not the chat that was on screen`">
+        <div v-if="sendingTo" class="sending-to" :title="`Prompts go to ${sendingTo}'s own chat, not the chat that was on screen`">
           Sending to <strong class="truncate">{{ sendingTo }}</strong>
         </div>
         <div class="bar" @click.stop>
@@ -1027,9 +1107,9 @@ onMounted(focus);
             <IdentityPicker ref="identityPicker" :snap="snap" />
           </div>
           <!-- One short hint in leftover room (the rest is in its tooltip and the ⌘/ sheet); when it doesn't fit it wraps out of sight instead of pushing the send button onto its own row. -->
-          <span class="hint-slot">
-            <span v-if="typedName && !slash.length && !mentionOpen" class="keyhint"><kbd>Enter</kbd> run /{{ typedName }}</span>
-            <span v-else-if="showQueueShortcut" class="keyhint always" title="Enter adds a note to this turn instead"><kbd>{{ queueKey }}</kbd> queue</span>
+          <span class="hint-slot" v-if="!typedHint">
+            <span v-if="offered" class="keyhint" title="Press → to put this suggestion in the box; it is not sent"><kbd>→</kbd> use suggestion</span>
+            <span v-else-if="showQueueShortcut" class="keyhint always" title="Enter sends a note that Dial reads at its next step in this turn"><kbd>{{ queueKey }}</kbd> queue</span>
             <span v-else-if="!draft.sending && !snap.turnRunning && hasContent && !slash.length && !mentionOpen" class="keyhint" title="Enter sends; Shift+Enter starts a new line"><kbd>⇧ Enter</kbd> new line</span>
           </span>
           <div class="action-group" role="group" aria-label="Context, capture and sending">
@@ -1067,7 +1147,7 @@ onMounted(focus);
               v-if="snap.connection.state === 'live' || voiceActive || wakeStatus"
               :disabled="voiceBlocked"
               type="button"
-              class="attach mic"
+              class="attach action-label mic"
               :class="{ 'wake-listening': wakeStatus }"
               :aria-description="wakeStatus || undefined"
               aria-label="Voice mode"
@@ -1075,18 +1155,18 @@ onMounted(focus);
               :title="[wakeStatus, voiceActive ? 'End voice mode' : 'Talk to Dial using the microphone'].filter(Boolean).join(' — ')"
               @click="toggleVoice"
             >
-              <Icon name="mic" :size="16" />
+              <Icon name="mic" :size="16" /><span aria-hidden="true">{{ voiceActive ? 'End' : 'Talk' }}</span>
             </button>
             <button
               v-if="snap.connection.state === 'live' || snap.voice.spokenReplies"
               type="button"
-              class="attach speech-toggle"
-              aria-label="Speak replies in this chat"
+              class="attach action-label speech-toggle"
+              aria-label="Read replies aloud in this chat"
               :aria-pressed="!!snap.voice.spokenReplies"
-              :title="snap.voice.spokenReplies ? 'Turn off spoken replies for this chat' : 'Turn on spoken replies for this chat'"
+              :title="snap.voice.spokenReplies ? 'Dial reads replies aloud in this chat. Click to stop.' : 'Read replies aloud in this chat'"
               @click="engine.voiceMute(snap, !!snap.voice.spokenReplies)"
             >
-              <Icon :name="snap.voice.spokenReplies ? 'volume' : 'volumeOff'" :size="16" />
+              <Icon :name="snap.voice.spokenReplies ? 'volume' : 'volumeOff'" :size="16" /><span aria-hidden="true">Read aloud</span>
             </button>
             <div class="send-group">
               <span v-if="snap.turnRunning || awaitingTurn(snap)" class="turn-state">
@@ -1138,6 +1218,7 @@ onMounted(focus);
   </footer>
 </template>
 
+<style scoped src="./fileChip.css"></style>
 <style scoped>
 .dock {
   position: relative;
@@ -1173,6 +1254,7 @@ onMounted(focus);
 }
 .column:has(> .card.question) > .approval .waiting-head { flex: none; line-height: inherit; }
 .column:has(> .card.question) > .approval .waiting ol { min-width: 0; }
+.column:has(> .card.question) > .approval .covers { display: none; }
 .column:has(> .card.question) > .composer { flex: none; }
 .card {
   padding: var(--space-md) var(--space-md-lg);
@@ -1264,10 +1346,16 @@ onMounted(focus);
 }
 .sending-to strong { min-width: 0; color: var(--accent); font-weight: 600; }
 .waiting { margin-top: var(--space-sm); font-size: var(--text-sm); color: var(--text-muted); }
+.place { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); margin: var(--space-xs) 0 0; font-size: var(--text-sm); color: var(--text-muted); }
+.place strong { color: var(--text); font-weight: 600; }
 .waiting-head { margin: 0; color: var(--text-faint); line-height: 24px; }
 .waiting ol { margin: 0; padding: 0; list-style: none; max-height: 120px; overflow-y: auto; }
-.waiting li { display: flex; gap: var(--space-xs-sm); min-width: 0; }
-.waiting li strong { flex: none; font-weight: 600; color: var(--text); }
+.waiting summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.waiting details[open] summary { white-space: normal; overflow-wrap: anywhere; }
+.waiting summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.waiting summary::first-letter { text-transform: uppercase; }
+.waiting strong { font-weight: 600; color: var(--text); }
+.waiting .summary { max-height: none; }
 .card-head .mono { font-family: var(--font-mono); font-weight: 500; overflow-wrap: anywhere; }
 .card-head .tool-id { margin-left: var(--space-xs); font-size: var(--text-xs); color: var(--text-faint); }
 .summary {
@@ -1369,6 +1457,8 @@ onMounted(focus);
   cursor: default;
 }
 .thumbs:empty { display: none; }
+.paste-chip { display: inline-flex; align-items: center; gap: var(--space-xs-sm); padding: var(--space-xs) var(--space-sm); color: var(--text-muted); }
+.paste-chip:is(:hover, :focus-visible) { color: var(--accent); }
 .attachment-enter-active,
 .attachment-leave-active {
   transition: transform var(--dur-base) var(--ease), opacity var(--dur-base) var(--ease);
@@ -1376,21 +1466,6 @@ onMounted(focus);
 .attachment-leave-active { transition-duration: var(--dur-fast); }
 .attachment-enter-from,
 .attachment-leave-to { opacity: 0; transform: translateY(4px) scale(.95); }
-.thumb {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs-sm);
-  max-width: min(100%, 220px);
-  padding: 3px 4px 3px 8px;
-  font-size: var(--text-xs);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--hover);
-}
-.thumb > svg { flex: none; color: var(--text-muted); }
-.thumb:has(.preview-thumb) { padding-left: 3px; }
-.preview-thumb { display: flex; align-items: center; gap: var(--space-xs-sm); min-width: 0; padding: 0; border-radius: var(--radius-sm); cursor: zoom-in; }
-.preview-thumb:hover { color: var(--accent); }
 .media-missing {
   display: flex;
   flex-wrap: wrap;
@@ -1409,29 +1484,9 @@ onMounted(focus);
   font-size: var(--text-sm);
 }
 .media-missing button:hover:not(:disabled) { background: var(--hover); }
-.media-missing button:disabled { opacity: 0.6; }
+.media-missing button:disabled { opacity: var(--disabled); }
 .media-toggle { display: inline-flex; align-items: center; gap: var(--space-xs-sm); cursor: pointer; color: var(--text); }
 .media-toggle input { margin: 0; accent-color: var(--accent); }
-.thumb img {
-  flex: none;
-  width: 44px;
-  height: 34px;
-  object-fit: cover;
-  border-radius: var(--radius-sm);
-}
-.remove {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  color: var(--text-muted);
-}
-.remove:is(:hover, :focus-visible) {
-  color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-}
 .attach {
   display: grid;
   place-items: center;
@@ -1448,7 +1503,7 @@ onMounted(focus);
   color: var(--text);
 }
 .attach:disabled {
-  opacity: 0.4;
+  opacity: var(--disabled);
 }
 .replay-control { display: flex; }
 /* Recording states read from the icon and a small live dot, not a glowing slab. */
@@ -1489,6 +1544,10 @@ onMounted(focus);
 .replay-hint ul { margin: var(--space-xs) 0; padding-inline-start: 1.25em; list-style: disc; }
 .replay-hint span { display: block; color: var(--text-muted); }
 .action-label { display: flex; justify-content: center; gap: 4px; padding: 0 7px; width: auto; font-size: var(--text-sm); }
+@container composer-bar (max-width: 720px) {
+  :is(.mic, .speech-toggle) span { display: none; }
+  :is(.mic, .speech-toggle) { width: 28px; padding: 0; }
+}
 @container composer-bar (max-width: 900px) {
   .replay span { display: none; }
   .replay { width: 28px; padding: 0; }
@@ -1582,6 +1641,7 @@ onMounted(focus);
 .queue-recovery { margin: 3px 0 6px; }
 .queue-row { display: flex; align-items: center; gap: var(--space-xs-sm); }
 .queue-row span { flex: 1; }
+.queue-row .order { flex: none; min-width: 2ch; color: var(--text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .slash-row {
   display: flex;
   align-items: center;
@@ -1632,8 +1692,7 @@ onMounted(focus);
 }
 .composer:where(:focus-within) .composer-surface { border-color: var(--composer-focus); }
 .composer:where(:has(textarea:focus)) .composer-surface {
-  border-color: color-mix(in srgb, var(--accent) 36%, var(--composer-focus));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 7%, transparent), 0 4px 16px rgb(0 0 0 / 8%);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 8%);
 }
 .composer.dropping .composer-surface {
   border-color: var(--accent);
