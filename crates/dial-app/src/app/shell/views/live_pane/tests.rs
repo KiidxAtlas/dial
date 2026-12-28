@@ -17,6 +17,20 @@ fn command_output_is_bounded_and_a_new_run_starts_a_new_entry() {
 }
 
 #[test]
+fn a_dropped_job_reads_stopped_and_a_finished_one_keeps_its_result() {
+    let mut pane = LivePane::default();
+    pane.finish("Update", "done".into());
+    pane.line("Setup", "downloading");
+    pane.settle_stopped();
+    let states: Vec<_> = pane
+        .commands
+        .iter()
+        .map(|job| (job.running, job.status.as_str()))
+        .collect();
+    assert_eq!(states, [(false, "done"), (false, "stopped")]);
+}
+
+#[test]
 fn multi_line_progress_splits_into_lines() {
     let mut pane = LivePane::default();
     pane.line("Gc", "one\ntwo");

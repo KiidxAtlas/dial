@@ -59,6 +59,9 @@ impl<'a> Bridge<'a> {
     }
 }
 
+/// How long a command runs before the input mentions the key that moves it to the background.
+const BACKGROUND_HINT_AFTER: Duration = Duration::from_secs(10);
+
 impl Bridge<'_> {
     /// A successful `write` is previewed by the lines it put on disk: the result text is written
     /// for the model and carries no content. Capped so a huge file never reaches the transcript.
@@ -133,6 +136,11 @@ impl Bridge<'_> {
                 .2
                 .with_runtime(&monitor.lock());
         }
+        let long_command = self
+            .pending
+            .iter()
+            .any(|call| call.name == "bash" && call.started.elapsed() >= BACKGROUND_HINT_AFTER);
+        self.shell.composer.set_background_hint(long_command);
         let paint = Instant::now();
         let paint_result = if self.shell.busy_overlay.is_some() {
             self.shell
@@ -359,6 +367,9 @@ impl Bridge<'_> {
                             }
                         }
                         ComposerEvent::Action(Action::VoiceInput) => shell.voice_press(self.app),
+                        ComposerEvent::Action(Action::CommandBackground) => {
+                            shell.background_requested = true;
+                        }
                         _ => {}
                     }
                 }

@@ -88,7 +88,7 @@ pub(in crate::app) fn memory_status_text(value: &Value) -> String {
         lines.push(line);
         if state != "on" && !reason_names_next_step(embedding) {
             lines.push(
-                "  Recall by meaning: assign the embedding role (Alt+M) or run /setup embeddings."
+                "  Recall by meaning: assign the embedding role (/roles) or run /setup embeddings."
                     .to_owned(),
             );
         }
@@ -128,14 +128,14 @@ fn reason_names_next_step(embedding: &Value) -> bool {
     embedding
         .get("reason")
         .and_then(Value::as_str)
-        .is_some_and(|reason| reason.contains("Alt+M") || reason.contains("/setup"))
+        .is_some_and(|reason| reason.contains("/roles") || reason.contains("/setup"))
 }
 
 /// Where to fix an inactive memory backend: the Roles view when a model role is missing, settings
 /// otherwise.
 fn memory_next_step(reason: &str) -> &'static str {
     if reason.contains("/roles") || reason.contains(" role") {
-        "assign the role in /roles (Alt+M)"
+        "assign the role in /roles"
     } else {
         "/settings → Memory, or choose another backend with /setup memory"
     }
@@ -287,7 +287,7 @@ pub(in crate::app) fn memory_view_text(value: &Value) -> String {
         let state = match (retain["state"].as_str(), retain["role"].as_str()) {
             (Some("on"), Some(role)) => format!("on (extracts with the {role} role)"),
             (Some("paused"), _) => {
-                "paused: assign the memory or small role in Alt+M to save facts automatically"
+                "paused: assign the memory or small role in /roles to save facts automatically"
                     .to_owned()
             }
             (Some(state), _) => state.to_owned(),

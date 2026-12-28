@@ -12,7 +12,6 @@ use crate::ui::transcript::{RecapRun, TranscriptCtx};
 use crate::ui::welcome;
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 impl Shell {
@@ -140,6 +139,19 @@ impl Shell {
             return None;
         }
         self.transcript.recap_action_with_keys(key, &self.keys)
+    }
+
+    /// `?` in an empty, idle composer opens the shortcuts, as it opens the key sheet in panels.
+    /// Pasted or fast-typed text that merely starts with `?` stays text.
+    pub(in crate::app) fn opens_shortcuts(&self, key: &crossterm::event::KeyEvent) -> bool {
+        key.code == KeyCode::Char('?')
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+            && !self.composer.is_busy()
+            && self.composer.is_resting()
+            && !self.held.iter().any(crate::ui::input::is_composer_input)
+            && !crate::ui::input::input_follows(key)
     }
 
     pub(in crate::app) fn composer_key(
@@ -309,17 +321,7 @@ impl Shell {
 
     /// Edit the draft in `$VISUAL`/`$EDITOR` on the real terminal.
     pub(in crate::app::shell) fn edit_externally(&mut self) {
-        let editor = std::env::var("VISUAL")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .or_else(|| {
-                std::env::var("EDITOR")
-                    .ok()
-                    .filter(|v| !v.trim().is_empty())
-            })
-            // Windows rarely sets either variable; Notepad ships with every install.
-            .or_else(|| cfg!(windows).then(|| "notepad".to_owned()));
-        let Some(editor) = editor else {
+        let Some(editor) = crate::editor::configured() else {
             self.note(
                 "Editor",
                 "set $VISUAL or $EDITOR to edit the draft externally",
@@ -365,7 +367,10 @@ impl Shell {
             return;
         }
         drop(draft_file);
-        let ran = self.term.suspend(|| run_editor(&editor, &path));
+        let notice = "Editing the draft. Save and close the editor to return to Dial.";
+        let ran = self
+            .term
+            .suspend_with_notice(notice, || crate::editor::open(&editor, &path));
         match ran {
             Ok(Ok(status)) if status.success() => {
                 if let Ok(text) = std::fs::read_to_string(&path) {
@@ -381,47 +386,6 @@ impl Shell {
             Err(error) => self.note("Editor", format!("terminal error: {error:#}")),
         }
         let _ = std::fs::remove_file(&path);
-    }
-}
-
-/// The editor setting may carry arguments (`code --wait`), so it goes through the shell.
-#[cfg(unix)]
-fn run_editor(editor: &str, path: &std::path::Path) -> std::io::Result<std::process::ExitStatus> {
-    Command::new("/bin/sh")
-        .arg("-c")
-        .arg(format!("{editor} \"$1\""))
-        .arg("dial-editor")
-        .arg(path)
-        .status()
-}
-
-/// The editor setting may carry arguments (`code --wait`), so it goes through PowerShell.
-/// PowerShell 7 (`pwsh`) is an optional install; Windows PowerShell ships with every Windows.
-#[cfg(windows)]
-fn run_editor(editor: &str, path: &std::path::Path) -> std::io::Result<std::process::ExitStatus> {
-    let invocation = editor_invocation(editor, std::path::Path::new(editor.trim()).is_file());
-    let run = |shell: &str| {
-        Command::new(shell)
-            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
-            .arg(format!("{invocation} $env:DIAL_EDITOR_FILE"))
-            .env("DIAL_EDITOR_FILE", path)
-            .status()
-    };
-    match run("pwsh") {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => run("powershell.exe"),
-        other => other,
-    }
-}
-
-/// The PowerShell call operator for `editor`. A setting that names an existing file is one path,
-/// often with spaces (`C:\Program Files\Notepad++\notepad++.exe`), so it is single-quoted;
-/// anything else is a command line with arguments and is used as written.
-#[cfg(any(windows, test))]
-fn editor_invocation(editor: &str, is_file: bool) -> String {
-    if is_file {
-        format!("& '{}'", editor.trim().replace('\'', "''"))
-    } else {
-        format!("& {editor}")
     }
 }
 

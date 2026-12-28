@@ -10,6 +10,7 @@
 
 mod commands;
 pub(crate) mod direct_image;
+pub(crate) use commands::AgentReviewer;
 pub(crate) use commands::contract_kickoff;
 pub(crate) use commands::extensions::{mcp_scope_in, valid_server_name};
 pub(crate) use commands::{cleanse_args, cleanse_run};
@@ -54,6 +55,7 @@ use runtime::{bridge, core, drive, notices, panel, replay};
 mod support;
 pub(crate) use selection::{main_thinking_changes, model_settings_profile};
 pub(crate) use support::git;
+pub(crate) use support::suggestion;
 use support::{clipboard, discovery, display, learning, resources, selection};
 mod shell;
 pub(crate) use commands::extensions::tools_report;
@@ -65,6 +67,11 @@ pub(crate) use shell::context_decision::render_context;
 pub(crate) use shell::remove_saved_input;
 pub(crate) use shell::turn_report::outcome as recorded_turn_outcome;
 mod side;
+
+/// How long a `!command` may run when its caller names no limit.
+pub(crate) const USER_SHELL_TIMEOUT_SECS: u64 = 120;
+/// The longest limit a caller may ask for, long enough for an ordinary test suite.
+pub(crate) const USER_SHELL_MAX_TIMEOUT_SECS: u64 = 600;
 
 pub struct Options {
     pub session: Option<Session>,

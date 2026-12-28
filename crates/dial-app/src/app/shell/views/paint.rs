@@ -6,6 +6,7 @@ use crate::app::display::{local_time, short};
 use crate::app::overlay::ActiveOverlay;
 use crate::app::selection::{reasoning_profile, thinking_label};
 use crate::app::shell::Shell;
+use crate::app::suggestion::Situation;
 use crate::config::types::Approval;
 use crate::ui::composer::ComposerCtx;
 use crate::ui::keys::Action;
@@ -389,6 +390,9 @@ impl Shell {
                         todo,
                         &crate::ui::work_panel::Facts {
                             approval: &status.approval,
+                            approval_meaning: crate::app::shell::views::pickers::approval_meaning(
+                                &status.approval,
+                            ),
                             sandbox: &status.sandbox,
                             tab_key: &tab_key,
                             cycle_key: &cycle_key,
@@ -546,11 +550,29 @@ impl Shell {
             .map(|layout| layout.project_root.clone())
             .unwrap_or_else(|| app.layout.project_root.clone());
         let (branch, counts) = self.git.read(&project_root);
+        let suggestion = self.ui.prompt_suggestions.then(|| {
+            let situation = Situation::of(
+                &self.request_policy["turn_summary"],
+                &agent.todo().snapshot(),
+                !self.transcript.has_user(),
+            );
+            let git = situation
+                .needs_git()
+                .then(|| self.git.suggestion_facts(&project_root))
+                .flatten();
+            situation.prompt(git)
+        });
+        self.composer.set_suggestion(suggestion.flatten());
         // Learning status is loaded only by an explicit improvement view.
         let status = &mut self.status;
+        status.horizon_kv = agent.effective_config().experimental.horizon_kv;
         status.project_path = project_root.display().to_string();
         if agent.plan_mode() {
             status.model.push_str(" [plan]");
+        }
+        if let Some(home) = &mut self.home {
+            home.info.branch.clone_from(&branch);
+            home.info.changes = counts.map(|(staged, modified, new)| staged + modified + new);
         }
         status.branch = branch;
         status.git_counts = counts;

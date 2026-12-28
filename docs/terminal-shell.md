@@ -6,4 +6,6 @@ Terminal output is written through the inline terminal backend. Bracketed paste 
 
 Notifications and terminal capability settings are registered under `ui.*` in the settings registry. Ctrl-Z uses the terminal's job-control suspend path on Unix; after the foreground process resumes, the terminal is re-armed for repaint.
 
+Before Dial hands the terminal to your editor, a sign-in or the shell (Ctrl-Z), it leaves one line saying who has the terminal and how to return. Use `suspend_with_notice` for any new handoff.
+
 External draft editing creates a private temporary file with exclusive creation and no symlink following on Unix, writes the current draft, and removes the file after the editor exits. A running turn should never synchronously launch an editor; defer that action until the shell returns to idle.

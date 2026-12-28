@@ -60,6 +60,26 @@ const HELP_TOPICS: &[(&str, &str, &str)] = &[
         "Undo meanings — reading this page changes nothing.\n\nReview files first: /review files opens the checkpoint review owner. Inspect recorded changes and choose any revert there; existing overlap warnings and confirmations still apply.\n\nFiles only: /undo files [n] restores recorded file checkpoints from the latest n checkpoint turns, default 1. It keeps conversation history. This private-terminal command executes a restore, not a preview.\n\nFiles and conversation: /undo [n] restores the checkpoints linked to the selected conversation turns, then rewinds history. It keeps the conversation when restoration reports incomplete work; files may already be partly restored.\n\nConversation only: /branch (alias /rewind) opens the message picker; confirm the selected rewind there. It changes the active conversation path, retaining the abandoned branch, but does not restore files or reverse completed tool effects.\n\nSettings inheritance: open /settings and inspect the selected scope and source. Removing an override removes that scope's saved value so the lower-precedence value is inherited (or the built-in default is used). This is not file rollback or conversation rewind, and is not necessarily a reset to the built-in value. Higher-precedence overrides may still win. Saving and adopting agent settings can happen at different boundaries.\n\nCheckpoint limits: only captured file writes are recoverable, within checkpoint workspace roots. Arbitrary shell writes and external effects are not guaranteed to be captured. Missing checkpoints, changed files, overlapping writers and partial restore warnings require inspection. None of these actions promises to undo network requests, processes, commits, remote services or other external side effects. Stop conflicting work and review the owner's warnings before restoring.",
     ),
     (
+        "context-cleanup",
+        "docs/agent-loop.md#context-maintenance",
+        "Make room in the context — reading this page changes nothing.\n\nSee what fills it: /context.\n\n/compact [focus]: summarize older conversation. Dial picks the method; add soft, remote, snapcompact, handoff or shake to choose one.\n\n/handoff [focus]: the same as /compact handoff. Replaces older conversation with a handoff document, in this session.\n\n/shake: the same as /compact shake. Replaces archived tool results with references and writes no summary.\n\nThese three show a preview and ask before changing anything.\n\n/fresh: does not free context. It resets the provider's stream so the next request starts a new chain; the conversation is unchanged.\n\nTo start over instead, use /new.",
+    ),
+    (
+        "branching",
+        "docs/terminal-sessions.md#sessions-and-history",
+        "Go back or try another path — reading this page changes nothing.\n\n/fork: copy this conversation into a new session and continue there. The original session stays as it was.\n\n/branch [n]: go back to an earlier message in this session, after confirming. The path you leave is kept. Files do not change.\n\n/tree: browse the paths in this session. /tree forks browses sessions made by /fork.\n\n/undo [n]: restore recorded file changes and rewind the conversation. /undo files keeps the conversation.\n\nFork and branch share your working files. For separate files, use /wt create.",
+    ),
+    (
+        "sharing",
+        "docs/terminal-commands.md#hubs-and-panels",
+        "Share or save this session — reading this page shares nothing.\n\nSend a link: /share upload.\n\nRead it elsewhere: /export [path] writes Markdown; add --html for a web page. /share copy copies the last answer.\n\nMove or back it up: /pack [path] writes an archive with side history, workers and artifacts.\n\nReport a problem: /anonymize writes an anonymized copy. /dump writes the transcript to a file; /dump anon anonymizes it. Read either one before you send it.\n\nInspect it yourself: /trace opens the session in the stats dashboard.",
+    ),
+    (
+        "worker-commands",
+        "docs/terminal-commands.md#hubs-and-panels",
+        "Work with workers — reading this page starts and stops nothing.\n\n/worker <message>: start independent work, even while a turn runs.\n\n/workers (or /agents): open the panel with status and results. Message or stop a worker there.\n\n/message <id> <text> and /cancel <id>: the same two actions without opening the panel.\n\n/agents definitions: list the agent types you can use.\n\nBackground shell processes are separate: use /processes. For what Stop covers, see /help stop-scopes.",
+    ),
+    (
         "everyday",
         "docs/everyday.md",
         "Start, steer, review, undo and resume everyday work in Dial.",
@@ -333,7 +353,7 @@ impl Shell {
         lines.push(topic_index());
         lines.push("/sessions browses all sessions; Ctrl+T opens this session's branches and labels. /sessions branch rewinds; /sessions label bookmarks a message; /sessions fork copies the conversation.".into());
         lines.push("/review offers AI review or keep/revert files; /review files opens checkpoint review directly. /undo files restores files without removing conversation turns.".into());
-        lines.push("/todo inspects Plan and Progress tabs. /btw browses side threads. /help commands lists custom commands.".into());
+        lines.push("/todo inspects Plan and Progress tabs. /btw browses side questions. /help commands lists custom commands.".into());
         lines.push(
             "/reload re-reads settings, commands, skills and themes from disk (files are also checked every two seconds; invalid edits keep the last good settings).".into(),
         );
@@ -356,12 +376,12 @@ impl Shell {
     /// Bare `/queue` opens Activity. Text actions resolve one current row or picker handle.
     pub(in crate::app) fn queue_command(&mut self, args: &str) {
         let mut words = args.split_whitespace();
-        let (Some(action @ ("edit" | "remove")), Some(target), None) =
+        let (Some(action @ ("edit" | "remove" | "send" | "up" | "down")), Some(target), None) =
             (words.next(), words.next(), words.next())
         else {
             self.note(
                 "Queue",
-                "Use /queue edit <number> or /queue remove <number>. Queue unchanged.",
+                "Use /queue edit, remove, send, up or down with a message number. Queue unchanged.",
             );
             return;
         };
@@ -387,6 +407,15 @@ impl Shell {
         if action == "remove" {
             self.composer.remove_queued(index);
             self.note("Queue", "Removed only the selected queued message.");
+        } else if action == "send" {
+            self.send_queued(index);
+        } else if matches!(action, "up" | "down") {
+            let text = match self.composer.move_queued(index, action == "up") {
+                Some(to) => format!("Message {} is now number {}.", index + 1, to + 1),
+                None if action == "up" => "That message is already first.".to_owned(),
+                None => "That message is already last.".to_owned(),
+            };
+            self.note("Queue", text);
         } else if self.composer.edit_queued(index) {
             self.note("Queue", "Message moved to the composer for editing. Your other queued messages are unchanged.");
         } else {
@@ -394,6 +423,27 @@ impl Shell {
                 "Queue",
                 "Draft kept. Finish or cancel the current draft before editing a queued message.",
             );
+        }
+    }
+
+    /// Working: redirect the current turn with the message at its next step. Idle: send it next.
+    fn send_queued(&mut self, index: usize) {
+        if self.composer.is_busy() {
+            if self.composer.steer_queued(index) {
+                self.note(
+                    "Queue",
+                    "Sending to the current turn after its current step. Other queued messages are unchanged.",
+                );
+            } else {
+                self.note(
+                    "Queue",
+                    "Not sent; the queue is unchanged. Release recovered input with /draft resume, or wait for pending steers.",
+                );
+            }
+        } else if let Some(text) = self.composer.take_queued(index) {
+            self.deferred.push_front(text);
+        } else {
+            self.note("Queue", "Not sent; the queue is unchanged.");
         }
     }
 }

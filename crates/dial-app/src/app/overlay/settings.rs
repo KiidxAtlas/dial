@@ -26,7 +26,7 @@ pub(in crate::app) fn apply_settings_hints(overlay: &mut SettingsOverlay, effect
 fn feature_readiness_hints(config: &Config) -> Vec<(&'static str, String)> {
     let (blocking, optional) = crate::setup::memory::backend_missing(config, config.memory.backend);
     let memory = if let Some(missing) = blocking.first() {
-        format!("Needs setup · {missing}")
+        format!("Not set up · {missing}")
     } else if config.memory.backend == crate::config::memory_backend::MemoryBackendId::Hindsight {
         "Unknown · service configured; connection has not been tested here".into()
     } else {
@@ -64,7 +64,7 @@ fn feature_readiness_hints(config: &Config) -> Vec<(&'static str, String)> {
                 "Needs sign-in · configure voice credentials in /providers".into()
             }
             (_, Ok(())) => "Ready · local backend prerequisites found (not an audio test)".into(),
-            (_, Err(error)) => format!("Needs setup · {error:#}"),
+            (_, Err(error)) => format!("Not set up · {error:#}"),
         };
         let destination = crate::setup::voice::recipe_for(path, value)
             .map_or_else(|| "/settings → Voice".into(), |id| format!("/setup {id}"));

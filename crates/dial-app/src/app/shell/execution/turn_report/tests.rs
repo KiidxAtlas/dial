@@ -240,6 +240,26 @@ fn recorded_timing_lists_measured_phases() {
 }
 
 #[test]
+fn turn_marks_list_only_what_was_observed() {
+    let summary = json!({"outcome": "completed", "changed_files": ["a.rs"], "open_tasks": 0});
+    let latency = json!({
+        "turn": {"request_started_ms": 0, "first_output_ms": 1200, "first_text_ms": null}
+    });
+    let text = render(&summary, &latency).expect("edits produce a report");
+    assert_eq!(
+        line(&text, "Since turn start:"),
+        "Since turn start: request started 0 ms, first output 1.2 s"
+    );
+    let unmeasured = json!({
+        "turn": {"request_started_ms": null, "first_output_ms": null, "first_text_ms": null}
+    });
+    for latency in [json!({}), unmeasured] {
+        let text = render(&summary, &latency).expect("edits produce a report");
+        assert!(!text.contains("Since turn start:"), "{text}");
+    }
+}
+
+#[test]
 fn loading_retry_and_prompt_phases_appear_only_when_measured() {
     let summary = json!({"outcome": "failed", "error_class": "timeout", "changed_files": [], "open_tasks": 0});
     let latency = json!({
@@ -306,6 +326,8 @@ fn check_evidence_and_reuse_are_disclosed() {
         {"name":"test", "status":"passed", "reused":true, "evidence_ref":"artifact://exact"},
         {"name":"lint", "status":"passed"}
     ]});
+    let receipt = outcome(&summary, &no_timing()).receipt.unwrap();
+    assert_eq!(receipt.check_label, "2 checks passed (1 reused)");
     let report = render(&summary, &no_timing()).unwrap();
     assert_eq!(
         line(&report, "Checks:"),
@@ -377,7 +399,10 @@ fn completion_without_edits_is_quiet_unless_obligations_remain() {
     assert!(super::outcome(&summary, &Value::Null).handoff.is_empty());
     summary["evidence"] = json!({"deliverable_coverage":"open_obligations"});
     let handoff = super::outcome(&summary, &Value::Null).handoff.join("\n");
-    assert!(handoff.contains("recorded open obligations"), "{handoff}");
+    assert!(
+        handoff.contains("some requirements are still open"),
+        "{handoff}"
+    );
     assert!(!handoff.contains("/undo"), "{handoff}");
 }
 
@@ -443,7 +468,7 @@ fn answered_handoff_retains_open_work_and_effect_warnings() {
         if summary["open_tasks"] == 2 {
             assert!(handoff.contains("Open tasks: 2"));
         } else if summary["evidence"].is_object() {
-            assert!(handoff.contains("recorded open obligations"));
+            assert!(handoff.contains("some requirements are still open"));
         } else if summary["uncheckpointed_shell_commands"] == 1 {
             assert!(handoff.contains("Outside /undo: 1 shell command"));
         } else {
@@ -586,7 +611,10 @@ fn next_action_prioritizes_open_work_and_verification_over_optional_review() {
         };
         assert!(line(&report, "Next:").contains(next), "{report}");
         assert!(
-            line(&report, "Checks:").contains(&format!(" · {expected} — lint {status}")),
+            line(&report, "Checks:").contains(&format!(
+                " · {expected} — lint {}",
+                dial_core::text::check_status_label(status)
+            )),
             "{report}"
         );
         let receipt = observed.receipt.unwrap();

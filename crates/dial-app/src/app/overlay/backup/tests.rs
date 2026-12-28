@@ -36,6 +36,18 @@ fn draft_requires_explicit_review_and_cancel_never_emits_a_save() {
     assert!(config.retry.fallback_chains.is_empty());
 }
 
+#[test]
+fn a_rebound_cancel_key_leaves_review_then_closes() {
+    let mut keys = Keymap::defaults();
+    keys.rebind(Action::SelectCancel, &["F5"]).unwrap();
+    let cancel = Event::Key(KeyEvent::new(KeyCode::F(5), KeyModifiers::NONE));
+    let mut panel = BackupOverlay::new(&Config::default(), Scope::Project);
+    panel.reviewing = true;
+    assert!(matches!(panel.handle(&cancel, &keys), OverlayEvent::None));
+    assert!(!panel.reviewing);
+    assert!(matches!(panel.handle(&cancel, &keys), OverlayEvent::Close));
+}
+
 /// Windows consoles (and terminals with keyboard enhancement) also report key releases; a
 /// release must not move, toggle or save a second time.
 #[test]

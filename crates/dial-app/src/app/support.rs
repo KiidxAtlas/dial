@@ -8,3 +8,4 @@ pub(crate) mod git;
 pub(in crate::app) mod learning;
 pub(in crate::app) mod resources;
 pub(in crate::app) mod selection;
+pub(crate) mod suggestion;

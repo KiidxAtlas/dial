@@ -13,7 +13,8 @@ fn activity_routes_and_legacy_deep_links_share_destinations() {
         ("activity", "schedule", ActivityTab::Schedule),
         ("activity", "queue", ActivityTab::Queue),
         ("workers", "", ActivityTab::Workers),
-        ("jobs", "", ActivityTab::Workers),
+        ("jobs", "", ActivityTab::Processes),
+        ("activity", "jobs", ActivityTab::Processes),
         ("hub", "", ActivityTab::Workers),
         ("processes", "", ActivityTab::Processes),
         ("bg", "", ActivityTab::Processes),
@@ -330,7 +331,7 @@ fn attention_projects_only_explicit_todo_blockers_and_observed_compute_waits() {
             .iter()
             .find(|item| item.value == "todo show 3")
             .unwrap();
-        assert_eq!(blocker.label, "Todo · 3 · blocked");
+        assert_eq!(blocker.label, "Plan step · 3 · blocked");
         assert!(blocker.detail.contains("operator input required"));
         assert_eq!(
             spec.items.len(),

@@ -37,6 +37,9 @@ fn escape_dismisses_completion_first_and_cancels_compute_wait_only_while_busy() 
 #[test]
 fn wait_preserves_send_choice_and_explicit_interrupt_precedence() {
     let (_home, _project, app, mut shell) = shell();
+    shell
+        .composer
+        .set_busy_send(crate::llm::model_config::BusySend::Choose);
     shell.composer.set_busy(true);
     shell.composer.set_draft("Keep the API stable");
     let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);

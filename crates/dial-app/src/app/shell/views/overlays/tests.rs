@@ -998,6 +998,55 @@ fn queue_picker_handles_do_not_remove_a_shifted_or_replacement_message() {
 }
 
 #[test]
+fn queue_send_steers_the_running_turn_and_idle_sends_that_message_next() {
+    let (_home, _project, _app, mut shell) = shell();
+    shell
+        .composer
+        .restore_pending_messages(vec!["one".into(), "two".into(), "three".into()]);
+    shell.composer.set_busy(true);
+    shell.queue_command("send 2");
+    assert_eq!(shell.composer.take_explicit_steering(), ["two"]);
+    // Recorded by the agent; otherwise the turn's end would queue it again.
+    shell
+        .composer
+        .mark_explicit("two", crate::ui::composer::SteerStage::Applied);
+    let left = |shell: &Shell| -> Vec<String> {
+        let messages = shell.composer.queued_messages();
+        messages.into_iter().map(|(text, _)| text).collect()
+    };
+    assert_eq!(left(&shell), ["one", "three"]);
+    shell.queue_command("send 9");
+    assert_eq!(left(&shell), ["one", "three"]);
+    shell.composer.set_busy(false);
+    shell.queue_command("send 2");
+    assert_eq!(shell.deferred.front().map(String::as_str), Some("three"));
+    assert_eq!(left(&shell), ["one"]);
+}
+
+#[test]
+fn queue_up_and_down_reorder_one_message_and_leave_the_rest() {
+    let (_home, _project, _app, mut shell) = shell();
+    shell
+        .composer
+        .restore_pending_messages(vec!["one".into(), "two".into(), "three".into()]);
+    let order = |shell: &Shell| -> Vec<String> {
+        let messages = shell.composer.queued_messages();
+        messages.into_iter().map(|(text, _)| text).collect()
+    };
+    for (command, expected) in [
+        ("up 3", ["one", "three", "two"]),
+        ("down 1", ["three", "one", "two"]),
+        ("up 1", ["three", "one", "two"]),
+        ("down 3", ["three", "one", "two"]),
+        ("up 9", ["three", "one", "two"]),
+        ("up 2 3", ["three", "one", "two"]),
+    ] {
+        shell.queue_command(command);
+        assert_eq!(order(&shell), expected, "/queue {command}");
+    }
+}
+
+#[test]
 fn downloads_remain_an_activity_panel_with_the_existing_model_owner() {
     let (_home, _project, app, mut shell) = shell();
     for which in [
@@ -1175,4 +1224,24 @@ fn attention_drilldown_returns_to_its_origin_but_tabs_replace_it() {
         shell.finish_busy_overlay(&app).unwrap();
         assert!(shell.busy_overlay.as_ref().unwrap().history.is_empty());
     }
+}
+
+#[test]
+fn loop_status_and_stop_act_during_the_turn_they_repeat() {
+    let (_home, _project, app, mut shell) = shell();
+    let now = std::time::Instant::now();
+    let parsed = crate::agent::modes::loop_runner::parse_args("5 go").unwrap();
+    shell.loop_mode.enable(&parsed, now);
+    shell.loop_mode.turn_started("go");
+    assert!(!shell.route_busy_command(&app, "/loop status".into()));
+    assert!(shell.loop_mode.is_enabled(), "status changes nothing");
+    assert!(!shell.route_busy_command(&app, "/loop stop".into()));
+    assert!(!shell.loop_mode.is_enabled());
+    assert!(shell.startup.is_none() && shell.deferred.is_empty());
+    // The turn that was running settles without arming another iteration.
+    shell.loop_mode.turn_settled(now, false);
+    assert!(shell.loop_mode.next_due().is_none());
+    // Starting a loop still waits for the turn.
+    assert!(!shell.route_busy_command(&app, "/loop 3 go".into()));
+    assert_eq!(shell.deferred.pop_front().as_deref(), Some("/loop 3 go"));
 }

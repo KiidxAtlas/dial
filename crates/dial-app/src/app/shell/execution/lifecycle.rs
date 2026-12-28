@@ -7,7 +7,7 @@ use crate::app::command_registry::command_entries;
 use crate::app::completions::command_argument_completions;
 use crate::app::core::App;
 use crate::app::discovery::Catalog;
-use crate::app::display::{config_key, session_age, terminal_dark};
+use crate::app::display::{config_key, terminal_dark};
 use crate::app::git::{Git, git_output};
 use crate::app::learning::Learning;
 use crate::app::replay::replay_session;
@@ -144,6 +144,7 @@ impl Shell {
             skills: Vec::new(),
             deferred: Default::default(),
             deferred_editor: false,
+            background_requested: false,
             deferred_approval_cycle: false,
             held: Default::default(),
             live_tasks: None,
@@ -389,7 +390,10 @@ impl Shell {
                                 || format!("untitled · {} messages", s.messages),
                                 str::to_owned,
                             );
-                        (s.id.clone(), (title, session_age(&s.started)))
+                        (
+                            s.id.clone(),
+                            (title, crate::ui::session_picker::age(&s.started)),
+                        )
                     })
                     .take(3)
                     .unzip();
@@ -446,16 +450,17 @@ impl Shell {
                 setup_hint: {
                     let key = self.keys.label(Action::ModelSelect);
                     format!(
-                        "{} choose model",
+                        "{} to choose a model",
                         if key.is_empty() { "/model" } else { &key }
                     )
                 },
                 branch,
+                changes: None,
                 approval: format!("{:?}", app.config.approval).to_lowercase(),
+                approval_meaning: app.config.approval.description().into(),
                 sandbox: format!("{:?}", app.config.sandbox.mode).to_lowercase(),
                 approval_key: self.keys.label(Action::ApprovalCycle),
                 submit_key: self.keys.label(Action::Submit),
-                actions_key: self.keys.label(Action::CommandPalette),
                 dismiss_key: self.keys.label(Action::Dismiss),
                 doctor_issues: usize::from(app.store_error.is_some())
                     + usize::from(self.themes.last_error().is_some())

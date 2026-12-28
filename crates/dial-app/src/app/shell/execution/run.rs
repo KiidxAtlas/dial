@@ -55,6 +55,7 @@ impl Shell {
             for (label, failure) in [
                 ("Git status", self.git.cache.take_failure()),
                 ("Git files", self.git.files.take_failure()),
+                ("Git history", self.git.commit.take_failure()),
                 ("Learning status", self.learning.cache.take_failure()),
             ] {
                 if let Some(failure) = failure {
@@ -148,6 +149,7 @@ impl Shell {
             }
             // A job cancelled elsewhere (Esc, sign-out, overlay) must not leave its panel pending.
             if self.auth_job.is_none() {
+                self.live_pane.settle_stopped();
                 self.transcript.settle_job_notices();
             }
             if let Some((provider, result)) =
@@ -347,6 +349,7 @@ impl Shell {
             }
             let (left, right) = statusline::segments(&self.ui);
             let status_pending = self.git.cache.worker.is_some()
+                || self.git.commit.worker.is_some()
                 || self.learning.cache.worker.is_some()
                 || self.auth_job.is_some()
                 || self.search.is_pending()
@@ -473,7 +476,18 @@ impl Shell {
                         }
                         continue;
                     }
+                    if self.opens_shortcuts(&key) {
+                        match self.submit(app, agent, "/hotkeys".to_owned())? {
+                            Step::Done => {}
+                            other => return Ok(other),
+                        }
+                        continue;
+                    }
                     let event = self.composer_key(key);
+                    // A message is coming: reopen a connection that expired while the user read.
+                    if !self.composer.draft().is_empty() {
+                        agent.warm_connection();
+                    }
                     let step = match event {
                         ComposerEvent::None => Step::Done,
                         ComposerEvent::Interrupt => {

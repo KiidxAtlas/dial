@@ -45,18 +45,20 @@ failures (including checkpoint failures) are not reset by this recovery.
   instead of presenting an old snapshot as current; the existing todo browser remains available.
   Todo findings and references are labelled as agent observations, not verification.
 
-- While a turn runs, submitting a non-command draft opens **a send-action chooser** by default.
+- While a turn runs, Enter on a non-command draft sends it as a note that steers the current task at
+  its next safe point, as in Desktop. `Ctrl+Q` or `Alt+Enter` queues it for the next turn instead. To pick
+  an action each time, set `ui.busy_send` to `choose`: Enter then opens **a send-action chooser**.
   Nothing is sent merely by opening it; Escape preserves the draft. Arrow keys and Enter select, or
   press digits `1`–`4` to pick an option directly:
   **Let Dial choose (auto)** (uses configured routing; may redirect or request a worker),
-  **Redirect current task now** (explicit steering at the next safe point), **After this turn**
-  (queued follow-up that leaves the current task unchanged), or **Run independently** (requests a
+  **Send note now** (explicit steering at the next safe point), **Queue for next turn**
+  (a follow-up that leaves the current task unchanged), or **Send to independent worker** (requests a
   separate worker and falls back to an after-turn follow-up if it cannot start). The chooser lists
   one option per row with its effect, marks the route picked last with ` ·`, and choosing
-  **Run independently** shows the exact message the worker will get. The footer states
+  **Send to independent worker** shows the exact message the worker will get. The footer states
   what Enter will do. In `/settings` → Input, **Enter while working** explicitly saves `ui.busy_send`:
-  `choose` (default), `redirect`, `after_turn`, `independent`, or `auto`. Choices other than `choose`
-  send directly on Enter; selecting a chooser action never changes this preference, but the next
+  `redirect` (default), `choose`, `after_turn`, `independent`, or `auto`. Choices other than `choose`
+  send directly on Enter. Picking a chooser action never changes this preference, but the next
   chooser in the same session opens on the action picked last (Enter still confirms) and marks it,
   and the status hint names that route. Empty Enter
   with queued work still asks before stopping, regardless of preference. Automatic routing defaults
@@ -76,6 +78,11 @@ failures (including checkpoint failures) are not reset by this recovery.
   order. If the turn ends before a message was recorded it is queued to send next rather than lost.
   Steering rows are not part of `/queue`.
   `Ctrl+Q`, or `Option+Enter` on macOS (`Alt+Enter` elsewhere), still queues a follow-up directly.
+  `/queue send N` sends a queued message to the running turn instead of waiting; `/queue up N` and
+  `/queue down N` reorder the queue.
+  `Ctrl+B` with an empty draft moves the running command to the background, where it continues as a
+  job; nothing is cancelled. After a command has run for 10 seconds the empty input mentions the key.
+  A call that cannot move keeps running in the foreground.
   The queue above the composer previews up to three messages (`Queued  send after turn  “message”`)
   and counts the rest.
   Empty Enter with queued work opens a separate choice, defaulting to **Keep working**;
@@ -118,6 +125,11 @@ failures (including checkpoint failures) are not reset by this recovery.
   returns your message to the composer. Screen
   reset works immediately during inference instead of waiting for the turn to finish.
 
+- Check results are passed, failed, stale (recorded before later edits), reused (an earlier pass with
+  unchanged inputs, not run again), not run, or without a verdict (timed out, cancelled, permission
+  denied, environment unavailable). Only a current pass counts as passed.
+- `/undo` opens a chooser whose rows name the files each choice restores or deletes, known later edits
+  it would discard, and the messages it removes. `/undo <n>` and `/undo files` run directly.
 - Edited, blocked, interrupted and failed turns end with an **actionable completion footer** from
   the existing recorded turn report: changed files, named checks and their freshness/verdicts,
   outstanding obligations, effects outside `/undo`, and a safe next action. Read the compact receipt

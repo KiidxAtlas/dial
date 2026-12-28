@@ -161,7 +161,7 @@ fn feature_hints_follow_prerequisites_without_claiming_remote_health() {
     let model = home.path().join("voice.onnx");
     std::fs::write(&model, b"fixture").unwrap();
     config.voice.tts.piper_model = Some(model.clone());
-    for (complete, expected) in [(false, "Needs setup"), (true, "Ready")] {
+    for (complete, expected) in [(false, "Not set up"), (true, "Ready")] {
         if complete {
             std::fs::write(
                 model.with_added_extension("json"),
@@ -176,7 +176,7 @@ fn feature_hints_follow_prerequisites_without_claiming_remote_health() {
         }
     }
     for (backend, expected) in [
-        (MemoryBackendId::Local, "Needs setup"),
+        (MemoryBackendId::Local, "Not set up"),
         (MemoryBackendId::Provenance, "Ready"),
         (MemoryBackendId::Hindsight, "Unknown"),
     ] {

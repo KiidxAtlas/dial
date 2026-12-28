@@ -282,13 +282,28 @@ fn permissions_panel_adds_and_numbers_shell_rules_without_leaving_the_panel() {
     assert!(rules.items[2].label.contains("bash cargo test"));
     assert!(rules.items[2].detail.contains("This session only"));
     shell.command(&app, &mut agent, "/permissions 1").unwrap();
-    assert!(shown(&mut shell).contains("Rule 1: Allow bash cargo test"));
+    let text = shown(&mut shell);
+    assert!(text.contains("Rule 1: Allow bash cargo test"), "{text}");
+    assert!(text.contains("this session only"), "{text}");
     shell.command(&app, &mut agent, "/permissions 9").unwrap();
     assert!(shown(&mut shell).contains("No rule 9"));
     shell
         .command(&app, &mut agent, "/permissions remove 1")
         .unwrap();
     assert!(agent.permission_rules().is_empty());
+    // Removing a saved rule from the session alone says the project still holds it.
+    shell
+        .command(
+            &app,
+            &mut agent,
+            "/permissions allow --persist bash cargo test",
+        )
+        .unwrap();
+    shell
+        .command(&app, &mut agent, "/permissions remove 1")
+        .unwrap();
+    assert!(agent.permission_rules().is_empty());
+    assert!(shown(&mut shell).contains("still saved"));
 }
 
 fn permission_agent(app: &App) -> Agent<'_> {
@@ -505,6 +520,27 @@ fn compaction_cancel_precedes_compute_busy_and_history_mutation() {
         })
         .unwrap();
     assert!(reviewed);
+    // `/handoff` and `/shake` go through the same review with a fixed method.
+    use crate::config::compaction::{CompactionMethod, CompactionOptions};
+    for (method, name) in [
+        (CompactionMethod::Handoff, "handoff"),
+        (CompactionMethod::Shake, "shake"),
+    ] {
+        let options = CompactionOptions {
+            method: Some(method),
+            require_method: true,
+            ..CompactionOptions::default()
+        };
+        let mut preview = String::new();
+        shell
+            .review_compaction(&app, &mut agent, options, |_, text| {
+                preview = text.to_owned();
+                false
+            })
+            .unwrap();
+        assert!(preview.contains(name), "{preview}");
+        assert!(preview.contains("Cancel leaves history unchanged"));
+    }
     assert_eq!(agent.session().messages(), before);
     assert_eq!(shell.composer.queued_messages(), queued);
     assert_eq!(shell.composer.draft(), "unsent input");
@@ -762,6 +798,14 @@ fn file_restore_reads_the_same_for_undo_and_undo_files() {
         cp.before_write(&created).unwrap();
         std::fs::write(&created, "new").unwrap();
         agent.session_mut().append(serde_json::json!({"role":"user","content":"change files", "dial_checkpoint":{"session":session,"turn":turn}})).unwrap();
+        let chooser = shell.picker(&app, &agent, "undo", "").unwrap();
+        let detail = |value: &str| {
+            let item = chooser.items.iter().find(|item| item.value == value);
+            item.unwrap().detail.clone()
+        };
+        let files = "Restores kept.txt. Deletes created.txt.";
+        assert_eq!(detail("1"), format!("{files} Removes 1 message."));
+        assert_eq!(detail("files"), format!("{files} Keeps the conversation."));
         // Both undo modes are stop-first and preserve the literal invocation.
         assert!(shell.route_busy_command(&app, command.into()), "{command}");
         assert_eq!(shell.startup.take().as_deref(), Some(command));

@@ -287,12 +287,8 @@ impl Shell {
                 }
                 // The same checks as `dial improve rollback`: no cycle may hold the version store.
                 let control = auto::lock_file(&learning.state_dir.join("control.lock"))?;
-                ensure!(
-                    std::fs::File::try_lock(&control)
-                        .map_err(std::io::Error::from)
-                        .is_ok(),
-                    "an improvement job is running; stop it with /improve stop first"
-                );
+                let _control = crate::platform::lock::HeldLock::try_acquire(control)?
+                    .context("an improvement job is running; stop it with /improve stop first")?;
                 ensure!(
                     store.active()?.id == active.id,
                     "the live version changed; review the rollback again"

@@ -102,7 +102,7 @@ pub(crate) fn review_body(agent: &Agent<'_>, ids: &[String]) -> String {
         .join("\n");
     let state = agent.session().control_state();
     let body = format!(
-        "Candidate worker IDs: {}\n\nRetained todos:\n{}\n\nRecorded checks:\n{}\n\nResume revalidates each worker's saved contract, workspace, history and lease; candidates may be rejected. No completed-tool replay is requested. External effects and incomplete history remain uncertain: inspect before repeating work. The main prompt is never submitted.\n\nFile undo (/undo) restores checkpointed files; conversation rewind changes conversation context, not external effects. Settings are changed in /settings; this is not a settings-history restore.",
+        "Candidate worker IDs: {}\n\nSaved plan:\n{}\n\nRecorded checks:\n{}\n\nResume revalidates each worker's saved contract, workspace, history and lease; candidates may be rejected. No completed-tool replay is requested. External effects and incomplete history remain uncertain: inspect before repeating work. The main prompt is never submitted.\n\nFile undo (/undo) restores checkpointed files; conversation rewind changes conversation context, not external effects. Settings are changed in /settings; this is not a settings-history restore.",
         ids.join(", "),
         if todos.is_empty() { "None" } else { &todos },
         crate::app::commands::evidence::check_list(&state["turn_summary"]),

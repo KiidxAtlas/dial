@@ -35,7 +35,8 @@ turn finishes. See [Session coordination](session-coordination.md) for delivery,
   `/resume <id-prefix>` opens a unique ID directly, including empty sessions; an ambiguous prefix
   opens the picker with that prefix as its search. Choosing the current session notes
   `Already in session`. After a resume, the note shows the title, model, last activity and the
-  recorded state. `/tree forks` opens the picker titled **Session forks**, showing fork depth across sessions: each fork is indented under its
+  recorded state: tasks, checks, an unfinished goal, jobs kept outside the session, and jobs that were
+  running before and are not restarted. `/tree forks` opens the picker titled **Session forks**, showing fork depth across sessions: each fork is indented under its
   parent, and siblings are ordered most recent first; it includes empty sessions initially. The picker
   keeps up to 200 conversations and 200 empty sessions; listing occurs once per open, and each action
   reloads the list rather than running per keystroke.

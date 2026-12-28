@@ -63,9 +63,9 @@ impl ActivityTab {
 
     pub(super) fn parse(args: &str) -> Option<Self> {
         match args {
-            "" | "workers" | "jobs" | "agents" | "hub" => Some(Self::Workers),
+            "" | "workers" | "agents" | "hub" => Some(Self::Workers),
             "attention" | "needs-attention" => Some(Self::Attention),
-            "processes" | "bg" => Some(Self::Processes),
+            "processes" | "jobs" | "bg" => Some(Self::Processes),
             "downloads" => Some(Self::Downloads),
             "compute" | "waits" => Some(Self::Compute),
             "schedule" => Some(Self::Schedule),
@@ -161,7 +161,7 @@ impl ActivityOverlay {
                 ""
             };
             spec.empty_message = format!(
-                "{empty}Workers: {workers_state} ({} workers). Processes: {processes_state}. Main answer: {}. Todos: {}. Downloads: {}. {}",
+                "{empty}Workers: {workers_state} ({} workers). Processes: {processes_state}. Main answer: {}. Plan: {}. Downloads: {}. {}",
                 workers.agents.len(),
                 if context.status.is_some() {
                     "observed"
@@ -262,7 +262,7 @@ impl ActivityOverlay {
     pub(super) fn handle(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
         let attached =
             matches!(&*self.panel, ActiveOverlay::Jobs(panel) if panel.attached().is_some());
-        if !attached && self.keys.handle_key(event, true) {
+        if !attached && self.keys.handle_key(event, keys, true) {
             return OverlayEvent::None;
         }
         if let Event::Key(key) = event
@@ -422,9 +422,9 @@ pub(in crate::app) fn queue_choices(items: &[(u64, String, bool)]) -> ChoiceSpec
         remove: Some("remove"),
         prompt: "Filter messages:".into(),
         summary: if items.is_empty() {
-            "No queued messages. During a turn, choose After this turn to queue a follow-up."
+            "No queued messages. During a turn, choose Queue for next turn to add a follow-up."
         } else {
-            "Enter edits; Delete twice removes. Reopen to see queue changes."
+            "Enter edits; Delete twice removes. /queue send N sends one now; /queue up N or down N reorders. Reopen to see queue changes."
         }
         .into(),
         items: items
@@ -508,7 +508,7 @@ pub(in crate::app) fn attention_choices_with_context(
                 .filter(|(_, task)| task.status == crate::agent::workflow::todo::Status::Blocked)
                 .map(|(index, task)| ChoiceItem {
                     value: format!("todo show {}", index + 1),
-                    label: format!("Todo · {} · blocked", index + 1),
+                    label: format!("Plan step · {} · blocked", index + 1),
                     detail: task.label(index + 1),
                     current: false,
                 }),
@@ -540,7 +540,7 @@ pub(in crate::app) fn attention_choices_with_context(
     }
     ChoiceSpec {
         title: "Attention needed".into(),
-        summary: "Observed worker requests/failures, non-success process exits, blocked todos, main compute waits and historical download/setup failures. Enter opens the existing owner for inspection, never retries work. Main questions/approvals stay in their modal input owner. Missing snapshots do not mean all clear.".into(),
+        summary: "Observed worker requests/failures, non-success process exits, blocked plan steps, main compute waits and historical download/setup failures. Enter opens the existing owner for inspection, never retries work. Main questions/approvals stay in their modal input owner. Missing snapshots do not mean all clear.".into(),
         items,
         ..Default::default()
     }

@@ -23,26 +23,6 @@ fn uncheckpointed(agent: &Agent<'_>) -> Option<String> {
     })
 }
 
-fn recorded_checks(agent: &Agent<'_>) -> String {
-    let state = agent.session().control_state();
-    state["reliability"]["verification_results"]
-        .as_array()
-        .map(|checks| {
-            checks
-                .iter()
-                .map(|check| {
-                    format!(
-                        "{}: {}",
-                        check["name"].as_str().unwrap_or("check"),
-                        check["status"].as_str().unwrap_or("unverified")
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_else(|| "No checks recorded.".to_string())
-}
-
 /// Largest combined diff a group revert will show for one confirmation.
 const GROUP_DIFF_LIMIT: usize = 24 * 1024;
 
@@ -142,7 +122,7 @@ fn validate_preview(checkpoints: &Checkpoints, turn: u64, path: &str, token: &st
 impl Shell {
     pub(in crate::app) fn review_checkpoints(&mut self, agent: &mut Agent<'_>, args: &str) {
         if let Err(error) = self.review_checkpoints_inner(agent, args) {
-            self.note("Review", format!("{error:#}"));
+            self.note("File review", format!("{error:#}"));
         }
     }
 
@@ -159,7 +139,7 @@ impl Shell {
                 if let Some(extra) = uncheckpointed(agent) {
                     text.push_str(&format!("\n{extra}"));
                 }
-                self.note("Review", text);
+                self.note("File review", text);
                 return Ok(());
             };
             turn
@@ -193,7 +173,7 @@ impl Shell {
                     diffs.push_str(&diff);
                     diffs.push('\n');
                     if diffs.len() > GROUP_DIFF_LIMIT {
-                        self.note("Review", format!("Nothing restored. The combined diff of {} files exceeds the {} KiB group preview limit, so it cannot be confirmed as a whole. Choose Review files and revert them one at a time.", safe.len(), GROUP_DIFF_LIMIT / 1024));
+                        self.note("File review", format!("Nothing restored. The combined diff of {} files exceeds the {} KiB group preview limit, so it cannot be confirmed as a whole. Choose Review files and revert them one at a time.", safe.len(), GROUP_DIFF_LIMIT / 1024));
                         return;
                     }
                     items.push((path.clone(), token));
@@ -203,7 +183,7 @@ impl Shell {
         }
         if !unreadable.is_empty() {
             self.note(
-                "Review",
+                "File review",
                 format!(
                     "Nothing restored. These files cannot be previewed, so the group cannot be reverted as a whole; review them individually:\n{}",
                     unreadable.join("\n")
@@ -221,13 +201,13 @@ impl Shell {
         }
         match checkpoints.restore_files(turn, &items, false) {
             Ok(done) => self.note(
-                "Review",
+                "File review",
                 format!(
                     "Restored {} file(s). The revert has its own checkpoint for /undo files.",
                     done.len()
                 ),
             ),
-            Err(error) => self.note("Review", format!("{error:#}")),
+            Err(error) => self.note("File review", format!("{error:#}")),
         }
     }
 
@@ -344,7 +324,7 @@ impl Shell {
                 {
                     self.revert_group(checkpoints, turn, &plan.safe);
                 } else if plan.safe.is_empty() {
-                    self.note("Review", body);
+                    self.note("File review", body);
                 }
             }
         }
@@ -379,7 +359,7 @@ impl Shell {
                 }
                 Ok(FileNavigation::Back) => return Ok(()),
                 Err(error) => {
-                    self.note("Review", format!("{error:#}"));
+                    self.note("File review", format!("{error:#}"));
                     return Ok(());
                 }
             }
@@ -412,7 +392,9 @@ impl Shell {
                 "not reviewed"
             },
             diff,
-            recorded_checks(agent)
+            crate::app::commands::evidence::check_list(
+                &agent.session().control_state()["turn_summary"]
+            )
         );
         if let Some(file) = file {
             body.push_str(&format!("Writers: {}\n", file.writers.join(", ")));
@@ -442,7 +424,7 @@ impl Shell {
                 browser.reviewed.insert(key, token);
                 browser.save(agent)?;
                 self.note(
-                    "Review",
+                    "File review",
                     "Kept the reviewed version; review is not test verification.",
                 );
             }
@@ -463,7 +445,7 @@ impl Shell {
                 browser.reviewed.remove(&key);
                 browser.save(agent)?;
                 self.note(
-                    "Review",
+                    "File review",
                     "Restored only the selected file. The revert has its own checkpoint for /undo files.",
                 );
             }
