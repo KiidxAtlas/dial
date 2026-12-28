@@ -4,8 +4,9 @@
 import { computed, ref, watch } from 'vue';
 import { dualRows, pinCommand, recipeRoles, type Pin, type Profile, type Recipe } from '../../boardProfiles';
 import { addToPrompt } from '../../workspace';
+import type { BoardWiring } from '../../types';
 
-const props = defineProps<{ profile: Profile; device: string; live: boolean; reply: string }>();
+const props = defineProps<{ profile: Profile; device: string; live: boolean; reply: string; wiring?: BoardWiring | null }>();
 const emit = defineEmits<{ send: [lines: string[]] }>();
 const picked = ref<Pin | null>(null), recipe = ref<Recipe | null>(null);
 /** What was last sent from here; the board's answer shows under it. */
@@ -15,7 +16,9 @@ watch(() => props.live, on => { if (!on) sent.value = ''; });
 const answer = computed(() => sent.value ? props.reply.split('\n').map(l => l.trimEnd()).filter(Boolean).slice(-5).join('\n') : '');
 function transmit(lines: string[]) { sent.value = lines.join(' · '); emit('send', lines); }
 
-const roles = computed(() => recipeRoles(recipe.value));
+/** Dial's wiring lights up its pins; choosing a project from the list lights that one up instead. */
+watch(() => props.wiring, () => { picked.value = null; recipe.value = null; });
+const roles = computed(() => recipeRoles(recipe.value ?? (props.wiring && { wires: props.wiring.wires.map(w => ({ part: w.part, pin: w.pin })) })));
 const supply = computed(() => props.profile.pins.filter(p => p.number === undefined));
 const numbered = computed(() => props.profile.pins.filter(p => p.number !== undefined));
 const rows = computed(() => dualRows(props.profile.pins));

@@ -21,7 +21,7 @@ function points(values: number[], min: number, max: number, count: number) {
 export function boardSignals(text: string) {
   return seriesIn(text).slice(0, 3).map(([name, values]) => {
     const min = Math.min(...values), max = Math.max(...values), count = values.length;
-    return { name, min, max, count, points: points(values, min, max, count) };
+    return { name, min, max, count, last: values[count - 1], points: points(values, min, max, count) };
   });
 }
 

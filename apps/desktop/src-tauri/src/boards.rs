@@ -8,10 +8,14 @@ use tauri::{AppHandle, Emitter};
 mod agent;
 pub mod android;
 pub mod apple;
+mod card;
+mod crash;
 pub mod project;
 mod repl;
 pub mod usb;
+mod wiring;
 pub use agent::{call as agent_call, tools as agent_tools};
+pub use card::{Card, card};
 use serialport::{SerialPort, SerialPortInfo, SerialPortType};
 use std::io::{ErrorKind, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -729,6 +733,26 @@ pub async fn board_run(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Explain the newest crash in console `text` against the open firmware project, if there is one.
+#[tauri::command]
+pub async fn board_crash(
+    app: AppHandle,
+    webview: tauri::Webview,
+    workspace_root: String,
+    text: String,
+) -> Result<Option<crash::Report>, String> {
+    crate::app::main_only(&webview, "explain a board crash")?;
+    let root = crate::app::board_root(&app, &workspace_root)?;
+    if text.len() > LOG_LIMIT {
+        return Err("Too much console output to search for a crash".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        crash::find(&text).map(|found| crash::explain(&root, &found))
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Save `content` as file `name` on the MicroPython device behind console `id`.

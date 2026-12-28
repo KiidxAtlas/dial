@@ -4,7 +4,7 @@ import { boardSignals, compareCaptures } from './boardSignals.ts';
 
 test('plots only repeated named numeric samples in capture order', () => {
   const [signal, ...rest] = boardSignals('boot 1\ntemp=12, id=0\ntemp=13; raw=0xff\ntemp=14 raw=2V');
-  assert.deepEqual(signal, { name: 'temp', min: 12, max: 14, count: 3, points: '0,27 50,15 100,3' });
+  assert.deepEqual(signal, { name: 'temp', min: 12, max: 14, count: 3, last: 14, points: '0,27 50,15 100,3' });
   assert.deepEqual(rest, []);
 });
 test('flat and extreme readings have finite coordinates', () => {
