@@ -17,7 +17,9 @@ pub use dial_storage::storage;
 pub use dial_agent::{
     adaptive, agent, extensions, judgment, pack, reliability, stats, steering, telemetry, weights,
 };
-pub use dial_app::{acp, app, benchmark, changelog, cli, collab, release, repl, rpc, schedule};
+pub use dial_app::{
+    acp, app, benchmark, changelog, cli, collab, release, repl, rpc, schedule, support_report,
+};
 pub use dial_core::{
     CLOSED_STDOUT_STATUS, exit_quietly_on_closed_stdout, flush_stdout_on_exit,
     install_tls_provider, platform, runtime,

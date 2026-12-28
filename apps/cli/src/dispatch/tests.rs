@@ -268,3 +268,25 @@ fn subcommands_preserve_globals_and_consumed_options() {
         );
     }
 }
+
+#[test]
+fn a_bare_group_lists_and_never_drops_a_misplaced_json_flag() {
+    let chosen = |action: Option<&'static str>, json| {
+        let mut ran = None;
+        or_default(
+            action.as_ref(),
+            json,
+            |json| if json { "list json" } else { "list" },
+            |action| {
+                ran = Some(*action);
+                Ok(())
+            },
+        )
+        .map(|()| ran.unwrap())
+        .ok()
+    };
+    assert_eq!(chosen(None, false), Some("list"));
+    assert_eq!(chosen(None, true), Some("list json"));
+    assert_eq!(chosen(Some("add"), false), Some("add"));
+    assert_eq!(chosen(Some("add"), true), None);
+}
