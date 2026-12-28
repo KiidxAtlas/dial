@@ -13,7 +13,7 @@ fn installer_streams_both_pipes_without_publishing_raw_output_or_masking_failure
     });
     let mut command = Command::new("/bin/sh");
     command.args(["-c", "echo '[ 42%] Building source'; echo 'private output' >&2; echo 'pulling abc: 25% (1 of 4 MB)' >&2; exit 1"]);
-    let result = run_install(&mut command, Duration::from_secs(5), Some(channel)).unwrap();
+    let result = run_install(&mut command, Duration::from_secs(5), Some(channel), None).unwrap();
     assert!(!result.success);
     assert!(result.stderr.contains("private output"));
     let mut messages: Vec<_> = rx.try_iter().collect();
@@ -21,6 +21,53 @@ fn installer_streams_both_pipes_without_publishing_raw_output_or_masking_failure
     assert_eq!(
         messages,
         ["Building runtime: 42%", "Pulling layer: 25% (1 of 4 MB)"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_lets_an_installer_clean_up_and_reports_one_that_could_not() {
+    use crate::setups::{CANCELLED, STOPPED};
+    let folder = tempfile::tempdir().unwrap();
+    let run = |script: &str| {
+        let (ready, cleaned) = (folder.path().join("ready"), folder.path().join("cleaned"));
+        let _ = std::fs::remove_file(&ready);
+        let _ = std::fs::remove_file(&cleaned);
+        let cancel = AtomicBool::new(false);
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]).current_dir(folder.path());
+        let started = std::time::Instant::now();
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !ready.exists() && started.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                cancel.store(true, Ordering::Release);
+            });
+            run_install(&mut command, Duration::from_secs(30), None, Some(&cancel))
+        });
+        assert!(started.elapsed() < Duration::from_secs(9), "{result:?}");
+        (result, cleaned.exists())
+    };
+    let wait = "touch ready; while :; do sleep 0.05; done";
+    assert_eq!(
+        run(&format!("trap 'touch cleaned; exit 1' INT; {wait}")),
+        (Err(CANCELLED.into()), true)
+    );
+    assert_eq!(run(wait), (Err(STOPPED.into()), false));
+    // Work that completed anyway is reported as done, not cancelled.
+    assert!(
+        run(&format!("trap 'exit 0' INT; {wait}"))
+            .0
+            .unwrap()
+            .success
+    );
+
+    let mut never = Command::new("/nonexistent/installer");
+    let cancelled = AtomicBool::new(true);
+    assert_eq!(
+        run_install(&mut never, Duration::from_secs(5), None, Some(&cancelled)),
+        Err(CANCELLED.into())
     );
 }
 

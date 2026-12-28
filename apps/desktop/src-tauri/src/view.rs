@@ -139,6 +139,9 @@ pub struct SessionView {
     pub title: String,
     /// "3h ago · 12 messages".
     pub meta: String,
+    /// The latest request, for the hover preview.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub last_message: String,
     pub empty: bool,
     pub open_elsewhere: bool,
     pub pinned: bool,
@@ -468,6 +471,7 @@ fn transcript_outcome(
 pub struct ToolView {
     /// Stable key for UI state such as expansion.
     pub key: String,
+    pub tool_id: String,
     pub label: String,
     /// Semantic activity for fold summaries and actions; independent of the engine/card label.
     pub activity: ToolActivity,
@@ -501,6 +505,9 @@ pub struct ToolView {
     /// Requested utterance, independent of whether playback succeeded. Use `state` and
     /// `outcome` for the call's status.
     pub spoken: Option<String>,
+    /// Wiring or a firmware result, drawn as a card in place of the row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<crate::boards::Card>,
     /// The model response that requested the call; calls with the same number were batched.
     pub batch: u32,
 }
@@ -615,6 +622,7 @@ impl ToolView {
             } else {
                 format!("tool:{}", tool.call_id)
             },
+            tool_id: tool.name.clone(),
             label,
             target,
             activity,
@@ -633,6 +641,12 @@ impl ToolView {
             line_counts,
             facts,
             spoken: spoken_text(&tool.name, &args),
+            board: crate::boards::card(
+                &tool.name,
+                &args,
+                tool.result.as_ref().map(|r| (r.is_error, r.text.as_str())),
+                ToolState::of(tool) == ToolState::Running,
+            ),
             batch: tool.batch,
         }
     }
@@ -921,6 +935,7 @@ pub struct ModelView {
     pub label: String,
     pub local: bool,
     pub managed_local: bool,
+    pub horizon_kv: bool,
     pub resident: bool,
     pub system_memory_bytes: Option<u64>,
     /// The session's level; `None` runs the model's default.
@@ -974,6 +989,7 @@ impl ModelView {
                 model_id: current.model_id.clone(),
                 local: current.local,
                 managed_local: current.managed_local,
+                horizon_kv: current.horizon_kv,
                 resident: current.resident,
                 system_memory_bytes: current.system_memory_bytes,
                 thinking: current.thinking.clone(),
@@ -992,6 +1008,7 @@ impl ModelView {
                 label: crate::model::display_model_name(id),
                 local: false,
                 managed_local: false,
+                horizon_kv: false,
                 resident: false,
                 system_memory_bytes: None,
                 thinking: None,
@@ -1180,6 +1197,7 @@ impl Snapshot {
                     id: s.id.clone(),
                     title: s.title.clone(),
                     meta,
+                    last_message: s.last_message.clone(),
                     empty: s.messages == 0,
                     open_elsewhere: s.open_elsewhere,
                     pinned: s.pinned,
@@ -1375,6 +1393,7 @@ impl Snapshot {
                         "Just now"
                     }
                     .into(),
+                    last_message: String::new(),
                     pinned: false,
                     open_elsewhere: false,
                     empty: !a.running() && self.entries.is_empty(),

@@ -861,7 +861,7 @@ fn staging_commits_and_branch() {
     let reviewed = commit_review(&root.0).unwrap();
     assert_eq!(reviewed.paths, ["a.txt"]);
     assert!(
-        commit(&root.0, "  ", &reviewed)
+        commit(&root.0, "  ", &reviewed, false)
             .unwrap_err()
             .contains("message")
     );
@@ -869,7 +869,7 @@ fn staging_commits_and_branch() {
     fs::write(root.0.join("a.txt"), "revised\n").unwrap();
     stage(&root.0, &["a.txt".into()], true).unwrap();
     assert!(
-        commit(&root.0, "stale", &reviewed)
+        commit(&root.0, "stale", &reviewed, false)
             .unwrap_err()
             .contains("Review")
     );
@@ -878,7 +878,7 @@ fn staging_commits_and_branch() {
     let lock = root.0.join(".git/index.lock");
     fs::write(&lock, "other writer").unwrap();
     assert!(
-        commit(&root.0, "busy", &reviewed)
+        commit(&root.0, "busy", &reviewed, false)
             .unwrap_err()
             .contains("lock")
     );
@@ -893,7 +893,14 @@ fn staging_commits_and_branch() {
     ] {
         git_ok(&root.0, &["config", key, value]);
     }
-    let sha = commit(&root.0, "Add a", &reviewed).unwrap();
+    git_ok(&root.0, &["config", "core.commentChar", "#"]);
+    let message = "Add a\n\nKeep #42\n# editor note";
+    let sha = commit(&root.0, message, &reviewed, false).unwrap();
+    let log = git_in(&root.0, &["log", "-1", "--format=%B"]).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&log.stdout).trim(),
+        "Add a\n\nKeep #42"
+    );
     assert!(!sha.is_empty());
     let view = status(&root.0, false).unwrap();
     assert_eq!(view.branch.as_deref(), Some("trunk"));
@@ -923,6 +930,42 @@ fn staging_commits_and_branch() {
         stage(&root.0, &["../x".into()], true)
             .unwrap_err()
             .contains("outside")
+    );
+}
+
+/// Hooks decide a commit unless the user turned them off for every Dial client.
+#[test]
+fn commit_runs_repository_hooks_unless_they_are_bypassed() {
+    let root = Scratch::new("commit-hooks");
+    git_ok(&root.0, &["init", "-q", "-b", "trunk"]);
+    for (key, value) in [
+        ("user.name", "t"),
+        ("user.email", "t@t"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", ".git/hooks"),
+    ] {
+        git_ok(&root.0, &["config", key, value]);
+    }
+    let hooks = root.0.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("pre-commit");
+    fs::write(&hook, "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(root.0.join("a.txt"), "one\n").unwrap();
+    stage(&root.0, &["a.txt".into()], true).unwrap();
+    let reviewed = commit_review(&root.0).unwrap();
+    let refused = commit(&root.0, "Add a", &reviewed, false).unwrap_err();
+    assert!(refused.contains("hook says no"), "{refused}");
+    // The refused commit left the staged change and its review usable.
+    assert_eq!(commit_review(&root.0).unwrap(), reviewed);
+    assert!(
+        !commit(&root.0, "Add a", &reviewed, true)
+            .unwrap()
+            .is_empty()
     );
 }
 
@@ -1441,8 +1484,8 @@ fn git_sync_cancellation_kills_running_command_promptly() {
     let err = git_sync_cancellable(&root.0, "fetch", guard.flag()).unwrap_err();
     killer.join().unwrap();
     assert!(
-        err.to_ascii_lowercase().contains("cancel"),
-        "expected cancellation error, got: {err}"
+        err.contains("stopped"),
+        "expected a stopped error, got: {err}"
     );
     assert!(
         started.elapsed() < Duration::from_secs(3),
@@ -1460,6 +1503,6 @@ fn git_sync_cancellation_kills_running_command_promptly() {
     assert!(
         git_sync_cancellable(&root.0, "fetch", &pre)
             .unwrap_err()
-            .contains("cancelled")
+            .contains("stopped")
     );
 }

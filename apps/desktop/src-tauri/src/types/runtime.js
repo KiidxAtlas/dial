@@ -68,6 +68,8 @@
     items: [],
     state: {},
     images: {},
+    /** "light" or "dark", as the app is shown now. */
+    theme: null,
     ready: false,
     /** Call `listener(dial)` now (once data arrived) and whenever the type, items or state change. */
     onChange(listener) {
@@ -376,6 +378,17 @@
     }
   }
 
+  // `--dial-*` follow the app's theme; a page that does not use them is unaffected.
+  const applyTheme = (theme) => {
+    if (!theme) return;
+    dial.theme = theme.scheme;
+    const root = document.documentElement;
+    root.dataset.dialTheme = theme.scheme;
+    for (const [name, value] of Object.entries(theme.values ?? {})) {
+      if (value) root.style.setProperty(`--dial-${name}`, value);
+    }
+  };
+
   addEventListener("message", (event) => {
     const message = event.data;
     if (event.source !== host || !message || message.dial !== 1) return;
@@ -384,9 +397,13 @@
       dial.items = message.items ?? [];
       dial.state = message.state ?? {};
       dial.images = message.images ?? {};
+      applyTheme(message.theme);
       dial.ready = true;
       notify();
       scheduleChecks(message.revision, message.preview === true && message.builtIn === true);
+    } else if (message.kind === "theme") {
+      applyTheme(message.theme);
+      notify();
     } else if (message.kind === "reply") {
       const pending = waiting.get(message.id);
       if (!pending) return;

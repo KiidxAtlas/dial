@@ -44,7 +44,7 @@ fn cancelled() -> bool {
 }
 
 fn cancel_error() -> io::Error {
-    io::Error::new(io::ErrorKind::Interrupted, "the import was cancelled")
+    io::Error::new(io::ErrorKind::Interrupted, "the import was stopped")
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

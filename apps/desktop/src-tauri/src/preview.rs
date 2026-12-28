@@ -305,6 +305,7 @@ fn sessions(now: i64) -> Vec<SessionSummary> {
         title: title.to_owned(),
         updated: at(ago),
         messages,
+        last_message: String::new(),
         pinned,
         current: id == SESSION,
         open_elsewhere: false,

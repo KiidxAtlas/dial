@@ -466,6 +466,7 @@ impl Scheduler {
 fn spawn(program: &Path, root: &str) -> std::io::Result<Child> {
     let mut command = Command::new(program);
     crate::launcher::outside_appimage(&mut command);
+    crate::launcher::apply_shell_env(&mut command);
     command
         .args(["schedule", "run"])
         .current_dir(root)
@@ -518,7 +519,7 @@ fn ask_to_finish(child: &Child) -> bool {
 /// Ctrl-Break reaches only processes on the sender's console, and the app (a GUI program) has
 /// none: attach to the child's hidden one just to send it to the child's own process group.
 #[cfg(windows)]
-fn ask_to_finish(child: &Child) -> bool {
+pub(crate) fn ask_to_finish(child: &Child) -> bool {
     use windows::Win32::System::Console::{
         AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent,
     };

@@ -197,7 +197,7 @@ fn run_cancellable(
     action: &str,
 ) -> Result<crate::updates::RunOutput, String> {
     if cancel.load(Ordering::SeqCst) {
-        return Err(format!("Git {action} cancelled"));
+        return Err(format!("Git {action} stopped"));
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -241,7 +241,7 @@ fn run_cancellable(
             terminate_child(&mut child);
             let _ = out_reader.join();
             let _ = err_reader.join();
-            return Err(format!("Git {action} cancelled"));
+            return Err(format!("Git {action} stopped"));
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
