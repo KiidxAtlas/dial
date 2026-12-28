@@ -109,28 +109,24 @@ export const EVERYDAY_COMMANDS: readonly string[] = [
   "model",
   "providers",
   "settings",
-  "workers",
-  "processes",
   "sessions",
-  "rename",
-  "fork",
   "new",
+  "share",
   "plan",
   "goal",
+  "activity",
   "review",
   "changes",
   "undo",
   "permissions",
-  "skills",
   "memory",
-  "queue",
+  "extensions",
   "cost",
-  "help",
-  "exit",
-  "setup",
   "compact",
   "theme",
-  "extensions"
+  "setup",
+  "help",
+  "exit"
 ];
 
 export const START_HERE_COMMANDS: readonly string[] = [
@@ -141,6 +137,7 @@ export const START_HERE_COMMANDS: readonly string[] = [
   "extensions",
   "setup",
   "sessions",
+  "activity",
   "goal",
   "compact",
   "review",
@@ -172,7 +169,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "during_turn": "now",
     "availability": "always",
     "visible": true,
-    "everyday": false,
+    "everyday": true,
     "expert_workflow": false,
     "subcommands": [
       "attention",
@@ -219,7 +216,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "learn",
     "usage": "[panel|status|jobs|stop <id>|cycle|train|session|enable|disable|versions|tasks|rollback [version]|settings|models]",
-    "description": "learning and self-improvement actions",
+    "description": "start here for learning: status, jobs, training and versions",
     "category": "learning",
     "aliases": [],
     "during_turn": "after_turn",
@@ -227,6 +224,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "visible": true,
     "everyday": false,
     "expert_workflow": false,
+    "cli": "improve",
     "subcommands": [
       "panel",
       "status",
@@ -248,7 +246,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "name": "worker",
     "usage": "<message>",
     "description": "start independent work while a turn runs",
-    "category": "settings",
+    "category": "work",
     "aliases": [],
     "during_turn": "now",
     "availability": "always",
@@ -260,22 +258,18 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "workers",
     "usage": "[id]",
-    "description": "open the worker panel: results, cancel and message",
+    "description": "open the worker panel: results, message and stop",
     "category": "work",
     "aliases": [
       {
-        "name": "jobs",
-        "category": "work"
-      },
-      {
         "name": "hub",
-        "category": "integrations"
+        "category": "work"
       }
     ],
     "during_turn": "now",
     "availability": "always",
     "visible": false,
-    "everyday": true,
+    "everyday": false,
     "expert_workflow": false,
     "subcommands": [],
     "note": "Opens now; m messages or continues a worker, x x stops a running one."
@@ -287,15 +281,24 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "category": "work",
     "aliases": [
       {
+        "name": "jobs",
+        "category": "work"
+      },
+      {
         "name": "bg",
+        "category": "work"
+      },
+      {
+        "name": "ps",
         "category": "work"
       }
     ],
     "during_turn": "now",
     "availability": "always",
     "visible": false,
-    "everyday": true,
+    "everyday": false,
     "expert_workflow": false,
+    "cli": "ps",
     "subcommands": [],
     "note": "Opens now; keystrokes go to the attached job."
   },
@@ -350,14 +353,14 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   },
   {
     "name": "queue",
-    "usage": "[edit|remove] <number>",
-    "description": "review queued follow-ups; edit or remove one",
+    "usage": "[edit|remove|send|up|down] <number>",
+    "description": "review queued follow-ups; edit, reorder, remove or send one",
     "category": "work",
     "aliases": [],
     "during_turn": "now",
     "availability": "always",
     "visible": false,
-    "everyday": true,
+    "everyday": false,
     "expert_workflow": false,
     "subcommands": []
   },
@@ -378,7 +381,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "seance",
     "usage": "<session id prefix or worker id> <question>",
-    "description": "ask a read-only consultant about a recorded session or worker",
+    "description": "ask read-only questions about a past session or worker",
     "category": "session",
     "aliases": [],
     "during_turn": "after_turn",
@@ -391,12 +394,12 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "model",
     "usage": "[settings|defaults|local|backups]",
-    "description": "choose the main and new-session model; assign roles",
+    "description": "choose the default model for this and new sessions; assign roles",
     "category": "model",
     "aliases": [
       {
         "name": "models",
-        "category": "settings"
+        "category": "model"
       }
     ],
     "during_turn": "now",
@@ -416,7 +419,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "aliases": [
       {
         "name": "provider",
-        "category": "settings"
+        "category": "model"
       }
     ],
     "during_turn": "now",
@@ -432,12 +435,18 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "usage": "",
     "description": "appearance, tools and coding preferences",
     "category": "settings",
-    "aliases": [],
+    "aliases": [
+      {
+        "name": "config",
+        "category": "settings"
+      }
+    ],
     "during_turn": "now",
     "availability": "always",
     "visible": true,
     "everyday": true,
     "expert_workflow": false,
+    "cli": "config",
     "subcommands": [],
     "note": "Opens now; changes apply after this turn."
   },
@@ -521,13 +530,13 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "fork",
     "usage": "",
-    "description": "copy this conversation into a new session",
+    "description": "copy this conversation into a new session; this one is kept",
     "category": "session",
     "aliases": [],
     "during_turn": "stop",
     "availability": "needs_session",
     "visible": true,
-    "everyday": true,
+    "everyday": false,
     "expert_workflow": false,
     "subcommands": []
   },
@@ -540,7 +549,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "during_turn": "after_turn",
     "availability": "needs_session",
     "visible": true,
-    "everyday": true,
+    "everyday": false,
     "expert_workflow": false,
     "cli": "sessions rename",
     "subcommands": []
@@ -548,7 +557,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "export",
     "usage": "[path] [--html]",
-    "description": "export the conversation as Markdown or HTML",
+    "description": "save the conversation to read or share, as Markdown or HTML",
     "category": "session",
     "aliases": [],
     "during_turn": "after_turn",
@@ -653,7 +662,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "cost",
     "usage": "",
-    "description": "show observed runtime cost and usage coverage",
+    "description": "usage panel: what this session has cost",
     "category": "model",
     "aliases": [],
     "during_turn": "after_turn",
@@ -666,7 +675,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "agents",
     "usage": "[definitions]",
-    "description": "open the worker panel; list agent definitions",
+    "description": "worker panel: follow, message or stop; or list definitions",
     "category": "work",
     "aliases": [],
     "during_turn": "now",
@@ -706,7 +715,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "compact",
     "usage": "[soft|remote|snapcompact|handoff|shake] [focus]",
-    "description": "compact the conversation context",
+    "description": "free context: summarize the conversation and carry on here",
     "category": "context",
     "aliases": [],
     "during_turn": "stop",
@@ -746,12 +755,12 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "name": "skills",
     "usage": "[list|install|update|remove|enable|disable|import|sources]",
     "description": "browse, install and manage skills",
-    "category": "context",
+    "category": "integrations",
     "aliases": [],
     "during_turn": "now",
     "availability": "always",
     "visible": true,
-    "everyday": true,
+    "everyday": false,
     "expert_workflow": false,
     "cli": "skills",
     "subcommands": []
@@ -780,6 +789,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "visible": true,
     "everyday": false,
     "expert_workflow": false,
+    "cli": "reliability",
     "subcommands": []
   },
   {
@@ -793,6 +803,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "visible": true,
     "everyday": false,
     "expert_workflow": false,
+    "cli": "policy",
     "subcommands": []
   },
   {
@@ -806,6 +817,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "visible": true,
     "everyday": false,
     "expert_workflow": false,
+    "cli": "steering",
     "subcommands": []
   },
   {
@@ -852,14 +864,15 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "laya",
     "usage": "[status|check|start|on|off]",
-    "description": "migrate retired Laya decisions to local Omni",
+    "description": "retired: explains moving Laya decisions to local Omni",
     "category": "learning",
     "aliases": [],
     "during_turn": "after_turn",
     "availability": "always",
-    "visible": true,
+    "visible": false,
     "everyday": false,
     "expert_workflow": false,
+    "cli": "omni",
     "subcommands": []
   },
   {
@@ -886,6 +899,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "visible": true,
     "everyday": false,
     "expert_workflow": false,
+    "cli": "sessions search",
     "subcommands": []
   },
   {
@@ -943,7 +957,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "improve",
     "usage": "[status|jobs|stop|cycle|train|session|enable|disable]",
-    "description": "self-improvement status and job controls",
+    "description": "self-improvement status and job controls; part of /learn",
     "category": "learning",
     "aliases": [],
     "during_turn": "after_turn",
@@ -951,6 +965,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "visible": false,
     "everyday": false,
     "expert_workflow": false,
+    "cli": "improve",
     "subcommands": []
   },
   {
@@ -958,12 +973,18 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "usage": "pin",
     "description": "pin which ChatGPT account this session uses",
     "category": "settings",
-    "aliases": [],
+    "aliases": [
+      {
+        "name": "auth",
+        "category": "settings"
+      }
+    ],
     "during_turn": "after_turn",
     "availability": "always",
     "visible": true,
     "everyday": false,
     "expert_workflow": false,
+    "cli": "auth accounts",
     "subcommands": []
   },
   {
@@ -1046,7 +1067,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "during_turn": "after_turn",
     "availability": "needs_session",
     "visible": true,
-    "everyday": false,
+    "everyday": true,
     "expert_workflow": false,
     "cli": "share",
     "subcommands": [
@@ -1218,7 +1239,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "name": "evidence",
     "usage": "inspect <citation> | lineage <citation>... | compare <left> <right> | correct <citation> <text>",
     "description": "inspect citations, lineage, revisions, gaps and append a correction",
-    "category": "settings",
+    "category": "review",
     "aliases": [],
     "during_turn": "after_turn",
     "availability": "always",
@@ -1311,7 +1332,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "usage",
     "usage": "[show|reset [anthropic|openai-codex] [confirm]]",
-    "description": "show provider usage limits for signed-in providers",
+    "description": "usage panel: plan limits left at signed-in providers",
     "category": "model",
     "aliases": [],
     "during_turn": "now",
@@ -1344,8 +1365,8 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   },
   {
     "name": "checks",
-    "usage": "[list|add <name> [--ext rs,py] [--timeout secs] -- <command>|remove <name>|help]",
-    "description": "list the checks Dial runs after edits; add or remove project checks",
+    "usage": "[list|add <name> [--ext rs,py] [--timeout secs] -- <command>|edit <name> [--ext rs,py] [--timeout secs] [-- <command>]|test <name>|remove <name>|help]",
+    "description": "list the checks Dial runs after edits; add, edit, test or remove project checks",
     "category": "review",
     "aliases": [],
     "during_turn": "now",
@@ -1356,6 +1377,8 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "subcommands": [
       "list",
       "add",
+      "edit",
+      "test",
       "remove",
       "help"
     ]
@@ -1363,7 +1386,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "setup",
     "usage": "[<id> [yes]]",
-    "description": "check optional capabilities, set one up, choose memory, or sign in to providers",
+    "description": "set up Dial: check that it works, add capabilities, sign in",
     "category": "settings",
     "aliases": [],
     "during_turn": "after_turn",
@@ -1371,6 +1394,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "visible": true,
     "everyday": true,
     "expert_workflow": false,
+    "cli": "doctor",
     "subcommands": [
       "presets",
       "providers",
@@ -1481,7 +1505,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "name": "peers",
     "usage": "[list|send <id> <text>|claim <paths...>|clear]",
     "description": "show same-checkout sessions, claims and overlaps; message peers or claim paths",
-    "category": "settings",
+    "category": "integrations",
     "aliases": [],
     "during_turn": "after_turn",
     "availability": "always",
@@ -1498,7 +1522,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "branch",
     "usage": "[n]",
-    "description": "pick a user message to rewind to, after confirming (keeps the old path as a branch; alias: rewind)",
+    "description": "go back to an earlier message in this session, after confirming; the old path stays as a branch",
     "category": "session",
     "aliases": [],
     "during_turn": "after_turn",
@@ -1512,7 +1536,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "name": "label",
     "usage": "[text]",
     "description": "label the latest message so it is easy to find in /tree (no text clears the label)",
-    "category": "settings",
+    "category": "session",
     "aliases": [],
     "during_turn": "after_turn",
     "availability": "always",
@@ -1532,6 +1556,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "visible": true,
     "everyday": false,
     "expert_workflow": false,
+    "cli": "sessions delete",
     "subcommands": []
   },
   {
@@ -1563,8 +1588,8 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "pack",
     "usage": "[path]",
-    "description": "write this session as a portable archive with its side history, workers and artifacts",
-    "category": "settings",
+    "description": "save the whole session as one portable archive: history, workers and artifacts",
+    "category": "session",
     "aliases": [],
     "during_turn": "after_turn",
     "availability": "needs_session",
@@ -1603,7 +1628,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "stats",
     "usage": "[range] [--port <port>]",
-    "description": "show local usage statistics; --port starts the loopback dashboard",
+    "description": "usage panel: history across sessions; --port opens a dashboard",
     "category": "maintenance",
     "aliases": [],
     "during_turn": "now",
@@ -1627,6 +1652,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "visible": true,
     "everyday": false,
     "expert_workflow": false,
+    "cli": "login",
     "subcommands": []
   },
   {
@@ -1640,6 +1666,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "visible": true,
     "everyday": false,
     "expert_workflow": false,
+    "cli": "auth logout",
     "subcommands": []
   },
   {
@@ -1663,7 +1690,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "name": "changelog",
     "usage": "[full|last [N]]",
     "description": "show the Dial changelog: `full`, or `last [N]` (default 1)",
-    "category": "review",
+    "category": "maintenance",
     "aliases": [],
     "during_turn": "now",
     "availability": "always",
@@ -1717,7 +1744,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   },
   {
     "name": "loop",
-    "usage": "[count|duration] [--while|--until '<command>'] [prompt]",
+    "usage": "[status|stop|count|duration] [--while|--until '<command>'] [prompt]",
     "description": "repeat a prompt after each turn, bounded by a count or duration",
     "category": "work",
     "aliases": [],
@@ -1731,8 +1758,8 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "fresh",
     "usage": "",
-    "description": "reset provider stream state without changing the local transcript",
-    "category": "modes",
+    "description": "reset provider stream state; the conversation and its context stay the same",
+    "category": "context",
     "aliases": [],
     "during_turn": "after_turn",
     "availability": "always",
@@ -1744,8 +1771,8 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "handoff",
     "usage": "[focus]",
-    "description": "summarize the session into a handoff document and compact in place",
-    "category": "modes",
+    "description": "free context: write a handoff document, then continue from it in this session",
+    "category": "context",
     "aliases": [],
     "during_turn": "after_turn",
     "availability": "always",
@@ -1757,8 +1784,8 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "shake",
     "usage": "[elide]",
-    "description": "elide archived tool results from context",
-    "category": "modes",
+    "description": "free context: remove archived tool results, without summarizing the conversation",
+    "category": "context",
     "aliases": [],
     "during_turn": "after_turn",
     "availability": "always",
@@ -1772,7 +1799,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "btw",
     "usage": "[question]",
-    "description": "browse side threads or ask a side question",
+    "description": "ask a side question, or browse earlier ones, without adding to the main chat",
     "category": "work",
     "aliases": [],
     "during_turn": "after_turn",
@@ -1806,6 +1833,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
       "raw-sse",
       "remote-debugger",
       "transcript",
+      "report",
       "clear-cache"
     ]
   },
@@ -1972,7 +2000,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "name": "anonymize",
     "usage": "[SESSION] [-o PATH]",
     "description": "write an anonymized copy of a session (default: this one)",
-    "category": "maintenance",
+    "category": "session",
     "aliases": [],
     "during_turn": "after_turn",
     "availability": "always",
@@ -2142,7 +2170,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
     "name": "marketplace",
     "usage": "",
     "description": "browse installable skills and extensions",
-    "category": "settings",
+    "category": "integrations",
     "aliases": [],
     "during_turn": "now",
     "availability": "always",
@@ -2182,7 +2210,7 @@ export const BUILTIN_COMMANDS: readonly CommandDescriptor[] = [
   {
     "name": "doctor",
     "usage": "[id [yes]]",
-    "description": "diagnose setup, auth and model problems and offer fixes",
+    "description": "check that the model, sign-in and tools work; part of /setup",
     "category": "settings",
     "aliases": [],
     "during_turn": "after_turn",

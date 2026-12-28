@@ -346,7 +346,6 @@
             "params": {
               "type": "object",
               "properties": {"session_id":{"type":"string","minLength":1}},
-              "required": [],
               "additionalProperties": false
             }
           },
@@ -388,7 +387,7 @@
         },
         {
           "type": "object",
-          "description": "Native RPC only. Read session mode coordinators and plan state; returns {plan, modes, advisor, external_thinking}.",
+          "description": "Native RPC only. Read session modes, plan, advisor, external_thinking, settings, profiles and tier_support {provider, fast, ultra, slow}. Support describes provider eligibility to request a tier, not account entitlement.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -1058,7 +1057,7 @@
           ],
           "additionalProperties": false
         },
-        {"type": "object", "description": "Native RPC only. The open session's navigable nodes, as /tree lists them: every real user message and labeled entry, abandoned branches included, in depth-first order. depth grows only where the conversation forks; current marks where the conversation stands and on_active_branch the path the model sees. Read-only; answered on the agent actor. Result: {session_id, nodes: [{id, parent?, depth, kind: user|assistant|summary|other, text, label?, ts, on_active_branch, current, children}]}. With compare_entry_id (not_found unless listed), adds comparison: {entry_id, common_ancestor_id?, active_only, selected_only, turn?, outcome?, answer?:{entry_id,text,truncated}, checks_current?, files?:[{path,workspace:matches|differs|unknown}], checks?:[{name,status}], truncated, active?}. Counts are navigable nodes beyond the shared path. active is the same turn detail for the current node, without ancestry fields. Each side reports one turn; answers are previews, checks_current is freshness at capture only, files compare sealed post-edit states to the current project. Null means unavailable; at most 12 files and 12 checks per side, truncated indicates filtered or omitted rows.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "session_tree"}, "params": {"type": "object", "properties": {"compare_entry_id": {"type": "string", "minLength": 1}}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
+        {"type": "object", "description": "Native RPC only. The open session's navigable nodes, as /tree lists them: every real user message and labeled entry, abandoned branches included, in depth-first order. depth grows only where the conversation forks; current marks where the conversation stands and on_active_branch the path the model sees. Read-only; answered on the agent actor. Result: {session_id, nodes: [{id, parent?, depth, kind: user|assistant|summary|other, text, label?, ts, on_active_branch, current, children}]}. With compare_entry_id (not_found unless listed), adds comparison: {entry_id, common_ancestor_id?, active_only, selected_only, turn?, outcome?, answer?:{entry_id,text,truncated}, checks_current?, files?:[{path,workspace:matches|differs|unknown}], checks?:[{name,status,reused}], truncated, active?}. Counts are navigable nodes beyond the shared path. active is the same turn detail for the current node, without ancestry fields. Each side reports one turn; answers are previews, checks_current is freshness at capture only, files compare sealed post-edit states to the current project. Null means unavailable; at most 12 files and 12 checks per side, truncated indicates filtered or omitted rows.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "session_tree"}, "params": {"type": "object", "properties": {"compare_entry_id": {"type": "string", "minLength": 1}}, "additionalProperties": false}}, "required": ["method"], "additionalProperties": false},
         {"type": "object", "description": "Native RPC only. Continue the open session from a session_tree node or comparison answer.entry_id. The move appends a branch marker without restoring files, so nothing is deleted and the branch being left stays in the tree. A user message is entered from just before it and its text returns as prefill for the client's composer; it is not sent. Unknown targets are refused with not_found. Result: {session_id, moved, prefill?}; moved is false when the conversation already stands there.", "properties": {"id": {"$ref": "#/$defs/id"}, "method": {"const": "tree_navigate"}, "params": {"type": "object", "properties": {"entry_id": {"type": "string", "minLength": 1}}, "additionalProperties": false, "required": ["entry_id"]}}, "required": ["method", "params"], "additionalProperties": false},
         {
           "type": "object",
@@ -1480,7 +1479,7 @@
         },
         {
           "type": "object",
-          "description": "Inspect a local training base without switching models, importing examples or loading weights. Returns the format, compatibility guidance, settings, verified turn count, stored version and live job state.",
+          "description": "Inspect a local training base without switching models, importing examples or loading weights. Returns the format, compatibility guidance, settings, verified turn count, stored version, previous_version (what a rollback restores, or null), the latest LoRA evaluation (scores and whether it was activated, or null) and live job state.",
           "properties": {
             "id": { "$ref": "#/$defs/id" }, "method": { "const": "training_status" },
             "params": { "type": "object", "properties": { "model": { "type": "string", "minLength": 1 } }, "required": ["model"], "additionalProperties": false }
@@ -1488,12 +1487,12 @@
         },
         {
           "type": "object",
-          "description": "Explicit consent for an operation on one local training base. Approve imports eligible examples from the named active session without starting training. Start queues the existing gated training worker. Stop also pauses scheduling; resume re-enables it. Fuse, export_peft, export_gguf_lora, export_gguf, export_exl3, and prepare_gguf export adapters or prepare a trainable FP16 copy from a GGUF.",
+          "description": "Explicit consent for an operation on one local training base. Approve imports eligible examples from the named active session without starting training. Start queues the existing gated training worker. Stop also pauses scheduling; resume re-enables it. Rollback makes the previous version live again; it requires version, the live version that was reviewed, and is refused with conflict if that changed. Fuse, export_peft, export_gguf_lora, export_gguf, export_exl3, and prepare_gguf export adapters or prepare a trainable FP16 copy from a GGUF.",
           "properties": {
             "id": { "$ref": "#/$defs/id" }, "method": { "const": "training_action" },
             "params": { "type": "object", "properties": {
               "model": { "type": "string", "minLength": 1 },
-              "action": { "enum": ["approve", "start", "stop", "resume", "fuse", "export_peft", "export_gguf_lora", "export_gguf", "export_exl3", "prepare_gguf"] },
+              "action": { "enum": ["approve", "start", "stop", "resume", "rollback", "fuse", "export_peft", "export_gguf_lora", "export_gguf", "export_exl3", "prepare_gguf"] },
               "confirm": { "const": true },
               "session_id": { "type": "string", "minLength": 1 },
               "output": { "type": "string", "minLength": 1 },
@@ -2026,6 +2025,26 @@
         },
         {
           "type": "object",
+          "description": "Run a security scan and return its report, as security_report does. Scans the whole repository, the include paths, or with base the changes from base to HEAD. Runs several paid reviewer tasks and needs a signed-in ChatGPT account and an interactive controller. abort stops it; a stopped scan is stored as cancelled. Never retry automatically.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "security_scan" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "base": { "type": "string", "minLength": 1 },
+                "include": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                "confirm": { "const": true }
+              },
+              "required": ["confirm"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Run /cleanse: resolve a checker suite from request (or every discovered checker with all:true, otherwise the controller picks through a question), then run the checkers and repair findings with up to max_agents workers under the session's approval policy. include_tests also checks tests. Requires an interactive controller; shared calls must name the exact active session_id. abort_request cancels it. Returns {text:string}. Never retry automatically.",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
@@ -2188,6 +2207,7 @@
               "properties": {
                 "command": {
                   "type": "string",
+                  "description": "Backend memory command. For semantic memory, save <text> writes to this project; save-global <text> writes to every project’s shared bank.",
                   "maxLength": 8192
                 }
               },
@@ -3485,6 +3505,17 @@
         },
         {
           "type": "object",
+          "description": "What undo would change for the same turns, without changing anything. Result: {turns,files,messages,prompt,blocked}. files is null when no checkpoint would be restored, else {restored,removed,unrestorable,edited_since}: edited_since names files known to have changed after the turn, whose later edits the undo would discard. messages counts messages (0: nothing to undo), prompt is the oldest prompt that would leave the conversation, and blocked is why undo would refuse, or null. A session-change hook can still refuse the undo.",
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "method": {"const": "undo_preview"},
+            "params": {"type": "object", "properties": {"turns": {"type": "integer", "minimum": 1, "default": 1}}, "additionalProperties": false}
+          },
+          "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "Undoes the last user turns like /undo: restores their checkpointed files, then rewinds the conversation keeping the abandoned branch as a summary. Result: {turns,files,rollback_error,dropped,note,rewind_error,cleanup_error,conversation_kept,outcome}; outcome is complete (everything was done), partial (something changed but a file was not restored, a file was too large to restore, or the rewind or its cleanup failed) or no_change (no file was restored or removed and no turn was rewound). files is {restored,removed,warnings,unrestorable}, where unrestorable names files too large to checkpoint that keep the turn's content without stopping the undo.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
@@ -3540,6 +3571,10 @@
                         "toggle_mcp",
                         "remove_mcp",
                         "test_mcp",
+                        "mcp_resources",
+                        "mcp_prompts",
+                        "mcp_notifications",
+                        "mcp_prompt",
                         "remove_skill",
                         "discover_mcp",
                         "import_mcp",
@@ -3549,7 +3584,12 @@
                         "catalog_browse",
                         "install_skill"
                       ]
-                    }
+                    },
+                    "request": {"type": "string", "description": "For mcp_prompt: server name, prompt name and optional shell-quoted key=value arguments."}
+                  },
+                  "if": {"properties": {"op": {"const": "mcp_prompt"}}},
+                  "then": {
+                    "required": ["request"]
                   },
                   "required": [
                     "op"
@@ -3837,7 +3877,7 @@
         },
         {
           "type": "object",
-          "description": "The workspace roots, as /dirs shows them. Result: {root, dirs:[path]}. Answered from the published projection, also during a turn.",
+          "description": "The workspace roots, as /dirs shows them. Result: {root, dirs:[path], read_only_dirs:[path]}. dirs are readable, writable and saved with the session; read_only_dirs were granted at launch and last until the process exits. Answered from the published projection, also during a turn.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -3986,7 +4026,8 @@
               "type": "object",
               "properties": {
                 "command": { "type": "string", "minLength": 1 },
-                "include_in_context": { "type": "boolean", "default": true }
+                "include_in_context": { "type": "boolean", "default": true },
+                "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 600, "default": 120 }
               },
               "required": ["command"],
               "additionalProperties": false
@@ -4013,7 +4054,27 @@
         },
         {
           "type": "object",
-          "description": "Pre-warm this session's Dial-managed local model server ahead of Turn 1. No-op ({warmed:false}) for hosted routes. Result: {warmed:boolean, resident:boolean}.",
+          "description": "Run image_gen once with exactly this prompt, without a model turn, as /image generate, /image gif and /image edit do. Requires an interactive local controller. The usual approval, plan mode, abort, tool_call/tool_result and generated_image events apply. source is the workspace image edit reads and is refused for the other actions. The engine names a new file and never overwrites one. The outcome is added to the conversation. Result: {action, output, text, is_error, interrupted}; output is the requested path, saved only when is_error is false.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "generate_image" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "action": { "enum": ["generate", "gif", "edit"] },
+                "prompt": { "type": "string", "minLength": 1 },
+                "source": { "type": "string", "minLength": 1 }
+              },
+              "required": ["action", "prompt"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Pre-warm this session's Dial-managed local model server ahead of Turn 1. For a hosted route it only opens the next request's connection in the background, sends no model request and returns {warmed:false}. Result: {warmed:boolean, resident:boolean}.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -4045,6 +4106,31 @@
             "params": {
               "type": "object",
               "properties": {},
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Ask the active turn to move its running command to the background, where it continues as a managed job. Nothing is cancelled and no message is added; a call that cannot move is unaffected. Safe to call during a turn. Refused with not_pending when no turn is active or session_id names another session. Result: {requested:boolean}, which confirms the request, not the move.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "method": {
+              "const": "background_command"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                }
+              },
               "additionalProperties": false
             }
           },
@@ -4188,7 +4274,7 @@
         },
         {
           "type": "object",
-          "description": "The session's background (`bg`) jobs. Result: {jobs:[{name, instance, command, status, running, stop_requested, terminal, elapsed_secs, activity?, typical_secs?, output?}]}. Activity and historical typical duration are advisory, not receipts. With `output:true` each session row also carries `output`: its newest plain output rows, newest last (at most 200 rows of 2 KiB and 64 KiB per job; PTY jobs may be empty), read without consuming them. Answered by the controller, also during a turn.",
+          "description": "The session's background (`bg`) jobs. Result: {jobs:[{name, instance, command, status, running, stop_requested, terminal, stdin, elapsed_secs, activity?, typical_secs?, output?}]}. Activity and historical typical duration are advisory, not receipts. With `output:true` each session row also carries `output`: its newest plain output rows, newest last (at most 200 rows of 2 KiB and 64 KiB per job; a running PTY job carries its visible screen), read without consuming them. Answered by the controller, also during a turn.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -4230,7 +4316,7 @@
         },
         {
           "type": "object",
-          "description": "Stop one background job by name. Result: {name, stopped}.",
+          "description": "Stop one background job by name. With instance, from list_jobs, only that exact job is stopped. Result: {name, stopped}.",
           "properties": {
             "id": {
               "$ref": "#/$defs/id"
@@ -4244,6 +4330,10 @@
                 "name": {
                   "type": "string",
                   "minLength": 1
+                },
+                "instance": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$"
                 }
               },
               "additionalProperties": false,
@@ -4256,6 +4346,27 @@
             "method",
             "params"
           ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Send text to one running job that has a terminal (terminal:true) or an open stdin pipe (stdin:true). instance is the value list_jobs returned; a job that reused the name never receives the text. enter appends a carriage return for a terminal and a newline for a pipe. At most 16 KiB including it. Refusals: not_found (no such job), conflict (another instance), refused (the job accepts no input), not_pending (no longer running). A failed code can follow a partial write; the message says how many bytes were written. Answered by the controller, also during a turn. Result: {name, instance, written}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "send_job_input" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "instance": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+                "text": { "type": "string", "maxLength": 16384 },
+                "enter": { "type": "boolean", "default": false }
+              },
+              "required": ["name", "instance", "text"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
           "additionalProperties": false
         },
         {
@@ -4322,7 +4433,7 @@
         },
         {
           "type": "object",
-          "description": "The project verification checks, as /checks shows them: the automatic checks planned for the uncommitted changes (selected from the changed files; empty outside a repository or with no changes) and the configured verification.commands. Read-only. Result: {enabled, changed_files:[path], automatic:[{name,command,timeout_secs}], configured:[{name,command,file_extensions,timeout_secs}]}. Answered off the controller.",
+          "description": "The project verification checks, as /checks shows them: the automatic checks planned for the uncommitted changes (selected from the changed files; empty outside a repository or with no changes) and the configured verification.commands. Read-only. Result: {enabled, changed_files:[path], automatic:[{name,command,timeout_secs}], configured:[{name,command,file_extensions,timeout_secs}], suggested:[same fields]}. suggested holds test, lint and type-check commands the project declares that are not configured; they do not run until added. Answered off the controller.",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
             "method": { "const": "list_checks" },
@@ -4347,6 +4458,28 @@
                 "confirm": { "type": "boolean", "description": "Must be true: the user agreed to a command that runs after edits." }
               },
               "required": ["name", "command", "confirm"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Change one project check in place, as /checks edit does. Omitted fields keep their saved values; at least one of command, file_extensions and timeout_secs is required. Needs confirm: true. Refused as not_found when the project configuration has no such check. Saved to the project configuration; apply_settings applies it. Result: {name, scope:'project', saved, apply_settings}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "edit_check" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "command": { "type": "string", "minLength": 1 },
+                "file_extensions": { "type": "array", "items": { "type": "string" } },
+                "timeout_secs": { "type": "integer", "minimum": 0 },
+                "confirm": { "type": "boolean", "description": "Must be true: the user agreed to a command that runs after edits." }
+              },
+              "required": ["name", "confirm"],
               "additionalProperties": false
             }
           },
@@ -4417,7 +4550,7 @@
         },
         {
           "type": "object",
-          "description": "Read-only evidence workbench. turns returns retained active-branch turn summaries. Optional main_request_receipt.results contains observed succeeded and unsuccessful counts plus last_success (historical model label or null); attempts can lack outcomes. model_request returns {session_id,last_request}, the last main-route request observed in this engine session (provider, model, succeeded), or null; never sends a request. checks lists checks recorded at turn completion (checks_current is relative to the final edits); check inspects one retained check by name. Shared controllers can use only checks and check, pinned with session_id and run_id to the latest run on the active branch, which must have settled. inspect shows one citation; lineage walks up to sixteen citations. Text is redacted.",
+          "description": "Read-only evidence workbench. turns returns retained active-branch turn summaries. Optional main_request_receipt.results contains observed succeeded and unsuccessful counts plus last_success (historical model label or null); attempts can lack outcomes. model_request returns {session_id,last_request}, the last main-route request observed in this engine session (provider, model, succeeded), or null; never sends a request. checks lists checks recorded at turn completion (checks_current is relative to the final edits; null means unknown); check inspects one retained check by name. Shared controllers can use only checks and check, pinned with session_id and run_id to the latest run on the active branch, which must have settled. inspect shows one citation; lineage walks up to sixteen citations. Text is redacted.",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
             "method": { "const": "evidence" },
@@ -4525,6 +4658,43 @@
             "params": { "type": "object", "properties": {}, "additionalProperties": false }
           },
           "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Stored security scans of this Git repository, as /security scans and show read them. Without scan: {scans} newest first, each {id, status, interrupted, target, created_at, completed_at, revision, findings, open, not_reviewed}. With scan: {scan, findings, not_reviewed}; findings are ordered most severe first and not_reviewed lists material the scan did not cover as path: reason. Read-only; runs off the agent.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "security_report" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "scan": { "type": "string", "minLength": 1 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Record the decision about one stored finding. No project file changes. Result: the updated report, as security_report returns it.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "security_disposition" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "scan": { "type": "string", "minLength": 1 },
+                "finding": { "type": "string", "minLength": 1 },
+                "status": { "enum": ["open", "false_positive", "accepted_risk", "fixed", "wont_fix"] }
+              },
+              "required": ["scan", "finding", "status"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
           "additionalProperties": false
         },
         {
@@ -4688,6 +4858,45 @@
         },
         {
           "type": "object",
+          "description": "Create a Git worktree on a new branch in a folder beside the repository, at HEAD. branch is generated when omitted; carry_changes also copies uncommitted edits. No session moves and the source checkout is left alone. Repository hooks never run; refused when Git conversion filters are configured. Runs off the agent. Result: {path, branch, carried_changes}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "create_worktree" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "branch": { "type": "string" },
+                "carry_changes": { "type": "boolean" },
+                "confirm": { "const": true }
+              },
+              "required": ["confirm"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Delete a linked worktree folder; its branch is kept. Refused for the main checkout, this project, a locked worktree, one a Dial session is using, or one with changed, untracked or ignored files. Result: {path, branch?, removed}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "remove_worktree" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "minLength": 1, "description": "Absolute path from list_worktrees." },
+                "confirm": { "const": true }
+              },
+              "required": ["path", "confirm"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "description": "The current workspace Git snapshot used by /changes. Counts are relative to HEAD and null for binary or new files. Read-only; runs off the agent. Result: {files: [{path, added, removed, untracked}]}.",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
@@ -4779,7 +4988,7 @@
         },
         {
           "type": "object",
-          "description": "Inspect optional capability dependencies and memory configuration, matching `dial doctor --json`. Read-only; runs off the agent. Result: {capabilities: [{id, name, installed, path, setupBlocker}], notes, resolved}. setupBlocker is empty when automatic setup is available, or contains manual instructions. resolved carries the scoped ResolvedCapabilities snapshot for the host environment (with model omitted when unprobed).",
+          "description": "Inspect optional capability dependencies and memory configuration, matching `dial doctor --json`. Read-only; runs off the agent. Result: {capabilities: [{id, name, installed, status, supported, path, setupBlocker, takesExecutable, chosenExecutable}], notes, debuggers: [{adapter, fileTypes, installed, setupId, fix}], resolved}. debuggers covers the languages found in the project; fix is the one next step, empty when installed. status is the name every client shows: Ready, Not set up, Manual step needed or Not available on this computer. takesExecutable marks local model servers that use_executable accepts, and chosenExecutable is the saved path or null. supported is false when the capability cannot run on this computer. setupBlocker is empty when automatic setup is available, or contains manual instructions or why it is unavailable. resolved carries the scoped ResolvedCapabilities snapshot for the host environment (with model omitted when unprobed).",
           "properties": {
             "id": { "$ref": "#/$defs/id" },
             "method": { "const": "doctor" },
@@ -4790,6 +4999,37 @@
             }
           },
           "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "The redacted report for a bug report, as /debug report shows it: engine version, platform, saved provider, model, approval and sandbox settings, memory readiness and capability ids by status. Leaves out conversations, endpoints and installed paths. Read-only; runs off the agent. Result: {text}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "diagnostic_report" },
+            "params": { "type": "object", "properties": {}, "additionalProperties": false }
+          },
+          "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Use an existing executable for a local model server in every project, as /setup <id> use <path> does. Dial runs the program to check it before saving, so it needs confirm: true. A null path forgets the choice. A server's DIAL_* environment variable still takes precedence. Applies to servers started afterwards. Refused with not_found for an unknown id, invalid_params when the capability takes no executable, and failed when the program does not answer. Result: {detail}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "use_executable" },
+            "params": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string", "minLength": 1 },
+                "path": { "type": ["string", "null"], "description": "Full path of the executable, or null to stop using one." },
+                "confirm": { "type": "boolean", "description": "Must be true: the user agreed to run this program." }
+              },
+              "required": ["id", "path", "confirm"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["method", "params"],
           "additionalProperties": false
         },
         {
@@ -4856,6 +5096,17 @@
               "properties": { "model": { "type": "string", "minLength": 1 } },
               "additionalProperties": false
             }
+          },
+          "required": ["method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "The next prompt to offer in an empty input, worked out from the last turn, the plan and Git status without a model. prompt is null when there is nothing useful to offer, while a turn runs, or when ui.prompt_suggestions is off. Show it as an offer and never send it for the user. Read-only; runs off the agent. Result: {session_id, prompt}.",
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "method": { "const": "suggest_prompt" },
+            "params": { "type": "object", "properties": {}, "additionalProperties": false }
           },
           "required": ["method"],
           "additionalProperties": false
@@ -5553,6 +5804,7 @@
                 "video": {"type": "boolean"}
               }
             },
+            "approval": {"type": "string", "enum": ["ask", "write", "auto", "readonly", "yolo"], "description": "Approval mode in force at launch. Older engines omit it."},
             "methods": {
               "type": "array",
               "items": {
@@ -5569,7 +5821,10 @@
               "$ref": "#/$defs/limits"
             },
             "question_input": {
-              "type": "object"
+              "type": "object",
+              "properties": {
+                "skip": {"type": "boolean", "description": "question_answer accepts kind skip. Missing on older engines."}
+              }
             },
             "features": {
               "type": "object",
@@ -5861,6 +6116,18 @@
             "run_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}
           },
           "required": ["event", "run_id"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "description": "The user prompt of this request is in the session journal, so a client can drop its unsent copy. Not sent for a prompt rejected before it was recorded.",
+          "properties": {
+            "event": {"const": "prompt_recorded"},
+            "seq": {"type": "integer", "minimum": 1},
+            "session_id": {"type": "string"},
+            "request_id": {"type": ["string", "integer", "null"]}
+          },
+          "required": ["event"],
           "additionalProperties": true
         },
         {
@@ -6275,7 +6542,8 @@
               "properties": {
                 "session": {"type": ["string", "null"]},
                 "project": {"type": ["string", "null"]},
-                "unavailableReason": {"type": ["string", "null"]}
+                "unavailableReason": {"type": ["string", "null"]},
+                "undo": {"type": "string", "description": "What /undo can restore after this call. Empty when unknown; older engines omit it."}
               },
               "required": ["session", "project", "unavailableReason"]
             },
@@ -6358,6 +6626,7 @@
               "enum": [
                 "answered",
                 "chat",
+                "skipped",
                 "cancelled",
                 "disconnected",
                 "unsupported"
@@ -6617,6 +6886,31 @@
         },
         {
           "type": "object",
+          "description": "Live desktop overlay HUD state emitted by computer use / System 1 (mode, statusText, targetBounds, targetLabel, cursor, clicking, canInterrupt, pendingRiskStepId).",
+          "properties": {
+            "event": {"const": "desktop_overlay"},
+            "seq": {"type": "integer", "minimum": 1},
+            "session_id": {"type": "string"},
+            "request_id": {"type": ["string", "integer", "null"]},
+            "state": {
+              "type": "object",
+              "properties": {
+                "mode": {"enum": ["hidden", "watching", "acting", "paused_for_risk", "tutor_pointing", "yielded_to_user"]},
+                "statusText": {"type": ["string", "null"]},
+                "targetLabel": {"type": ["string", "null"]},
+                "clicking": {"type": "boolean"},
+                "canInterrupt": {"type": "boolean"},
+                "pendingRiskStepId": {"type": ["integer", "null"]}
+              },
+              "required": ["mode"],
+              "additionalProperties": true
+            }
+          },
+          "required": ["event", "state"],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
           "description": "Wake-word standby: the follow-up window opened or closed. For a different Companion chat or explicit route, active:false includes destination and text; the source engine does not start a turn. A bare Companion chat switch sends empty text; a bare explicit route waits for a follow-up instead.",
           "properties": {
             "event": {"const": "live_wake"},
@@ -6831,7 +7125,8 @@
           "type": "string"
         },
         "kind": {
-          "type": "string"
+          "enum": ["answers", "chat", "skip", "cancel"],
+          "description": "skip continues the turn without an answer and requires ready.question_input.skip; cancel stops the turn. Only answers may contain results."
         },
         "results": {
           "type": "array",
