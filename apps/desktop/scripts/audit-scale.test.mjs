@@ -9,7 +9,7 @@ test(`${browserName}: search beyond the initial palette across 3000 chats withou
   const original = await page.evaluate(() => window.__preview.snap.sessionId);
   const mod = await page.evaluate(() => /mac/i.test(navigator.platform) ? 'Meta' : 'Control');
   await page.keyboard.press(`${mod}+k`);
-  const search = page.getByRole('combobox', { name: 'Search actions and sessions' });
+  const search = page.getByRole('combobox', { name: 'Search actions and chats' });
   await search.waitFor();
   const match = page.getByRole('option', { name: /Earlier session 2999:/ });
   assert.equal(await match.count(), 0);

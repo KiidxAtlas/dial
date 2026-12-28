@@ -23,7 +23,7 @@ const EXPECTED_STATIC = new Map([
   // With no image yet, choosing it opens the native file chooser; the state follows the pick.
   ['components/BackgroundSettings.vue|checked|Your image', 'native file chooser'],
   // The palette shows its results under the field for as long as it is open.
-  ['components/Palette.vue|expanded|Search actions and sessions', 'results list always shown'],
+  ['components/Palette.vue|expanded|Search actions and chats', 'results list always shown'],
 ]);
 
 /** Marks stateful controls in DOM order and describes them; same order on every fresh page. */

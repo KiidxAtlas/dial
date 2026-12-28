@@ -124,7 +124,8 @@ export function scriptSources(files) {
           }
         }
       }
-      function visit(node) {
+      function visit(node, commands = file === 'commands.ts') {
+        if (file === 'sessionActions.ts' && ts.isFunctionDeclaration(node) && node.name?.text === 'sessionItems') commands = true;
         if (ts.isCallExpression(node)) {
           const callee = node.expression;
           const name = ts.isIdentifier(callee) ? helpers.get(callee.text) :
@@ -135,12 +136,12 @@ export function scriptSources(files) {
             record(name, arg.text);
           }
         }
-        if (file === 'commands.ts' && ts.isPropertyAssignment(node) && node.name.getText(source) === 'id') {
+        if (commands && ts.isPropertyAssignment(node) && node.name.getText(source) === 'id') {
           const id = node.initializer;
           assert(ts.isTemplateExpression(id) || ts.isStringLiteralLike(id), 'Review dynamic command ID');
           record('command', ts.isTemplateExpression(id) ? `${id.head.text}*` : id.text);
         }
-        ts.forEachChild(node, visit);
+        ts.forEachChild(node, child => visit(child, commands));
       }
       visit(source);
     }
@@ -173,6 +174,7 @@ export function inventory() {
     components[pass] = [components[pass], ...words(names).map(n => `components/${n}.vue`)].filter(Boolean).join(' ');
   }
   components[25] += ' ' + words(scope.companion).map(n => `features/companion/${n}.vue`).join(' ');
+  components[21] += ' features/overlay/OverlayHud.vue';
   group('vue', src.filter(f => f.endsWith('.vue')), components, 'src/');
   for (const entry of entries) entry.sites = templateSites(entry.path, files.get(entry.path.slice(4)));
   group('window', readdirSync(root).filter(f => f.endsWith('.html')), scope.windows, '', '.html');

@@ -10,7 +10,7 @@ Fixes after this review, 2026-12-20. Each was checked against before and after c
 
 - The project button and the recent-project lists in the sidebar and Welcome screen now shorten in the middle. The `long` scene shows `a-really-l…-testing` instead of `a-really-long-proj…`. Assistive technology reads the full name once.
 - A scroller with keyboard focus drops its overflow mask. In `focus-light`/`focus-dark`, the ring is continuous on all four sides and the partly scrolled column (`ion`, `t`) is legible. The fade returns when focus leaves, and the visual suite asserts both states.
-- A command or check whose own result was not recorded now has a neutral dot, labelled "Finished, result not recorded", instead of the success green. The `workspace` scene's Run row now matches the "File changes unknown" receipt. **Open:** the turn summary still counts such legacy calls as "1 check: 1 passed" (`checksLabel`, covered by `turnReview.test.mjs`). Changing that contract needs a product decision.
+- A command or check whose own result was not recorded now has a neutral dot, labelled "Finished, result not recorded", instead of the success green. The `workspace` scene's Run row now matches the "File changes unknown" receipt. The turn summary counts such calls as unknown, not passed (`turnSummary`, covered by `turnReview.test.mjs`).
 - The Dial Desktop Browser panel sometimes painted the top bar's title, **Needs you** and plan chip blank. Playwright Chromium and WebKit rendered them. These elements share the `bar-in` entry animation, which starts at opacity 0. The likely cause is a throttled animation in the panel's webview, but that is unconfirmed and was not reproduced in the native app.
 
 | Scene | Chromium | WebKit | Detail crop: x, y, width, height (px) |

@@ -348,6 +348,17 @@ jobs:
       - name: Verify Desktop behavior (${{ matrix.label }})
         if: ${{ !cancelled() && steps.rust.outcome == 'success' && inputs.scope != 'windows-review-smoke' }}
         run: cargo xtask test-behavior --surface desktop --os ${{ matrix.label }} --profile ci
+      # Shared runners are slower and noisier than a desk machine, so CI uses one looser limit
+      # than the per-action budgets in workspace-ui.test.mjs. It still catches large regressions.
+      - name: Check Desktop speed and contrast in Chromium
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' && inputs.scope != 'windows-review-smoke' && runner.os == 'Linux' }}
+        working-directory: apps/desktop
+        env:
+          DIAL_UI_P95_MS: '250'
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm run bench:ui
+          node --test scripts/selected-contrast.test.mjs
       - name: Build Desktop frontend for native review smoke
         id: frontend
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
@@ -355,6 +366,9 @@ jobs:
       - name: Review and restore through the native Desktop UI (${{ matrix.label }})
         if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         shell: bash
+        env:
+          # Shared runners start the app more slowly than the 1 second allowed on a desk machine.
+          DIAL_LAUNCH_MS: '10000'
         run: |
           target_dir="$(cargo metadata --format-version 1 --no-deps | node -p 'JSON.parse(require("node:fs").readFileSync(0)).target_directory')"
           engine="$target_dir/ci/dial"

@@ -36,7 +36,7 @@ test(`${browserName}: review an available runtime update and cancel without appl
 test(`${browserName}: first conversation in a project with no history supports a follow-up`, async t => {
   const page = await preview(t, { state: 'empty', ready: '.empty .hero h2' });
   await page.evaluate(() => window.__preview.patch({ sessions: [] }));
-  await page.getByText('Your sessions appear here.', { exact: true }).waitFor();
+  await page.getByText('Your chats appear here.', { exact: true }).waitFor();
   const prompt = page.locator('textarea[data-prompt]');
   const messages = ['What is a token bucket?', 'What limits the burst?'];
   for (const [i, text] of messages.entries()) {

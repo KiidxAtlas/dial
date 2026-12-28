@@ -9,8 +9,8 @@ const INSPECTOR_EMPTY = {
   plan: /No plan yet.*task list/,
   changes: /No changes yet.*appear here/,
   activity: /No tool calls yet.*listed here/,
-  workers: /Connect to a live session to see its workers/,
-  peers: /Connect to a live session to see other sessions/,
+  workers: /Connect to a live chat to see its workers/,
+  peers: /Connect to a live chat to see other chats/,
   browser: /Enter an address or search above/,
 };
 
@@ -52,7 +52,7 @@ const openUi = (page, source) => page.evaluate(async source => { const { ui } = 
 test(`${browserName}: Initial and Empty — the palette opens ready to type, and a search with no results says so and recovers`, async t => {
   const page = await preview(t, { state: 'empty&theme=light', viewport: { width: 1280, height: 800 }, ready: 'textarea[data-prompt]' });
   await openUi(page, 'ui.paletteOpen = true');
-  const field = page.getByRole('combobox', { name: 'Search actions and sessions' }).or(page.getByPlaceholder('Search actions and sessions')).first();
+  const field = page.getByRole('combobox', { name: 'Search actions and chats' }).or(page.getByPlaceholder('Search actions and chats')).first();
   await field.waitFor();
   assert.ok(await field.evaluate(el => el === document.activeElement), 'focus starts in the search field');
   const options = page.getByRole('option');
@@ -75,7 +75,7 @@ test(`${browserName}: Disabled — commit actions without staged files say what 
   await write.waitFor();
   assert.ok(await write.isDisabled());
   assert.equal(await write.getAttribute('title'), 'Stage files first');
-  assert.ok(await inspector.getByRole('button', { name: 'Review staged files' }).isDisabled());
+  assert.ok(await inspector.getByRole('button', { name: 'Commit…' }).isDisabled());
   assert.ok(await inspector.getByText('Tick files to stage them').isVisible(), 'the next step is stated beside the disabled actions');
 });
 
@@ -117,7 +117,7 @@ test(`${browserName}: Loading, Failed and Interrupted — sidebar message search
   });
   const sidebar = page.locator('.sidebar');
   await sidebar.getByRole('button', { name: /^Search chats/ }).click();
-  const search = sidebar.getByRole('textbox', { name: 'Search sessions' });
+  const search = sidebar.getByRole('textbox', { name: 'Search chats' });
   const pending = () => page.evaluate(() => window.searches.length);
   const start = async query => {
     const before = await pending();
@@ -196,6 +196,8 @@ test(`${browserName}: Stale — refreshing the Files pane replaces an open file'
 
 test(`${browserName}: Pending — the sidebar shows which chats need you, filters to them, and says when none do`, async t => {
   const page = await preview(t, { state: 'approvals&theme=light', viewport: { width: 1280, height: 800 }, ready: '.card.approval' });
+  // A pinned chat has no Needs you heading, so the filter is offered.
+  await page.evaluate(() => window.__preview.patch({ sessions: window.__preview.snap.sessions.map(s => s.waiting ? { ...s, pinned: true } : s) }));
   const sidebar = page.locator('.sidebar');
   const needs = sidebar.locator('.chat-activity').getByRole('button', { name: /^Needs you · 1$/ });
   await needs.waitFor();
@@ -203,7 +205,7 @@ test(`${browserName}: Pending — the sidebar shows which chats need you, filter
   assert.equal(waiting.length, 1);
   await needs.click();
   assert.equal(await needs.getAttribute('aria-pressed'), 'true');
-  const rows = () => sidebar.getByRole('navigation', { name: 'Sessions' }).locator('.title, .truncate').allInnerTexts();
+  const rows = () => sidebar.getByRole('navigation', { name: 'Chats' }).locator('.title, .truncate').allInnerTexts();
   const shown = (await rows()).map(s => s.trim()).filter(Boolean);
   assert.equal(shown.length, 1, `only the waiting chat is listed: ${shown} (waiting: ${waiting})`);
   // The decision is made elsewhere: the filter stays on and says nothing needs you, with a way back.
