@@ -32,14 +32,14 @@
     "success": "hue4",
     "error": "hue5",
     "warning": "hue6",
-    "muted": "mono2",
+    "muted": "#858c9a",
     "dim": "mono3",
     "text": "",
     "thinkingText": {
       "fg": "mono2",
       "italic": true
     },
-    "selectedBg": "selectedBg",
+    "selectedBg": "#393f4b",
     "userBg": "userMsgBg",
     "userText": "",
     "toolPendingBg": "toolPendingBg",
@@ -100,6 +100,6 @@
     "statusApproval": "hue6",
     "statusSandbox": "hue4",
     "statusLearning": "hue3",
-    "statusTime": "mono3"
+    "statusTime": "#6f7580"
   }
 }

@@ -726,6 +726,14 @@ const BUILTINS: &[(&str, &str)] = &[
     ("obsidian", include_str!("../../themes/obsidian.json")),
     ("graphite", include_str!("../../themes/graphite.json")),
     ("porcelain", include_str!("../../themes/porcelain.json")),
+    (
+        "high-contrast",
+        include_str!("../../themes/high-contrast.json"),
+    ),
+    (
+        "high-contrast-light",
+        include_str!("../../themes/high-contrast-light.json"),
+    ),
 ];
 /// Themes that define every token themselves (all others extend one of these).
 const BUILTIN_ROOTS: &[&str] = &["dark", "light", "mono", "dial", "dial-dark"];

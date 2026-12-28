@@ -40,7 +40,7 @@
     "subagentsColor": "#9a6700"
   },
   "colors": {
-    "accent": "accent",
+    "accent": "#0965d2",
     "border": "borderDefault",
     "borderAccent": "accent",
     "borderMuted": "borderDefault",
@@ -108,7 +108,7 @@
     "statusModel": "modelColor",
     "statusPath": "pathColor",
     "statusGitClean": "success",
-    "statusGitDirty": "gitWarning",
+    "statusGitDirty": "#9c6e00",
     "statusContext": "contextColor",
     "statusTokens": "outputColor",
     "statusRate": "spendColor",
@@ -116,6 +116,6 @@
     "statusApproval": "attention",
     "statusSandbox": "success",
     "statusLearning": "attention",
-    "statusTime": "lightGray"
+    "statusTime": "#70777f"
   }
 }

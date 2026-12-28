@@ -103,6 +103,143 @@ fn ported_themes_define_every_syntax_token_explicitly() {
     }
 }
 
+/// WCAG 2 contrast ratio between two exact colours.
+fn contrast(a: Color, b: Color) -> f64 {
+    fn luminance(color: Color) -> f64 {
+        let Color::Rgb(r, g, b) = color else {
+            panic!("contrast needs exact colours, not {color:?}");
+        };
+        let linear = |channel: u8| {
+            let c = f64::from(channel) / 255.0;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Status and diff colours read as text (4.5:1) on a plain black or white page, and stay
+/// distinguishable (3:1) on a selected row, where body text still needs 4.5:1. `Dim` is decoration.
+#[test]
+fn every_theme_keeps_status_diff_and_selected_text_readable() {
+    for (name, _) in BUILTINS {
+        let theme = Theme::builtin(name).unwrap();
+        let page = if theme.is_dark() {
+            Color::Rgb(0, 0, 0)
+        } else {
+            Color::Rgb(255, 255, 255)
+        };
+        // The status line paints foreground text directly onto the page, not a selection.
+        for tok in Tok::ALL {
+            if tok.id().starts_with("status")
+                && !matches!(tok, Tok::StatusBg | Tok::StatusSep)
+                && let Some(text @ Color::Rgb(..)) = theme.fg(*tok).fg
+            {
+                let ratio = contrast(text, page);
+                assert!(ratio >= 4.5, "{name}: {} is {ratio:.2}:1", tok.id());
+            }
+        }
+        let selected = theme.bg(Tok::SelectedBg).bg;
+        for tok in [
+            Tok::Text,
+            Tok::Muted,
+            Tok::Accent,
+            Tok::Success,
+            Tok::Warning,
+            Tok::Error,
+            Tok::DiffAdded,
+            Tok::DiffRemoved,
+            Tok::DiffContext,
+        ] {
+            // The terminal's own colours are its user's choice and cannot be measured.
+            let Some(text @ Color::Rgb(..)) = theme.fg(tok).fg else {
+                continue;
+            };
+            let ratio = contrast(text, page);
+            assert!(ratio >= 4.5, "{name}: {} is {ratio:.2}:1", tok.id());
+            if let Some(selected @ Color::Rgb(..)) = selected {
+                let ratio = contrast(text, selected);
+                let floor = if tok == Tok::Text { 4.5 } else { 3.0 };
+                assert!(
+                    ratio >= floor,
+                    "{name}: selected {} is {ratio:.2}:1",
+                    tok.id()
+                );
+            }
+        }
+    }
+}
+
+/// Text also reads (4.5:1) on the fills Dial paints itself: panels, message bands and code blocks.
+/// Reports every failing pair at once, so one theme edit can fix them together.
+#[test]
+fn every_theme_keeps_text_readable_on_its_painted_surfaces() {
+    let mut failures = Vec::new();
+    for (name, _) in BUILTINS {
+        let theme = Theme::builtin(name).unwrap();
+        for (surface, tokens) in [
+            (
+                Tok::PanelBg,
+                &[
+                    Tok::Text,
+                    Tok::Muted,
+                    Tok::Accent,
+                    Tok::Success,
+                    Tok::Warning,
+                    Tok::Error,
+                    Tok::DiffAdded,
+                    Tok::DiffRemoved,
+                    Tok::DiffContext,
+                ][..],
+            ),
+            (Tok::UserBg, &[Tok::UserText, Tok::Muted, Tok::Accent][..]),
+            (Tok::MdCodeBlockBg, &[Tok::MdCodeBlock][..]),
+        ] {
+            // An unset fill, or one of the terminal's own colours, cannot be measured.
+            let Some(fill @ Color::Rgb(..)) = theme.bg(surface).bg else {
+                continue;
+            };
+            for tok in tokens {
+                if let Some(text @ Color::Rgb(..)) = theme.fg(*tok).fg {
+                    let ratio = contrast(text, fill);
+                    if ratio < 4.5 {
+                        failures.push(format!(
+                            "{name}: {} on {} is {ratio:.2}:1",
+                            tok.id(),
+                            surface.id()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// WCAG 2 AAA for text, on a selected row and on the terminal background each theme is made for:
+/// Dial does not paint the page itself.
+#[test]
+fn high_contrast_themes_keep_every_colour_at_seven_to_one() {
+    for (name, page) in [
+        ("high-contrast", Color::Rgb(0, 0, 0)),
+        ("high-contrast-light", Color::Rgb(255, 255, 255)),
+    ] {
+        let theme = Theme::builtin(name).unwrap();
+        for tok in Tok::ALL.iter().filter(|tok| !tok.id().ends_with("Bg")) {
+            let text = theme.fg(*tok).fg.unwrap();
+            for surface in [page, theme.bg(Tok::SelectedBg).bg.unwrap()] {
+                let ratio = contrast(text, surface);
+                assert!(ratio >= 7.0, "{name}: {} is {ratio:.1}:1", tok.id());
+            }
+        }
+    }
+}
+
 #[test]
 fn background_and_text_tokens_stay_separate() {
     let theme = Theme::dark();
@@ -591,7 +728,7 @@ fn built_in_themes_use_their_declared_rgb_colors_not_the_terminals_named_ones() 
         Some(Color::Rgb(0x8f, 0xd6, 0x94))
     );
     assert_eq!(dark.fg(Tok::Error).fg, Some(Color::Rgb(0xff, 0x6b, 0x81)));
-    assert_eq!(dark.fg(Tok::Muted).fg, Some(Color::Rgb(0x7c, 0x82, 0x93)));
+    assert_eq!(dark.fg(Tok::Muted).fg, Some(Color::Rgb(0x7e, 0x84, 0x95)));
     for name in ["dark", "light", "gruvbox", "nord", "paper"] {
         let theme = Theme::builtin(name).unwrap();
         let named = Tok::ALL

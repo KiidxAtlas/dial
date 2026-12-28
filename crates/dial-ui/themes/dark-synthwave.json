@@ -96,13 +96,13 @@
     "statusPath": "neonCyan",
     "statusGitClean": "neonCyan",
     "statusGitDirty": "neonOrange",
-    "statusContext": "electricPurple",
+    "statusContext": "#9c3dff",
     "statusTokens": "neonMagenta",
     "statusRate": "chrome",
     "statusSession": "hotPink",
     "statusApproval": "gold",
     "statusSandbox": "neonCyan",
     "statusLearning": "hotPink",
-    "statusTime": "deepPurple"
+    "statusTime": "#8a6896"
   }
 }

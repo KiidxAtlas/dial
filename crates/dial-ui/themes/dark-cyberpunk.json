@@ -28,14 +28,14 @@
     "customMsgBg": "#1B0D2A"
   },
   "colors": {
-    "accent": "accent",
+    "accent": "#ff0e81",
     "border": "electricCyan",
     "borderAccent": "neonMagenta",
     "borderMuted": "darkBlue",
     "success": "neonGreen",
     "error": "#FF6F61",
     "warning": "acidYellow",
-    "muted": "dimCyan",
+    "muted": "#548e92",
     "dim": "dimPurple",
     "text": "",
     "thinkingText": {
@@ -74,7 +74,7 @@
     "mdBullet": "neonPink",
     "diffAdded": "neonGreen",
     "diffRemoved": "#FF6F61",
-    "diffContext": "dimCyan",
+    "diffContext": "#3f8084",
     "syntax.comment": "dimPurple",
     "syntax.keyword": "neonMagenta",
     "syntax.function": "electricCyan",
@@ -97,13 +97,13 @@
     "statusPath": "#0ABDC6",
     "statusGitClean": "#00FFB3",
     "statusGitDirty": "#FFD600",
-    "statusContext": "#8C1BFF",
+    "statusContext": "#9d3cff",
     "statusTokens": "#EA00D9",
     "statusRate": "#00BFFF",
     "statusSession": "accent",
     "statusApproval": "acidYellow",
     "statusSandbox": "neonGreen",
-    "statusLearning": "violet",
-    "statusTime": "dimPurple"
+    "statusLearning": "#9d3cff",
+    "statusTime": "#8d679a"
   }
 }

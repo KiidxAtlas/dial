@@ -37,21 +37,21 @@
     "gitDelete": "#c47981"
   },
   "colors": {
-    "accent": "teal",
+    "accent": "#0c6856",
     "border": "border",
     "borderAccent": "borderHighlight",
     "borderMuted": "fgGutter",
     "success": "green",
     "error": "error",
     "warning": "warning",
-    "muted": "fgDark",
+    "muted": "#4c598a",
     "dim": "comment",
     "text": "",
     "thinkingText": {
       "fg": "comment",
       "italic": true
     },
-    "selectedBg": "bgVisual",
+    "selectedBg": "#ccd3eb",
     "userBg": "bgDark",
     "userText": "",
     "toolPendingBg": "bgHighlight",
@@ -82,8 +82,8 @@
     "mdHr": "border",
     "mdBullet": "teal",
     "diffAdded": "green",
-    "diffRemoved": "red",
-    "diffContext": "comment",
+    "diffRemoved": "#e1275d",
+    "diffContext": "#6e7496",
     "syntax.comment": "comment",
     "syntax.keyword": "purple",
     "syntax.function": "blue",
@@ -104,15 +104,15 @@
     "statusSep": "border",
     "statusModel": "purple",
     "statusPath": "cyan",
-    "statusGitClean": "gitAdd",
+    "statusGitClean": "#37808c",
     "statusGitDirty": "gitChange",
-    "statusContext": "blue7",
-    "statusTokens": "magenta",
-    "statusRate": "info",
-    "statusSession": "teal",
+    "statusContext": "#687698",
+    "statusTokens": "#9452eb",
+    "statusRate": "#078297",
+    "statusSession": "#10866f",
     "statusApproval": "warning",
     "statusSandbox": "green",
     "statusLearning": "purple",
-    "statusTime": "comment"
+    "statusTime": "#6e7597"
   }
 }
