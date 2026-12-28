@@ -335,7 +335,7 @@ impl Request {
         )
     }
 
-    #[cfg(dial_desktop_macos)]
+    #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
     fn foreground_input(&self, token: &OperationToken) -> bool {
         let (target, mode) = match self {
             Self::MenuSelect {
