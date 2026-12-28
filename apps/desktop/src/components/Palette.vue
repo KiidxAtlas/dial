@@ -49,10 +49,12 @@ watch([() => ui.filePalette, () => ui.paletteOpen, () => props.snap.workspace.ro
   }, 100);
   cleanup(() => { current = false; clearTimeout(timer); });
 });
-/** The last few commands run, newest first, shown above everything else before you type. */
+// Keep everyday shortcuts in reach without promoting destructive commands after use.
+const quickActions = ["new", "stop", "find", "search-sessions", "quick-open", "model", "settings"];
 const RECENT_KEY = "dial.paletteRecent";
 const RECENT_MAX = 4;
-const repeatable = (id: string) => !id.startsWith("session-") && !id.startsWith("project-");
+const repeatable = (id: string) => !id.startsWith("session-") && !id.startsWith("project-") &&
+  !quickActions.includes(id) && !["trash-chat", "collab-reset", "undo"].includes(id);
 function readRecent(): string[] {
   try {
     const ids = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
@@ -75,9 +77,14 @@ const results = computed<Command[]>(() => {
   if (ui.filePalette) return paths.value.map(path => ({ id: path, group: "Project files", label: path, icon: "file", run: () => showFile(path) }));
   const found = filterCommands(index.value, query.value);
   if (query.value.trim()) return found;
-  // Sessions and projects change between visits; only actions are worth repeating.
-  const again = recent.value.map((id) => found.find((c) => c.id === id)).filter((c): c is Command => !!c);
-  return [...again.map((c) => ({ ...c, group: "Recent" })), ...found.filter((c) => !again.includes(c))];
+  const byId = new Map(found.map(c => [c.id, c]));
+  const take = (ids: string[], group: string) => ids.flatMap(id => {
+    const command = byId.get(id);
+    if (!command) return [];
+    byId.delete(id);
+    return [{ ...command, group }];
+  });
+  return [...take(quickActions, "Quick actions"), ...take(recent.value, "Recent"), ...byId.values()];
 });
 /** One keyed loop lets Vue memoize every option, not just the last group.
  * Keep rank indices for selection but walk in displayed group order. */
@@ -183,13 +190,13 @@ function onKey(event: KeyboardEvent) {
       <input
         ref="input"
         v-model="query"
-        :placeholder="ui.filePalette ? 'Find a project file' : 'Search actions and sessions'"
+        :placeholder="ui.filePalette ? 'Find a project file' : 'Search actions and chats'"
         spellcheck="false"
         role="combobox"
         aria-expanded="true"
         aria-controls="palette-results"
         :aria-activedescendant="results[active] ? `palette-option-${active}` : undefined"
-        :aria-label="ui.filePalette ? 'Find a project file' : 'Search actions and sessions'"
+        :aria-label="ui.filePalette ? 'Find a project file' : 'Search actions and chats'"
       />
       <kbd>Esc</kbd>
     </label>
@@ -245,7 +252,7 @@ function onKey(event: KeyboardEvent) {
   background: none;
   color: var(--text);
   font: inherit;
-  font-size: 15px;
+  font-size: var(--text-input);
 }
 .field input::placeholder {
   color: var(--text-faint);

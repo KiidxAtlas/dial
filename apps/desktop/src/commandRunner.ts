@@ -5,24 +5,26 @@
 
 import { markRaw, ref } from "vue";
 import { sameSessionWorker } from "./draftInput";
+import { draftFor } from "./drafts";
 import { branchStart, type BranchTree, type BranchView } from "./sessionBranches";
 import { ask } from "./confirmation";
 import { checkpointPreview } from "./diff";
-import { engine, folders, openExternal, sessionToolsApi, setupApi, showToast, snapshot, type TerminalTask } from "./bridge";
+import { dismissToast, engine, folders, openExternal, sessionToolsApi, setupApi, showToast, snapshot, undoPreview, type TerminalTask } from "./bridge";
 import { workspaceGitApi, type ReviewTarget } from "./workspaceGitApi";
 import { clearChat, newChat } from "./freshChat";
 import { copyText } from "./sessionActions";
 import { addToPrompt } from "./workspace";
-import { applySaved, engineCall, engineTooOld, isRetiredBuiltin, loadModes, noteGoal, readable, changeSession, setMode, setPlanMode, type EngineCommand, type SessionScope } from "./engineTools";
-import { moveChatToProject, openSession, startRename } from "./sessionActions";
+import { applySaved, engineCall, engineTooOld, fastStatus, isRetiredBuiltin, loadModes, noteGoal, readable, changeSession, setMode, setPlanMode, type EngineCommand, type SessionScope } from "./engineTools";
+import { canCompact, canRetry, canUndo, chatAvailability, moveChatToProject, openSession, startRename } from "./sessionActions";
 import { editQueued, queueFor, removeQueued } from "./queue";
+import { loopStatus, loopStatusText, startLoop, stopLoop } from "./loopMode";
 import { showPanel, showSidebar } from "./workspace";
 import { ui, type SettingsTab } from "./ui";
 import { saveSchedule, typedSchedule } from "./schedules";
-import { collabView, contextView, costView, statusView } from "./commandViews";
+import { collabView, contextView, costView, projectRow, statusView } from "./commandViews";
 import type { OpenSnapshot } from "./types";
 import type { ProjectUnderstandingReport } from "./projectUnderstanding";
-import { undoText } from "./undoReport";
+import { undoPreviewText, undoText } from "./undoReport";
 import { workerDraftDetail, workerStatus } from "./activityWatch";
 
 // ── The command panel ─────────────────────────────────────────────────────────
@@ -91,7 +93,7 @@ function compact(snap: OpenSnapshot, method?: string, instructions?: string) {
   return sheet(method === "handoff" ? "Handoff" : "Compact",
     () => engine.compactWithOptions(snap, method, instructions),
     reply => ({ text: reply?.context_reset ? "Started a fresh context with a handoff summary."
-      : reply?.compacted ? "The conversation was compacted." : textOf(reply?.outcome ?? reply) }));
+      : reply?.compacted ? "The chat was compacted." : textOf(reply?.outcome ?? reply) }));
 }
 
 /** A reply as readable text: `key: value` lines, nested by indentation, long lists cut. */
@@ -144,7 +146,11 @@ export function openTaskTerminal(task: TerminalTask, root: string) {
   showPanel("terminal");
 }
 
-const PROJECT_TERMINAL_COMMANDS = new Set(["/git", "/wt", "/changes", "/commit", "/setup", "/update", "/providers", "/peers", "/relay", "/schedule", "/learn", "/autoresearch", "/understanding", "/usage", "/code-history", "/gc", "/marketplace", "/changelog"]);
+const PROJECT_TERMINAL_COMMANDS = new Set(["/git", "/wt", "/changes", "/commit", "/setup", "/update", "/providers", "/peers", "/security", "/schedule", "/learn", "/autoresearch", "/understanding", "/usage", "/code-history", "/gc", "/marketplace", "/changelog"]);
+
+export function terminalBlocker(name: string) {
+  return PROJECT_TERMINAL_COMMANDS.has(name) ? "" : `${name} cannot run against this chat from a separate terminal. Run it in the owning chat instead.`;
+}
 
 export function runInTerminal(command: string) {
   const root = snapshot.value?.workspace?.root;
@@ -152,7 +158,8 @@ export function runInTerminal(command: string) {
   // This launcher starts an independent engine. Only project/global commands may use it;
   // never let a missing method (including on an older engine) silently change the target chat.
   const name = command.trim().split(/\s+/, 1)[0];
-  if (!PROJECT_TERMINAL_COMMANDS.has(name)) return showToast(`${name} cannot run against this conversation from a separate terminal. Run it in the owning session instead.`);
+  const reason = terminalBlocker(name);
+  if (reason) return showToast(reason);
   openTaskTerminal({ kind: "slash", command: command.trim() }, root);
 }
 
@@ -234,10 +241,41 @@ async function modeStatus(title: string, pick: (m: any) => unknown) {
   if (m) showResult({ title, text: describe(pick(m)), data: m });
 }
 
+// Resolve to an explicit target: the native queue replaces earlier changes to the same mode.
+async function toggleMode(snap: OpenSnapshot, name: string) {
+  const root = snap.workspace.root, { sessionId, engineId } = sessionScope(snap);
+  const m = await loadModes();
+  if (!m || snapshot.value?.workspace?.root !== root || snapshot.value.sessionId !== sessionId || snapshot.value.engineId !== engineId) {
+    showToast(`Could not check /${name} for this chat. Try again.`);
+    return;
+  }
+  if (name === "plan") return setPlanMode(!m.plan, `Plan mode ${m.plan ? "off" : "on"}`);
+  if (name === "fast") {
+    const state = fastStatus(m) === "off" ? "on" : "off";
+    return setMode({ mode: "fast", state }, `Fast mode ${state}`);
+  }
+  const { mode, label } = TOGGLES[name];
+  const enabled = !(mode === "slow" ? m.settings.slow_mode : mode === "drafter" ? m.settings.turn_optimizer : m.settings.extended_context);
+  return setMode({ mode, enabled }, `${label} ${enabled ? "on" : "off"}`);
+}
+
 function toggle(name: string): Handler {
   const { mode, label } = TOGGLES[name];
-  return async ({ args }) => {
-    if (!args.length || args[0] === "status")
+  return async ({ snap, args }) => {
+    const action = args[0]?.toLowerCase();
+    if (mode !== "external_thinking" && (!args.length || action === "toggle")) {
+      await toggleMode(snap, name);
+      return;
+    }
+    if (mode === 'slow' && action === 'status')
+      return modeStatus(label, m => m.settings.slow_mode ? 'Slow mode is on (flex tier).' : 'Slow mode is off.');
+    if (mode === 'extended_context' && action === 'status')
+      return modeStatus(label, m => `Extended context is ${m.settings.extended_context ? 'on' : 'off'}.`);
+    if (mode === 'drafter' && action === 'status')
+      return modeStatus(label, m => m.settings.turn_optimizer
+        ? 'On: each drafted instruction is shown for acceptance before sending. /drafter off sends your original messages directly.'
+        : 'Off: your original messages go directly to the agent. /drafter on enables drafting and review.');
+    if (!args.length || action === "status")
       return modeStatus(label, (m) => ({ [label]: m.modes?.[mode] ?? m.settings?.[mode] ?? m[mode] }));
     const enabled = onOff(args[0]);
     if (enabled === null) return usage(name, "[on|off|status]");
@@ -252,9 +290,9 @@ async function sessionByPrefix(prefix: string, root: string) {
     if (!engineTooOld(error) && !/does not support.*resolve_session/i.test(String(error))) throw error;
     // Older engines can prove uniqueness only if a single reply covers the whole project.
     const page = await engineCall<{ sessions: { session_id: string }[]; total: number; next_offset?: number | null }>("list_sessions", { limit: 500, include_empty: true }, root);
-    if (page.next_offset != null || page.sessions.length !== page.total) throw new Error("Update the engine to open a session by prefix in this project, or select it in the sidebar.");
+    if (page.next_offset != null || page.sessions.length !== page.total) throw new Error("Update the engine to open a chat by prefix in this project, or select it in the sidebar.");
     const found = page.sessions.filter(s => s.session_id.startsWith(prefix));
-    if (found.length !== 1) throw new Error(found.length ? "Session id prefix is ambiguous; use a longer id" : `No session starts with ${prefix}`);
+    if (found.length !== 1) throw new Error(found.length ? "Chat id prefix is ambiguous; use a longer id" : `No chat starts with ${prefix}`);
     return found[0];
   }
 }
@@ -312,7 +350,7 @@ const SIDE_OUTCOME_TEXT: Record<string, (answer: string) => string> = {
 async function sideAnswer(title: string, run: number, target: SideTarget) {
   const live = () => sideRun === run && commandResult.value?.title === title;
   const leave = () => {
-    if (live()) showResult({ title, text: "Switched to another session. This side answer stays with the session that asked; open that session to see it." });
+    if (live()) showResult({ title, text: "Switched to another chat. This side answer stays with the chat that asked; open that chat to see it." });
   };
   let unseen = 0;
   for (;;) {
@@ -324,8 +362,8 @@ async function sideAnswer(title: string, run: number, target: SideTarget) {
       if (!live()) return;
       if (!sideIsCurrent(target)) return leave();
       const thread = state.threads?.find((t) => t.id === target.thread);
-      if (!thread) return showResult({ title, error: "This side thread is no longer in the session that asked; ask again." });
-      if ((thread.anchor ?? null) !== target.anchor) return showResult({ title, error: "This side thread belongs to another conversation; ask again." });
+      if (!thread) return showResult({ title, error: "This side question is no longer in the chat that asked; ask again." });
+      if ((thread.anchor ?? null) !== target.anchor) return showResult({ title, error: "This side question belongs to another chat; ask again." });
       const exchange = thread.exchanges?.[target.index];
       if (exchange) {
         if (exchange.question !== target.question) return showResult({ title, error: "The saved side answer does not match this question." });
@@ -350,7 +388,7 @@ function sideThreads(snap: OpenSnapshot) {
   const title = "Side questions";
   return call(title, "side_thread", { action: "list" }, (r) => {
     const threads: any[] = r.threads ?? [];
-    if (!threads.length) return { text: "No side questions yet. Ask one with /btw <question>; it does not interrupt the main conversation." };
+    if (!threads.length) return { text: "No side questions yet. Ask one with /btw <question>. It sees this chat, but its answer is not added to it." };
     return {
       rows: threads.map((t) => {
         const last = t.exchanges?.[t.exchanges.length - 1];
@@ -359,8 +397,8 @@ function sideThreads(snap: OpenSnapshot) {
           title: t.title || t.id,
           detail: typeof last?.answer === "string" ? last.answer.slice(0, 160) : undefined,
           actions: [promoted
-            ? { label: "Open session", run: () => { commandResult.value = null; engine.resume(promoted); } }
-            : { label: "Open as session", run: () => void promoteSide(t.id) }],
+            ? { label: "Open chat", run: () => { commandResult.value = null; engine.resume(promoted); } }
+            : { label: "Open as chat", run: () => void promoteSide(t.id) }],
         };
       }),
     };
@@ -373,7 +411,7 @@ async function promoteSide(threadId: string) {
     commandResult.value = null;
     engine.resume(reply.session_id);
   } catch (error) {
-    showToast(`Could not open it as a session: ${readable(error)}`);
+    showToast(`Could not open it as a chat: ${readable(error)}`);
   }
 }
 
@@ -383,7 +421,7 @@ export function importSessions(source: "claude" | "codex") {
   const title = `Import from ${label}`;
   return call(title, "import_candidates", { source }, (r) => {
     const found: any[] = r.candidates ?? [];
-    if (!found.length) return { text: `No ${label} sessions were recorded for this project.` };
+    if (!found.length) return { text: `No ${label} chats were recorded for this project.` };
     return {
       rows: found.map((c) => ({
         title: c.title || c.id,
@@ -400,25 +438,79 @@ async function importOne(source: "claude" | "codex", path: string, title: string
     const reply = await engineCall<{ session_id: string; skipped?: string }>("import_session", { source, path });
     commandResult.value = null;
     engine.resume(reply.session_id);
-    showToast(reply.skipped ? `Imported. Not carried over: ${reply.skipped}` : "Imported as a new session");
+    showToast(reply.skipped ? `Imported. Not carried over: ${reply.skipped}` : "Imported as a new chat");
   } catch (error) {
     showResult({ title, error: `Could not import it: ${readable(error)}` });
   }
 }
 
+interface Worktree { path: string; branch?: string | null; head?: string; primary: boolean; current: boolean; bare: boolean; detached: boolean; locked: boolean }
+
+function openWorktree(path: string) {
+  commandResult.value = null;
+  void folders.open(path);
+}
+
 /** The repository's worktrees; another one opens as its own project. */
 export function worktreesView() {
+  const root = snapshot.value?.workspace?.root;
+  if (!root) return showToast("Open a project first");
   return call("Worktrees", "list_worktrees", {}, (r) => {
     if (!r.repository) return { text: "This project is not in a git repository." };
-    const trees: any[] = r.worktrees ?? [];
+    const trees: Worktree[] = r.worktrees ?? [];
     return {
-      rows: trees.map((t) => ({
-        title: `${t.branch ?? (t.detached ? "detached HEAD" : "(no branch)")}${t.current ? " · this project" : ""}`,
-        detail: [t.path, String(t.head ?? "").slice(0, 8), t.primary ? "main checkout" : "", t.locked ? "locked" : ""].filter(Boolean).join(" · "),
-        actions: t.current || t.bare ? [] : [{ label: "Open", run: () => { commandResult.value = null; void folders.open(t.path); } }],
-      })),
+      rows: [
+        ...trees.map((t) => ({
+          title: `${t.branch ?? (t.detached ? "detached HEAD" : "(no branch)")}${t.current ? " · this project" : ""}`,
+          detail: [t.path, String(t.head ?? "").slice(0, 8), t.primary ? "main checkout" : "", t.locked ? "locked" : ""].filter(Boolean).join(" · "),
+          actions: t.current || t.bare ? [] : [
+            { label: "Open", run: () => openWorktree(t.path) },
+            ...(t.primary || t.locked ? [] : [{ label: "Remove…", danger: true, run: () => void removeWorktree(root, t) }]),
+          ],
+        })),
+        {
+          title: "New worktree",
+          detail: "A new branch in its own folder next to this repository. To name the branch, type /wt create and a name.",
+          actions: [
+            { label: "From last commit", run: () => void createWorktree(root, "", false) },
+            { label: "Copy my changes too", run: () => void createWorktree(root, "", true) },
+          ],
+        },
+      ],
     };
-  });
+  }, root);
+}
+
+function createWorktree(root: string, branch: string, carry: boolean) {
+  return call("New worktree", "create_worktree", { ...(branch ? { branch } : {}), carry_changes: carry, confirm: true }, (made) => ({
+    text: `Created branch ${made.branch}${made.carried_changes ? " with a copy of your uncommitted changes" : " from the last commit"}. This chat and its files stay here.`,
+    rows: [{ title: made.branch, detail: made.path, actions: [{ label: "Open", run: () => openWorktree(made.path) }] }],
+  }), root);
+}
+
+async function removeWorktree(root: string, tree: Worktree) {
+  const kept = tree.branch ? ` The branch ${tree.branch} is kept.` : "";
+  if (!(await confirm(`Delete this folder?\n\n${tree.path}\n\n${kept.trim()} Dial refuses if it holds changed, untracked or ignored files.`, "Remove worktree", "Remove"))) return;
+  return call("Remove worktree", "remove_worktree", { path: tree.path, confirm: true }, () => ({ text: `Removed ${tree.path}.${kept}` }), root);
+}
+
+/** `/wt create|switch|remove`: a target is a branch name or a full path. */
+async function worktreeCommand(root: string, args: string[], rest: string) {
+  const [action, target = ""] = args;
+  if (!action || action === "list") return worktreesView();
+  if (action === "create" && args.length <= 2) return createWorktree(root, target, true);
+  if (action === "remove" && args.includes("--force")) return runInTerminal(`/wt ${rest}`);
+  if ((action !== "switch" && action !== "remove") || !target || args.length > 2)
+    return usage("wt", "[list|create [branch]|switch <path|branch>|remove <path|branch>]");
+  try {
+    const { worktrees = [] } = await engineCall<{ worktrees?: Worktree[] }>("list_worktrees", {}, root);
+    const tree = worktrees.find((t) => t.branch === target) ?? worktrees.find((t) => t.path === target);
+    if (!tree) return showToast(`No worktree matches ${target}`);
+    if (tree.current) return showToast(action === "switch" ? "This project is already open" : "Open another project before removing this worktree");
+    return action === "switch" ? openWorktree(tree.path) : await removeWorktree(root, tree);
+  } catch (error) {
+    showToast(`Worktrees: ${readable(error)}`);
+  }
 }
 
 // ── Git, session and learning sheets ─────────────────────────────────────────
@@ -468,23 +560,57 @@ export function sessionTreeView(prompt?: string) {
   const scope = { sessionId: snap.sessionId, engineId: snap.engineId };
   const owner = { workspace: snap.workspace, ...scope };
   ui.settingsOpen = false;
-  return sheet("Session branches", () => engineCall<BranchTree>("session_tree", {}, owner.workspace.root, scope), reply => {
+  return sheet("Chat branches", () => engineCall<BranchTree>("session_tree", {}, owner.workspace.root, scope), reply => {
     if (!sameSessionWorker(snapshot.value, owner) || reply.session_id !== owner.sessionId) return null;
     if (!reply.nodes?.length) return { text: "Nothing to navigate yet: send a message first." };
     return { branches: { owner, nodes: markRaw(reply.nodes), start: branchStart(reply.nodes, prompt) } };
   });
 }
 
+/** A result sheet can outlive its chat. Never retarget its buttons to a new session. */
+function chatAction(snap: OpenSnapshot, label: string, run: (current: OpenSnapshot) => void): ResultAction {
+  const owner = { workspace: snap.workspace, ...sessionScope(snap) };
+  return { label, run: () => {
+    const current = snapshot.value;
+    if (!sameSessionWorker(current, owner)) return showToast("The chat changed. Reopen this command in the original chat.");
+    run(current);
+  } };
+}
+
+function contextChoices(snap: OpenSnapshot): ResultRow[] {
+  if (!canCompact(snap)) return [{ title: "Context cleanup", detail: snap.turnRunning ? "Wait for this turn to finish or stop it first." : "Send a message first." }];
+  const option = (name: string, label: string, detail: string): ResultRow => ({
+    title: `/${name}`, detail, actions: [chatAction(snap, label, current => {
+      if (!canCompact(current)) return showToast("Reopen /context when the chat is idle and connected.");
+      commandResult.value = null;
+      runTyped(current, name, "", []);
+    })],
+  });
+  return [
+    option("compact", "Compact", "Summarize earlier messages to free space for this task."),
+    option("handoff", "Handoff", "Write a handoff and continue from that summary."),
+    option("shake", "Shake", "Drop heavy content such as tool results without writing a summary."),
+    option("fresh", "Reset connection", "Reset the provider stream. The chat stays intact and no context is freed."),
+  ];
+}
+
 /** Share this session as an encrypted link (or a secret gist), after saying what leaves the machine. */
 export function shareView() {
-  const snap = snapshot.value;
-  const sessionId = snap?.sessionId, root = snap?.workspace?.root;
-  if (!root || !sessionId) return showToast("Open a saved session first");
+  const current = snapshot.value;
+  if (!current?.workspace || !current.sessionId) return showToast("Open a saved chat first");
+  const sessionId = current.sessionId, root = current.workspace.root;
+  const snap = { ...current, workspace: current.workspace };
+  const local = (label: string, name: string) => chatAction(snap, label, current => runTyped(current, name, "", []));
+  const save = (label: string, format: "markdown" | "html") => chatAction(snap, label, current => {
+    commandResult.value = null;
+    void engine.exportSession(current, openSession(current)?.title || "Chat", format);
+  });
   ui.settingsOpen = false;
   const create = async (gist: boolean) => {
     if (!(await confirm(gist
-      ? "Upload this conversation's current path, encrypted, as a secret GitHub gist with the gh command? Anyone with the full link can read it."
-      : "Upload this conversation's current path, encrypted, to the configured share server? Anyone with the full link can read it.", "Share session", "Share"))) return;
+      ? "Upload this chat's current path, encrypted, as a secret GitHub gist with the gh command? Anyone with the full link can read it."
+      : "Upload this chat's current path, encrypted, to the configured share server? Anyone with the full link can read it.", "Share chat", "Share"))) return;
+    if (!sameSessionWorker(snapshot.value, snap)) return showToast("The chat changed. Nothing was shared.");
     void sheet("Share link", () => sessionToolsApi.share(root, sessionId, gist), (link) => ({
       text: [link.url, ...link.notes].join("\n"),
       rows: [{ title: link.url, detail: "The key is only in the part after #; keep the whole link private.", actions: [
@@ -494,9 +620,12 @@ export function shareView() {
     }));
   };
   showResult({
-    title: "Share this session",
-    text: "Dial encrypts the conversation's current path (abandoned branches stay private), uploads it, and gives you a link that holds the key. Large images and outputs may be trimmed to fit.",
+    title: "Share this chat",
+    text: "Only links and gists upload the chat. Anyone with the full link can read the current branch. Large images and outputs may be trimmed.",
     rows: [
+      { title: "Save a transcript", detail: "Choose where to save a readable copy.", actions: [save("Markdown", "markdown"), save("HTML", "html")] },
+      { title: "Prepare a copy for review", detail: "Check the anonymized copy for private details before sending it.", actions: [local("Anonymize", "anonymize")] },
+      { title: "Move or inspect this chat", detail: "Pack includes workers and artifacts. Dump writes the transcript. Trace opens the dashboard.", actions: [local("Pack", "pack"), local("Dump", "dump"), local("Trace", "trace")] },
       { title: "Encrypted link", detail: "Through the share server in your settings (share.server_url).", actions: [{ label: "Create link", run: () => void create(false) }] },
       { title: "Secret GitHub gist", detail: "Through the gh command, signed in to your GitHub account.", actions: [{ label: "Create gist", run: () => void create(true) }] },
     ],
@@ -551,43 +680,163 @@ export function experienceView(root?: string) {
 
 function skills(): Handler {
   return async ({ args, rest }) => {
+    if (!args.length) return settingsAt("skills");
     const [action = "list", ...more] = args;
     const target = after(rest, 1);
     if (["list", "sources", "installed"].includes(action)) return call(`Skills · ${action}`, "list_skills", { action }, (r) => ({ text: textOf(r) }));
     if (action === "search") return target ? call(`Skills matching “${target}”`, "list_skills", { action, query: target }, (r) => ({ text: textOf(r) })) : usage("skills", "search <words>");
-    if (!["install", "update", "remove", "enable", "disable", "import"].includes(action)) return settingsAt("skills");
+    if (!["install", "update", "remove", "enable", "disable", "import"].includes(action)) return usage("skills", "list|sources|installed|search|install|update|remove|enable|disable|import");
     if (!target && action !== "update") return usage("skills", `${action} <${action === "install" ? "source" : action === "import" ? "folder" : "name"}>`);
     const params: Record<string, unknown> = { action, confirm: true };
     if (action === "install") params.spec = target;
     else if (action === "import") params.path = target;
     else if (target) params.name = more[0];
-    if (action !== "enable" && !(await confirm(`${action[0].toUpperCase()}${action.slice(1)} ${target || "every installed skill"}?`, `/skills ${action}`))) return;
+    // Turning a skill on or off is undone by the opposite command, so it does not ask, as in Settings.
+    const label = `${action[0].toUpperCase()}${action.slice(1)}`;
+    if (!["enable", "disable"].includes(action) && !(await confirm(`${label} ${target || "every installed skill"}?`, `${label} skills`, label))) return;
     if (await call(`Skills · ${action}`, "skill_action", params, (r) => ({ text: textOf(r) }))) await applySaved();
   };
 }
 
+const CHECK_STATUS: Record<string, string> = {
+  passed: "Passed", code_failed: "Failed", failed: "Failed", failed_unknown_cause: "Failed, cause unknown",
+  environment_unavailable: "Environment unavailable", permission_denied: "Permission denied",
+  timed_out: "Timed out", not_run: "Not run", not_observed: "Not run", stale: "Out of date",
+};
+
+interface RecordedCheck { name?: string; status?: string; reused?: boolean; evidence_ref?: string }
+
+/** The checks recorded for the last turn. Only an explicit verdict reads as one. */
+export function recordedChecks(reply: { checks_current?: boolean | null; recorded_checks?: RecordedCheck[] }, open: (name: string) => unknown): Partial<CommandResult> {
+  const checks = reply.recorded_checks ?? [];
+  if (!checks.length) return { text: "No checks were recorded for the last turn. Viewing this list does not run any." };
+  return {
+    text: reply.checks_current
+      ? "These results covered the final edits when they were recorded. Files may have changed since; nothing is rerun here."
+      : reply.checks_current === false ? "These results may not cover the final edits. Nothing is rerun here."
+      : "It is unknown whether these results cover the final edits. Nothing is rerun here.",
+    rows: checks.map(({ name, status, reused, evidence_ref }) => ({
+      title: name || "Unnamed check",
+      detail: [CHECK_STATUS[status ?? ""] ?? "Unknown", reused && "reused, not rerun", !evidence_ref && "log not saved"].filter(Boolean).join(" · "),
+      actions: name && evidence_ref ? [{ label: "Open log", run: () => void open(name) }] : [],
+    })),
+  };
+}
+
+export interface ProjectCheck { name: string; command: string; file_extensions?: string[]; timeout_secs?: number }
+
+/** `<name> [--ext rs,py] [--timeout secs] [-- <command>]`, or null when it does not parse.
+ *  Only the first ` -- ` separates: the command may contain its own. */
+export function checkFields(text: string): { name: string; fields: Partial<Omit<ProjectCheck, "name">> } | null {
+  const split = text.search(/\s--\s/);
+  const command = split < 0 ? "" : text.slice(split + 4).trim();
+  if (split >= 0 && !command) return null;
+  const [name, ...flags] = words(split < 0 ? text : text.slice(0, split));
+  if (!name || name.startsWith("--") || flags.length % 2) return null;
+  const fields: Partial<Omit<ProjectCheck, "name">> = command ? { command } : {};
+  for (let i = 0; i < flags.length; i += 2) {
+    const value = flags[i + 1];
+    if (flags[i] === "--ext") fields.file_extensions = value.split(",").map((x) => x.trim()).filter(Boolean);
+    else if (flags[i] === "--timeout" && /^\d+$/.test(value)) fields.timeout_secs = Number(value);
+    else return null;
+  }
+  return { name, fields };
+}
+
+/** Run a check once in the chat it was asked from. The engine asks for approval in the composer,
+ *  so nothing may cover it; the output stays out of the conversation. */
+export async function testCheck(snap: OpenSnapshot, check: ProjectCheck) {
+  const title = `Test check · ${check.name}`;
+  ui.settingsOpen = false;
+  commandResult.value = null;
+  showToast(`Testing ${check.name}…`);
+  try {
+    const reply = await engineCall<{ approved: boolean; text: string; is_error: boolean; interrupted: boolean }>("run_shell",
+      { command: check.command, include_in_context: false, timeout_secs: Math.min(check.timeout_secs || 600, 600) },
+      snap.workspace.root, sessionScope(snap));
+    const outcome = !reply.approved ? "Not run: permission was not given."
+      : reply.interrupted ? "Stopped before it finished." : reply.is_error ? "Failed." : "Finished without an error.";
+    showResult({ title, text: [outcome, `$ ${check.command}`, reply.text].filter(Boolean).join("\n\n") });
+  } catch (error) {
+    showResult({ title, error: readable(error) });
+  }
+}
+
+/** `/image generate|gif|edit`: one `image_gen` call in the chat it was typed in. Approval appears
+ *  in the composer and the picture in the timeline, so nothing may cover them. */
+async function generateImage(snap: OpenSnapshot, action: string, args: string[], rest: string) {
+  const edit = action === "edit";
+  const params = { action, prompt: after(rest, edit ? 2 : 1), ...(edit ? { source: args[1] } : {}) };
+  const draft = draftFor(snap);
+  ui.settingsOpen = false;
+  commandResult.value = null;
+  // This is not a chat turn, so Stop has to live here until the reply arrives.
+  const progress = showToast(edit ? "Editing the image…" : "Generating the image…", {
+    ms: 3_600_000, action: { label: "Stop", run: () => void engine.abort(snap) },
+  });
+  const report = (title: string, error: string) => sameSessionWorker(snapshot.value, snap)
+    ? showResult({ title, error }) : showToast(`${title}: ${error}`);
+  try {
+    const reply = await engineCall<{ output: string; text: string; is_error: boolean; interrupted: boolean }>(
+      "generate_image", params, snap.workspace.root, sessionScope(snap));
+    if (!reply.is_error) showToast(`Saved ${reply.output}`);
+    else if (reply.interrupted) showToast("Image generation stopped");
+    else report("Image generation failed", reply.text);
+  } catch (error) {
+    // These codes mean nothing ran. Anything else may follow a request that was already sent, so
+    // it does not offer the same command again.
+    const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+    const refused = ["busy", "invalid_params", "refused", "scope_changed", "unknown_method"].includes(code);
+    if (refused && !draft.text && !draft.attachments.length) draft.text = `/image ${rest}`;
+    report("Image was not generated", refused ? readable(error)
+      : `${readable(error)}\n\nThe image may still have been created. Check the project before trying again.`);
+  } finally {
+    dismissToast(progress);
+  }
+}
+
+async function addCheck(name: string, fields: Partial<ProjectCheck>) {
+  if (!(await confirm(`Run \`${fields.command}\` as the check ${name} after edits in this project?`, "Add check", "Add"))) return;
+  if (await call("Checks · add", "add_check", { name, ...fields, confirm: true }, () => ({ text: `Added ${name}. Try it with /checks test ${name}.` }))) await applySaved();
+}
+
+async function removeCheck(name: string) {
+  if (!(await confirm(`Remove the check ${name} from this project?`, "Remove check", "Remove"))) return;
+  if (await call("Checks · remove", "remove_check", { name, confirm: true }, () => ({ text: `Removed ${name}.` }))) await applySaved();
+}
+
 function checks(): Handler {
-  return async ({ args, rest }) => {
+  return async ({ snap, args, rest }) => {
     const [action = "list"] = args;
-    if (action === "list") return call("Checks", "list_checks");
-    if (action === "remove") {
-      if (!args[1]) return usage("checks", "remove <name>");
-      if (!(await confirm(`Remove the check ${args[1]} from this project?`, "Remove check", "Remove"))) return;
-      if (await call("Checks · remove", "remove_check", { name: args[1], confirm: true })) await applySaved();
-      return;
+    if (action === "list") return call("Checks", "list_checks", {}, (r) => {
+      const detail = (c: ProjectCheck) => [c.command, c.file_extensions?.length ? `files: ${c.file_extensions.join(", ")}` : ""].filter(Boolean).join(" · ");
+      const test = (c: ProjectCheck) => ({ label: "Test", run: () => void testCheck(snap, c) });
+      const rows: ResultRow[] = [
+        ...(r.configured ?? []).map((c: ProjectCheck) => ({ title: c.name, detail: detail(c), actions: [test(c), { label: "Remove", danger: true, run: () => void removeCheck(c.name) }] })),
+        ...(r.automatic ?? []).map((c: ProjectCheck) => ({ title: `${c.name} · automatic for the current changes`, detail: c.command })),
+        ...(r.suggested ?? []).map((c: ProjectCheck) => ({ title: `${c.name} · suggested, not running yet`, detail: detail(c), actions: [test(c), { label: "Add", run: () => void addCheck(c.name, { command: c.command }) }] })),
+      ];
+      const off = r.enabled === false ? "Checks after edits are turned off in Settings." : undefined;
+      return rows.length ? { rows, text: off } : { text: [off, "No checks yet. Add one with /checks add <name> -- <command>."].filter(Boolean).join("\n") };
+    }, snap.workspace.root);
+    if (action === "test") {
+      if (!args[1]) return usage("checks", "test <name>");
+      const listed = await engineCall<{ configured?: ProjectCheck[]; suggested?: ProjectCheck[] }>("list_checks", {}, snap.workspace.root);
+      const check = [...(listed.configured ?? []), ...(listed.suggested ?? [])].find((c) => c.name === args[1]);
+      return check ? testCheck(snap, check) : showToast(`No check named ${args[1]}. Use /checks to see the names.`);
     }
+    if (action === "remove") return args[1] ? removeCheck(args[1]) : usage("checks", "remove <name>");
     if (action === "add") {
-      const [head, command] = rest.split(/\s--\s/, 2);
-      const parts = words(head).slice(1);
-      const name = parts[0];
-      if (!name || !command?.trim()) return usage("checks", "add <name> [--ext rs,py] [--timeout secs] -- <command>");
-      const params: Record<string, unknown> = { name, command: command.trim(), confirm: true };
-      const ext = parts.indexOf("--ext");
-      if (ext > 0 && parts[ext + 1]) params.file_extensions = parts[ext + 1].split(",").map((x) => x.trim()).filter(Boolean);
-      const timeout = parts.indexOf("--timeout");
-      if (timeout > 0 && Number(parts[timeout + 1]) > 0) params.timeout_secs = Number(parts[timeout + 1]);
-      if (!(await confirm(`Run \`${params.command}\` as the check ${name} after edits in this project?`, "Add check", "Add"))) return;
-      if (await call("Checks · add", "add_check", params)) await applySaved();
+      const typed = checkFields(after(rest, 1));
+      if (!typed?.fields.command) return usage("checks", "add <name> [--ext rs,py] [--timeout secs] -- <command>");
+      return addCheck(typed.name, typed.fields);
+    }
+    if (action === "edit") {
+      const typed = checkFields(after(rest, 1));
+      if (!typed || !Object.keys(typed.fields).length) return usage("checks", "edit <name> [--ext rs,py] [--timeout secs] [-- <command>]");
+      const { name, fields } = typed;
+      if (!(await confirm(fields.command ? `Run \`${fields.command}\` as the check ${name} after edits in this project?` : `Change when the check ${name} runs or how long it may take?`, "Edit check", "Save"))) return;
+      if (await call("Checks · edit", "edit_check", { name, ...fields, confirm: true }, () => ({ text: `Updated ${name}. Try it with /checks test ${name}.` }))) await applySaved();
       return;
     }
     settingsAt("checks");
@@ -595,29 +844,36 @@ function checks(): Handler {
 }
 
 /** This session's workers as rows; a running one can be cancelled. */
-function workerRows() {
-  const title = "Workers";
-  return call(title, "task_status", {}, (r) => {
+function workerRows(snap: OpenSnapshot, id?: string) {
+  const root = snap.workspace.root, scope = sessionScope(snap);
+  return call("Workers", "task_status", id ? { id } : {}, (r) => {
+    if (!sameSessionWorker(snapshot.value, { workspace: snap.workspace, ...scope })) return null;
+    if (id) return { text: textOf(r) };
     const list: any[] = Array.isArray(r) ? r : [];
-    if (!list.length) return { text: "No workers in this session. Start one with /worker <task>; it works alongside the main conversation." };
+    const guide = "During a turn, use /worker <task> to delegate. Open Workers to send a message or use /message <id> <text>. Stop a worker with /cancel <id>.";
+    if (!list.length) return { text: `No workers in this chat. ${guide}` };
     return {
+      text: guide,
       rows: list.map((w) => ({
         title: `${w.name || w.id} · ${workerStatus({ ...w, status: w.status ?? "unknown" })}`,
-        detail: [w.id, w.agent, w.model, workerDraftDetail(w), typeof w.task === "string" ? w.task.slice(0, 140) : ""].filter(Boolean).join(" · "),
+        detail: [w.id, w.role || w.agent, w.model, workerDraftDetail(w), typeof w.result === "string" && w.result ? w.result.slice(0, 240) : typeof w.task === "string" ? w.task.slice(0, 140) : ""].filter(Boolean).join(" · "),
         actions: w.id && (w.status === "running" || w.status === "queued")
           ? [{
-              label: "Cancel",
+              label: "Stop",
               danger: true,
               run: async () => {
-                if (!(await confirm(`Cancel the worker ${w.name || w.id}? Its unfinished work is dropped.`, "Cancel worker", "Cancel worker"))) return;
-                try { await engineCall("task_cancel", { id: w.id }); } catch (error) { showToast(`Could not cancel it: ${readable(error)}`); }
-                void workerRows();
+                if (!(await confirm(`Stop the worker ${w.name || w.id}? Its unfinished work is dropped.`, "Stop worker", "Stop worker"))) return;
+                const owner = { workspace: snap.workspace, ...scope };
+                if (!sameSessionWorker(snapshot.value, owner)) return showToast("The chat changed. No worker was stopped.");
+                const sheet = commandResult.value;
+                try { await engineCall("task_cancel", { id: w.id }, root, scope); } catch (error) { return showToast(`Could not stop it: ${readable(error)}`); }
+                if (sheet === commandResult.value && sameSessionWorker(snapshot.value, owner)) void workerRows(snap);
               },
-            }]
+            }, chatAction(snap, "Open Workers", () => { commandResult.value = null; showPanel("workers"); })]
           : undefined,
       })),
     };
-  });
+  }, root, scope);
 }
 
 /** Learned versions (`/learn status`); a pending candidate can be evaluated, which may activate it. */
@@ -644,16 +900,41 @@ export function learningStatus() {
   });
 }
 
-function extension(op: string, id: string, extra: Record<string, unknown> = {}) {
-  return call(`MCP · ${op.replace(/_mcp$/, "")} ${id}`, "extension_action", { intent: { op, id, ...extra }, confirm: true }, (r) => ({
-    text: [r.message, r.apply_settings ? "Applied to this session." : ""].filter(Boolean).join("\n"),
-  }));
+function extension(snap: OpenSnapshot, op: string, id: string, extra: Record<string, unknown> = {}) {
+  if (!sameSessionWorker(snapshot.value, snap)) return showToast("Chat changed. Run the command again.");
+  const root = snap.workspace.root, scope = sessionScope(snap);
+  return sheet(`MCP · ${op.replace(/_mcp$/, "")} ${id}`, async () => {
+    const reply = await engineCall<{ ok: boolean; message: string; apply_settings: boolean }>(
+      "extension_action", { intent: { op, id, ...extra }, confirm: true }, root, scope);
+    if (!reply.ok) return { error: reply.message || "MCP request failed" };
+    if (!reply.apply_settings) return { text: reply.message };
+    if (!sameSessionWorker(snapshot.value, snap)) return { text: `${reply.message}\nChat changed. Reload settings in the original chat.` };
+    try {
+      await applySaved(root, scope);
+      return { text: `${reply.message}\nSettings reload scheduled.` };
+    } catch (error) {
+      return { error: `${reply.message}\nCould not schedule settings reload: ${readable(error)}` };
+    }
+  }, result => result);
 }
 
 function mcp(): Handler {
-  return async ({ args }) => {
-    const [action = "list", id] = args;
+  return async ({ snap, args, rest }) => {
+    const action = args[0]?.toLowerCase() ?? "list";
+    const id = args[1];
     if (["list", "add", "help"].includes(action)) return settingsAt("extensions");
+    if (["prompt", "prompts", "resources", "notifications"].includes(action)) {
+      const prompt = action === "prompt";
+      const intent = prompt ? { op: "mcp_prompt", request: after(rest, 1) } : { op: `mcp_${action}` };
+      const message = prompt
+        ? `Connect to MCP server ${id}, even if disabled, and send the prompt name and arguments? Review the result before using it. Nothing goes to the model.`
+        : `Connect to all enabled MCP servers to list ${action === "notifications" ? "notification capabilities" : action}? This can start local server processes.`;
+      if (!(await confirm(message, "Connect to MCP", "Connect"))) return;
+      if (!sameSessionWorker(snapshot.value, snap)) return showToast("Chat changed. Run the command again.");
+      return call(prompt ? "MCP prompt · Review before using" : `MCP · ${action}`, "extension_action", { intent, confirm: true },
+        r => r.ok ? { text: r.message } : { error: r.message || "MCP request failed" }, snap.workspace.root, sessionScope(snap));
+    }
+    if (action === "smithery-install") return settingsAt("extensions");
     if (action === "reload" || action === "reconnect") return call("MCP · reconnect", "apply_settings", { reconnect: true }, (r) => ({ text: r.reconnected ? "Every MCP server reconnected." : describe(r) }));
     if (action === "login") {
       if (!id) return usage("mcp", "login <server>");
@@ -661,19 +942,17 @@ function mcp(): Handler {
       return settingsAt("extensions");
     }
     if (!id) return usage("mcp", `${action} <server>`);
-    if (action === "logout") return call(`MCP · sign out of ${id}`, "mcp_logout", { server: id });
-    if (action === "test") return extension("test_mcp", id);
+    if (action === "logout" || action === "unauth") return call(`MCP · sign out of ${id}`, "mcp_logout", { server: id });
+    if (action === "test") return extension(snap, "test_mcp", id);
     if (action === "enable" || action === "disable") {
       if (action === "disable" && !(await confirm(`Turn off the MCP server ${id}?`, "Disable MCP server", "Disable"))) return;
-      if (await extension("toggle_mcp", id, { enable: action === "enable" })) await applySaved();
-      return;
+      return extension(snap, "toggle_mcp", id, { enable: action === "enable" });
     }
     if (action === "remove") {
       if (!(await confirm(`Remove the MCP server ${id} from your settings?`, "Remove MCP server", "Remove"))) return;
-      if (await extension("remove_mcp", id)) await applySaved();
-      return;
+      return extension(snap, "remove_mcp", id);
     }
-    usage("mcp", "[list|enable|disable|remove|test|login|logout|reload] <server>");
+    usage("mcp", "[list|add|enable|disable|remove|test|login|logout|reload|help] <server>");
   };
 }
 
@@ -686,13 +965,41 @@ function settingValue(text: string): unknown {
   }
 }
 
+interface CodeVersion { id: number; session: string; turn: number; branch?: string | null; label: string; path: string; change: string; added: number; removed: number; binary: boolean; truncated: boolean; created: number }
+
+function versionDetail(v: CodeVersion) {
+  return [
+    `${v.change} ${v.binary ? "binary file" : `+${v.added} -${v.removed}`}`,
+    new Date(v.created * 1000).toLocaleString(), v.branch, `turn ${v.turn}`, v.label ? `“${v.label}”` : "",
+  ].filter(Boolean).join(" · ");
+}
+
+/** Opens the chat that made a recorded change. History outlives chats, so check that it still exists. */
+async function openVersionChat(root: string, v: CodeVersion) {
+  try {
+    const { session_id } = await sessionByPrefix(v.session, root);
+    commandResult.value = null;
+    await engine.resume(session_id, root);
+  } catch (error) {
+    showToast(`Could not open the chat that made this change: ${readable(error)}`);
+  }
+}
+
+function showVersion(root: string, id: number | string) {
+  return call(`Code history · ${id}`, "code_history", { action: "show", id }, (r: { version: CodeVersion; diff: string }) => ({
+    text: r.version.binary ? "Binary or non-UTF-8 content; no diff was stored."
+      : `${r.version.truncated ? "Partial diff · the change was too large to store in full\n" : ""}${r.diff || "No difference."}`,
+    rows: [{ title: r.version.path, detail: versionDetail(r.version), actions: [{ label: "Open chat", run: () => void openVersionChat(root, r.version) }] }],
+  }), root);
+}
+
 function codeHistory(): Handler {
-  return async ({ args, rest }) => {
+  return async ({ snap, args, rest }) => {
+    const root = snap.workspace.root;
     if (args[0] === "clear") return runInTerminal("/code-history clear");
     if (args[0] === "show") {
       if (!args[1]) return usage("code-history", "show <id>");
-      const id = /^\d+$/.test(args[1]) ? Number(args[1]) : args[1];
-      return call(`Code history · ${args[1]}`, "code_history", { action: "show", id }, (r) => ({ text: [describe(r.version), r.diff].filter(Boolean).join("\n\n") }));
+      return showVersion(root, /^\d+$/.test(args[1]) ? Number(args[1]) : args[1]);
     }
     const params: Record<string, unknown> = { action: "search" };
     const query: string[] = [];
@@ -702,15 +1009,98 @@ function codeHistory(): Handler {
       else query.push(w);
     }
     if (query.length) params.query = query.join(" ");
-    return call("Code history", "code_history", params, (r) => ({
-      rows: (r.versions ?? []).map((v: any) => ({
-        title: `${v.id ?? ""} ${v.path ?? v.summary ?? ""}`.trim(),
-        detail: [v.branch, v.when ?? v.created ?? v.time].filter(Boolean).join(" · "),
-        actions: v.id != null ? [{ label: "Show", run: () => void codeHistory()({ snap: null as never, name: "code-history", rest: `show ${v.id}`, args: ["show", String(v.id)] }) }] : [],
+    return call("Code history", "code_history", params, (r: { versions?: CodeVersion[] }) => ({
+      rows: (r.versions ?? []).map((v) => ({
+        title: v.path,
+        detail: versionDetail(v),
+        actions: [
+          { label: "Show diff", run: () => void showVersion(root, v.id) },
+          { label: "Open chat", run: () => void openVersionChat(root, v) },
+        ],
       })),
-      text: (r.versions ?? []).length ? undefined : "No recorded versions match.",
-    }));
+      text: r.versions?.length ? undefined : "No recorded versions match.",
+    }), root);
   };
+}
+
+type Disposition = "open" | "false_positive" | "accepted_risk" | "fixed" | "wont_fix";
+interface SecurityScan { id: string; status: string; interrupted: boolean; target: string; created_at: string; findings: number; open: number; not_reviewed: number }
+interface SecurityFinding { id: string; title: string; severity: string; confidence: string; disposition: Disposition; description?: string | null; validation?: string | null; locations: { path: string; project_path: string | null; line: number | null }[] }
+interface SecurityReport { scan: SecurityScan; findings: SecurityFinding[]; not_reviewed: string[] }
+
+const SCAN_STATUS: Record<string, string> = { planned: "Not started", running: "Running", completed: "Done", partial: "Finished with gaps", cancelled: "Stopped", failed: "Failed" };
+const SCAN_TARGET: Record<string, string> = { repository: "whole repository", scoped_path: "selected paths", ref_diff: "changes between commits", working_tree: "uncommitted changes", imported: "imported report" };
+const DISPOSITION: Record<Disposition, string> = { open: "Open", false_positive: "Not a problem", accepted_risk: "Risk accepted", fixed: "Marked fixed", wont_fix: "Won’t fix" };
+
+function plural(count: number, noun: string) { return `${count} ${noun}${count === 1 ? "" : "s"}`; }
+function scanStatus(scan: SecurityScan) { return scan.interrupted ? "Interrupted" : SCAN_STATUS[scan.status] ?? scan.status; }
+
+/** Stored scans of this repository, and the way to start one. */
+export function securityView(snap: OpenSnapshot) {
+  const root = snap.workspace.root;
+  return call("Security scans", "security_report", {}, (r: { scans?: SecurityScan[] }) => ({
+    rows: [
+      {
+        title: "New scan",
+        detail: "Reviewers read the code and report possible problems; nothing is changed. To scan only what a branch changed, type /security scan base=main.",
+        actions: [{ label: "Scan repository…", run: () => void securityScan(snap) }],
+      },
+      ...(r.scans ?? []).map((scan) => ({
+        title: `${scanStatus(scan)} · ${plural(scan.findings, "finding")}, ${scan.open} open`,
+        detail: [new Date(scan.created_at).toLocaleString(), SCAN_TARGET[scan.target] ?? scan.target, scan.not_reviewed ? `${scan.not_reviewed} not reviewed` : ""].filter(Boolean).join(" · "),
+        actions: [{ label: "Open", run: () => void securityReport(snap, scan.id) }],
+      })),
+    ],
+  }), root);
+}
+
+function securityReport(snap: OpenSnapshot, id: string) {
+  return call("Security scan", "security_report", { scan: id }, (r: SecurityReport) => renderSecurity(snap, r), snap.workspace.root);
+}
+
+function renderSecurity(snap: OpenSnapshot, report: SecurityReport): Partial<CommandResult> {
+  const root = snap.workspace.root;
+  const { scan } = report;
+  const decide = (finding: SecurityFinding, status: Disposition) => () => void call("Security scan", "security_disposition", { scan: scan.id, finding: finding.id, status }, (r: SecurityReport) => renderSecurity(snap, r), root);
+  const complete = scan.status === "completed" && !report.not_reviewed.length;
+  return {
+    text: [
+      `${scanStatus(scan)} · ${new Date(scan.created_at).toLocaleString()} · ${SCAN_TARGET[scan.target] ?? scan.target}`,
+      report.findings.length ? "Findings are a model’s reading of the code. Check each one before acting on it."
+        : complete ? "No problems reported. This does not prove the code is secure."
+        : "No problems reported, but the scan did not cover everything.",
+      ...(report.not_reviewed.length ? [`\nNot reviewed (${report.not_reviewed.length}):`, ...report.not_reviewed.map((item) => `  ${item}`)] : []),
+    ].join("\n"),
+    rows: report.findings.map((finding) => {
+      const at = finding.locations[0];
+      const file = at?.project_path;
+      const place = at ? `${at.path}${at.line ? `:${at.line}` : ""}` : "";
+      return {
+        title: `${capitalize(finding.severity)} · ${finding.title}`,
+        detail: [DISPOSITION[finding.disposition], `${finding.confidence} confidence`, finding.validation ? finding.validation.replace(/_/g, " ") : "not validated", place, finding.description].filter(Boolean).join(" · "),
+        actions: [
+          ...(file ? [{ label: "Open file", run: () => void workspaceGitApi.open(file, root, at.line ?? undefined).catch((error) => showToast(readable(error))) }] : []),
+          ...(finding.disposition === "open" ? [
+            { label: "Ask Dial to fix", run: () => { commandResult.value = null; addToPrompt(`Check this security finding, and fix it if it is real:\n\n${finding.title}${place ? ` (${place})` : ""}\n${finding.description ?? ""}`); } },
+            { label: "Mark fixed", run: decide(finding, "fixed") },
+            { label: "Not a problem", run: decide(finding, "false_positive") },
+          ] : [{ label: "Reopen", run: decide(finding, "open") }]),
+        ],
+      };
+    }),
+  };
+}
+
+function capitalize(text: string) { return text.charAt(0).toUpperCase() + text.slice(1); }
+
+async function securityScan(snap: OpenSnapshot, base?: string) {
+  const what = base ? `the changes from ${base} to the last commit` : "the whole repository";
+  if (!(await confirm(`Scan ${what} for security problems?\n\nThis runs several reviewer tasks, which can take a while and use your model allowance. It needs a signed-in ChatGPT account. This chat stays busy until the scan ends; no files are changed.`, "Security scan", "Scan"))) return;
+  ui.settingsOpen = false;
+  const done = call("Security scan", "security_scan", { ...(base ? { base } : {}), confirm: true }, (r: SecurityReport) => renderSecurity(snap, r), snap.workspace.root, sessionScope(snap));
+  // The sheet is already on screen; a scan is not a chat turn, so Stop has to live here.
+  if (commandResult.value?.busy) commandResult.value.rows = [{ title: "Scanning…", detail: "You can close this. The result is kept under Security scans.", actions: [{ label: "Stop", danger: true, run: () => void engine.abort(snap) }] }];
+  return done;
 }
 
 function goalCommand(): Handler {
@@ -752,7 +1142,7 @@ function collab(): Handler {
     const [action = "status", link] = args;
     if (["status", "view", "list"].includes(action)) return call("Collaboration", "collaboration_status", {}, collabView);
     if (action === "start") {
-      if (!(await confirm("Host this conversation in an encrypted room? Guests can read it (read-only).", "Share this session", "Start"))) return;
+      if (!(await confirm("Host this chat in an encrypted room? Guests can read it (read-only).", "Share this chat", "Start"))) return;
       return call("Collaboration", "collaboration_start", { confirm: true, read_only: true });
     }
     if (action === "stop" || action === "abort") return call("Collaboration", "collaboration_stop");
@@ -772,7 +1162,7 @@ function collab(): Handler {
 }
 
 async function joinRoom(link: string) {
-  if (!(await confirm("Join the shared session behind this link?", "Join session", "Join"))) return;
+  if (!(await confirm("Join the shared chat behind this link?", "Join chat", "Join"))) return;
   return call("Collaboration", "collaboration_join", { link, confirm: true });
 }
 
@@ -788,6 +1178,13 @@ function reviewFiles(snap: OpenSnapshot, args: string[]) {
 }
 
 const HANDLERS: Record<string, Handler> = {
+  loop: ({ snap, rest }) => {
+    const action = rest.trim() || (loopStatus.value ? "stop" : "");
+    if (action === "status") return void showToast(loopStatusText());
+    if (action !== "stop" && action !== "off") return startLoop(snap, action);
+    const running = snap.turnRunning;
+    showToast(!stopLoop() ? "Loop is already off." : running ? "Loop stopped. The turn already running continues." : "Loop stopped.");
+  },
   // Fresh chats, optionally with their first prompt.
   clear: ({ snap, rest }) => clearChat(snap, rest),
   new: ({ snap, rest }) => newChat(snap, rest.trim()),
@@ -811,14 +1208,17 @@ const HANDLERS: Record<string, Handler> = {
     if (!["ask", "write", "auto", "readonly"].includes(mode)) return usage("approval", "ask|write|auto|readonly");
     void engine.setApproval(snap, mode);
   },
-  plan: async ({ args }) => {
-    const on = args.length ? onOff(args[0]) : !(await loadModes())?.plan;
+  plan: async ({ snap, args }) => {
+    if (!args.length) { await toggleMode(snap, "plan"); return; }
+    const on = onOff(args[0]);
     if (on === null) return usage("plan", "[on|off]");
     await setPlanMode(on, `Plan mode ${on ? "on" : "off"}`);
   },
-  fast: async ({ args }) => {
-    const state = (args[0] ?? "on").toLowerCase();
-    if (state === "status") return modeStatus("Fast mode", (m) => ({ fast: m.settings.fast_mode, tier: m.settings.service_tier }));
+  fast: async ({ snap, args }) => {
+    const action = args[0]?.toLowerCase();
+    if (!args.length || action === "toggle") { await toggleMode(snap, "fast"); return; }
+    const state = action === "ultrafast" ? "ultra" : action;
+    if (state === "status") return modeStatus("Fast mode", m => `Fast mode is ${fastStatus(m)}.`);
     if (!["on", "ultra", "off"].includes(state)) return usage("fast", "[on|ultra|off|status]");
     await setMode({ mode: "fast", state }, `Fast mode ${state}`);
   },
@@ -850,27 +1250,40 @@ const HANDLERS: Record<string, Handler> = {
     return compact(snap, method, focus || undefined);
   },
   handoff: ({ snap, rest }) => compact(snap, "handoff", rest.trim() || undefined),
+  shake: ({ snap }) => compact(snap, "shake"),
+  fresh: async ({ snap }) => {
+    const reply = await engineCall<{ reset: boolean }>("reset_provider_stream", {}, snap.workspace.root, sessionScope(snap));
+    showToast(reply.reset ? "Provider connection reset. The chat is unchanged." : "Nothing to reset; no model is connected yet.");
+  },
+  // The plan opens as its usual approval card, so no result sheet may cover it.
+  "plan-review": async ({ snap }) => {
+    ui.settingsOpen = false;
+    await engineCall("review_plan", {}, snap.workspace.root, sessionScope(snap));
+  },
   undo: async ({ snap, args }) => {
     if (args[0]?.toLowerCase() === "files") {
-      return showResult({ title: "Undo files only", text: "To restore a file without rewinding the conversation, open Turn results in the chat, choose a recorded turn and file under Checkpoint review, then use Restore file if offered. To restore a turn’s files together, use /undo files [n] in the owning terminal session." });
+      return showResult({ title: "Undo files only", text: "To restore a file without rewinding the chat, open Turn results in the chat, choose a recorded turn and file under Checkpoint review, then use Restore file if offered. To restore a turn’s files together, use /undo files [n] in the owning terminal session." });
     }
     const turns = Number(args[0] ?? 1);
     if (!(turns >= 1)) return usage("undo", "[n|files]");
-    if (!(await confirm(`Restore the files the last ${turns === 1 ? "turn" : `${turns} turns`} changed and drop ${turns === 1 ? "it" : "them"} from the conversation?`, "Undo", "Undo"))) return;
+    const preview = await undoPreview(snap, turns);
+    if (preview?.blocked) return showResult({ title: "Undo", text: `Nothing was undone: ${preview.blocked}` });
+    const detail = preview ? `\n\n${undoPreviewText(preview)}` : "";
+    if (!(await confirm(`Restore the files the last ${turns === 1 ? "turn" : `${turns} turns`} changed and drop ${turns === 1 ? "it" : "them"} from the chat?${detail}`, "Undo", "Undo"))) return;
     return call("Undo", "undo", { turns }, (r) => ({ text: undoText(r) }), snap.workspace.root, sessionScope(snap));
   },
   branch: async ({ snap, args }) => {
     const turns = Number(args[0] ?? 1);
     if (!(turns >= 1)) return usage("branch", "[n]");
-    if (!(await confirm(`Rewind the conversation by ${turns} turn${turns === 1 ? "" : "s"}? Files stay as they are.`, "Branch", "Rewind"))) return;
-    return call("Branch", "branch_session", { turns, confirm: true }, () => ({ text: "Conversation rewound; files unchanged." }), snap.workspace.root, sessionScope(snap));
+    if (!(await confirm(`Rewind the chat by ${turns} turn${turns === 1 ? "" : "s"}? Files stay as they are.`, "Branch", "Rewind"))) return;
+    return call("Branch", "branch_session", { turns, confirm: true }, () => ({ text: "Chat rewound; files unchanged." }), snap.workspace.root, sessionScope(snap));
   },
   move: ({ snap, rest }) => {
     if (!rest.trim()) return usage("move", "<dir>");
     const session = openSession(snap);
     if (session) return moveChatToProject(snap.workspace.root, session, rest.trim());
   },
-  pack: ({ snap, rest }) => call("Pack session", "pack_session", { session_id: snap.sessionId, ...(rest.trim() ? { path: rest.trim() } : {}) }, (r) => ({ text: r.path ? `Packed to ${r.path}` : describe(r) }), snap.workspace.root, sessionScope(snap)),
+  pack: ({ snap, rest }) => call("Pack chat", "pack_session", { session_id: snap.sessionId, ...(rest.trim() ? { path: rest.trim() } : {}) }, (r) => ({ text: r.path ? `Packed to ${r.path}` : describe(r) }), snap.workspace.root, sessionScope(snap)),
   archive: ({ args, rest }) => {
     const view = ["projects", "sessions", "prompts"].includes(args[0]) ? args[0] : "projects";
     const query = view === args[0] ? after(rest, 1) : rest.trim();
@@ -880,7 +1293,14 @@ const HANDLERS: Record<string, Handler> = {
     if (!args.length) { showSidebar(); ui.focusSearch++; return; }
     const [what] = args;
     if (what === "this") return HANDLERS.session({ snap, name: "session", rest: "info", args: ["info"] });
-    if (what === "fork") { const s = openSession(snap); if (s) void engine.forkSession(s.id); return; }
+    if (what === "fork") {
+      const session = openSession(snap);
+      if (!session) return showToast("This chat isn't saved yet. Send a message first");
+      const { forkBlocker } = chatAvailability(snap, session);
+      if (forkBlocker) return showToast(forkBlocker);
+      void engine.forkSession(session.id, snap.workspace.root);
+      return;
+    }
     if (what === "branch") return HANDLERS.branch({ snap, name: "branch", rest: after(rest, 1), args: args.slice(1) });
     if (what === "label") return HANDLERS.label({ snap, name: "label", rest: after(rest, 1), args: args.slice(1) });
     try {
@@ -894,12 +1314,12 @@ const HANDLERS: Record<string, Handler> = {
     const s = openSession(snap);
     if (args[0] === "delete" && s) return void engine.deleteSessions([s]);
     if (args[0] === "pin" && s) return void engine.pinSession(s.id, !s.pinned);
-    return call("Session", "get_session_stats");
+    return call("Chat", "get_session_stats");
   },
   search: ({ snap, rest }) => {
     const query = rest.trim();
     if (!query || ["results", "back"].includes(query)) { showSidebar(); ui.focusSearch++; return; }
-    return call(`Sessions mentioning “${query}”`, "search_sessions", { query, limit: 50 }, (r) => ({
+    return call(`Chats mentioning “${query}”`, "search_sessions", { query, limit: 50 }, (r) => ({
       text: r.hits?.length ? undefined : "No matches.",
       rows: (r.hits ?? []).map((h: any) => ({
         title: h.title || h.session_id.slice(0, 8),
@@ -909,7 +1329,9 @@ const HANDLERS: Record<string, Handler> = {
     }));
   },
   cost: () => call("Cost", "get_session_stats", {}, costView),
-  context: ({ snap }) => call("Context", "get_session_stats", {}, (r) => contextView(r, snap.context)),
+  context: ({ snap }) => call("Context", "get_session_stats", {}, (r) => ({
+    rows: [...(contextView(r, snap.context).rows ?? []), ...contextChoices(snap)],
+  }), snap.workspace.root, sessionScope(snap)),
   tools: () => call("Tools", "state", {}, (r) => ({ text: describe(r.tools ?? r) })),
   status: () => call("Status", "state", {}, statusView),
 
@@ -918,16 +1340,16 @@ const HANDLERS: Record<string, Handler> = {
     const task = rest.trim();
     if (!task) return usage("worker", "<message>");
     if (!snap.turnRunning) return void engine.send(task, [], { workspaceRoot: snap.workspace.root, sessionId: snap.sessionId, engineId: snap.engineId });
-    return call("Worker", "task_start", { task, agent: "worker", name: task.slice(0, 48), solution_space: "Free: any approach that completes the assignment." }, (r) => ({ text: textOf(r) }));
+    return call("Worker", "task_start", { task, agent: "worker", name: task.slice(0, 48), solution_space: "Free: any approach that completes the assignment." }, (r) => ({ text: textOf(r) }), snap.workspace.root, sessionScope(snap));
   },
-  workers: ({ args }) => (args[0] ? call("Workers", "task_status", { id: args[0] }, (r) => ({ text: textOf(r) })) : workerRows()),
-  agents: ({ args }) => call("Agents", "task_status", args[0] ? { id: args[0] } : {}, (r) => ({ text: textOf(r) })),
-  message: ({ args, rest }) => {
+  workers: ({ snap, args }) => workerRows(snap, args[0]),
+  agents: ({ snap, args }) => workerRows(snap, args[0]),
+  message: ({ snap, args, rest }) => {
     const text = after(rest, 1);
     if (!args[0] || !text) return usage("message", "<id> <text>");
-    return call("Message worker", "task_message", { id: args[0], text }, () => ({ text: `Sent to ${args[0]}.` }));
+    return call("Message worker", "task_message", { id: args[0], text }, () => ({ text: `Sent to ${args[0]}.` }), snap.workspace.root, sessionScope(snap));
   },
-  cancel: ({ args }) => (args[0] ? call("Cancel worker", "task_cancel", { id: args[0] }, () => ({ text: `Cancelled ${args[0]}.` })) : usage("cancel", "<id>")),
+  cancel: ({ snap, args }) => (args[0] ? call("Stop worker", "task_cancel", { id: args[0] }, () => ({ text: `Stopping ${args[0]}.` }), snap.workspace.root, sessionScope(snap)) : usage("cancel", "<id>")),
   btw: async ({ snap, rest }) => {
     const question = rest.trim();
     if (!question) return sideThreads(snap);
@@ -935,12 +1357,12 @@ const HANDLERS: Record<string, Handler> = {
     // Asked for the session on screen now, and sent only while it is still the one shown.
     const scope = { sessionId: snap.sessionId ?? null };
     if (!sideShown(snap.workspace.root, scope.sessionId)) {
-      return showResult({ title, text: "Switched to another session before this question was sent; nothing was asked. Ask it again in that session." });
+      return showResult({ title, text: "Switched to another chat before this question was sent; nothing was asked. Ask it again in that chat." });
     }
     const reply = await call(title, "side_thread", { action: "ask", question }, () => ({ busy: true, text: "Thinking…" }), snap.workspace.root, scope);
     if (!reply) return;
     const target = sideTarget(snap, reply);
-    if (!target) return showResult({ title, error: "Dial did not say which side thread this answer belongs to; update Dial to follow it." });
+    if (!target) return showResult({ title, error: "Dial did not say which side question this answer belongs to; update Dial to follow it." });
     await sideAnswer(title, ++sideRun, target);
   },
   permissions: () => settingsAt("permissions"),
@@ -950,13 +1372,13 @@ const HANDLERS: Record<string, Handler> = {
   skills: skills(),
   checks: checks(),
   mcp: mcp(),
-  memory: ({ rest }) => (rest.trim() ? call("Memory", "memory", { command: rest.trim() }, (r) => ({ text: textOf(r) })) : settingsAt("memory")),
+  memory: ({ snap, rest }) => (rest.trim() ? call("Memory", "memory", { command: rest.trim() }, (r) => ({ text: textOf(r) }), snap.workspace.root, sessionScope(snap)) : settingsAt("memory")),
   dirs: ({ args, rest }) => {
     if (args[0] === "add" || args[0] === "remove") return HANDLERS[`${args[0]}-dir`]({ snap: null as never, name: "", rest: after(rest, 1), args: args.slice(1) });
-    if (args[0] === "list") return call("Folders", "list_dirs");
+    if (args[0] === "list") return call("Folders", "list_dirs", {}, r => ({ rows: [projectRow(r)] }));
     settingsAt("folders");
   },
-  "add-dir": ({ rest }) => (rest.trim() ? folderAfterTurn("add_dir", rest.trim()) ?? call("Add folder", "add_dir", { path: rest.trim() }, (r) => ({ text: r.changed ? `Added ${r.path}.` : `${r.path} was already in this session.` })) : settingsAt("folders")),
+  "add-dir": ({ rest }) => (rest.trim() ? folderAfterTurn("add_dir", rest.trim()) ?? call("Add folder", "add_dir", { path: rest.trim() }, (r) => ({ text: r.changed ? `Added ${r.path}.` : `${r.path} was already in this chat.` })) : settingsAt("folders")),
   "remove-dir": ({ rest }) => (rest.trim() ? folderAfterTurn("remove_dir", rest.trim()) ?? call("Remove folder", "remove_dir", { path: rest.trim() }, (r) => ({ text: r.changed ? `Removed ${r.path}.` : `${r.path} was not added.` })) : settingsAt("folders")),
   schedule: async ({ snap, args }) => {
     const [action = "list", id] = args;
@@ -988,7 +1410,7 @@ const HANDLERS: Record<string, Handler> = {
   },
   activity: ({ snap, args }) => {
     const root = snap.workspace.root;
-    if (args.length === 1 && (args[0] === "processes" || args[0] === "bg")) return showPanel("activity");
+    if (args.length === 1 && ["processes", "jobs", "bg"].includes(args[0])) return showPanel("activity");
     if (args.length === 1 && (args[0] === "compute" || args[0] === "waits")) return call("Compute", "compute_status", {}, undefined, root);
     if (args.length === 1 && args[0] === "schedule") return settingsAt("schedules");
     if (args.length === 2 && args[0] === "schedule" && args[1] === "status") return call("Scheduler", "schedule_status", {}, undefined, root);
@@ -996,7 +1418,39 @@ const HANDLERS: Record<string, Handler> = {
     if (!args.length) return showPanel("activity");
     usage("activity", "processes | compute | schedule [status|log <id>]");
   },
-  extensions: ({ args }) => (args[0] === "skills" ? settingsAt("skills") : settingsAt("extensions")),
+  extensions: ({ args, name }) => {
+    const tabs: Record<string, SettingsTab> = { mcp: "extensions", skills: "skills", tools: "tools", hooks: "integrations" };
+    if (!args.length) return settingsAt("extensions");
+    if (args.length === 1 && Object.hasOwn(tabs, args[0])) return settingsAt(tabs[args[0]]);
+    usage(name, "[mcp|skills|tools|hooks]");
+  },
+  marketplace: context => HANDLERS.extensions(context),
+  learn: ({ snap, args, name }) => {
+    const [action = "settings"] = args;
+    if (action === "laya") return showResult({ title: "Learning", text: "Laya is retired. In Settings → Roles & presets, choose Omni for the Decision role. No settings changed." });
+    if (action === "weights") return showResult({ title: "Learning · Weights", text: "Desktop can’t run weight experiments. Open the Dial terminal with the target MLX model and use /weights status. Nothing was changed." });
+    if (args.length <= 1) {
+      if (action === "status") return learningStatus();
+      if (["jobs", "versions", "tasks", "steering"].includes(action)) return call(`Learning · ${action}`, "learning_status", { view: action }, r => ({ text: textOf(r) }), snap.workspace.root, sessionScope(snap));
+      if (action === "models") return settingsAt("roles");
+      if (action === "train") return settingsAt("training");
+      if (action === "settings" || action === "panel") return settingsAt("learning");
+    }
+    showToast(`Desktop can’t run this /${name} action. Open /learn for settings or run the command in the Dial terminal.`);
+  },
+  improve: context => HANDLERS.learn(context),
+  steering: context => HANDLERS.learn({ ...context, args: ["steering", ...context.args] }),
+  weights: context => HANDLERS.learn({ ...context, args: ["weights", ...context.args] }),
+  laya: context => HANDLERS.learn({ ...context, args: ["laya", ...context.args] }),
+  debug: context => {
+    switch (context.rest.trim()) {
+      case "report": return call("Redacted diagnostics", "diagnostic_report", {}, r => ({ text: r.text }));
+      case "dump": return HANDLERS.dump({ ...context, args: ["all"], rest: "all" });
+      case "transcript": return HANDLERS.export({ ...context, args: [], rest: "" });
+      case "memory": return HANDLERS.memory({ ...context, args: ["diagnose"], rest: "diagnose" });
+    }
+    showResult({ title: "Diagnostics", text: "Use /debug report, dump, transcript or memory. A report is redacted; a dump or transcript contains this chat’s content. Other /debug actions describe the terminal itself and run only there." });
+  },
 
   // Reports.
   changelog: ({ snap, rest }) => call("Engine changelog", "changelog", { args: rest.trim() }, (r) => ({
@@ -1005,19 +1459,22 @@ const HANDLERS: Record<string, Handler> = {
   dump: ({ snap, rest }) => {
     const kind = rest.trim();
     if (kind && kind !== "all" && kind !== "anon") return usage("dump", "[all|anon]");
-    return call("Session dump", "session_diagnostic", { session_id: snap.sessionId, action: kind ? `dump_${kind}` : "dump" }, r => ({ text: r.message }), snap.workspace.root);
+    return call("Chat dump", "session_diagnostic", { session_id: snap.sessionId, action: kind ? `dump_${kind}` : "dump" }, r => ({ text: r.message }), snap.workspace.root);
   },
-  anonymize: ({ snap, rest }) => rest.trim() ? usage("anonymize", "") : call("Anonymize this session", "session_diagnostic", { session_id: snap.sessionId, action: "anonymize" }, r => ({ text: r.message }), snap.workspace.root),
-  trace: ({ snap, rest }) => rest.trim() ? usage("trace", "") : call("Session trace", "session_diagnostic", { session_id: snap.sessionId, action: "trace" }, r => ({ rows: [{ title: "This session’s trace", actions: [{ label: "Open trace", run: () => openExternal(r.url) }] }] }), snap.workspace.root),
+  anonymize: ({ snap, rest }) => rest.trim() ? usage("anonymize", "") : call("Anonymize this chat", "session_diagnostic", { session_id: snap.sessionId, action: "anonymize" }, r => ({ text: r.message }), snap.workspace.root),
+  trace: ({ snap, rest }) => rest.trim() ? usage("trace", "") : call("Chat trace", "session_diagnostic", { session_id: snap.sessionId, action: "trace" }, r => ({ rows: [{ title: "This chat’s trace", actions: [{ label: "Open trace", run: () => openExternal(r.url) }] }] }), snap.workspace.root),
   usage: ({ args }) => (args[0] === "reset" ? runInTerminal(`/usage ${args.join(" ")}`) : settingsAt("usage")),
   stats: ({ args }) => (args[0] && !args[0].startsWith("--") ? call(`Stats · ${args[0]}`, "stats", { range: args[0] }, (r) => ({ text: describe({ overall: r.report?.overall, by_model: r.report?.by_model }) })) : settingsAt("usage")),
   policy: () => call("Request policy", "policy", {}, (r) => ({ text: textOf(r) })),
   reliability: () => call("Tool reliability", "reliability", {}, (r) => ({ text: textOf(r) })),
   "code-history": codeHistory(),
-  evidence: ({ args, rest }) => {
+  evidence: ({ snap, args, rest }) => {
     const [action = "checks"] = args;
-    if (action === "checks") return call("Evidence · checks", "evidence", { action });
-    if (action === "check" && args[1]) return call(`Evidence · ${args[1]}`, "evidence", { action, name: args[1] }, (r) => ({ text: textOf(r) }));
+    const openCheck = (name: string) => call(`Evidence · ${name}`, "evidence", { action: "check", name }, (r) => ({ text: textOf(r) }), snap.workspace.root, sessionScope(snap));
+    if (action === "checks") return call("Evidence · checks", "evidence", { action }, (r) => recordedChecks(r, openCheck), snap.workspace.root, sessionScope(snap));
+    // Check names may contain spaces, so the name is everything after the action.
+    const checkName = action === "check" ? after(rest, 1).replace(/^(["'])(.*)\1$/, "$2") : "";
+    if (checkName) return openCheck(checkName);
     if (action === "inspect" && args[1]) return call(`Evidence · ${args[1]}`, "evidence", { action, reference: args[1] }, (r) => ({ text: textOf(r) }));
     if (action === "lineage" && args[1]) return call("Evidence · lineage", "evidence", { action, references: args.slice(1) }, (r) => ({ text: textOf(r) }));
     if (action === "compare" && args[2]) return call("Evidence · compare", "evidence_compare", { reference: args[1], other: args[2] }, (r) => ({ text: textOf(r) }));
@@ -1078,7 +1535,28 @@ const HANDLERS: Record<string, Handler> = {
   changes: openChanges,
   // Terminal-only in the engine; Desktop draws them as Settings pages.
   doctor: () => settingsAt("health"),
+  image: ({ snap, args, rest }) => {
+    const action = args[0]?.toLowerCase();
+    return action && action !== "settings" ? generateImage(snap, action, args, rest) : settingsAt("images");
+  },
+  relay: async ({ args }) => {
+    const [action = "status", bind] = args;
+    if (action !== "start" && action !== "stop" && action !== "status") return;
+    if (action === "start" && bind && !/^(?:127(?:\.\d{1,3}){3}|localhost|\[::1\]):\d+$/.test(bind)
+      && !(await confirm(`Listen on ${bind}? Other machines on that network can reach the relay. Rooms still need their invite.`, "Start Desktop relay", "Start"))) return;
+    if (action === "stop" && !(await confirm("Stop the Desktop relay? Connected collaborators may lose their connection.", "Stop Desktop relay", "Stop"))) return;
+    return sheet("Desktop relay", () => sessionToolsApi.relay(action, bind), result => ({
+      text: result.bind ? `Running on ${result.bind}.` : "Stopped.",
+    }));
+  },
   setup: () => settingsAt("health"),
+  update: async ({ args, rest }) => {
+    // Desktop installs only the latest release; a chosen version or a flag needs the CLI.
+    if (args.length) return runInTerminal(`/update ${rest}`);
+    settingsAt("updates");
+    const { checkApp, checkEngine } = await import("./updates");
+    await Promise.all([checkApp(), checkEngine()]);
+  },
   gc: () => settingsAt("maintenance"),
   images: () => settingsAt("maintenance"),
   compute: () => settingsAt("maintenance"),
@@ -1088,6 +1566,16 @@ const HANDLERS: Record<string, Handler> = {
   ssh: () => settingsAt("integrations"),
   tree: () => sessionTreeView(),
   share: ({ args }) => (args.length ? runInTerminal(`/share ${args.join(" ")}`) : shareView()),
+  security: ({ snap, args, rest, rpc }) => {
+    // An older engine, and the forms without a Desktop view, run in the terminal.
+    if (rpc?.surface === "terminal") return runInTerminal(`/security ${rest}`.trim());
+    const [action, value] = args;
+    if (!action || (action === "scans" && args.length === 1)) return securityView(snap);
+    if (action === "show" && value && args.length === 2) return securityReport(snap, value);
+    if (action === "scan" && args.length === 1) return securityScan(snap);
+    if (action === "scan" && args.length === 2 && /^base=./.test(value)) return securityScan(snap, value.slice(5));
+    return runInTerminal(`/security ${rest}`);
+  },
   review: ({ snap, args, rest }) => {
     if (args[0]?.toLowerCase() === "files") return reviewFiles(snap, args.slice(1));
     if (!args.length || args[0] === "uncommitted") return aiReviewView({ kind: "uncommitted" }, args.slice(1).join(" "));
@@ -1100,17 +1588,21 @@ const HANDLERS: Record<string, Handler> = {
   experience: ({ snap, args, rpc }) => (args[0] === "ledger"
     ? runInTerminal("/experience ledger")
     : experienceView(rpc?.surface === "method" && rpc.method === "project_experience" ? snap.workspace.root : undefined)),
-  // `/wt list` is a sheet; creating, switching and removing worktrees stay in the terminal.
-  wt: ({ args, rest }) => (args[0] && args[0] !== "list" ? runInTerminal(`/wt ${rest}`) : worktreesView()),
+  // Only the explicit force form still requires the terminal.
+  wt: ({ snap, args, rest }) => worktreeCommand(snap.workspace.root, args, rest),
 };
 
 /** Desktop-only names the engine lists as terminal-only but the desktop shows its own way. */
 // `/tree` is served by `session_tree` on engines that have it; older ones report it terminal-only.
-const DESKTOP_TERMINAL = new Set(["changes", "wt", "share", "review", "understanding", "experience", "watch", "modelpreset", "login", "schedule", "doctor", "setup", "gc", "images", "compute", "rules"]);
+const DESKTOP_TERMINAL = new Set(["changes", "wt", "share", "review", "understanding", "experience", "watch", "modelpreset", "login", "schedule", "doctor", "setup", "update", "gc", "image", "images", "relay", "compute", "rules", "debug", "weights", "marketplace", "extensions", "learn", "improve", "laya"]);
+
+export function usesTerminal(name: string, rpc: EngineCommand["rpc"] | undefined) {
+  return rpc?.surface === "terminal" && !(hasHandler(name) && DESKTOP_TERMINAL.has(name));
+}
 
 /** Whether `name` has an argument-aware desktop handler. */
 export function hasHandler(name: string) {
-  return name in HANDLERS;
+  return Object.hasOwn(HANDLERS, name);
 }
 
 /** The surface the engine reports for a builtin, or a sentinel for non-dispatchable commands. */
@@ -1134,22 +1626,116 @@ export function typedCommand(text: string, list: EngineCommand[]): { name: strin
   return null;
 }
 
-/** Run a typed command; `fallback` runs the bare desktop action when there is no handler. */
+/** Shared preflight for menu actions and typed variants. Local navigation stays usable offline. */
+export function commandBlocker(snap: OpenSnapshot, name: string, args: string[] = []): string {
+  const sub = args[0]?.toLowerCase();
+  if (args.length > 1 && (Object.hasOwn(TOGGLES, name) || name === "fast" || name === "plan")) {
+    return `Use /${name} ${name === "fast" ? "[on|ultra|off|status]" : name === "plan" ? "[on|off]" : "[on|off|status]"}`;
+  }
+  if (name === "undo" && sub === "files") return "";
+  if (name === "review" && sub === "files" && args.length === 1) return "";
+  const offline = snap.connection.state === "live" ? "" : "Dial isn't connected. Reconnect first";
+  const waiting = snap.turnRunning ? "Wait for this turn to finish, or stop it first" : "";
+  const unsaved = "This chat isn't saved yet. Send a message first";
+  const empty = "This chat has no messages yet. Send a message first";
+  switch (name) {
+    case "compact": case "handoff": case "shake": return offline || waiting || (canCompact(snap) ? "" : empty);
+    case "undo": return offline || waiting || (canUndo(snap) ? "" : "There is no turn to undo yet. Send a message first");
+    case "retry": return offline || waiting || (canRetry(snap) ? "" : "Only a failed turn can be retried. Send a new message instead");
+    case "fresh": case "branch": return offline || waiting;
+    case "restart": return waiting;
+    // Status and Stop work during a turn and offline; a bare /loop turns a running loop off.
+    case "loop": return (args.length === 1 && ["status", "stop", "off"].includes(args[0])) || (!args.length && loopStatus.value) ? "" : offline || waiting;
+    case "goal": return offline || (sub === "guided" || sub === "contract" ? waiting : "");
+    case "rename": case "pin": case "delete": case "fork": case "move": {
+      const session = openSession(snap);
+      if (!session) return (name === "fork" && (offline || waiting)) || unsaved;
+      const availability = chatAvailability(snap, session);
+      if (name === "fork" || name === "move") return availability.forkBlocker || (name === "move" && session.openElsewhere ? "Close this chat in the other window first" : "");
+      return name === "delete" ? availability.busy : "";
+    }
+    case "export": return offline || (!openSession(snap) ? unsaved : snap.entries.length ? "" : empty);
+    case "copy": return snap.entries.length ? "" : empty;
+    case "voice": return offline || (snap.voice.phase === "off" ? "" : "Voice is active. Stop voice before starting again");
+    case "extensions": case "marketplace": case "weights": case "laya": case "watch": case "changes":
+    case "theme": case "doctor": case "setup": case "update": case "gc": case "images": case "compute": case "rules":
+    case "permissions": case "hooks": case "ssh": case "login": case "queue": return "";
+    case "learn": case "improve": return sub && ["status", "versions", "jobs", "tasks", "steering"].includes(sub) ? offline : "";
+    case "image":
+      if (!sub || (sub === "settings" && args.length === 1)) return "";
+      if (sub === "edit" ? args.length > 2 : (sub === "generate" || sub === "gif") && args.length > 1) return offline || waiting;
+      return "Use /image generate <prompt>, /image gif <prompt>, /image edit <file> <prompt> or /image settings";
+    case "relay": return !args.length || (args.length === 1 && ["status", "stop"].includes(args[0])) || (args[0] === "start" && args.length <= 2 && args[1] !== "")
+      ? "" : "Use /relay start [ADDR], /relay stop or /relay status";
+    case "mcp":
+      if (!sub) return "";
+      if (sub === "prompt") return args.length >= 3 && /^[\w.-]+$/.test(args[1]) && args[2]
+        ? offline : "Use /mcp prompt <server> <name> [key=value…]";
+      if (["login", "logout", "unauth", "test", "enable", "disable", "remove"].includes(sub)) {
+        return args.length === 2 && args[1] ? offline : `Use /mcp ${sub} <server>`;
+      }
+      if (["add", "smithery-install"].includes(sub) && args.length > 1) return "Use /mcp to configure the server in Extensions, or run the full command in the terminal.";
+      if (["list", "add", "smithery-install", "help", "prompts", "resources", "notifications", "reload", "reconnect"].includes(sub)) {
+        if (args.length !== 1) return `Use /mcp ${sub} without arguments`;
+        return ["list", "add", "help"].includes(sub) ? "" : offline;
+      }
+      return "Unknown MCP action. Use /mcp to open Extensions.";
+    case "model": case "effort": case "approval": case "skills": case "dirs": case "add-dir": case "remove-dir":
+    case "schedule": case "activity": case "memory": case "checks": case "set": case "search": case "sessions":
+    case "stats": case "usage": case "modelpreset": return args.length ? offline : "";
+    case "new": case "clear": case "plan": case "fast": case "slow": case "extended-context": case "drafter": return offline;
+    default: return hasHandler(name) ? offline : "";
+  }
+}
+
+/** Timing describes the action selected, not what a later choice in a picker might do. */
+export function commandTiming(snap: OpenSnapshot, name: string, args: string[] = []) {
+  const sub = args[0]?.toLowerCase();
+  if (name === "clear" && snap.sessionId && snap.sessionId !== snap.collabSessionId) return "Asks to stop this turn";
+  if (sub !== "status" && (Object.hasOwn(TOGGLES, name) || ["plan", "fast", "advisor"].includes(name))) return "After this turn";
+  if ((name === "model" && args[0]?.includes("/")) || (name === "effort" && args.length === 1)
+      || (["add-dir", "remove-dir"].includes(name) && args.length) || (name === "dirs" && (sub === "add" || sub === "remove") && args.length > 1)) return "After this turn";
+  return "Now";
+}
+
+/** Resolve aliases before checking availability so the hint and Enter use the same destination. */
+export function typedAction(snap: OpenSnapshot, name: string, rest: string, list: EngineCommand[], fallback?: () => void) {
+  let args = words(rest);
+  if ((name === "extensions" || name === "marketplace") && args.length > 1 && (args[0] === "skills" || args[0] === "mcp")) {
+    name = args[0];
+    args = args.slice(1);
+    rest = after(rest, 1);
+  }
+  const rpc = list.find(c => c.kind === "builtin" && c.name === name)?.rpc;
+  const terminal = usesTerminal(name, rpc) && !(name === "undo" && args[0]?.toLowerCase() === "files");
+  const timing = terminal ? "Separate terminal now" : commandTiming(snap, name, args);
+  let reason = terminal ? terminalBlocker(`/${name}`) : commandBlocker(snap, name, args);
+  // An engine that lists /image as terminal-only has settings to show but no direct generation.
+  if (!reason && name === "image" && args.length && args[0].toLowerCase() !== "settings" && rpc?.surface === "terminal") {
+    reason = "This engine can’t generate images from Desktop. Update Dial, or ask for the image in this chat.";
+  }
+  if (!reason && !terminal && !hasHandler(name)) {
+    if (!fallback) reason = `Desktop has no /${name} action. Run it in the owning Dial terminal.`;
+    else if (args.length) reason = `Desktop doesn’t accept arguments for /${name}. Run /${name} without arguments.`;
+  }
+  return { name, args, rest, rpc, terminal, timing, reason };
+}
+
+/** False means preflight refused the action; leave the draft in the composer for correction. */
 export function runTyped(snap: OpenSnapshot, name: string, rest: string, list: EngineCommand[], fallback?: () => void) {
-  const handler = HANDLERS[name];
-  const surface = surfaceOf(name, list);
-  if (surface === "retired") return;
+  if (surfaceOf(name, list) === "retired") return false;
   try {
-    const args = words(rest);
-    const sub = args[0]?.toLowerCase();
-    const rpc = list.find((c) => c.kind === "builtin" && c.name === name)?.rpc;
-    const filesOnlyHelp = name === "undo" && sub === "files";
-    if (handler && (surface !== "terminal" || DESKTOP_TERMINAL.has(name) || filesOnlyHelp)) return void Promise.resolve(handler({ snap, name, rest, args, rpc })).catch((e) => showToast(readable(e)));
-    if (surface === "terminal") return runInTerminal(`/${name} ${rest}`);
-    if (fallback) return fallback();
-    // `/exit`, `/draft`…: the desktop does these with its own controls.
-    showToast(`/${name} works through the desktop's own controls here`);
+    const action = typedAction(snap, name, rest, list, fallback);
+    if (action.reason) {
+      showToast(`/${name}: ${action.reason}`);
+      return false;
+    }
+    if (action.terminal) runInTerminal(`/${action.name} ${action.rest}`);
+    else if (hasHandler(action.name)) void Promise.resolve(HANDLERS[action.name]({ snap, ...action })).catch(e => showToast(readable(e)));
+    else fallback?.();
+    return true;
   } catch (error) {
     showToast(readable(error));
+    return false;
   }
 }

@@ -6,9 +6,9 @@
 // stay discoverable and say why, except compatibility commands that users must type explicitly.
 
 import { engine, folders } from "./bridge";
-import { copyText, conversationMarkdown, canCompact, canRetry, canUndo, openSession, startRename } from "./sessionActions";
-import { isRetiredBuiltin, modes, loadModes, setMode, setPlanMode, type EngineCommand } from "./engineTools";
-import { hasHandler, runInTerminal, runTyped, typedCommand } from "./commandRunner";
+import { copyText, conversationMarkdown, openSession, startRename } from "./sessionActions";
+import { isRetiredBuiltin, type EngineCommand } from "./engineTools";
+import { commandBlocker, commandTiming, hasHandler, runInTerminal, runTyped, terminalBlocker, typedCommand, usesTerminal } from "./commandRunner";
 import { clearChat } from "./freshChat";
 import { showPanel, showSidebar } from "./workspace";
 import type { OpenSnapshot } from "./types";
@@ -20,7 +20,7 @@ export interface SlashCommand {
   /** Arguments hint, like `<message>`. */
   usage?: string;
   kind: "desktop" | "custom" | "skill" | "terminal";
-  /** Why it cannot run here (terminal-only), shown instead of running. */
+  /** Where it runs (terminal-only), or why it cannot run now when there is no `run`. */
   reason?: string;
   /** Put `name ` in the box for the user to finish, instead of running. */
   insert?: boolean;
@@ -38,51 +38,34 @@ function settingsAt(tab: SettingsTab) {
   ui.settingsOpen = true;
 }
 
-async function toggleMode(id: string, label: string) {
-  const m = modes.value ?? (await loadModes());
-  if (!m) return;
-  const on: Record<string, boolean> = {
-    plan: m.plan,
-    fast: m.settings.fast_mode,
-    slow: m.settings.slow_mode,
-    "extended-context": m.settings.extended_context,
-    drafter: m.settings.turn_optimizer,
-  };
-  const next = !on[id];
-  const done = `${label} ${next ? "on" : "off"}`;
-  if (id === "plan") await setPlanMode(next, done);
-  else if (id === "fast") await setMode({ mode: "fast", state: next ? "on" : "off" }, done);
-  else await setMode({ mode: id.replace("-", "_"), enabled: next }, done);
-}
-
-/** Desktop actions for engine command names; `null` hides the command (nothing to show here). */
-function desktopAction(name: string, c: SlashContext): (() => void) | null | undefined {
+/** Desktop actions for engine command names: a string says why it cannot run now and what to do;
+ *  `null` hides the command (nothing to show here). */
+function desktopAction(name: string, c: SlashContext): (() => void) | string | null | undefined {
   const { snap } = c;
   const session = openSession(snap);
-  const live = snap.connection.state === "live";
-  const map: Record<string, (() => void) | null> = {
+  const reason = commandBlocker(snap, name);
+  if (reason) return reason;
+  const map: Record<string, (() => void) | string | null> = {
     model: () => (ui.modelPickerOpen = true),
     switch: () => (ui.modelPickerOpen = true),
     effort: () => (ui.modelPickerOpen = true),
-    new: live ? () => void engine.newSession() : null,
-    fork: session && live && !snap.turnRunning ? () => void engine.forkSession(session.id) : null,
-    rename: session ? () => startRename(session.id, "title") : null,
-    export: session && live && snap.entries.length ? () => void engine.exportSession(snap, session.title) : null,
-    compact: canCompact(snap) ? () => void engine.compact(snap) : null,
-    handoff: canCompact(snap) ? () => runTyped(snap, "handoff", "", []) : null,
-    undo: live && canUndo(snap) ? () => void engine.undoTurn(snap) : null,
-    retry: canRetry(snap) ? () => void engine.retryTurn(snap) : null,
+    new: () => void engine.newSession(),
+    fork: session && (() => void engine.forkSession(session.id, snap.workspace.root)),
+    rename: session && (() => startRename(session.id, "title")),
+    export: session && (() => void engine.exportSession(snap, session.title)),
+    compact: () => void engine.compact(snap),
+    undo: () => void engine.undoTurn(snap),
+    retry: () => void engine.retryTurn(snap),
     approval: c.showApprovals,
     mode: c.showModes,
     settings: () => settingsAt(""),
     set: () => settingsAt(""),
     sessions: () => { showSidebar(); ui.focusSearch++; },
     search: () => { showSidebar(); ui.focusSearch++; },
-    delete: session ? () => void engine.deleteSessions([session]) : null,
-    pin: session ? () => void engine.pinSession(session.id, !session.pinned) : null,
+    delete: session && (() => void engine.deleteSessions([session])),
+    pin: session && (() => void engine.pinSession(session.id, !session.pinned)),
     cost: () => settingsAt("usage"),
     modelpreset: () => settingsAt("roles"),
-    context: () => settingsAt("usage"),
     usage: () => settingsAt("usage"),
     stats: () => settingsAt("usage"),
     processes: () => showPanel("activity"),
@@ -100,44 +83,38 @@ function desktopAction(name: string, c: SlashContext): (() => void) | null | und
     hotkeys: () => (ui.shortcutsOpen = true),
     controls: () => (ui.shortcutsOpen = true),
     theme: () => settingsAt("appearance"),
-    copy: snap.entries.length ? () => void copyText(conversationMarkdown(snap), "Conversation copied as Markdown") : null,
+    copy: () => void copyText(conversationMarkdown(snap), "Chat copied as Markdown"),
     restart: () => void engine.reconnect(),
     // The desktop does these its own way already, without a command.
     queue: null, draft: null, attachments: null, exit: null, commands: null, session: null, tools: null, reload: null,
   };
-  for (const [id, label] of [
-    ["plan", "Plan mode"], ["fast", "Fast mode"], ["slow", "Slow mode"],
-    ["extended-context", "Extended context"], ["drafter", "Prompt drafting"],
-  ] as const)
-    map[id] = live ? () => void toggleMode(id, label) : null;
-  return name in map ? map[name] : undefined;
+  return Object.hasOwn(map, name) ? map[name] : undefined;
 }
 
 /** Commands the desktop always has, even before the engine lists its own. */
 function localCommands(c: SlashContext): SlashCommand[] {
   const { snap } = c;
-  const live = snap.connection.state === "live";
   const companion = !!snap.collabSessionId && snap.sessionId === snap.collabSessionId;
   const list: SlashCommand[] = [
-    { name: "/clear", usage: "[prompt]", detail: companion ? "Clear the Companion transcript and keep its memory and research" : "Move this chat to Recently Deleted and start fresh with the same setup", kind: "desktop", run: live ? () => void clearChat(snap) : undefined },
+    { name: "/clear", usage: "[prompt]", detail: companion ? "Clear the Companion transcript and keep its memory and research" : "Move this chat to Recently Deleted and start fresh with the same setup", kind: "desktop", run: () => void clearChat(snap) },
     { name: "/open", detail: "Open another project folder", kind: "desktop", run: () => void folders.choose() },
-    { name: "/watch", detail: "Open Activity, with links to Workers and Peers", kind: "desktop", run: () => showPanel("activity") },
+    { name: "/watch", detail: "Open Work: tool calls, background jobs and workers", kind: "desktop", run: () => showPanel("activity") },
     { name: "/think", detail: "Model and reasoning level", kind: "desktop", run: () => (ui.modelPickerOpen = true) },
-    { name: "/voice", detail: "Talk to Dial using the microphone (⇧⌘V)", kind: "desktop", run: live && snap.voice.phase === "off" ? () => void engine.voiceStart() : undefined },
+    { name: "/voice", detail: "Talk to Dial using the microphone (⇧⌘V)", kind: "desktop", run: () => void engine.voiceStart() },
   ];
-  return list.filter((x) => x.run);
+  return list;
 }
 
 /** Fallback when the engine list is not loaded: the core terminal commands. */
 const CORE = ["model", "new", "compact", "undo", "mode", "retry", "fork", "plan", "usage", "skills", "memory", "checks"];
 const CORE_DESCRIPTIONS: Record<string, string> = {
-  model: "Switch model for this conversation",
-  new: "Start a new conversation",
+  model: "Switch model for this chat",
+  new: "Start a new chat",
   compact: "Summarize older turns to free context",
   undo: "Undo the last turn",
-  mode: "Change how Dial works in this conversation",
+  mode: "Change how Dial works in this chat",
   retry: "Retry the last turn",
-  fork: "Branch this conversation",
+  fork: "Duplicate this chat",
   plan: "View or update the plan",
   usage: "Inspect token usage and limits",
   skills: "Browse available skills",
@@ -147,7 +124,7 @@ const CORE_DESCRIPTIONS: Record<string, string> = {
 
 // Presentation only: keep engine discovery intact for typed dispatch and explicit /commands help.
 const MANUAL_BUILTINS = new Set([
-  "loop", "cleanse", "advisor", "external-thinking",
+  "loop", "cleanse", "advisor", "external-thinking", "laya",
 ]);
 
 /** An exact manual command must run as typed, even if a suggested name contains it. */
@@ -155,21 +132,33 @@ export function isManualSlash(text: string, engineList: EngineCommand[]): boolea
   return MANUAL_BUILTINS.has(text.slice(1).toLowerCase()) && typedCommand(text, engineList) !== null;
 }
 
-/** Suggested slash commands, desktop-runnable first, then custom and skills, then terminal-only. */
+/** Suggested slash commands, desktop-runnable first, then custom and skills, then terminal-only,
+ *  then those that cannot run right now. */
 export function slashCommands(c: SlashContext, engineList: EngineCommand[]): SlashCommand[] {
-  const out: SlashCommand[] = [...localCommands(c)];
+  const out: SlashCommand[] = [];
+  const unavailable: SlashCommand[] = [];
+  for (const item of localCommands(c)) {
+    const reason = commandBlocker(c.snap, item.name.slice(1));
+    if (reason) unavailable.push({ ...item, detail: reason, reason, run: undefined });
+    else out.push(item);
+  }
   out.push(
     { name: "/review files", detail: "Inspect changed files", usage: "[turn path]", kind: "desktop", run: () => runTyped(c.snap, "review", "files", engineList) },
-    { name: "/undo files", detail: "Find out how to restore files without rewinding the conversation", kind: "desktop", run: () => runTyped(c.snap, "undo", "files", engineList) },
+    { name: "/undo files", detail: "Find out how to restore files without rewinding the chat", kind: "desktop", run: () => runTyped(c.snap, "undo", "files", engineList) },
   );
-  if (c.snap.connection.state === "live" && !c.snap.turnRunning && engineList.some((cmd) =>
+  if (engineList.some((cmd) =>
     cmd.name === "goal" && cmd.kind === "builtin" && cmd.rpc.surface === "method" && cmd.rpc.method === "goal")) {
-    out.push(
-      { name: "/goal guided", detail: "Have Dial help shape an ongoing goal in chat", usage: "<idea>", kind: "desktop", insert: true },
-      { name: "/goal contract", detail: "Define deliverables and verification for a task", usage: "<task>", kind: "desktop", insert: true },
-    );
+    for (const [sub, detail, usage] of [
+      ["guided", "Have Dial help shape an ongoing goal in chat", "<idea>"],
+      ["contract", "Define deliverables and verification for a task", "<task>"],
+    ]) {
+      const reason = commandBlocker(c.snap, "goal", [sub]);
+      const name = `/goal ${sub}`;
+      if (reason) unavailable.push({ name, detail: reason, reason, usage, kind: "desktop" });
+      else out.push({ name, detail, usage, kind: "desktop", insert: true });
+    }
   }
-  const seen = new Set(out.map((x) => x.name));
+  const seen = new Set([...out, ...unavailable].map((x) => x.name));
   const terminal: SlashCommand[] = [];
   const source: EngineCommand[] = engineList.length
     ? engineList
@@ -186,23 +175,39 @@ export function slashCommands(c: SlashContext, engineList: EngineCommand[]): Sla
     if (MANUAL_BUILTINS.has(cmd.name)) continue;
     const action = desktopAction(cmd.name, c);
     if (action === null) continue;
-    if (action) out.push({ name, detail: capital(cmd.description) || CORE_DESCRIPTIONS[cmd.name] || "", usage: cmd.usage, kind: "desktop", run: action });
-    else if (cmd.rpc.surface === "terminal" && !hasHandler(cmd.name))
-      terminal.push({
-        name, detail: capital(cmd.description) || CORE_DESCRIPTIONS[cmd.name] || "", usage: cmd.usage, kind: "terminal",
+    if (typeof action === "string") unavailable.push({ name, detail: action, reason: action, usage: cmd.usage, kind: "desktop" });
+    else if (action) out.push({ name, detail: capital(cmd.description) || CORE_DESCRIPTIONS[cmd.name] || "", usage: cmd.usage, kind: "desktop", run: action });
+    else if (usesTerminal(cmd.name, cmd.rpc)) {
+      const reason = terminalBlocker(name);
+      if (reason) unavailable.push({ name, detail: reason, reason, usage: cmd.usage, kind: "terminal" });
+      else terminal.push({
+        name, detail: capital(cmd.description), usage: cmd.usage, kind: "terminal",
         reason: "Runs in the terminal panel",
         run: cmd.usage ? undefined : () => runInTerminal(name),
         insert: !!cmd.usage,
       });
-    else if (hasHandler(cmd.name) || cmd.rpc.surface === "method")
+    } else if (hasHandler(cmd.name))
       out.push({
         name, detail: capital(cmd.description) || CORE_DESCRIPTIONS[cmd.name] || "", usage: cmd.usage, kind: "desktop",
         run: () => runTyped(c.snap, cmd.name, "", engineList),
         // Commands that need their arguments go into the box to finish.
         insert: /^</.test(cmd.usage.trim()),
       });
+    else {
+      const reason = "No Desktop action. Run this command in the owning Dial terminal.";
+      unavailable.push({ name, detail: reason, reason, usage: cmd.usage, kind: "desktop" });
+    }
   }
-  return [...out, ...terminal];
+  if (c.snap.turnRunning) {
+    for (const command of [...out, ...terminal]) {
+      const name = command.name.slice(1);
+      const timing = command.kind === "terminal" ? "Separate terminal now"
+        : command.kind !== "desktop" ? "Insert prompt now"
+        : commandTiming(c.snap, name);
+      command.detail = `${timing} · ${command.detail}`;
+    }
+  }
+  return [...out, ...terminal, ...unavailable];
 }
 
 /** Commands matching what is typed after `/`: name starts first, then name contains. */

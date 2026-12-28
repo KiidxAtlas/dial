@@ -32,8 +32,42 @@ test('streaming reuses palette results until command availability changes; searc
     const failed = { ...idle, entries: [...idle.entries, { kind: 'error' }] };
     assert.equal(commandSnapshot(idle, streaming), idle);
     assert.equal(commandSnapshot(failed, idle), failed);
-    assert.deepEqual(commands(snap, 1).filter(c => c.group === 'Go to session').map(c => c.label), ['Recent']);
+    assert.deepEqual(commands(snap, 1).filter(c => c.group === 'Go to chat').map(c => c.label), ['Recent']);
     assert.equal(filterCommands(commands(snap), 'Older')[0].label, 'Older');
+  } finally {
+    await vite.close();
+  }
+});
+
+test('palette prioritizes Stop and matches chat menu availability', async () => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } });
+  try {
+    const { commands, filterCommands } = await vite.ssrLoadModule('/src/commands.ts');
+    const { sessionItems } = await vite.ssrLoadModule('/src/sessionActions.ts');
+    const snap = { sessionId: 'current', workspace: { root: '/palette-test' }, connection: { state: 'live' },
+      voice: { phase: 'off' }, entries: [], turnRunning: false };
+    const running = commands({ ...snap, sessions: [], turnRunning: true });
+    assert.equal(filterCommands(running, 'st')[0].id, 'stop');
+    assert.equal(filterCommands(running, 'start fresh')[0].id, 'collab-reset');
+    const actions = [['fork', 'Duplicate'], ['move-project', 'Move to another project…'], ['trash-chat', 'Move to Recently Deleted']];
+    for (const [state, expected] of [
+      [{}, [true, true, true]], [{ empty: true }, [false, false, true]],
+      [{ running: true }, [false, false, false]], [{ waiting: true }, [false, false, false]],
+      [{ openElsewhere: true }, [true, false, true]],
+    ]) {
+      const chat = { id: 'current', selected: true, title: 'Current', ...state };
+      const current = { ...snap, sessions: [chat] };
+      const palette = commands(current);
+      const menu = sessionItems(current, chat, 'title');
+      const enabled = menu.filter(item => item.id && !item.disabled);
+      for (const item of enabled) {
+        const matches = palette.filter(c => c.id === item.id);
+        assert.equal(matches.length, 1, item.id);
+        assert.equal(typeof matches[0].run, 'function', item.id);
+      }
+      assert.deepEqual(actions.map(([id]) => palette.some(c => c.id === id)), expected, JSON.stringify(state));
+      assert.deepEqual(actions.map(([, label]) => menu.some(c => c.label === label && !c.disabled)), expected, JSON.stringify(state));
+    }
   } finally {
     await vite.close();
   }

@@ -1,20 +1,31 @@
 <script setup lang="ts">
+import LoadingRows from "./LoadingRows.vue";
 // Session controls call the engine's mode operations directly.
 import { computed, ref, watch } from "vue";
 import type { OpenSnapshot } from "../types";
-import { loadModes, modes, READ_ONLY_TOOLS_LABEL, setMode, setPlanMode } from "../engineTools";
-import { APPROVAL_MODES } from "../approvalModes";
+import { fastStatus, loadModes, modes, READ_ONLY_TOOLS_LABEL, setMode, setPlanMode } from "../engineTools";
+import { approvalMode } from "../approvalModes";
 
 const props = defineProps<{ snap: OpenSnapshot }>();
 
 const busy = ref("");
 const live = computed(() => props.snap.connection.state === "live");
-const approval = computed(() => APPROVAL_MODES.find(m => m.mode === props.snap.approval));
-interface Row { id: string; label: string; detail: string; on: boolean; run: () => Promise<boolean> }
+const approval = computed(() => approvalMode(props.snap.approval));
+interface Row { id: string; label: string; detail: string; on: boolean; unavailable?: boolean; run: () => Promise<boolean> }
 
 const rows = computed<{ title: string; items: Row[] }[]>(() => {
   const m = modes.value;
   if (!m) return [];
+  const fast = fastStatus(m);
+  const support = m.tier_support?.provider === props.snap.model?.provider ? m.tier_support : undefined;
+  const fastAvailable = fast === 'ultra' ? support?.ultra : support?.fast;
+  const availability = (allowed?: boolean) => allowed === undefined ? 'Provider support unknown.'
+    : allowed ? `Available to request on ${support?.provider}.` : `Unavailable on ${support?.provider}. Switch provider to use it.`;
+  const tier = m.settings.service_tier;
+  const explicitTier = tier && tier !== 'none';
+  const fastHint = explicitTier && tier !== 'priority' && tier !== 'ultrafast'
+    ? `Explicit ${tier} tier ${fast === 'off' ? 'will be cleared' : 'takes precedence'}.` : '';
+  const slowHint = explicitTier ? `Explicit ${tier} tier takes precedence.` : fast !== 'off' ? 'Fast takes precedence.' : '';
   const toggle = (mode: string, on: boolean) => () => setMode({ mode, enabled: !on });
   return [
     {
@@ -22,14 +33,14 @@ const rows = computed<{ title: string; items: Row[] }[]>(() => {
       items: [
         { id: "plan", label: "Plan mode", detail: "Read-only: Dial plans and asks before changing anything", on: m.plan, run: () => setPlanMode(!m.plan) },
         { id: "vibe", label: READ_ONLY_TOOLS_LABEL, detail: "Explore and chat without using tools that change files", on: m.modes.vibe, run: toggle("vibe", m.modes.vibe) },
-        { id: "skillful", label: "Offer skills", detail: "Show the skill catalog to the model this session", on: m.modes.skillful === true, run: () => setMode({ mode: "skillful", enabled: m.modes.skillful !== true }) },
+        { id: "skillful", label: "Offer skills", detail: "Show the skill catalog to the model in this chat", on: m.modes.skillful === true, run: () => setMode({ mode: "skillful", enabled: m.modes.skillful !== true }) },
       ],
     },
     {
       title: "Speed and cost",
       items: [
-        { id: "fast", label: "Fast", detail: "Priority service tier where the provider offers one", on: m.settings.fast_mode, run: () => setMode({ mode: "fast", state: m.settings.fast_mode ? "off" : "on" }) },
-        { id: "slow", label: "Slow and cheaper", detail: "Flex service tier for lower cost", on: m.settings.slow_mode, run: toggle("slow", m.settings.slow_mode) },
+        { id: "fast", label: "Fast mode", detail: `All chats · ${fast === 'ultra' ? 'Ultrafast' : 'Priority'}. Faster, may cost more. ${availability(fastAvailable)} ${fastHint}`, on: fast !== 'off', unavailable: fast === 'off' && fastAvailable === false, run: () => setMode({ mode: "fast", state: fast !== 'off' ? "off" : "on" }) },
+        { id: "slow", label: "Slow mode", detail: `All chats · Flex. Lower cost, longer waits. ${availability(support?.slow)} ${slowHint}`, on: m.settings.slow_mode, unavailable: !m.settings.slow_mode && support?.slow === false, run: toggle("slow", m.settings.slow_mode) },
         { id: "extended_context", label: "Extended context", detail: "Ask for the model's larger context window", on: m.settings.extended_context, run: toggle("extended_context", m.settings.extended_context) },
         { id: "drafter", label: "Draft prompts first", detail: "Review an improved draft before it goes to the agent (this project)", on: m.settings.turn_optimizer, run: toggle("drafter", m.settings.turn_optimizer) },
       ],
@@ -49,12 +60,12 @@ async function run(row: Row) {
 }
 
 // Fresh modes for each session and after reconnecting.
-watch(() => [props.snap.sessionId, live.value] as const, ([, now]) => now && void loadModes(), { immediate: true });
+watch(() => [props.snap.sessionId, live.value, props.snap.model?.provider] as const, ([, now]) => now && void loadModes(), { immediate: true });
 </script>
 
 <template>
-      <div class="modes-list" aria-label="Session modes">
-        <p v-if="live && !modes" class="empty">Loading modes…</p>
+      <div class="modes-list" aria-label="Chat modes">
+        <LoadingRows v-if="live && !modes" label="Loading modes" />
         <p v-if="approval" class="note">Approvals: <strong>{{ approval.label }}</strong> · {{ approval.detail }}. Turning off read-only modes does not change this permission.</p>
         <template v-for="group in rows" :key="group.title">
           <div class="head">{{ group.title }}</div>
@@ -64,7 +75,7 @@ watch(() => [props.snap.sessionId, live.value] as const, ([, now]) => now && voi
             class="row"
             role="switch"
             :aria-checked="r.on"
-            :disabled="!live || (!!busy && !snap.turnRunning)"
+            :disabled="!live || r.unavailable || (!!busy && !snap.turnRunning)"
             @click="run(r)"
           >
             <span class="text">
@@ -100,7 +111,7 @@ watch(() => [props.snap.sessionId, live.value] as const, ([, now]) => now && voi
   background: var(--hover);
 }
 .row:disabled {
-  opacity: 0.6;
+  opacity: var(--disabled);
 }
 .text {
   display: flex;
