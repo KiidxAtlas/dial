@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Café order</title>
+  <style>
+    body { font: 16px/1.5 system-ui; max-width: 24rem; margin: 3rem auto; padding: 0 1rem; }
+    label { display: flex; justify-content: space-between; margin: .5rem 0; }
+    input { width: 4rem; }
+  </style>
+  <h1>Café order</h1>
+  <form id="order"></form>
+  <p>Total: <strong id="total">$0.00</strong></p>
+  <script type="module">
+    import { MENU, format, total } from './prices.js';
+    const form = document.querySelector('#order');
+    for (const [item, cents] of Object.entries(MENU)) {
+      const label = document.createElement('label');
+      const input = Object.assign(document.createElement('input'), { type: 'number', min: 0, value: 0, name: item });
+      label.append(`${item} (${format(cents)})`, input);
+      form.append(label);
+    }
+    form.addEventListener('input', () => {
+      const order = Object.fromEntries([...new FormData(form)].map(([item, count]) => [item, Number(count)]));
+      document.querySelector('#total').textContent = format(total(order));
+    });
+  </script>
+</html>
