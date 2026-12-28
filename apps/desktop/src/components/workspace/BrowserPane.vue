@@ -72,18 +72,29 @@ function describe(tabs: SavedTabs) {
   return tabs.urls.map((url, i) => `${i === tabs.selected ? "Selected: " : ""}${url}`).join("\n");
 }
 
-async function saveTabs(tabs: SavedTabs | null, signal: AbortSignal) {
+async function saveTabs(tabs: SavedTabs, signal: AbortSignal) {
   const key = scope.value;
   if (signal.aborted || !key || !props.active) return;
-  const ok = tabs
-    ? await ask(`Store these addresses on this device for this chat${saved.value ? ", replacing the previous set" : ""}? Check paths for private information. Only these addresses will be saved.\n\n${describe(tabs)}`,
-        { title: "Save browser tabs?", okLabel: "Save tabs" }, signal)
-    : await ask("Remove this chat’s saved addresses from this device? Open pages won’t close.",
-        { title: "Forget saved tabs?", okLabel: "Forget tabs", kind: "warning" }, signal);
-  if (!ok || signal.aborted) return;
+  const ok = await ask(`Store these addresses on this device for this chat${saved.value ? ", replacing the previous set" : ""}? Check paths for private information. Only these addresses will be saved.\n\n${describe(tabs)}`,
+    { title: "Save browser tabs?", okLabel: "Save tabs" }, signal);
+  if (ok && !signal.aborted) storeTabs(key, tabs);
+}
+function storeTabs(key: string, tabs: SavedTabs | null) {
   setProjectPref(tabPref, key, tabs);
-  saved.value = readSavedTabs(projectPref(tabPref, key));
-  if (JSON.stringify(saved.value) !== JSON.stringify(tabs)) showToast("Could not update saved tabs on this device");
+  const stored = readSavedTabs(projectPref(tabPref, key));
+  if (scope.value === key) saved.value = stored;
+  if (JSON.stringify(stored) === JSON.stringify(tabs)) return true;
+  showToast("Could not update saved tabs on this device");
+  return false;
+}
+/** Open pages stay open. Undo puts the same addresses back for this chat, unless newer ones were saved. */
+function forgetTabs() {
+  const key = scope.value, tabs = saved.value;
+  if (!key || !tabs || !storeTabs(key, null)) return;
+  showToast("Forgot this chat’s saved tabs", { action: { label: "Undo", run: () => {
+    if (readSavedTabs(projectPref(tabPref, key))) showToast("Newer tabs were saved, so the old ones were not put back.");
+    else storeTabs(key, tabs);
+  } } });
 }
 
 async function reopenTabs() {
@@ -128,6 +139,16 @@ const viewStyle = computed(() =>
 
 const blank = computed(() => !state.value.url || state.value.url === "about:blank");
 const visible = computed(() => props.active && !covered.value && !blank.value);
+
+/** Servers already running on this computer, looked up each time the empty page shows. */
+const servers = ref<string[]>([]);
+const sameServer = (a: string, b: string) => {
+  try { return new URL(a).port === new URL(b).port; } catch { return false; }
+};
+const otherServers = computed(() => servers.value.filter(url => !workspace.previews.some(p => sameServer(p, url))));
+watch(() => props.active && !covered.value && blank.value, async show => {
+  if (show) servers.value = await browserOptionsApi.localServers().catch(() => []) ?? [];
+}, { immediate: true });
 
 function bounds(): Bounds | null {
   const el = view.value ?? stage.value;
@@ -339,10 +360,10 @@ function more(event: MouseEvent) {
   const { signal } = review;
   const items: MenuItem[] = [
     { label: "Recent pages…", icon: "list", run: () => showHistory(event, anchor) },
-    { label: "Save open tabs for this chat…", disabled: busy.value || !scope.value || !tabs, run: () => void saveTabs(tabs, signal) },
+    { label: "Save open tabs for this chat…", disabled: busy.value || !scope.value || !tabs, run: () => { if (tabs) void saveTabs(tabs, signal); } },
     ...(saved.value ? [
       { label: "Reopen saved tabs…", disabled: busy.value, run: () => { if (!signal.aborted) void reopenTabs(); } },
-      { label: "Forget saved tabs…", disabled: busy.value, run: () => void saveTabs(null, signal) },
+      { label: "Forget saved tabs", disabled: busy.value, run: forgetTabs },
     ] : []),
     { label: "Open in the system browser", icon: "external", disabled: blank.value, run: () => void openExternal(state.value.url) },
     ...(devtools.value ? [{ label: "Inspect (Web Inspector)", icon: "terminal", disabled: blank.value, run: inspector } as MenuItem] : []),
@@ -456,9 +477,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="browser">
-    <nav class="browser-tabs" aria-label="Browser tabs">
+    <nav class="browser-tabs" aria-label="Browser tabs" aria-description="You and Dial share the active tab. Switching tabs changes where Dial acts.">
       <div v-for="tab in state.tabs" :key="tab.id" class="browser-tab" :class="{ current: tab.id === state.activeTab }">
-        <button type="button" class="tab-name truncate" :aria-current="tab.id === state.activeTab ? 'page' : undefined" :title="tab.url || 'New tab'" :disabled="busy" @click="changeTab('select', tab.id)">{{ tab.title || tab.url.replace(/^about:blank$/, '') || 'New tab' }}</button>
+        <button type="button" class="tab-name truncate" :aria-current="tab.id === state.activeTab ? 'page' : undefined" :title="tab.id === state.activeTab ? `You and Dial share this tab · ${tab.url || 'New tab'}` : tab.url || 'New tab'" :disabled="busy" @click="changeTab('select', tab.id)">{{ tab.title || tab.url.replace(/^about:blank$/, '') || 'New tab' }}</button>
         <button type="button" class="icon-btn tab-close" :aria-label="`Close ${tab.title || tab.url || 'tab'}`" title="Close tab" :disabled="busy" @click="changeTab('close', tab.id)"><Icon name="cross" :size="12" /></button>
       </div>
       <button class="icon-btn" type="button" title="New tab" aria-label="New browser tab" :disabled="busy" @click="changeTab('new')"><Icon name="plus" :size="14" /></button>
@@ -503,7 +524,7 @@ onBeforeUnmount(() => {
     </form>
     <div v-if="workspace.agentActivity" class="agent" role="status">
       <Icon name="sparkle" :size="12" />
-      <span :title="workspace.agentActivity">Dial: {{ workspace.agentActivity }}</span>
+      <span :title="workspace.agentActivity">Dial uses the active tab · {{ workspace.agentActivity }}</span>
     </div>
     <div v-if="state.title && !blank" class="page-title truncate" :title="state.title">{{ state.title }}</div>
 
@@ -521,8 +542,15 @@ onBeforeUnmount(() => {
             <span>Open a local HTML file…</span>
           </button>
           <div v-if="workspace.previews.length" class="previews">
-            <span class="section-label">Started in this session</span>
+            <span class="section-label">Started in this chat</span>
             <button v-for="url in workspace.previews" :key="url" class="preview" @click="open(url)">
+              <span class="dot" />
+              <span class="mono truncate">{{ url }}</span>
+            </button>
+          </div>
+          <div v-if="otherServers.length" class="previews">
+            <span class="section-label">Running on this computer</span>
+            <button v-for="url in otherServers" :key="url" class="preview" @click="open(url)">
               <span class="dot" />
               <span class="mono truncate">{{ url }}</span>
             </button>

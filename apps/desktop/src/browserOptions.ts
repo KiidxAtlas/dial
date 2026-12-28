@@ -157,4 +157,6 @@ export const browserOptionsApi = {
   /** Pick a local HTML file; resolves to its `http://127.0.0.1:…` address, or null when cancelled. */
   openFile: () => invoke<string | null>("browser_open_file"),
   stopLocal: () => invoke<void>("browser_stop_local"),
+  /** Web servers answering on this computer's usual development ports. */
+  localServers: () => invoke<string[]>("browser_local_servers"),
 };

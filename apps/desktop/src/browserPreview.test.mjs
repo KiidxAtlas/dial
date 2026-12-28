@@ -48,7 +48,7 @@ test('preview session actions reject replaced workers and only act on the origin
   const scope = { workspaceRoot: root, expectSession: { sessionId: 'a', engineId: state.snap.engineId } };
   const path = `${root}/chat.md`;
   const commands = { send_prompt: { text: 'Hello', images: [], inlineImages: [] }, steer: { text: 'A note' }, undo_turn: {}, export_session: { path }, retry_turn: {}, compact_session: { method: 'handoff' } };
-  assert.equal(await invoke('plugin:dialog|save', { options: { title: 'Export session as Markdown', defaultPath: path } }), path);
+  assert.equal(await invoke('plugin:dialog|save', { options: { title: 'Export chat as Markdown', defaultPath: path } }), path);
   assert.equal(state.snap.canSend, true);
   await assert.rejects(invoke('steer', { ...scope, ...commands.steer }), /not running/i);
   assert.deepEqual(await invoke('send_prompt', { ...scope, ...commands.send_prompt }), { displayed: null, identityId: null });

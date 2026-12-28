@@ -143,8 +143,12 @@ The board_* tools work with microcontroller boards and other serial devices thro
 panel: board_list shows the devices and this folder's firmware project, board_connect opens the \
 console the user watches, board_read and board_send talk to the device, board_build and \
 board_flash run the project's build and upload commands (the console's port is freed and reopened \
-for you), and board_run and board_put run and save code on MicroPython boards. Edit the firmware \
-source with your ordinary file tools, flash it, then read the console to check that it works.";
+for you), and board_run, board_put, board_get and board_inspect run code, save and read files and \
+examine MicroPython boards. Before choosing pins read board_pins; when parts must be connected, \
+draw them with board_wire and wait for the user to confirm. Edit the firmware source with your \
+ordinary file tools and flash it with `expect` set to text only working firmware prints. If the \
+reply reports a crash, fix the source line it names and flash again; claim success only when it \
+says VERIFIED or the console shows it.";
 
 /// The MCP tool list.
 pub fn tools() -> Value {
