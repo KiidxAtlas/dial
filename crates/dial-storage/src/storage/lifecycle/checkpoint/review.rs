@@ -179,6 +179,54 @@ impl Checkpoints {
         })
     }
 
+    /// What [`Checkpoints::rollback`] would do to files now. Writes nothing.
+    pub fn preview_rollback(&self, turns: usize) -> Result<RollbackPreview> {
+        ensure!(turns > 0, "rollback needs at least one turn");
+        let inner = self.lock();
+        let manifests = self.newest_manifests(turns, |t| self.manifest_in(&inner, t))?;
+        Ok(self.preview_manifests(&manifests))
+    }
+
+    /// What [`Checkpoints::rollback_conversation`] would do to files now, or the reason it would
+    /// refuse. Writes nothing.
+    pub fn preview_conversation_rollback(
+        &self,
+        session: &str,
+        turns: &[u64],
+    ) -> Result<RollbackPreview> {
+        let inner = self.lock();
+        let manifests = self.linked_manifests(session, turns, |t| self.manifest_in(&inner, t))?;
+        Ok(self.preview_manifests(&manifests))
+    }
+
+    /// `manifests` are newest first: the newest one holds a file's latest recorded state, and the
+    /// oldest one decides what is left on disk.
+    fn preview_manifests(&self, manifests: &[Manifest]) -> RollbackPreview {
+        let mut existed = std::collections::BTreeMap::new();
+        let mut unrestorable = std::collections::BTreeSet::new();
+        let mut edited_since = std::collections::BTreeSet::new();
+        for manifest in manifests.iter().filter(|m| !m.restored) {
+            unrestorable.extend(manifest.skipped.iter().cloned());
+            for entry in &manifest.entries {
+                let path = entry.display();
+                if existed.insert(path.clone(), entry.existed).is_none()
+                    && let Some((sealed, _)) = manifest.post_edits.get(&path)
+                    && self.disk_hash(entry).ok().as_ref() != Some(sealed)
+                {
+                    edited_since.insert(path);
+                }
+            }
+        }
+        let (restored, removed): (Vec<_>, Vec<_>) =
+            existed.into_iter().partition(|(_, existed)| *existed);
+        RollbackPreview {
+            restored: restored.into_iter().map(|(path, _)| path).collect(),
+            removed: removed.into_iter().map(|(path, _)| path).collect(),
+            unrestorable: unrestorable.into_iter().collect(),
+            edited_since: edited_since.into_iter().collect(),
+        }
+    }
+
     /// Split a writer's files into those without recorded overlap and those held for individual
     /// review. Held: other writers, later checkpointed changes, or private paths.
     pub fn group_plan(&self, turn: u64, owner: &str) -> Result<GroupPlan> {

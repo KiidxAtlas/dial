@@ -120,7 +120,7 @@ fn ignored_dependency_and_secret_paths_are_not_covered() {
     fx.write(".env", "TOKEN=other");
     fx.write("target/out.o", "object");
     assert!(cp.record_shell_changes().unwrap().is_empty());
-    let saved: Vec<_> = fs::read_dir(cp.dir.join(STORE))
+    let saved: Vec<_> = fs::read_dir(cp.dir.join(SHELL_SNAPSHOT_DIR))
         .unwrap()
         .map(|entry| fs::read(entry.unwrap().path()).unwrap())
         .collect();
@@ -141,7 +141,7 @@ fn pre_image_is_per_turn_and_absent_without_one() {
     fx.write("a.txt", "two");
     // The first turn ends without a comparison; the next turn must not inherit its pre-image.
     let second = cp.begin_turn("second").unwrap();
-    assert!(!cp.dir.join(STORE).exists());
+    assert!(!cp.dir.join(SHELL_SNAPSHOT_DIR).exists());
     assert!(cp.record_shell_changes().unwrap().is_empty());
     covered(&cp);
     fx.write("a.txt", "three");
@@ -163,7 +163,10 @@ fn oversized_file_is_listed_as_skipped_not_restored() {
     let cp = fx.open();
     let turn = cp.begin_turn("shell").unwrap();
     covered(&cp);
-    assert!(!cp.dir.join(STORE).join("0").exists(), "not copied");
+    assert!(
+        !cp.dir.join(SHELL_SNAPSHOT_DIR).join("0").exists(),
+        "not copied"
+    );
     fs::write(&big, "truncated").unwrap();
     assert_eq!(cp.record_shell_changes().unwrap(), ["big.bin"]);
     assert_eq!(cp.changed_files(turn), ["big.bin"]);

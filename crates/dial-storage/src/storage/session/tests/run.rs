@@ -80,6 +80,45 @@ fn live_title_lease_expires_when_the_header_is_rewritten() {
     );
 }
 
+/// A duplicated descriptor shares the lock exactly as a child does between fork and exec. Closing
+/// the session must release the lock even while that copy is still open.
+#[test]
+fn closing_a_session_frees_its_journal_despite_an_inherited_descriptor() {
+    let e = env();
+    let session = new_session(&e);
+    let path = session.path().unwrap().to_owned();
+    let created = session.file.as_ref().unwrap().try_clone().unwrap();
+    assert!(Session::open_elsewhere(&path), "a live writer is reported");
+    drop(session);
+    assert!(!Session::open_elsewhere(&path), "after creating");
+
+    let session = Session::open(&path).unwrap();
+    let reopened = session.file.as_ref().unwrap().try_clone().unwrap();
+    drop(session);
+    assert!(!Session::open_elsewhere(&path), "after reopening");
+    drop((created, reopened));
+}
+
+/// A child forked while the writer was open shares its lock until it execs, so a journal that was
+/// just closed can look busy for a moment. A rename must outlast that.
+#[test]
+fn exact_saved_title_claim_outlasts_a_briefly_shared_lock() {
+    let e = env();
+    let session = new_session(&e);
+    let path = session.path().unwrap().to_owned();
+    let id = session.id().to_owned();
+    drop(session);
+    let held = fs::File::open(&path).unwrap();
+    platform_fs::try_lock_journal(&held, true).unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(60));
+        drop(held);
+    });
+    let claimed = Session::open_exact_for_rename(&e.layout, &path, &id);
+    release.join().unwrap();
+    claimed.unwrap();
+}
+
 #[test]
 fn exact_saved_title_claim_refuses_busy_or_changed_identity_before_repair() {
     let e = env();

@@ -47,6 +47,23 @@ pub fn latest_conversation(sessions: &[SessionInfo]) -> Option<&SessionInfo> {
         .max_by(|a, b| a.updated.cmp(&b.updated).then_with(|| a.id.cmp(&b.id)))
 }
 
+/// Whether a message is only a greeting ("hello", "Hey there!"), which names nothing.
+pub(in crate::storage::session) fn is_greeting(text: &str) -> bool {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .take(4)
+        .map(str::to_lowercase)
+        .collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    matches!(
+        words.as_slice(),
+        [] | ["hi" | "hello" | "hey" | "yo" | "hiya" | "howdy" | "sup" | "test" | "testing"]
+            | ["hi" | "hello" | "hey", "there" | "dial" | "again"]
+            | ["good", "morning" | "afternoon" | "evening"]
+    )
+}
+
 /// Session id from `<ts>_<id>.jsonl`.
 fn path_session_id(path: &Path) -> &str {
     path.file_stem()
@@ -219,7 +236,7 @@ impl Session {
             return false;
         };
         matches!(
-            platform_fs::try_lock_journal(&file, false),
+            JournalLock::try_acquire(file, false),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock
         )
     }
@@ -493,6 +510,21 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// The message an unnamed session is called after: the first request that says something
+    /// beyond a greeting, or the first message when none does.
+    fn naming_message(&self) -> String {
+        self.entries
+            .iter()
+            .filter_map(|e| match &e.kind {
+                Kind::Message(m) if role_of(m) == "user" && !is_companion_notice(m) => {
+                    Some(content_text(m))
+                }
+                _ => None,
+            })
+            .find(|text| !is_greeting(text))
+            .unwrap_or_else(|| self.first_message())
+    }
+
     pub fn title(&self) -> String {
         if let Some(title) = self.detached_title() {
             return title;
@@ -501,13 +533,18 @@ impl Session {
             .iter()
             .rev()
             .find_map(|e| match &e.kind {
-                Kind::Title(title) => Some(title.clone()),
+                // Older versions saved an opening greeting as the title.
+                Kind::Title(title)
+                    if !(is_greeting(title) && title.trim() == self.first_message().trim()) =>
+                {
+                    Some(title.clone())
+                }
                 _ => None,
             })
             .unwrap_or_else(|| {
                 truncate_chars(
                     &self
-                        .first_message()
+                        .naming_message()
                         .split_whitespace()
                         .collect::<Vec<_>>()
                         .join(" "),

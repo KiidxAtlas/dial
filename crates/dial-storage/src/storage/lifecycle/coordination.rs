@@ -69,6 +69,23 @@ struct Record {
     inbox: Vec<Letter>,
 }
 
+/// Whether a Dial session is registered as running in the project folder `path`, which shares
+/// `layout`'s user directory. Sessions with peers turned off do not register, so `false` is not
+/// proof that the folder is unused.
+pub fn in_use(layout: &Layout, path: &Path) -> Result<bool> {
+    if !path.is_dir() {
+        return Ok(false);
+    }
+    let dir = Layout::with_user_dir(path, layout.user_dir.clone())?
+        .state_dir
+        .join("coordination");
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    let _transaction = transaction(&dir)?;
+    Ok(collect(&dir)?.1 > 0)
+}
+
 /// One live process instance, independent of its journal session id. Dropping it removes
 /// its presence and inbox; process death releases liveness even if cleanup cannot run.
 pub struct Participant {

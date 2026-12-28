@@ -4,6 +4,9 @@ use super::*;
 
 /// How long a reopen waits for a writer lock that looks busy.
 const WRITER_CLAIM_WAIT: Duration = Duration::from_secs(2);
+/// A rename reports a live writer promptly, but must still outlast the moment a forked child keeps
+/// a closed writer's lock (see [`claim_writer`]).
+const RENAME_CLAIM_WAIT: Duration = Duration::from_millis(250);
 
 /// Claims the exclusive writer lock. A child forked by any thread (tool processes start with
 /// fork+exec) shares the descriptor, and so the `flock`, until it execs; a writer that has just
@@ -141,7 +144,7 @@ pub(super) fn normalize_title(title: &str) -> Result<String> {
 #[derive(Clone)]
 pub struct LiveTitle {
     session_id: String,
-    file: std::sync::Weak<File>,
+    file: std::sync::Weak<JournalLock>,
     path: PathBuf,
     writer: Arc<Mutex<JournalWriter>>,
 }
@@ -193,7 +196,7 @@ impl LiveTitle {
         })
     }
 
-    fn current_file(&self, writer: &JournalWriter) -> Result<Arc<File>> {
+    fn current_file(&self, writer: &JournalWriter) -> Result<Arc<JournalLock>> {
         ensure!(
             !writer.title_source_moved,
             "session writer lease is stale after relocation"
@@ -687,10 +690,9 @@ impl Session {
             path.parent().context("session path has no parent")?,
         )?;
         let deadline = Instant::now()
-            + if matches!(mode, ClaimMode::Rename) {
-                Duration::ZERO
-            } else {
-                WRITER_CLAIM_WAIT
+            + match mode {
+                ClaimMode::Run => WRITER_CLAIM_WAIT,
+                ClaimMode::Rename => RENAME_CLAIM_WAIT,
             };
         let file = loop {
             let file = platform_fs::open_nofollow_nonblocking(
@@ -706,7 +708,7 @@ impl Session {
                 "session writer requires an owner-owned regular file without hard links"
             );
             match claim_writer(&file, path, deadline) {
-                Ok(true) => break file,
+                Ok(true) => break Arc::new(JournalLock::held(file)),
                 Ok(false) if Instant::now() < deadline => continue,
                 Ok(false) => {
                     return Ok(Claimed::Contended(io::Error::new(
@@ -727,18 +729,18 @@ impl Session {
     /// Loads the journal behind `file`, a handle that already holds the writer lock of `path`, and
     /// makes the session its owner. The lock is never released on the way, so no other writer can
     /// claim the journal between the claim and the load.
-    pub(super) fn adopt_claimed(path: &Path, file: File) -> Result<Session> {
+    pub(super) fn adopt_claimed(path: &Path, file: Arc<JournalLock>) -> Result<Session> {
         Self::adopt_claimed_with(path, file, ClaimMode::Run, |_, _| Ok(()))
     }
 
     fn adopt_claimed_with(
         path: &Path,
-        file: File,
+        file: Arc<JournalLock>,
         mode: ClaimMode,
         validate: impl FnOnce(&Session, &File) -> Result<()>,
     ) -> Result<Session> {
         // A handle that just wrote the journal sits at its end; the clone shares that position.
-        (&file).seek(SeekFrom::Start(0))?;
+        (&**file).seek(SeekFrom::Start(0))?;
         // Parse the claimed inode, not a second path lookup that could have been replaced.
         let mut s =
             Self::load_snapshot(path, file.try_clone()?, !matches!(mode, ClaimMode::Rename))?;
@@ -758,7 +760,7 @@ impl Session {
             writer.pending_newline = false;
         }
         drop(writer);
-        s.file = Some(Arc::new(file));
+        s.file = Some(file);
         if matches!(mode, ClaimMode::Rename) {
             return Ok(s);
         }

@@ -6,6 +6,7 @@ use super::improve;
 use crate::agent::Runtime;
 use crate::config::paths::Layout;
 use crate::config::types::Config;
+use crate::platform::lock::HeldLock;
 use crate::platform::procinfo::ProcId;
 use crate::storage::store::Store;
 use anyhow::{Context, Result, ensure};
@@ -95,11 +96,7 @@ fn busy(path: &Path) -> Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.into()),
     };
-    match file.try_lock().map_err(std::io::Error::from) {
-        Ok(()) => Ok(false),
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(true),
-        Err(error) => Err(error.into()),
-    }
+    Ok(HeldLock::try_acquire(file)?.is_none())
 }
 
 /// A read-only snapshot for one model. A persisted running flag is not a live job.
@@ -410,13 +407,14 @@ fn spawn_job(
         return Ok(Spawn::Refused(Refusal::NotDue));
     }
     let control = lock_file(&config.state_dir.join("control.lock"))?;
-    if control.try_lock().map_err(std::io::Error::from).is_err() {
+    let Some(_control) = HeldLock::try_acquire(control)? else {
         return Ok(Spawn::Refused(Refusal::Running));
-    }
+    };
     let launch = lock_file(&config.state_dir.join("launch.lock"))?;
-    if launch.try_lock().map_err(std::io::Error::from).is_err()
-        || (!force && !improve::due(store, "last_background_spawn", 30)?)
-    {
+    let Some(_launch) = HeldLock::try_acquire(launch)? else {
+        return Ok(Spawn::Refused(Refusal::Launching));
+    };
+    if !force && !improve::due(store, "last_background_spawn", 30)? {
         return Ok(Spawn::Refused(Refusal::Launching));
     }
     let request_path = config.state_dir.join("background-request.json");

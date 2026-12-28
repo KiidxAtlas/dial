@@ -1994,11 +1994,10 @@ fn record_monitor(store: &Store, version: i64, parent: i64, status: Value) -> Re
 /// cycle holds the control lock (that cycle runs the monitor itself) or self-improvement is paused.
 pub fn monitor_now(store: &Store, config: &Config) -> Result<Option<String>> {
     let control = super::auto::lock_file(&config.state_dir.join("control.lock"))?;
-    if std::fs::File::try_lock(&control)
-        .map_err(std::io::Error::from)
-        .is_err()
-        || !super::auto::enabled(config, store)?
-    {
+    let Some(_control) = crate::platform::lock::HeldLock::try_acquire(control)? else {
+        return Ok(None);
+    };
+    if !super::auto::enabled(config, store)? {
         return Ok(None);
     }
     monitor(store, config)

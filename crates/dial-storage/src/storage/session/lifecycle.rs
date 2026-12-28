@@ -165,7 +165,7 @@ impl Session {
             started,
             parent_id: forked_from.map(str::to_owned),
             path: Some(path),
-            file: Some(Arc::new(file)),
+            file: Some(Arc::new(JournalLock::held(file))),
             journal_writer: Arc::default(),
             entries: Vec::new(),
             by_id: HashMap::new(),
@@ -224,9 +224,9 @@ impl Session {
         Self::open(path)
     }
 
-    /// Claim the exact saved journal for a title append, without waiting on another writer or
-    /// initializing runtime state. The locked snapshot's identity and transfer ledger are checked
-    /// before any append-side repair is permitted.
+    /// Claim the exact saved journal for a title append, waiting only briefly on another writer and
+    /// without initializing runtime state. The locked snapshot's identity and transfer ledger are
+    /// checked before any append-side repair is permitted.
     pub fn open_exact_for_rename(
         layout: &Layout,
         path: &Path,

@@ -63,6 +63,20 @@ pub struct RollbackReport {
     pub unrestorable: Vec<String>,
 }
 
+/// What a rollback would do to files, computed without writing anything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RollbackPreview {
+    /// Files whose earlier content would be written back.
+    pub restored: Vec<String>,
+    /// Files the undone turns created, which would be deleted.
+    pub removed: Vec<String>,
+    /// Files too large to checkpoint, which would keep their current content.
+    pub unrestorable: Vec<String>,
+    /// Files above that no longer hold what the turn left, so the rollback would discard later
+    /// edits. Only files with a recorded final state can be listed; absence is not proof.
+    pub edited_since: Vec<String>,
+}
+
 /// One file a turn changed: its content before the turn's first write and its content now.
 /// `None` means the file did not exist at that point.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,7 +170,8 @@ mod shell_snapshot;
 pub use review::{GroupPlan, ReviewFile, TurnReview, UNATTRIBUTED};
 pub use revisions::RevertPlan;
 pub use shell_snapshot::{
-    SHELL_SNAPSHOT_MAX_BYTES, SHELL_SNAPSHOT_MAX_FILES, SHELL_WRITER, ShellCoverage,
+    SHELL_SNAPSHOT_DIR, SHELL_SNAPSHOT_MAX_BYTES, SHELL_SNAPSHOT_MAX_FILES, SHELL_WRITER,
+    ShellCoverage,
 };
 
 pub struct Checkpoints {
@@ -870,12 +885,22 @@ impl Checkpoints {
         let mut inner = self.lock();
         let mut report = RollbackReport::default();
         self.drain_into(&mut report);
+        let manifests = self.newest_manifests(turns, |t| read_manifest(&self.dir, t))?;
+        self.restore_manifests(&mut inner, &manifests, report, RestoreMode::Consume)
+    }
+
+    /// The checkpoints a files-only rollback consumes, newest first.
+    fn newest_manifests(
+        &self,
+        turns: usize,
+        read: impl Fn(u64) -> Result<Manifest>,
+    ) -> Result<Vec<Manifest>> {
         let mut manifests: Vec<Manifest> = Vec::new();
         for t in disk_turns(&self.dir)?.into_iter().rev() {
             if manifests.len() == turns {
                 break;
             }
-            match read_manifest(&self.dir, t) {
+            match read(t) {
                 Ok(m) if !m.restored && (!m.entries.is_empty() || !m.skipped.is_empty()) => {
                     manifests.push(m)
                 }
@@ -891,7 +916,7 @@ impl Checkpoints {
             !manifests.is_empty(),
             "nothing to roll back: no checkpointed turns"
         );
-        self.restore_manifests(&mut inner, &manifests, report, RestoreMode::Consume)
+        Ok(manifests)
     }
 
     /// Restore exactly the checkpoint turns linked to a selected conversation range.
@@ -900,13 +925,24 @@ impl Checkpoints {
         let mut report = RollbackReport::default();
         self.drain_into(&mut report);
         let mut inner = self.lock();
+        let manifests = self.linked_manifests(session, turns, |t| read_manifest(&self.dir, t))?;
+        self.restore_manifests(&mut inner, &manifests, report, RestoreMode::Conversation)
+    }
+
+    /// The checkpoints a conversation rollback restores, newest first, or why it must not start.
+    fn linked_manifests(
+        &self,
+        session: &str,
+        turns: &[u64],
+        read: impl Fn(u64) -> Result<Manifest>,
+    ) -> Result<Vec<Manifest>> {
         ensure!(
             turns.windows(2).all(|pair| pair[0] < pair[1]),
             "checkpoint links must be chronological"
         );
         let mut manifests = Vec::new();
         for &turn in turns.iter().rev() {
-            let manifest = read_manifest(&self.dir, turn).with_context(|| {
+            let manifest = read(turn).with_context(|| {
                 format!("turn {turn}: linked checkpoint unavailable; conversation kept")
             })?;
             ensure!(
@@ -920,7 +956,7 @@ impl Checkpoints {
                 .into_iter()
                 .filter(|turn| turn >= oldest)
             {
-                let manifest = read_manifest(&self.dir, turn)?;
+                let manifest = read(turn)?;
                 ensure!(
                     turns.contains(&turn)
                         || manifest.restored
@@ -929,7 +965,7 @@ impl Checkpoints {
                 );
             }
         }
-        self.restore_manifests(&mut inner, &manifests, report, RestoreMode::Conversation)
+        Ok(manifests)
     }
 
     /// Remove completed restoration markers only after the conversation rewind commits.

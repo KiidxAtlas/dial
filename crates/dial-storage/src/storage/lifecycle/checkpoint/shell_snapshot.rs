@@ -28,7 +28,8 @@ pub const SHELL_WRITER: &str = "shell";
 pub const SHELL_SNAPSHOT_MAX_FILES: usize = 20_000;
 /// A project whose copied source files exceed this is not snapshotted.
 pub const SHELL_SNAPSHOT_MAX_BYTES: u64 = 512 * 1024 * 1024;
-const STORE: &str = "shell-snapshot";
+/// Directory, inside a session's checkpoints, holding the copies. Each turn replaces it.
+pub const SHELL_SNAPSHOT_DIR: &str = "shell-snapshot";
 
 /// Whether this turn's shell commands are compared against a pre-image.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,7 +286,7 @@ impl Checkpoints {
         };
         let since = std::mem::replace(&mut shell.compared, SystemTime::now());
         let known = known_paths(&manifest);
-        let store = self.dir.join(STORE);
+        let store = self.dir.join(SHELL_SNAPSHOT_DIR);
         // Each difference with its earlier content, `None` when that was too large to copy.
         let mut changed = Vec::new();
         for (rel, saved) in files {
@@ -383,7 +384,7 @@ impl Checkpoints {
         };
         let Ok(files) = &mut shell.files else { return };
         let known = known_paths(manifest);
-        let store = self.dir.join(STORE);
+        let store = self.dir.join(SHELL_SNAPSHOT_DIR);
         let listed: BTreeSet<&String> = sources.iter().map(|(rel, _)| rel).collect();
         // A file the walk no longer lists may only have become ignored.
         files.retain(|rel, _| {
@@ -433,11 +434,11 @@ impl Checkpoints {
 
     /// Best effort: a leftover store is replaced by the next snapshot and never read otherwise.
     pub(super) fn remove_shell_store(&self) {
-        let _ = fs::remove_dir_all(self.dir.join(STORE));
+        let _ = fs::remove_dir_all(self.dir.join(SHELL_SNAPSHOT_DIR));
     }
 
     fn copy_sources(&self) -> Result<BTreeMap<String, Saved>> {
-        let store = self.dir.join(STORE);
+        let store = self.dir.join(SHELL_SNAPSHOT_DIR);
         match fs::remove_dir_all(&store) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
