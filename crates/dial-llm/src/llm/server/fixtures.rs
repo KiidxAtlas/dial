@@ -72,6 +72,11 @@ class FixtureServer(http.server.ThreadingHTTPServer):
         socketserver.TCPServer.server_bind(self)
         self.server_name = "localhost"
         self.server_port = self.server_address[1]
+        # Hold the port during simulated model loading, before listen(). Sleeping
+        # before bind lets a concurrent test claim the same ephemeral port.
+        if os.path.basename(mode) == "slow-startup":
+            import time
+            time.sleep(1.3)
 server = FixtureServer((opts["--host"], int(opts["--port"])), Handler)
 if mode != "bad-model":
     open(marker, "w").write(json.dumps({"pid": os.getpid(), "child": helper.pid, "argv": sys.argv[1:], "engine": os.environ.get("DIAL_MODEL_ENGINE"), "apc": os.environ.get("APC_ENABLED"), "apc_config": {key: os.environ.get(key) for key in ("APC_DISK_ENABLED", "APC_NUM_BLOCKS", "APC_MEMORY_MAX_GB", "APC_MEMORY_RESERVE_GB", "APC_CHECKPOINT_ENTRIES")}}))

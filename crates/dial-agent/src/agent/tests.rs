@@ -693,19 +693,11 @@ fn local_startup_is_visible_and_does_not_trigger_the_reasoning_gate() {
     }
     let dir = tempfile::tempdir().unwrap();
     let python = llm::server::fixtures::fake_python(dir.path());
-    let script = std::fs::read_to_string(&python).unwrap();
-    let (shebang, rest) = script.split_once('\n').unwrap();
-    std::fs::write(
-        &python,
-        format!("{shebang}\nimport time; time.sleep(1.3)\n{rest}"),
-    )
-    .unwrap();
-    crate::platform::fs::set_mode(&python, 0o755).unwrap();
     let mut backend = Backend::new(
         ProviderKind::Local {
             model_dir: dir
                 .path()
-                .join("model-info.json")
+                .join("slow-startup")
                 .to_string_lossy()
                 .into_owned(),
         },
