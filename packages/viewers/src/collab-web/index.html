@@ -1,16 +1,134 @@
 <!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dial collaboration viewer</title>
-<!-- Inline copy of assets/viewer-chrome.css. Regenerate with node assets/sync-viewer-chrome.cjs. -->
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Live session · Dial</title>
+<!-- The style and viewer-render blocks are copies. Edit viewer-chrome.css or viewer-render.js, then run sync-viewer-chrome.cjs. -->
 <style id="viewer-chrome">
-body { font: 15px system-ui; max-width: 900px; margin: 2rem auto; padding: 0 1rem; background: #101318; color: #e5e7eb; }
-header { position: sticky; top: 0; background: inherit; padding-bottom: 1rem; border-bottom: 1px solid #394150; }
-h1 { margin: 0 0 .5rem; }
-[role="status"] { color: #9ca3af; }
-[role="status"].error { color: #fca5a5; }
-article, pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #1b2029; padding: 1rem; margin: .5rem 0; border-radius: 6px; }
-article { border-left: 3px solid #5376b8; }
+:root {
+  color-scheme: light dark;
+  --bg: #f6f6f4; --surface: #fcfcfb; --sunken: #efefec; --border: rgb(22 22 22 / 12%);
+  --text: #161616; --muted: #4a4a4a; --faint: #5a5a5a; --accent: #7b5400; --success: #226740; --danger: #a3352c;
+  --mono: "SF Mono", ui-monospace, Menlo, "Cascadia Code", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141618; --surface: #1b1e21; --sunken: #101214; --border: rgb(255 255 255 / 11%);
+    --text: #ececec; --muted: #bdbdbd; --faint: #a3a3a3; --accent: #e3b341; --success: #6cbf86; --danger: #ea8a7e;
+  }
+}
+* { box-sizing: border-box; }
+body { font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif; max-width: 820px; margin: 0 auto; padding: 0 20px 64px; background: var(--bg); color: var(--text); }
+header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-bottom: 24px; padding: 16px 0 12px; background: var(--bg); border-bottom: 1px solid var(--border); }
+h1 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+body > h1 { margin-top: 32px; font-size: 22px; }
+.mark { flex: none; width: 24px; height: 24px; }
+[role="status"] { flex-basis: 100%; color: var(--muted); font-size: 13px; }
+[role="status"].error { color: var(--danger); }
+.raw-toggle { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); font-size: 13px; }
+input { accent-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+article { margin: 0 0 20px; overflow-wrap: anywhere; }
+article.user { margin-left: auto; width: fit-content; max-width: 85%; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
+article.notice { color: var(--muted); font-size: 13px; }
+article.failed { color: var(--danger); }
+article.internal { display: none; }
+body.show-internal article.internal { display: block; }
+.who { margin: 0 0 4px; color: var(--faint); font-size: 12px; font-weight: 600; }
+.text { white-space: pre-wrap; }
+.text + .text, .text + pre, pre + .text { margin-top: 10px; }
+code, pre { font-family: var(--mono); font-size: 12.5px; }
+.text code { padding: 1px 5px; background: var(--sunken); border-radius: 5px; }
+pre { margin: 0; padding: 12px 14px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--sunken); border: 1px solid var(--border); border-radius: 10px; }
+details { margin-top: 6px; color: var(--muted); font-size: 13px; }
+summary { width: fit-content; max-width: 100%; padding: 2px 0; cursor: pointer; }
+summary:hover { color: var(--text); }
+details > pre, details > .text { max-height: 420px; margin-top: 6px; overflow: auto; }
+.empty { padding: 48px 0; color: var(--muted); text-align: center; }
+@media print { header { position: static; } details > pre, details > .text { max-height: none; } }
 </style>
-<header><h1>Dial session</h1><div id="status" role="status">Connecting…</div></header><main id="transcript"></main>
+<header><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="3" width="29" height="29" fill="#16140f"/><rect x="1" y="1" width="27" height="27" fill="#f5b14c" stroke="#16140f" stroke-width="2"/><circle cx="14.5" cy="14.5" r="7.6" fill="#fbf8f1" stroke="#16140f" stroke-width="2.4"/><line x1="14.5" y1="14.5" x2="18.6" y2="10.4" stroke="#16140f" stroke-width="2.6" stroke-linecap="square"/></svg><h1>Live session</h1><label class="raw-toggle"><input id="raw" type="checkbox"> Show raw records</label><div id="status" role="status">Connecting…</div></header><main id="transcript"></main>
+<script id="viewer-render">
+// Turns one session record into an element. Page content is only ever set as text, never as HTML.
+// Records that are not part of the conversation are marked `internal`: "Show raw records" reveals them.
+const toolNames = new Map();
+function node(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+function folded(label, body) {
+  const el = node('details');
+  el.append(node('summary', '', label), body);
+  return el;
+}
+/** Plain text with fenced code blocks and `inline code`; other Markdown stays as written. */
+function richText(text) {
+  const out = [];
+  const parts = text.split(/^```[^\n]*\n([\s\S]*?)(?:^```[ \t]*$|(?![\s\S]))/m);
+  parts.forEach((part, i) => {
+    if (i % 2) { out.push(node('pre', '', part.replace(/\n$/, ''))); return; }
+    const trimmed = part.replace(/^\n+|\s+$/g, '');
+    if (!trimmed) return;
+    const block = node('div', 'text');
+    trimmed.split(/`([^`\n]+)`/).forEach((piece, at) => { if (piece) block.append(at % 2 ? node('code', '', piece) : piece); });
+    out.push(block);
+  });
+  return out;
+}
+function contentText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.map(part => typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text
+    : /image/.test(part?.type ?? '') ? '[Image]' : /audio/.test(part?.type ?? '') ? '[Audio]' : '').filter(Boolean).join('\n\n');
+}
+function prettyArguments(value) {
+  if (typeof value !== 'string') return JSON.stringify(value ?? {}, null, 2);
+  try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; }
+}
+function renderNotice(kind, message) {
+  return node('article', kind === 'Error' ? 'notice failed' : 'notice', `${kind}: ${message}`);
+}
+function renderEntry(entry) {
+  const message = entry?.message && typeof entry.message === 'object' ? entry.message : entry;
+  const raw = () => {
+    const el = node('article', 'internal');
+    el.append(folded(`Record: ${entry?.type || message?.role || 'unknown'}`, node('pre', '', JSON.stringify(entry, null, 2))));
+    return el;
+  };
+  if (entry?.type === 'placeholder') return renderNotice('Notice', entry.note || 'entry not available');
+  if (entry?.type === 'compaction' && typeof entry.summary === 'string') {
+    const el = node('article', 'notice');
+    const body = node('div'); body.append(...richText(entry.summary));
+    el.append(folded('Earlier messages were summarized', body));
+    return el;
+  }
+  if (!message || typeof message !== 'object' || message.patch || message.dial_companion_notice === true) return raw();
+  const text = contentText(message.content);
+  if (message.role === 'user') {
+    if (!text.trim()) return raw();
+    const el = node('article', 'user'); el.append(...richText(text)); return el;
+  }
+  if (message.role === 'assistant') {
+    const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    if (!text.trim() && !calls.length) return raw();
+    const el = node('article', 'assistant');
+    if (text.trim()) el.append(node('p', 'who', 'Dial'), ...richText(text));
+    for (const call of calls) {
+      const name = call?.function?.name || call?.name || 'tool';
+      if (call?.id) toolNames.set(call.id, name);
+      el.append(folded(`Used ${name}`, node('pre', '', prettyArguments(call?.function?.arguments ?? call?.arguments))));
+    }
+    return el;
+  }
+  if (message.role === 'tool') {
+    const el = node('article', 'tool');
+    const name = message.name || toolNames.get(message.tool_call_id);
+    el.append(folded(name ? `Result from ${name}` : 'Tool result', node('pre', '', text || 'No output')));
+    return el;
+  }
+  return raw();
+}
+document.querySelector('#raw')?.addEventListener('change', event => document.body.classList.toggle('show-internal', event.target.checked));
+</script>
 <script type="module">
 const status=document.querySelector('#status'), transcript=document.querySelector('#transcript');
 const PROTO=1004, RETRY_BASE_MS=1000, RETRY_MAX_MS=30000;
@@ -32,9 +150,9 @@ try {
   // Retain replay history across reconnects, but let a recreated host use a fresh epoch.
   const sequences=new Map();
   let attempt=0, ended=false, retryMissingRoom=false;
-  const add=(kind,text)=>{const el=document.createElement('article');el.textContent=`${kind}: ${text}`;transcript.append(el)};
-  const describe=entry=>entry?.type||entry?.role||'Entry';
-  const renderAll=entries=>{transcript.replaceChildren();for(const entry of entries)add(describe(entry),JSON.stringify(entry))};
+  const add=(kind,text)=>transcript.append(renderNotice(kind,text));
+  const addEntry=entry=>transcript.append(renderEntry(entry));
+  const renderAll=entries=>{transcript.replaceChildren();for(const entry of entries)addEntry(entry)};
   const seal=async frame=>{
     const iv=crypto.getRandomValues(new Uint8Array(12));
     const body=new TextEncoder().encode(JSON.stringify(frame));
@@ -44,6 +162,8 @@ try {
   // Mirrors the Rust replica: welcome stages a snapshot, final replaces the log, entries apply by
   // index (duplicates dropped, gaps reported), reset clears the log before the host replays it.
   const apply=(frame,replica)=>{
+    // Follow new messages only while the reader is at the end.
+    const away=document.body.scrollHeight-window.innerHeight-window.scrollY>120;
     switch(frame.t){
       case 'welcome':
         replica.staging=[];attempt=0;setStatus('Connected · end-to-end encrypted · synchronising');break;
@@ -62,7 +182,7 @@ try {
         if(frame.seq<log.length)break;
         if(frame.seq>log.length){add('Notice',`missing host entries ${log.length} to ${frame.seq}; reconnect to resync`);break;}
         log.push(frame.entry);
-        if(log===replica.entries)add(describe(frame.entry),JSON.stringify(frame.entry));
+        if(log===replica.entries)addEntry(frame.entry);
         break;}
       case 'reset':
         replica.entries=[];replica.staging=null;replica.live=true;transcript.replaceChildren();break;
@@ -71,7 +191,7 @@ try {
       case 'bye':ended=true;setStatus(`Host ended this session${frame.reason?': '+frame.reason:''}`);break;
       default:break;
     }
-    window.scrollTo(0,document.body.scrollHeight);
+    if(!away)window.scrollTo(0,document.body.scrollHeight);
   };
   const receive=async(data,replica)=>{
     const bytes=new Uint8Array(data);if(bytes.length<96)throw Error('Short signed frame');

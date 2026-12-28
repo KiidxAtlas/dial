@@ -68,7 +68,7 @@ never offer questions.
 ## Browser viewer
 
 `dial relay` serves the viewer itself: a plain `GET /` on the relay returns the page from
-`assets/collab-web/`, and `/collab` prints `http(s)://<relay>/#<link>` when `collab.web_url` is
+`packages/viewers/src/collab-web/`, and `/collab` prints `http(s)://<relay>/#<link>` when `collab.web_url` is
 empty. The room key stays in the fragment, so the relay still sees only metadata. The page is
 served with a Content Security Policy that allows only its own inline script and styles (pinned
 by hash) and connections back to the relay, plus `no-referrer` and `no-store`. Other paths return
