@@ -2,14 +2,15 @@
 // One of Dial's messages: who answered, its reasoning, the text, what an Identity drew on, and the
 // actions under it (save, quote, copy, regenerate, read aloud).
 import { computed } from "vue";
+import CopyButton from "../CopyButton.vue";
 import type { TextMatch } from "../../chatFind";
 import { reportedAnswer } from '../../timelineEntries';
 import type { TurnMark, TurnSource } from "../../identityTurns";
 import { pendingSave, saveMenu } from "../../savedTypes";
-import { copyText, moveChatToProject, regenerateBlocker, regenerateLast } from "../../sessionActions";
+import { moveChatToProject, regenerateBlocker, regenerateLast } from "../../sessionActions";
 import { modelShortlist, regenerateWith } from "../../modelRetry";
 import { showToast } from "../../bridge";
-import { openMenu } from "../../ui";
+import { openMenu, ui } from "../../ui";
 import { formatLastInference, inferenceHint } from "../../turnProgress";
 import type { Entry, OpenSnapshot, Session } from "../../types";
 import FindText from "../FindText.vue";
@@ -116,7 +117,7 @@ const lastInferenceLabel = computed(() =>
     </span>
   </div>
   <div v-if="!entry.streaming && entry.text.trim()" class="message-footer">
-    <span v-if="voiceLabel" class="voice-state" aria-hidden="true" :class="{ active: reading || entry.voiceState === 'speaking', warning: entry.voiceState === 'unavailable' && !reading, done: !reading && entry.voiceState === 'spoken' }">
+    <span v-if="voiceLabel" class="voice-state" role="status" :class="{ active: reading || entry.voiceState === 'speaking', warning: entry.voiceState === 'unavailable' && !reading, done: !reading && entry.voiceState === 'spoken' }">
       {{ voiceLabel }}
     </span>
     <div class="actions" :class="{ reading, mid: !closing }">
@@ -130,9 +131,7 @@ const lastInferenceLabel = computed(() =>
       <button class="act" title="Quote in your reply" aria-label="Quote in your reply" @click="emit('quote', entry.text)">
         <Icon name="quote" :size="14" />
       </button>
-      <button class="act" title="Copy answer as Markdown" aria-label="Copy answer as Markdown" @click="copyText(entry.text)">
-        <Icon name="copy" :size="14" />
-      </button>
+      <CopyButton class="act" label="Copy answer as Markdown" :text="entry.text" />
       <button
         v-if="canRegenerate"
         class="act"
@@ -164,6 +163,11 @@ const lastInferenceLabel = computed(() =>
         @click="emit('read')"
       >
         <Icon :name="reading ? 'volumeOff' : 'volume'" :size="14" />
+      </button>
+      <button v-if="live && (reading || entry.voiceState === 'speaking')" class="act"
+        title="Voice settings · Speech program and speed" aria-label="Voice settings"
+        @click="ui.settingsTab = 'voice'; ui.settingsOpen = true">
+        <Icon name="gear" :size="14" />
       </button>
     </div>
     <span v-if="last && lastInferenceLabel" class="inference" :title="inferenceHint(inference)" tabindex="0" :aria-description="inferenceHint(inference)">{{ lastInferenceLabel }}</span>

@@ -77,14 +77,14 @@ test(`${name}: chat and Activity keep each call's state and evidence distinct`, 
     ['run', 'grep token notes.md', 'expectedExit', 'Expected exit', 'succeeded'],
     ['run', 'echo hello', 'commandSucceeded', null, 'succeeded'],
     ['run', 'make', 'commandFailed', 'Command failed', 'failed'],
-    ['jobs', 'stop', 'aborted', 'Aborted', 'failed'],
+    ['jobs', 'stop', 'aborted', 'Stopped', 'failed'],
     ['verify', 'unit', 'checkFailed', 'Check failed', 'failed'],
     ['verify', 'lint', 'checkPassed', 'Check passed', 'succeeded'],
     ['verify', 'integration', 'checkReused', 'Prior pass reused', 'succeeded'],
     ['verify', 'smoke', 'checkIncomplete', 'Check not verified', 'succeeded'],
     ['verifyPlan', 'project', null, null, 'succeeded'],
     ['web', 'example.test', 'timedOut', 'Timed out', 'failed'],
-    ['webSearch', 'manual', 'cancelled', 'Cancelled', 'failed'],
+    ['webSearch', 'manual', 'cancelled', 'Stopped', 'failed'],
     ['webSearch', 'reference', 'providerUnavailable', 'Provider unavailable', 'failed'],
     ['image', 'diagram', null, null, 'succeeded'],
     ['plan', 'implementation', null, null, 'succeeded'],
@@ -116,6 +116,7 @@ test(`${name}: chat and Activity keep each call's state and evidence distinct`, 
     }
     for (const [i, [activity, target, outcome, badge, state]] of cases.entries()) {
       const key = `${scope}: ${activity}/${outcome ?? state}`;
+      const word = badge ?? { succeeded: 'Done', running: 'Running' }[state];
       const row = page.locator(`${scope} [data-tool="case-${i}"]`);
       const head = row.locator('.head');
       // WebKit skips innerText layout for offscreen transcript rows.
@@ -123,9 +124,9 @@ test(`${name}: chat and Activity keep each call's state and evidence distinct`, 
       // The source label; ToolRow capitalizes its first letter only for display.
       assert.equal(await head.locator('.label').textContent(), activity, key);
       assert.equal(await head.locator('.target').innerText(), target, key);
-      assert.equal(await head.locator('.status').getAttribute('title'), badge ?? state, key);
+      assert.equal(await head.locator('.status').getAttribute('title'), word, key);
       assert.deepEqual(await head.locator('.badge').allInnerTexts(), badge ? [badge] : [], key);
-      if (!badge) assert.ok(await head.getByRole('img', { name: state }).isVisible(), key);
+      if (!badge) assert.ok(await head.getByRole('img', { name: word, exact: true }).isVisible(), key);
       await head.press('Enter');
       assert.equal(await row.locator('.facts').innerText(), `Evidence ${i}`, key);
       if (state === 'unknown') assert.match(await row.locator('.details').innerText(), /Started/, key);
@@ -239,7 +240,7 @@ test(`${name}: settling a draft distinguishes same-name shell changes and net co
   await update(false);
   await draft.waitFor({ state: 'hidden' });
   const summary = page.getByRole('region', { name: 'Turn summary' });
-  await summary.getByText('Partial counts').waitFor();
+  await summary.getByText('some files not counted').waitFor();
   assert.match(await summary.locator('.what').textContent(), /\+9−6/);
   const chips = summary.locator('.file-pill');
   assert.deepEqual(await chips.allTextContents(), ['app/index.ts+1−1', 'old/index.ts+0−5', 'new/index.ts+8−0']);
@@ -284,4 +285,36 @@ test(`${name}: the composer's model picker is a centered floating window`, async
   await trigger.click();
   await page.mouse.click(5, 5);
   await picker.waitFor({ state: 'hidden' });
+});
+
+test(`${name}: a long-running command can move to the background, and a refusal restores the control`, async t => {
+  const page = await preview(t, { viewport: { width: 480, height: 800 }, ready: 'textarea[data-prompt]' });
+  await page.evaluate(() => {
+    const state = window.__preview, ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    window.__background = [];
+    ipc.invoke = async (cmd, args) => {
+      if (cmd !== 'engine_call' || args.method !== 'background_command') return invoke(cmd, args);
+      window.__background.push(args.params);
+      if (window.__background.length === 1) throw new Error('No turn is active');
+      return { requested: true };
+    };
+    const call = (key, activity) => [{ kind: 'user', text: 'Go', images: 0 }, { kind: 'tool', key, label: activity, activity,
+      target: 'sleep 60', state: 'running', check: false, changedPaths: [], images: [], facts: [], progress: null, input: null, output: null }];
+    window.__show = (key, activity) => { state.snap = { ...state.snap, entries: call(key, activity), turnRunning: true }; };
+    window.__show('slow', 'run');
+  });
+  const button = page.getByRole('button', { name: 'Run in background' });
+  assert.equal(await button.count(), 0, 'a command that just started shows no control');
+  await button.waitFor({ timeout: 10_000 });
+  await button.press('Enter');
+  await page.waitForFunction(() => window.__background.length === 1);
+  await button.waitFor();
+  await button.press('Enter');
+  const moving = page.getByRole('button', { name: 'Moving to background…' });
+  await moving.waitFor();
+  assert.equal(await moving.isDisabled(), true);
+  await page.evaluate(() => window.__show('reading', 'read'));
+  await moving.waitFor({ state: 'detached' });
+  await page.waitForTimeout(5500);
+  assert.equal(await button.count(), 0, 'only commands can move');
 });

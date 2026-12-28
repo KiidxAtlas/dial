@@ -33,7 +33,7 @@ test(`${browserName}: active chats expose scoped receipts without enabling check
         const kind = method === 'evidence' ? params.action : method;
         if (['goal', 'turns', 'model_request', 'checkpoint_diff', 'restore_checkpoint_files'].includes(kind)) {
           window.receiptReads.push({ kind, workspaceRoot, expectSession, running: turnRunning });
-          if (kind === 'goal') return { goal: { goal: { id: 'goal', objective: 'Preserve the receipts', status: 'paused', token_budget: null, tokens_used: 100 } } };
+          if (kind === 'goal') return { goal: { goal: { id: 'goal', objective: 'Preserve the receipts', status: 'paused', token_budget: 2000, tokens_used: 1999 } } };
           if (kind === 'turns') return { session_id: sessionId, turns: turnRunning ? turns : [
             { ...turn('next', 'Just finished', [], 'interrupted'), details: ['Changed: test.ts', 'Checks: stale', 'Blocked: private task', 'Effects: unknown'] }, ...turns] };
           if (kind === 'model_request') return { session_id: sessionId, last_request: { provider: model.provider, model: model.modelId, succeeded: true } };
@@ -47,7 +47,7 @@ test(`${browserName}: active chats expose scoped receipts without enabling check
       return { workspaceRoot: workspace.root, expectSession: { sessionId, engineId: engineId + 1 } };
     });
 
-    await page.getByRole('button', { name: /Goal paused/ }).waitFor();
+    await page.getByRole('button', { name: /Goal paused: Preserve the receipts.*1\D?999 of 2\D?000 tokens/ }).waitFor();
     await picker.click();
     await page.waitForFunction(() => document.querySelector('.picker .trigger')?.title.includes('Last observed request succeeded'));
     await page.keyboard.press('Escape');

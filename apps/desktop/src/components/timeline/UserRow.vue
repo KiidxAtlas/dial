@@ -1,11 +1,14 @@
 <script setup lang="ts">
 // A prompt you sent: its text, what was attached, and the actions under it (copy, fork, edit, undo).
 import { computed, ref, watch } from "vue";
+import CopyButton from "../CopyButton.vue";
 import { engine } from "../../bridge";
 import { sessionTreeView } from "../../commandRunner";
 import type { TextMatch } from "../../chatFind";
 import { viewAttachment } from "../../imageViewer";
 import { isLongPrompt } from "../../quote";
+import { promptParts } from "../../promptMentions";
+import { showFile } from "../../workspace";
 import { attachmentChip, recordingPrompt } from "../../recordingPrompt";
 import { copyText, editFromHere, editLastPrompt, promptOccurrence, sentImagesFor } from "../../sessionActions";
 import type { Entry, OpenSnapshot } from "../../types";
@@ -34,7 +37,9 @@ const props = defineProps<{
   live: boolean;
 }>();
 
-/** Only presentation and Copy prompt use the caption. Find and fork need the original text. */
+const emit = defineEmits<{ quote: [text: string] }>();
+
+/** Display, copy and quote the caption. Find and fork need the original text. */
 const recording = computed(() => recordingPrompt(props.entry.text));
 const chips = computed(() => recording.value?.otherFiles.map(file => ({ ...file, ...attachmentChip(file) })));
 const caption = computed(() => recording.value?.caption ?? props.entry.text);
@@ -79,11 +84,10 @@ function fork() {
   <div class="user" aria-label="You">
     <div class="prompt-head">
       <div class="actions">
-        <button v-if="session && !running && live" class="act" title="Fork conversation before this prompt (files unchanged)" aria-label="Fork conversation before this prompt" @click="fork()"><Icon name="duplicate" :size="14" /></button>
-        <button v-if="session && !running && live" class="act" title="Browse and compare conversation paths (files unchanged)" aria-label="Browse conversation paths" @click="sessionTreeView(entry.text)"><Icon name="list" :size="14" /></button>
-        <button v-if="caption" class="act" title="Copy" aria-label="Copy prompt" @click="copyText(caption)">
-          <Icon name="copy" :size="14" />
-        </button>
+        <button v-if="session && !running && live" class="act" title="Fork chat before this prompt (files unchanged)" aria-label="Fork chat before this prompt" @click="fork()"><Icon name="duplicate" :size="14" /></button>
+        <button v-if="session && !running && live" class="act" title="Browse and compare chat paths (files unchanged)" aria-label="Browse chat paths" @click="sessionTreeView(entry.text)"><Icon name="list" :size="14" /></button>
+        <CopyButton v-if="caption" class="act" label="Copy prompt" :text="caption" />
+        <button v-if="caption" class="act" title="Quote prompt in your reply" aria-label="Quote prompt" @click="emit('quote', caption)"><Icon name="quote" :size="14" /></button>
         <template v-if="last && undoable">
           <button class="act" title="Edit: undo this turn and put the prompt back in the box" aria-label="Edit prompt" @click="editLastPrompt(snapshot())">
             <Icon name="pencil" :size="14" />
@@ -95,7 +99,7 @@ function fork() {
         <button
           v-else-if="session && !running && live"
           class="act"
-          title="Edit from here: copy the conversation before this prompt and put the prompt in the box (files unchanged)"
+          title="Edit from here: copy the chat before this prompt and put the prompt in the box (files unchanged)"
           aria-label="Edit from here in a copy"
           @click="editFromHere(snapshot(), index)"
         >
@@ -105,7 +109,15 @@ function fork() {
       <div v-if="entry.voice" class="voice-badge"><Icon name="mic" :size="12" />Voice</div>
     </div>
     <div class="bubble">
-      <div v-if="caption" ref="promptText" class="user-text" :class="{ clamped: foldable && !expanded }"><FindText v-if="match && match.end <= caption.length" :text="caption" :match="match" /><template v-else>{{ caption }}</template></div>
+      <div v-if="caption" ref="promptText" class="user-text" :class="{ clamped: foldable && !expanded }">
+        <FindText v-if="match && match.end <= caption.length" :text="caption" :match="match" />
+        <template v-else-if="isLongPrompt(caption) && !expanded && !highlighted">{{ caption }}</template>
+        <template v-for="(part, n) in promptParts(caption)" v-else :key="n">
+          <button v-if="part.path" type="button" class="file-chip mention" :aria-label="`Open ${part.path}`"
+            @click="showFile(part.path, null, $event.currentTarget as HTMLElement)"><Icon name="file" :size="12" />{{ part.text }}</button>
+          <template v-else>{{ part.text }}</template>
+        </template>
+      </div>
       <button v-if="foldable" class="more" :aria-expanded="expanded" @click="resize(promptText, () => toggle(promptKey))">
         {{ expanded ? "Show less" : "Show full prompt" }}
       </button>
@@ -115,12 +127,12 @@ function fork() {
           <details class="video-input">
             <summary>Prepared model input: {{ clip.input }}</summary>
             <p v-for="(note, n) in clip.notes" :key="n">{{ note }}</p>
-            <p>This describes attachment preparation, not a provider receipt. To inspect a specific moment, ask Dial to read a range of the original recording. This uses local FFmpeg tools and requires approval.</p>
+            <p>This shows what Dial prepared, not what the model confirmed receiving. To inspect a specific moment, ask Dial to read a range of the original recording. This uses local FFmpeg tools and requires approval.</p>
             <button type="button" class="btn btn-secondary" @click="copyText(`read ${clip.path}:9s-12s@4fps`, 'Video inspection example copied')">Copy inspection example</button>
           </details>
         </div>
         <div v-if="chips?.length" class="attachments">
-          <details v-for="file in chips" :key="file.path" class="attachment">
+          <details v-for="file in chips" :key="file.path" class="attachment file-chip">
             <summary>
               <Icon :name="file.audio ? 'volume' : 'file'" :size="14" />
               <span>{{ file.label }}</span>
@@ -146,6 +158,7 @@ function fork() {
 </template>
 
 <style scoped src="./rowParts.css"></style>
+<style scoped src="../fileChip.css"></style>
 <style scoped>
 .images { flex-wrap: wrap; }
 .sent-image img { display: block; max-width: 90px; max-height: 66px; border-radius: var(--radius-sm); object-fit: contain; }
@@ -160,8 +173,11 @@ function fork() {
 .voice-badge { font-size: var(--text-xs); color: var(--accent); gap: 3px; }
 .attachments, .sent-video, .video-input { margin-top: var(--space-xs-sm); }
 .attachments:first-child, .sent-video:first-child { margin-top: 0; }
-.attachment, .video-input { font-size: var(--text-sm); color: var(--text-muted); overflow-wrap: anywhere; }
-.attachment { max-width: 100%; border-radius: var(--radius-md); background: var(--surface); border: 1px solid var(--border); }
+.video-input { font-size: var(--text-sm); }
+.attachment, .video-input { color: var(--text-muted); overflow-wrap: anywhere; }
+.mention { display: inline-flex; align-items: center; gap: var(--space-xxs); padding: 0 6px; overflow-wrap: anywhere; text-align: start; vertical-align: baseline; cursor: pointer; }
+.mention svg { flex: none; color: var(--text-muted); }
+.mention:is(:hover, :focus-visible) { color: var(--accent); }
 .attachment summary, .video-input summary { cursor: pointer; }
 .attachment summary { padding: 5px 8px; list-style: none; color: var(--text); }
 .attachment summary::-webkit-details-marker { display: none; }

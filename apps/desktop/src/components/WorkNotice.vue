@@ -16,8 +16,21 @@ const ICONS: Record<string, IconName> = {
   subagent: 'identity', learning: 'bookmark', compaction: 'compress', steering: 'pencil', wait: 'activity',
 };
 const icon = computed<IconName | null>(() => attention.value ? 'refresh' : ICONS[props.kind ?? ''] ?? null);
+/** The decision model's advice for the turn, in the reader's words rather than its label. */
+const APPROACHES: Record<string, string> = {
+  focused: 'start with the affected code and its tests',
+  cross_module: 'follow the change across connected parts',
+  history: 'compare with earlier versions',
+  parallel: 'split independent parts where possible',
+  visual: 'check how it looks on screen',
+};
+const approach = computed(() => props.kind === 'omni' ? /^Omni · Strategy: (.+)$/.exec(props.message)?.[1] : undefined);
 /** Commands the engine quotes in backticks, set as code. */
-const wording = computed(() => props.message === steering ? 'Instruction received' : props.message);
+const wording = computed(() => {
+  if (props.message === steering) return 'Instruction received';
+  if (approach.value === 'unavailable') return 'Suggested approach unavailable; continuing without it';
+  return approach.value ? `Suggested approach · ${APPROACHES[approach.value] ?? approach.value}` : props.message;
+});
 /** "Omni · Strategy: focused" names its source first; set that apart from what it says. */
 const source = computed(() => /^([A-Z][\w ]{1,18}) · (?=\S)/.exec(wording.value));
 const parts = computed(() => wording.value.slice(source.value?.[0].length ?? 0).split(/`([^`]+)`/));

@@ -19,6 +19,9 @@ test('turn-end proof takes priority over a successful tool receipt', () => {
     [{ checks_passed: 1 }, 'completed', 'snapshot unavailable', 'partial', '1 passed'],
     [{ checks_passed: 1, checks_stale: 2, checks_not_run: 1 }, 'completed', null, 'partial', '2 stale · 1 not run · 1 passed'],
     [{ checks_passed: 1, checks_failed: 1, pre_existing_failures: 1 }, 'completed', null, 'partial', '1 pre-existing failure · 1 passed'],
+    [{ checks_passed: 3, checks_reused: 2 }, 'completed', null, 'passed', '1 passed · 2 reused'],
+    [{ checks_passed: 2, checks_reused: 2 }, 'completed', null, 'plain', '2 reused'],
+    [{ checks_unknown: 1 }, 'completed', null, 'partial', '1 unknown'],
     [{ checks_failed: 3, regressions: 1, pre_existing_failures: 1 }, 'completed', null, 'failed', '1 regression · 1 failed · 1 pre-existing failure'],
   ]) {
     const changeset = { outcome, summary: { checks_failed: 0, regressions: 0, pre_existing_failures: 0, ...summary } };
@@ -27,10 +30,10 @@ test('turn-end proof takes priority over a successful tool receipt', () => {
   }
   // An older receipt with no recorded result is not a pass.
   const [legacy] = turnReviews(entries, false).get(2);
-  assert.deepEqual(verificationSummary(legacy, turnSummary(legacy)), { tone: 'partial', label: 'Receipts only · 1 check: 1 unknown' });
+  assert.deepEqual(verificationSummary(legacy, turnSummary(legacy)), { tone: 'partial', label: 'Tool results only · 1 check, result unknown' });
   const recorded = [user, { ...check('test', 'succeeded'), outcome: 'checkPassed' }, answer];
   const [receipt] = turnReviews(recorded, false).get(2);
-  assert.deepEqual(verificationSummary(receipt, turnSummary(receipt)), { tone: 'plain', label: 'Receipts only · 1 check: 1 passed' });
+  assert.deepEqual(verificationSummary(receipt, turnSummary(receipt)), { tone: 'plain', label: 'Tool results only · 1 check passed' });
 });
 
 test("a finished turn is reviewed at its last entry; a running one and a plain answer are not", () => {
@@ -81,7 +84,7 @@ test("one call that changed two files counts each file once, and unreported line
   assert.deepEqual(summary.files.map((f) => f.path), ["/p/a.rs", "/p/b.rs"]);
   assert.deepEqual([summary.added, summary.removed], [null, null]);
   assert.equal(checksLabel(summary), "No checks run");
-  assert.equal(checksLabel({ passed: 1, failed: 0, unknown: 0 }), "1 check: 1 passed");
+  assert.equal(checksLabel({ passed: 1, failed: 0, unknown: 0 }), "1 check passed");
 });
 
 test("a later turn keeps the earlier turns' reviews; a changed receipt replaces its own", () => {
@@ -143,7 +146,7 @@ test("the file count says how many files no longer differ, matching the Changes 
   assert.equal(turnFilesLabel(review, 1), "2 files changed · 1 no longer differs");
   assert.equal(turnFilesLabel(review, 2), "2 files changed · none still differ");
   const [receipts] = turnReviews(entries, false).get(3);
-  assert.equal(turnFilesLabel(receipts, 1), "2 file changes recorded · 1 no longer differs · tool receipts only");
+  assert.equal(turnFilesLabel(receipts, 1), "2 file changes recorded · 1 no longer differs · tool results only");
 });
 
 for (const [platform, root, sep] of [

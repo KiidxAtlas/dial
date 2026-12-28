@@ -57,7 +57,13 @@ export function readable(error: unknown): string {
   const message = error && typeof error === "object" && "message" in error ? error.message : error;
   const text = String(message).replace(/^(busy|invalid_params|failed|not_found|not_pending)\s*:\s*/i, "");
   // The engine's refusal during a turn names RPC verbs ("use steer, abort or approve") the page does not offer.
-  return /^agent busy\b/i.test(text) ? "Dial is busy; try again when the turn ends." : text;
+  if (/^agent busy\b/i.test(text)) return "Dial is busy; try again when the turn ends.";
+  // A script fault describes our code, not the user's problem. Keep it for diagnosis only.
+  if (error instanceof TypeError || error instanceof ReferenceError || /^(?:TypeError|ReferenceError):|^Cannot read propert(?:y|ies) of /.test(text)) {
+    console.error(error);
+    return "Dial got a reply it could not read. Try again; if it keeps happening, restart the engine.";
+  }
+  return text;
 }
 
 /** Whether an error means the running engine is too old to serve the method called. */
@@ -139,7 +145,13 @@ export interface ModesState {
   external_thinking: boolean;
   advisor: { enabled: boolean; completion_only: boolean; model: string | null };
   modes: { vibe: boolean; skillful: unknown; goal: { goal: unknown } };
+  tier_support?: { provider: string; fast: boolean; ultra: boolean; slow: boolean };
   settings: { extended_context: boolean; fast_mode: boolean; slow_mode: boolean; turn_optimizer: boolean; service_tier: string };
+}
+
+export function fastStatus({ settings }: ModesState) {
+  if (settings.service_tier === 'ultrafast') return 'ultra';
+  return settings.fast_mode || settings.service_tier === 'priority' ? 'on' : 'off';
 }
 
 const appliedModes = ref<ModesState | null>(null);
@@ -154,7 +166,9 @@ function withChange(state: ModesState, { method, params }: PendingChange): Modes
     case "external_thinking": return { ...state, external_thinking: on };
     case "advisor": return { ...state, advisor: { ...state.advisor, enabled: params.state !== "off", completion_only: params.state === "completion" } };
     case "vibe": case "skillful": return { ...state, modes: { ...state.modes, [params.mode]: on } };
-    case "fast": case "slow": return { ...state, settings: { ...state.settings, [`${params.mode}_mode`]: on } };
+    case "fast": return { ...state, settings: { ...state.settings, fast_mode: on,
+      service_tier: params.state === 'ultra' ? 'ultrafast' : 'none' } };
+    case "slow": return { ...state, settings: { ...state.settings, slow_mode: on } };
     case "extended_context": return { ...state, settings: { ...state.settings, extended_context: on } };
     case "drafter": return { ...state, settings: { ...state.settings, turn_optimizer: on } };
     default: return state;
@@ -236,7 +250,7 @@ export async function goalAction(params: Record<string, unknown>) {
 
 export interface Job {
   name: string; instance?: string; command: string; status: string;
-  running: boolean; stop_requested: boolean; terminal: boolean;
+  running: boolean; stop_requested: boolean; terminal: boolean; stdin?: boolean;
   elapsed_secs?: number; activity?: string; typical_secs?: number; output?: string[];
 }
 
@@ -288,4 +302,23 @@ export function count(n: number | null | undefined) {
 export function usd(n: number | null | undefined) {
   if (n == null) return "—";
   return n < 0.01 && n > 0 ? "<$0.01" : `$${n.toFixed(2)}`;
+}
+
+/** Observed spend for one set of usage counters: live `usage::Counts` or recorded `stats::Totals`.
+ * Recorded totals say `cost_usd: 0` when nothing was priced, so that zero is unknown, not free. */
+export function costLabel(c: any): { value: string; note: string } {
+  const n = (key: string) => (Number.isFinite(c?.[key]) ? (c[key] as number) : 0);
+  const cost = c?.observed_cost_usd ?? (n("priced_requests") ? c.cost_usd : null);
+  const billable = n("requests") - Math.min(n("errors"), n("requests"));
+  const unbilled = n("local_requests") + n("subscription_requests");
+  if (cost != null) {
+    const partial = c.cost_coverage === "partial" || n("unpriced_requests") + unbilled > 0
+      || (c.cost_usd != null && n("priced_requests") < billable);
+    return partial
+      ? { value: `${usd(cost)} (partial)`, note: "Observed for priced requests only. Other requests had no price, ran locally or used a subscription." }
+      : { value: usd(cost), note: "Observed from priced requests. Not an invoice total." };
+  }
+  if (!n("requests")) return { value: "—", note: "No requests yet." };
+  if (billable > 0 && unbilled >= billable) return { value: "Not billed per request", note: "These requests ran locally or used a subscription." };
+  return { value: "Unknown", note: "No price was recorded for these requests." };
 }

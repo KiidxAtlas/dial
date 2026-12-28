@@ -162,7 +162,17 @@ test(`${browserName}: completing a code fence preserves horizontal position, foc
   await update(code, true);
   await pre.getByText(/log\(message\)/).waitFor();
   assert.ok(await pre.evaluate(el => el.scrollLeft === 170 && el === document.activeElement));
+  const bounds = await pre.boundingBox();
+  await page.mouse.move(bounds.x + 25, bounds.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 120, bounds.y + 20, { steps: 8 });
+  await page.mouse.up();
+  const selected = await page.evaluate(() => getSelection().toString());
+  assert.ok(selected.length > 0);
   await update(code, false);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(() => getSelection().toString()), selected);
+  await page.evaluate(() => getSelection().removeAllRanges());
   await page.locator('.prose pre.shiki').waitFor();
   assert.equal(await pre.evaluate(el => el.scrollLeft), 170);
   assert.ok(await pre.evaluate(el => el === document.activeElement));
@@ -249,7 +259,7 @@ test(`${browserName}: finding coordination rows reveals full senders and disting
     return p.snap.platform === 'macos' ? 'Meta+f' : 'Control+f';
   }, sources);
   await page.keyboard.press(find);
-  const search = page.getByRole('textbox', { name: 'Find in conversation' });
+  const search = page.getByRole('textbox', { name: 'Find in chat' });
   const count = text => page.locator('.match-count').filter({ hasText: text }).waitFor();
   await search.fill('absent');
   await count('No matches');

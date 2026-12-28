@@ -14,7 +14,7 @@
   max-width: 100%;
   padding: 10px 16px;
   border-radius: 18px 18px 5px 18px;
-  background: color-mix(in srgb, var(--user-bubble) 91%, var(--accent));
+  background: color-mix(in srgb, var(--accent) var(--bubble-tint), var(--user-bubble));
   font-size: var(--reading-size, 16px);
   line-height: 1.5;
   user-select: text;
@@ -71,7 +71,7 @@
   opacity: 0.45;
 }
 .id-mark:hover, .id-mark:focus-visible { color: var(--text); }
-.id-mark .glyph { font-size: 13px; color: color-mix(in srgb, var(--id-accent), var(--ink) var(--glyph-shade)); letter-spacing: 0; }
+.id-mark .glyph { font-size: var(--text-base); color: color-mix(in srgb, var(--id-accent), var(--ink) var(--glyph-shade)); letter-spacing: 0; }
 @media (prefers-reduced-motion: reduce) {
   .actions { transition: none; }
 }

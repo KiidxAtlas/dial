@@ -12,14 +12,14 @@ test('background compaction complements rather than replaces active work', () =>
   assert.equal(progress.meta, 'Compacting in background');
   assert.equal(turnProgress({ ...snap, backgroundCompacting: false }).meta, undefined);
   assert.equal(turnProgress({ ...snap, approvals: [{}] }).meta, undefined);
-  assert.equal(turnProgress({ ...snap, compacting: true }).label, 'Compacting conversation…');
+  assert.equal(turnProgress({ ...snap, compacting: true }).label, 'Compacting chat…');
 });
 
 test('foreground compaction stays visible across summary requests, not after they finish', () => {
   const snap = { ...active, compacting: true };
   for (const modelProgress of [null, { phase: 'generating' }]) {
     assert.deepEqual(turnProgress({ ...snap, modelProgress }, 132), {
-      label: 'Compacting conversation…', showElapsed: true, meta: '2m 12s elapsed',
+      label: 'Compacting chat…', showElapsed: true, meta: '2m 12s elapsed',
     });
   }
   assert.equal(turnProgress({ ...snap, compacting: false }).label, 'Waiting for the model…');

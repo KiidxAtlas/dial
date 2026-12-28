@@ -319,6 +319,12 @@ test("only a confirmed matching rerun in the same turn recovers a failed attempt
   assert.deepEqual(runOutcomes(toolRuns([cmdFailed, cmdPassed]).get(0)).map(o => o.label), ["Command succeeded on rerun"]);
 });
 
+test("aborted and cancelled calls are counted together as stopped", () => {
+  const ended = ["aborted", "cancelled"].map(outcome => tool(outcome, "run", "failed", { outcome }));
+  assert.deepEqual(runOutcomes(toolRuns(ended).get(0)).map(o => o.label), ["2 stopped"]);
+  for (const call of ended) assert.equal(rowOutcome(call, false).label, "Stopped");
+});
+
 const speak = (spoken, state = "succeeded") => tool("voice", "other", state, { label: "Speak", spoken });
 const answer = (text) => ({ kind: "assistant", text, reasoning: "Checked.", streaming: false, abandoned: false });
 const ack = { ...notice(), noticeKind: "companion_ack", speechQueued: true, message: "Checking now." };

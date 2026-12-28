@@ -2,12 +2,14 @@
 // A failed turn's error, with what can be done about it: copy it, retry the turn, and for a local
 // model the fixes that match the failure.
 import { computed, ref } from "vue";
+import CopyButton from "../CopyButton.vue";
 import { engine, showToast } from "../../bridge";
 import type { TextMatch } from "../../chatFind";
 import { engineCall } from "../../engineTools";
 import { lastWorkingModel, retryWith } from "../../modelRetry";
-import { canCompact, copyText } from "../../sessionActions";
+import { canCompact } from "../../sessionActions";
 import type { Entry, OpenSnapshot } from "../../types";
+import { localFailure, localFailureAdvice } from "../../setupState";
 import { ui } from "../../ui";
 import FindText from "../FindText.vue";
 import Icon from "../Icon.vue";
@@ -21,14 +23,10 @@ const props = defineProps<{
   last: boolean;
 }>();
 
-/** Classify local-model error text so error cards offer concrete next steps. */
-function localErrorKind(message: string): "context" | "server" | null {
-  if (!props.snapshot().model?.local) return null;
-  const lower = message.toLowerCase();
-  if (/context|too large|token limit|n_ctx|exceed/.test(lower)) return "context";
-  if (/out of memory|oom|exited|refused|could not start|not running|broken pipe|connection reset|model server/.test(lower)) return "server";
-  return null;
-}
+const localKind = computed(() => props.snapshot().model?.local ? localFailure(props.entry.message) : null);
+const advice = computed(() => localKind.value && localFailureAdvice(props.entry.message));
+/** A shorter prompt needs less memory, so both failures can be fixed from the context side. */
+const contextHelps = computed(() => localKind.value === "context" || localKind.value === "memory");
 const fallback = computed(() => props.last ? lastWorkingModel(props.snapshot()) : null);
 const switching = ref(false);
 async function retryWithFallback() {
@@ -60,17 +58,16 @@ function openLocalContextSettings() {
   <div class="error">
     <div class="error-body">
       <span><strong>Error:</strong> <FindText v-if="match" :text="entry.message" :match="match" /><template v-else>{{ entry.message }}</template></span>
-      <div v-if="last && (fallback || localErrorKind(entry.message))" class="error-actions">
-        <button v-if="localErrorKind(entry.message) === 'context' && canCompact(snapshot())" class="btn btn-secondary" @click="engine.compact(snapshot())">Compact</button>
-        <button v-if="localErrorKind(entry.message) === 'context'" class="btn btn-secondary" @click="openLocalContextSettings">Context settings</button>
-        <button v-if="localErrorKind(entry.message) === 'server' && snapshot().model?.managedLocal" class="btn btn-secondary" :disabled="restartingModel || snapshot().turnRunning" @click="restartLocalModel">{{ restartingModel ? 'Unloading…' : 'Unload / restart model' }}</button>
+      <p v-if="last && advice" class="error-advice">{{ advice.summary }} {{ advice.action }}</p>
+      <div v-if="last && (fallback || localKind)" class="error-actions">
+        <button v-if="contextHelps && canCompact(snapshot())" class="btn btn-secondary" @click="engine.compact(snapshot())">Compact</button>
+        <button v-if="contextHelps" class="btn btn-secondary" @click="openLocalContextSettings">Context settings</button>
+        <button v-if="localKind && localKind !== 'context' && snapshot().model?.managedLocal" class="btn btn-secondary" :disabled="restartingModel || snapshot().turnRunning" @click="restartLocalModel">{{ restartingModel ? 'Unloading…' : 'Unload / restart model' }}</button>
         <button v-if="fallback" class="btn btn-secondary" :disabled="switching || snapshot().turnRunning" title="The last model that answered. The chat switches to it and sends the prompt again." @click="retryWithFallback">Switch to {{ fallback.label }} and retry</button>
         <button class="btn btn-secondary" @click="ui.modelPickerOpen = true">Switch model</button>
       </div>
     </div>
-    <button class="act copy-error" title="Copy error" aria-label="Copy error" @click="copyText(entry.message, 'Error copied')">
-      <Icon name="copy" :size="14" />
-    </button>
+    <CopyButton class="act copy-error" label="Copy error" :text="entry.message" />
     <button v-if="last" class="btn btn-secondary retry" @click="engine.retryTurn(snapshot())">
       <Icon name="refresh" :size="13" /> Retry
     </button>
@@ -79,6 +76,9 @@ function openLocalContextSettings() {
 
 <style scoped src="./rowParts.css"></style>
 <style scoped>
+.error-advice {
+  margin: 4px 0 0;
+}
 .error .copy-error {
   flex: none;
   width: 26px;

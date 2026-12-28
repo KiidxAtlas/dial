@@ -16,6 +16,7 @@ import type { OpenSnapshot } from "../types";
 import ToolRun from "./ToolRun.vue";
 import EmptyState from "./EmptyState.vue";
 import Icon from "./Icon.vue";
+import LoadingRows from './LoadingRows.vue';
 import { animateDetails } from '../disclosure';
 import WorkingIndicator from "./WorkingIndicator.vue";
 import { keepReviews, reviewsByRun, turnReviews, type Review } from "../turnReview";
@@ -31,6 +32,8 @@ import { identityMarks, identityNames } from "../identityTurns";
 import { HISTORY_BATCH, readingOffsetChange, requestOutline, scrollKey, type ScrollAnchor } from "../chatScroll";
 import { chatMoveProposal } from '../chatMoveProposal';
 import PlanCard from './PlanCard.vue';
+import BoardCard from './board/BoardCard.vue';
+import { boardProgress, isBoardEntry } from '../boardProgress';
 import SelectionActions from './SelectionActions.vue';
 import AssistantRow from './timeline/AssistantRow.vue';
 import { earlierCopies, isAnswer, lastAnswerIndex, timelineEntries, type TimelineEntries } from '../timelineEntries';
@@ -50,6 +53,7 @@ const turnFiles = computed(() => props.snap.turnFiles);
 const display = computed<TimelineEntries>(previous => timelineEntries(source.value, previous));
 const conversation = computed(() => display.value.rows);
 const copies = computed(() => earlierCopies(conversation.value));
+const boards = computed(() => boardProgress(conversation.value));
 // Runs and reviews that did not change keep their objects, so a new entry redraws only its own.
 const reviews = computed<Map<number, Review[]>>((previous) => keepReviews(previous, turnReviews(conversation.value, running.value, turnFiles.value, root.value)));
 const documentVisible = useDocumentVisible();
@@ -271,7 +275,7 @@ function toggleBookmark() {
     if (next.size) localStorage.setItem(key, JSON.stringify([...next]));
     else localStorage.removeItem(key);
     bookmarks.value = next;
-  } catch { showToast('Could not save conversation bookmarks'); }
+  } catch { showToast('Could not save chat bookmarks'); }
 }
 function choosePrompt(number: number) {
   const request = outline.value[number];
@@ -664,6 +668,13 @@ watch([() => props.snap.entries.length, scroller, () => props.snap.historyLoadin
     if (el && (reopened || loading || wasLoading) && pinned.value && !matches.value.length) followEnd(el, true);
   }, { flush: 'post' });
 
+// Finished wiring folds from a tall card to one line. The browser clamps the scroll position as the
+// column shrinks, which must not read as the reader scrolling away from the end.
+watch([() => boards.value?.entry.key, () => boards.value?.wired], () => {
+  const el = scroller.value;
+  if (el && pinned.value && !matches.value.length) followEnd(el, true);
+}, { flush: 'post' });
+
 watch(
   [positionKey, () => props.snap.historyLoading, endRequest],
   ([key, loading, request], [previous, wasLoading, previousRequest]) => {
@@ -716,9 +727,17 @@ const runs = computed<Map<number, Run>>((previous) => keepRuns(previous, toolRun
 const runReviews = computed(() => reviewsByRun(runs.value, reviews.value));
 /** Entries drawn by their run's line rather than as rows of their own. */
 const inRun = computed(() => {
-  const out = new Set<number>();
-  for (const run of runs.value.values()) for (const item of run.items) out.add(item.index);
+  const out = new Map<number, Run>();
+  for (const run of runs.value.values()) for (const item of run.items) out.set(item.index, run);
   return out;
+});
+// When a new call absorbs an open thought, keep it visible. Later deltas must
+// not reopen a run the reader has since closed.
+watch(inRun, (next, previous) => {
+  for (const [index, open] of thoughtOverrides.value) {
+    const run = next.get(index);
+    if (open && run && !previous.has(index)) setOpen(run, true);
+  }
 });
 /** The review controls only this turn's activity, never its messages. */
 function showSummaryWork(user: number, open: boolean) {
@@ -733,7 +752,13 @@ watch([positionKey, () => props.snap.historyLoading], ([, loading]) => {
   animateFrom.value = Infinity;
   if (!loading) void nextTick(() => { animateFrom.value = props.snap.entries.length; });
 }, { immediate: true });
-watch(() => props.snap.entries.length, (length) => { if (length < animateFrom.value) animateFrom.value = length; });
+watch(() => props.snap.entries.length, (length, before) => {
+  if (length < animateFrom.value) animateFrom.value = length;
+  // Undo can reuse these indices for a different reply.
+  if (length < before) {
+    for (const index of thoughtOverrides.value.keys()) if (index >= length) thoughtOverrides.value.delete(index);
+  }
+});
 const rowKey = (item: Run['items'][number]) => runItemKey(props.snap.sessionId, item);
 // Recompute disclosure state on run/search/expansion changes, not on each text delta.
 const openRuns = computed(() => {
@@ -961,19 +986,19 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 </script>
 
 <template>
-  <p v-if="empty && snap.historyLoading" class="history-loading" role="status">Loading conversation…</p>
+  <LoadingRows v-if="empty && snap.historyLoading" class="history-loading" label="Loading chat" />
   <EmptyState v-else-if="empty" :snap="snap" />
   <div v-if="conversationFindOpen && !empty" class="find-bar" @keydown.esc.stop.prevent="closeFind">
     <Icon name="search" :size="15" />
     <input
-      ref="searchInput" v-model="query" placeholder="Find in conversation" aria-label="Find in conversation"
+      ref="searchInput" v-model="query" placeholder="Find in chat" aria-label="Find in chat"
       @keydown.enter.prevent="stepMatch($event.shiftKey ? -1 : 1)"
     />
     <span class="match-count" role="status">{{ term.trim() ? (matches.length ? `${matchNumber} of ${matches.length}` : 'No matches') : '' }}</span>
     <button aria-label="Previous occurrence" title="Previous occurrence" :disabled="!matches.length" @click="stepMatch(-1)"><Icon name="arrowUp" :size="14" /></button>
     <button aria-label="Next occurrence" title="Next occurrence" :disabled="!matches.length" @click="stepMatch(1)"><Icon name="arrowDown" :size="14" /></button>
-    <button aria-label="Close conversation search" title="Close conversation search" @click="closeFind"><Icon name="cross" :size="14" /></button>
-    <nav v-if="!snap.historyLoading && outline.length" class="outline" aria-label="Conversation outline">
+    <button aria-label="Close chat search" title="Close chat search" @click="closeFind"><Icon name="cross" :size="14" /></button>
+    <nav v-if="!snap.historyLoading && outline.length" class="outline" aria-label="Chat outline">
       <button aria-label="Show selected request" title="Show selected request" :disabled="!selectedRequest" @click="choosePrompt(requestNumber)"><Icon name="list" :size="15" /></button>
       <button aria-label="Previous request" title="Previous request" :disabled="!requestNumber" @click="stepPrompt(-1)"><Icon name="arrowUp" :size="14" /></button>
       <button aria-label="Next request" title="Next request" :disabled="requestNumber >= outline.length - 1" @click="stepPrompt(1)"><Icon name="arrowDown" :size="14" /></button>
@@ -993,7 +1018,8 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
     <button v-if="candidates.length > 1" class="btn btn-secondary" @click="nextCandidate">{{ transcriptMatch < 0 ? 'Show first' : `Next (${candidates.indexOf(transcriptMatch) + 1}/${candidates.length})` }}</button>
     <button class="btn btn-secondary" @click="ui.transcriptJump = null">Dismiss</button>
   </div>
-  <div v-if="!empty" :key="positionKey ?? undefined" ref="scroller" class="scroller" :class="{ following: pinned, jumping: !pinned && !matches.length, 'voice-conversation': snap.voice.phase !== 'off' }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @click="animateDetails" @mouseup="selectionActions?.check()" @keyup.shift="selectionActions?.check()">
+  <div v-if="!empty" :key="positionKey ?? undefined" ref="scroller" class="scroller" role="region" aria-label="Conversation"
+    :class="{ following: pinned, jumping: !pinned && !matches.length, 'voice-conversation': snap.voice.phase !== 'off' }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @click="animateDetails" @mouseup="selectionActions?.check()" @keyup.shift="selectionActions?.check()">
     <div class="column">
       <div v-if="windowStart > 0 && !snap.historyLoading" ref="historyEdge" class="older-history"
         :role="drawingOlder ? 'status' : undefined">
@@ -1002,10 +1028,11 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
       <template v-for="{ entry, index } in renderedEntries" :key="entry.kind === 'tool' ? entry.key : index">
         <div v-if="runs.get(index)" v-anchor-row class="row k-run" :class="{ enter: index >= animateFrom }" :data-run="index">
           <button class="inspect" title="Open in Activity" aria-label="Open in Activity" @click="inspectActivity(index)"><Icon name="arrowUp" :size="14" /></button>
-          <ToolRun :review="runReviews.get(index)" :run="runs.get(index)!" :root="root" :open="openRuns.has(index)" :session="snap.sessionId" :match="highlighted" :occurrence="current" :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen" @toggle="toggleFold" @toggle-thought="toggleThought" />
+          <BoardCard v-if="isBoardEntry(entry) && highlighted !== index" :entry="entry" :current="index === boards?.index" :wired="index !== boards?.index || boards.wired" :running="snap.turnRunning" />
+          <ToolRun v-else :review="runReviews.get(index)" :run="runs.get(index)!" :root="root" :open="openRuns.has(index)" :session="snap.sessionId" :match="highlighted" :occurrence="current" :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen" @toggle="toggleFold" @toggle-thought="toggleThought" />
         </div>
         <div v-else-if="!inRun.has(index) && !bookkeeping(entry)" v-anchor-row class="row" :class="[`k-${entry.kind}`, { closing: closingAnswers.has(index), 'current-match': index === highlighted, enter: index >= animateFrom }]" :data-entry="index">
-          <UserRow v-if="entry.kind === 'user'" :snapshot="snapshot" :session="snap.sessionId" :root="snap.workspace.root" :running="snap.turnRunning" :entry="entry" :index="index" :match="current?.entry === index ? current : undefined" :highlighted="highlighted === index" :last="index === lastUser" :undoable="undoable" :live="liveTranscript" />
+          <UserRow v-if="entry.kind === 'user'" :snapshot="snapshot" :session="snap.sessionId" :root="snap.workspace.root" :running="snap.turnRunning" :entry="entry" :index="index" :match="current?.entry === index ? current : undefined" :highlighted="highlighted === index" :last="index === lastUser" :undoable="undoable" :live="liveTranscript" @quote="quote" />
 
           <AssistantRow
             v-else-if="entry.kind === 'assistant'"
@@ -1077,11 +1104,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 
 <style scoped src="./timeline/rowParts.css"></style>
 <style scoped>
-.history-loading {
-  margin: auto;
-  color: var(--text-muted);
-  font-size: var(--text-base);
-}
+.history-loading { margin: auto; }
 .search-preview {
   display: flex;
   align-items: center;
@@ -1110,7 +1133,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   color: var(--text-muted);
 }
 .outline { order: 1; flex: 1 0 100%; display: flex; align-items: center; gap: 4px; min-width: 0; border-top: 1px solid var(--border); padding-top: 4px; }
-.outline select { flex: 1; min-width: 0; color: var(--text); background: var(--raised); border: 0; border-radius: var(--radius-sm); padding: 5px; font-size: var(--text-sm); text-overflow: ellipsis; cursor: pointer; }
+.outline select { flex: 1; font-size: var(--text-sm); }
 .outline button[aria-pressed=true] { background: var(--hover); color: var(--accent); }
 .outline button[aria-pressed=true] :deep(svg) { fill: currentColor; }
 .find-bar input {
@@ -1122,10 +1145,10 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   border: 0;
   font: inherit;
 }
-.match-count { font-size: 12px; white-space: nowrap; }
+.match-count { font-size: var(--text-xs); white-space: nowrap; }
 .find-bar button { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-sm); }
 .find-bar button:hover:not(:disabled) { background: var(--hover); }
-.find-bar button:disabled { opacity: 0.4; }
+.find-bar button:disabled { opacity: var(--disabled); }
 .row.current-match {
   outline: 1px solid var(--accent);
   outline-offset: 5px;
@@ -1138,8 +1161,8 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   scrollbar-gutter: stable both-edges;
   scroll-padding-block: 12px;
   transition-property: none;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 16px), transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 16px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 16px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 16px), transparent 100%);
 }
 .has-backdrop .scroller {
   -webkit-mask-image: none;
@@ -1196,6 +1219,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   justify-content: flex-end;
   margin-top: var(--space-lg-xl);
 }
+.turn-summary + .row.k-user { margin-top: var(--space-md); }
 .row.k-user:first-child { margin-top: 0; }
 .row.k-user + .row.k-user, .row.k-assistant + .row.k-assistant { margin-top: var(--space-sm); }
 .row.k-user + .row.k-assistant { margin-top: var(--space-xl); }

@@ -25,12 +25,12 @@ test(`${name}: long single-line prompts, secondary actions and failure evidence 
     await button.focus();
     await page.waitForFunction(el => document.activeElement === el && getComputedStyle(el).opacity === '1', await button.elementHandle());
   }
-  await focusAction(page.getByRole('button', { name: 'Browse conversation paths' }));
+  await focusAction(page.getByRole('button', { name: 'Browse chat paths' }));
   const summary = page.getByRole('region', { name: 'Turn summary' });
-  await summary.getByRole('button', { name: /Check details: Receipts only/ }).press('Enter');
+  await summary.getByRole('button', { name: /Check details: Tool results only/ }).press('Enter');
   assert.match(await summary.locator('.proof-strip button').first().innerText(), /cargo test/);
   assert.ok(await summary.evaluate(el => el.scrollWidth <= el.clientWidth));
-  await summary.getByRole('button', { name: /Show receipt · cargo test/ }).press('Enter');
+  await summary.getByRole('button', { name: /Show output · cargo test/ }).press('Enter');
   const lens = page.getByRole('region', { name: 'Command highlights' });
   await focusAction(lens.getByRole('button', { name: /Ask about test b/ }));
   assert.ok(await lens.evaluate(el => el.scrollWidth <= el.clientWidth));

@@ -164,7 +164,7 @@ const showMetrics = ref(false);
   border-radius: 999px;
   background: var(--surface);
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.4;
   cursor: pointer;
 }
@@ -173,7 +173,7 @@ const showMetrics = ref(false);
   color: var(--accent);
 }
 .wrap-up:disabled {
-  opacity: 0.6;
+  opacity: var(--disabled);
   cursor: default;
 }
 </style>

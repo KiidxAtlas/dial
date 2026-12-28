@@ -19,7 +19,7 @@ async function history(page) {
   });
   assert.ok(result.mountedRows < 100, 'history window should stay bounded');
   await page.keyboard.press(await page.evaluate(() => window.__preview.snap.platform === 'macos' ? 'Meta+f' : 'Control+f'));
-  result.searchMs = await page.locator('input[aria-label="Find in conversation"]').evaluate(input =>
+  result.searchMs = await page.locator('input[aria-label="Find in chat"]').evaluate(input =>
     window.renderTime(() => {
       input.value = 'ArchiveNeedle';
       input.dispatchEvent(new Event('input', { bubbles: true }));

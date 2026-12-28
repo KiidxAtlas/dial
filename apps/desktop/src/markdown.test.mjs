@@ -33,7 +33,7 @@ function waitForGrammars(version, count = 1) {
   });
 }
 
-test('a closed rich fence renders in a live reply; partial diagrams wait without exposing code', () =>
+test('a closed rich fence renders in a live reply; partial cards wait without exposing code', () =>
   withMarkdown(async ({ renderMarkdown, renderMarkdownParts, highlighterVersion }, { appearance }) => {
     for (const [language, body, marker] of [
       ['mermaid', 'flowchart LR\n  A --> B', 'class="reply-diagram"'],
@@ -43,10 +43,10 @@ test('a closed rich fence renders in a live reply; partial diagrams wait without
         const partial = `${fence}${language}\n${body}\n`;
         for (const fragment of [partial, partial + fence.slice(1)]) {
           const html = renderMarkdown(fragment, true);
-          if (language === 'mermaid') {
-            assert.match(html, /aria-busy="true"/);
-            assert.doesNotMatch(html, /<pre|flowchart LR/);
-          } else assert.ok(!html.includes(marker));
+          assert.ok(html.includes(marker));
+          assert.match(html, /aria-busy="true"/);
+          assert.match(html, /role="status"/);
+          assert.doesNotMatch(html, /<pre|flowchart LR|Choices/);
         }
         const closed = partial + fence;
         assert.ok(renderMarkdown(closed, true).includes(marker), `${language} should render at its closing fence`);

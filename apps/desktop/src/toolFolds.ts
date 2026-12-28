@@ -225,8 +225,8 @@ export function toolRuns(entries: readonly Entry[], session: string | null = nul
       held = [];
       return;
     }
-    // Calls that wait on the user stand on their own instead of joining a burst.
-    const asks = entry.kind === "tool" && entry.activity === "ask";
+    // Calls that wait on the user, or have a card, stand on their own instead of joining a burst.
+    const asks = entry.kind === "tool" && (entry.activity === "ask" || !!entry.board);
     if (previous && !asks && !asked) {
       previous.items.push(...held, { index, entry });
       previous.end = index;
@@ -303,12 +303,12 @@ const OUTCOMES: Record<VisibleOutcome, { label: string; plural: string; tone: "f
   invalidInvocation: { label: "Invalid call", plural: "invalid calls", tone: "failed" },
   unsupportedOperation: { label: "Unsupported operation", plural: "unsupported operations", tone: "failed" },
   providerUnavailable: { label: "Provider unavailable", plural: "calls with provider unavailable", tone: "neutral" },
-  cancelled: { label: "Cancelled", plural: "cancelled", tone: "neutral" },
+  cancelled: { label: "Stopped", plural: "stopped", tone: "neutral" },
   expectedExit: { label: "Expected exit", plural: "expected exits", tone: "neutral" },
   commandFailed: { label: "Command failed", plural: "commands failed", tone: "failed" },
   checkFailed: { label: "Check failed", plural: "check runs failed", tone: "failed" },
   timedOut: { label: "Timed out", plural: "timed out", tone: "failed" },
-  aborted: { label: "Aborted", plural: "aborted", tone: "neutral" },
+  aborted: { label: "Stopped", plural: "stopped", tone: "neutral" },
   blocked: { label: "Blocked", plural: "blocked", tone: "neutral" },
   skipped: { label: "Skipped", plural: "skipped", tone: "neutral" },
   checkIncomplete: { label: "Check not verified", plural: "check runs not verified", tone: "neutral" },
@@ -322,6 +322,8 @@ const OUTCOMES: Record<VisibleOutcome, { label: string; plural: string; tone: "f
 function visibleOutcome(tool: ToolEntry, rerun: boolean): VisibleOutcome | undefined {
   if (tool.outcome === "commandSucceeded") return rerun ? "rerunSucceeded" : undefined;
   if (tool.outcome === "checkPassed" && rerun) return "rerunPassed";
+  // Both mean someone ended the call, as in the terminal, so a run counts them together.
+  if (tool.outcome === "aborted") return "cancelled";
   return tool.outcome ?? (tool.state === "failed" ? "toolError" : undefined);
 }
 
@@ -612,9 +614,11 @@ export function turnSummary(review: Review): TurnSummary {
   return { files, added: total((f) => f.added), removed: total((f) => f.removed), passed, failed, unknown };
 }
 
-/** "2 passed, 1 failed", or that the turn ran no verification call at all. */
+/** "1 check passed", "3 checks: 1 failed, 2 passed", or that the turn ran no verification call at all. */
 export function checksLabel({ passed, failed, unknown }: Pick<TurnSummary, "passed" | "failed" | "unknown">): string {
   const parts = [failed && `${failed} failed`, passed && `${passed} passed`, unknown && `${unknown} unknown`].filter(Boolean);
   if (!parts.length) return "No checks run";
-  return `${plural(passed + failed + unknown, "check")}: ${parts.join(", ")}`;
+  const total = plural(passed + failed + unknown, "check");
+  if (parts.length === 1) return unknown ? `${total}, result unknown` : `${total} ${failed ? "failed" : "passed"}`;
+  return `${total}: ${parts.join(", ")}`;
 }

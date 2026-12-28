@@ -92,7 +92,7 @@ function primaryProgress(snap: Turn, elapsedSecs?: number): Progress | null {
   const duration = formatElapsed(elapsedSecs);
   const elapsed = duration ? `${duration} elapsed` : undefined;
   if (snap.waitingForBackground) return { label: 'Waiting for background work…', showElapsed: true, meta: elapsed };
-  if (snap.compacting) return { label: 'Compacting conversation…', showElapsed: true, meta: elapsed };
+  if (snap.compacting) return { label: 'Compacting chat…', showElapsed: true, meta: elapsed };
   if (snap.stats.running) {
     let tool: ToolEntry | undefined;
     for (let i = snap.entries.length - 1; i >= 0 && !tool; i--) {
