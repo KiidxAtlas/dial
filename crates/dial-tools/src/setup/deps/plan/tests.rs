@@ -259,7 +259,13 @@ fn muse_uses_pinned_private_python_and_checks_host_before_uv_bootstrap() {
         path: vec![],
         user_dir: env.user_dir,
     };
-    if super::super::run::muse_host_supported() {
+    if let Some(reason) = unavailable(muse, &fresh) {
+        assert!(matches!(
+            preview_plan(muse, &fresh),
+            Err(Blocked::Unavailable(message)) if message == reason
+        ));
+        assert!(setup_blocker(muse, &fresh).is_some());
+    } else if super::super::run::muse_host_supported() {
         assert_eq!(preview_plan(muse, &fresh).unwrap().steps[0].args, step.args);
     } else {
         assert!(matches!(

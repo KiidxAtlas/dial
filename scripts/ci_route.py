@@ -1,4 +1,5 @@
 """Select lightweight CI only for verified changes to the tested tree."""
+import json
 import os
 import re
 import subprocess
@@ -62,7 +63,32 @@ def tested_diff(event, base, head, *, forced=False):
     return None
 
 
+RUNNERS = {'linux': 'ubuntu-22.04', 'macos': 'macos-15', 'windows': 'windows-2025'}
+
+
+def native_platforms(event, branch, scope='full', *, full=False):
+    if event == 'workflow_dispatch' and scope != 'full':
+        host = 'windows' if scope == 'windows-review-smoke' else scope
+        if host not in RUNNERS:
+            raise ValueError('Unknown native platform')
+        return [host]
+    if event == 'pull_request' and not full and not branch.startswith('release/'):
+        return ['linux']
+    return list(RUNNERS)
+
+
+def native_checks_changed(diff):
+    paths = changed_paths(diff)
+    return paths is None or any(
+        path in (b'.github/workflows/ci.yml', b'.github/workflows/ci-route.yml',
+                 b'scripts/ci_route.py', b'apps/desktop/src-tauri/examples/review_smoke.rs')
+        or path.startswith(b'apps/desktop/src-tauri/examples/review_smoke/')
+        for path in paths)
+
+
 def route(event, base, head, *, forced=False):
+    if event == 'pull_request' and os.environ.get('GITHUB_HEAD_REF', '').startswith('release/'):
+        return 'full'
     scope = diff_scope(tested_diff(event, base, head, forced=forced))
     # Keep main's release evidence and CodeQL coverage for code changes.
     if event == 'push' and scope in ('desktop-css', 'sdk-python'):
@@ -103,6 +129,14 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['select']:
         print(route(os.environ['GITHUB_EVENT_NAME'], os.environ.get('BASE', ''), os.environ['GITHUB_SHA'],
                     forced=os.environ.get('PUSH_FORCED') != 'false'))
+    elif sys.argv[1:] == ['native']:
+        event = os.environ['GITHUB_EVENT_NAME']
+        full = os.environ.get('FULL_CI') == 'true'
+        if event == 'pull_request' and not full:
+            full = native_checks_changed(tested_diff(event, os.environ.get('BASE', ''), os.environ['GITHUB_SHA']))
+        hosts = native_platforms(event, os.environ.get('GITHUB_HEAD_REF', ''),
+                                 os.environ.get('DISPATCH_SCOPE') or 'full', full=full)
+        print(json.dumps([{'label': host, 'os': RUNNERS[host]} for host in hosts]))
     elif sys.argv[1:] == ['docker']:
         diff = tested_diff(os.environ['GITHUB_EVENT_NAME'], os.environ.get('BASE', ''), os.environ['GITHUB_SHA'],
                            forced=os.environ.get('PUSH_FORCED') != 'false')
@@ -111,4 +145,4 @@ if __name__ == '__main__':
     elif sys.argv[1:2] == ['result']:
         sys.exit(0 if check_results(sys.argv[2], sys.argv[3:]) else 1)
     else:
-        sys.exit('usage: ci_route.py select | docker | result ROUTE README LOGIC LINT ARCHIVE RUST BEHAVIOR CROSS')
+        sys.exit('usage: ci_route.py select | native | docker | result ROUTE README LOGIC LINT ARCHIVE RUST BEHAVIOR CROSS')

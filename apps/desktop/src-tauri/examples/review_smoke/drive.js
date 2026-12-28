@@ -94,8 +94,12 @@
     paste(input, data => data.setData('text/plain', `${command}\n`));
   }
 
+  // Smaller displays collapse the sidebar, including on relaunch with the shell open.
+  const showSidebar = () => find('button[aria-label="Show sidebar"]')?.click();
+
   /** The second process: what quitting during a turn left behind. */
   async function relaunched() {
+    showSidebar();
     const row = await wait('the chat marked Draft', () => [...document.querySelectorAll('.session')]
       .find(el => visible(el) && /, Draft\b/.test(el.getAttribute('aria-label') ?? '')));
     row.click();
@@ -134,6 +138,7 @@
     // A notification opens its own chat from another one, even when clicked twice.
     const invoke = window.__TAURI_INTERNALS__.invoke;
     const { snapshot: open } = await invoke('snapshot');
+    showSidebar();
     await click('button[aria-label="New chat"]');
     await wait('an empty chat', () => !contains('Stream finished.') && prompt()?.value === '');
     const payload = { workspaceRoot: open.workspace.root, sessionId: open.sessionId };
@@ -163,6 +168,8 @@
     }
 
     await send('/plan on');
+    // The composer clears slash commands before the engine confirms the mode change.
+    await wait('plan mode to turn on', () => contains('Plan mode on'));
     await send('Plan the edit');
     const plan = await wait('the plan approval', () => find('.approval:not(.pop-leave-active) button', 'Allow once'));
     if (!plan.closest('.approval').innerText.includes('start work on this plan')) throw new Error('the plan approval does not say it starts work');
@@ -186,6 +193,7 @@
     // Highlights belong to one release, so another version shows none before or after a restart;
     // the app and the engine each report their own version.
     if (find('.whats-new')) throw new Error('highlights for another release are showing');
+    showSidebar();
     await click('.sidebar button[aria-label="Settings"]');
     await click('nav[aria-label="Settings pages"] button', 'Updates');
     const appVersion = await invoke('plugin:app|version');
@@ -197,6 +205,7 @@
 
     if (navigator.userAgent.includes('Macintosh')) {
       for (const name of ['Reviewer', 'Writer']) await window.__TAURI_INTERNALS__.invoke('identities_create', { name });
+      showSidebar();
       await click('.rail-foot .foot-btn', 'Identities');
       const identity = name => [...document.querySelectorAll('.identities .row-wrap')].find(el => el.textContent.includes(name));
       const pressed = name => identity(name)?.querySelector('.row').getAttribute('aria-pressed') === 'true';

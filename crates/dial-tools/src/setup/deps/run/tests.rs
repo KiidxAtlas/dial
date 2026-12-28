@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn standalone_https_download_returns_handshake_error_without_app_startup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("archive");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("https://{}/archive", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut header = [0; 1];
+        stream.read_exact(&mut header).unwrap();
+        assert_eq!(header, [0x16], "expected a TLS handshake record");
+    });
+    let result = download_to(&url, &dest, 0, &AtomicBool::new(false), &mut |_| {});
+    server.join().unwrap();
+    assert!(result.is_err());
+    assert!(!dest.exists());
+}
+
+#[test]
 fn small_archive_progress_uses_response_size_only_when_known() {
     let tmp = tempfile::tempdir().unwrap();
     for (headers, body, known) in [
