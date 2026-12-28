@@ -122,7 +122,7 @@ impl Shell {
             item(
                 "open:tool-evidence",
                 "Inspect tool evidence",
-                "Read one retained call's full output and arguments without expanding other tool cards".into(),
+                "Read one tool call's full output and arguments without expanding other tool cards".into(),
             ),
             // Explanations last: they change nothing, so they follow the controls that do.
             item(
@@ -189,8 +189,8 @@ impl Shell {
     pub(in crate::app::shell) fn tool_evidence_picker(&self) -> ChoiceSpec {
         ChoiceSpec {
             title: "Inspect tool evidence".into(),
-            summary: "Select one retained call. Inspection is read only; Ctrl+O in the transcript still expands all cards.".into(),
-            empty_message: "No retained tool calls in this conversation yet.".into(),
+            summary: "Select a tool call to read it. Nothing is rerun; Ctrl+O in the transcript still expands all cards.".into(),
+            empty_message: "No tool calls in this conversation yet.".into(),
             items: self.transcript.retained_tool_calls().into_iter().map(|(id, name, summary)| ChoiceItem {
                 value: format!("open:tool-evidence:{}", serde_json::to_string(&id).expect("string serialization")),
                 label: format!("{} · {}", crate::ui::text::one_line(&name), crate::ui::text::one_line(&id)),

@@ -205,7 +205,7 @@ impl Shell {
             };
             if rescan {
                 self.catalog.refresh(app);
-                self.inbox.push("Model download", "Download finished; the model catalog is refreshing. /activity downloads shows the retained result.");
+                self.inbox.push("Model download", "Download finished; the model catalog is refreshing. /activity downloads shows the result.");
                 files_changed = true;
             }
         }

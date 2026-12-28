@@ -206,9 +206,9 @@ The hypothesis must exist in the retained plan, and results need a separate obse
 outcomes or causal conclusions. No plan, result or citation grants authority or successful-check
 credit. Revised plans/results are new immutable records linked to prior evidence.
 
-## Evidence workbench (`evidence` `audit`, `/evidence`)
+## Saved evidence (`evidence` `audit`, `/evidence`)
 
-The terminal workbench displays records in the existing **scrollable transcript**, not a separate
+`/evidence` displays records in the existing **scrollable transcript**, not a separate
 graphical panel:
 
 ```text
@@ -219,6 +219,9 @@ graphical panel:
 /evidence compare artifact://<left> artifact://<right>
 /evidence correct artifact://<manifest> The event happened later than this annotation says.
 ```
+
+`/evidence compare` shows the changed lines and the saved comparison's citation. It does not say what
+the change means.
 
 These commands expect a manifest citation, not a plain artifact containing screenshot, log, or
 representation bytes. Use `read` on a plain artifact (`:bytes=0+N` for binary data); this does not

@@ -222,7 +222,7 @@ pub(in crate::rpc) fn session(agent: &Agent<'_>, params: &Value) -> Result<Value
                 "Saved project facts are off for this project; global and model-backed memory are not read here.".to_owned()
             } else {
                 let mut text =
-                    String::from("Saved project facts (untrusted memory; no global bank)\n");
+                    String::from("Saved project facts (unverified; global memory not included)\n");
                 if let Some(facts) = view["facts"].as_array() {
                     if facts.is_empty() {
                         text.push_str("No matching facts.\n");
@@ -285,15 +285,17 @@ fn citations(agent: &Agent<'_>, references: Vec<String>, depth: usize) -> Result
     if !(1..=MAX_CITATIONS).contains(&references.len()) || references.iter().any(|r| !citation(r)) {
         return Err(coded(
             ErrorCode::InvalidParams,
-            "Expected 1 to 16 exact artifact://SHA256 citations",
+            "Give 1 to 16 full artifact:// citations",
         ));
     }
-    let store = agent
-        .workspace()
-        .artifacts()
-        .ok_or_else(|| coded(ErrorCode::NotFound, "Project artifact store unavailable"))?;
+    let store = agent.workspace().artifacts().ok_or_else(|| {
+        coded(
+            ErrorCode::NotFound,
+            "This project has no saved evidence store",
+        )
+    })?;
     let mut text = String::from(
-        "Project citation metadata only. No representation bytes or source files opened; freshness unknown.\n",
+        "Where saved evidence came from. Its content and original sources were not opened, so they may have changed since.\n",
     );
     let mut queue: VecDeque<_> = references.into_iter().map(|r| (r, 0)).collect();
     let mut seen = BTreeSet::new();
@@ -312,16 +314,19 @@ fn citations(agent: &Agent<'_>, references: Vec<String>, depth: usize) -> Result
             Ok(record) => {
                 let parents = &record.evidence.context.parents;
                 let parent_count = parents.len();
-                text.push_str(&format!(
-                    "\n{reference} · manifest authenticated · {parent_count} parents\n"
-                ));
+                let basis = match parent_count {
+                    0 => "no linked evidence".to_owned(),
+                    1 => "based on 1 other record".to_owned(),
+                    count => format!("based on {count} other records"),
+                };
+                text.push_str(&format!("\n{reference} · saved record intact · {basis}\n"));
                 if level < depth {
                     for parent in parents.iter().filter(|r| citation(r)) {
                         if edges == MAX_LINEAGE_EDGES {
                             truncated = true;
                             break;
                         }
-                        text.push_str(&format!("  parent {parent}\n"));
+                        text.push_str(&format!("  based on {parent}\n"));
                         queue.push_back((parent.clone(), level + 1));
                         edges += 1;
                     }
@@ -330,7 +335,7 @@ fn citations(agent: &Agent<'_>, references: Vec<String>, depth: usize) -> Result
                 }
             }
             Err(_) => text.push_str(&format!(
-                "\n{reference} · manifest unavailable or invalid\n"
+                "\n{reference} · saved record missing or damaged\n"
             )),
         }
     }

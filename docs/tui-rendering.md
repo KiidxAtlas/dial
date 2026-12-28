@@ -6,7 +6,7 @@ Assistant prose freezes complete top-level markdown blocks and reparses only the
 
 Streaming content may spill stable rows to scrollback while keeping the live tail visible. Resizing replays committed transcript content at the new width; terminal frame diffing reuses unchanged rows. Ctrl+O expands or collapses tool evidence and repaints existing scrollback, including successful reads, searches and checks. Compact diffs honor `ui.tool_output_lines`; expanded cards reveal complete stored output and clipped targets. Worker cards use typed results and show a short finding when collapsed and the full report when expanded. Themes are embedded JSON palettes and selectable by name.
 
-F10 Controls → **Inspect tool evidence** lists retained calls and opens only the selected call in a
+F10 Controls → **Inspect tool evidence** lists the conversation's tool calls and opens only the selected call in a
 searchable, scrollable report. It preserves the draft and collapsed transcript, including retired
 cards. Stale IDs show an unavailable result rather than selecting a different call. Ctrl+O remains
 the bulk expansion shortcut.

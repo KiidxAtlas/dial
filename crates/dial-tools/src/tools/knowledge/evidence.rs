@@ -494,7 +494,7 @@ fn run(ws: &Workspace, args: Args) -> Result<ToolOutput> {
             let item = Evidence {
                 source:path.into(), location:Location::Whole, method:Method::Calculation,
                 producer:"dial/evidence-source-identity".into(), kind:EvidenceKind::Observation,
-                summary:"Identity of original source bytes at capture time, without interpreting their contents".into(),
+                summary:"Fingerprint of the source file when captured; its contents were not interpreted".into(),
                 representation:Representation::of_bytes("application/json", text.as_bytes()),
                 limitations:vec!["Hashing the whole source is not semantic inspection or proof of complete interpretation. Original bytes are retained only when retain_source is explicitly true.".into()],
                 context:EvidenceContext {snapshot:Some(snapshot),clock:args.clock,coverage:Some(Coverage {extent:CoverageExtent::Unknown,inspected:vec![],omitted:vec![],truncated:false,failures:vec![]}),..Default::default()},
@@ -680,7 +680,7 @@ fn run(ws: &Workspace, args: Args) -> Result<ToolOutput> {
             let item = Evidence {
                 source: record.evidence.source, location: record.evidence.location,
                 method: Method::Calculation, producer: "dial/evidence-clock-alignment".into(), kind: EvidenceKind::Inference,
-                summary: "Explicit cross-source clock alignment; target = source + offset".into(),
+                summary: "Stated clock offset between two sources; target = source + offset".into(),
                 representation: Representation::of_bytes("application/json", text.as_bytes()),
                 limitations: vec!["Offset and uncertainty are caller assertions, not established synchrony. Timezone labels do not alter arithmetic.".into()],
                 context: EvidenceContext {parents, alignments:vec![alignment], ..Default::default()},

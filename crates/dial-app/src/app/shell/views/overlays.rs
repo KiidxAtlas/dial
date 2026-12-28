@@ -376,11 +376,11 @@ impl Shell {
                         }
                         tabs
                     }
-                    None => vec![("Unavailable", "This tool call is no longer retained in the current conversation. Return to the tool list and select a current call.".into())],
+                    None => vec![("Unavailable", "This tool call is no longer in the current conversation. Return to the tool list and select another.".into())],
                 };
                 ActiveOverlay::Stats(Box::new(StatsOverlay::new(tabs).with_title(
                     "Tool evidence",
-                    "Read-only snapshot of one retained tool call. Output is the full retained result, not the collapsed preview. Tab switches output, arguments and call facts; / filters lines; Home/End jump. Esc returns without changing transcript expansion.",
+                    "Read-only view of one tool call. Output is the full saved result, not the collapsed preview. Tab switches output, arguments and call facts; / filters lines; Home/End jump. Esc returns without changing transcript expansion.",
                 )))
             }
             Which::Palette => ActiveOverlay::Palette(

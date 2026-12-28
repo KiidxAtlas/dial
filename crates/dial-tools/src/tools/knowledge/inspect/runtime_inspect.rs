@@ -90,7 +90,7 @@ pub fn run(ws: &Workspace, value: &Value) -> Result<ToolOutput> {
     let item = Evidence {
         source: args.path, location: Location::Whole, method: Method::Calculation,
         producer: "dial/runtime-inspect-v1".into(), kind: EvidenceKind::Observation,
-        summary: "Offline calculations from runtime source records; no application execution".into(),
+        summary: "Calculations from recorded runtime data; the application was not run".into(),
         representation: Representation::of_bytes("application/json", &representation),
         limitations: vec!["Source-reported timing, IDs and weights are untrusted; no causality, clock alignment or independent verification. Unsupported fields are not interpreted. Original bytes are not retained.".into()],
         context: EvidenceContext { snapshot: Some(source::snapshot(&bytes)?), coverage: Some(Coverage {

@@ -162,7 +162,7 @@ fn capture(ctx: &ToolContext, input: &str, cancel: &AtomicBool) -> Result<Captur
         producer: "dial/document-layout-v1".into(),
         kind: EvidenceKind::Observation,
         summary: format!(
-            "{} bounded structural layout nodes extracted from {format}; not rendered interpretation",
+            "{} layout elements extracted from {format}; the page was not rendered",
             layout.nodes.len()
         ),
         representation: Representation::of_bytes("application/json", &repr),
@@ -214,7 +214,7 @@ fn run(ctx: &ToolContext, args: Args, cancel: &AtomicBool) -> Result<ToolOutput>
         let item = Evidence {
             source: input.into(), location: Location::Whole, method: Method::Read,
             producer: "dial/workbook-inspection-v1".into(), kind: EvidenceKind::Observation,
-            summary: "Workbook sheet metadata and unevaluated formula expressions".into(),
+            summary: "Workbook sheets and formula text; formulas were not calculated".into(),
             representation: Representation::of_bytes("application/json", &repr),
             limitations: vec!["Formula caches are unverified; not complete workbook semantics or business-record coverage. No formula execution.".into()],
             context: EvidenceContext { snapshot: Some(snapshot), coverage: Some(Coverage {

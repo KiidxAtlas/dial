@@ -410,7 +410,7 @@ fn run(ws: &Workspace, args: Args, cancel: &AtomicBool) -> Result<ToolOutput> {
     let item = Evidence {
         source:source_locator.to_owned(), location:Location::Whole, method:Method::Calculation,
         producer:"dial/data-v1".into(), kind:EvidenceKind::Observation,
-        summary:"Bounded deterministic table calculation with exact query and source row identifiers".into(),
+        summary:"Table calculation with its exact query and source rows".into(),
         representation:Representation::of_bytes("application/json", &rendered),
         limitations:vec!["Only selected rows and columns contribute; see query, coverage and used_row_ids in retained representation. Floating point rounding is possible. Not verification.".into()],
         context:EvidenceContext { parents:args.calculation_reference.iter().cloned().collect(), snapshot:Some(snapshot), coverage:Some(Coverage { extent:if complete { CoverageExtent::Complete } else { CoverageExtent::Partial }, inspected:vec![Location::Whole], omitted:vec![], truncated:!complete, failures:vec![] }), ..Default::default() },
@@ -445,7 +445,7 @@ fn run(ws: &Workspace, args: Args, cancel: &AtomicBool) -> Result<ToolOutput> {
         );
         let item = Evidence {
             source:parent.clone(), location:Location::Whole, method:Method::Render, producer:"dial/data-chart-v1".into(), kind:EvidenceKind::Observation,
-            summary:"SVG marks linked to exact contributing source rows and retained calculation".into(), representation:Representation::of_bytes("image/svg+xml", svg.as_bytes()),
+            summary:"Chart linked to its source rows and saved calculation".into(), representation:Representation::of_bytes("image/svg+xml", svg.as_bytes()),
             limitations:vec!["Chart represents selected rows only; null sums have no bar. Labels are untrusted source text. Not a statistical inference.".into()],
             context:EvidenceContext { parents:vec![parent.clone()], ..Default::default() },
         };
@@ -512,7 +512,7 @@ fn inspect(ws: &Workspace, args: &Args, cancel: &AtomicBool) -> Result<ToolOutpu
     let item = Evidence {
         source:args.path.clone(), location:Location::Whole, method:Method::Calculation,
         producer:"dial/data-inspect-v1".into(), kind:EvidenceKind::Observation,
-        summary:"Workbook structure and formula text; no execution or cached-value validation".into(),
+        summary:"Workbook structure and formula text; formulas were not run and saved values were not checked".into(),
         representation:Representation::of_bytes("application/json", &rendered),
         limitations:vec!["Formula text and cached lexical values only; never formula execution or verified results. Structural workbook observation is not a semantic calculation.".into()],
         context:EvidenceContext { snapshot:Some(snapshot), ..Default::default() },

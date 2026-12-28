@@ -239,7 +239,7 @@ impl Inbox {
                 "Show unread only"
             }
             .into(),
-            detail: "Filter retained notices without changing their read state".into(),
+            detail: "Filter notices without marking them read".into(),
             current: false,
         });
         items.extend(

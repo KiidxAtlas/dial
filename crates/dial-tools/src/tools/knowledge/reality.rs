@@ -168,7 +168,7 @@ pub fn run(ws: &Workspace, value: &Value) -> Result<ToolOutput> {
     let item = Evidence {
         source:args.expectation.clone(), location:Location::Whole, method:Method::ModelInterpretation,
         producer:"dial/reality-v1".into(), kind:EvidenceKind::Inference,
-        summary:"Expectation-versus-observation comparison; expectation mapping and semantic assessments are caller-authored".into(),
+        summary:"Expected versus observed comparison; the expectations and assessments are the author's own".into(),
         representation:Representation::of_bytes("application/json", &bytes),
         limitations:vec!["No application execution or source freshness claim. Observation-kind metadata is not proof; comparisons to interpreted expectations are not independent verification or causality.".into()],
         context:EvidenceContext { parents:vec![args.expectation,args.observation], ..Default::default() },

@@ -26,17 +26,13 @@ pub fn check_inspect_request(summary: &Value, name: &str) -> Result<Value> {
         .collect();
     let [check] = matches.as_slice() else {
         bail!(
-            "Exact check unavailable or name ambiguous. List the recorded checks; no latest-output fallback is used."
+            "No single recorded check has exactly this name. List the recorded checks and use a name shown there."
         );
     };
     let reference = check["evidence_ref"]
         .as_str()
         .filter(|r| !r.is_empty())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Exact retained log unavailable for this check; no latest-output fallback is used."
-            )
-        })?;
+        .ok_or_else(|| anyhow::anyhow!("No log was saved for this check."))?;
     Ok(json!({"action":"inspect", "references":[reference]}))
 }
 
@@ -75,7 +71,7 @@ pub fn run(ws: &Workspace, value: &Value) -> Result<ToolOutput> {
     ensure!(depth <= 8, "lineage depth must be 0..=8");
     let store = ws
         .artifacts()
-        .context("workbench requires the project's artifact store")?;
+        .context("this project has no saved evidence store")?;
     if args.action == "correct" {
         let correction = args.correction.context("correction is required")?;
         ensure!(
@@ -90,7 +86,7 @@ pub fn run(ws: &Workspace, value: &Value) -> Result<ToolOutput> {
         let item = Evidence {
             source: args.references[0].clone(), location: Location::Whole, method: Method::ModelInterpretation,
             producer: "dial/evidence-correction".into(), kind: EvidenceKind::Inference,
-            summary: "Append-only caller correction; original evidence remains unchanged".into(),
+            summary: "Correction added to saved evidence; the original is unchanged".into(),
             representation: Representation::of_bytes("application/json", &bytes),
             limitations: vec!["Correction content is untrusted. A caller/model annotation is not automatically a human correction or independently verified fact.".into()],
             context: EvidenceContext { parents: args.references, ..Default::default() },

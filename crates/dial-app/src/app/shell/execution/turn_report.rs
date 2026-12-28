@@ -167,7 +167,7 @@ pub(crate) fn outcome(summary: &Value, latency: &Value) -> TurnOutcome {
     }
     if effects_unknown {
         lines.push(
-            "Effects: unknown — inspect retained tool status and effects; no replay is authorized"
+            "Effects: unknown — check the tool results and what changed; do not repeat the work"
                 .to_owned(),
         );
     }
@@ -192,9 +192,9 @@ pub(crate) fn outcome(summary: &Value, latency: &Value) -> TurnOutcome {
     // Recovery and outstanding work take precedence over optional review/undo. This is
     // presentation of retained facts, never permission to replay a turn or its tools.
     let next = if effects_unknown {
-        "inspect retained tool status and effects before continuing; do not replay uncertain or completed operations; send a follow-up message for unfinished work only"
+        "check the tool results and what changed before continuing; do not repeat uncertain or completed work; send a follow-up message for unfinished work only"
     } else if stopped {
-        "send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn"
+        "check the error and what already changed, then send a follow-up message for the unfinished work only, not the whole turn"
     } else if outstanding || open > 0 {
         "inspect /evidence for outstanding work, then send a follow-up message with the next scoped action"
     } else if checks.iter().any(check_failed) {
@@ -357,7 +357,7 @@ fn evidence_line(checks: &[Value]) -> Option<String> {
         .collect();
     if !without_log.is_empty() {
         let names: Vec<String> = without_log.iter().take(LISTED_FILES).map(name).collect();
-        parts.push(format!("no retained log for {}", names.join(", ")));
+        parts.push(format!("no saved log for {}", names.join(", ")));
     }
     (!parts.is_empty()).then(|| format!("Evidence: {}", parts.join(" · ")))
 }

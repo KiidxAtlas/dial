@@ -97,7 +97,7 @@ fn completed_edit_is_short_and_omits_empty_sections() {
         text,
         "Changed: src/a.rs\n\
          Checks: current · passed — cargo test passed\n\
-         Evidence: no retained log for cargo test\n\
+         Evidence: no saved log for cargo test\n\
          Next: /review files · /undo (checkpointed edits only)"
     );
     let receipt = outcome(&summary, &no_timing()).receipt.unwrap();
@@ -306,11 +306,11 @@ fn next_steps_follow_turn_outcome_without_suggesting_unavailable_undo() {
         ),
         (
             json!({"outcome":"failed", "changed_files":["a.rs"]}),
-            "Next: send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn · /review files · /undo (checkpointed edits only)",
+            "Next: check the error and what already changed, then send a follow-up message for the unfinished work only, not the whole turn · /review files · /undo (checkpointed edits only)",
         ),
         (
             json!({"outcome":"failed", "changed_files":[]}),
-            "Next: send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn",
+            "Next: check the error and what already changed, then send a follow-up message for the unfinished work only, not the whole turn",
         ),
     ] {
         let report = render(&summary, &no_timing()).unwrap();
@@ -335,7 +335,7 @@ fn check_evidence_and_reuse_are_disclosed() {
     );
     assert_eq!(
         line(&report, "Evidence:"),
-        "Evidence: /evidence check test · no retained log for lint"
+        "Evidence: /evidence check test · no saved log for lint"
     );
 }
 
@@ -723,10 +723,16 @@ fn unknown_effects_are_not_hidden_by_completed_outcomes_or_current_check_claims(
         let receipt = super::outcome(&summary, &Value::Null).receipt.unwrap();
         assert_eq!(receipt.check, ReceiptCheck::Unverified);
         assert!(receipt.check_label.contains("freshness unknown"));
-        assert!(line(&report, "Next:").contains("do not replay"), "{report}");
+        assert!(
+            line(&report, "Next:").contains("do not repeat uncertain or completed work"),
+            "{report}"
+        );
         let handoff = super::outcome(&summary, &Value::Null).handoff.join("\n");
         assert!(handoff.contains("Effects: unknown"), "{handoff}");
-        assert!(handoff.contains("do not replay"), "{handoff}");
+        assert!(
+            handoff.contains("do not repeat uncertain or completed work"),
+            "{handoff}"
+        );
     }
 }
 
@@ -751,7 +757,7 @@ fn bounded_handoff_keeps_obligations_effect_warnings_and_timing_together() {
         "Effects: unknown",
         "Outside /undo:",
         "Model time:",
-        "do not replay",
+        "do not repeat uncertain or completed work",
     ] {
         assert!(text.contains(expected), "missing {expected}: {text}");
     }

@@ -286,7 +286,7 @@ pub fn run(ws: &Workspace, value: &Value) -> Result<ToolOutput> {
     let item = Evidence {
         source: format!("local-har:sha256:{}", snapshot.sha256), location: Location::Whole,
         method: Method::Calculation, producer: "dial/network-inspect-v1".into(), kind: EvidenceKind::Observation,
-        summary: "Sanitized offline HAR window and optional limited OpenAPI comparison".into(),
+        summary: "Network requests from a saved HAR file, sanitized, with any OpenAPI comparison".into(),
         representation: Representation::of_bytes("application/json", &projected),
         limitations: vec!["Only the sanitized projection is retained; no original capture or spec, no verification credit, no network I/O. Omitted entries and metadata bounds are explicit in representation.".into()],
         context: EvidenceContext { snapshot: Some(snapshot), ..Default::default() },

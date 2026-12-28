@@ -972,7 +972,7 @@ fn controls_inspect_one_retired_tool_without_expanding_either_card() {
         .iter()
         .map(|cell| cell.symbol())
         .collect();
-    assert!(shown.contains("no longer retained"));
+    assert!(shown.contains("no longer in the current conversation"));
     assert!(!shown.contains("FIRST_FULL") && !shown.contains("SECOND_FULL"));
 }
 
