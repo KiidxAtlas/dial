@@ -30,7 +30,11 @@ In **Appearance**, **Dim behind conversations** fades the artwork evenly across 
 
 Use **Find in conversation** (⌘F or Ctrl+F, also under **View options**) for the request outline. Jump to a request, step back or forward, or mark the selected request with the bookmark button. Stars are local to this workspace and chat. Scrolling up pauses automatic following; use the down arrow to return to the latest reply. In long finished answers, use the chevrons to collapse individual sections. Find still searches the original message.
 
-Hover over a message or tab to its actions. Expand an attachment for its staging details or a command receipt for its output. A past check receipt isn't a fresh verification. During [voice mode](voice.md), the input history shows recent levels, not a recording. Draft words can change before sending. The microphone and end controls stay in the dock.
+In Desktop, **Related** links requests with distinctive words in common. **Pause display** holds the incoming reply without stopping generation. Resume to catch up in place, or use **New text** to jump to the end. Completion releases the pause.
+
+Long answers with enough supporting paragraphs offer three reading depths. **Essential** shows excerpts including the opening, section leads and ending. **Conversational** adds supporting paragraphs. **In depth** shows the original answer and is the default. Expand a gap in place to see the omitted paragraphs. These are excerpts, not summaries: check the full text for qualifications. Copy and Find still use the original.
+
+Hover over a message or tab to its actions. Expand an attachment for its staging details or a command for its output. A past check result isn't a fresh verification. During [voice mode](voice.md), the input history shows recent levels, not a recording. Draft words can change before sending. The microphone and end controls stay in the dock.
 
 ## Plan and delegate
 
@@ -91,7 +95,7 @@ original notice. Chat search reveals matching text even when the notice is colla
 In Desktop, expand **Turn results** while a reply is running to read earlier results in
 the same chat. These are recorded outcomes, not fresh checks. Wait for the reply to
 finish before comparing or restoring checkpoint files. **Recorded details** expands the
-full receipt behind the highlights. In **Checkpoint review**, choose a filename to see
+full record behind the highlights. In **Checkpoint review**, choose a filename to see
 its changes; each row shows the folder beside the name and the full path on hover.
 
 ## Undo
@@ -124,6 +128,8 @@ Choose **Open chat inbox** in the command palette or **Inbox** in the chat searc
 
 Use `/settings` for preferences and the command palette (**Alt+K** or **F1**) to discover actions.
 Use `/models` for model selection, roles, downloads, favorites, and filters—all in one panel.
+In narrow Desktop windows, swipe the Settings page list sideways or Tab through it to reach more pages.
+In Desktop Settings, Tab enters a group of choices at the selected option. Use the arrow keys to change the selection, or Home and End to jump to the first and last options. On **Your image…**, press Enter or Space to open the file picker.
 Keep permission and sandbox choices appropriate to the project, and read approval prompts
 before allowing risky actions.
 

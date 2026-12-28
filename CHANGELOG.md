@@ -19,6 +19,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ### Added
 
+- Desktop: read long answers at three levels of detail, pause incoming text without stopping generation, and jump between related requests in Find.
 - `/help` names the matching `dial` command for every slash command that shares a name with one, such as `/search` and `dial sessions search`.
 - A failed hook names its event and command, and `/hooks` shows which config file defines each hook. `/evidence` separates stale check results from unknown ones.
 - The terminal model picker says what a local model still needs and lists it after usable ones. Models that cannot chat on this computer come after those and say why. The five most recently used models that are ready to chat follow favorites. In Desktop, `/update` opens Updates and checks for a new version, even when the engine has stopped; `/update VERSION` still runs in the terminal. `dial doctor --json` and the `doctor` RPC report the setup status name that the terminal and Desktop show. A remapped Cancel key now works across terminal panels.
@@ -84,6 +85,10 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Desktop: the launch check now reports setup, webview and prompt timings separately and detects an editable prompt without polling.
 - Desktop: `/status` and `/dirs list` distinguish read-only folders granted at launch from writable folders saved with the chat.
 - Desktop: `/learn` and `/improve` open Learning, `/marketplace` opens Extensions, and `/debug report` shows the engine’s redacted diagnostics. Terminal-only MCP requests explain where to run them.
+- `/evidence` uses plainer wording, and `/evidence compare` shows the changed lines and citations instead of a JSON record. The `evidence_compare` RPC text changes the same way. [Evidence](docs/evidence-investigation.md)
+- Saved evidence from checks, documents, images, data and logs leads with a plainer one-line claim.
+- Turn reports, the tool evidence view, notices and Desktop turn results say "saved" or "tool results" instead of "retained", and still warn against repeating uncertain work.
+- Desktop: `/weights` opens in the Terminal panel. `/weights promote` and `/weights revert` are refused there, because they would switch only that terminal session's model.
 - RPC command discovery now points `/mcp` to the read-only server list instead of sign-in.
 - Desktop: queued engine restarts can be cancelled independently per chat. Quote prompts from the keyboard, fit or save images, and retain media choices when restoring a draft.
 - Desktop: staged commits strip Git comment lines as in the terminal. The overlay listens to engine updates without exposing unused controls to webviews.
@@ -284,6 +289,11 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ### Fixed
 
+- Desktop Settings: Appearance, Notifications and Voice open directly under Interface, removing the extra Appearance tab.
+- Desktop Settings: the page list snaps to whole buttons in narrow windows so labels and keyboard focus stay visible.
+- Desktop Settings: Tab now stops once per group of choices. Arrow keys move between options, including theme and background tiles.
+- Desktop: switching date ranges in Usage & stats no longer reloads provider limits or lets a late response replace the selected range’s totals.
+- Desktop: conversation text no longer jumps under a selection when a turn ends.
 - Desktop text stays readable over your own background image in the empty and open chat, in every palette.
 - Workers save their whole conversation again, including the assignment and tool results. In 0.4.13
   only the last reply was kept, so `--restore`, worker resume and the worker viewer lost the rest.
