@@ -213,7 +213,9 @@ fn review_rejects_unknown_malformed_and_manual_targets_without_writes() {
         run::preview_text("hindsight", &env)
     );
     // Without a package manager, embeddings can be set up only where Ollama has a pinned download.
-    let downloads_ollama = cfg!(target_os = "macos") || cfg!(all(windows, target_arch = "aarch64"));
+    let downloads_ollama = deps::prebuilt::current_platform()
+        .and_then(|platform| deps::prebuilt::OLLAMA.asset(platform))
+        .is_some();
     let review = review_plan("embeddings:nomic-embed-text", &env);
     assert_eq!(review.is_ok(), downloads_ollama, "{review:?}");
     if let Ok(preview) = review {
