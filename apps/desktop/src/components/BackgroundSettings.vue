@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { localComparison } from "./settings/rowComparison";
+import { vRadioGroup } from './settings/radioGroup';
 // Artwork behind sessions: built-in or an image of your own, and how it sits behind them.
 import { computed, ref } from "vue";
 import { files, showToast } from "../bridge";
@@ -43,7 +44,7 @@ const PLACEMENTS = [
   <SGroup title="Background" description="Artwork behind your chats, on this computer for every project.">
     <SRow v-if="background.id !== DEFAULT_PREFS.id" label="Artwork"
         v-bind="localComparison(background.id, DEFAULT_PREFS.id, v => background.id = v, 'None')" />
-    <div class="s-tiles" role="radiogroup" aria-label="Background">
+    <div v-radio-group class="s-tiles" role="radiogroup" aria-label="Background">
       <button
         class="s-tile"
         role="radio"
@@ -85,6 +86,7 @@ const PLACEMENTS = [
         class="s-tile"
         role="radio"
         :aria-checked="background.id === 'custom'"
+        :data-explicit="customUrl ? undefined : ''"
         :class="{ on: background.id === 'custom' }"
         :title="background.path ?? 'Choose an image'"
         @click="pickCustom"

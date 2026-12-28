@@ -159,7 +159,7 @@ Desktop shows the same settings beside its own controls, so some tabs have anoth
 | Terminal tab | Desktop page |
 | --- | --- |
 | Common | Overview |
-| Appearance | Appearance, with Notifications as a tab; voice settings are under Voice |
+| Appearance | Interface → Appearance, Notifications or Voice |
 | Keys | Appearance → Keyboard |
 | Model | Model settings |
 | Connections | Hooks & SSH |

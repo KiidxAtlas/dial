@@ -67,14 +67,17 @@ for (const theme of ['light', 'dark']) {
       chat: () => page.evaluate(async () => { const { ui } = await import('/src/ui.ts'); ui.settingsOpen = false; ui.inspectorOpen = true; ui.inspectorTab = 'changes'; }),
       settings: () => page.evaluate(async () => { const { ui } = await import('/src/ui.ts'); ui.settingsTab = 'appearance'; ui.settingsOpen = true; }),
       voice: () => page.evaluate(async () => { const { ui } = await import('/src/ui.ts'); ui.settingsTab = 'voice'; ui.settingsOpen = true; }),
+      usage: () => page.evaluate(async () => { const { ui } = await import('/src/ui.ts'); ui.settingsTab = 'usage'; ui.settingsOpen = true; }),
     };
     for (const [view, open] of Object.entries(views)) {
       await open();
       await page.waitForTimeout(200);
+      if (view === 'usage') await page.getByRole('radiogroup', { name: 'Usage range' }).waitFor();
       for (const { id } of PALETTES) {
         await page.evaluate(async id => { (await import('/src/appearance.ts')).appearance.palette = id; }, id);
         await page.waitForTimeout(250);
-        const result = await page.evaluate(measure, SELECTED);
+        const selector = view === 'usage' ? '[aria-label="Usage range"] [aria-checked="true"]' : SELECTED;
+        const result = await page.evaluate(measure, selector);
         assert.ok(result.checked, `${view} has no selected text to check`);
         checked += result.checked;
         failures.push(...result.found.map(f => `${id}/${view}: ${f}`));

@@ -2,7 +2,7 @@
 // tabs and preserve old page ids for command, palette and settings links.
 export const NAV_GROUPS = [
   { id: "common", title: "Common" },
-  { id: "appearance", title: "Appearance" },
+  { id: "appearance", title: "Interface" },
   { id: "keys", title: "Keys" },
   { id: "model", title: "Model" },
   { id: "connections", title: "Connections" },
@@ -47,7 +47,7 @@ export type NavEntry = NavPage & { members: NavPage[] };
 export const PAGES: NavPage[] = [
   { id: "overview", label: "Overview", icon: "gear", group: "common", noProject: true, about: "The settings most people change, in one place.", words: "essentials common quick ask about this chat status waiting context recent settings history changes undo restart" },
   { id: "appearance", label: "Appearance", icon: "sun", group: "appearance", noProject: true, engineTitle: "Display & terminal", saves: "computer", about: "Theme, zoom, what answers draw, the background behind chats, and how the terminal looks.", words: "theme dark light system zoom in out size background image wallpaper dim companion rainy day cafe café interactive cards diagrams charts mermaid calculator answers terminal symbols composer status line display motion economy mode performance battery autoplay" },
-  { id: "notifications", label: "Notifications", icon: "bell", group: "appearance", parent: "appearance", noProject: true, engineTitle: "Terminal notifications", saves: "computer", about: "Alerts while Dial works in the background.", words: "alert notify desktop notifications sound finished needs you bell" },
+  { id: "notifications", label: "Notifications", icon: "bell", group: "appearance", noProject: true, engineTitle: "Terminal notifications", saves: "computer", about: "Alerts while Dial works in the background.", words: "alert notify desktop notifications sound finished needs you bell" },
   { id: "keyboard", label: "Keyboard & input", shortLabel: "Keyboard", icon: "keyboard", group: "keys", engineOnly: true, about: "Shortcuts, the mouse, and what Enter does while Dial works.", words: "keys shortcuts keybindings mouse enter terminal input" },
   { id: "privacy", label: "Privacy", icon: "privacy", group: "safety", engineOnly: true, about: "What Dial can record on this computer. Everything here is off until you turn it on.", words: "screen replay record recording capture microphone sound audio history" },
   { id: "updates", label: "Updates", icon: "download", group: "advanced", noProject: true, saves: "computer", about: "Update the app, engine and installed runtimes, or choose which engine Desktop runs.", words: "version upgrade install check runtime engine path binary dial_bin diagnostics warnings shell environment browser tools reconnect desktop copy" },

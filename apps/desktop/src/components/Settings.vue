@@ -40,7 +40,8 @@ import ProviderSettings from "./ProviderSettings.vue";
 import RolesPresets from "./RolesPresets.vue";
 import ImageSettings from "./ImageSettings.vue";
 import LoraTraining from "./LoraTraining.vue";
-import ProjectTools, { PROJECT_TABS, type ProjectTab } from "./ProjectTools.vue";
+import ProjectTools from "./ProjectTools.vue";
+import { isProjectTab } from "./projectPage";
 import SettingsTransfer from "./SettingsTransfer.vue";
 import IntegrationsSettings from "./IntegrationsSettings.vue";
 import ComputerUseSettings from "./ComputerUseSettings.vue";
@@ -698,7 +699,7 @@ async function restartEngine() {
           <SidebarSectionSetting section="companion" name="Companion chat" />
         </RolesPresets>
         <LoraTraining v-else-if="project && current === 'training'" :key="JSON.stringify([project.workspace.root, project.sessionId, project.connection.state])" :snap="project" @library="go('library')" @settings="go('learning')" />
-        <ProjectTools v-else-if="project && PROJECT_TABS.some((t) => t.id === current)" :key="`${current}:${project.workspace.root}`" :which="current as ProjectTab" :snap="project" @providers="go('providers')" />
+        <ProjectTools v-else-if="project && isProjectTab(current)" :key="`${current}:${project.workspace.root}`" :which="current" :snap="project" @providers="go('providers')" />
         <ImageSettings v-else-if="project && current === 'images'" :snap="project" />
         <div v-else-if="current === 'library'" class="s-page own">
           <ModelLibrary :preview="snap.connection.state === 'preview'" />
@@ -1149,8 +1150,32 @@ h1 {
 @media (max-width: 540px) {
   .layout { flex-direction: column; }
   .nav { min-width: 100%; padding-bottom: var(--space-xs); border-right: none; border-bottom: 1px solid var(--border); }
-  .entries { display: flex; overflow-x: auto; align-items: center; padding-block: var(--space-xs); }
+  /* Whole columns keep both edges aligned after scrolling, even with change badges. */
+  .entries {
+    display: grid;
+    grid-auto-flow: column;
+    /* A gap keeps fractional pixels of the next button from counting as visible on Tab. */
+    column-gap: var(--space-xs);
+    grid-auto-columns: calc((100% - var(--space-xs)) / 2);
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    align-items: center;
+    padding-block: var(--space-xs);
+  }
+  .entries > button {
+    min-width: 0;
+    scroll-snap-align: start;
+    justify-content: center;
+    outline-offset: -2px;
+  }
+  .item span { flex: 0 1 auto; }
   .nav-label { margin-top: 0; gap: var(--space-xs); }
+  @container (min-width: 375px) {
+    .entries { grid-auto-columns: calc((100% - 2 * var(--space-xs)) / 3); }
+  }
+  @container (min-width: 375px) and (max-width: 449px) {
+    .item :deep(svg) { display: none; }
+  }
   .nav-hint { padding-block: 0; }
   .body { min-height: 0; }
 }

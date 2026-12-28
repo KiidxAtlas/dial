@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { localComparison } from "./settings/rowComparison";
+import { vRadioGroup } from './settings/radioGroup';
 import { DEFAULTS } from "../appearancePrefs";
 import { computed } from "vue";
 // How the app looks on this computer: light, dark or the system's theme, zoom, and the
@@ -41,7 +42,7 @@ const current = computed(() => PALETTES.find((p) => p.id === appearance.palette)
   <SGroup title="Theme">
     <SRow v-if="appearance.theme !== DEFAULTS.theme" label="App theme"
         v-bind="localComparison(appearance.theme, DEFAULTS.theme, v => appearance.theme = v, 'Match system')" />
-    <div class="s-tiles" role="radiogroup" aria-label="Theme">
+    <div v-radio-group class="s-tiles" role="radiogroup" aria-label="Theme">
       <button
         v-for="t in THEMES"
         :key="t.id"
@@ -90,7 +91,7 @@ const current = computed(() => PALETTES.find((p) => p.id === appearance.palette)
   <SGroup title="Color theme">
     <SRow v-if="appearance.palette !== DEFAULTS.palette" label="Color theme"
         v-bind="localComparison(appearance.palette, DEFAULTS.palette, v => appearance.palette = v, PALETTES.find(p => p.id === DEFAULTS.palette)?.name)" />
-    <div class="s-tiles palettes" role="radiogroup" aria-label="Color theme">
+    <div v-radio-group class="s-tiles palettes" role="radiogroup" aria-label="Color theme">
       <button
         v-for="p in PALETTES"
         :key="p.id"

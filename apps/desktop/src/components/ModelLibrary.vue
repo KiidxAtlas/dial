@@ -10,6 +10,7 @@ const failedStart = ref<{ repo: string; bytes: number; file?: string; message: s
 </script>
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, watch } from "vue";
+import { vRadioGroup } from './settings/radioGroup';
 import { ask } from "../confirmation";
 import catalog from "../modelLibrary.json";
 import { formatModelBytes as size } from "../modelDownloadProgress";
@@ -1080,6 +1081,7 @@ onBeforeUnmount(() => {
     <form class="filters" @submit.prevent="searchHub">
       <div
         v-if="snapshot?.appleSilicon"
+        v-radio-group
         class="segmented"
         role="radiogroup"
         aria-label="Model format"

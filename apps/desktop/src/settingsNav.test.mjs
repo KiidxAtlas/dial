@@ -75,7 +75,8 @@ test("the sidebar lists engine pages only with a project, and only those the eng
   assert.ok(!loaded.includes("advanced") && !loaded.includes("keyboard"));
   const groups = navGroups({ project: true, engineIds: null });
   const populated = navGroups({ project: true, engineIds: new Set(Object.keys(ENGINE).map(tab => pageOfSetting({ tab, key: 'x' }))) });
-  assert.deepEqual(populated.map(g => g.title), Object.keys(ENGINE).filter(tab => tab !== 'Compaction'));
+  assert.deepEqual(populated.map(g => g.title), Object.keys(ENGINE).filter(tab => tab !== 'Compaction')
+    .map(tab => tab === 'Appearance' ? 'Interface' : tab));
   assert.deepEqual(ids(groups).sort(), PAGES.filter(p => !p.hub).map(p => p.id).sort(), "every page is reachable, hubs only as menu entries");
   const compact = groups.flatMap(g => g.pages.map(p => p.shortLabel ?? p.label));
   assert.equal(new Set(compact).size, compact.length, "compact navigation labels are unambiguous");
@@ -86,7 +87,7 @@ test("the menu follows engine purposes and folds related pages into tabs", () =>
   const menu = Object.fromEntries(groups.map(g => [g.id, g.pages.map(p => p.shortLabel ?? p.label)]));
   assert.deepEqual(menu, {
     common: ["Overview", "Companion", "Identities", "Types"],
-    appearance: ["Appearance", "Voice"],
+    appearance: ["Appearance", "Notifications", "Voice"],
     keys: ["Keyboard"],
     model: ["Local", "Roles", "Settings"],
     connections: ["Providers", "Connectors", "Hooks & SSH"],
@@ -103,7 +104,9 @@ test("the menu follows engine purposes and folds related pages into tabs", () =>
   assert.equal(pageOfSetting({ tab: "Appearance", section: "Screen replay", key: "replay.audio" }), "privacy");
   assert.equal(pageOfSetting({ tab: "Safety", key: "sandbox.serial_ports" }), "devices");
   assert.equal(pageOfSetting({ tab: "Safety", key: "sandbox.mode" }), "safety");
-  assert.deepEqual(tabs("appearance"), ["appearance", "notifications"]);
+  assert.deepEqual(tabs("appearance"), ["appearance"]);
+  assert.deepEqual(tabs("notifications"), ["notifications"]);
+  assert.equal(entryOf("notifications"), "notifications");
   assert.deepEqual(tabs("model-settings"), ["model", "compaction", "images"]);
   assert.deepEqual(tabs("tools"), ["tools", "checks"]);
   assert.equal(entryOf("voice"), "voice");
