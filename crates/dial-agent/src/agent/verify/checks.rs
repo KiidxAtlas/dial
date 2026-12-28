@@ -2146,6 +2146,8 @@ impl<'a> Agent<'a> {
         checks: &[crate::agent::verify::verification::FocusedCheck],
         ui: &mut dyn Ui,
     ) -> CheckRun {
+        // Checks are ordinary commands and may write files.
+        self.settle_file_baseline();
         self.drain_background_check(ui, true);
         // Keep the same revision ordering as manual verify.
         let mut ordered;

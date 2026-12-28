@@ -602,6 +602,31 @@ fn project_check(
     })
 }
 
+/// Checks the project's own manifests offer at its root, as `(name, command)` pairs ready to save.
+/// `cargo check` is left out because it already runs automatically after Rust edits, and formatters
+/// because a project's format script may rewrite files.
+pub fn suggested_checks(
+    root: &Path,
+    python: &Path,
+    override_argv: &[String],
+) -> Vec<(&'static str, String)> {
+    [
+        ProjectCheck::Test,
+        ProjectCheck::Lint,
+        ProjectCheck::Typecheck,
+    ]
+    .into_iter()
+    .filter_map(|kind| {
+        let command = detect_project_command(root, root, python, override_argv, kind, None).ok()?;
+        let guessed = command.starts_with("cargo check")
+            // The unittest fallback is chosen for any Python project, with or without tests.
+            || (command.ends_with(" -m unittest discover")
+                && !["tests", "test"].iter().any(|dir| root.join(dir).is_dir()));
+        (!guessed).then_some((kind.label(), command))
+    })
+    .collect()
+}
+
 fn detect_project_command(
     root: &Path,
     dir: &Path,
@@ -752,7 +777,8 @@ fn node_project_command(dir: &Path, kind: ProjectCheck) -> Option<String> {
             scripts
                 .get(*name)
                 .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.trim().is_empty())
+                // `npm init` writes a `test` script that only prints this and fails.
+                .filter(|s| !s.trim().is_empty() && !s.contains("no test specified"))
                 .map(|_| {
                     if *name == "test" {
                         format!("{pm} test")

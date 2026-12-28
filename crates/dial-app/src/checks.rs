@@ -1,47 +1,100 @@
-//! Project verification checks, shared by `/checks` and the RPC `list_checks`, `add_check` and
-//! `remove_check` methods: the automatic plan for uncommitted changes (the same planner that runs
+//! Project verification checks, shared by `/checks` and the RPC `list_checks`, `add_check`,
+//! `edit_check` and `remove_check` methods: the automatic plan for uncommitted changes (the same planner that runs
 //! after each edit) and the project-level `verification.commands` list that `/checks add` writes.
-use crate::agent::{plan_with_runner, related_tests_with_runner};
+use crate::agent::{plan_with_runner, related_tests_with_runner, suggested_checks};
 use crate::config::paths::Layout;
 use crate::config::settings_store::{self, Change};
 use crate::config::types::{Config, VerificationCommand};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
-pub(crate) const CHECKS_USAGE: &str = "Usage: /checks [list|add <name> [--ext rs,py] [--timeout secs] -- <command>|remove <name>|help]";
+pub(crate) const CHECKS_USAGE: &str = "Usage: /checks [list|add <name> [--ext rs,py] [--timeout secs] -- <command>|edit <name> [--ext rs,py] [--timeout secs] [-- <command>]|test <name>|remove <name>|help]";
+
+/// The fields an edit replaces; an absent field keeps its saved value.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct CheckEdit {
+    pub(crate) command: Option<String>,
+    pub(crate) file_extensions: Option<Vec<String>>,
+    pub(crate) timeout_secs: Option<u64>,
+}
+
+impl CheckEdit {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `check` with these fields replaced, under the same rules as a new check.
+    fn apply(&self, check: VerificationCommand) -> Result<VerificationCommand> {
+        VerificationCommand::new(
+            &check.name,
+            self.command.as_deref().unwrap_or(&check.command),
+            self.file_extensions
+                .clone()
+                .unwrap_or(check.file_extensions),
+            self.timeout_secs.unwrap_or(check.timeout_secs),
+        )
+    }
+}
 
 /// `<name> [--ext rs,py] [--timeout secs] -- <command>`; the command runs through the shell.
 pub(crate) fn parse_check_add(rest: &str) -> Result<(String, VerificationCommand)> {
-    use anyhow::{anyhow, bail};
     const USAGE: &str = "Usage: /checks add <name> [--ext rs,py] [--timeout secs] -- <command>";
-    let Some(split) = rest.find(" -- ") else {
-        bail!("{USAGE}");
+    let (name, fields) = parse_fields(rest, USAGE)?;
+    let Some(command) = fields.command else {
+        anyhow::bail!("{USAGE}");
     };
-    let (head, command) = (&rest[..split], rest[split + 4..].trim());
-    if command.is_empty() {
-        bail!("{USAGE}");
+    let check = VerificationCommand::new(
+        &name,
+        &command,
+        fields.file_extensions.unwrap_or_default(),
+        fields.timeout_secs.unwrap_or(0),
+    )?;
+    Ok((check.name.clone(), check))
+}
+
+/// `<name>` with at least one of `--ext`, `--timeout` and `-- <command>`.
+pub(crate) fn parse_check_edit(rest: &str) -> Result<(String, CheckEdit)> {
+    const USAGE: &str = "Usage: /checks edit <name> [--ext rs,py] [--timeout secs] [-- <command>]";
+    let (name, edit) = parse_fields(rest, USAGE)?;
+    if edit.is_empty() {
+        anyhow::bail!("{USAGE}");
     }
+    Ok((name, edit))
+}
+
+fn parse_fields(rest: &str, usage: &str) -> Result<(String, CheckEdit)> {
+    use anyhow::{anyhow, bail};
+    let (head, command) = match rest.split_once(" -- ") {
+        Some((head, command)) if !command.trim().is_empty() => {
+            (head, Some(command.trim().to_owned()))
+        }
+        Some(_) => bail!("{usage}"),
+        None => (rest, None),
+    };
     let mut tokens = head.split_whitespace();
     let Some(name) = tokens.next().filter(|name| !name.starts_with("--")) else {
-        bail!("{USAGE}");
+        bail!("{usage}");
     };
-    let mut file_extensions = Vec::new();
-    let mut timeout_secs = 0;
+    let mut fields = CheckEdit {
+        command,
+        ..CheckEdit::default()
+    };
     while let Some(flag) = tokens.next() {
         match (flag, tokens.next()) {
             ("--ext", Some(value)) => {
-                file_extensions = value.split(',').map(str::to_owned).collect()
+                fields.file_extensions = Some(value.split(',').map(str::to_owned).collect());
             }
             ("--timeout", Some(value)) => {
-                timeout_secs = value
-                    .parse()
-                    .map_err(|_| anyhow!("--timeout must be a whole number of seconds"))?;
+                fields.timeout_secs = Some(
+                    value
+                        .parse()
+                        .map_err(|_| anyhow!("--timeout must be a whole number of seconds"))?,
+                );
             }
-            _ => bail!("{USAGE}"),
+            _ => bail!("{usage}"),
         }
     }
-    let check = VerificationCommand::new(name, command, file_extensions, timeout_secs)?;
-    Ok((check.name.clone(), check))
+    Ok((name.to_owned(), fields))
 }
 
 /// Settings path of the project check list.
@@ -66,11 +119,7 @@ pub(crate) fn plan(config: &Config) -> Plan {
     let root = &config.project_root;
     let changed = changed_files(root);
     let paths: Vec<PathBuf> = changed.iter().map(PathBuf::from).collect();
-    let python = if config.python.is_file() {
-        config.python.clone()
-    } else {
-        PathBuf::from("python3")
-    };
+    let python = python(config);
     let mut automatic =
         plan_with_runner(root, &python, &paths, &config.verification.python_command);
     if config.assistance.enabled && config.assistance.selective_verification {
@@ -90,6 +139,56 @@ pub(crate) fn plan(config: &Config) -> Plan {
         })
         .collect();
     Plan { changed, automatic }
+}
+
+fn python(config: &Config) -> PathBuf {
+    if config.python.is_file() {
+        config.python.clone()
+    } else {
+        PathBuf::from("python3")
+    }
+}
+
+/// Test, lint and type-check commands the project declares that are not configured yet.
+pub(crate) fn suggestions(config: &Config) -> Vec<VerificationCommand> {
+    let configured = &config.verification.commands;
+    suggested_checks(
+        &config.project_root,
+        &python(config),
+        &config.verification.python_command,
+    )
+    .into_iter()
+    .filter(|(name, command)| {
+        !configured
+            .iter()
+            .any(|check| check.name == *name || check.command == *command)
+    })
+    .filter_map(|(name, command)| VerificationCommand::new(name, &command, Vec::new(), 0).ok())
+    .collect()
+}
+
+/// The configured or suggested check `name`, so a suggestion can be tried before it is added.
+pub(crate) fn find(config: &Config, name: &str) -> Option<VerificationCommand> {
+    config
+        .verification
+        .commands
+        .iter()
+        .find(|check| check.name == name)
+        .cloned()
+        .or_else(|| {
+            suggestions(config)
+                .into_iter()
+                .find(|check| check.name == name)
+        })
+}
+
+/// How long a test run of `check` may take: its own limit, else the longest a user command may run,
+/// because the default `!command` limit would cut off an ordinary test suite.
+pub(crate) fn test_timeout(check: &VerificationCommand) -> u64 {
+    match check.timeout_secs {
+        0 => crate::app::USER_SHELL_MAX_TIMEOUT_SECS,
+        secs => secs.min(crate::app::USER_SHELL_MAX_TIMEOUT_SECS),
+    }
 }
 
 /// Paths with uncommitted changes in the project, relative to the project root, as `git status`
@@ -183,7 +282,7 @@ impl std::fmt::Display for EditRefused {
             Self::Exists(name) => write!(f, "check {name} already exists; remove it first."),
             Self::Missing(name) => write!(
                 f,
-                "no check named {name} in the project config; checks from the user config must be removed from that file"
+                "no check named {name} in the project config; checks from the user config must be changed in that file"
             ),
         }
     }
@@ -215,6 +314,18 @@ fn append_project(
     }
     commands.push(toml::Value::try_from(check)?);
     Ok(())
+}
+
+/// Replaces fields of the project check `name` in place, under the same locks as `add_project`.
+pub(crate) fn edit_project(layout: &Layout, name: &str, edit: &CheckEdit) -> Result<Config> {
+    settings_store::update_project_array(layout, COMMANDS_PATH, |commands, _| {
+        let saved = commands
+            .iter_mut()
+            .find(|value| value.get("name").and_then(toml::Value::as_str) == Some(name))
+            .ok_or_else(|| EditRefused::Missing(name.into()))?;
+        *saved = toml::Value::try_from(edit.apply(saved.clone().try_into()?)?)?;
+        Ok(())
+    })
 }
 
 /// Removes the project check `name` under the same locks as `add_project`.

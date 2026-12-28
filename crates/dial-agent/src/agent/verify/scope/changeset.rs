@@ -19,6 +19,8 @@ pub enum ProofState {
     NewFailure,
     Stale,
     NotRun,
+    /// Attempted, but no verdict: timed out, cancelled, denied, unavailable or unverifiable.
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +58,9 @@ pub struct ChangesetCheck {
     pub required_by_contract: Vec<String>,
     pub ran: bool,
     pub current: bool,
+    /// An earlier pass whose inputs were unchanged stood in for running it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reused: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +72,11 @@ pub struct ChangesetSummary {
     pub pre_existing_failures: usize,
     pub checks_stale: usize,
     pub checks_not_run: usize,
+    #[serde(default)]
+    pub checks_unknown: usize,
+    /// How many of `checks_passed` were reused rather than run again.
+    #[serde(default)]
+    pub checks_reused: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +113,8 @@ pub(in crate::agent) struct BuildChangesetInput<'a> {
     pub evidence: &'a Ledger,
     pub revision: Revision,
     pub shell_checks: &'a [(&'a str, bool, bool)],
+    /// Commands whose latest result is a reused pass.
+    pub reused_commands: &'a [&'a str],
     pub uncheckpointed_shell_commands: u64,
     pub uncheckpointed_extension_calls: u64,
 }
@@ -229,6 +241,13 @@ fn classify_check(
             false,
             false,
         ),
+        other if !matches!(other, "code_failed" | "failed_unknown_cause") => (
+            other.to_owned(),
+            ProofState::Unknown,
+            baseline_str,
+            true,
+            true,
+        ),
         other => {
             let proof = if baseline == Some(CheckStatus::Passed) {
                 ProofState::Regression
@@ -331,7 +350,10 @@ pub(in crate::agent) fn build_turn_changeset(input: BuildChangesetInput<'_>) -> 
         };
         let (status, proof_state, baseline_status, ran, current) =
             classify_check(&command, input.evidence, input.revision);
+        let reused =
+            proof_state == ProofState::Passed && input.reused_commands.contains(&command.as_str());
         checks.push(ChangesetCheck {
+            reused,
             name,
             command,
             status,
@@ -362,6 +384,7 @@ pub(in crate::agent) fn build_turn_changeset(input: BuildChangesetInput<'_>) -> 
             required_by_contract: Vec::new(),
             ran: true,
             current: *current,
+            reused: false,
         });
     }
 
@@ -372,7 +395,10 @@ pub(in crate::agent) fn build_turn_changeset(input: BuildChangesetInput<'_>) -> 
     let mut missing_required_checks = Vec::new();
     for c in &checks {
         match c.proof_state {
-            ProofState::Passed => summary.checks_passed += 1,
+            ProofState::Passed => {
+                summary.checks_passed += 1;
+                summary.checks_reused += usize::from(c.reused);
+            }
             ProofState::Regression => {
                 summary.checks_failed += 1;
                 summary.regressions += 1;
@@ -384,6 +410,7 @@ pub(in crate::agent) fn build_turn_changeset(input: BuildChangesetInput<'_>) -> 
             ProofState::NewFailure => summary.checks_failed += 1,
             ProofState::Stale => summary.checks_stale += 1,
             ProofState::NotRun => summary.checks_not_run += 1,
+            ProofState::Unknown => summary.checks_unknown += 1,
         }
         if !c.required_by_contract.is_empty() && c.proof_state != ProofState::Passed {
             missing_required_checks.push(c.name.clone());

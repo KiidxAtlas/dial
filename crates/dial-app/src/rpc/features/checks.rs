@@ -1,7 +1,7 @@
 //! Project verification checks over plain RPC (`checks` group). `list_checks` answers what `/checks`
 //! shows: the automatic plan for the uncommitted changes and the configured `verification.commands`.
-//! `add_check` and `remove_check` edit the project check list through the owner `/checks add` and
-//! `/checks remove` use (`crate::checks`). A check is a shell command that runs after edits, so both
+//! `add_check`, `edit_check` and `remove_check` change the project check list through the owner
+//! `/checks` uses (`crate::checks`). A check is a shell command that runs after edits, so all three
 //! writes need `confirm: true`, as `skill_action` does for changes that remove or run something.
 //! Saved changes apply on `apply_settings`. A duplicate or unknown name is a coded refusal.
 use super::{check_keys, coded};
@@ -19,6 +19,8 @@ const ADD_KEYS: &[&str] = &[
     "timeout_secs",
     "confirm",
 ];
+/// Keys `edit_check` accepts: the same fields, with all but the name and consent optional.
+const EDIT_KEYS: &[&str] = ADD_KEYS;
 /// Keys `remove_check` accepts.
 const REMOVE_KEYS: &[&str] = &["name", "confirm"];
 
@@ -34,6 +36,7 @@ pub(in crate::rpc) fn list(config: &Config) -> Value {
             "timeout_secs": check.timeout_secs,
         })).collect::<Vec<_>>(),
         "configured": config.verification.commands.iter().map(configured_row).collect::<Vec<_>>(),
+        "suggested": crate::checks::suggestions(config).iter().map(configured_row).collect::<Vec<_>>(),
     })
 }
 
@@ -60,6 +63,45 @@ pub(in crate::rpc) fn add(layout: &Layout, params: &Value) -> Result<Value> {
     crate::checks::add_project(layout, &check).map_err(edit_refused)?;
     Ok(json!({
         "name": check.name,
+        "scope": "project",
+        "saved": true,
+        "apply_settings": true,
+    }))
+}
+
+/// `edit_check`: replaces the given fields of a project check in place, as `/checks edit` does.
+pub(in crate::rpc) fn edit(layout: &Layout, params: &Value) -> Result<Value> {
+    check_keys(params, EDIT_KEYS, "edit_check")?;
+    confirm(
+        params,
+        "edit_check",
+        "changes a shell command that runs after edits",
+    )?;
+    let name = name_param(params, "edit_check")?;
+    let command = match params.get("command").filter(|v| !v.is_null()) {
+        None => None,
+        Some(Value::String(command)) if !command.trim().is_empty() => Some(command.clone()),
+        Some(_) => {
+            return Err(coded(
+                ErrorCode::InvalidParams,
+                "params.command must be a non-empty string",
+            ));
+        }
+    };
+    let edit = crate::checks::CheckEdit {
+        command,
+        file_extensions: extensions_param(params)?,
+        timeout_secs: timeout_param(params)?,
+    };
+    if edit.is_empty() {
+        return Err(coded(
+            ErrorCode::InvalidParams,
+            "edit_check requires command, file_extensions or timeout_secs",
+        ));
+    }
+    crate::checks::edit_project(layout, &name, &edit).map_err(edit_refused)?;
+    Ok(json!({
+        "name": name,
         "scope": "project",
         "saved": true,
         "apply_settings": true,
@@ -109,8 +151,22 @@ fn add_request(params: &Value) -> Result<VerificationCommand> {
             ));
         }
     };
-    let file_extensions = match params.get("file_extensions").filter(|v| !v.is_null()) {
-        None => Vec::new(),
+    VerificationCommand::new(
+        &name,
+        &command,
+        extensions_param(params)?.unwrap_or_default(),
+        timeout_param(params)?.unwrap_or(0),
+    )
+    .map_err(invalid)
+}
+
+fn invalid(error: anyhow::Error) -> anyhow::Error {
+    coded(ErrorCode::InvalidParams, format!("{error:#}"))
+}
+
+fn extensions_param(params: &Value) -> Result<Option<Vec<String>>> {
+    match params.get("file_extensions").filter(|v| !v.is_null()) {
+        None => Ok(None),
         Some(Value::Array(items)) => items
             .iter()
             .map(|item| {
@@ -121,25 +177,28 @@ fn add_request(params: &Value) -> Result<VerificationCommand> {
                     )
                 })
             })
-            .collect::<Result<Vec<_>>>()?,
-        Some(_) => {
-            return Err(coded(
-                ErrorCode::InvalidParams,
-                "params.file_extensions must be an array of strings",
-            ));
-        }
-    };
-    let timeout_secs = match params.get("timeout_secs").filter(|v| !v.is_null()) {
-        None => 0,
-        Some(value) => value.as_u64().ok_or_else(|| {
-            coded(
-                ErrorCode::InvalidParams,
-                "params.timeout_secs must be a whole number of seconds",
-            )
-        })?,
-    };
-    VerificationCommand::new(&name, &command, file_extensions, timeout_secs)
-        .map_err(|error| coded(ErrorCode::InvalidParams, format!("{error:#}")))
+            .collect::<Result<Vec<_>>>()
+            .map(Some),
+        Some(_) => Err(coded(
+            ErrorCode::InvalidParams,
+            "params.file_extensions must be an array of strings",
+        )),
+    }
+}
+
+fn timeout_param(params: &Value) -> Result<Option<u64>> {
+    params
+        .get("timeout_secs")
+        .filter(|v| !v.is_null())
+        .map(|value| {
+            value.as_u64().ok_or_else(|| {
+                coded(
+                    ErrorCode::InvalidParams,
+                    "params.timeout_secs must be a whole number of seconds",
+                )
+            })
+        })
+        .transpose()
 }
 
 /// `params.name` as a string; the owner's rule decides whether it is a valid check name.

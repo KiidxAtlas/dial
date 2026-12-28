@@ -77,6 +77,7 @@ fn groups_files_by_contract_and_intent_and_classifies_proof_states() {
         evidence: &ledger,
         revision: [1, 0, 0],
         shell_checks: &[],
+        reused_commands: &[],
         uncheckpointed_shell_commands: 0,
         uncheckpointed_extension_calls: 0,
     });
@@ -93,4 +94,47 @@ fn groups_files_by_contract_and_intent_and_classifies_proof_states() {
     assert!(cs.groups.iter().any(|g| g.id == "contract:auth-guard"));
     assert!(cs.groups.iter().any(|g| g.id == "intent:tests"));
     assert!(cs.groups.iter().any(|g| g.id == "intent:docs"));
+}
+
+/// A check that reached no verdict is neither a pass nor a failure, even after a passing baseline.
+#[test]
+fn checks_without_a_verdict_are_unknown_and_reused_passes_are_counted() {
+    let mut ledger = Ledger::default();
+    for command in ["slow", "denied", "cancelled", "offline", "masked", "unit"] {
+        let passed = CheckStatus::Passed;
+        ledger.observe_with_fix_revision(command, "check:1", passed, [0; 3], true, [0; 3]);
+    }
+    ledger.capture_baseline();
+    for (command, status) in [
+        ("slow", CheckStatus::TimedOut),
+        ("denied", CheckStatus::PermissionDenied),
+        ("cancelled", CheckStatus::Cancelled),
+        ("offline", CheckStatus::EnvironmentUnavailable),
+        ("masked", CheckStatus::Unverified),
+        ("broken", CheckStatus::FailedUnknownCause),
+    ] {
+        ledger.observe_with_fix_revision(command, "check:2", status, [0; 3], true, [0; 3]);
+    }
+    let cs = build_turn_changeset(BuildChangesetInput {
+        checkpoint_turn: None,
+        outcome: "completed",
+        changed_files: &[],
+        review_files: &[],
+        contract: &RepoContractConfig::default(),
+        contract_required: &[],
+        focused_checks: &[],
+        evidence: &ledger,
+        revision: [0; 3],
+        shell_checks: &[],
+        // A reused row never upgrades a check that did not pass.
+        reused_commands: &["unit", "slow"],
+        uncheckpointed_shell_commands: 0,
+        uncheckpointed_extension_calls: 0,
+    });
+    let s = &cs.summary;
+    assert_eq!(
+        (s.checks_unknown, s.checks_failed, s.regressions),
+        (5, 1, 0)
+    );
+    assert_eq!((s.checks_passed, s.checks_reused), (1, 1));
 }
