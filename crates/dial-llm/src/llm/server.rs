@@ -670,20 +670,20 @@ pub const SERVER_SOURCES: [(&str, &str); 3] = [
     ),
 ];
 
-/// Register the embedded helper modules, then run `dial_server.py` as `__main__`.
-fn launch_script() -> String {
-    let (modules, [(_, main)]) = SERVER_SOURCES.split_at(2) else {
-        unreachable!("dial_server is the last embedded source")
-    };
+/// Keep each embedded source in its own argument: Linux limits a single argument
+/// to 32 pages, and the combined server exceeds that on 4 KiB systems. Consume
+/// the sources before the server parses its flags, including on managed restarts.
+fn embedded_server_args() -> Vec<String> {
     let mut script = String::from("import sys, types\n");
-    for (name, source) in modules {
+    for (name, _) in &SERVER_SOURCES[..SERVER_SOURCES.len() - 1] {
         script.push_str(&format!(
-            "_m = types.ModuleType({name:?})\nexec({}, _m.__dict__)\nsys.modules[{name:?}] = _m\n",
-            serde_json::to_string(source).unwrap()
+            "_m = types.ModuleType({name:?})\nexec(sys.argv.pop(1), _m.__dict__)\nsys.modules[{name:?}] = _m\n"
         ));
     }
-    script.push_str(main);
-    script
+    script.push_str("exec(sys.argv.pop(1))\n");
+    let mut args = vec!["-c".to_owned(), script];
+    args.extend(SERVER_SOURCES.map(|(_, source)| source.to_owned()));
+    args
 }
 
 /// Restartable spawn spec for a managed process: program, args, cwd, and the variables set
@@ -1434,8 +1434,7 @@ fn launch(
         let mut command = Command::new(python);
         // `--opt=value` keeps a value that starts with `-` from being read as a flag.
         command
-            .arg("-c")
-            .arg(launch_script())
+            .args(embedded_server_args())
             .arg(if embedding {
                 format!("--embedding-model={model}")
             } else {

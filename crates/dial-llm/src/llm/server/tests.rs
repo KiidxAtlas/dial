@@ -12,6 +12,29 @@ fn strings(args: Vec<std::ffi::OsString>) -> Vec<String> {
 }
 
 #[test]
+fn embedded_server_fits_linux_argument_limit_and_preserves_flags() {
+    let mut args = embedded_server_args();
+    assert!(args.iter().all(|arg| arg.len() < 32 * 4096));
+    // Exercise the actual bootstrap without requiring MLX or loading a model.
+    args.truncate(2);
+    let output = Command::new("python3")
+        .args(args)
+        .args([
+            "value = 41",
+            "import dial_steering; value = dial_steering.value + 1",
+            "import dial_tool_grammar; print(dial_tool_grammar.value, sys.argv[1:])",
+            "--model=-example",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "42 ['--model=-example']"
+    );
+}
+
+#[test]
 fn gguf_launch_maps_runtime_settings_onto_llama_cpp_flags() {
     let root = tempfile::tempdir().unwrap();
     let model = root.path().join("m.gguf");
