@@ -164,7 +164,7 @@ backtracking wildcard, so repeated goal prefixes in supplied conversation text d
 stall the offline harness. `test_smoke.py` covers both goal preservation and this input.
 
 Local benchmark workspaces and reports live in `benchmarks/`, outside Cargo's disposable
-`target/`. See [the local workspace map](../benchmarks/README.md). Downloaded datasets,
+`target/`. Downloaded datasets,
 environments, binaries and private traces stay ignored by Git and Docker; committed tooling
 and fixture inputs remain in `examples/benchmarks/`. Historical records retain their original
 paths and bytes: resolve a recorded `target/harbor-*` path under `benchmarks/harbor-*` instead.
@@ -1854,6 +1854,7 @@ measured reason), or **remove**. Record the run files next to the verdict.
 | `experimental.fault_witness` | `false` | unmeasured |
 | `experimental.hesitation_loop_guard` | `false` | unmeasured |
 | `experimental.hesitation_loop_pivots` | `10` | unmeasured; needs `hesitation_loop_guard` |
+| `experimental.horizon_kv` | `false` | unmeasured; Apple Silicon MLX-LM only, needs `horizonkv` in Dial's Python runtime |
 | `experimental.local_recovery_advisor` | `true` | unmeasured in a matched Harbor comparison |
 | `experimental.mutation_runs` | `0` | unmeasured |
 | `experimental.outcome_gradient_rounds` | `0` | unmeasured |
@@ -1877,7 +1878,7 @@ snapshot and emit contracts but currently reject checkpoint/resume flags. Compar
 incompatible recorded source/suite contracts. Scripted regressions establish harness behavior;
 real-model quality and performance require matched provider runs.
 
-The [bounded hosted harness study](plans/hosted-harness-study.md) records 48 measured
+The bounded hosted harness study records 48 measured
 Claude Sonnet 4.6 subscription trials across lifecycle, representative-task and compaction
 profiles. It retains failures and unknown invoice costs, makes no default promotion, and
 separates the measured executable from the subsequent offline-tested recovery-guidance fix.

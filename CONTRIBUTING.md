@@ -91,6 +91,12 @@ reliability work and removals for existing ones are welcome. A proposal to lift 
 addition needs a before/after headline comparison on the same model and profile showing it helps,
 and must keep the hosted core tool offer inside its schema budget (36 KiB) without removing `task`.
 
+One exception, granted by the maintainer without that comparison because the headline tasks do not
+exercise boards: Dial Desktop's `board_get`, `board_inspect`, `board_pins` and `board_wire`. They
+belong to the existing Boards panel, are served by Desktop's own MCP server and stay outside the
+hosted core offer. Their effect on model outcomes is unmeasured. The exception covers these four
+only; further board tools are paused like any other.
+
 ## Releases
 
 Maintainers prepare release metadata with `scripts/release.sh <version>`; tagging and publication
