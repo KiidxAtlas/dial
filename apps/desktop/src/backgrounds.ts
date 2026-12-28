@@ -125,7 +125,7 @@ const STILL_TIME = 40;
 /** Animation frame budget: about 30 frames a second is smooth for slow motion. */
 const FRAME_MS = 1000 / 30;
 
-/** Whether moving backgrounds may move: the user's switch, the system's "reduce motion" and mains power. */
+/** Respect the user's switch and system Reduce Motion regardless of power source. */
 export function motionAllowed() {
   return background.motion && !motionChanged.value;
 }
@@ -171,7 +171,7 @@ export function show(canvas: HTMLCanvasElement, p: Preset, still = false, feed?:
         return;
       }
       frame = requestAnimationFrame(tick);
-      if (now - last < FRAME_MS) return;
+      if (now - last < (onBattery.value ? FRAME_MS * 2 : FRAME_MS)) return;
       last = now;
       paintCanvas(canvas, p, (now - start) / 1000, feed?.(now, false));
     };
@@ -207,4 +207,4 @@ export function show(canvas: HTMLCanvasElement, p: Preset, still = false, feed?:
 }
 
 /** Something other than the user's switch holds backgrounds still. */
-export const motionChanged = computed(() => motionReduced.value || onBattery.value);
+export const motionChanged = motionReduced;

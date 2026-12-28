@@ -28,6 +28,7 @@ Expand a work group to inspect individual calls. During generation, **Model metr
 Open **View options** (⋯) in the title bar and choose **Layout**. **Chat** keeps your chat list, **Development** also shows the tools panel, and **Focus** puts the conversation first with larger text and both side panels tucked away. Choose **Restore previous layout** to go back. Layout choices do not start recording. Adjust transcript size in Appearance and soften artwork with the background blur control.
 
 In **Appearance**, **Dim behind conversations** fades the artwork evenly across the chat, including when you scroll back.
+With **Motion** on, animated backgrounds keep moving on battery power. Canvas artwork uses a lower frame rate to save power. System Reduce Motion still takes precedence.
 **Background blur** softens the whole scene behind messages independently of dimming. Set it to **0 px** to keep the artwork sharp.
 
 Use **Find in conversation** (⌘F or Ctrl+F, also under **View options**) for the request outline. Jump to a request, step back or forward, or mark the selected request with the bookmark button. Stars are local to this workspace and chat. Scrolling up pauses automatic following; use the down arrow to return to the latest reply. In long finished answers, use the chevrons to collapse individual sections. Find still searches the original message.

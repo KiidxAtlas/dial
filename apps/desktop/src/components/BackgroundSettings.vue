@@ -130,7 +130,7 @@ const PLACEMENTS = [
       <SRow
         label="Motion"
         v-bind="localComparison(background.motion, DEFAULT_PREFS.motion, v => background.motion = v)"
-        :description="reduced ? 'Your system asks to reduce motion, so animated artwork holds still anyway.' : 'Animated artwork moves slowly. It pauses while you type or scroll, and holds still on battery power.'"
+        :description="reduced ? 'Your system asks to reduce motion, so animated artwork holds still anyway.' : 'Animated artwork keeps moving on battery power. It pauses while you type or scroll.'"
       >
         <SSwitch v-model="background.motion" label="Motion" />
       </SRow>

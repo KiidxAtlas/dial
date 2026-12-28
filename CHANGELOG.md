@@ -17,6 +17,10 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+### Fixed
+
+- Desktop keeps animated chat backgrounds moving on battery power when Motion is enabled, while respecting system Reduce Motion.
+
 ## [0.4.14] - 2026-12-28
 
 ### Added

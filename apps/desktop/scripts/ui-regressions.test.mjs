@@ -1602,6 +1602,30 @@ test(`${browserName}: Flowline Library animates only the active shelf and honors
   } finally { await page.close(); }
 });
 
+test(`${browserName}: saved Koi Pond keeps moving on battery unless motion is disabled`, async () => {
+  const page = await browser.newPage({ reducedMotion: 'no-preference', viewport: { width: 760, height: 520 } });
+  try {
+    await page.addInitScript(() => localStorage.setItem('dial.background', JSON.stringify({
+      id: 'koi-pond', motion: true, placement: 'always', blur: 3, dim: 0.4,
+    })));
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const canvas = page.locator('main .backdrop canvas');
+    await canvas.waitFor();
+    await page.evaluate(async () => { (await import('/src/power.ts')).onBattery.value = true; });
+    const changes = () => canvas.evaluate(async el => {
+      const before = el.toDataURL();
+      await new Promise(resolve => setTimeout(resolve, 500));
+      return before !== el.toDataURL();
+    });
+    assert.equal(await changes(), true, 'unplugged');
+    await page.evaluate(async () => { (await import('/src/backgrounds.ts')).background.motion = false; });
+    assert.equal(await changes(), false, 'Motion off');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(async () => { (await import('/src/backgrounds.ts')).background.motion = true; });
+    assert.equal(await changes(), false, 'Reduce Motion');
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: Light and Dark theme the sidebar across color palettes`, async () => {
   const page = await browser.newPage({ colorScheme: 'light' });
   try {
