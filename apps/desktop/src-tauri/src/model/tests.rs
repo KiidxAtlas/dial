@@ -1682,6 +1682,7 @@ fn approval_scope_follows_the_pending_request_across_live_events_and_recovery() 
         model.approval_previews["a1"].unavailable_reason.as_deref(),
         Some("One-time only")
     );
+    assert_eq!(model.approval_previews["a1"].undo, None, "older engine");
     assert_eq!(
         model.approval_operations["a1"].state,
         dial_core::runtime::operation::OperationState::Waiting
@@ -1698,8 +1699,7 @@ fn approval_scope_follows_the_pending_request_across_live_events_and_recovery() 
 
     frame["approval_id"] = json!("a2");
     frame["summary"] = json!("cargo test");
-    frame["approval_preview"] =
-        json!({"session":"Session scope", "project":"Project scope", "unavailableReason":null});
+    frame["approval_preview"] = json!({"session":"Session scope", "project":"Project scope", "unavailableReason":null, "undo":"Checkpointed"});
     let (id, _) = requested(&mut model, Command::Recover, 7);
     respond(
         &mut model,
@@ -1713,6 +1713,10 @@ fn approval_scope_follows_the_pending_request_across_live_events_and_recovery() 
     assert_eq!(
         model.approval_previews["a2"].project.as_deref(),
         Some("Project scope")
+    );
+    assert_eq!(
+        model.approval_previews["a2"].undo.as_deref(),
+        Some("Checkpointed")
     );
     assert_eq!(
         model.approval_operations["a2"].available_actions,
@@ -1840,7 +1844,23 @@ fn question_answers_use_the_current_question_and_preserve_input() {
     else {
         panic!("a cancel");
     };
-    assert_eq!((kind.as_str(), results.len()), ("cancel", 0));
+    assert_eq!(
+        (kind.as_str(), results.len()),
+        ("cancel", 0),
+        "an engine without skip"
+    );
+    model.question_skip_supported = true;
+    let Command::AnswerQuestion { kind, results, .. } =
+        model.answer_question("q1", Reply::Cancel, &[]).unwrap()
+    else {
+        panic!("a skip");
+    };
+    assert_eq!((kind.as_str(), results.len()), ("skip", 0));
+    let mut current = ready("s1");
+    current.raw["question_input"] = json!({"skip": true});
+    let mut connected = Model::starting();
+    connected.apply(Update::Connected(Box::new(current)));
+    assert!(connected.question_skip_supported);
 
     model.apply(event(
         json!({"event": "question_closed", "seq": 3, "question_id": "q1", "outcome": "answered"}),

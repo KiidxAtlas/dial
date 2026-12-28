@@ -9,6 +9,7 @@ use crate::updates::{RunOutput, last_lines, run_bounded};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 mod relay;
@@ -30,12 +31,24 @@ pub struct Capability {
     pub id: String,
     pub name: String,
     pub installed: bool,
+    /// The engine's name for its state; absent for older engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// False when this computer cannot run it; absent for older engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported: Option<bool>,
     /// Where it was found, for installed ones.
     #[serde(default)]
     pub path: Option<String>,
     /// Empty when automatic setup is available, absent for older engines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_blocker: Option<String>,
+    /// Whether [`use_executable`] accepts it; false for older engines.
+    #[serde(default)]
+    pub takes_executable: bool,
+    /// The existing executable the user chose, whether or not it still runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_executable: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +59,23 @@ pub struct DoctorReport {
     /// Everything after the capability lists (memory backends and the like), as printed.
     #[serde(default)]
     pub notes: Vec<String>,
+    /// Debuggers for the open project's languages; empty for older engines.
+    #[serde(default)]
+    pub debuggers: Vec<ProjectDebugger>,
+}
+
+/// Whether one language in the project can be debugged, and the one next step if not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDebugger {
+    pub adapter: String,
+    pub file_types: Vec<String>,
+    pub installed: bool,
+    /// The capability that sets it up, when Dial has one.
+    #[serde(default)]
+    pub setup_id: Option<String>,
+    #[serde(default)]
+    pub fix: String,
 }
 
 /// Ids are command names: `gopls`, `vscode-html-language-server`, `helm_ls`.
@@ -92,6 +122,10 @@ pub fn parse_doctor(text: &str) -> DoctorReport {
                     id: String::new(),
                     name: name.to_owned(),
                     installed: true,
+                    supported: None,
+                    takes_executable: false,
+                    chosen_executable: None,
+                    status: None,
                     path: (!path.is_empty()).then(|| path.to_owned()),
                     setup_blocker: None,
                 });
@@ -107,6 +141,10 @@ pub fn parse_doctor(text: &str) -> DoctorReport {
                         id: id.to_owned(),
                         name: name.to_owned(),
                         installed: false,
+                        supported: None,
+                        takes_executable: false,
+                        chosen_executable: None,
+                        status: None,
                         path: None,
                         setup_blocker: None,
                     });
@@ -143,6 +181,7 @@ fn failed(output: &RunOutput, what: &str) -> String {
 
 fn dial(program: &Path, cwd: Option<&Path>) -> Command {
     let mut command = Command::new(program);
+    crate::launcher::apply_shell_env(&mut command);
     if let Some(cwd) = cwd.filter(|p| p.is_dir()) {
         command.current_dir(cwd);
     }
@@ -300,6 +339,7 @@ pub fn doctor_fix(
     id: &str,
     apply: bool,
     progress: crate::updates::Progress,
+    cancel: Option<&AtomicBool>,
 ) -> Result<String, String> {
     if !valid_doctor_id(id) {
         return Err(format!("`{id}` is not a capability id"));
@@ -316,7 +356,14 @@ pub fn doctor_fix(
         } else {
             FIX_TIMEOUT
         };
-        crate::updates::run_install(&mut command, timeout, progress)?
+        crate::updates::run_install(&mut command, timeout, progress, cancel).map_err(|error| {
+            // Its downloader shares the engine's process group, so it was stopped too.
+            if id == "muse-glimmer" && error == crate::setups::STOPPED {
+                crate::setups::CANCELLED.into()
+            } else {
+                error
+            }
+        })?
     } else {
         run_bounded(&mut command, LIST_TIMEOUT)?
     };
@@ -327,6 +374,31 @@ pub fn doctor_fix(
         &format!("{}\n{}", output.stdout.trim(), output.stderr.trim()),
         OUTPUT_TAIL,
     ))
+}
+
+/// `dial doctor --fix <id> --use <path>`: check an existing local model server and use it in every
+/// project, or without a path go back to finding or installing one. Returns what it printed.
+pub fn use_executable(
+    program: &Path,
+    cwd: Option<&Path>,
+    id: &str,
+    path: Option<&Path>,
+) -> Result<String, String> {
+    if !valid_id(id) {
+        return Err(format!("`{id}` is not a capability id"));
+    }
+    let mut command = dial(program, cwd);
+    command.args(["doctor", "--fix", id]);
+    match path {
+        Some(path) if path.is_absolute() => command.arg("--use").arg(path),
+        Some(_) => return Err("Choose the executable by its full path".into()),
+        None => command.arg("--use-default"),
+    };
+    let output = run_bounded(&mut command, LIST_TIMEOUT)?;
+    if !output.success {
+        return Err(failed(&output, "dial doctor --use"));
+    }
+    Ok(last_lines(output.stdout.trim(), OUTPUT_TAIL))
 }
 
 pub fn voice_setup(

@@ -6,6 +6,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::{Arc, atomic::AtomicBool},
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
@@ -117,6 +118,7 @@ pub(super) fn build_server(
     script: &str,
     name: &str,
     progress: crate::updates::Progress,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     let mut command = Command::new("/bin/sh");
     command
@@ -128,7 +130,20 @@ pub(super) fn build_server(
             "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         )
         .current_dir(work);
-    let result = crate::updates::run_install(&mut command, std::time::Duration::MAX, progress)?;
+    // The whole build shares one process group and a temporary folder, so stopping it is clean.
+    let result = crate::updates::run_install(
+        &mut command,
+        std::time::Duration::MAX,
+        progress,
+        Some(cancel),
+    )
+    .map_err(|error| {
+        if error == crate::setups::STOPPED {
+            crate::setups::CANCELLED.into()
+        } else {
+            error
+        }
+    })?;
     if !result.success {
         let start = result.stderr.len().saturating_sub(2048);
         let tail = String::from_utf8_lossy(&result.stderr.as_bytes()[start..]);
@@ -140,6 +155,7 @@ pub(super) fn build_server(
 async fn setup_ik_llama(
     app: tauri::AppHandle,
     progress: crate::updates::Progress,
+    cancel: Arc<AtomicBool>,
 ) -> Result<bool, String> {
     if cfg!(windows) {
         return Err(
@@ -186,6 +202,7 @@ async fn setup_ik_llama(
             include_str!("build-ik-llama.sh"),
             "ik_llama.cpp",
             progress,
+            &cancel,
         )?;
         fs::rename(work.path().join("build/bin/llama-server"), binary)
             .map_err(|e| e.to_string())?;
@@ -197,13 +214,14 @@ async fn setup_ik_llama(
 
 /// Ensure `runtime` is installed locally, prompting the user with an explicit confirmation dialog
 /// showing the exact download/install plan before changing disk. Returns `Ok(true)` when the
-/// runtime is ready to use, `Ok(false)` when the user cancelled.
+/// runtime is ready to use, `Ok(false)` when the user declined. Setting `cancel` stops the setup.
 pub(super) async fn setup(
     app: tauri::AppHandle,
     program: PathBuf,
     cwd: Option<PathBuf>,
     runtime: String,
     progress: crate::updates::Progress,
+    cancel: Arc<AtomicBool>,
 ) -> Result<bool, String> {
     if runtime == "auto" {
         return Ok(true);
@@ -218,7 +236,7 @@ pub(super) async fn setup(
         let cwd = cwd.clone();
         let recipe_id = spec.recipe_id;
         tauri::async_runtime::spawn_blocking(move || {
-            crate::engine_cli::doctor_fix(&program, cwd.as_deref(), recipe_id, false, None)
+            crate::engine_cli::doctor_fix(&program, cwd.as_deref(), recipe_id, false, None, None)
         })
         .await
         .map_err(|e| e.to_string())??
@@ -233,10 +251,10 @@ pub(super) async fn setup(
         ));
     }
     if spec.id == "atomic" {
-        return super::atomic::setup(app, progress).await;
+        return super::atomic::setup(app, progress, cancel).await;
     }
     if spec.id == "ik-llama" {
-        return setup_ik_llama(app, progress).await;
+        return setup_ik_llama(app, progress, cancel).await;
     }
     if !preview_is_automatic(&preview) {
         return Err(format!(
@@ -272,7 +290,14 @@ pub(super) async fn setup(
     }
     let recipe_id = spec.recipe_id;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::engine_cli::doctor_fix(&program, cwd.as_deref(), recipe_id, true, progress)
+        crate::engine_cli::doctor_fix(
+            &program,
+            cwd.as_deref(),
+            recipe_id,
+            true,
+            progress,
+            Some(&cancel),
+        )
     })
     .await
     .map_err(|e| e.to_string())??;

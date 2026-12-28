@@ -67,6 +67,16 @@ fn find_program(program: &str, source: &Path) -> Option<PathBuf> {
     crate::launcher::system_candidates(program, workspace)
         .into_iter()
         .next()
+        .or_else(|| managed_program(program, &dial_home()?))
+}
+
+/// The copy Dial's setup downloaded (`setup::deps::managed_media_program`).
+fn managed_program(program: &str, dial_home: &Path) -> Option<PathBuf> {
+    let path = dial_home
+        .join("tools")
+        .join("ffmpeg")
+        .join(format!("{program}{}", env::consts::EXE_SUFFIX));
+    (matches!(program, "ffmpeg" | "ffprobe") && path.is_file()).then_some(path)
 }
 
 /// The whisper.cpp model `dial setup` downloads (`setup::deps::whisper_model_path`).

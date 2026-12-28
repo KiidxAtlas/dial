@@ -391,7 +391,7 @@ impl Git {
 
 /// The `git` executable, as an absolute path from `PATH`. Refused as `no_git` when there is none.
 fn resolve_git(root: &Path) -> Result<PathBuf, String> {
-    std::env::var_os("PATH")
+    crate::launcher::search_path()
         .and_then(|path| find_git(&path, root))
         .ok_or_else(|| "no_git: git was not found on PATH".to_owned())
 }

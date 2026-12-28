@@ -93,8 +93,53 @@ fn env_changes(
         .collect()
 }
 
-/// Copy the login shell's environment into this process when it was not started from a terminal.
-///
+/// Variables [`import_shell_env`] set in this process, with the values they replaced.
+#[cfg(unix)]
+static IMPORTED: Mutex<Vec<(String, Option<OsString>)>> = Mutex::new(Vec::new());
+/// What [`reload_shell_env`] found that this process's own environment lacks. The process is
+/// multithreaded by then, so these are passed to children instead of being set here.
+type ChildEnv = Vec<(String, Option<OsString>)>;
+static RELOADED: Mutex<ChildEnv> = Mutex::new(Vec::new());
+
+/// Variable names only; values may be credentials.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellEnvReload {
+    pub changed: Vec<String>,
+    /// Reserved for variables that cannot be removed from new children.
+    pub stale: Vec<String>,
+}
+
+/// Run the login shell from the environment Desktop had before importing (`imported`), so an old
+/// imported value cannot pass for one the profile still sets.
+#[cfg(unix)]
+fn login_shell_env(
+    imported: &[(String, Option<OsString>)],
+) -> Result<Vec<(String, OsString)>, String> {
+    let shell = std::env::var_os("SHELL")
+        .filter(|s| !s.is_empty())
+        .ok_or("SHELL is not set, so the login shell's PATH and API keys were not imported.")?;
+    let name = Path::new(&shell).file_name().map_or_else(
+        || shell.to_string_lossy().into_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let mut command = Command::new(&shell);
+    command.args(["-l", "-i", "-c", "env -0"]);
+    for (key, original) in imported {
+        match original {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    let output = run_detailed(&mut command, SHELL_TIMEOUT).map_err(|why| {
+        format!(
+            "Could not import the environment of your login shell ({name} {why}); Dial may miss `dial` or API keys set in your shell profile."
+        )
+    })?;
+    Ok(parse_env(&output))
+}
+
+/// Import the login shell's environment, unless a terminal started us (then it is already ours).
 /// Must run at the very start of `main`, before any other thread exists.
 #[cfg(unix)]
 pub fn import_shell_env() {
@@ -102,27 +147,13 @@ pub fn import_shell_env() {
     if std::io::stdin().is_terminal() {
         return;
     }
-    let Some(shell) = std::env::var_os("SHELL").filter(|s| !s.is_empty()) else {
-        warn("SHELL is not set, so the login shell's PATH and API keys were not imported.".into());
-        return;
+    let shell = match login_shell_env(&[]) {
+        Ok(shell) => shell,
+        Err(why) => return warn(why),
     };
-    let name = Path::new(&shell).file_name().map_or_else(
-        || shell.to_string_lossy().into_owned(),
-        |n| n.to_string_lossy().into_owned(),
-    );
-    let output = match run_detailed(
-        Command::new(&shell).args(["-l", "-i", "-c", "env -0"]),
-        SHELL_TIMEOUT,
-    ) {
-        Ok(output) => output,
-        Err(why) => {
-            warn(format!(
-                "Could not import the environment of your login shell ({name} {why}); Dial may miss `dial` or API keys set in your shell profile."
-            ));
-            return;
-        }
-    };
-    for (key, value) in env_changes(|key| std::env::var_os(key), &parse_env(&output)) {
+    let mut imported = IMPORTED.lock().unwrap_or_else(PoisonError::into_inner);
+    for (key, value) in env_changes(|key| std::env::var_os(key), &shell) {
+        imported.push((key.clone(), std::env::var_os(&key)));
         // SAFETY: called at the start of `main`, while the process is single-threaded.
         unsafe { std::env::set_var(key, value) };
     }
@@ -130,6 +161,112 @@ pub fn import_shell_env() {
 
 #[cfg(not(unix))]
 pub fn import_shell_env() {}
+
+/// What children need on top of this process's environment to match `shell`, and the imported
+/// variables `shell` no longer has.
+#[cfg(unix)]
+fn reload_changes(
+    imported: &[(String, Option<OsString>)],
+    process: impl Fn(&str) -> Option<OsString>,
+    shell: &[(String, OsString)],
+) -> (Vec<(String, OsString)>, Vec<String>) {
+    let original = |key: &str| match imported.iter().find(|(k, _)| k == key) {
+        Some((_, value)) => value.clone(),
+        None => process(key),
+    };
+    let mut wanted = env_changes(original, shell);
+    // Desktop resolved its own data folder at launch; the engine must keep using the same one.
+    wanted.retain(|(key, _)| key != "DIAL_HOME");
+    let mut stale = Vec::new();
+    for (key, original) in imported {
+        if key == "DIAL_HOME" || wanted.iter().any(|(k, _)| k == key) {
+            continue;
+        }
+        match original {
+            Some(value) => wanted.push((key.clone(), value.clone())),
+            None => stale.push(key.clone()),
+        }
+    }
+    wanted.retain(|(key, value)| process(key).as_ref() != Some(value));
+    (wanted, stale)
+}
+
+/// Read the login shell's environment again, for engines started from now on.
+#[cfg(unix)]
+pub fn reload_shell_env() -> Result<ShellEnvReload, String> {
+    let imported = IMPORTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let shell = login_shell_env(&imported)?;
+    let (next, stale) = reload_changes(&imported, |key| std::env::var_os(key), &shell);
+    let next = child_env(next, &stale);
+    let mut current = RELOADED.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut changed: Vec<String> = next
+        .iter()
+        .filter(|entry| !current.contains(entry))
+        .chain(
+            current
+                .iter()
+                .filter(|(key, _)| !next.iter().any(|(k, _)| k == key)),
+        )
+        .map(|(key, _)| key.clone())
+        .collect();
+    changed.sort();
+    *current = next;
+    Ok(ShellEnvReload {
+        changed,
+        stale: Vec::new(),
+    })
+}
+
+#[cfg(not(unix))]
+pub fn reload_shell_env() -> Result<ShellEnvReload, String> {
+    Err("Reopen Dial Desktop to use changed environment variables on this system.".into())
+}
+
+#[cfg(unix)]
+fn child_env(values: Vec<(String, OsString)>, removed: &[String]) -> ChildEnv {
+    values
+        .into_iter()
+        .map(|(key, value)| (key, Some(value)))
+        .chain(removed.iter().cloned().map(|key| (key, None)))
+        .collect()
+}
+
+pub(crate) fn apply_shell_env(command: &mut Command) -> &mut Command {
+    for (key, value) in reloaded_env() {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    command
+}
+
+pub(crate) fn engine_launch(launch: dial_client::Launch) -> dial_client::Launch {
+    reloaded_env()
+        .into_iter()
+        .fold(launch, |launch, (key, value)| match value {
+            Some(value) => launch.env(key, value),
+            None => launch.env_remove(key),
+        })
+}
+
+fn reloaded_env() -> ChildEnv {
+    RELOADED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// `PATH` as children see it, including the last [`reload_shell_env`].
+pub(crate) fn search_path() -> Option<OsString> {
+    reloaded_env()
+        .into_iter()
+        .find_map(|(key, value)| (key == "PATH").then_some(value))
+        .unwrap_or_else(|| std::env::var_os("PATH"))
+}
 
 /// Piping standard I/O does not prevent Windows from opening a separate console for a GUI's child.
 pub(crate) fn without_console(command: &mut Command) -> &mut Command {
@@ -243,7 +380,7 @@ pub(crate) fn is_executable(path: &Path) -> bool {
 /// or run a project's own binaries (including through symlinks) as Desktop helpers.
 pub(crate) fn system_candidates(program: &str, workspace: Option<&Path>) -> Vec<PathBuf> {
     let home = home_dir();
-    let mut dirs = std::env::var_os("PATH")
+    let mut dirs = search_path()
         .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
         .unwrap_or_default();
     dirs.extend(

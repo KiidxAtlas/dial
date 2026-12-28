@@ -1771,11 +1771,17 @@ fn run(
                 reply.send(answer);
             }
             // A turn reply normally arrives at the end. Confirm an accepted send sooner once
-            // this exact request produces observable work, so the composer can take notes.
+            // this exact request is recorded or produces observable work, so the composer can take
+            // notes and a relaunch does not offer the recorded prompt as an unsent draft.
             if let Message::Event(event) = &message
                 && matches!(
                     event.kind.as_str(),
-                    "text" | "reasoning" | "tool_call" | "approval" | "question"
+                    "prompt_recorded"
+                        | "text"
+                        | "reasoning"
+                        | "tool_call"
+                        | "approval"
+                        | "question"
                 )
                 && let Some(id) = event.request_id()
                 && replies

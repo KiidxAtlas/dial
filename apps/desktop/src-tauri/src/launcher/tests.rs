@@ -171,6 +171,62 @@ fn shell_env_fills_gaps_and_extends_path_without_overriding() {
 
 #[cfg(unix)]
 #[test]
+fn reloading_the_shell_env_replaces_only_what_the_shell_provided() {
+    let pair = |k: &str, v: &str| (k.to_owned(), OsString::from(v));
+    // PATH, OLD_KEY and GONE were imported at launch; HOME and SET came with the process.
+    let imported = [
+        ("PATH".to_owned(), Some(OsString::from("/usr/bin"))),
+        ("OLD_KEY".to_owned(), None),
+        ("GONE".to_owned(), None),
+    ];
+    let process = |k: &str| {
+        Some(OsString::from(match k {
+            "PATH" => "/usr/bin:/old",
+            "OLD_KEY" => "1",
+            "GONE" => "x",
+            "SET" => "explicit",
+            _ => return None,
+        }))
+    };
+    let shell = [
+        pair("PATH", "/usr/bin:/new"),
+        pair("OLD_KEY", "2"),
+        pair("NEW_KEY", "3"),
+        pair("SET", "profile"),
+        pair("DIAL_HOME", "/elsewhere"),
+    ];
+    assert_eq!(
+        reload_changes(&imported, process, &shell),
+        (
+            vec![
+                pair("PATH", "/usr/bin:/new"),
+                pair("OLD_KEY", "2"),
+                pair("NEW_KEY", "3"),
+            ],
+            vec!["GONE".to_owned()],
+        )
+    );
+    let (values, removed) = reload_changes(&imported, process, &shell);
+    let overrides = child_env(values, &removed);
+    assert!(overrides.contains(&("GONE".to_owned(), None)));
+    assert!(
+        !overrides
+            .iter()
+            .any(|(key, _)| key == "SET" || key == "DIAL_HOME")
+    );
+    // An unchanged profile changes nothing; one that stops extending PATH restores the original.
+    let same = [
+        pair("PATH", "/old"),
+        pair("OLD_KEY", "1"),
+        pair("GONE", "x"),
+    ];
+    assert_eq!(reload_changes(&imported, process, &same), (vec![], vec![]));
+    let (plain, _) = reload_changes(&imported, process, &[pair("PATH", "/usr/bin")]);
+    assert_eq!(plain, [pair("PATH", "/usr/bin")]);
+}
+
+#[cfg(unix)]
+#[test]
 fn shell_import_preserves_non_unicode_values_and_still_imports_other_variables() {
     use std::os::unix::ffi::OsStrExt;
     let native = |bytes: &[u8]| OsStr::from_bytes(bytes).to_owned();

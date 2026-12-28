@@ -149,6 +149,8 @@ pub struct SessionSummary {
     /// Last activity as the engine reports it (display text).
     pub updated: String,
     pub messages: u64,
+    /// The latest request, clipped for the sidebar's hover preview.
+    pub last_message: String,
     pub pinned: bool,
     pub current: bool,
     /// Another Dial process holds the journal. Attach there rather than opening a writer.
@@ -182,6 +184,9 @@ impl SessionSummary {
             title: first_line(&title, 80),
             updated,
             messages: entry["messages"].as_u64().unwrap_or_default(),
+            last_message: text("last_message")
+                .map(|m| first_line(&m, 160))
+                .unwrap_or_default(),
             pinned: entry["pinned"].as_bool().unwrap_or_default(),
             current: entry["current"].as_bool().unwrap_or_default(),
             open_elsewhere: entry["open_elsewhere"].as_bool().unwrap_or_default(),
@@ -265,6 +270,8 @@ pub struct CurrentModel {
     pub local: bool,
     /// True when Dial supervises this local server (so it can be unloaded/restarted).
     pub managed_local: bool,
+    /// True when experimental HorizonKV NVMe offload is enabled in settings.
+    pub horizon_kv: bool,
     /// True while Dial's supervised local server currently holds the model in RAM.
     pub resident: bool,
     /// Machine physical RAM reported by the engine (bytes), when known.
@@ -294,6 +301,7 @@ impl CurrentModel {
                 .filter(|&n| n > 0),
             local: value["local"].as_bool().unwrap_or(provider == "mlx"),
             managed_local: value["managed_local"].as_bool().unwrap_or(false),
+            horizon_kv: value["horizon_kv"].as_bool().unwrap_or(false),
             resident: value["resident"].as_bool().unwrap_or(false),
             system_memory_bytes: value["system_memory_bytes"].as_u64().filter(|&n| n > 0),
             thinking: thinking["level"].as_str().map(str::to_owned),
@@ -514,7 +522,8 @@ pub struct Answer {
 pub enum Reply {
     /// Submit the answers.
     Answers,
-    /// Decline to answer; the agent carries on without them.
+    /// Decline to answer; the agent carries on without them. Older engines have no skip, so
+    /// there this ends the turn.
     Cancel,
 }
 
@@ -524,6 +533,8 @@ pub struct ApprovalPreview {
     pub session: Option<String>,
     pub project: Option<String>,
     pub unavailable_reason: Option<String>,
+    /// What Undo can restore after the call; absent from older engines.
+    pub undo: Option<String>,
 }
 
 fn approval_preview(frame: &Value) -> Option<(String, ApprovalPreview)> {
@@ -596,6 +607,7 @@ pub struct Model {
     /// This engine handles typed playback and speech-tool access using the speaker toggle.
     pub spoken_replies_supported: bool,
     pub send_no_tools_supported: bool,
+    question_skip_supported: bool,
     /// User rows originating from tool-enabled requests in this worker. Replayed
     /// history has no such authority to execute Companion action envelopes.
     action_prompts: HashSet<usize>,
@@ -1289,6 +1301,7 @@ impl Model {
             question,
             kind: match reply {
                 Reply::Answers => "answers",
+                Reply::Cancel if self.question_skip_supported => "skip",
                 Reply::Cancel => "cancel",
             }
             .to_owned(),
@@ -1625,6 +1638,7 @@ impl Model {
                 .is_some_and(|methods| methods.iter().any(|m| m == method))
         };
         self.send_no_tools_supported = ready.raw["features"]["send_no_tools"] == true;
+        self.question_skip_supported = ready.raw["question_input"]["skip"] == true;
         self.live_utterance_images_supported = self.live_images_supported
             && supports("live_images")
             && ready.raw["features"]["live_utterance_images"] == true;

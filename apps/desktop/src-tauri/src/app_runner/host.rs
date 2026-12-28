@@ -371,7 +371,7 @@ fn run_install(app: &AppHandle, runner: &AppRunner, step: &str) -> Result<(), St
         0 => {}
         130 => {
             let _ = std::fs::remove_dir_all(&dest);
-            return Err("The virtual Mac setup was cancelled. No guest was imported. Dial can reuse the restore image if it finished downloading.".into());
+            return Err("The virtual Mac setup was stopped. No guest was imported. Dial can reuse the restore image if it finished downloading.".into());
         }
         _ => {
             return Err(

@@ -204,8 +204,8 @@ fn desktop_worker_preserves_approval_review_and_restore_across_restart() {
     assert_eq!(result["interrupted"], true, "{result}");
     assert_eq!(
         reply(interrupted),
-        result,
-        "silent send settles with the final result"
+        Value::Null,
+        "a recorded prompt is acknowledged before the model answers"
     );
     release.send(()).unwrap();
     provider.join().unwrap();
@@ -375,8 +375,9 @@ fn desktop_worker_reports_a_killed_engine_and_resumes_without_replaying() {
     assert_eq!(model.connection(), &Connection::Ended);
     assert!(!model.can_send());
     assert_eq!(
-        lost.recv_timeout(WAIT),
-        Err(mpsc::RecvTimeoutError::Disconnected)
+        reply(lost),
+        Value::Null,
+        "the prompt was recorded before the engine died"
     );
     engine.shutdown();
     assert!(engine.rpc("state", json!({})).is_err());
@@ -419,6 +420,10 @@ fn desktop_worker_reports_a_killed_engine_and_resumes_without_replaying() {
             .to_string()
             .contains("Persisted before the crash."),
         "{history}"
+    );
+    assert!(
+        history["messages"].to_string().contains(prompt),
+        "an acknowledged prompt survives the crash: {history}"
     );
     reply(send(&replacement, "Explicit follow-up"));
     assert_eq!(

@@ -7,9 +7,12 @@ use std::os::fd::AsRawFd as PipeHandle;
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle as PipeHandle;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
+/// How long a cancelled command may take to stop its own children and clean up.
+const CANCEL_GRACE: Duration = Duration::from_secs(10);
 
 pub(super) fn run_detailed(command: &mut Command, timeout: Duration) -> Result<Vec<u8>, String> {
     #[cfg(unix)]
@@ -33,6 +36,7 @@ pub(super) fn run_detailed(command: &mut Command, timeout: Duration) -> Result<V
         MAX_OUTPUT,
         |error| format!("could not start: {error}"),
         |_, _| {},
+        None,
     )?;
     if !output.status.success() {
         return Err(format!("exited with {}", output.status));
@@ -46,16 +50,18 @@ pub(crate) fn run_captured(
     max_output: u64,
     spawn_error: impl FnOnce(io::Error) -> String,
 ) -> Result<Output, String> {
-    run_observed(command, timeout, max_output, spawn_error, |_, _| {})
+    run_observed(command, timeout, max_output, spawn_error, |_, _| {}, None)
 }
 
-/// Observe captured output without changing pipe, timeout or process-group ownership.
+/// Observe captured output without changing pipe, timeout or process-group ownership. Setting
+/// `cancel` asks the command to stop, and kills it after [`CANCEL_GRACE`].
 pub(crate) fn run_observed(
     command: &mut Command,
     timeout: Duration,
     max_output: u64,
     spawn_error: impl FnOnce(io::Error) -> String,
     observe: impl FnMut(&[u8], &[u8]),
+    cancel: Option<&AtomicBool>,
 ) -> Result<Output, String> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
@@ -65,6 +71,7 @@ pub(crate) fn run_observed(
         max_output,
         spawn_error,
         observe,
+        cancel,
     )
 }
 
@@ -75,13 +82,23 @@ fn run_configured(
     max_output: u64,
     spawn_error: impl FnOnce(io::Error) -> String,
     observe: impl FnMut(&[u8], &[u8]),
+    cancel: Option<&AtomicBool>,
 ) -> Result<Output, String> {
-    let mut child = super::without_console(command)
+    super::without_console(command);
+    // Ctrl-Break addresses a process group, so a cancellable command needs its own.
+    #[cfg(windows)]
+    if cancel.is_some() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
         .map_err(spawn_error)?;
-    let result = capture(&mut child, timeout, max_output, observe);
+    let result = capture(&mut child, timeout, max_output, observe, cancel);
     if result.is_err() && matches!(child.try_wait(), Ok(None)) {
         #[cfg(unix)]
         {
@@ -100,8 +117,10 @@ fn capture(
     timeout: Duration,
     limit: u64,
     mut observe: impl FnMut(&[u8], &[u8]),
+    cancel: Option<&AtomicBool>,
 ) -> Result<Output, String> {
     let start = Instant::now();
+    let mut asked: Option<Instant> = None;
     let mut stdout = child.stdout.take().ok_or("has no output")?;
     let mut stderr = child.stderr.take();
     let mut out = Vec::new();
@@ -113,6 +132,18 @@ fn capture(
         let status = child
             .try_wait()
             .map_err(|error| format!("could not be waited on: {error}"))?;
+        if status.is_none() && cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            match asked {
+                None => {
+                    interrupt(child);
+                    asked = Some(Instant::now());
+                }
+                Some(at) if at.elapsed() >= CANCEL_GRACE => {
+                    return Err("did not stop when cancelled".into());
+                }
+                Some(_) => {}
+            }
+        }
         // Sole reader. The snapshot taken after exit includes all the direct child's writes.
         let read_error = |e| format!("output could not be read: {e}");
         let ready = drain(&mut stdout, &mut out, limit).map_err(read_error)?;
@@ -136,6 +167,17 @@ fn capture(
             );
         }
     }
+}
+
+/// Ask the still unreaped `child`, which leads its own process group, to stop.
+fn interrupt(child: &Child) {
+    // SAFETY: the unreaped leader keeps its group id from being reused.
+    #[cfg(unix)]
+    unsafe {
+        libc::killpg(child.id() as libc::pid_t, libc::SIGINT);
+    }
+    #[cfg(windows)]
+    crate::scheduler::ask_to_finish(child);
 }
 
 fn drain(pipe: &mut (impl Read + PipeHandle), buf: &mut Vec<u8>, limit: u64) -> io::Result<u64> {

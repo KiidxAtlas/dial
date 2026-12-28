@@ -43,7 +43,7 @@ pub(crate) fn prepare(
     legacy: impl FnOnce() -> Launch,
 ) -> Result<Launch, String> {
     let probe = crate::launcher::run_captured(
-        Command::new(program)
+        crate::launcher::apply_shell_env(&mut Command::new(program))
             .args(["rpc", FLAG, "--help"])
             .env("NO_COLOR", "1"),
         Duration::from_secs(10),
@@ -58,7 +58,7 @@ pub(crate) fn prepare(
             .lines()
             .any(|line| line.split_whitespace().next() == Some(FLAG))
     {
-        let launch = Launch::new(program)
+        let launch = crate::launcher::engine_launch(Launch::new(program))
             .arg(FLAG)
             .current_dir(root)
             .interactive(true);

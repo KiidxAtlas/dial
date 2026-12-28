@@ -1,10 +1,15 @@
 //! User-confirmed, per-user setup of the Metal fork, separate from stock llama.cpp.
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 pub(super) async fn setup(
     app: tauri::AppHandle,
     progress: crate::updates::Progress,
+    cancel: Arc<AtomicBool>,
 ) -> Result<bool, String> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return Err("Atomic setup requires an Apple Silicon Mac".into());
@@ -23,7 +28,7 @@ pub(super) async fn setup(
         lock.try_lock().map_err(|_| "Atomic setup is running in another window")?;
         if crate::launcher::is_executable(&binary) { return Ok(true); }
         let work = tempfile::tempdir_in(&root).map_err(|e| e.to_string())?;
-        super::runtime::build_server(work.path(), include_str!("build-atomic.sh"), "Atomic Engine", progress)?;
+        super::runtime::build_server(work.path(), include_str!("build-atomic.sh"), "Atomic Engine", progress, &cancel)?;
         fs::rename(work.path().join("build/bin/llama-server"), binary).map_err(|e| e.to_string())?;
         Ok(true)
     }).await.map_err(|e| e.to_string())?
