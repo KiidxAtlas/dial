@@ -87,7 +87,8 @@ and each `image_gen` call starts `sd-server` on loopback, loads the checkpoint a
 afterwards, so every call pays the model load. When no `sd-server` is installed, the first
 `image_gen` call asks to install one; yes installs the same pinned, checksum-verified release as
 `/setup sd-cpp` into Dial's `tools/sd-cpp` folder (macOS arm64, Linux x64, Windows x64).
-`DIAL_SD_SERVER` points Dial at another build, such as a Vulkan or CUDA release. Whether
+`/setup sd-cpp use <path>` points Dial at another build, such as a Vulkan or CUDA release;
+`DIAL_SD_SERVER` does the same and takes precedence. Whether
 stable-diffusion.cpp supports a given architecture is known only once it loads; a load failure
 quotes the server's log.
 

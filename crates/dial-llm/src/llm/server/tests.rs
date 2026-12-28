@@ -85,6 +85,22 @@ fn gguf_launch_maps_runtime_settings_onto_llama_cpp_flags() {
         || arg == "--lora"));
 }
 
+#[test]
+fn horizon_kv_defaults_off_and_resolves_private_cache_dir() {
+    assert!(!horizon_kv_enabled(None));
+    assert!(horizon_kv_dir(None).is_none());
+
+    let mut config = crate::config::types::Config::default();
+    assert!(!horizon_kv_enabled(Some(&config)));
+
+    config.experimental.horizon_kv = true;
+    assert!(horizon_kv_enabled(Some(&config)));
+    assert_eq!(
+        horizon_kv_dir(Some(&config)),
+        Some(config.user_dir.join("cache").join("horizonkv"))
+    );
+}
+
 /// `llama-server --help` excerpts: a current build lists the shared-pool flags, an older one only
 /// `--kv-unified` (or nothing).
 const NEW_HELP: &str = "\

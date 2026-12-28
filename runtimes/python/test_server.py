@@ -52,6 +52,52 @@ class EngineTests(unittest.TestCase):
         dial_server.install_lm_remapping(upstream)
         self.assertEqual(upstream.MODEL_REMAPPING["qwen4_moe"], "qwen4_native")
 
+    def test_horizon_kv_is_noop_when_disabled_and_attaches_on_load_when_enabled(self):
+        import tempfile
+
+        class FakeProvider:
+            def __init__(self):
+                self.model = None
+
+            def _load(self, model_path, adapter_path=None, draft_model_path=None):
+                self.model = {"path": model_path}
+
+        disabled_server = SimpleNamespace(ModelProvider=FakeProvider)
+        self.assertFalse(dial_server.install_horizon_kv(disabled_server, env={}))
+
+        attached = []
+        fake_hkv = SimpleNamespace(attach=lambda model, nvme_dir=None: attached.append((model, nvme_dir)))
+        enabled_server = SimpleNamespace(ModelProvider=FakeProvider)
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "hkv"
+            self.assertTrue(
+                dial_server.install_horizon_kv(
+                    enabled_server,
+                    env={"DIAL_HORIZON_KV": "1", "DIAL_HORIZON_KV_DIR": str(cache_dir)},
+                    module=fake_hkv,
+                )
+            )
+            provider = FakeProvider()
+            provider._load("/models/qwen4")
+            self.assertEqual(attached, [({"path": "/models/qwen4"}, str(cache_dir))])
+            self.assertTrue(cache_dir.is_dir())
+            self.assertEqual(
+                dial_server.SERVER_STATS.snapshot()["horizon_kv"],
+                {"enabled": True, "nvme_dir": str(cache_dir)},
+            )
+
+    def test_horizon_kv_raises_clear_error_when_package_missing(self):
+        class FakeProvider:
+            def _load(self, model_path, adapter_path=None, draft_model_path=None):
+                pass
+
+        server = SimpleNamespace(ModelProvider=FakeProvider)
+        with mock.patch.dict(sys.modules, {"horizonkv": None}):
+            with self.assertRaises(RuntimeError) as ctx:
+                dial_server.install_horizon_kv(server, env={"DIAL_HORIZON_KV": "1"})
+        self.assertIn("horizonkv", str(ctx.exception))
+        self.assertIn("experimental.horizon_kv", str(ctx.exception))
+
     def test_stats_endpoints_report_redirects_and_cache_hits_for_lm_and_vlm(self):
         import io
         class Handler:

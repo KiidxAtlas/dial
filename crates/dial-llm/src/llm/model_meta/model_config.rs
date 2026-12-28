@@ -592,9 +592,9 @@ pub enum ComposerShape {
 #[serde(rename_all = "snake_case")]
 pub enum BusySend {
     /// Ask for the route without sending on the first Enter.
-    #[default]
     Choose,
-    /// Redirect the current task at the next safe point.
+    /// Redirect the current task at the next safe point, as Desktop's Enter does.
+    #[default]
     Redirect,
     /// Queue until the running turn finishes.
     AfterTurn,
@@ -650,6 +650,8 @@ pub struct UiConfig {
     pub hints: bool,
     /// Ghost text completing the word under the cursor, from learned prompts and project words.
     pub word_completion: bool,
+    /// Offer a next prompt in an empty input, from the last turn, the plan and Git status.
+    pub prompt_suggestions: bool,
     /// Rows in the slash and file menus before they scroll.
     pub autocomplete_items: usize,
     pub history_limit: usize,
@@ -711,9 +713,10 @@ impl Default for UiConfig {
             show_thinking: true,
             hints: true,
             word_completion: true,
+            prompt_suggestions: true,
             autocomplete_items: 12,
             history_limit: 0,
-            busy_send: BusySend::Choose,
+            busy_send: BusySend::default(),
             notify: true,
             notify_errors: true,
             mouse: true,
@@ -798,7 +801,7 @@ pub fn role_label(role: &str) -> &str {
     }
 }
 
-/// Where a role's effective model comes from. Shown next to each role in the Alt+M Roles view.
+/// Where a role's effective model comes from. Shown next to each role in the `/roles` view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoleSource {
     /// Explicitly assigned in `model_roles`.
@@ -813,7 +816,7 @@ pub enum RoleSource {
     NotSet,
 }
 
-/// One Alt+M Roles row: the assigned selection, the model actually in use, and where it comes from.
+/// One `/roles` row: the assigned selection, the model actually in use, and where it comes from.
 #[derive(Clone, Debug)]
 pub struct RoleStatus {
     pub role: &'static str,

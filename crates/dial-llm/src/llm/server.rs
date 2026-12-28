@@ -280,6 +280,7 @@ pub struct ModelServer {
     steering: Option<crate::llm::steering::Specification>,
     runtime: llm::local_runtime::LocalRuntime,
     tool_grammar: bool,
+    horizon_kv: bool,
     /// The context window a GGUF server's `--ctx-size` was sized from; `None` for MLX.
     gguf_context: Option<Option<u64>>,
     tracking: Option<crate::platform::process_record::Record>,
@@ -450,6 +451,7 @@ impl ModelServer {
             && self.steering.as_ref() == steering
             && self.runtime == *runtime
             && self.tool_grammar == tool_grammar_enabled(context)
+            && self.horizon_kv == horizon_kv_enabled(context)
             && self
                 .gguf_context
                 .is_none_or(|launched| launched == requested_context(context))
@@ -621,6 +623,16 @@ pub fn ensure_profile_tracked<'a>(
 /// `DIAL_TOOL_GRAMMAR` handoff in `launch`; Python defaults to enabled.
 pub fn tool_grammar_enabled(context: Option<&crate::config::types::Config>) -> bool {
     context.is_none_or(|config| config.assistance.tool_grammar)
+}
+
+/// Whether the MLX-LM server attaches HorizonKV (`experimental.horizon_kv`). Off by default.
+pub fn horizon_kv_enabled(context: Option<&crate::config::types::Config>) -> bool {
+    context.is_some_and(|config| config.experimental.horizon_kv)
+}
+
+/// Private per-user NVMe spill directory for HorizonKV when `context` is available.
+fn horizon_kv_dir(context: Option<&crate::config::types::Config>) -> Option<PathBuf> {
+    context.map(|config| config.user_dir.join("cache").join("horizonkv"))
 }
 
 /// The context window a GGUF launch sizes `--ctx-size` from. MLX servers size their cache
@@ -1458,6 +1470,12 @@ fn launch(
         if !tool_grammar_enabled(context) {
             command.env("DIAL_TOOL_GRAMMAR", "0");
         }
+        if !embedding && !vlm && horizon_kv_enabled(context) {
+            command.env("DIAL_HORIZON_KV", "1");
+            if let Some(dir) = horizon_kv_dir(context) {
+                command.env("DIAL_HORIZON_KV_DIR", dir);
+            }
+        }
         let steering_spec = steering
             .map(serde_json::to_string)
             .transpose()
@@ -1563,6 +1581,7 @@ fn launch(
                 steering: steering.cloned(),
                 runtime: runtime.clone(),
                 tool_grammar: tool_grammar_enabled(context),
+                horizon_kv: horizon_kv_enabled(context),
                 gguf_context: gguf.is_some().then(|| requested_context(context)),
                 tracking,
                 stderr: tail,

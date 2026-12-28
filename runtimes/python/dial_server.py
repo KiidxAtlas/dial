@@ -43,6 +43,7 @@ class _ServerStats:
         self.redirects = {}
         self.last_redirect = None
         self.cache_clears = 0
+        self.horizon_kv = {"enabled": False}
 
     def record_request(self, prompt_cache_count=0):
         with self._lock:
@@ -62,6 +63,10 @@ class _ServerStats:
         with self._lock:
             self.cache_clears += 1
 
+    def record_horizon_kv(self, nvme_dir):
+        with self._lock:
+            self.horizon_kv = {"enabled": True, "nvme_dir": str(nvme_dir)}
+
     def snapshot(self):
         with self._lock:
             data = {
@@ -73,6 +78,7 @@ class _ServerStats:
                 "redirects": dict(self.redirects),
                 "last_redirect": dict(self.last_redirect) if self.last_redirect else None,
                 "cache_clears": self.cache_clears,
+                "horizon_kv": dict(self.horizon_kv),
             }
         try:
             import mlx.core as mx
@@ -1420,6 +1426,70 @@ def install_lm_remapping(utils=None):
         remapping.setdefault("qwen4_moe", "qwen4_exp")
 
 
+def horizon_kv_enabled(env=None):
+    source = os.environ if env is None else env
+    return str(source.get("DIAL_HORIZON_KV", "")).strip().lower() in ("1", "true", "yes", "on")
+
+
+def install_horizon_kv(server, env=None, module=None):
+    """Attach HorizonKV (ashhart/HKV) to MLX-LM's loaded model when experimental.horizon_kv is on."""
+    import sys
+    import tempfile
+
+    source = os.environ if env is None else env
+    if not horizon_kv_enabled(source):
+        return False
+    if getattr(server, "_dial_horizon_kv_installed", False):
+        return True
+    if module is None:
+        try:
+            import horizonkv as module
+        except ModuleNotFoundError as error:
+            if error.name == "horizonkv":
+                raise RuntimeError(
+                    "experimental.horizon_kv is enabled, but 'horizonkv' is not installed in Dial's Python runtime. "
+                    "Install it from Settings (or run `/setup horizon-kv yes`), or run: "
+                    f"{sys.executable} -m pip install git+https://github.com/ashhart/HKV.git "
+                    "(or disable experimental.horizon_kv in Settings)."
+                ) from error
+            raise
+    attach = getattr(module, "attach", None)
+    if not callable(attach):
+        raise RuntimeError(
+            "experimental.horizon_kv requires horizonkv.attach; upgrade horizonkv or disable experimental.horizon_kv"
+        )
+    provider_class = getattr(server, "ModelProvider", None)
+    original = getattr(provider_class, "_load", None)
+    if not callable(original):
+        raise RuntimeError(
+            "experimental.horizon_kv requires a compatible MLX-LM server with ModelProvider._load"
+        )
+    configured_dir = str(source.get("DIAL_HORIZON_KV_DIR", "")).strip()
+
+    def load(provider, model_path, adapter_path=None, draft_model_path=None):
+        original(provider, model_path, adapter_path, draft_model_path)
+        model = getattr(provider, "model", None)
+        if model is None:
+            return
+        if configured_dir:
+            nvme_dir = Path(configured_dir)
+            nvme_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            nvme_path = str(nvme_dir)
+        else:
+            nvme_path = tempfile.mkdtemp(prefix="dial-hkv-")
+        attach(model, nvme_dir=nvme_path)
+        SERVER_STATS.record_horizon_kv(nvme_path)
+        print(
+            f"dial: experimental.horizon_kv attached (nvme_dir={nvme_path})",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    provider_class._load = load
+    server._dial_horizon_kv_installed = True
+    return True
+
+
 def install_stats_endpoint(server):
     """Expose GET /dial/stats on MLX-LM's HTTP handler."""
     handler_class = getattr(server, "APIHandler", None)
@@ -1572,6 +1642,7 @@ def main():
         return
     install_lm_remapping()
     from mlx_lm import server
+    install_horizon_kv(server)
     # The pinned server has no formatter factory parameter; replace this single protocol boundary.
     server.ToolCallFormatter = ToolCallFormatter
     if tool_grammar_enabled(os.environ):

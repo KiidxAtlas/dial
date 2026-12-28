@@ -647,16 +647,13 @@ pub(crate) enum HttpDeadline {
 }
 
 fn tls_root_certs_from_env() -> Option<ureq::tls::RootCerts> {
-    let mut paths: Vec<std::path::PathBuf> = [
-        "SSL_CERT_FILE",
-        "REQUESTS_CA_BUNDLE",
-        "NODE_EXTRA_CA_CERTS",
-    ]
-    .into_iter()
-    .filter_map(std::env::var_os)
-    .filter(|value| !value.is_empty())
-    .map(std::path::PathBuf::from)
-    .collect();
+    let mut paths: Vec<std::path::PathBuf> =
+        ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+            .collect();
     if paths.is_empty() {
         return None;
     }
@@ -872,6 +869,7 @@ pub fn chat_stream(
 }
 
 /// The provider route is kept together when forwarding a request through transports.
+#[derive(Clone, Copy)]
 pub(super) struct Endpoint<'a> {
     pub url: &'a str,
     pub auth: Option<&'a str>,
