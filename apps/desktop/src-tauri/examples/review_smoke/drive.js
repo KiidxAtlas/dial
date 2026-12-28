@@ -151,9 +151,14 @@
       type(prompt(), 'Kept through a crash');
       await phase('kill-engine');
       await wait('the outage notice', () => find('.disconnect'));
-      await wait('the automatic reconnect', () => !find('.disconnect'));
+      // The outage banner clears when the worker connects, before history has
+      // finished loading. Wait for the restored reply and a usable composer.
+      await wait('the automatic reconnect and restored history', () => !find('.disconnect') &&
+        contains('Answered after a retry.') && find('button[aria-label="Send"]'));
+      const { snapshot: restored } = await invoke('snapshot');
+      if (restored.sessionId !== open.sessionId || restored.workspace.root !== open.workspace.root ||
+          restored.historyLoading || restored.turnRunning || stop()) throw new Error('the reconnected chat changed');
       if (prompt().value !== 'Kept through a crash') throw new Error('the crash lost the prompt');
-      if (!contains('Answered after a retry.') || stop()) throw new Error('the reconnected chat changed');
       await phase('reconnected');
     }
 
