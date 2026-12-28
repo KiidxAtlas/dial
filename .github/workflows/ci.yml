@@ -377,7 +377,8 @@ jobs:
           python3 scripts/check-artifact.py --dial "$engine"
           command=(cargo run --locked --profile ci -p dial-desktop --features review-smoke --example review_smoke -- "$engine")
           if [[ "$RUNNER_OS" == Linux ]]; then
-            xvfb-run -a -s '-screen 0 1600x1000x24' "${command[@]}"
+            # Give GTK and WebKit a session bus attached to the test display.
+            xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- "${command[@]}"
           else
             "${command[@]}"
           fi
