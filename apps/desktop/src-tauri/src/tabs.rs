@@ -1860,9 +1860,7 @@ impl Tabs {
             Route::Closing => {
                 return Err("That chat is still closing. Try again in a moment.".into());
             }
-            Route::Elsewhere => {
-                return Err("That chat is open in another Dial process".into());
-            }
+            // The engine copies a chat another process holds from its saved history.
             _ => {}
         }
         let command = Command::ForkSession(session_id);
@@ -2014,7 +2012,7 @@ impl Tabs {
                     }
                     ActivityState::Done => news.push(format!("“{title}” finished")),
                     ActivityState::Failed => news.push(format!("“{title}” failed")),
-                    ActivityState::Cancelled => news.push(format!("“{title}” cancelled")),
+                    ActivityState::Cancelled => news.push(format!("“{title}” stopped")),
                     _ => {}
                 }
             }

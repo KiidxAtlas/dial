@@ -15,7 +15,7 @@ use tauri::{Emitter, EventTarget, State, Webview};
 pub(super) struct Generation(Mutex<Option<(String, Arc<AtomicBool>)>>);
 
 const FAILED: &str = "Generation failed. Check the default model and provider in Settings.";
-const CANCELLED: &str = "Generation cancelled.";
+const CANCELLED: &str = "Generation stopped.";
 
 #[tauri::command]
 pub(super) fn types_cancel_generation(

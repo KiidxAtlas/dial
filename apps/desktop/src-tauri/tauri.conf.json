@@ -39,6 +39,13 @@
     }
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "dial"
+        ]
+      }
+    },
     "updater": {
       "pubkey": "",
       "endpoints": [

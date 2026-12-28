@@ -171,3 +171,40 @@ fn detach_requires_the_same_isolated_supervised_turn() {
         assert_eq!(consent.request(&changed), Decision::Ask);
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn menu_items_are_unique_and_name_commands_the_page_has() {
+    use super::{COMMAND_PREFIX, COMMANDS, menu_command};
+    let page = include_str!("../../../../src/commands.ts");
+    let mut ids = std::collections::BTreeSet::new();
+    let mut keys = std::collections::BTreeSet::from(["Cmd+,", "Cmd+Q"]);
+    for (menu, id, label, accelerator) in COMMANDS {
+        assert!(["File", "Edit", "View", "Window", "Help"].contains(menu));
+        if id.is_empty() {
+            continue;
+        }
+        assert!(ids.insert(*id), "{id} is listed twice");
+        assert!(!label.is_empty(), "{id} has no label");
+        assert!(
+            *id == "palette" || page.contains(&format!("id: \"{id}\"")),
+            "commands.ts has no {id}"
+        );
+        assert!(
+            accelerator.is_empty() || keys.insert(accelerator),
+            "{accelerator} is used twice"
+        );
+        // Tauri drops a shortcut it cannot parse without an error. Its menu parser is private, so
+        // this uses the global-shortcut one, which reads the same key names.
+        assert!(
+            accelerator.is_empty()
+                || accelerator
+                    .parse::<tauri_plugin_global_shortcut::Shortcut>()
+                    .is_ok(),
+            "{accelerator} is not a shortcut"
+        );
+        assert_eq!(menu_command(&format!("{COMMAND_PREFIX}{id}")), Some(*id));
+    }
+    assert!(page.contains("id: \"settings\""));
+    assert_eq!(menu_command("dial-quit"), None);
+}

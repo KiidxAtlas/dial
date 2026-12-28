@@ -441,7 +441,7 @@ pub(super) fn menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
             if let Some(predefined) = item.as_predefined_menuitem() {
                 let title = predefined.text()?;
                 if title == "Quit" || title.starts_with("Quit ") {
-                    let quit = MenuItem::with_id(app, "dial-quit", title, true, Some("Cmd+Q"))?;
+                    let quit = MenuItem::with_id(app, QUIT_ID, title, true, Some("Cmd+Q"))?;
                     sub.remove_at(i)?;
                     sub.insert(&quit, i)?;
                     break;
@@ -449,7 +449,106 @@ pub(super) fn menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
             }
         }
     }
+    add_commands(app, &menu)?;
     Ok(menu)
+}
+
+/// Menu item ids that do not run a page command.
+#[cfg(any(target_os = "macos", windows))]
+pub(super) const QUIT_ID: &str = "dial-quit";
+#[cfg(any(target_os = "macos", windows))]
+pub(super) const SHOW_ID: &str = "dial-show";
+
+/// Act on an item of the app menu or the menu bar icon's menu; Tauri reports both here.
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn menu_event(app: &AppHandle, id: &str) {
+    use tauri::Emitter as _;
+    if id == QUIT_ID {
+        app.exit(0);
+    } else if id == SHOW_ID {
+        let _ = focus_desktop(app);
+    } else if let Some(command) = menu_command(id) {
+        let _ = focus_desktop(app);
+        let _ = app.emit_to("main", "menu-command", command);
+    }
+}
+
+/// Prefixes the ids of menu items that run one of the page's own commands (`commands.ts`).
+#[cfg(any(target_os = "macos", windows))]
+pub(super) const COMMAND_PREFIX: &str = "command:";
+
+/// The page's command for a menu item id, or `None` for the app's own items.
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn menu_command(id: &str) -> Option<&str> {
+    id.strip_prefix(COMMAND_PREFIX)
+}
+
+/// Menu title, command id, item label and accelerator, in menu order. An empty id is a separator.
+/// The page sees a key first, so an accelerator only fires for keys the page left alone.
+#[cfg(target_os = "macos")]
+const COMMANDS: &[(&str, &str, &str, &str)] = &[
+    ("File", "new", "New Chat", "Cmd+N"),
+    ("File", "folder", "Open Folder…", ""),
+    ("File", "project-window", "Open Project in New Window…", ""),
+    ("File", "quick-open", "Quick Open…", "Cmd+P"),
+    ("File", "", "", ""),
+    ("Edit", "", "", ""),
+    ("Edit", "find", "Find in Chat", "Cmd+F"),
+    ("Edit", "search-sessions", "Search Chats", "Cmd+Shift+F"),
+    ("View", "palette", "Command Palette…", "Cmd+K"),
+    ("View", "", "", ""),
+    ("View", "sidebar", "Toggle Sidebar", "Cmd+B"),
+    ("View", "changes", "Changes", ""),
+    ("View", "files", "Files", "Cmd+Shift+E"),
+    ("View", "terminal", "Terminal", "Ctrl+Backquote"),
+    ("View", "browser", "Browser", "Cmd+Shift+B"),
+    ("View", "", "", ""),
+    ("View", "zoom-in", "Zoom In", "Cmd+="),
+    ("View", "zoom-out", "Zoom Out", "Cmd+-"),
+    ("View", "zoom-reset", "Actual Size", "Cmd+0"),
+    ("View", "", "", ""),
+    ("Window", "", "", ""),
+    ("Window", "next-session", "Next Chat", "Cmd+Shift+]"),
+    ("Window", "prev-session", "Previous Chat", "Cmd+Shift+["),
+    ("Help", "shortcuts", "Keyboard Shortcuts", "Cmd+/"),
+    ("Help", "health", "Health & Setup", ""),
+];
+
+/// Put [`COMMANDS`] into Tauri's default menus. File and View start with them; the rest end with them.
+#[cfg(target_os = "macos")]
+fn add_commands(app: &AppHandle, menu: &tauri::menu::Menu<tauri::Wry>) -> tauri::Result<()> {
+    use tauri::menu::{MenuItem, PredefinedMenuItem};
+    let item = |id: &str, label: &str, keys: &str| {
+        let keys = (!keys.is_empty()).then_some(keys);
+        MenuItem::with_id(app, format!("{COMMAND_PREFIX}{id}"), label, true, keys)
+    };
+    for (index, kind) in menu.items()?.iter().enumerate() {
+        let Some(sub) = kind.as_submenu() else {
+            continue;
+        };
+        if index == 0 {
+            // After About and its separator, where macOS apps keep Settings.
+            sub.insert(&item("settings", "Settings…", "Cmd+,")?, 2)?;
+            sub.insert(&PredefinedMenuItem::separator(app)?, 3)?;
+            continue;
+        }
+        let title = sub.text()?;
+        let start = if matches!(title.as_str(), "File" | "View") {
+            0
+        } else {
+            sub.items()?.len()
+        };
+        let commands = COMMANDS.iter().filter(|(menu, ..)| *menu == title);
+        for (offset, (_, id, label, keys)) in commands.enumerate() {
+            let at = start + offset;
+            if id.is_empty() {
+                sub.insert(&PredefinedMenuItem::separator(app)?, at)?;
+            } else {
+                sub.insert(&item(id, label, keys)?, at)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

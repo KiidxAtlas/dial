@@ -13,7 +13,12 @@ export function notificationRoute(open: (destination: Destination) => Promise<vo
     active = destination;
     try {
       while (active) {
-        await open(active);
+        try {
+          await open(active);
+        } catch (error) {
+          // A failed resume must not discard a newer click.
+          if (!pending) throw error;
+        }
         active = pending;
         pending = null;
       }

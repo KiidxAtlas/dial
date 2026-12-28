@@ -649,6 +649,7 @@ fn a_new_tab_starts_with_the_sidebar_on_screen() {
         title: "One".into(),
         updated: String::new(),
         messages: 1,
+        last_message: String::new(),
         pinned: false,
         current: true,
         open_elsewhere: false,
@@ -794,6 +795,7 @@ fn a_session_held_by_another_dial_process_is_not_resumed_into_a_copy() {
             title: "Same title".into(),
             updated: String::new(),
             messages: 4,
+            last_message: String::new(),
             pinned: false,
             current: false,
             open_elsewhere: id == "s2",
@@ -803,6 +805,23 @@ fn a_session_held_by_another_dial_process_is_not_resumed_into_a_copy() {
     // Resuming would make the engine fork a sibling with the same title on every click.
     assert_eq!(tabs.route_resume("s2"), Route::Elsewhere);
     assert_eq!(tabs.route_resume("s3"), Route::Here);
+    // The refusal offers a deliberate copy, so asking for one must not be refused the same way.
+    let started = std::cell::Cell::new(false);
+    let copied = tabs.duplicate_session(
+        "s2".into(),
+        || {
+            started.set(true);
+            None
+        },
+        "unavailable",
+    );
+    assert!(
+        started.get()
+            || !copied
+                .as_ref()
+                .is_err_and(|e| e.contains("another Dial process")),
+        "{copied:?}"
+    );
     // A session another tab of this window runs is still reached through that tab.
     tabs.open(tab("s2", false));
     assert_eq!(tabs.route_resume("s2"), Route::Switch(1));

@@ -113,8 +113,6 @@ const vTakeFocus = {
   place-items: center;
   padding: var(--space-xl);
   background: var(--scrim);
-  -webkit-backdrop-filter: blur(2px);
-  backdrop-filter: blur(2px);
 }
 .overlay.top {
   align-items: start;
