@@ -1,5 +1,5 @@
 use super::widgets::{
-    Axis, arrows, editor_spans, fit, hint_line, is_ctrl, list_row, scroll_cell, typed_char,
+    Axis, arrows, editor_spans, fit, hint, hint_line, is_ctrl, list_row, scroll_cell, typed_char,
 };
 use crate::{
     llm::model_config::{HeaderValue, RequestHeader, RequestHeaders, validate_headers},
@@ -89,7 +89,7 @@ impl HeaderEditor {
         }
     }
     pub fn key(&mut self, key: &KeyEvent, keys: &Keymap) -> Outcome {
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             return Outcome::Cancel;
         }
         // F10 opens the menu bar in GNOME Terminal and Ctrl+Enter needs the kitty protocol, so
@@ -166,7 +166,13 @@ impl HeaderEditor {
         }
         Outcome::Pending
     }
-    pub fn lines(&self, theme: &Theme, width: usize, height: usize) -> Vec<Line<'static>> {
+    pub fn lines(
+        &self,
+        theme: &Theme,
+        keys: &Keymap,
+        width: usize,
+        height: usize,
+    ) -> Vec<Line<'static>> {
         let muted = theme.fg(Tok::Muted);
         let dim = theme.fg(Tok::Dim);
         // Short panels drop the column header and merge the hints so rows always keep room.
@@ -222,7 +228,7 @@ impl HeaderEditor {
                     "Ctrl+D delete".to_owned(),
                     "Tab field".to_owned(),
                     "F2 env/literal".to_owned(),
-                    "Esc cancel".to_owned(),
+                    hint(keys, Action::SelectCancel, "cancel"),
                 ],
                 width,
             ));
@@ -244,7 +250,7 @@ impl HeaderEditor {
                     "Ctrl+S/F10 save".to_owned(),
                     "F9 inherit".to_owned(),
                     "Ctrl+E clear all".to_owned(),
-                    "Esc cancel".to_owned(),
+                    hint(keys, Action::SelectCancel, "cancel"),
                 ],
                 width,
             ));

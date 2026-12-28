@@ -267,8 +267,7 @@ impl<'a> Dialog<'a> {
             && answer.custom_input.is_none()
             && !answer.timed_out
         {
-            self.feedback =
-                "Choose an option or provide Other/custom input before continuing.".into();
+            self.feedback = "Choose an option or type your own answer before continuing.".into();
             return None;
         }
         if self.page + 1 == self.request.questions.len() {
@@ -508,6 +507,9 @@ impl<'a> Dialog<'a> {
                     KeyCode::Char('c') if key.modifiers.is_empty() => {
                         return Some(QuestionOutcome::Chat);
                     }
+                    KeyCode::Char('s') if key.modifiers.is_empty() => {
+                        return Some(QuestionOutcome::Skipped);
+                    }
                     _ if toggle => {
                         if self.cursor < count {
                             let question = &self.request.questions[self.page];
@@ -587,123 +589,133 @@ impl<'a> Dialog<'a> {
         let mut choices = Vec::new();
         let mut input = Vec::new();
         let mut cursor_row = 0;
-        let essential =
-            match &self.mode {
-                Mode::Choices => {
-                    let count = question.options.len();
-                    for index in 0..count + 4 {
-                        let label = if let Some(option) = question.options.get(index) {
-                            format!(
-                                "{} {}{}",
-                                if answer.selected_options.contains(&option.label) {
-                                    "[x]"
-                                } else {
-                                    "[ ]"
-                                },
-                                text::one_line(&option.label),
-                                if question.recommended == Some(index) {
-                                    " (Recommended)"
-                                } else {
-                                    ""
-                                }
-                            )
-                        } else {
-                            match index - count {
-                                0 => "Other (type your own)",
-                                1 => "Add/edit note",
-                                2 => "Chat about this",
-                                _ if self.page + 1 == total => "Done selecting",
-                                _ if glyphs == Glyphs::Ascii => "Next ->",
-                                _ => "Next →",
-                            }
-                            .into()
-                        };
-                        choices.push(format!(
-                            "{} {label}",
-                            if index == self.cursor { ">" } else { " " }
-                        ));
-                    }
-                    // Reserve the largest option's detail area, not the current option's.
-                    // Otherwise every navigation key moves the choices and transcript above us.
-                    let mut largest_detail = 0;
-                    let mut selected_detail = 0;
-                    for (index, option) in question.options.iter().enumerate() {
-                        let mut detail_rows = Vec::new();
-                        if let Some(detail) = &option.description {
-                            detail_rows.extend(text::wrap_words(detail, inner));
-                        }
-                        if let Some(preview) = &option.preview {
-                            detail_rows
-                                .extend(text::wrap_words(&format!("Preview: {preview}"), inner));
-                        }
-                        largest_detail = largest_detail.max(detail_rows.len());
-                        if index == self.cursor {
-                            selected_detail = detail_rows.len();
-                            context.extend(detail_rows);
-                        }
-                    }
-                    if let Some(custom) = &answer.custom_input {
-                        context.extend(text::wrap_words(&format!("Custom: {custom}"), inner));
-                    }
-                    if let Some(note) = &answer.note {
-                        context.extend(text::wrap_words(&format!("Note: {note}"), inner));
-                    }
-                    if let Some(deadline) = self.deadline {
-                        context.extend(text::wrap_words(&format!(
-                        "Answers itself in {}s with your selection or the recommended choice",
-                        deadline.saturating_duration_since(Instant::now()).as_secs()), inner));
-                    }
-                    context_extent = context.len() + largest_detail - selected_detail;
-                    extra_keys.push(keyed(&hints.select, "choose"));
-                    if self.page > 0 {
-                        extra_keys.push(keyed(&hints.back, "back"));
-                    }
-                    extra_keys.push(keyed(
-                        &hints.next,
-                        if self.page + 1 == total {
-                            "done"
-                        } else {
-                            "next"
-                        },
-                    ));
-                    extra_keys.extend(["o other", "n note", "c chat"].map(|s| Some(s.to_owned())));
-                    [
-                        keyed(&hints.confirm, "select"),
-                        keyed(&hints.cancel, "cancel"),
-                    ]
-                }
-                Mode::Text(field, editor) => {
-                    title.push_str(match field {
-                        Field::Custom => " · Other/custom input",
-                        Field::Note => " · Note",
-                    });
-                    (input, cursor_row) = input_rows(editor, inner.saturating_sub(4).max(1));
-                    extra_keys.push(keyed(&hints.newline, "newline"));
-                    if self.accepts_image_paths() {
-                        extra_keys.push(keyed(&hints.attach, "attach image path"));
-                    }
-                    extra_keys.push(keyed(&hints.interrupt, "cancel turn"));
-                    [
-                        keyed(
-                            &hints.confirm,
-                            match field {
-                                Field::Custom => "submit",
-                                Field::Note => "save",
+        let essential = match &self.mode {
+            Mode::Choices => {
+                let count = question.options.len();
+                for index in 0..count + 4 {
+                    let label = if let Some(option) = question.options.get(index) {
+                        format!(
+                            "{} {}{}",
+                            if answer.selected_options.contains(&option.label) {
+                                "[x]"
+                            } else {
+                                "[ ]"
                             },
+                            text::one_line(&option.label),
+                            if question.recommended == Some(index) {
+                                " (Suggested)"
+                            } else {
+                                ""
+                            }
+                        )
+                    } else {
+                        match index - count {
+                            0 if answer.custom_input.is_some() => "[x] Other (your answer)",
+                            0 => "Other (type your own)",
+                            1 => "Add/edit note",
+                            2 => "Chat about this",
+                            _ if self.page + 1 == total => "Done selecting",
+                            _ if glyphs == Glyphs::Ascii => "Next ->",
+                            _ => "Next →",
+                        }
+                        .into()
+                    };
+                    choices.push(format!(
+                        "{} {label}",
+                        if index == self.cursor { ">" } else { " " }
+                    ));
+                }
+                // Reserve the largest option's detail area, not the current option's.
+                // Otherwise every navigation key moves the choices and transcript above us.
+                let mut largest_detail = 0;
+                let mut selected_detail = 0;
+                for (index, option) in question.options.iter().enumerate() {
+                    let mut detail_rows = Vec::new();
+                    if let Some(detail) = &option.description {
+                        detail_rows.extend(text::wrap_words(detail, inner));
+                    }
+                    if let Some(preview) = &option.preview {
+                        detail_rows.extend(text::wrap_words(&format!("Preview: {preview}"), inner));
+                    }
+                    largest_detail = largest_detail.max(detail_rows.len());
+                    if index == self.cursor {
+                        selected_detail = detail_rows.len();
+                        context.extend(detail_rows);
+                    }
+                }
+                if let Some(custom) = &answer.custom_input {
+                    context.extend(text::wrap_words(&format!("Your answer: {custom}"), inner));
+                }
+                if let Some(note) = &answer.note {
+                    context.extend(text::wrap_words(&format!("Note: {note}"), inner));
+                }
+                if let Some(deadline) = self.deadline {
+                    // Mirrors `expired_at`: without a suggestion, the first option is chosen.
+                    let fallback = if question.recommended.is_some() {
+                        "suggested"
+                    } else {
+                        "first"
+                    };
+                    context.extend(text::wrap_words(
+                        &format!(
+                            "Answers itself in {}s with your answer or the {fallback} choice",
+                            deadline.saturating_duration_since(Instant::now()).as_secs()
                         ),
-                        keyed(&hints.cancel, "back"),
-                    ]
+                        inner,
+                    ));
                 }
-                Mode::Attach(_, _, editor) => {
-                    title.push_str(" · Image path");
-                    (input, cursor_row) = input_rows(editor, inner.saturating_sub(4).max(1));
-                    extra_keys.push(keyed(&hints.interrupt, "cancel turn"));
-                    [
-                        keyed(&hints.confirm, "attach"),
-                        keyed(&hints.cancel, "back"),
-                    ]
+                context_extent = context.len() + largest_detail - selected_detail;
+                extra_keys.push(keyed(&hints.select, "choose"));
+                if self.page > 0 {
+                    extra_keys.push(keyed(&hints.back, "back"));
                 }
-            };
+                extra_keys.push(keyed(
+                    &hints.next,
+                    if self.page + 1 == total {
+                        "done"
+                    } else {
+                        "next"
+                    },
+                ));
+                extra_keys
+                    .extend(["o other", "n note", "c chat", "s skip"].map(|s| Some(s.to_owned())));
+                [
+                    keyed(&hints.confirm, "select"),
+                    keyed(&hints.cancel, "cancel"),
+                ]
+            }
+            Mode::Text(field, editor) => {
+                title.push_str(match field {
+                    Field::Custom => " · Your answer",
+                    Field::Note => " · Note",
+                });
+                (input, cursor_row) = input_rows(editor, inner.saturating_sub(4).max(1));
+                extra_keys.push(keyed(&hints.newline, "newline"));
+                if self.accepts_image_paths() {
+                    extra_keys.push(keyed(&hints.attach, "attach image path"));
+                }
+                extra_keys.push(keyed(&hints.interrupt, "cancel turn"));
+                [
+                    keyed(
+                        &hints.confirm,
+                        match field {
+                            Field::Custom => "submit",
+                            Field::Note => "save",
+                        },
+                    ),
+                    keyed(&hints.cancel, "back"),
+                ]
+            }
+            Mode::Attach(_, _, editor) => {
+                title.push_str(" · Image path");
+                (input, cursor_row) = input_rows(editor, inner.saturating_sub(4).max(1));
+                extra_keys.push(keyed(&hints.interrupt, "cancel turn"));
+                [
+                    keyed(&hints.confirm, "attach"),
+                    keyed(&hints.cancel, "back"),
+                ]
+            }
+        };
         let mut footer = hint_rows(essential.into_iter().flatten(), inner);
         let body_capacity = capacity.saturating_sub(1);
         // Leave at least one active row even when every hint cannot fit.

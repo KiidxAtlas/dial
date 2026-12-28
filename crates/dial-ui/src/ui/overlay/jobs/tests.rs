@@ -410,7 +410,7 @@ fn attention_only_classifies_known_non_success_receipts() {
         (
             Some(receipt(Some(0), None, false, false)),
             false,
-            "Completed",
+            "Done",
             false,
         ),
         (
@@ -428,7 +428,7 @@ fn attention_only_classifies_known_non_success_receipts() {
         (
             Some(receipt(None, Some(15), true, false)),
             false,
-            "Cancelled",
+            "Stopped",
             false,
         ),
         (
@@ -495,13 +495,13 @@ fn lifecycle_leads_process_rows_and_retains_native_diagnostic_when_attached() {
     });
     overlay.set_jobs(vec![completed]);
     let shown = draw_rows(&mut overlay, &theme, 100, 12).join("\n");
-    assert!(shown.contains("Completed"), "{shown}");
+    assert!(shown.contains("Done"), "{shown}");
     overlay.handle(
         &Event::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
         &Keymap::defaults(),
     );
     let shown = draw_rows(&mut overlay, &theme, 100, 12).join("\n");
-    assert!(shown.contains("Completed"), "{shown}");
+    assert!(shown.contains("Done"), "{shown}");
     assert!(shown.contains("exited (exit code 0)"), "{shown}");
 }
 

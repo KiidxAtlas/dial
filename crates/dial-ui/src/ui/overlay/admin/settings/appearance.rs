@@ -3,8 +3,7 @@ use super::super::DrawCtx;
 use super::super::panel_keys;
 use super::super::widgets::pair_label;
 use super::{
-    Mode, Row, SettingsOverlay, choice_value, fit, local_function_key, local_function_label,
-    parse_input, pressed,
+    Mode, Row, SettingsOverlay, choice_value, fit, panel_function_key, parse_input, pressed,
 };
 use crate::config::schema::SettingDef;
 use crate::llm::model_config::PinnedWorkers;
@@ -38,7 +37,7 @@ impl SettingsOverlay {
         if !pressed(key) {
             return false;
         }
-        if local_function_key(key, keys, 4, Action::ProviderSetup) {
+        if panel_function_key(key, 4) {
             self.appearance_preview = !self.appearance_preview;
             self.appearance_scroll = 0;
             return true;
@@ -92,10 +91,7 @@ impl SettingsOverlay {
             .min(content.len().saturating_sub(room.max(1)));
         let mut lines = vec![Line::from(fit(
             vec![Span::styled(
-                format!(
-                    " Preview / {} controls",
-                    local_function_label(ctx.keys, 4, Action::ProviderSetup)
-                ),
+                " Preview / Shift+F4 controls",
                 ctx.theme.fg(Tok::Accent),
             )],
             w,
@@ -129,13 +125,7 @@ impl SettingsOverlay {
             hint.split_once(' ')
                 .is_some_and(|(key, _)| key == confirm || key == cancel)
         });
-        hints.insert(
-            1.min(hints.len()),
-            format!(
-                "{} controls",
-                local_function_label(keys, 4, Action::ProviderSetup)
-            ),
-        );
+        hints.insert(1.min(hints.len()), "Shift+F4 controls".to_owned());
         hints
     }
 

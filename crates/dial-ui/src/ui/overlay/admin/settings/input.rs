@@ -283,7 +283,7 @@ impl SettingsOverlay {
                     // Only the Roles view assigns a model role; switching now would leave memory paused.
                     self.memory_intent = None;
                     self.feedback = Some(format!(
-                        "{} needs the {role} role: assign it in /roles (Alt+M), then choose it here.",
+                        "{} needs the {role} role: assign it in /roles, then choose it here.",
                         label_for_choice(&chosen)
                     ));
                     return OverlayEvent::None;
@@ -294,7 +294,7 @@ impl SettingsOverlay {
                     // its fields first.
                     let labels: Vec<_> = needs.iter().map(|p| label_of(p)).collect();
                     let alternative = if chosen == "sharpshooter" {
-                        " (or assign the memory role in /roles, Alt+M)"
+                        " (or assign the memory role in /roles)"
                     } else {
                         ""
                     };

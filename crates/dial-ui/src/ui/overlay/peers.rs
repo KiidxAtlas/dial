@@ -193,7 +193,10 @@ impl PeersOverlay {
     }
 
     pub fn handle(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
-        if self.panel_keys.handle_key(event, self.compose.is_some()) {
+        if self
+            .panel_keys
+            .handle_key(event, keys, self.compose.is_some())
+        {
             return OverlayEvent::None;
         }
         if self.compose.is_some() {

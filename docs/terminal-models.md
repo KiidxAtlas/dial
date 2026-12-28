@@ -8,6 +8,7 @@ Keep model selection, roles, favorites, downloads and per-model tuning together 
   The **Favorites** view lists saved favorites; `*` marks favorites that are not the current main model.
   Favorites use the picker's global/project scope (`Ctrl-B`) and persist across restarts.
   In All models, favorites are pinned below the current main model and above other models.
+  The five most recently used models that are ready to chat come next, marked **recent** in the details.
   Press `F8`, `Option+]` on macOS or `Alt+]` elsewhere (remappable as `app.model.favoriteNext`), or use `/model next` to cycle through
   available chat favorites without opening the picker. Unavailable/embedding models are skipped;
   a switch requested during a turn saves immediately and is adopted when the turn finishes rather than interrupting it.

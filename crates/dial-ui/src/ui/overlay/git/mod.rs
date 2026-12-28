@@ -297,7 +297,14 @@ impl GitOverlay {
         }
         if self.loading || (self.revision.is_some() && self.commit.is_none()) {
             return match event {
-                Event::Key(key) if pressed(key) && keys.matches(Action::SelectCancel, key) => {
+                Event::Key(key)
+                    if pressed(key)
+                        && crate::ui::overlay::panel_keys::matches(
+                            keys,
+                            Action::SelectCancel,
+                            key,
+                        ) =>
+                {
                     OverlayEvent::Close
                 }
                 _ => OverlayEvent::None,
@@ -411,7 +418,9 @@ impl GitOverlay {
 
     fn key(&mut self, key: &KeyEvent, keys: &Keymap) -> OverlayEvent {
         if self.help {
-            if keys.matches(Action::SelectCancel, key) || typed_char(key) == Some('?') {
+            if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key)
+                || typed_char(key) == Some('?')
+            {
                 self.help = false;
             }
             return OverlayEvent::None;
@@ -483,12 +492,14 @@ impl GitOverlay {
         }
         let ch = typed_char(key);
         if self.focus == Focus::Diff
-            && keys.matches(Action::SelectCancel, key)
+            && crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key)
             && self.clear_line_selection()
         {
             return OverlayEvent::None;
         }
-        if keys.matches(Action::SelectCancel, key) || ch == Some('q') {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key)
+            || ch == Some('q')
+        {
             return OverlayEvent::Close;
         }
         let direction = if keys.matches(Action::SelectUp, key) {
@@ -574,7 +585,7 @@ impl GitOverlay {
     }
 
     fn edit_key(&mut self, key: &KeyEvent, keys: &Keymap) -> OverlayEvent {
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             self.editing = false;
             return OverlayEvent::None;
         }
@@ -604,7 +615,7 @@ impl GitOverlay {
     }
 
     fn ai_prompt_key(&mut self, key: &KeyEvent, keys: &Keymap) -> OverlayEvent {
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             self.ai_prompt = None;
         } else if keys.matches(Action::SelectConfirm, key) {
             let instruction = self.ai_prompt.as_ref().unwrap().text.trim().to_owned();

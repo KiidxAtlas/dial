@@ -556,33 +556,12 @@ pub(in crate::ui::overlay) enum Axis {
     Vertical,
 }
 
-/// A panel's own function key `F<number>`: plain while that chord does not trigger the global
-/// `global` action (the user rebound it), Shift+F<number> always. Function keys are global
-/// fallbacks for chords some terminals cannot send, so a panel never gives one a second meaning.
-pub(in crate::ui::overlay) fn local_function_key(
-    key: &KeyEvent,
-    keys: &Keymap,
-    number: u8,
-    global: Action,
-) -> bool {
+/// Whether `key` is a panel's own function key. The rule everywhere: plain function keys are
+/// global shortcuts, and Shift with one belongs to the open panel.
+pub(in crate::ui::overlay) fn panel_function_key(key: &KeyEvent, number: u8) -> bool {
     key.kind != KeyEventKind::Release
         && key.code == KeyCode::F(number)
-        && (key.modifiers == KeyModifiers::SHIFT
-            || (key.modifiers.is_empty() && !keys.triggers(global, key)))
-}
-
-/// The label of [`local_function_key`] for hints: `F<number>` when it is free, else `Shift+F<number>`.
-pub(in crate::ui::overlay) fn local_function_label(
-    keys: &Keymap,
-    number: u8,
-    global: Action,
-) -> String {
-    let plain = KeyEvent::new(KeyCode::F(number), KeyModifiers::NONE);
-    if keys.triggers(global, &plain) {
-        format!("Shift+F{number}")
-    } else {
-        format!("F{number}")
-    }
+        && key.modifiers == KeyModifiers::SHIFT
 }
 
 /// The arrow pair for a hint, following the theme's ASCII mode.

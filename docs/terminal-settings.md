@@ -25,7 +25,8 @@ groups provider and tool-server configuration. Approval and sandboxing remain in
 choices. Choices save only when confirmed; `Esc` cancels. The permanent scope line identifies the
 named project or all-project destination; `Ctrl-B` switches it outside text editors. Success is acknowledged only after
 the controller saves. `Delete` removes one override, revealing its inherited value rather than
-resetting unrelated settings. Details explain effective source, precedence and restart requirements.
+resetting unrelated settings. Details explain effective source, precedence and restart requirements. A
+changed setting also names its built-in default and the value `Delete` would leave in effect.
 
 Path-valued editors browse directories and validate typed paths on background workers, keeping
 typing and cancellation responsive even on slow mounts. A listing reads at most 2,000 raw entries;
@@ -240,5 +241,20 @@ Implementation and verification of the forty approved outcomes is tracked separa
 To create a theme, put a JSON file such as
 `~/.dial/themes/custom.json` there; it may extend a built-in (`dark`, `light`, `mono`, `gruvbox`,
 `nord`, or `paper`) and overrides reload live. `NO_COLOR` forces monochrome output.
+
+### Easier to read
+
+- `high-contrast` and `high-contrast-light` keep text at a contrast of 7:1 or better and use no italics.
+  They are made for a black and a white terminal background; Dial does not change the background itself.
+  Run `dial config set ui.theme high-contrast`, or set `ui.theme_dark` and `ui.theme_light` to follow
+  the terminal.
+- Every other built-in theme except `mono`, which uses no colour, keeps status and diff text at 4.5:1 or
+  better on a plain black or white background, and at 3:1 or better on a selected row. Faint decoration
+  is not covered, and a tinted terminal background can lower these figures.
+- `ui.color_blind` shows added lines in blue instead of green.
+- `ui.theme = "mono"` uses no colour, `ui.symbols = "ascii"` replaces icons and box drawing with plain
+  characters, and `ui.motion = false` turns animation off.
+- `dial -p "…"` prints the answer as ordinary text without the full-screen interface, which suits a
+  screen reader better. Dial has no separate screen-reader mode.
 
 `Ctrl-B` changes global/project storage scope in the model, provider and settings panels outside text editors; `Ctrl-S` remains Save in the headers editor.

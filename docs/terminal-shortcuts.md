@@ -14,9 +14,12 @@ Find the active keys, edit bindings and handle terminal-specific keyboard differ
 | Previous/next prompt | `Up` / `Down` or `Ctrl-P` / `Ctrl-N`; steps through queued messages first, then history, and preserves the unsent draft |
 | Search prompt history | `Ctrl-R` |
 | Command list / completion | `/`, then `Up` / `Down`, `Tab` or `Right` to complete, `Esc` to dismiss |
-| Accept inline suggestion | `Tab` or `Right` at the end of the draft |
+| Accept inline suggestion | `Tab` or `Right` at the end of the draft; `Tab` for the next prompt offered in an empty input |
 | Multiline input | `Shift-Enter` when the terminal supports the kitty keyboard protocol, otherwise `Ctrl-J` (the newline hint shows `Ctrl-J` when Shift+Enter would arrive as plain Enter) |
 | Queue a follow-up while busy | `Ctrl-Q`, or `Option+Enter` on macOS / `Alt+Enter` elsewhere (Windows Terminal keeps `Alt+Enter` for fullscreen) |
+| Move the running command to the background | `Ctrl-B` while Dial works and the draft is empty; the command continues as a job in `/jobs` |
+| Set the draft aside / bring it back | `Ctrl-S` |
+| Open the shortcuts list | `?` in an empty composer while Dial is idle, or `/hotkeys` |
 | Expand/collapse tool results / show or hide tools | `Ctrl-O` / `Alt-O` or `F5` |
 | Inspect one retained tool call | `F10` Controls → Inspect tool evidence; bulk `Ctrl-O` is unchanged |
 | Worker hub / latest worker | `Alt-A` or `F6` / `Alt-Shift-A` or `F7` |
@@ -56,10 +59,9 @@ recap card's `Shift+F1` instead. On macOS, application shortcuts with both an Op
 show the function key first. Mac keyboards may need `Fn` unless “Use F1, F2, etc. keys as standard function keys” is on. On Windows, Windows Terminal
 keeps `Alt+Enter` (fullscreen), `Ctrl+V` (its text paste) and `Ctrl+,` (its settings), so use `Ctrl+Q`,
 `Alt+V` and `Ctrl+4` there; `Ctrl+G` opens the draft through `pwsh`, falling back to Windows PowerShell.
-Panel keys (such as `Shift+F2` and `Shift+F3` in `/models`) are panel-local. A panel never gives a global
-function key a second meaning: the settings Appearance preview answers `Shift+F4` and the model
-tuner `Shift+F7`, and the plain key works there only after you rebind provider setup or the latest
-worker shortcut away from it; hints always show the key that works. Models, Providers and Settings
+One rule covers function keys: a plain one is a global shortcut, and `Shift` with one belongs to the open
+panel, such as `Shift+F2` and `Shift+F3` in `/models` or `Shift+F4` for the Appearance preview. Rebinding a
+global shortcut does not change this. Models, Providers and Settings
 summarize long footers with up to four hints, including `F1 keys` and the way out. Extensions keeps
 applicable row actions visible when space allows. `F1` (or `?` outside text entry) opens the full key sheet in browse mode. In the HTTP header editor `Ctrl+O` adds a row
 (`Ctrl+P`/`Ctrl+N` move between rows) and `Ctrl+S` saves, since
@@ -105,6 +107,8 @@ Type to filter by action, group or key; `Enter` edits, and `Esc` goes back. `Del
 selected action's defaults only when the cursor is at the end of the search; elsewhere it edits the
 search text. While editing, enter chord names separated by spaces, such as `Alt+M Ctrl+K`, or press
 `Tab` and then the key itself to record it (`Esc` leaves recording); an empty field disables the action.
+While you edit, the panel names any other action that already uses a chord, and warns when this terminal
+may not be able to send one.
 Changes save globally to the `[keys]` table of `~/.dial/config.toml` and apply immediately, only after
 validation and a successful write. There is no project override. Conflicting bindings are rejected,
 and the editor keeps a way to confirm and close panels. You can also edit the `[keys]` table directly;

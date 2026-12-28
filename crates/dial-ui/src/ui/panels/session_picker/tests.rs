@@ -427,8 +427,12 @@ fn sessions_another_process_holds_or_the_current_one_refuse_unsafe_actions_with_
         p.notice
             .as_deref()
             .unwrap_or("")
-            .contains("another dial process")
+            .contains("another Dial process. Close it there, Ctrl+F")
     );
+    assert!(matches!(
+        p.handle(&key(KeyCode::Char('f'), KeyModifiers::CONTROL), 24),
+        Action::Fork(0)
+    ));
     assert!(matches!(
         p.handle(&key(KeyCode::Char('d'), KeyModifiers::CONTROL), 24),
         Action::None
@@ -535,7 +539,7 @@ fn empty_project_points_to_all_projects_and_search_shows_a_hint() {
     let rendered = text_of(&p.rows(80, 24, &theme));
     assert!(rendered.contains("type to filter"), "{rendered}");
     assert!(
-        rendered.contains("Open in another dial process: resume, rename and delete"),
+        rendered.contains("Open in another Dial process: close it there, or Ctrl+F"),
         "{rendered}"
     );
 }

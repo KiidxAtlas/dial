@@ -247,7 +247,7 @@ impl RemovalReview {
         width: usize,
         height: usize,
         footer: Line<'static>,
-        resize_hint: &'static str,
+        resize_hint: &str,
     ) -> Vec<Line<'static>> {
         self.too_small = width < 20 || height < 3;
         let room = height.saturating_sub(1);
@@ -257,7 +257,7 @@ impl RemovalReview {
         out.resize(room, Line::default());
         if height > 0 {
             out.push(if self.too_small {
-                Line::from(resize_hint)
+                Line::from(resize_hint.to_owned())
             } else {
                 footer
             });
@@ -288,7 +288,7 @@ impl PanelKeys {
     /// Returns true when the help layer consumed the event. F1 always toggles the key sheet; `?`
     /// does too unless a text field has focus (then it is typed). Every other key, `/` included,
     /// belongs to the panel.
-    pub fn handle_key(&mut self, event: &Event, text_focused: bool) -> bool {
+    pub fn handle_key(&mut self, event: &Event, keys: &Keymap, text_focused: bool) -> bool {
         let Event::Key(key) = event else {
             return self.help;
         };
@@ -314,7 +314,8 @@ impl PanelKeys {
             if matches!(
                 key.code,
                 KeyCode::Esc | KeyCode::Enter | KeyCode::F(1) | KeyCode::Char('?')
-            ) {
+            ) || matches(keys, Action::SelectCancel, key)
+            {
                 self.help = false;
             }
             return true;
@@ -347,9 +348,14 @@ impl PanelKeys {
         self.scroll.set(offset);
         let mut out: Vec<_> = lines.into_iter().skip(offset).take(page).collect();
         out.resize(page, Line::default());
+        let scroll = if w < 31 {
+            "PgUp/Dn"
+        } else {
+            "↑↓/PgUp/PgDn"
+        };
         out.push(chrome::hint_line(
             theme,
-            &[("↑↓/PgUp/PgDn", "scroll"), ("Esc", "back")],
+            &[(scroll, "scroll"), ("Esc", "back")],
             w,
         ));
         out
@@ -413,7 +419,7 @@ impl PanelKeys {
         ))
     }
 
-    fn movement_rows(keys: &Keymap) -> Vec<(String, String)> {
+    pub(in crate::ui::overlay) fn movement_rows(keys: &Keymap) -> Vec<(String, String)> {
         vec![
             (
                 pair_label(keys, Action::SelectUp, Action::SelectDown),
@@ -469,6 +475,19 @@ impl PanelKeys {
         if !self.help {
             return false;
         }
+        self.draw_sheet(frame, ctx, title, extra, Self::rows(ctx.keys, tabs, search));
+        true
+    }
+
+    /// Editors and read-only tabs supply their own keys instead of advertising list actions.
+    pub(in crate::ui::overlay) fn draw_sheet(
+        &self,
+        frame: &mut Frame,
+        ctx: &DrawCtx,
+        title: &str,
+        extra: &str,
+        rows: Vec<(String, String)>,
+    ) {
         let local: Vec<(String, String)> = self
             .footer
             .iter()
@@ -485,10 +504,16 @@ impl PanelKeys {
                 rows: local,
             });
         }
-        groups.push(SheetGroup {
-            title: "Keys",
-            rows: Self::rows(ctx.keys, tabs, search),
-        });
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|(key, _)| !key.is_empty())
+            .collect();
+        if !rows.is_empty() {
+            groups.push(SheetGroup {
+                title: "Keys",
+                rows,
+            });
+        }
         let title = format!("{title} · keys");
         panel(frame, ctx.theme, Section::Dial, &title, "", |w, h| {
             self.viewport(
@@ -498,7 +523,6 @@ impl PanelKeys {
                 ctx.theme,
             )
         });
-        true
     }
 }
 

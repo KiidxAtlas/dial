@@ -234,24 +234,26 @@ fn small_terminal_toggle_preserves_draft_and_exposes_all_preview_rows() {
     }
 }
 
-/// F4 is the global Providers fallback, so the preview answers Shift+F4; plain F4 only once
-/// the user has moved Providers off it. Hints name whichever key works.
+/// Plain function keys are global shortcuts and Shift with one belongs to the open panel, whatever
+/// the user has rebound.
 #[test]
 fn preview_key_never_gives_the_global_providers_key_a_second_meaning() {
     let plain = Event::Key(KeyEvent::new(KeyCode::F(4), KeyModifiers::NONE));
+    let shifted = Event::Key(KeyEvent::new(KeyCode::F(4), KeyModifiers::SHIFT));
     let mut rig = Rig::new();
     let mut o = overlay("ui.show_tools", Scope::Project);
-    o.handle(&plain, &rig.keys);
-    assert!(!o.appearance_preview, "plain F4 belongs to Providers");
-    rig.keys
-        .rebind(crate::ui::keys::Action::ProviderSetup, &["Alt+P"])
-        .unwrap();
-    assert_eq!(
-        super::super::local_function_label(&rig.keys, 4, crate::ui::keys::Action::ProviderSetup),
-        "F4"
-    );
-    o.handle(&plain, &rig.keys);
-    assert!(o.appearance_preview, "a free F4 previews");
+    for rebound in [false, true] {
+        if rebound {
+            rig.keys
+                .rebind(crate::ui::keys::Action::ProviderSetup, &["Alt+P"])
+                .unwrap();
+        }
+        o.handle(&plain, &rig.keys);
+        assert!(!o.appearance_preview, "plain F4 never previews");
+        o.handle(&shifted, &rig.keys);
+        assert!(o.appearance_preview, "Shift+F4 previews");
+        o.handle(&shifted, &rig.keys);
+    }
 }
 
 fn preview_screen(o: &mut SettingsOverlay, rig: &Rig) -> String {

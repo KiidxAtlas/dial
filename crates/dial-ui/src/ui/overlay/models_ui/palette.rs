@@ -82,7 +82,7 @@ const GOALS: &[Goal] = &[
     },
     Goal {
         title: "Manage ongoing work",
-        blurb: "session goals, workers, live watch, queued messages and todos",
+        blurb: "session goals, workers, live watch, queued messages and the plan",
         commands: &[
             "goal",
             "workers",
@@ -753,7 +753,10 @@ impl PaletteOverlay {
     }
 
     pub fn handle(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
-        if self.panel_keys.handle_key(event, true) {
+        if self.panel_keys.handle_key(event, keys, true) {
+            return OverlayEvent::None;
+        }
+        if self.progress_tab && matches!(event, Event::Paste(_)) {
             return OverlayEvent::None;
         }
         if let Event::Paste(value) = event {
@@ -782,7 +785,10 @@ impl PaletteOverlay {
                 self.progress_tab = !self.progress_tab;
                 return OverlayEvent::None;
             }
-            if self.progress_tab && !keys.matches(Action::SelectCancel, key) {
+            if self.progress_tab {
+                if super::panel_keys::matches(keys, Action::SelectCancel, key) {
+                    return OverlayEvent::Close;
+                }
                 match key.code {
                     KeyCode::Up => self.progress_scroll = self.progress_scroll.saturating_sub(1),
                     KeyCode::Down => self.progress_scroll = self.progress_scroll.saturating_add(1),
@@ -993,14 +999,23 @@ impl PaletteOverlay {
     pub fn draw(&mut self, frame: &mut Frame, ctx: &DrawCtx) {
         // A help sheet must never retain click targets from the underlying action list.
         self.list_bounds = None;
-        if self.panel_keys.draw(
-            frame,
-            ctx,
-            "Actions",
-            "Type to filter · arrows select · Delete reviews removal where offered",
-            self.choice.is_none() || self.progress.is_some(),
-            true,
-        ) {
+        if self.panel_keys.open() {
+            self.panel_keys.set_footer(self.hints(ctx.keys));
+            let (notes, movement) = if self.progress_tab {
+                (
+                    "Progress is read-only. Page Up/Down scrolls a page. Tab returns to the plan.",
+                    Vec::new(),
+                )
+            } else if self.arguments.is_some() {
+                ("Type the arguments for this command.", Vec::new())
+            } else {
+                (
+                    "Type to filter. Esc clears a search first.",
+                    super::panel_keys::PanelKeys::movement_rows(ctx.keys),
+                )
+            };
+            self.panel_keys
+                .draw_sheet(frame, ctx, "Actions", notes, movement);
             return;
         }
         // Only a running turn is worth a title note; an idle palette needs no status.
@@ -1077,14 +1092,14 @@ impl PaletteOverlay {
 
     /// Key hints for the current mode. Arguments and pickers list only what they can do here, and
     /// selection keys are left out when the list is empty, so nothing advertises a no-op.
-    fn footer(&self, keys: &Keymap, theme: &Theme, w: usize) -> Line<'static> {
+    fn hints(&self, keys: &Keymap) -> Vec<String> {
         let mut items = Vec::new();
         if self.progress.is_some() {
             items.push("Tab/Left/Right switch tab".to_owned());
             if self.progress_tab {
                 items.push("Up/Down scroll".to_owned());
                 items.push(keys_hint(keys, Action::SelectCancel, "close"));
-                return hint_line(theme, &items, w);
+                return items;
             }
         }
         let rows = self.rows();
@@ -1128,14 +1143,19 @@ impl PaletteOverlay {
             items.push("all: local search".into());
         }
         items.push(keys_hint(keys, Action::SelectCancel, self.cancel_label()));
-        hint_line(theme, &items, w)
+        items
+    }
+
+    fn footer(&self, keys: &Keymap, theme: &Theme, w: usize) -> Line<'static> {
+        hint_line(theme, &self.hints(keys), w)
     }
 
     /// What an empty list says, naming the key that gets the user out of the dead end.
-    fn empty_message(&self) -> String {
+    fn empty_message(&self, keys: &Keymap) -> String {
+        let clears = super::widgets::hint(keys, Action::SelectCancel, "clears the search");
         if self.unified_query().is_some() {
             return format!(
-                " No local results match. {} Esc clears the search.",
+                " No local results match. {} {clears}.",
                 self.unified.as_ref().unwrap().status()
             );
         }
@@ -1147,13 +1167,15 @@ impl PaletteOverlay {
             return spec.empty_message.clone();
         }
         match (self.choice.is_some(), searching, self.view) {
-            (true, true, _) => " No choices match. Esc clears the search.",
-            (true, false, _) => " No choices to pick from.",
-            (false, true, _) => " No actions match. Esc clears the search; Tab changes category.",
-            (false, false, View::Goal(_)) => " No actions in this goal. Esc goes back.",
-            (false, false, _) => " No actions in this category. Tab changes category.",
+            (true, true, _) => format!(" No choices match. {clears}."),
+            (true, false, _) => " No choices to pick from.".to_owned(),
+            (false, true, _) => format!(" No actions match. {clears}; Tab changes category."),
+            (false, false, View::Goal(_)) => format!(
+                " No actions in this goal. {}.",
+                super::widgets::hint(keys, Action::SelectCancel, "goes back")
+            ),
+            (false, false, _) => " No actions in this category. Tab changes category.".to_owned(),
         }
-        .to_owned()
     }
 
     /// Usage and the full description of the selected command, drawn under the menu. Both rows are
@@ -1176,6 +1198,7 @@ impl PaletteOverlay {
                 })
                 .collect();
             let page = h.saturating_sub(1).max(1);
+            self.page = page;
             self.progress_scroll = self.progress_scroll.min(rows.len().saturating_sub(page));
             rows = rows
                 .into_iter()
@@ -1319,7 +1342,17 @@ impl PaletteOverlay {
             } else {
                 format!("{head}{}{tail}", text::ellipsize(&purpose, room, ascii))
             };
-            out.push(line(header, Tok::Muted));
+            // An empty picker has room for its full instructions instead of a clipped
+            // summary followed by the generic “No choices” message.
+            let empty_summary = self.choice.as_ref().filter(|spec| {
+                rows.is_empty()
+                    && !searching
+                    && spec.empty_message.is_empty()
+                    && !spec.summary.is_empty()
+            });
+            if empty_summary.is_none() {
+                out.push(line(header, Tok::Muted));
+            }
             let headers = out.len();
             let room = h
                 .saturating_sub(headers + 5)
@@ -1338,7 +1371,9 @@ impl PaletteOverlay {
             let picker = self.choice.is_some();
             let name_w = self.name_width(&rows, w);
             let mut empty = if rows.is_empty() {
-                super::widgets::empty_rows(theme, &self.empty_message(), w, list_h)
+                let message = empty_summary
+                    .map_or_else(|| self.empty_message(ctx.keys), |spec| spec.summary.clone());
+                super::widgets::empty_rows(theme, &message, w, list_h)
             } else {
                 Vec::new()
             }

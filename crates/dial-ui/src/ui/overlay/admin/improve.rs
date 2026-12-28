@@ -196,12 +196,12 @@ impl ImproveOverlay {
                 return ask.event();
             }
             // Esc drops the question; any other key leaves it open.
-            if !keys.matches(Action::SelectCancel, key) {
+            if !crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
                 self.ask = Some(ask);
             }
             return OverlayEvent::None;
         }
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             return OverlayEvent::Close;
         }
         if keys.matches(Action::TabNext, key) || keys.matches(Action::SectionNext, key) {

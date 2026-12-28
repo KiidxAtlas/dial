@@ -263,12 +263,12 @@ impl ComputeOverlay {
                 return OverlayEvent::Action(pending.action);
             }
             // Esc drops the question and keeps the job running; other keys leave it open.
-            if !keys.matches(Action::SelectCancel, key) {
+            if !crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
                 self.confirm = Some(pending);
             }
             return OverlayEvent::None;
         }
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             if self.menu.take().is_some() {
                 self.cursor = self.saved_cursor;
                 return OverlayEvent::None;

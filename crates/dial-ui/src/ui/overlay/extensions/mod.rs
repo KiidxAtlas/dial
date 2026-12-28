@@ -179,6 +179,7 @@ impl ExtensionsOverlay {
     pub fn handle(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
         if self.panel_keys.handle_key(
             event,
+            keys,
             self.browser.searching() || self.browser.form.is_some(),
         ) {
             return OverlayEvent::None;
@@ -217,7 +218,9 @@ impl ExtensionsOverlay {
                     None => OverlayEvent::None,
                 };
             }
-            if keys.matches(Action::SelectCancel, key) || typed_char(key) == Some('n') {
+            if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key)
+                || typed_char(key) == Some('n')
+            {
                 b.decline();
                 b.message = "Cancelled. Nothing was installed.".into();
             }
@@ -457,9 +460,10 @@ impl ExtensionsOverlay {
                 "/ to search".to_string()
             } else {
                 format!(
-                    "filter: {}  · {}  · Esc clear search",
+                    "filter: {}  · {}  · {}",
                     browser.query(),
-                    browser.match_summary()
+                    browser.match_summary(),
+                    super::widgets::hint(ctx.keys, Action::SelectCancel, "clear search")
                 )
             };
             lines.push(Line::from(Span::styled(
@@ -525,7 +529,15 @@ impl ExtensionsOverlay {
                             browser.query().trim()
                         )
                     } else if !browser.query().is_empty() {
-                        "No matches on this tab. Left/Right checks the other tabs; Esc clears the search.".to_owned()
+                        format!(
+                            "No matches on this tab. {} checks the other tabs; {}.",
+                            super::widgets::pair_label(ctx.keys, Action::TabPrev, Action::TabNext),
+                            super::widgets::hint(
+                                ctx.keys,
+                                Action::SelectCancel,
+                                "clears the search"
+                            )
+                        )
                     } else {
                         format!(
                             "Nothing listed under {} yet. Press r to refresh, or / to search the catalog.",
@@ -785,7 +797,7 @@ fn form_lines(theme: &crate::ui::theme::Theme, form: &Form) -> Vec<Line<'static>
 /// Keys while a form is open: type into the focused field, move between fields, submit or cancel.
 fn form_key(b: &mut Browser, key: &crossterm::event::KeyEvent, keys: &Keymap) -> OverlayEvent {
     use crossterm::event::KeyCode;
-    if keys.matches(Action::SelectCancel, key) {
+    if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
         b.form = None;
         b.message = "Cancelled. Nothing was installed.".into();
         return OverlayEvent::None;

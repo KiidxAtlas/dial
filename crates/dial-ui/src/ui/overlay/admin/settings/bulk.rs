@@ -129,7 +129,9 @@ impl SettingsOverlay {
         if !pressed(key) || review.waiting {
             return OverlayEvent::None;
         }
-        if key.code == KeyCode::Esc || keys.matches(Action::SelectCancel, key) {
+        if key.code == KeyCode::Esc
+            || crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key)
+        {
             self.bulk_review = None;
             return OverlayEvent::None;
         }
@@ -163,11 +165,12 @@ impl SettingsOverlay {
     pub(super) fn bulk_compose(&mut self, w: usize, h: usize, ctx: &DrawCtx) -> Vec<Line<'static>> {
         let review = self.bulk_review.as_mut().expect("review open");
         review.display_ready = false;
+        let cancels = super::super::widgets::hint(ctx.keys, Action::SelectCancel, "cancels");
         if w < 36 || h < 11 {
             return [
-                "Removal review paused",
-                "Enlarge to 36 columns / 11 rows",
-                "Esc cancels; no changes saved",
+                "Removal review paused".to_owned(),
+                "Enlarge to 36 columns / 11 rows".to_owned(),
+                format!("{cancels}; no changes saved"),
             ]
             .into_iter()
             .take(h)
@@ -186,10 +189,10 @@ impl SettingsOverlay {
         if review.waiting {
             lines.push("Saving; waiting for controller…".to_owned());
         } else if review.confirmed {
-            lines.push("Enter confirms removal; Esc cancels.".to_owned());
+            lines.push(format!("Enter confirms removal; {cancels}."));
         } else {
             lines.extend(review.details.clone());
-            lines.push("End of review. Enter continues; Esc cancels.".to_owned());
+            lines.push(format!("End of review. Enter continues; {cancels}."));
         }
         let wrapped = text::wrap(
             lines
@@ -214,7 +217,7 @@ impl SettingsOverlay {
             &[
                 format!("{} scroll", arrows(ctx.theme, Axis::Vertical)),
                 "Enter next".to_owned(),
-                "Esc cancel".to_owned(),
+                super::super::widgets::hint(ctx.keys, Action::SelectCancel, "cancel"),
             ],
             w,
         ));

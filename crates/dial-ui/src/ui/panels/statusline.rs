@@ -588,6 +588,7 @@ impl Env<'_> {
                         } else {
                             self.icon(Sym::IconModel, Tok::StatusModel, "")
                         },
+                        data.horizon_kv.then(|| self.part("hkv ", Tok::Accent)),
                         Some(self.model_chip(&label)),
                         (!lora.is_empty()).then(|| {
                             self.part(format!(" {} {lora}", self.theme.sym(Sym::Dot)), lora_tok)

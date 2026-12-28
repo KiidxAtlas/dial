@@ -1,4 +1,5 @@
-//! Read-only statistics tabs. The application supplies reports from the existing stats database.
+//! Read-only report tabs: usage and cost, and other retained evidence. The application supplies the
+//! text; a report that needs the network loads in the background the first time its tab is shown.
 use super::widgets::{Axis, arrows, hint, hint_line, panel, scroll_cell, tab_strip};
 use super::{DrawCtx, OverlayEvent, panel_keys};
 use crate::ui::{
@@ -12,9 +13,26 @@ use ratatui::{
     Frame,
     text::{Line, Span},
 };
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver, TryRecvError},
+};
+
+type Work = Box<dyn FnOnce(Arc<AtomicBool>) -> String + Send>;
+
+/// A report that is fetched rather than supplied.
+enum Load {
+    Waiting(Work),
+    Running(Receiver<String>),
+}
 
 pub struct StatsOverlay {
     tabs: Vec<(&'static str, String)>,
+    /// The tab still being fetched, if any.
+    load: Option<(&'static str, Load)>,
+    /// Set when the panel closes, so a running fetch stops.
+    cancel: Arc<AtomicBool>,
     title: &'static str,
     help: &'static str,
     active: usize,
@@ -42,8 +60,10 @@ impl StatsOverlay {
     pub fn new(tabs: Vec<(&'static str, String)>) -> Self {
         Self {
             tabs,
-            title: "Stats",
-            help: "Home/End jump to the top or bottom of the report.\nReports are a cross-session database snapshot, not live provider quotas. /usage shows quotas; /cost shows the current runtime session.",
+            load: None,
+            cancel: Arc::default(),
+            title: "Usage",
+            help: "Home/End jump to the top or bottom of the report.\nThis session is Dial's own count since it started. Plan limits come from your signed-in providers. The other tabs are the history saved on this computer.\n/cost, /usage and /stats open this panel on the matching tab.",
             active: 0,
             scroll: 0,
             query: String::new(),
@@ -63,11 +83,71 @@ impl StatsOverlay {
         self
     }
 
-    /// Lead with another report, e.g. the live session's cost ahead of the stored history.
-    pub fn with_first_tab(mut self, name: &'static str, text: String) -> Self {
-        self.tabs.insert(0, (name, text));
-        self.help = "Home/End jump to the top or bottom of the report.\nThis session is the live runtime count (/cost); the other tabs are the cross-session database. /usage shows provider quotas.";
+    /// Adds a tab whose report `work` fetches on a background thread once the tab is shown. The
+    /// flag passed to `work` is set when the panel closes.
+    pub fn with_loaded_tab(
+        mut self,
+        name: &'static str,
+        work: impl FnOnce(Arc<AtomicBool>) -> String + Send + 'static,
+    ) -> Self {
+        self.tabs.push((name, "Loading…".to_owned()));
+        self.load = Some((name, Load::Waiting(Box::new(work))));
         self
+    }
+
+    pub fn with_tabs(mut self, tabs: Vec<(&'static str, String)>) -> Self {
+        self.tabs.extend(tabs);
+        self
+    }
+
+    /// Opens on the named tab, or on the first one when there is no such tab.
+    pub fn select(mut self, name: &str) -> Self {
+        self.active = self
+            .tabs
+            .iter()
+            .position(|(tab, _)| *tab == name)
+            .unwrap_or(0);
+        self
+    }
+
+    /// Starts the visible tab's fetch, and takes a finished report whichever tab is visible.
+    fn poll_load(&mut self) {
+        let Some((name, load)) = self.load.take() else {
+            return;
+        };
+        let visible = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|(tab, _)| *tab == name);
+        let receiver = match load {
+            Load::Waiting(work) if !visible => {
+                self.load = Some((name, Load::Waiting(work)));
+                return;
+            }
+            Load::Waiting(work) => {
+                let (sender, receiver) = mpsc::channel();
+                let cancel = self.cancel.clone();
+                std::thread::spawn(move || {
+                    let _ = sender.send(work(cancel));
+                });
+                receiver
+            }
+            Load::Running(receiver) => receiver,
+        };
+        let text = match receiver.try_recv() {
+            Ok(text) => text,
+            Err(TryRecvError::Empty) => {
+                self.load = Some((name, Load::Running(receiver)));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => {
+                "Could not load this report. Close the panel and open it again to retry.".to_owned()
+            }
+        };
+        if let Some((_, report)) = self.tabs.iter_mut().find(|(tab, _)| *tab == name) {
+            *report = text;
+        }
+        self.report = None;
     }
 
     pub fn title(&self) -> &'static str {
@@ -109,7 +189,7 @@ impl StatsOverlay {
     }
 
     pub fn handle(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
-        if self.panel_keys.handle_key(event, self.searching) {
+        if self.panel_keys.handle_key(event, keys, self.searching) {
             return OverlayEvent::None;
         }
         let Event::Key(key) = event else {
@@ -179,6 +259,7 @@ impl StatsOverlay {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, ctx: &DrawCtx) {
+        self.poll_load();
         self.hits.begin(frame.area());
         if self
             .panel_keys
@@ -241,9 +322,12 @@ impl StatsOverlay {
         let report = &self.report.as_ref().expect("report initialized").rows;
         if report.is_empty() {
             let message = if self.query.is_empty() {
-                "Nothing recorded for this report yet."
+                "Nothing recorded for this report yet.".to_owned()
             } else {
-                "No lines match the search. Esc clears it."
+                format!(
+                    "No lines match the search. {}.",
+                    super::widgets::hint(ctx.keys, Action::SelectCancel, "clears it")
+                )
             };
             out.push(Line::from(Span::styled(
                 format!(" {message}"),
@@ -284,6 +368,12 @@ impl StatsOverlay {
         };
         out.push(hint_line(theme, &hints, w));
         out
+    }
+}
+
+impl Drop for StatsOverlay {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
     }
 }
 

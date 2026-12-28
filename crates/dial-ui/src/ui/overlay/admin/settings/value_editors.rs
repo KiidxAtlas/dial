@@ -157,7 +157,7 @@ impl ListEditor {
         if let Some(adding) = &mut self.adding {
             match adding {
                 Adding::Text(editor) => {
-                    if keys.matches(Action::SelectCancel, key) {
+                    if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
                         self.adding = None;
                     } else if keys.matches(Action::SelectConfirm, key) {
                         let text = editor.text.clone();
@@ -182,7 +182,7 @@ impl ListEditor {
         if ctrl_e(key) {
             return Step::Type;
         }
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             return Step::Cancel;
         }
         let len = self.len();
@@ -616,7 +616,7 @@ impl EntriesEditor {
         }
         match &mut creating {
             Creating::Name(editor) => {
-                if keys.matches(Action::SelectCancel, key) {
+                if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
                     self.note = None;
                     return Step::Stay;
                 }
@@ -643,7 +643,7 @@ impl EntriesEditor {
                 }
             }
             Creating::Kind { name, cursor } => {
-                if keys.matches(Action::SelectCancel, key) {
+                if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
                     self.note = None;
                     return Step::Stay;
                 }
@@ -691,7 +691,7 @@ impl EntriesEditor {
             } => {
                 if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('r') {
                     self.reveal = !self.reveal;
-                } else if keys.matches(Action::SelectCancel, key) {
+                } else if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
                     self.note = None;
                     return Step::Stay;
                 } else if keys.matches(Action::SelectConfirm, key) {
@@ -770,7 +770,7 @@ impl EntriesEditor {
                 self.reveal = !self.reveal;
                 return Step::Stay;
             }
-            if keys.matches(Action::SelectCancel, key) {
+            if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
                 self.input = None;
                 self.note = None;
             } else if keys.matches(Action::SelectConfirm, key) {
@@ -790,7 +790,7 @@ impl EntriesEditor {
         if ctrl_e(key) {
             return Step::Type;
         }
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             return Step::Cancel;
         }
         let len = self.len();
