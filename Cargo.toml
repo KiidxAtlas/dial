@@ -53,7 +53,8 @@ vt100 = "0.18"
 thiserror = "2"
 unicode-normalization = "0.1"
 clap = { version = "4", features = ["derive"] }
-clap_complete = "4"
+clap_complete = { version = "4", features = ["unstable-dynamic"] }
+clap_mangen = "0.3"
 rand = "0.10"
 libc = "0.2"
 socket2 = { version = "0.6", features = ["all"] }
@@ -115,6 +116,8 @@ cab = "0.6"
 rars = { version = "0.13", default-features = false }
 # Rich `read` projections: certificates, executables, columnar data, legacy office, plists and mail.
 x509-parser = { version = "0.18", features = ["verify"] }
+# Source lines for the addresses in a microcontroller's crash output.
+addr2line = "0.27.1"
 object = { version = "0.41", default-features = false, features = ["read", "std"] }
 parquet = { version = "60", default-features = false, features = ["arrow", "snap", "lz4", "zstd", "brotli", "flate2", "flate2-rust_backend"] }
 arrow-ipc = { version = "60", default-features = false }
