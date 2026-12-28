@@ -422,7 +422,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="boards" aria-label="Boards workbench">
+  <section class="boards" aria-label="Boards">
     <header ref="bar" class="bar">
       <button class="who" :aria-expanded="picking" :disabled="mustPick" title="Choose a device" @click="toggleDrawer('devices')">
         <i v-if="target" class="dot" :class="board && state(board)" aria-hidden="true" />

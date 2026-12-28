@@ -129,3 +129,29 @@ test(`${name}: late syntax colors preserve selected code while other blocks fini
   await page.evaluate(() => getSelection().removeAllRanges());
   await blocks.first().locator('.line').waitFor();
 });
+
+test(`${name}: selected text near the end stays put when the turn finishes`, async t => {
+  const page = await preview(t, { viewport: { width: 720, height: 500 } });
+  const update = running => page.evaluate(running => window.__preview.patch({ turnRunning: running, entries: [
+    { kind: 'user', text: 'Explain it\n'.repeat(12), images: 0 },
+    { kind: 'assistant', text: Array.from({ length: 20 }, (_, i) => `Paragraph ${i}.`).join('\n\n'), reasoning: '', streaming: running },
+  ] }), running);
+  await update(true);
+  const last = page.locator('.k-assistant .prose p', { hasText: 'Paragraph 19.' });
+  await last.waitFor();
+  const scroller = page.locator('.scroller');
+  await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  const settle = () => page.evaluate(() => new Promise(done => setTimeout(done, 300)));
+  await settle();
+  await last.evaluate(el => getSelection().selectAllChildren(el));
+  await settle();
+  const top = () => last.evaluate(el => el.getBoundingClientRect().top);
+  const before = await top();
+  await update(false);
+  await settle();
+  assert.equal(await page.evaluate(() => getSelection().toString().trim()), 'Paragraph 19.');
+  const moved = Math.abs(await top() - before);
+  assert.ok(moved <= 1, `selected text moved ${moved}px`);
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await page.waitForFunction(() => !document.querySelector('.scroller > .column').style.minHeight);
+});

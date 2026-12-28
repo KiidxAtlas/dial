@@ -36,7 +36,10 @@ impl Default for AnswerStyle {
     }
 }
 
-const INTRO: &str = "Dial Desktop draws rich answers. When a picture or something to try would \
+const INTRO: &str = "Dial Desktop draws rich answers. In conversation, lead with the point and its \
+important limits. Use natural paragraphs, not a line per sentence. Skip ritual agreement, repeating \
+the question, and closing recaps. For longer explanations, let each section open with its takeaway; \
+keep supporting detail and sources separate. Use emphasis sparingly. When a picture or something to try would \
 explain better than prose (how parts connect, a process, trade-offs, numbers to play with, steps \
 to follow), include one without waiting to be asked. Use at most one or two per answer, only where \
 they add real value. Skip them for short factual replies, code changes and reviews, or when the \
@@ -74,7 +77,7 @@ const MEDIA: &str = "Inline media: use Markdown image syntax with a relative pro
 
 /// Small local models read the whole prompt on every cold start and rarely write valid cards, so
 /// they are only told about simple diagrams.
-const LOCAL_DIAGRAMS: &str = "Dial Desktop draws fenced mermaid blocks. When a picture explains better than prose, include one flowchart or sequenceDiagram with short labels and no invented values. Skip it for short replies and code changes.";
+const LOCAL_DIAGRAMS: &str = "In conversation, lead with the point. Use natural paragraphs without repeating the question. Dial Desktop draws fenced mermaid blocks. When a picture explains better than prose, include one flowchart or sequenceDiagram with short labels and no invented values. Skip it for short replies and code changes.";
 
 impl AnswerStyle {
     /// The short text for local models on the lean profile; `None` when diagrams are off.

@@ -3612,6 +3612,7 @@ test(`${browserName}: reading above live output stays put until jumping to the l
     await view.evaluate(el => { el.scrollTop -= 400; });
     const jump = view.getByRole('button', { name: 'Jump to the latest message' });
     await jump.waitFor();
+    assert.equal(await jump.innerText(), '');
     // WebKit compensates for row resizes above the reader by changing scrollTop.
     // Measure the line being read, not the scrollbar's absolute offset.
     const line = page.locator(`[data-entry="${row}"] .prose p`).nth(48);
@@ -3619,11 +3620,50 @@ test(`${browserName}: reading above live output stays put until jumping to the l
     const top = await position();
     await append(90);
     await page.waitForFunction(row => document.querySelectorAll(`[data-entry="${row}"] .prose p`).length === 90, row);
+    assert.equal(await jump.innerText(), 'New text');
     // scrollTop is integer-rounded in WebKit, but layout coordinates are fractional.
     assert.ok(Math.abs(await position() - top) < 1, 'the reading line moved by a pixel or more');
     await jump.click();
     await atEnd();
     await jump.waitFor({ state: 'detached' });
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: pausing the display holds one reply, not generation or the reading position`, async () => {
+  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 480, height: 740 } });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const view = page.locator('.transcript .scroller');
+    await view.waitFor();
+    const row = await page.evaluate(() => window.__preview.snap.entries.length);
+    const append = (lines, streaming = true) => page.evaluate(({ row, lines, streaming }) => window.__preview.patch({
+      turnRunning: streaming, entriesFrom: row, entriesTail: [{ kind: 'assistant', text: 'Read here.\n\n'.repeat(lines),
+        reasoning: '', streaming, abandoned: false }],
+    }), { row, lines, streaming });
+    const lines = view.locator(`[data-entry="${row}"] .prose p`);
+    const pause = view.getByRole('button', { name: 'Pause display' });
+    const resume = view.getByRole('button', { name: 'Resume display' });
+    await append(40);
+    await lines.nth(39).waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    await pause.press('Enter');
+    await resume.waitFor();
+    const position = () => lines.nth(36).evaluate(el => el.getBoundingClientRect().top);
+    const before = await position();
+    await append(60);
+    await view.getByText('New text', { exact: true }).waitFor();
+    assert.equal(await lines.count(), 40);
+    assert.ok(await page.evaluate(() => window.__preview.snap.turnRunning));
+    await resume.press('Enter');
+    await lines.nth(59).waitFor();
+    assert.ok(Math.abs(await position() - before) < 1);
+    await pause.click();
+    await resume.waitFor();
+    await append(70, false);
+    await lines.nth(69).waitFor();
+    await resume.waitFor({ state: 'detached' });
+    assert.ok(Math.abs(await position() - before) < 1);
   } finally { await page.close(); }
 });
 
@@ -5010,7 +5050,7 @@ test(`${browserName}: checkpoint shortcuts only preview unambiguous retained tur
     await summary.locator('.what').click();
     const open = async file => {
       await summary.getByRole('button', { name: `Evidence for ${file}` }).click();
-      await summary.getByRole('button', { name: /Review retained/ }).last().click();
+      await summary.getByRole('button', { name: 'Review saved checkpoint…', exact: true }).last().click();
     };
     await open('one.ts');
     await panel.getByText(/preview 7/).waitFor();

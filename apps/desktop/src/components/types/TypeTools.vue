@@ -88,7 +88,7 @@ function apply() {
         <template v-if="answer && summary && comparison">
           <p>{{ comparison.verbatim ? 'Full text found in a field.' : 'Original preserved separately, not verbatim in a field.' }} Compared {{ comparison.total }} headings and links across current items. This doesn’t check paraphrases or figures.</p>
           <details v-if="comparison.missing.length"><summary>{{ comparison.missing.length }} not found literally</summary><pre>{{ comparison.missing.join('\n') }}</pre></details>
-          <details><summary>Provenance · {{ summary.imageCount }} image references</summary><pre>{{ [`Chat: ${summary.sessionId ?? 'Unknown'}`, `SHA-256: ${summary.digest}`, ...answer.images].join('\n') }}</pre></details>
+          <details><summary>Source details · {{ summary.imageCount }} image references</summary><pre>{{ [`Chat: ${summary.sessionId ?? 'Unknown'}`, `SHA-256: ${summary.digest}`, ...answer.images].join('\n') }}</pre></details>
           <pre tabindex="0">{{ answer.text }}</pre>
           <button class="btn btn-secondary" @click="copyText(answer.text, 'Original copied')">Copy original</button>
         </template>

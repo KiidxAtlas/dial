@@ -205,7 +205,7 @@ function reviewChanges(path?: string) {
                     <p v-else-if="call.tool.changedPaths.length > 1">This result covers {{ call.tool.changedPaths.length }} files.</p>
                     <button class="btn btn-secondary" @click="emit('evidence', call.index, call.tool.key)">Show tool output · {{ call.tool.state }}</button>
                   </div>
-                  <button v-if="checkpoints" class="btn btn-secondary" @click="emit('checkpoint', path)">Review retained checkpoint…</button>
+                  <button v-if="checkpoints" class="btn btn-secondary" @click="emit('checkpoint', path)">Review saved checkpoint…</button>
                   <button v-if="turn != null" class="btn btn-secondary" @click="showDiff(path)">Open Git working-tree diff</button>
                 </div></Reveal>
               </FileChips>

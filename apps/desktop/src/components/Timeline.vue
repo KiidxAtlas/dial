@@ -29,7 +29,7 @@ import FindText from './FindText.vue';
 import WorkNotice from './WorkNotice.vue';
 import { identityTurnsFor, openIdentityEditor, identities } from "../identities";
 import { identityMarks, identityNames } from "../identityTurns";
-import { HISTORY_BATCH, readingOffsetChange, requestOutline, scrollKey, type ScrollAnchor } from "../chatScroll";
+import { HISTORY_BATCH, readingOffsetChange, relatedRequests, requestOutline, scrollKey, type ScrollAnchor } from "../chatScroll";
 import { chatMoveProposal } from '../chatMoveProposal';
 import PlanCard from './PlanCard.vue';
 import BoardCard from './board/BoardCard.vue';
@@ -105,17 +105,53 @@ const scroller = ref<HTMLElement | null>(null);
 /** Follow new output only while the reader is at the bottom. */
 const pinned = ref(true);
 const selecting = ref(false);
-// Markdown replaces text nodes as it streams. Hold only the selected reply, not the
-// whole snapshot: status, new messages and requests for approval must stay live.
-const heldReply = shallowRef<{ index: number; entry: OpenSnapshot['entries'][number] }>();
+// Hold only the reply, not the snapshot: tools, approvals and Stop must stay live.
+type ReplyHold = { index: number; entry: Extract<OpenSnapshot['entries'][number], { kind: 'assistant' }> };
+const heldReply = shallowRef<ReplyHold>();
+const paused = shallowRef<ReplyHold>();
+const unread = ref(false);
+const liveReply = computed(() => {
+  const { tail, rows } = display.value;
+  return tail?.kind === 'assistant' && tail.streaming && !tail.abandoned && tail.text
+    ? { index: rows.length - 1, entry: tail } : undefined;
+});
+function toggleDisplay() {
+  if (paused.value) {
+    paused.value = undefined;
+    return;
+  }
+  pinned.value = false;
+  stopFollowing();
+  paused.value = heldReply.value ?? liveReply.value;
+}
+watch(display, ({ tail, rows }, previous) => {
+  // Rewrites, completion and a new row always supersede a visual pause.
+  const hold = paused.value;
+  if (hold && (hold.index !== liveReply.value?.index || !liveReply.value.entry.text.startsWith(hold.entry.text))) {
+    paused.value = undefined;
+  }
+  if (pinned.value || unread.value || tail?.kind !== 'assistant' || !tail.text || tail.abandoned) return;
+  const prior = previous.tail;
+  if (rows.length > previous.rows.length || (rows.length === previous.rows.length && prior?.kind === 'assistant' && tail.text !== prior.text)) {
+    unread.value = true;
+  }
+});
+/** Keep the column from getting shorter during a selection. When a turn ends its progress row goes
+ *  away; near the end the browser would then clamp the scroll position and move the selected text. */
+function holdExtent(el: HTMLElement | null, hold: boolean) {
+  const column = el?.querySelector<HTMLElement>(':scope > .column');
+  if (column) column.style.minHeight = hold ? `${column.getBoundingClientRect().height}px` : '';
+}
 function selectionChanged() {
   const selection = window.getSelection();
   const el = scroller.value;
   if (!selection?.rangeCount || selection.isCollapsed || !el?.contains(selection.anchorNode)) {
     selecting.value = false;
     heldReply.value = undefined;
+    holdExtent(el, false);
     return;
   }
+  if (!selecting.value) holdExtent(el, true);
   selecting.value = true;
   pinned.value = false;
   stopFollowing();
@@ -124,7 +160,7 @@ function selectionChanged() {
   if (tail?.kind !== 'assistant' || !tail.streaming) return;
   const index = rows.length - 1;
   const row = el.querySelector(`[data-entry="${index}"]`);
-  if (row && selection.getRangeAt(0).intersectsNode(row)) heldReply.value = { index, entry: tail };
+  if (row && selection.getRangeAt(0).intersectsNode(row)) heldReply.value = paused.value ?? { index, entry: tail };
 }
 watch(() => !pinned.value || selecting.value || conversationFindOpen.value, active => emit('reading', active));
 const searchInput = ref<HTMLInputElement | null>(null);
@@ -229,6 +265,8 @@ function findKey(event: KeyboardEvent) {
 const outline = computed(() => requestOutline(conversation.value));
 const requestNumber = ref(0);
 const selectedRequest = computed(() => outline.value[requestNumber.value]);
+const requestSelect = ref<HTMLSelectElement | null>(null);
+const related = computed(() => query.value.trim() ? [] : relatedRequests(outline.value, requestNumber.value));
 // Native selects create every option eagerly. Keep endpoints and one page near the
 // reader, with direct jumps to the next and previous pages.
 const outlinePage = computed(() => {
@@ -377,7 +415,7 @@ function onScroll() {
   // At the end: follow. Moving up: the reader is leaving, even within a few lines of the end
   // (otherwise the next streamed update snaps them straight back down). Moving down near the
   // end: follow again. Moving down further up (a smooth jump to the end) keeps the current state.
-  if (selecting.value || hasNewer.value) pinned.value = false;
+  if (paused.value || selecting.value || hasNewer.value) pinned.value = false;
   // Holding a control in place also scrolls; that is not the reader returning to the end.
   else if (holdFrame) { /* keep the current state */ }
   else if (distance <= 2) pinned.value = true;
@@ -464,7 +502,12 @@ function releaseHold() {
 onBeforeUnmount(releaseHold);
 
 watch(pinned, (now) => {
-  if (now) { requestedStart.value = null; return; }
+  if (now) {
+    requestedStart.value = null;
+    paused.value = undefined;
+    unread.value = false;
+    return;
+  }
   stopFollowing();
   requestedStart.value ??= windowStart.value;
 });
@@ -685,6 +728,8 @@ watch(
     if (switched || loadingChanged || reopened) {
       requestedStart.value = null;
       heldReply.value = undefined;
+      paused.value = undefined;
+      unread.value = false;
       selecting.value = false;
       pinned.value = true;
     }
@@ -811,12 +856,14 @@ const windowStart = computed(() => page.value.start);
 const firstEntry = computed(() => rowIndices.value[windowStart.value] ?? 0);
 const endEntry = computed(() => rowIndices.value[windowStart.value + capacity] ?? conversation.value.length);
 const hasNewer = computed(() => endEntry.value < conversation.value.length);
+const showReadingControls = computed(() => !matches.value.length && (!pinned.value || !!liveReply.value));
 const renderedEntries = computed(() => {
   const { rows, tail } = display.value;
+  const hold = heldReply.value ?? paused.value;
   return rowIndices.value.slice(windowStart.value, windowStart.value + capacity)
     .map(index => {
       const entry = index === rows.length - 1 ? tail! : rows[index];
-      return heldReply.value?.index === index && entry.kind === 'assistant' ? heldReply.value : { entry, index };
+      return hold?.index === index && entry.kind === 'assistant' ? hold : { entry, index };
     });
 });
 function showFrom(index: number) {
@@ -1002,7 +1049,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
       <button aria-label="Show selected request" title="Show selected request" :disabled="!selectedRequest" @click="choosePrompt(requestNumber)"><Icon name="list" :size="15" /></button>
       <button aria-label="Previous request" title="Previous request" :disabled="!requestNumber" @click="stepPrompt(-1)"><Icon name="arrowUp" :size="14" /></button>
       <button aria-label="Next request" title="Next request" :disabled="requestNumber >= outline.length - 1" @click="stepPrompt(1)"><Icon name="arrowDown" :size="14" /></button>
-      <select aria-label="Jump to a request" :value="requestNumber" @change="choosePrompt(Number(($event.target as HTMLSelectElement).value))">
+      <select ref="requestSelect" aria-label="Jump to a request" :title="selectedRequest?.title" :value="requestNumber" @change="choosePrompt(Number(($event.target as HTMLSelectElement).value))">
         <option v-if="outlinePage.start" value="0">First request</option>
         <option v-if="outlinePage.start > 1" :value="outlinePage.start - 1">Earlier requests…</option>
         <option v-for="(request, n) in outlinePage.requests" :key="request.id" :value="outlinePage.start + n">{{ bookmarks.has(request.id) ? '★ ' : '' }}{{ outlinePage.start + n + 1 }}. {{ request.title }}</option>
@@ -1010,6 +1057,13 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
         <option v-if="outlinePage.end < outline.length" :value="outline.length - 1">Last request ({{ outline.length }})</option>
       </select>
       <button v-if="bookmarkKey && selectedRequest" aria-label="Bookmark selected request" :title="bookmarks.has(selectedRequest.id) ? 'Remove bookmark' : 'Bookmark selected request'" :aria-pressed="bookmarks.has(selectedRequest.id)" @click="toggleBookmark"><Icon name="bookmark" :size="15" /></button>
+    </nav>
+    <nav v-if="!snap.historyLoading && related.length" class="related" aria-label="Related requests">
+      <span>Related</span>
+      <button v-for="request in related" :key="request.id" :title="request.title" @click="requestSelect?.focus(); choosePrompt(request.number)">
+        <span class="ordinal">{{ request.number + 1 }}</span>
+        <span class="truncate">{{ request.title }}</span>
+      </button>
     </nav>
   </div>
   <div v-if="transcriptHit && !conversationFindOpen && (transcriptMatch < 0 || candidates.length > 1)" class="search-preview" role="status">
@@ -1019,7 +1073,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
     <button class="btn btn-secondary" @click="ui.transcriptJump = null">Dismiss</button>
   </div>
   <div v-if="!empty" :key="positionKey ?? undefined" ref="scroller" class="scroller" role="region" aria-label="Conversation"
-    :class="{ following: pinned, jumping: !pinned && !matches.length, 'voice-conversation': snap.voice.phase !== 'off' }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @click="animateDetails" @mouseup="selectionActions?.check()" @keyup.shift="selectionActions?.check()">
+    :class="{ following: pinned, jumping: showReadingControls, 'voice-conversation': snap.voice.phase !== 'off' }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @click="animateDetails" @mouseup="selectionActions?.check()" @keyup.shift="selectionActions?.check()">
     <div class="column">
       <div v-if="windowStart > 0 && !snap.historyLoading" ref="historyEdge" class="older-history"
         :role="drawingOlder ? 'status' : undefined">
@@ -1093,8 +1147,13 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
         <WorkingIndicator v-if="progress && !progress.tool && !progress.waiting && !stalled" :key="positionKey ?? undefined" :label="progress.label" :detail="progress.detail" :meta="progress.meta" :elapsed="progress.showElapsed ? undefined : elapsedSecs" :fraction="progress.fraction" :waiting="progress.waiting" :can-wrap-up="progress.thinking && snap.connection.state === 'live'" :wrapping-up="wrappingUp" :cache-state="progress.cacheState" @wrap-up="wrapUpThinking" />
       </div>
     </div>
-    <div v-if="!pinned && !matches.length" class="jump">
-      <button title="Jump to the latest message" aria-label="Jump to the latest message" @click="jumpToEnd">
+    <div v-if="showReadingControls" class="jump">
+      <button v-if="liveReply && !hasNewer" class="reading-action" :class="{ active: paused }"
+        :title="paused ? 'Show incoming text without moving your place' : 'Pause the display only. Dial keeps generating.'"
+        @click="toggleDisplay">{{ paused ? 'Resume display' : 'Pause display' }}</button>
+      <button v-if="!pinned" :class="{ 'reading-action active': unread }" title="Jump to the latest message"
+        aria-label="Jump to the latest message" :aria-description="unread ? 'New text below' : undefined" @click="jumpToEnd">
+        <span v-if="unread">New text</span>
         <Icon name="arrowDown" :size="16" />
       </button>
     </div>
@@ -1133,7 +1192,7 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   color: var(--text-muted);
 }
 .outline { order: 1; flex: 1 0 100%; display: flex; align-items: center; gap: 4px; min-width: 0; border-top: 1px solid var(--border); padding-top: 4px; }
-.outline select { flex: 1; font-size: var(--text-sm); }
+.outline select { flex: 1; min-width: 0; font-size: var(--text-sm); text-overflow: ellipsis; }
 .outline button[aria-pressed=true] { background: var(--hover); color: var(--accent); }
 .outline button[aria-pressed=true] :deep(svg) { fill: currentColor; }
 .find-bar input {
@@ -1149,6 +1208,16 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 .find-bar button { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-sm); }
 .find-bar button:hover:not(:disabled) { background: var(--hover); }
 .find-bar button:disabled { opacity: var(--disabled); }
+.related {
+  order: 2; display: flex; flex: 1 0 100%; min-width: 0; align-items: center;
+  gap: var(--space-xs); font-size: var(--text-xs); padding-inline: var(--space-xs);
+}
+.related button {
+  display: flex; gap: var(--space-xs); width: auto; min-width: 0; padding-inline: var(--space-sm);
+  color: var(--text); background: color-mix(in srgb, var(--accent) 6%, transparent);
+  border-radius: var(--radius-md); font: inherit;
+}
+.related .ordinal { color: var(--accent); font-variant-numeric: tabular-nums; font-weight: 600; }
 .row.current-match {
   outline: 1px solid var(--accent);
   outline-offset: 5px;
@@ -1241,10 +1310,12 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 /* Reserve a strip outside the scrolling viewport. The positioned transcript is
    the containing block, so controls stay reachable without covering a line. */
 .scroller.jumping { margin-bottom: 48px; }
+:global(.main.dock-float .transcript .scroller.jumping > .column) { padding-bottom: calc(var(--space-lg) + 48px); }
 .jump {
   position: absolute;
   inset: auto 0 8px;
   display: flex;
+  gap: var(--space-sm);
   justify-content: center;
   pointer-events: none;
 }
@@ -1260,6 +1331,20 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   pointer-events: auto;
   animation: rise var(--dur-base) var(--ease) both;
   transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.jump .reading-action {
+  display: inline-flex;
+  gap: var(--space-xs);
+  width: auto;
+  padding-inline: var(--space-md);
+  border-radius: 16px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.jump .active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--raised));
 }
 .jump button:hover {
   background: color-mix(in srgb, var(--raised) 88%, var(--text));
