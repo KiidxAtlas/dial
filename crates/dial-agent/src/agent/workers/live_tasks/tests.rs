@@ -981,7 +981,7 @@ fn event_wait_wakes_for_a_worker_terminal_result_without_delivering_it_twice() {
             self.messages.push(text.to_owned());
         }
         fn notice(&mut self, text: &str) {
-            if text.starts_with("Waiting for running work without model polling:") {
+            if text.starts_with("Waiting for ") {
                 self.start.send(()).unwrap();
             }
         }
@@ -1276,6 +1276,22 @@ fn contracted_candidate_without_declared_inputs_stays_unmerged_and_unverified() 
     std::fs::remove_dir_all(kept).unwrap();
 }
 
+fn control_job(root: &std::path::Path, body: crate::runtime::Body) -> ControlJob {
+    ControlJob {
+        transcript: None,
+        interrupt: Arc::new(AtomicBool::new(false)),
+        active_tool: Default::default(),
+        pending_call: Mutex::default(),
+        body,
+        finished: AtomicBool::new(false),
+        base: Config::default(),
+        settings: Default::default(),
+        workspace: Workspace::new(root).unwrap(),
+        acceptance: Mutex::default(),
+        owner_shutdown: AtomicBool::new(false),
+    }
+}
+
 #[test]
 fn status_polling_does_not_revalidate_or_mutate_acceptance() {
     use crate::agent::verify::worker_acceptance::{Acceptance, State};
@@ -1289,18 +1305,9 @@ fn status_polling_does_not_revalidate_or_mutate_acceptance() {
     );
     let mut acceptance = Acceptance::unverified("snapshot at explicit verification boundary");
     acceptance.state = State::Accepted;
-    let job = ControlJob {
-        transcript: None,
-        interrupt: Arc::new(AtomicBool::new(false)),
-        active_tool: Default::default(),
-        body,
-        finished: AtomicBool::new(true),
-        base: Config::default(),
-        settings: Default::default(),
-        workspace: Workspace::new(root.path()).unwrap(),
-        acceptance: Mutex::new(Some(acceptance)),
-        owner_shutdown: AtomicBool::new(false),
-    };
+    let job = control_job(root.path(), body);
+    job.finished.store(true, Ordering::SeqCst);
+    *job.acceptance.lock().unwrap() = Some(acceptance);
     let before = job_status(&job);
     for _ in 0..3 {
         assert_eq!(job_status(&job), before);
@@ -1313,16 +1320,35 @@ fn status_polling_does_not_revalidate_or_mutate_acceptance() {
 
 #[test]
 fn recovered_safe_reads_prompt_through_the_live_approval_owner() {
-    struct View(usize);
+    struct View(usize, LiveTaskControl);
     impl Ui for View {
         fn approve(&mut self, _: &str, _: &str) -> crate::agent::Decision {
             self.0 += 1;
+            assert_eq!(
+                self.1.status(Some("task-1")).unwrap()["pending_approval_call"],
+                "read"
+            );
             crate::agent::Decision::AllowAlways
         }
     }
     let mut tasks = LiveTasks::default();
     let mut rules = vec![];
-    let mut view = View(0);
+    let root = tempfile::tempdir().unwrap();
+    let body = running_job(
+        &mut tasks,
+        "task-1",
+        json!({"id":"task-1","status":"running"}),
+    );
+    let job = Arc::new(control_job(root.path(), body));
+    let state = tasks.jobs.get_mut("task-1").unwrap();
+    state.interrupt = job.interrupt.clone();
+    state.control = Some(job.clone());
+    tasks
+        .registry
+        .lock()
+        .unwrap()
+        .insert("task-1".into(), job.clone());
+    let mut view = View(0, tasks.control());
     for provenance in [
         approval::CallProvenance::Structured,
         approval::CallProvenance::RecoveredText,
@@ -1341,7 +1367,7 @@ fn recovered_safe_reads_prompt_through_the_live_approval_owner() {
                 needs: (false, approval::ShellPolicy::Bash),
                 provenance,
                 cancel: Arc::new(AtomicBool::new(false)),
-                interrupt: Arc::new(AtomicBool::new(false)),
+                interrupt: job.interrupt.clone(),
                 answer,
             })
             .unwrap();
@@ -1358,6 +1384,13 @@ fn recovered_safe_reads_prompt_through_the_live_approval_owner() {
             &mut view,
         );
         assert!(reply.recv().unwrap().is_ok());
+        assert!(
+            view.1
+                .status(Some("task-1"))
+                .unwrap()
+                .get("pending_approval_call")
+                .is_none()
+        );
         assert_eq!(
             view.0,
             usize::from(provenance == approval::CallProvenance::RecoveredText)
@@ -1416,6 +1449,7 @@ fn finished_worker_reports_tool_dispatches_and_elapsed_time() {
             )
             .expect("the worker starts without persistence");
         assert_eq!(reply[0]["status"], "running");
+        assert_eq!(reply[0]["assignment"]["role_mutates"], true);
         // Pump the parent approval owner while waiting for the worker's settled runtime node.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         struct View;
@@ -1455,6 +1489,7 @@ fn finished_worker_reports_tool_dispatches_and_elapsed_time() {
             "count dispatched worker tools"
         );
         assert!(data["steps"].is_u64(), "model steps are recorded");
+        assert_eq!(data["assignment"]["role_mutates"], true);
         let started = data["started_ms"].as_u64().expect("start time recorded");
         let finished = data["finished_ms"].as_u64().expect("finish time recorded");
         assert_eq!(data["elapsed_ms"].as_u64(), Some(finished - started));

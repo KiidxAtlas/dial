@@ -2352,4 +2352,18 @@ fn a_worker_gets_recorded_hints_about_its_own_edits() {
     assert_eq!(hints.len(), 1, "{hints:?}");
     assert_eq!(hints[0]["outcome"], "delivered");
     assert!(hints[0]["text"].as_str().unwrap().contains("worker.rs"));
+
+    // The whole conversation is saved, not only its last reply: resume and `--restore` read it.
+    let saved = crate::agent::workers::child_transcript::messages(&file.path()).unwrap();
+    assert_eq!(saved[0]["role"], "user", "{saved:?}");
+    let with_role = |role: &str| saved.iter().filter(|m| m["role"] == role).count();
+    let calls: usize = saved
+        .iter()
+        .filter_map(|m| m["tool_calls"].as_array())
+        .map(Vec::len)
+        .sum();
+    assert!(calls > 0);
+    assert_eq!(with_role("tool"), calls);
+    assert_eq!(with_role("assistant"), chat_requests(&server).len());
+    assert_eq!(saved.last().unwrap()["role"], "assistant");
 }

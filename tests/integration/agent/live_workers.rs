@@ -418,5 +418,14 @@ fn finished_worker_resumes_its_saved_conversation_under_the_same_identity() {
             .to_string()
             .contains("Use the previous finding")
     );
+    let roles: Vec<_> = requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["role"].as_str())
+        .filter(|role| *role != "system")
+        .collect();
+    // The assignment and its answer come first, then the resume note and the follow-up.
+    assert_eq!(roles, ["user", "assistant", "user", "user"]);
     assert_eq!(tool_names(&requests[0]), tool_names(&requests[1]));
 }

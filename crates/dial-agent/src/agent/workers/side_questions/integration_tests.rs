@@ -99,7 +99,7 @@ fn event_wait_resumes_for_side_answer_and_preserves_exactly_once_delivery() {
     struct Release(mpsc::Sender<()>);
     impl crate::agent::Ui for Release {
         fn notice(&mut self, text: &str) {
-            if text.starts_with("Waiting for running work without model polling:") {
+            if text.starts_with("Waiting for ") {
                 self.0.send(()).unwrap();
             }
         }
