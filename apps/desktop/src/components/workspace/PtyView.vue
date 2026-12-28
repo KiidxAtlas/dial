@@ -223,7 +223,7 @@ defineExpose({ shareShell, openFind, paste, stop });
   color: var(--text-muted);
   font-size: var(--text-xs);
 }
-.process-status[data-phase="Running"] { color: var(--accent); }
+.process-status[data-phase="Running"] { color: var(--success); }
 .process-status[data-phase="Failed to start"] { color: var(--danger); }
 .process-status span { color: var(--text-muted); }
 .find {

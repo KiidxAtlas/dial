@@ -73,7 +73,7 @@ async function move(id: string, edit = false) {
 </script>
 
 <template>
-  <p class="hint">Switching paths keeps the old conversation. It never restores files or sends a prompt.</p>
+  <p class="hint">Switching paths keeps the old chat. It never restores files or sends a prompt.</p>
   <p v-if="error" role="alert">{{ error }}</p>
   <div v-show="!selected" class="browser">
     <div class="bar">
@@ -121,7 +121,7 @@ async function move(id: string, edit = false) {
             <strong>Historical checks · not rerun</strong>
             <p v-if="!evidence.checks?.length">No check evidence available.</p>
             <small v-else-if="evidence.checks_current === false">Already stale when this turn ended.</small>
-            <div v-for="(check, i) in evidence.checks" :key="i">{{ check.name }} · {{ check.status }}</div>
+            <div v-for="(check, i) in evidence.checks" :key="i">{{ check.name }} · {{ check.status }}{{ check.reused ? ' · reused earlier result' : '' }}</div>
             <small v-if="evidence.truncated">Partial history shown.</small>
           </template>
           <p v-else>Comparison unavailable.</p>

@@ -31,6 +31,30 @@ export function undoStatus(reply: UndoReply): UndoStatus {
   return failed || count(files.warnings) + count(files.unrestorable) > 0 ? "partial" : "complete";
 }
 
+/** What the engine says an undo would change (`undo_preview`). */
+export type UndoPreview = {
+  files?: { restored: string[]; removed: string[]; unrestorable: string[]; edited_since: string[] } | null;
+  messages: number;
+  prompt?: string | null;
+  blocked?: string | null;
+};
+
+/** List every affected path; quote ambiguous names so they cannot mimic another line. */
+const names = (paths: string[]) => paths.map(path => /[,"\r\n\t]/.test(path) ? JSON.stringify(path) : path).join(", ");
+
+export function undoPreviewText(preview: UndoPreview): string {
+  const files = preview.files;
+  const lines = ([
+    ["Restores", files?.restored],
+    ["Deletes", files?.removed],
+    ["Discards later edits to", files?.edited_since],
+    ["Too large to restore", files?.unrestorable],
+  ] as const).flatMap(([label, paths]) => (paths?.length ? [`${label}: ${names(paths)}`] : []));
+  const chat = preview.messages ? `Removes ${plural(preview.messages, 'message')} from the chat.` : 'No messages removed.';
+  const prompt = preview.prompt ? `Starting with: ${JSON.stringify(preview.prompt)}` : '';
+  return [chat, prompt, lines.length ? lines.join("\n") : "No files change."].filter(Boolean).join("\n");
+}
+
 /**
  * What an undo lets the follow-up actions do. `restore`: the turn left the conversation, so its prompt
  * may go back to the composer (a partial undo that rewound still removed it). `resend`: the undo was
@@ -52,9 +76,9 @@ export function undoText(reply: UndoReply): string {
   if (status === "complete") {
     lines.push(`Undid ${plural(Number(reply?.turns ?? 1), "turn")}.`);
   } else if (status === "partial") {
-    lines.push(`Undo did not finish. The conversation was ${conversationRewound(reply) ? "rewound" : "kept"}.`);
+    lines.push(`Undo did not finish. The chat was ${conversationRewound(reply) ? "rewound" : "kept"}.`);
   } else if (warnings.length || errors.length) {
-    lines.push("Undo changed nothing; the conversation was kept.");
+    lines.push("Undo changed nothing; the chat was kept.");
   } else {
     lines.push("Nothing to undo.");
   }

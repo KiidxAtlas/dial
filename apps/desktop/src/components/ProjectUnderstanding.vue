@@ -173,7 +173,7 @@ const freshness = (status: string) => status.replaceAll("_", " ");
       <div class="s-row-text entry">
         <div class="s-label">Change impact · <b class="path">{{ evidencePath }}</b></div>
         <p class="s-desc" role="status">{{ count(impact.citations) }} citing {{ impact.citations === 1 ? 'record' : 'records' }} · {{ count(impact.review) }} need review including the index.</p>
-        <p class="s-desc">{{ impact.citations ? 'Recheck the claims below if this file changes. Shared citations do not establish dependencies.' : 'No saved citations. Check callers and tests directly before assuming a change is isolated.' }}</p>
+        <p class="s-desc">{{ impact.citations ? 'Recheck the claims below if this file changes. Shared citations do not establish dependencies.' : 'No saved citations. This does not mean the file is unused. Check callers, configuration and tests before removing it.' }}</p>
         <template v-if="impact.related.length">
           <div class="s-label">Also cited in the same records</div>
           <ul class="paths"><li v-for="item in impact.related.slice(0, PAGE_SIZE)" :key="item.path"><span class="path">{{ item.path }}</span> · {{ count(item.citations) }} shared</li></ul>

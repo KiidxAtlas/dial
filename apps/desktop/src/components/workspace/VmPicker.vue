@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import LoadingRows from "../LoadingRows.vue";
 // The VM list in the App panel's VM mode: the VirtualBox and VMware machines the backend registered, grouped
 // by provider. Presentation only. The parent (AppPane) owns discovery, the selection, the agent's one-time
 // allowance and the launch; this component only reports the user's choice.
 import { computed } from "vue";
+import Icon from "../Icon.vue";
 import { VM_PROVIDERS, type AppVmMachine, type AppVmReadiness } from "../../appRunner";
 import { openExternal } from "../../bridge";
 import { vmPrefs } from "../../panelPreferences";
@@ -67,10 +69,10 @@ function onGrant(e: Event) {
     <div class="head">
       <h3>Virtual machines</h3>
       <span class="spacer" />
-      <button type="button" class="btn btn-secondary" :disabled="loading || locked" @click="emit('refresh')">Refresh</button>
+      <button type="button" class="btn btn-secondary" :disabled="loading || locked" @click="emit('refresh')"><Icon name="refresh" :size="14" /> Refresh</button>
     </div>
 
-    <div v-if="loading" class="waiting" role="status">Looking for VirtualBox and VMware machines…</div>
+    <LoadingRows v-if="loading && !machines.length" label="Looking for VirtualBox and VMware machines" />
     <div v-else-if="error" class="error" role="alert">
       <span>{{ error }}</span>
       <button type="button" class="btn btn-secondary" @click="emit('refresh')">Try again</button>
@@ -84,7 +86,7 @@ function onGrant(e: Event) {
         </ul>
         <button type="button" class="link" @click="openExternal(VM_DOCS_URL)">How Dial finds virtual machines</button>
       </div>
-      <fieldset v-for="group in groups" :key="`${group.value}:${syncKey}`" class="group" :disabled="locked">
+      <fieldset v-for="group in groups" :key="`${group.value}:${syncKey}`" class="group" :disabled="locked || loading">
         <legend>{{ group.label }}</legend>
         <label v-for="machine in group.machines" :key="machine.id" class="machine" :title="machine.id">
           <input
@@ -105,7 +107,7 @@ function onGrant(e: Event) {
       <li v-for="(line, index) in notices" :key="index">{{ line }}</li>
     </ul>
 
-    <div v-if="!loading && !error && machines.length" class="start">
+    <div v-if="!error && machines.length" class="start">
       <button type="button" class="btn btn-primary" :disabled="!canStart" @click="emit('start')">
         {{ starting ? (chosen?.running ? "Connecting…" : "Starting…") : chosen ? `${chosen.running ? "Connect to" : "Start"} ${chosen.name}` : "Start VM" }}
       </button>
@@ -191,7 +193,7 @@ function onGrant(e: Event) {
   margin-bottom: var(--space-xxs);
 }
 .group:disabled {
-  opacity: 0.6;
+  opacity: var(--disabled);
 }
 .machine {
   display: flex;
@@ -237,17 +239,13 @@ function onGrant(e: Event) {
   gap: var(--space-xs-sm);
   font-size: var(--text-sm);
 }
-.hint,
-.waiting {
+.hint {
   font-size: var(--text-sm);
   color: var(--text-faint);
   margin: 0;
 }
 .hint.caution {
   color: var(--warning);
-}
-.waiting {
-  padding: var(--space-md);
 }
 .empty {
   display: flex;

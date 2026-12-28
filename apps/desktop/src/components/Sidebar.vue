@@ -14,7 +14,7 @@ import { SIDEBAR_MIN } from "../layoutRoom";
 import { dismissSidebarDrawer, sidebarWidth, sidebarWidthLimit, setSidebarWidth, toggleSidebar } from "../workspace";
 import { sidebarSections } from "../sidebarSections";
 import { clickKind, pickAfter } from "../picking";
-import { activeRoutineCount, activityFilter, changeChatFolders, copyText, useEmptyChatCleanup, fileChatsItem, historyFilter, historyLimit, historySize, isRoutineChat, listRoutines, useSessionRename, goToSession, nameChatFolderItem, newChatInFolder, removeChatFolders, visibleHistory, sessionItems, sessionNote, sessionStatus, startRename } from "../sessionActions";
+import { activeRoutineCount, activityFilter, changeChatFolders, copyText, useEmptyChatCleanup, fileChatsItem, historyFilter, historyLimit, historySize, isRoutineChat, likelyDuplicates, listRoutines, useSessionRename, goToSession, nameChatFolderItem, newChatInFolder, removeChatFolders, visibleHistory, sessionItems, sessionNote, sessionStatus, startRename } from "../sessionActions";
 import { dismissType, isTypeSession } from "../savedTypes";
 import { clearRecentProjects, forgetProject, loadRecentProjects, projectItems, recentProjects as recent } from "../projects";
 import Icon from "./Icon.vue";
@@ -28,6 +28,7 @@ import { modelKey } from "../modelPicker";
 import { chatFolders, fileChats, reorderChatFolder, setChatFolderIdentity, setChatFolderModel, toggleChatFolder, type ChatFolder, type FolderModel } from "../chatFolders";
 import { identities } from "../identities";
 import { motionReduced } from '../autoplay';
+import ChatPreview from './ChatPreview.vue';
 
 const props = defineProps<{ snap: SidebarView }>();
 /** The marker travels from the chat being left to the one being opened. Rows keep their own marker,
@@ -62,7 +63,7 @@ const collabActivity = computed(() => {
   const waiting = sessions.filter(s => s.waiting).length;
   const queued = sessions.filter(s => s.activity === 'queued').length;
   const working = sessions.filter(s => s.running && !s.waiting && s.activity !== 'queued').length;
-  const counts = [waiting && `Needs you · ${waiting}`, working && `Working · ${working}`, queued && `Queued · ${queued}`].filter(Boolean);
+  const counts = [waiting && `Needs you · ${waiting}`, working && `Running · ${working}`, queued && `Queued · ${queued}`].filter(Boolean);
   return { counts, label: counts.join(' · '), waiting: waiting > 0 };
 });
 const collabLabel = computed(() => [collabTitle.value, collabActivity.value.label].filter(Boolean).join(', '));
@@ -76,6 +77,14 @@ const query = computed(() => ui.sessionFilter.trim());
 const { results, searching, searchError, canExpand, loadMore, searchTranscripts, automatic } = useTranscriptSearch(
   () => props.snap.workspace.root, () => query.value, live, engine.searchTranscripts,
 );
+const messages = ref<HTMLElement | null>(null);
+function findMessages() {
+  if (!query.value || !live.value) return;
+  void searchTranscripts();
+  // A long list of matching titles can push even the search status out of sight.
+  messages.value?.focus();
+  messages.value?.scrollIntoView({ block: 'start' });
+}
 const visibleHits = computed(() => results.value?.hits.filter(hit => !isTypeSession(hit.session_id) && !hiddenSessions.has(hit.session_id)
   && !isRoutineChat(props.snap.workspace.root, hit.session_id)
   && (hit.session_id === props.snap.collabSessionId || !props.snap.collabSessions?.includes(hit.session_id))) ?? []);
@@ -122,8 +131,10 @@ const searchInput = ref<HTMLInputElement | null>(null);
 // The search field folds into the Chats heading until it is wanted, or still holds a query.
 const searchOpen = ref(false);
 const viewingActivity = computed(() => activityFilter(historyFilter.value));
-/** Filtering to active chats only helps while some listed chat is idle. */
-const hasQuietChats = computed(() => sessions.value.some(s => !s.running && !s.waiting));
+// Collapsed folders can contain all the work, even when no idle chat is visible.
+const activityHelps = computed(() => page.value.scattered &&
+  (page.value.active > sessions.value.length || sessions.value.some(s => !s.running && !s.waiting) ||
+    page.value.waiting > 0));
 const showSearch = computed(() => searchOpen.value || !!ui.sessionFilter || (!!historyFilter.value && !viewingActivity.value));
 const openTray = ref<'identities' | 'types' | null>(null);
 /** A section hidden in settings cannot stay open. */
@@ -273,11 +284,31 @@ function newChatFolder(event: MouseEvent) {
   openMenu(event, [createFolderItem(project.value.root)], event.type === 'click' ? event.currentTarget as HTMLElement : null, 'Chat folders');
 }
 
+/** Only selects: the person sees the rows and decides whether to delete them. */
+function selectDuplicates() {
+  const list = likelyDuplicates(props.snap);
+  if (!list.length) return showToast('No likely duplicates. Dial already clears empty chats.');
+  ui.sessionFilter = '';
+  historyFilter.value = '';
+  const wanted = new Set(list.map(s => s.id));
+  void nextTick(async () => { // Clearing a filter resets the page size, so grow it afterwards.
+    historyLimit.value = Math.max(historyLimit.value, props.snap.sessions.length);
+    await nextTick();
+    ui.picked.clear();
+    for (const s of sessions.value) if (wanted.has(s.id)) ui.picked.add(s.id);
+    showToast(`Selected ${ui.picked.size} short ${ui.picked.size === 1 ? 'chat' : 'chats'} with the same name as a newer one. Review before deleting.`);
+  });
+}
+
+const preview = ref<InstanceType<typeof ChatPreview> | null>(null);
+
 function sidebarActions(event: MouseEvent) {
   if (event.defaultPrevented || (event.target as Element | null)?.closest('input, textarea, [contenteditable]')) return;
   openMenu(event, [
     { label: 'New chat', icon: 'plus', disabled: !live.value, run: newSession },
     createFolderItem(project.value.root),
+    { divider: true },
+    { label: 'Select likely duplicates…', icon: 'check', disabled: !live.value, run: selectDuplicates },
   ], null, 'Chats');
 }
 
@@ -488,7 +519,7 @@ function selectionDeleteItem(root: string) {
   const list = pickedSessions.value, selectedFolders = pickedFolders.value;
   const label = selectedFolders.length
     ? (list.length ? 'Delete selected (keep unselected chats)' : 'Remove selected folders (keep chats)')
-    : `Move ${list.length} sessions to Recently Deleted`;
+    : `Move ${list.length} chats to Recently Deleted`;
   return { label, icon: 'trash', danger: true, hint: shortcutLabel('⌫', mac), run: () => remove(root, list, selectedFolders) };
 }
 
@@ -593,7 +624,7 @@ function resizeByKey(event: KeyboardEvent) {
 </script>
 
 <template>
-  <aside class="sidebar" :class="{ 'dragging-sidebar': dragGhost }"
+  <aside class="sidebar" aria-label="Projects and chats" :class="{ 'dragging-sidebar': dragGhost }"
     :style="{ '--sidebar-width': `${width}px` }"
     @pointerdown.capture="startPress" @pointermove="trackDrag" @pointerup="finishDrag"
     @pointercancel="clearDrag" @lostpointercapture="clearDrag" @pointerleave="dragGhost || clearDrag($event)"
@@ -637,6 +668,7 @@ function resizeByKey(event: KeyboardEvent) {
           <button class="menu-row" @click="menuOpen = false; folders.choose(true)">
             <Icon name="external" :size="14" /> <span>Open folder in new window…</span>
           </button>
+          <p v-if="updates.appVersion" class="menu-version">Dial {{ updates.appVersion }}</p>
         </div>
       </Transition>
       <!-- One line: the project and its engine state as a dot; the state's words show
@@ -648,7 +680,6 @@ function resizeByKey(event: KeyboardEvent) {
             <MiddleTruncate class="name" :text="snap.workspace.name" />
             <span v-if="status.tone !== 'success' && status.tone !== 'violet'" class="truncate state" :class="status.tone">{{ status.text }}</span>
           </span>
-          <span v-if="updates.appVersion" class="project-version">v{{ updates.appVersion }}</span>
           <Icon class="project-chevron" name="chevronDown" :size="13" />
         </button>
         <button v-if="updates.app || engineUpdateAvailable()" class="update-btn" title="Update available" aria-label="Update available" @click="toggleSettings('updates')">
@@ -724,9 +755,9 @@ function resizeByKey(event: KeyboardEvent) {
     <button v-if="sidebarSections.routines && sidebarSections.companion && snap.collabChats" type="button" class="routines-row"
       :disabled="!live" title="Routines: things Dial does on a schedule" aria-haspopup="dialog" :aria-expanded="routinesOpen"
       @click="routinesOpen = true">
-      <Icon name="sun" :size="17" class="chat-ico" />
+      <Icon name="clock" :size="17" class="chat-ico" />
       <span class="name"><span class="chat-title">Routines</span></span>
-      <span v-if="activeRoutines != null" class="routine-count" :class="{ on: activeRoutines > 0 }"
+      <span v-if="activeRoutines" class="routine-count on"
         :aria-label="`${activeRoutines} active ${activeRoutines === 1 ? 'routine' : 'routines'}`">{{ activeRoutines }}</span>
     </button>
 
@@ -741,14 +772,11 @@ function resizeByKey(event: KeyboardEvent) {
         <button class="head-act" title="New chat folder" aria-label="New chat folder" @click="newChatFolder">
           <Icon name="folder" :size="14" />
         </button>
-        <button class="head-act" :disabled="!live" :title="`New chat (${mod}N)`" aria-label="New chat" @click="newSession">
-          <Icon name="plus" :size="14" />
-        </button>
       </div>
       <span v-if="dragGhost?.item.kind === 'chat' && dragGhost.item.canUnfile" class="unfile-drop"
         :class="{ 'over': dropTarget?.side === 'unfile' }">Drop to remove from folder</span>
     </div>
-    <div v-if="!showSearch && (viewingActivity || page.waiting || (page.active && hasQuietChats))" class="chat-activity" role="group" aria-label="Chat activity">
+    <div v-if="!showSearch && (viewingActivity || activityHelps)" class="chat-activity" role="group" aria-label="Chat activity">
       <button class="head-act" :aria-pressed="historyFilter === 'Active'" :title="historyFilter === 'Active' ? 'Show all chats' : 'Show only active chats'" @click="toggleActivity('Active')">
         Active · {{ page.active }}<Icon v-if="historyFilter === 'Active'" name="cross" :size="11" />
       </button>
@@ -756,26 +784,29 @@ function resizeByKey(event: KeyboardEvent) {
         <i class="activity waiting" aria-hidden="true" />Needs you · {{ page.waiting }}<Icon v-if="historyFilter === 'Needs you'" name="cross" :size="11" />
       </button>
     </div>
-    <form v-if="showSearch" class="item search" @submit.prevent="searchTranscripts">
+    <form v-if="showSearch" class="item search" @submit.prevent="findMessages">
       <Icon name="search" :size="16" />
-      <input ref="searchInput" v-model="ui.sessionFilter" placeholder="Search chats and messages" aria-label="Search sessions" spellcheck="false" @keydown="onSearchKey" @focus="searchIdle = false" @blur="closeIdleSearch" />
+      <input ref="searchInput" v-model="ui.sessionFilter" placeholder="Search chats and messages" aria-label="Search chats" spellcheck="false" @keydown="onSearchKey" @focus="searchIdle = false" @blur="closeIdleSearch" />
       <button v-if="ui.sessionFilter" type="button" class="icon-btn" aria-label="Clear search"
         @click="ui.sessionFilter = ''; searchInput?.focus()"><Icon name="cross" :size="12" /></button>
     </form>
     <div v-if="showSearch" class="history-tools" @focusin="searchIdle = false" @focusout="closeIdleSearch">
       <select v-model="historyFilter" aria-label="Filter chat titles">
-        <option value="">All chats</option>
-        <option v-for="name in ['Pinned', 'Active', 'Needs you', 'Today', 'Yesterday', 'This week', 'Older']" :key="name">{{ name }}</option>
+        <option value="">{{ query ? 'All titles' : 'All chats' }}</option>
+        <option v-for="name in ['Pinned', 'Inbox', 'Active', 'Needs you', 'Today', 'Yesterday', 'This week', 'Older']" :key="name">{{ name }}</option>
       </select>
       <button v-if="query" class="btn btn-secondary" @click="ui.filePaletteQuery = query; ui.filePalette = true; ui.paletteOpen = true">Find files</button>
     </div>
-    <nav class="list" aria-label="Sessions" data-unfile-drop @keydown="onKey">
+    <nav class="list" aria-label="Chats" data-unfile-drop @keydown="onKey">
+      <div v-if="query" class="label"><span>Chat titles</span>
+        <button v-if="live" type="button" class="message-jump" @click="findMessages">Messages ↓</button>
+      </div>
       <p v-if="!groups.length && viewingActivity && !query" class="empty">
         {{ historyFilter === 'Needs you' ? 'No chats need you.' : 'No active chats.' }}
         <button class="btn btn-secondary" @click="historyFilter = ''">All chats</button>
       </p>
       <p v-else-if="!groups.length" class="empty">
-        {{ query && live ? 'No matching titles.' : snap.sessions.length ? 'No sessions match.' : 'Your sessions appear here.' }}
+        {{ query && live ? 'No matching titles.' : snap.sessions.length ? 'No chats match.' : 'Your chats appear here.' }}
       </p>
       <div v-for="group in groups" :key="group.folder ? `folder:${group.folder.id}` : group.name"
         class="session-group" :data-chat-folder="group.folder?.id" :data-quiet="quietGroups.has(group.name) && !group.folder || undefined"
@@ -798,7 +829,7 @@ function resizeByKey(event: KeyboardEvent) {
               <span class="truncate">{{ group.name }}</span>
               <span v-if="group.activity?.waiting || group.activity?.working" class="folder-activity">
                 <span v-if="group.activity.waiting"><i class="activity waiting" aria-hidden="true" />Needs you · {{ group.activity.waiting }}</span>
-                <span v-if="group.activity.working"><i class="activity running" aria-hidden="true" />Working · {{ group.activity.working }}</span>
+                <span v-if="group.activity.working"><i class="activity running" aria-hidden="true" />Running · {{ group.activity.working }}</span>
               </span>
             </span>
           </button>
@@ -828,8 +859,9 @@ function resizeByKey(event: KeyboardEvent) {
           :aria-current="s.selected && !ui.settingsOpen && !ui.typeOpen ? 'true' : undefined"
           :aria-busy="openingId === s.id || undefined"
           :aria-label="renamingHere(s.id) ? undefined : [s.title || chatName('', s.empty), sessionStatus(s, snap), draft(s) && 'Draft', queuedFollowUp(s) && 'Queued'].filter(Boolean).join(', ')"
-          :title="`${s.title}\n${sessionStatus(s, snap) || s.meta}`"
-          @pointerdown="startChatDrag($event, s)"
+          @pointerenter="!renamingHere(s.id) && preview?.over($event, s, sessionStatus(s, snap))"
+          @pointerleave="preview?.hide()"
+          @pointerdown="preview?.hide(); startChatDrag($event, s)"
           @click="renamingHere(s.id) || pickOnClick($event, kind => pick(s, kind))"
           @dblclick="!renamingHere(s.id) && clickKind($event) === 'open' && startRename(s.id, 'sidebar')"
           @contextmenu="rowContextMenu($event, () => !renamingHere(s.id) && pick(s, 'toggle'), () => menuFor($event, s))"
@@ -843,7 +875,7 @@ function resizeByKey(event: KeyboardEvent) {
             class="rename"
             v-model="renameDraft"
             spellcheck="false"
-            aria-label="Session name"
+            aria-label="Chat name"
             @keydown="onRenameKey($event, s)"
             @blur="finishRename(s.id)"
           />
@@ -853,7 +885,7 @@ function resizeByKey(event: KeyboardEvent) {
               <span class="doing">
                 <span v-if="sessionNote(s, snap)" class="truncate">{{ sessionNote(s, snap) }}</span>
                 <span v-if="draft(s)">Draft</span>
-                <span v-if="queuedFollowUp(s)" title="Follow-up queued for this session">Queued</span>
+                <span v-if="queuedFollowUp(s)" title="Follow-up queued for this chat">Queued</span>
               </span>
             </span>
             <i v-if="s.waiting || s.running" class="activity" :class="s.waiting ? 'waiting' : 'running'" aria-hidden="true" />
@@ -882,9 +914,9 @@ function resizeByKey(event: KeyboardEvent) {
         </div>
       </div>
       <button v-if="page.remaining" class="search-all" @click="historyLimit += historySize">
-        Show older chats ({{ page.remaining }} more)
+        {{ page.active ? 'Show more chats' : 'Show older chats' }} ({{ page.remaining }} more)
       </button>
-      <section v-if="query && live" class="session-group" aria-label="Transcript search results">
+      <section v-if="query && live" ref="messages" tabindex="-1" class="session-group" aria-label="Transcript search results">
         <div class="label">Messages</div>
         <p v-if="searchError" class="empty" role="alert">{{ searchError }}</p>
         <template v-if="results">
@@ -918,12 +950,13 @@ function resizeByKey(event: KeyboardEvent) {
       </div>
     </Transition>
 
+    <ChatPreview ref="preview" />
     <RecentlyDeleted :root="snap.workspace.root" />
 
     <!-- Identities and Types open above this row on demand, one at a time. -->
     <div class="rail-foot">
-      <button v-if="sidebarSections.identities" type="button" class="foot-btn" :aria-expanded="tray === 'identities'" aria-controls="sidebar-tray" @click="toggleTray('identities')">Identities</button>
-      <button v-if="sidebarSections.types" type="button" class="foot-btn" :aria-expanded="tray === 'types'" aria-controls="sidebar-tray" @click="toggleTray('types')">Types</button>
+      <button v-if="sidebarSections.identities" type="button" class="foot-btn" :aria-expanded="tray === 'identities'" aria-controls="sidebar-tray" @click="toggleTray('identities')"><Icon name="identity" :size="15" />Identities</button>
+      <button v-if="sidebarSections.types" type="button" class="foot-btn" :aria-expanded="tray === 'types'" aria-controls="sidebar-tray" @click="toggleTray('types')"><Icon name="folder" :size="15" />Types</button>
       <button class="settings-btn" :class="{ on: ui.settingsOpen }" :title="`Settings (${mod},)`" aria-label="Settings" :aria-pressed="ui.settingsOpen" @click="toggleSettings()">
         <Icon name="gear" :size="16" />
       </button>
@@ -1056,7 +1089,7 @@ function resizeByKey(event: KeyboardEvent) {
   color: var(--text);
 }
 .item:disabled {
-  opacity: 0.45;
+  opacity: var(--disabled);
 }
 .search {
   flex: none;
@@ -1089,7 +1122,9 @@ function resizeByKey(event: KeyboardEvent) {
   color: var(--text-faint);
 }
 .history-tools { display: flex; gap: 6px; margin-bottom: var(--space-sm); }
-.history-tools select { flex: 1; min-width: 0; color: var(--text); background: var(--hover); border: none; border-radius: var(--radius-sm); font: inherit; padding: 4px; }
+.history-tools select { flex: 1; }
+.message-jump { color: var(--accent); min-height: 24px; }
+.message-jump:hover { text-decoration: underline; }
 /* Date groups and folders inside Chats: quieter than the section names. */
 .label {
   padding: 0 var(--space-sm-md) var(--space-xxs);
@@ -1162,7 +1197,7 @@ function resizeByKey(event: KeyboardEvent) {
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .head-act:hover:not(:disabled), .head-act.on { background: var(--hover); color: var(--text); }
-.head-act:disabled { opacity: 0.45; }
+.head-act:disabled { opacity: var(--disabled); }
 .chat-activity { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin: 0 var(--space-xs) var(--space-xs-sm); }
 .chat-activity .head-act {
   display: inline-flex;
@@ -1195,9 +1230,9 @@ function resizeByKey(event: KeyboardEvent) {
 .new-chat kbd { font: var(--text-xs) / 1 var(--font-ui); color: var(--text-faint); opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
 .new-chat:is(:hover, :focus-visible) kbd { opacity: 1; }
 .new-chat:hover:not(:disabled) { background: var(--hover); }
-.new-chat:disabled { opacity: 0.45; }
+.new-chat:disabled { opacity: var(--disabled); }
 .rail-foot { display: flex; flex: none; align-items: center; gap: var(--space-xxs); padding-top: var(--space-sm); }
-.foot-btn { height: 30px; padding: 0 var(--space-sm-md); border-radius: var(--radius-sm); font-size: var(--text-sm); color: var(--text-muted); transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
+.foot-btn { display: inline-flex; align-items: center; gap: var(--space-xs-sm); height: 30px; padding: 0 var(--space-sm); border-radius: var(--radius-sm); font-size: var(--text-sm); color: var(--text-muted); transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
 .foot-btn:hover, .foot-btn[aria-expanded="true"] { background: var(--hover); color: var(--text); }
 .list .label {
   padding-top: var(--space-xs);
@@ -1211,9 +1246,10 @@ function resizeByKey(event: KeyboardEvent) {
   padding-top: var(--group-gap, 0px);
 }
 .session-group + .session-group { --group-gap: var(--space-sm); }
-.session-group[data-quiet] + .session-group[data-quiet] { --group-gap: 0px; border-top: none; }
+.session-group[data-quiet] + .session-group[data-quiet] { --group-gap: 0px; }
+.session-group[data-quiet] + .session-group[data-quiet]::before { display: none; }
 /* Folders and the return to unfiled chats have no section caption. */
-.session-group + .session-group:is([data-chat-folder], [data-quiet]) { border-top: 1px solid var(--border); }
+.session-group + .session-group:is([data-chat-folder], [data-quiet])::before { content: ''; height: 1px; margin: 0 var(--space-sm-md) 3px; background: var(--border); }
 .folder-header { display: flex; align-items: center; gap: var(--space-xs); padding: 0 var(--space-xs); user-select: none; }
 .drop-folder::after,
 .drop-before::after,
@@ -1343,7 +1379,7 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .session:not(.editing) { user-select: none; }
 .list .session:not(.editing) { gap: var(--space-xs-sm); padding-right: var(--space-xs); }
-.collab-session:disabled { opacity: .5; }
+.collab-session:disabled { opacity: var(--disabled); }
 /* A dot marks a chat at work; only a chat with more to say (it needs you, it failed, a draft)
    gets a second line. */
 .list .session > .activity { margin-inline: var(--space-xs) var(--space-xs-sm); }
@@ -1490,7 +1526,7 @@ function resizeByKey(event: KeyboardEvent) {
 .routines-row:hover:not(:disabled), .routines-row:focus-visible { background: var(--hover); color: var(--text); border-color: var(--border-strong); }
 .routines-row:hover:not(:disabled) .chat-ico { color: var(--text-muted); }
 .routines-row:focus-visible { outline-offset: -2px; }
-.routines-row:disabled { opacity: .5; }
+.routines-row:disabled { opacity: var(--disabled); }
 .collab-switch { flex: none; }
 .collab-switch[aria-expanded="true"] { background: var(--hover); color: var(--text); }
 .collab-session {
@@ -1599,11 +1635,9 @@ function resizeByKey(event: KeyboardEvent) {
   transform: rotate(180deg);
 }
 .project-btn .name { font-size: var(--text-lg); font-weight: 650; color: var(--text-strong); }
-.project-version {
-  max-width: 42%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.menu-version {
+  padding: var(--space-xs) var(--space-sm);
+  color: var(--text-faint);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }

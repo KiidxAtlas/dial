@@ -62,7 +62,7 @@ export async function clearChat(snap: OpenSnapshot, prompt = '') {
     const planMode = !!(modes.value ?? await loadModes())?.plan;
     const identity = activeIdentityId(root, old);
     const folder = chatFolders(root).find(f => f.sessions.includes(old));
-    if (!sameSessionWorker(snapshot.value, snap)) return showToast('The conversation changed. Nothing was cleared.');
+    if (!sameSessionWorker(snapshot.value, snap)) return showToast('The chat changed. Nothing was cleared.');
     let fresh = '';
     const cleared = await engine.deleteSessions([{ id: old, title: snap.title }], async () => {
       const created = engine.createSession(root, { onlyIfIdle: true, sameWork: true, planMode });
@@ -88,6 +88,6 @@ async function stopFirst(snap: OpenSnapshot): Promise<boolean> {
     await snapshotSettles(() => !here() || idle(), settleMs);
   }
   if (here() && idle()) return true;
-  showToast(here() ? 'Dial did not stop in time. Nothing was cleared.' : 'The conversation changed. Nothing was cleared.');
+  showToast(here() ? 'Dial did not stop in time. Nothing was cleared.' : 'The chat changed. Nothing was cleared.');
   return false;
 }

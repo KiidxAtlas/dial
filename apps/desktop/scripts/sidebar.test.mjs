@@ -81,6 +81,56 @@ test(`${browserName}: one Undo restores a folder and chats deleted together`, as
   assert.deepEqual(await saved(page), before);
 });
 
+test(`${browserName}: several chats move without a prompt and one Undo restores them all`, async t => {
+  const page = await open(t, wide, three);
+  const before = await saved(page);
+  await row(page, 'Alpha').click(toggleClick);
+  await row(page, 'Gamma').click(toggleClick);
+  await page.keyboard.press('Delete');
+  await row(page, 'Alpha').waitFor({ state: 'detached' });
+  await row(page, 'Gamma').waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  await page.getByText('Moved 2 chats to Recently Deleted', { exact: true }).waitFor();
+  await undo(page).click();
+  await row(page, 'Alpha').waitFor();
+  await row(page, 'Gamma').waitFor();
+  assert.deepEqual(await saved(page), before);
+});
+
+test(`${browserName}: Restore and cancelled deletion never purge a chat; confirmation targets only the selection`, async t => {
+  const page = await open(t, wide);
+  await page.evaluate(() => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    window.purges = [];
+    ipc.invoke = (command, args, ...rest) => {
+      if (command === 'delete_sessions') window.purges.push(args);
+      return invoke(command, args, ...rest);
+    };
+  });
+  await row(page, 'Alpha').click(toggleClick);
+  await row(page, 'Gamma').click(toggleClick);
+  await page.keyboard.press('Delete');
+  const trash = page.locator('details.trash');
+  await trash.locator('summary').click();
+  const purge = trash.getByRole('button', { name: 'Delete permanently…' });
+  await trash.getByRole('checkbox', { name: 'Alpha' }).check();
+  await purge.click();
+  const confirm = page.getByRole('button', { name: 'Delete permanently', exact: true });
+  await confirm.waitFor();
+  await page.keyboard.press('Escape');
+  await confirm.waitFor({ state: 'hidden' });
+  await trash.getByRole('button', { name: 'Restore' }).click();
+  await row(page, 'Alpha').waitFor();
+  assert.equal(await purge.isDisabled(), true);
+  assert.deepEqual(await page.evaluate(() => window.purges), []);
+  await trash.getByRole('checkbox', { name: 'Gamma' }).check();
+  await purge.click();
+  await confirm.click();
+  await trash.waitFor({ state: 'detached' });
+  const { calls, root } = await page.evaluate(() => ({ calls: window.purges, root: window.__preview.snap.workspace.root }));
+  assert.deepEqual(calls, [{ workspaceRoot: root, sessionIds: ['c'], confirmRemoval: true }]);
+});
+
 test(`${browserName}: Undo also brings back a blank chat the removed folder was keeping`, async t => {
   const page = await open(t, wide, three);
   await page.evaluate(() => {
@@ -101,7 +151,7 @@ for (const [name, button, worked] of [
   test(`${browserName}: a chat's ${name} button works on the first press while an empty search is open`, async t => {
     const page = await open(t, wide);
     await page.getByRole('button', { name: 'Search chats', exact: true }).click();
-    const search = page.getByRole('textbox', { name: 'Search sessions' });
+    const search = page.getByRole('textbox', { name: 'Search chats' });
     await search.waitFor();
     await page.evaluate(() => document.fonts.ready.then(() => true));
     await row(page, 'Alpha').hover();
@@ -141,6 +191,9 @@ test(`${browserName}: a filter shows its matches in collapsed folders and leaves
 
 test(`${browserName}: a chat or folder made under the Active filter appears`, async t => {
   const page = await open(t, wide);
+  assert.equal(await page.locator('.chat-activity').count(), 0, 'the Running heading already shows it');
+  await page.evaluate(() => { const p = window.__preview;
+    p.patch({ sessions: p.snap.sessions.map(s => s.id === 'd' ? { ...s, pinned: true } : s) }); });
   const active = page.locator('.chat-activity').getByRole('button', { name: /^Active/ });
   await active.click();
   await row(page, 'Alpha').waitFor({ state: 'detached' });
@@ -159,24 +212,90 @@ test(`${browserName}: a chat or folder made under the Active filter appears`, as
   await row(page, 'Alpha').waitFor();
 });
 
+test(`${browserName}: activity inside a collapsed folder stays reachable when every chat is busy`, async t => {
+  const page = await open(t, wide, [{ id: 'f', name: 'Work', sessions: ['d'], collapsed: true }]);
+  await page.evaluate(() => { const p = window.__preview;
+    p.patch({ sessions: p.snap.sessions.map(s => ({ ...s, running: true, activity: 'running' })) }); });
+  assert.equal(await row(page, 'Busy one').count(), 0);
+  const active = page.locator('.chat-activity').getByRole('button', { name: /^Active/ });
+  await active.click();
+  await row(page, 'Busy one').waitFor();
+  await active.click();
+  assert.equal(await folder(page, 'Work').getAttribute('aria-expanded'), 'false');
+});
+
+test(`${browserName}: palette leads with available shortcuts and navigates in displayed order`, async t => {
+  const page = await open(t, wide);
+  const mod = await page.evaluate(() => window.__preview.snap.platform === 'macos' ? 'Meta' : 'Control');
+  await page.keyboard.press(`${mod}+k`);
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  const rows = palette.getByRole('option');
+  await rows.first().waitFor();
+  assert.deepEqual((await rows.locator('.label').allTextContents()).slice(0, 3), ['New chat', 'Find in chat', 'Search chats']);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(await rows.nth(i).getAttribute('aria-selected'), 'true');
+    assert.ok(await rows.nth(i).locator('kbd').isVisible());
+    await page.keyboard.press('ArrowDown');
+  }
+});
+
+test(`${browserName}: jump to message results past a full page of chat titles`, async t => {
+  const page = await open(t, wide);
+  await page.evaluate(() => { const p = window.__preview;
+    p.patch({ sessions: [...p.snap.sessions, ...Array.from({ length: 40 }, (_, i) =>
+      ({ ...p.snap.sessions[1], id: `match-${i}`, title: `needle ${i}` }))] }); });
+  await page.getByRole('button', { name: 'Search chats', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Search chats' }).fill('needle');
+  await page.locator('.sidebar .message-jump').press('Enter');
+  await page.locator('.sidebar [aria-label="Transcript search results"]:focus').waitFor();
+  await page.keyboard.press('Tab');
+  await page.locator('.sidebar .hit:focus').first().waitFor();
+});
+
 test(`${browserName}: a message result in the open chat puts the narrow-window sidebar away`, async t => {
   const page = await open(t, wide);
   await page.setViewportSize(narrow.viewport);
   await page.locator('.topbar .show-sidebar').click();
   await page.getByRole('button', { name: 'Search chats', exact: true }).click();
-  const search = page.getByRole('textbox', { name: 'Search sessions' });
+  const search = page.getByRole('textbox', { name: 'Search chats' });
   await search.fill('needle');
   await search.press('Enter');
+  await page.locator('.sidebar .hit').first().waitFor();
+  for (const label of ['Chat titles', 'Messages']) await page.locator('.sidebar .list').getByText(label, { exact: true }).waitFor();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/chat-search.png` });
   await page.locator('.sidebar .hit').first().click();
   await page.locator('.sidebar.floating').waitFor({ state: 'detached' });
 });
 
 test(`${browserName}: only a plain double-click renames a chat`, async t => {
   const page = await open(t, wide);
-  const name = page.getByRole('textbox', { name: 'Session name' });
+  const name = page.getByRole('textbox', { name: 'Chat name' });
   await row(page, 'Alpha').dblclick(toggleClick);
   assert.equal(await row(page, 'Alpha').getAttribute('aria-pressed'), 'false', 'picked, then dropped');
   assert.equal(await name.count(), 0);
   await row(page, 'Alpha').dblclick();
   await name.waitFor();
+});
+
+test(`${browserName}: resting on a chat previews it, and leaving or pressing puts the preview away`, async t => {
+  const page = await open(t, wide);
+  await page.evaluate(() => { const p = window.__preview;
+    p.patch({ sessions: p.snap.sessions.map(s => s.id === 'a' ? { ...s, lastMessage: 'Fix the failing import' } : s) }); });
+  const card = page.locator('.chat-preview');
+  await row(page, 'Alpha').hover();
+  await card.getByText('Fix the failing import').waitFor();
+  await page.locator('.topbar').hover();
+  await card.waitFor({ state: 'detached' });
+});
+
+test(`${browserName}: likely duplicates are selected for review, never deleted, and the newest is kept`, async t => {
+  const page = await open(t, wide);
+  await page.evaluate(() => { const p = window.__preview, base = p.snap.sessions.find(s => s.id === 'a');
+    const chat = (id, extra) => ({ ...base, id, title: 'hello', ...extra });
+    p.patch({ sessions: [...p.snap.sessions, chat('n1'), chat('n2'), chat('n3', { pinned: true }), chat('n4', { meta: '3h ago · 40 messages' })] }); });
+  await page.locator('.chats-head .rail-head').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Select likely duplicates…' }).click();
+  await page.getByText('1 selected', { exact: true }).waitFor();
+  assert.equal(await page.locator('.sidebar .session[aria-pressed=true]').count(), 1);
+  assert.equal(await row(page, 'hello').count(), 4);
 });

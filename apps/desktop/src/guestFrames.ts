@@ -1,6 +1,6 @@
 // The App panel's picture of the guest's screen: frames are announced by sequence number, pulled as
 // raw bytes (whole, or only the rectangles that changed) and drawn onto the canvas, newest first.
-import { computed, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useDocumentVisible } from "./documentVisible";
 import { appRunnerApi, appRunnerMessage, parseFramePacket, type AppFrame, type AppRunInfo, type FramePacket } from "./appRunner";
 
@@ -16,9 +16,10 @@ export function useGuestFrames(pane: {
   /** The frame on screen; set here as each one is drawn. */
   frame: { value: AppFrame | null };
   canvas: Read<HTMLCanvasElement | null>;
-  error: { value: string | null };
+  onFailure: () => void;
 }) {
-  const { run, live, frame, canvas, error } = pane;
+  const { run, live, frame, canvas } = pane;
+  const frameError = ref("");
   const shown = useDocumentVisible();
   const visible = computed(() => pane.active() && shown.value);
   /** The newest frame Dial has announced, and whether a pull of the bytes is running. */
@@ -54,11 +55,18 @@ export function useGuestFrames(pane: {
           picture = null;
           continue;
         }
+        frameError.value = "";
         frame.value = { kind: "frame", runId, workspaceRoot: root, seq: packet.seq, width: packet.width, height: packet.height };
         if (packet.seq >= wanted) break;
       }
     } catch (e) {
-      if (current()) error.value = appRunnerMessage(e);
+      if (current()) {
+        // Release held keys against the last valid frame, then block input until a fresh picture arrives.
+        pane.onFailure();
+        frame.value = null;
+        picture = null;
+        frameError.value = appRunnerMessage(e);
+      }
     } finally {
       pulling = false;
       // A new run may have announced its only frame while the old pull was in flight.
@@ -111,8 +119,9 @@ export function useGuestFrames(pane: {
   function forgetPicture() {
     wanted = 0;
     picture = null;
+    frameError.value = "";
   }
   watch(() => run.value?.runId, forgetPicture, { flush: "sync" });
 
-  return { want, forgetPicture };
+  return { want, forgetPicture, frameError };
 }

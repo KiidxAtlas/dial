@@ -110,7 +110,10 @@ const preferenceDetail = ref("");
 const running = computed(() => run.value?.status === "running");
 const live = computed(() => run.value?.status === "starting" || run.value?.status === "running");
 /** The guest's screen, pulled and drawn as frames are announced. */
-const { want, forgetPicture } = useGuestFrames({ active: () => props.active, root: () => props.root, scope: () => scope, run, live, frame, canvas, error });
+const { want, forgetPicture, frameError } = useGuestFrames({
+  active: () => props.active, root: () => props.root, scope: () => scope, run, live, frame, canvas,
+  onFailure: () => { releaseAll(); if (fullscreen.value) leaveFullscreen(); },
+});
 /** Live pointer, wheel and key input to the guest's screen. */
 const { send, releaseAll, forgetInput, onPointerDown, onPointerMove, onPointerUp, onWheel, onKeyDown, onKeyUp } = useGuestInput({
   active: () => props.active,
@@ -870,9 +873,9 @@ onBeforeUnmount(() => {
           @click="setMode('vm')"
         >VM</button>
       </div>
-      <select v-if="mode === 'app'" :value="target ?? ''" class="target" aria-label="Guest target" title="Which guest to run" :disabled="starting || !!hostBusy" @change="onPick">
-        <option v-if="!target" value="" disabled>Choose a guest</option>
-        <option v-for="choice in APP_GUEST_TARGETS" :key="choice.value" :value="choice.value">{{ choice.label }}</option>
+      <select v-if="mode === 'app'" :value="target ?? ''" class="target" aria-label="System to run apps in" title="The private virtual machine Dial runs your app in" :disabled="starting || !!hostBusy" @change="onPick">
+        <option v-if="!target" value="" disabled>Choose a system</option>
+        <option v-for="choice in APP_GUEST_TARGETS" :key="choice.value" :value="choice.value">{{ choice.label }}{{ choice.value === preferred ? ' (recommended)' : '' }}</option>
       </select>
       <span class="status" :class="run?.status ?? 'idle'">{{ label }}</span>
       <span v-if="run?.title" class="title">{{ run.title }}</span>
@@ -896,10 +899,10 @@ onBeforeUnmount(() => {
         Shut down
       </button>
     </div>
-    <div v-if="!target && preference === 'pending'" class="waiting" role="status">Checking which guest this machine uses…</div>
+    <div v-if="!target && preference === 'pending'" class="waiting" role="status">Checking which system suits this computer…</div>
     <div v-if="!target && preference === 'unknown'" class="notice" role="alert">
-      <strong>Choose a guest to continue.</strong>
-      <p>Dial could not tell which guest this machine uses, so nothing was started or chosen for you. Pick one in the selector above, or check again.</p>
+      <strong>Where should your app run?</strong>
+      <p>Dial runs apps in a private virtual machine, away from your own files. It could not tell which system suits this computer, so nothing was started. Choose one above, or check again.</p>
       <details v-if="preferenceDetail" class="tech">
         <summary>Technical details</summary>
         <p class="hint">{{ preferenceDetail }}</p>
@@ -981,7 +984,7 @@ onBeforeUnmount(() => {
       @pointercancel="onPointerUp" @wheel.prevent="onWheel" @contextmenu.prevent
       @keydown.stop="onKeyDown" @keyup.stop="onKeyUp" @blur="releaseAll">
       <canvas v-show="frame" ref="canvas" />
-      <div v-if="!frame" class="waiting">Waiting for the guest's first frame…</div>
+      <div v-if="!frame" class="waiting">{{ frameError ? 'Guest screen unavailable. Input paused.' : "Waiting for the guest's first frame…" }}</div>
       <button v-if="fullscreen" type="button" class="btn btn-secondary leave-full" title="Leave full screen (Esc)"
         @pointerdown.stop @pointerup.stop @click.stop="leaveFullscreen">Exit full screen</button>
     </div>
@@ -1026,11 +1029,12 @@ onBeforeUnmount(() => {
     />
     <div v-if="importProgress" class="waiting import" role="status">
       <span>Importing guest disk: {{ importProgressText(importProgress) }}</span>
-      <button v-if="target !== 'macos'" type="button" class="btn btn-secondary" @click="cancelImport">Cancel import</button>
+      <button v-if="target !== 'macos'" type="button" class="btn btn-secondary" @click="cancelImport">Stop import</button>
     </div>
 
+    <div v-if="frameError && running" class="error" role="alert">{{ frameError }}</div>
     <div v-if="error" class="error" role="alert">{{ error }}</div>
-    <div v-if="error && !running && !missing" class="actions">
+    <div v-if="(error && !running && !missing) || (frameError && running)" class="actions">
       <button type="button" class="btn btn-secondary" @click="refresh">Check again</button>
     </div>
   </div>
@@ -1064,7 +1068,7 @@ onBeforeUnmount(() => {
   color: var(--success);
 }
 .title {
-  font-size: 12px;
+  font-size: var(--text-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1116,7 +1120,7 @@ onBeforeUnmount(() => {
   outline-offset: 2px;
 }
 .access input:disabled {
-  opacity: 0.5;
+  opacity: var(--disabled);
 }
 /* Run in: App or VM. The first choice on the bar; everything below depends on it. */
 .mode {
@@ -1140,9 +1144,9 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .seg.on {
-  background: var(--bg);
+  background: var(--raised);
   color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--border);
+  box-shadow: var(--shadow-lift);
 }
 .seg:focus-visible {
   outline: 2px solid var(--focus-border);
@@ -1153,6 +1157,7 @@ onBeforeUnmount(() => {
   color: var(--text-faint);
 }
 .error {
+  overflow-wrap: anywhere;
   font-size: var(--text-sm);
   padding: var(--space-sm) var(--space-sm-md);
   border-radius: var(--radius-sm);
@@ -1210,7 +1215,7 @@ onBeforeUnmount(() => {
 .screen:fullscreen {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: var(--z-fullscreen);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1241,19 +1246,13 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 .waiting {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
   padding: var(--space-md);
 }
 .target {
   flex: none;
   max-width: 180px;
-  height: 30px;
-  padding: 0 var(--space-xs-sm);
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
   font-size: var(--text-sm);
 }
 </style>

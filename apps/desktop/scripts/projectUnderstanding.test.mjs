@@ -31,6 +31,7 @@ test(`${browserName}: review project evidence and return to the same filtered or
   assert.match(await suggestion.locator('..').innerText(), /2 to review/);
   await suggestion.press('Enter');
   await report.getByText('1 citing record', { exact: false }).waitFor();
+  assert.equal(await report.getByText(/file is unused/).count(), 0);
   await report.getByText('src/server/limiter.rs', { exact: true }).filter({ visible: true }).waitFor();
   assert.equal(await report.getByText('Request rate limiter', { exact: true }).count(), 0);
   await report.getByText('Recorded declarations (1)').click();
@@ -61,6 +62,8 @@ test(`${browserName}: review project evidence and return to the same filtered or
   const uncited = button('Find citations for Cargo.toml');
   await uncited.press('Enter');
   await report.getByText('0 citing records', { exact: false }).waitFor();
+  await report.getByText(/does not mean the file is unused/).waitFor();
+  if (process.env.DIAL_IMPACT_SHOT) await report.screenshot({ path: process.env.DIAL_IMPACT_SHOT });
   assert.equal(await report.getByText('Recorded declarations').count(), 0);
   assert.equal(await report.getByText('No citations in this group.').count(), 2);
   await back.press('Enter');

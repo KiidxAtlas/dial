@@ -13,6 +13,7 @@ export async function measure(action, control, key) {
         case 'palette': return document.activeElement?.matches('[role="dialog"] [role="combobox"]');
         case 'sessionSwitch': return el.getAttribute('aria-current') === 'true'
           && document.querySelector('.main')?.textContent.includes(window.lastMessage);
+        case 'panelOpen': return !!document.querySelector('aside.inspector')?.getClientRects().length;
         case 'commandLens': return document.querySelector('.command-lens')?.textContent.includes('unused');
         case 'workerUpdate': return document.querySelector('.worker')?.textContent.includes(`Review change ${steps + 1}.`);
       }
@@ -93,9 +94,17 @@ export async function benchmarkExtras(page, count) {
 
   const button = name => page.getByRole('button', { name, exact: true });
   const panels = button('Plan and changes');
+  const inspectorPanel = page.locator('aside.inspector');
+  const closePanel = async () => {
+    if (await panels.getAttribute('aria-pressed') === 'true') await panels.press('Enter');
+    await inspectorPanel.waitFor({ state: 'hidden' });
+  };
+  await closePanel();
+  const panelOpen = await samples('panelOpen', panels, count, closePanel);
   if (await panels.getAttribute('aria-pressed') !== 'true') await panels.click();
   await button('More panels').click();
-  await page.getByRole('menuitem', { name: 'Workers', exact: true }).press('Enter');
+  await page.getByRole('menuitem', { name: 'Work', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Workers', exact: true }).press('Enter');
   await page.locator('.worker').first().waitFor();
   const workerUpdate = await samples('workerUpdate', button('Refresh workers'), count);
 
@@ -113,5 +122,5 @@ export async function benchmarkExtras(page, count) {
   await editor.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
   const editorTyping = await samples('editorTyping', editor, count);
   assert.equal(await page.evaluate(() => window.__preview.calls.includes('write_file')), false);
-  return { sessionSwitch, commandLens, workerUpdate, editorTyping };
+  return { sessionSwitch, panelOpen, commandLens, workerUpdate, editorTyping };
 }

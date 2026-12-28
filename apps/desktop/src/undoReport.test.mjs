@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { conversationRewound, undoFollowUp, undoStatus, undoText } from './undoReport.ts';
+import { conversationRewound, undoFollowUp, undoPreviewText, undoStatus, undoText } from './undoReport.ts';
 
 // Replies as the engine sends them: the current wire form with `outcome`, and the older form without it.
 const files = (restored = [], warnings = [], unrestorable = []) => ({ restored, removed: [], warnings, unrestorable });
@@ -38,16 +38,27 @@ test('the panel text states whether the conversation was rewound or kept, and ne
   assert.equal(undoText({ outcome: 'no_change', turns: 1, dropped: 0, files: null }), 'Nothing to undo.');
   assert.equal(
     undoText({ outcome: 'no_change', turns: 1, dropped: null, files: files([], ['b failed']) }),
-    'Undo changed nothing; the conversation was kept.\nb failed',
+    'Undo changed nothing; the chat was kept.\nb failed',
   );
   assert.equal(
     undoText({ outcome: 'partial', turns: 1, dropped: null, files: files(['a'], ['b failed']) }),
-    'Undo did not finish. The conversation was kept.\nRestored 1 file.\nb failed',
+    'Undo did not finish. The chat was kept.\nRestored 1 file.\nb failed',
   );
   assert.equal(
     undoText({ outcome: 'partial', turns: 1, dropped: 1, cleanup_error: 'gone', files: null, note: 'Summary kept.' }),
-    'Undo did not finish. The conversation was rewound.\ngone\nSummary kept.',
+    'Undo did not finish. The chat was rewound.\ngone\nSummary kept.',
   );
+});
+
+test('the confirmation names the files an undo would change', () => {
+  const preview = (over) => ({ messages: 2, files: { restored: [], removed: [], unrestorable: [], edited_since: [], ...over } });
+  assert.equal(
+    undoPreviewText(preview({ restored: ['a', 'b'], removed: ['c'], edited_since: ['a'] })),
+    'Removes 2 messages from the chat.\nRestores: a, b\nDeletes: c\nDiscards later edits to: a',
+  );
+  assert.equal(undoPreviewText({ ...preview({ restored: ['1', '2', '3', '4', '5', '6,7', '8\nDeletes: 9'] }), prompt: 'Fix login' }),
+    'Removes 2 messages from the chat.\nStarting with: "Fix login"\nRestores: 1, 2, 3, 4, 5, "6,7", "8\\nDeletes: 9"');
+  assert.equal(undoPreviewText({ messages: 1, files: null }), 'Removes 1 message from the chat.\nNo files change.');
 });
 
 // Edit and regenerate act on the undo's result: a partial undo that kept the conversation must change

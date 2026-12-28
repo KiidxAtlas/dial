@@ -4,6 +4,7 @@
 // Presentation only. The parent (AppPane) calls the backend; the backend owns every command and asks for
 // native confirmation before it changes anything.
 import { computed } from "vue";
+import { openExternal } from "../../bridge";
 import { installPercent } from "../../modelDownloadProgress";
 import type { AppHostSetup } from "../../appRunner";
 
@@ -56,9 +57,11 @@ const percent = computed(() => props.busy && !props.cancelling
         <div class="body">
           <div class="line">
             <span class="label">{{ step.label }}</span>
-            <span class="state">{{ busy === step.id ? (cancelling ? 'Stopping' : 'In progress') : (nextStep?.id === step.id ? 'Next · ' : '') + (STATES[step.status] ?? step.status) }}</span>
+            <span class="state">{{ busy === step.id ? (cancelling ? 'Stopping' : 'Running') : (nextStep?.id === step.id ? 'Next · ' : '') + (STATES[step.status] ?? step.status) }}</span>
           </div>
           <p v-if="step.status !== 'ready'" class="detail">{{ step.detail }}</p>
+          <button v-if="step.id === 'qemu' && step.status !== 'ready' && !step.action" type="button" class="btn btn-secondary"
+            @click="openExternal('https://github.com/KiidxAtlas/dial/blob/main/apps/desktop/docs/app-runtime-packaging.md')">QEMU runtime requirements</button>
           <template v-if="busy === step.id">
             <div
               v-if="percent !== undefined"
@@ -70,7 +73,7 @@ const percent = computed(() => props.busy && !props.cancelling
               :aria-label="`${step.label} progress`"
             ><span :style="{ transform: `scaleX(${percent / 100})` }" /></div>
             <progress v-else :aria-label="`${step.label} progress`" />
-            <p class="progress" role="status">{{ cancelling ? 'Cancelling…' : progress[step.id] || `Preparing ${step.label}…` }}</p>
+            <p class="progress" role="status">{{ cancelling ? 'Stopping…' : progress[step.id] || `Preparing ${step.label}…` }}</p>
           </template>
           <button
             v-if="step.action"
@@ -84,7 +87,7 @@ const percent = computed(() => props.busy && !props.cancelling
           </button>
           <template v-if="busy === step.id && step.action?.kind === 'install'">
             <button v-if="step.action.cancellable" type="button" class="btn btn-secondary" :disabled="cancelling" @click="emit('cancel')">
-              {{ cancelling ? 'Cancelling…' : 'Cancel' }}
+              {{ cancelling ? 'Stopping…' : 'Stop' }}
             </button>
             <p v-else class="hint">
               This step runs with administrator approval, which Dial cannot stop once it has started. It ends when the
@@ -146,7 +149,7 @@ const percent = computed(() => props.busy && !props.cancelling
   color: var(--text);
 }
 .check:disabled {
-  opacity: 0.5;
+  opacity: var(--disabled);
 }
 .meter,
 .bar {
@@ -251,7 +254,7 @@ const percent = computed(() => props.busy && !props.cancelling
 }
 .log summary {
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-size: var(--text-sm);
 }
 .log,

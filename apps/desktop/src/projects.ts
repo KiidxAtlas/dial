@@ -26,7 +26,7 @@ export async function clearRecentProjects() {
   const list = recentProjects.value;
   if (!list.length) return;
   const confirmed = await ask(
-    `Remove ${list.length === 1 ? "1 project" : `${list.length} projects`} from the recent list? The folders and their sessions stay on disk.`,
+    `Remove ${list.length === 1 ? "1 project" : `${list.length} projects`} from the recent list? The folders and their chats stay on disk.`,
     { title: "Clear recent projects?", kind: "warning", okLabel: "Clear", cancelLabel: "Cancel" },
   ).catch(() => false);
   if (!confirmed) return;

@@ -5,7 +5,7 @@ import { hiddenSessions, purgeSessions, restoreSessions, snapshot } from '../bri
 const props = defineProps<{ root: string }>();
 const items = computed(() => {
   const byId = new Map(snapshot.value?.sessions.map(s => [s.id, s.title]));
-  return Array.from(hiddenSessions, id => ({ id, title: byId.get(id) || `Session ${id}` })).reverse();
+  return Array.from(hiddenSessions, id => ({ id, title: byId.get(id) || `Chat ${id}` })).reverse();
 });
 const picked = ref<string[]>([]);
 const selected = computed(() => {
@@ -25,7 +25,7 @@ async function purge() {
   <details v-if="items.length" :key="root" class="trash">
     <summary><Icon class="chevron" name="chevronRight" :size="11" /><span class="truncate">Recently Deleted</span><span class="count">{{ items.length }}</span></summary>
     <p role="status">{{ busy ? `Deleting ${selected.length}…` : 'Kept on this computer until you restore or delete them.' }}</p>
-    <fieldset :disabled="busy" aria-label="Deleted sessions">
+    <fieldset :disabled="busy" aria-label="Deleted chats">
       <label class="all"><input type="checkbox" :checked="selected.length === items.length" :indeterminate="selected.length > 0 && selected.length < items.length" @change="picked = selected.length === items.length ? [] : items.map(i => i.id)">Select all <small v-if="selected.length">{{ selected.length }} selected</small></label>
       <div class="entries"><label v-for="item in items" :key="item.id"><input v-model="picked" type="checkbox" :value="item.id"><span class="truncate" :title="item.title">{{ item.title }}</span></label></div>
       <div class="actions"><button :disabled="!selected.length" @click="restoreSessions(root, selected.map(i => i.id))">Restore</button><button :disabled="!selected.length" class="danger" @click="purge">Delete permanently…</button></div>
@@ -33,7 +33,7 @@ async function purge() {
   </details>
 </template>
 <style scoped>
-.trash { flex: none; max-height: 38%; overflow: auto; border-top: 1px solid var(--border); padding: 9px 12px; font-size: 12px; }
+.trash { flex: none; max-height: 38%; overflow: auto; border-top: 1px solid var(--border); padding: 9px 12px; font-size: var(--text-xs); }
 summary { display: flex; align-items: center; gap: var(--space-xs-sm); min-width: 0; cursor: pointer; font-weight: 600; list-style: none; }
 summary::-webkit-details-marker { display: none; }
 .chevron { flex: none; color: var(--text-faint); transition: transform var(--dur-base) var(--ease); }
@@ -50,5 +50,5 @@ small { margin-left: auto; }
 .actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
 button { padding: 4px 7px; border: 1px solid var(--border); border-radius: var(--radius-xs); }
 .danger { color: var(--danger); }
-button:disabled { opacity: .45; }
+button:disabled { opacity: var(--disabled); }
 </style>

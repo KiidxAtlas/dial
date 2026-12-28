@@ -175,6 +175,23 @@ export function setInspectorWidth(width: number) {
   if (clamped === inspectorWidth()) return;
   if (isWide()) workspace.wideWidth = clamped;
   else workspace.narrowWidth = clamped;
+  const root = snapshot.value?.workspace?.root;
+  if (root) setProjectPref("widths", root, { narrow: workspace.narrowWidth, wide: workspace.wideWidth });
+}
+// Each project keeps its own panel widths; one without any starts from the last used.
+watch(() => snapshot.value?.workspace?.root, (root) => {
+  const saved = root ? projectPref<{ narrow?: unknown; wide?: unknown }>("widths", root) : undefined;
+  if (Number.isFinite(saved?.narrow)) workspace.narrowWidth = saved!.narrow as number;
+  if (Number.isFinite(saved?.wide)) workspace.wideWidth = saved!.wide as number;
+}, { flush: "sync", immediate: true });
+
+/** Text to place at the terminal's prompt, never run: a file's path or a command Dial ran. */
+export const terminalInsert = shallowRef<{ root: string; text: string } | null>(null);
+export function insertInTerminal(text: string) {
+  const root = snapshot.value?.workspace?.root;
+  if (!root) return;
+  terminalInsert.value = { root, text };
+  showPanel("terminal");
 }
 
 /** Show panel `tab` in the inspector. */
@@ -341,10 +358,28 @@ export async function followAgentBrowser(): Promise<() => void> {
   }
 }
 
-/** Show the Boards panel when the agent acts on a device, so the user watches what it does. */
+type AgentBoardEvent = { kind: "started"; id: number; root: string; tool: string; text: string } | { kind: "finished"; id: number; ok: boolean; text: string | null };
+export type AgentBoardStep = { id: number; root: string; tool: string; text: string; state: "running" | "done" | "failed" };
+const STEP_LIMIT = 30;
+/** What the agent did with boards this turn, oldest first. Lives here because the Boards panel loads only once shown. */
+export const agentBoard = reactive({ steps: [] as AgentBoardStep[] });
+
+/** Keep the agent's board steps for the panel. The chat shows wiring and results itself, so nothing opens. */
 export async function followAgentBoards(): Promise<() => void> {
+  let fresh = true;
   try {
-    return await listen("agent-board", () => showPanel("boards"));
+    const stop = await listen<AgentBoardEvent>("agent-board", ({ payload: event }) => {
+      if (event.kind === "finished") {
+        const step = agentBoard.steps.find((s) => s.id === event.id);
+        if (step) { step.state = event.ok ? "done" : "failed"; step.text = event.text ?? step.text; }
+        return;
+      }
+      if (event.root !== snapshot.value?.workspace?.root) return;
+      if (fresh) { agentBoard.steps = agentBoard.steps.filter((s) => s.state === "running"); fresh = false; }
+      agentBoard.steps = [...agentBoard.steps, { id: event.id, root: event.root, tool: event.tool, text: event.text, state: "running" as const }].slice(-STEP_LIMIT);
+    });
+    const unwatch = watch(() => [snapshot.value?.sessionId, snapshot.value?.turnRunning], () => { fresh = true; });
+    return () => { stop(); unwatch(); };
   } catch {
     // Outside Tauri there are no boards.
     return () => {};

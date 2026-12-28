@@ -17,12 +17,15 @@ export function sidebarView(snap: SidebarView, previous?: SidebarView | null): S
 export function historyPage<T extends { sessions: Session[]; folder?: unknown }>(
   groups: T[], limit: number, keep: (s: Session) => boolean,
 ) {
-  let count = 0, remaining = 0;
+  // A burst of background work shouldn't mount every chat or consume the recents page.
+  let count = 0, running = 0, remaining = 0;
   const visible = groups.flatMap(group => {
     if (group.folder) return [group];
     const sessions = group.sessions.filter(s => {
-      if (s.running || s.waiting || s.pinned || count++ < limit || s.selected || s.empty ||
-          (s.activity && s.activity !== 'idle' && s.activity !== 'done') || keep(s)) return true;
+      if (s.waiting || s.pinned) return true;
+      if (s.running ? running++ < limit : count++ < limit) return true;
+      if (s.selected || s.empty || keep(s)) return true;
+      if (!s.running && s.activity && s.activity !== 'idle' && s.activity !== 'done') return true;
       remaining++;
       return false;
     });

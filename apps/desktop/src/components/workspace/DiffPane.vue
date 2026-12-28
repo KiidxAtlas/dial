@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LoadingRows from "../LoadingRows.vue";
 // Review a file against Git or a turn checkpoint. Outside Git, the default is the file
 // as it was before Dial first edited it in this chat, compared with the file now.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
@@ -192,7 +193,7 @@ async function revertHunk(hunk: DiffHunk) {
   const added = hunk.lines.filter((line) => line.kind === "add").length;
   const removed = hunk.lines.filter((line) => line.kind === "del").length;
   const confirmed = await ask(
-    `Undo this change in ${path} (+${added} −${removed} lines at ${hunk.header.replace(/^@@ (.*?) @@.*$/, "$1")})? The rest of the file stays as it is. Your own edits in these lines are lost too.`,
+    `Revert this change in ${path} (+${added} −${removed} lines at ${hunk.header.replace(/^@@ (.*?) @@.*$/, "$1")})? The rest of the file stays as it is. Your own edits in these lines are lost too.`,
     { title: "Revert hunk", kind: "warning", okLabel: "Revert hunk" },
   );
   if (!confirmed || !props.active || id !== comparisonId || root !== props.root || path !== relative.value) return;
@@ -299,6 +300,7 @@ async function moveHunk(step: -1 | 1) {
 const rows = computed(() => hunks.value.flatMap((hunk) => hunk.lines));
 const added = computed(() => rows.value.filter((line) => line.kind === "add").length);
 const removed = computed(() => rows.value.filter((line) => line.kind === "del").length);
+const source = computed(() => tracked.value || props.turn != null ? 'Checkpoint' : 'Git');
 const baseLabel = computed(() => {
   if (view.value?.base === "checkpoint") return props.turn != null ? "Before this turn → now" : "Before Dial’s first edit in this chat → now";
   if (scope.value === "staged") return "Staged changes (index vs. HEAD)";
@@ -347,7 +349,7 @@ function copy() {
 }
 
 function askAboutFile() {
-  addToPrompt(`About the ${baseLabel.value} diff for ${mention(relative.value)}: `);
+  addToPrompt(`About the ${source.value} · ${baseLabel.value} diff for ${mention(relative.value)}: `);
 }
 
 /** The less-used file actions, behind "⋯" so the header stays one row. */
@@ -406,7 +408,7 @@ function more(event: MouseEvent) {
         <span role="status">Hunk {{ selectedHunk + 1 }}/{{ hunks.length }}</span>
         <button class="icon-btn" title="Next hunk (↓)" aria-label="Next hunk" @click="moveHunk(1)"><Icon name="chevronDown" :size="14" /></button>
       </div>
-      <p v-if="view" class="note"><strong>{{ baseLabel }}</strong><template v-if="view.nested"> · Open this repository as a project to stage, revert or commit changes.</template><template v-if="tracked && checkpoint && !checkpoint.safe_restore && view.diff"> · Restore unavailable: {{ checkpoint.conflict || 'the file changed after Dial’s last edit' }}</template></p>
+      <p v-if="view" class="note"><strong>{{ source }} · {{ baseLabel }}</strong><template v-if="view.nested"> · Open this repository as a project to stage, revert or commit changes.</template><template v-if="tracked && checkpoint && !checkpoint.safe_restore && view.diff"> · Restore unavailable: {{ checkpoint.conflict || 'the file changed after Dial’s last edit' }}</template></p>
     </div>
     <div v-if="view?.conflicted && !view.nested" class="conflict-bar" role="region" aria-label="Merge conflict resolution">
       <strong>Merge conflict</strong>
@@ -425,10 +427,10 @@ function more(event: MouseEvent) {
     <template v-if="error || (view && !view.diff && !view.truncated)">
       <div class="file-context" role="status">
         <template v-if="error">
-          <strong>Comparison unavailable: {{ error.title }}</strong>
+          <strong>{{ source }} comparison unavailable: {{ error.title }}</strong>
           <span v-if="error.hint">{{ error.hint }}</span>
           <span class="mono detail">{{ error.detail }}</span>
-          <button class="btn btn-secondary" @click="load">Retry comparison</button>
+          <button class="btn btn-secondary" @click="load">Try again</button>
         </template>
         <strong v-else>{{ tracked ? 'No changes left' : scope === 'staged' ? 'No staged changes' : scope === 'unstaged' ? 'No unstaged changes' : 'No uncommitted changes' }}</strong>
       </div>
@@ -436,9 +438,15 @@ function more(event: MouseEvent) {
         <CodeBlock caption="Current file · working copy" :text="currentFile.text" :max-height="100000" />
         <p v-if="currentFile.truncated" class="note">Only the first 512 KB are shown.</p>
       </div>
-      <div v-else-if="currentFile" class="empty"><strong>Binary file</strong><span>Open it in Files to open it in its app.</span></div>
-      <div v-else-if="fileError" class="empty"><strong>Cannot show the current file</strong><span class="mono detail">{{ fileError.detail }}</span></div>
-      <div v-else class="empty" role="status">Opening current file…</div>
+      <div v-else-if="currentFile" class="empty" role="status">
+        <strong>Binary file</strong><span>This file cannot be displayed as text.</span>
+        <button class="btn btn-secondary" @click="openInFiles($event.currentTarget as HTMLElement)">Open in Files</button>
+      </div>
+      <div v-else-if="fileError" class="empty" role="alert">
+        <strong>Cannot show the current file</strong><span class="mono detail">{{ fileError.detail }}</span>
+        <button v-if="!error" class="btn btn-secondary" @click="load">Try again</button>
+      </div>
+      <LoadingRows v-else label="Opening current file" :rows="5" />
     </template>
     <div v-else-if="view" ref="diffLines" class="lines diff-lines mono">
       <template v-if="hunks.length">
@@ -488,7 +496,7 @@ function more(event: MouseEvent) {
       <pre v-else class="note">{{ view.diff }}</pre>
     </div>
     <!-- Lines shaped like a diff while it loads, so the pane does not jump when it arrives. -->
-    <div v-else class="lines skeleton" role="status" aria-label="Loading diff">
+    <div v-else class="lines skeleton" role="status" :aria-label="`Loading ${source} diff`">
       <span v-for="(w, i) in [62, 48, 80, 35, 70, 55, 44, 66]" :key="i" :class="{ add: i === 2 || i === 3, del: i === 5 }" :style="{ width: `${w}%` }" />
     </div>
   </div>
@@ -665,9 +673,8 @@ section[aria-current] .hunk { box-shadow: inset 2px 0 var(--accent); color: var(
   display: inline-flex;
   gap: var(--space-xxs);
   padding: var(--space-xxs);
-  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--surface);
+  background: var(--active);
 }
 .scope-tab {
   border: 0;
@@ -683,9 +690,9 @@ section[aria-current] .hunk { box-shadow: inset 2px 0 var(--accent); color: var(
 .scope-tab:hover { background: var(--hover); color: var(--text); }
 .scope-tab:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .scope-tab.on {
-  background: var(--active);
+  background: var(--raised);
   color: var(--text);
-  font-weight: 500;
+  box-shadow: var(--shadow-lift);
 }
 .note {
   margin: 0;
