@@ -6,7 +6,11 @@ use dial::schedule::Store;
 
 fn log_command(id: &str) -> (Cli, ScheduleCommand) {
     let mut cli = Cli::try_parse_from(["dial", "schedule", "log", id]).unwrap();
-    let Some(Command::Schedule { action }) = cli.command.take() else {
+    let Some(Command::Schedule {
+        action: Some(action),
+        ..
+    }) = cli.command.take()
+    else {
         panic!("expected a schedule command");
     };
     (cli, action)
@@ -51,7 +55,11 @@ fn add(layout: &Layout, flags: &[&str]) -> Result<()> {
     ];
     argv.extend_from_slice(flags);
     let mut cli = Cli::try_parse_from(argv).unwrap();
-    let Some(Command::Schedule { action }) = cli.command.take() else {
+    let Some(Command::Schedule {
+        action: Some(action),
+        ..
+    }) = cli.command.take()
+    else {
         panic!("expected a schedule command");
     };
     run(&cli, layout, &action)

@@ -1806,6 +1806,42 @@ fn companion_uses_separate_models_and_speaks_the_settled_reply_as_one_clip() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_prompt_rejected_by_a_hook_is_not_reported_as_recorded() {
+    let env = Env::new();
+    let config = env.home.path().join("config.toml");
+    let mut settings = std::fs::read_to_string(&config).unwrap();
+    settings.push_str(
+        r#"
+[[hooks]]
+event = "user_prompt_submit"
+command = ["sh", "-c", "printf '%s' '{\"decision\":\"block\",\"reason\":\"fixture policy\"}'"]
+"#,
+    );
+    std::fs::write(&config, settings).unwrap();
+    let server = Server::new(vec![]);
+    let mut rpc = RpcChild::start(&env, &server);
+    rpc.send(1, "send", json!({"text":"blocked prompt"}));
+    let mut names = Vec::new();
+    let reply = loop {
+        let event = rpc.next();
+        if event["id"] == 1 {
+            break event;
+        }
+        names.extend(event["event"].as_str().map(str::to_owned));
+    };
+    assert!(
+        reply["error"].to_string().contains("fixture policy"),
+        "{reply}"
+    );
+    assert!(names.iter().any(|name| name == "run_started"), "{names:?}");
+    assert!(
+        !names.iter().any(|name| name == "prompt_recorded"),
+        "{names:?}"
+    );
+}
+
 #[test]
 fn durable_run_status_survives_rpc_process_restart() {
     let env = Env::new();
@@ -1836,6 +1872,14 @@ fn durable_run_status_survives_rpc_process_restart() {
         assert_eq!(event["session_id"], result["session_id"]);
     }
     assert!(start["seq"].as_u64().unwrap() < terminal["seq"].as_u64().unwrap());
+    let recorded: Vec<_> = events
+        .iter()
+        .filter(|event| event["event"] == "prompt_recorded")
+        .collect();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0]["request_id"], 1);
+    assert!(start["seq"].as_u64() < recorded[0]["seq"].as_u64());
+    assert!(recorded[0]["seq"].as_u64() < terminal["seq"].as_u64());
     assert_eq!(terminal["run_terminal"]["outcome"], result["outcome"]);
     let expected_terminal = terminal["run_terminal"].clone();
     drop(rpc);
@@ -2023,6 +2067,108 @@ fn apply_settings_rebuilds_around_the_same_session_and_gui_reads_answer_during_a
     rpc.send(14, "abort", json!({}));
     rpc.result(14);
     assert_eq!(rpc.result(10)["interrupted"], true);
+    rpc.send(1000, "shutdown", json!({}));
+    rpc.result(1000);
+}
+
+#[test]
+fn memory_diagnosis_reports_status_without_a_diagnostic_backend() {
+    for backend in ["off", "provenance"] {
+        let env = Env::new();
+        let config = env.home.path().join("config.toml");
+        let mut settings = std::fs::read_to_string(&config).unwrap();
+        settings.push_str(&format!("[memory]\nbackend = '{backend}'\n"));
+        std::fs::write(config, settings).unwrap();
+        let server = Server::new(vec![]);
+        let mut rpc = RpcChild::start(&env, &server);
+        rpc.send(1, "memory", json!({"command":"status"}));
+        let status = rpc.result(1);
+        assert_eq!(status["backend"], backend, "{status}");
+        rpc.send(2, "memory", json!({"command":"diagnose"}));
+        assert_eq!(rpc.result(2), status);
+        rpc.send(1000, "shutdown", json!({}));
+        rpc.result(1000);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn job_controls_reach_only_the_listed_process() {
+    let env = Env::new();
+    let config = env.home.path().join("config.toml");
+    let settings = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        config,
+        settings.replace("integrations = []", "integrations = ['bg']"),
+    )
+    .unwrap();
+    let server = Server::new(vec![
+        call("tools", json!({"action":"load","names":["bg"]})),
+        call(
+            "jobs",
+            json!({"action":"start","name":"reader","stdin":true,
+                "command":"while read -r line; do echo \"got:$line\"; done"}),
+        ),
+        text("started"),
+    ]);
+    let mut rpc = RpcChild::start(&env, &server);
+    // Coded refusals need the version 2 protocol.
+    rpc.send(900, "hello", json!({"protocol_version":2}));
+    rpc.result(900);
+    rpc.send(1, "send", json!({"text":"start the reader"}));
+    rpc.result(1);
+    rpc.send(2, "list_jobs", json!({}));
+    let listed = rpc.result(2);
+    let job = &listed["jobs"][0];
+    assert_eq!(job["name"], "reader", "{listed}");
+    assert_eq!(job["stdin"], true, "{listed}");
+    let instance = job["instance"].as_str().unwrap().to_owned();
+    let other = (instance.parse::<u64>().unwrap() + 1).to_string();
+
+    rpc.send(
+        3,
+        "send_job_input",
+        json!({"name":"reader","instance":other,"text":"wrong","enter":true}),
+    );
+    assert_eq!(error_response(&rpc, 3)["error"]["code"], "conflict");
+    rpc.send(
+        4,
+        "send_job_input",
+        json!({"name":"reader","instance":instance,"text":"hello","enter":true}),
+    );
+    assert_eq!(rpc.result(4)["written"], 6);
+
+    let deadline = std::time::Instant::now() + SETTLE;
+    let mut id = 5;
+    let output = loop {
+        rpc.send(id, "list_jobs", json!({"output":true}));
+        let output = rpc.result(id)["jobs"][0]["output"].to_string();
+        id += 1;
+        if output.contains("got:hello") {
+            break output;
+        }
+        assert!(std::time::Instant::now() < deadline, "{output}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(!output.contains("got:wrong"), "{output}");
+
+    rpc.send(id, "stop_job", json!({"name":"reader","instance":instance}));
+    assert_eq!(rpc.result(id)["name"], "reader");
+    loop {
+        id += 1;
+        rpc.send(id, "list_jobs", json!({}));
+        let jobs = rpc.result(id);
+        if jobs["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|job| job["running"] == false)
+        {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{jobs}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     rpc.send(1000, "shutdown", json!({}));
     rpc.result(1000);
 }

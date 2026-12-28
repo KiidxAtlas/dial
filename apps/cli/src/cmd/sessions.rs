@@ -2,36 +2,13 @@
 use crate::args::{Cli, SessionCommand};
 use crate::overlay::overlay;
 use anyhow::{Result, bail};
+use dial::cli::out::{self, Column, Fit, Role, Style};
+use dial::cli::session_ref;
 use dial::config::{paths::Layout, types::Config};
 use dial::storage::session::{Session, SessionInfo, pack};
-use std::io::IsTerminal;
+use dial::ui::session_picker::age;
+use dial::ui::text::{counted, one_line, sanitize, wrap_words};
 use std::path::{Path, PathBuf};
-
-/// The single session `id` names: an id-prefix lookup that parses only matching journals, or the
-/// all-projects listing when `all` asks for it. Missing and ambiguous prefixes are errors.
-fn resolve_prefix(layout: &Layout, all: bool, id: &str) -> Result<SessionInfo> {
-    let mut matching = if all {
-        Session::list_all(layout, usize::MAX)?
-            .into_iter()
-            .filter(|s| s.id.starts_with(id))
-            .collect()
-    } else {
-        Session::find_prefix(layout, id)?
-    }
-    .into_iter();
-    let info = matching.next().ok_or_else(|| {
-        let scope = if all { "" } else { " in this project" };
-        anyhow::anyhow!("no session{scope} starts with {id:?}; run `dial sessions` to list ids")
-    })?;
-    if let Some(other) = matching.next() {
-        bail!(
-            "session prefix {id:?} matches {} and {}; use a longer id",
-            info.id,
-            other.id
-        );
-    }
-    Ok(info)
-}
 
 /// `cwd` is the directory Dial works in (`-C`, else the current one): relative paths and default
 /// file names for `export`, `pack` and `unpack` are resolved there, like other command-line tools,
@@ -40,23 +17,75 @@ pub(crate) fn run(
     layout: &Layout,
     cwd: &Path,
     all: bool,
+    json: bool,
+    yes: bool,
     action: &Option<SessionCommand>,
 ) -> Result<()> {
-    if let Some(action) = action {
+    if let Some(action) = action
+        .as_ref()
+        .filter(|a| !matches!(a, SessionCommand::List))
+    {
+        if json
+            && !matches!(
+                action,
+                SessionCommand::Show { .. } | SessionCommand::Search { .. }
+            )
+        {
+            bail!("--json works with `list`, `show` and `search`");
+        }
         match action {
+            SessionCommand::List => unreachable!("listing is handled below"),
+            SessionCommand::Show { id } => {
+                let info = session_ref::resolve_or_pick(layout, all, id.as_deref())?;
+                if json {
+                    return out::json(&info);
+                }
+                out::page(&details(&Style::stdout(), &info));
+            }
+            SessionCommand::Search { query, limit } => {
+                search(layout, &query.join(" "), usize::from(*limit), json)?;
+            }
+            SessionCommand::Resume { .. } => unreachable!("dispatch opens the chat"),
+            SessionCommand::Delete { id, dry_run } => {
+                let info = session_ref::resolve_or_pick(layout, all, id.as_deref())?;
+                let named = format!("{} ({})", info.id, title_of(&info));
+                if *dry_run {
+                    println!(
+                        "Would delete {named}, {}.",
+                        counted(info.messages, "message")
+                    );
+                    return Ok(());
+                }
+                if !out::confirm(
+                    &format!("Delete session {named}? This cannot be undone."),
+                    yes,
+                )? {
+                    println!("Kept {named}.");
+                    return Ok(());
+                }
+                if all {
+                    // Saved input and companions live with the project that owns the session.
+                    let owner =
+                        Layout::with_user_dir(Path::new(&info.project), layout.user_dir.clone())?;
+                    dial::rpc::delete_saved_session(&owner, &info)?;
+                } else {
+                    dial::rpc::delete_saved_session(layout, &info)?;
+                }
+                println!("Deleted {named}.");
+            }
             SessionCommand::Unpack { file } => unpack(layout, &resolve_in(cwd, file))?,
             SessionCommand::Pack { id, output } => {
-                let info = resolve_prefix(layout, all, id)?;
+                let info = session_ref::resolve_or_pick(layout, all, id.as_deref())?;
                 pack(layout, cwd, &info, output.as_deref())?;
             }
             SessionCommand::Rename { id, title } => {
-                let info = resolve_prefix(layout, all, id)?;
+                let info = session_ref::resolve(layout, all, id)?;
                 let mut session = Session::open(&info.path)?;
                 session.rename(title)?;
                 println!("Renamed {} to {}", info.id, session.title());
             }
             SessionCommand::Export { id, path, html } => {
-                let info = resolve_prefix(layout, all, id)?;
+                let info = session_ref::resolve(layout, all, id)?;
                 let session = Session::read(&info.path)?;
                 let path = path.clone().unwrap_or_else(|| {
                     PathBuf::from(format!(
@@ -83,44 +112,37 @@ pub(crate) fn run(
         let listed = sessions.len();
         sessions.retain(|s| s.messages > 0);
         let empty = listed - sessions.len();
-        if sessions.is_empty() && !std::io::stdout().is_terminal() {
-            // The terminal table explains an empty list itself; piped output says so on stderr,
-            // so stdout stays empty for scripts.
-            eprintln!(
-                "{}",
-                if all {
-                    "No saved sessions yet. Run `dial` to start one."
-                } else {
-                    "No saved sessions in this project yet. Run `dial` to start one, or `dial sessions --all` for every project."
-                }
-            );
-            return Ok(());
-        }
         let shown = if all {
             sessions.len()
         } else {
             sessions.len().min(30)
         };
-        if std::io::stdout().is_terminal() {
-            let color = std::env::var_os("NO_COLOR").is_none();
+        if json {
+            return out::json(&serde_json::json!({
+                "sessions": &sessions[..shown],
+                "total": sessions.len(),
+            }));
+        }
+        if sessions.is_empty() {
+            out::hint(if all {
+                "No saved sessions yet. Run `dial` to start one."
+            } else {
+                "No saved sessions in this project yet. Run `dial` to start one, or `dial sessions --all` for every project."
+            });
+            return Ok(());
+        }
+        let style = Style::stdout();
+        if style.width.is_some() {
             let home = std::env::var("HOME").ok();
-            print!(
-                "{}",
-                table(
-                    &sessions[..shown],
-                    all,
-                    terminal_width(),
-                    color,
-                    home.as_deref()
-                )
-            );
+            out::page(&table(&style, &sessions[..shown], all, home.as_deref()));
+            out::hint("\nResume: `dial -r <id>` · latest: `dial -c`");
         } else {
             // Piped output keeps its stable, script-friendly shape.
-            for s in sessions.iter().take(shown) {
+            for s in &sessions[..shown] {
                 println!(
                     "{}  {}  {:>4} msgs  {}{}",
                     &s.id[..s.id.len().min(8)],
-                    s.started,
+                    s.updated,
                     s.messages,
                     s.title,
                     if all {
@@ -132,13 +154,13 @@ pub(crate) fn run(
             }
         }
         if let Some(notice) = Session::listing_notice(shown, sessions.len()) {
-            eprintln!("{notice}");
+            out::hint(&notice);
         }
         if empty > 0 {
-            eprintln!(
-                "{empty} empty session{} (no messages) not shown.",
-                if empty == 1 { "" } else { "s" }
-            );
+            out::hint(&format!(
+                "{} (no messages) not shown.",
+                counted(empty, "empty session")
+            ));
         }
     }
     Ok(())
@@ -178,109 +200,142 @@ fn resolve_in(cwd: &Path, path: &Path) -> PathBuf {
     }
 }
 
-fn terminal_width() -> usize {
-    // Some pseudo-terminals report zero columns; fall back to a common width.
-    match crossterm::terminal::size() {
-        Ok((cols, _)) if cols >= 40 => usize::from(cols),
-        _ => 100,
+fn title_of(info: &SessionInfo) -> String {
+    let title = one_line(info.title.trim());
+    if title.is_empty() {
+        "(untitled)".to_owned()
+    } else {
+        title
     }
 }
 
-/// The terminal view of `dial sessions`: a header, relative activity, readable titles fitted to
-/// `width`, and the commands that act on a listed id.
-fn table(
-    sessions: &[SessionInfo],
-    all: bool,
-    width: usize,
-    color: bool,
-    home: Option<&str>,
-) -> String {
-    use dial::ui::session_picker::age;
-    use dial::ui::statusline::tilde;
-    use dial::ui::text::{ellipsize, ellipsize_start, one_line};
-    use std::fmt::Write as _;
-    let paint = |code: &str, text: &str| {
-        if color {
-            format!("\x1b[{code}m{text}\x1b[0m")
-        } else {
-            text.to_owned()
-        }
-    };
+fn details(style: &Style, info: &SessionInfo) -> String {
     let mut out = String::new();
-    if sessions.is_empty() {
-        let scope = if all { "" } else { " in this project" };
-        let _ = writeln!(
-            out,
-            "No sessions{scope} yet. Run {} to start one.",
-            paint("1", "dial")
-        );
-        if !all {
-            let _ = writeln!(
-                out,
-                "{}",
-                paint(
-                    "2",
-                    "List every project's sessions with: dial sessions --all"
-                )
-            );
+    // Painted line by line, so a wrapped title never carries colour across a line break.
+    for line in out::wrap(&title_of(info), style.width).lines() {
+        out.push_str(&style.paint(Role::Heading, line));
+        out.push('\n');
+    }
+    for (name, value) in [
+        ("id", info.id.clone()),
+        ("project", info.project.clone()),
+        ("model", info.model.clone()),
+        ("started", age(&info.started)),
+        ("updated", age(&info.updated)),
+        ("messages", info.messages.to_string()),
+    ] {
+        out.push_str(&format!(
+            "{}  {}\n",
+            style.paint(Role::Muted, &format!("{name:<8}")),
+            one_line(&value)
+        ));
+    }
+    for (name, text) in [
+        ("First request", &info.first_message),
+        ("Latest answer", &info.last_answer),
+    ] {
+        if !text.trim().is_empty() {
+            out.push_str(&format!("\n{}\n", style.paint(Role::Heading, name)));
+            let width = style
+                .width
+                .map_or(usize::MAX, |width| width.saturating_sub(1));
+            for line in wrap_words(&sanitize(text.trim()), width) {
+                out.push_str(&line);
+                out.push('\n');
+            }
         }
-        return out;
     }
-    let project_width = if all { 28 } else { 0 };
-    // Id, age, count and their gaps lead each row; the title gets the rest minus one spare
-    // column (at least 16), so rows never touch the terminal's last cell.
-    const LEAD: usize = 8 + 2 + 10 + 2 + 5 + 2;
-    let title_width = width
-        .saturating_sub(LEAD + 1 + project_width + usize::from(all) * 2)
-        .max(16);
-    let mut header = format!("{:<8}  {:<10}  {:>5}  {}", "ID", "UPDATED", "MSGS", "TITLE");
-    if all {
-        header = format!("{header:<w$}  PROJECT", w = LEAD + title_width);
-    }
-    let _ = writeln!(out, "{}", paint("1", &header));
-    for s in sessions {
-        let empty = s.messages == 0;
-        let title = one_line(s.title.trim());
-        let title = match (title.is_empty(), empty) {
-            (true, true) => "(empty session)".to_owned(),
-            (true, false) => "(untitled)".to_owned(),
-            (false, _) => title,
-        };
-        let title = ellipsize(&title, title_width, false);
-        let mut row = format!(
-            "{}  {:<10}  {:>5}  {}",
-            paint("36", &s.id[..s.id.len().min(8)]),
-            age(&s.updated),
-            s.messages,
-            if empty {
-                paint("2", &title)
-            } else {
-                title.clone()
-            },
-        );
-        if all {
-            let pad = title_width.saturating_sub(dial::ui::text::width(&title));
-            let _ = write!(
-                row,
-                "{}  {}",
-                " ".repeat(pad),
-                paint(
-                    "2",
-                    &ellipsize_start(&tilde(&s.project, home), project_width, false)
-                )
-            );
-        }
-        let _ = writeln!(out, "{row}");
-    }
-    let _ = writeln!(
-        out,
-        "\n{}",
-        paint(
-            "2",
-            "Resume one with dial -r <id> · continue the latest with dial -c · export with dial sessions export <id>"
-        )
-    );
     out
+}
+
+fn search(layout: &Layout, query: &str, limit: usize, json: bool) -> Result<()> {
+    let hits = Session::search(layout, query, limit)?;
+    let titles = Session::search_titles(layout, &hits);
+    let title = |id: &str| titles.get(id).map_or("", String::as_str);
+    if json {
+        let hits: Vec<_> = hits
+            .iter()
+            .map(|hit| {
+                serde_json::json!({
+                    "session_id": hit.session_id, "entry_id": hit.entry_id, "role": hit.role,
+                    "when": hit.when, "title": title(&hit.session_id), "preview": hit.preview,
+                })
+            })
+            .collect();
+        return out::json(&serde_json::json!({"query": query, "hits": hits}));
+    }
+    if hits.is_empty() {
+        out::hint(&format!("No messages match {query:?} in this project."));
+        return Ok(());
+    }
+    const COLUMNS: [Column; 4] = [
+        Column::new("ID").role(Role::Accent),
+        Column::new("WHEN").drop_at(1),
+        Column::new("TITLE")
+            .role(Role::Muted)
+            .fit(Fit::Start(12))
+            .drop_at(2),
+        Column::new("MATCH").fit(Fit::Start(20)),
+    ];
+    let rows: Vec<[String; 4]> = hits
+        .iter()
+        .map(|hit| {
+            [
+                hit.session_id.chars().take(8).collect(),
+                age(&hit.when),
+                one_line(title(&hit.session_id)),
+                one_line(&hit.preview),
+            ]
+        })
+        .collect();
+    out::page(&out::table(&Style::stdout(), &COLUMNS, &rows));
+    Ok(())
+}
+
+/// The terminal view of `dial sessions`: relative activity and readable titles, newest first.
+fn table(style: &Style, sessions: &[SessionInfo], all: bool, home: Option<&str>) -> String {
+    use dial::ui::statusline::tilde;
+    const LEAD: [Column; 4] = [
+        Column::new("ID").role(Role::Accent),
+        Column::new("UPDATED"),
+        Column::new("MSGS").right().drop_at(1),
+        Column::new("TITLE").fit(Fit::Start(16)),
+    ];
+    let lead = |s: &SessionInfo| {
+        [
+            s.id.chars().take(8).collect(),
+            age(&s.updated),
+            s.messages.to_string(),
+            title_of(s),
+        ]
+    };
+    let [id, updated, messages, title] = LEAD;
+    if !all {
+        let model = Column::new("MODEL")
+            .role(Role::Muted)
+            .fit(Fit::End(16))
+            .drop_at(2);
+        let rows: Vec<[String; 5]> = sessions
+            .iter()
+            .map(|s| {
+                let [id, updated, messages, title] = lead(s);
+                [id, updated, messages, title, one_line(&s.model)]
+            })
+            .collect();
+        return out::table(style, &[id, updated, messages, title, model], &rows);
+    }
+    let project = Column::new("PROJECT")
+        .role(Role::Muted)
+        .fit(Fit::End(16))
+        .drop_at(2);
+    let rows: Vec<[String; 5]> = sessions
+        .iter()
+        .map(|s| {
+            let [id, updated, messages, title] = lead(s);
+            [id, updated, messages, title, tilde(&s.project, home)]
+        })
+        .collect();
+    out::table(style, &[id, updated, messages, title, project], &rows)
 }
 
 pub(crate) fn share(
@@ -295,7 +350,7 @@ pub(crate) fn share(
     use dial::storage::share::{self, Destination};
     let config = Config::load(layout, Some(overlay(cli)?))?;
     let selected = if let Some(id) = id {
-        resolve_prefix(layout, false, id)?
+        session_ref::resolve(layout, false, id)?
     } else {
         Session::list_newest(layout, 1)?
             .into_iter()

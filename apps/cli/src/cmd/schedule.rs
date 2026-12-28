@@ -28,22 +28,24 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &ScheduleCommand) -> Resul
             .with_times(at, days)?;
             println!("added schedule {}", store.add(entry)?);
         }
-        ScheduleCommand::List => {
-            let state = store.last_runs()?;
-            let entries = store.load()?;
-            if entries.is_empty() {
-                println!("no schedules; add one with `dial schedule add`");
+        ScheduleCommand::List { json } => list(&store.load()?, &store.last_runs()?, *json)?,
+        ScheduleCommand::Remove { id, dry_run } => {
+            let entry = store.load()?.into_iter().find(|entry| entry.id == *id);
+            // The prompt is shown because a removed schedule can only be added again by hand.
+            let what = entry.map(|entry| {
+                format!(
+                    "{id} ({}): {}",
+                    schedule::trigger_text(&entry),
+                    entry.prompt.lines().next().unwrap_or_default()
+                )
+            });
+            match what {
+                Some(what) if *dry_run => println!("Would remove {what}"),
+                what => {
+                    store.remove(id)?;
+                    println!("Removed {}", what.unwrap_or_else(|| id.clone()));
+                }
             }
-            for entry in &entries {
-                println!(
-                    "{}",
-                    schedule::describe(entry, state.get(&entry.id).copied())
-                );
-            }
-        }
-        ScheduleCommand::Remove { id } => {
-            store.remove(id)?;
-            println!("removed {id}");
         }
         ScheduleCommand::Log { id } => {
             ensure!(Entry::valid_id(id), "invalid schedule id {id:?}");
@@ -69,6 +71,59 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &ScheduleCommand) -> Resul
             schedule::run(layout, mode, config.worker_timeout_secs, &stop)?;
         }
     }
+    Ok(())
+}
+
+fn list(
+    entries: &[dial::schedule::Entry],
+    last_runs: &std::collections::HashMap<String, u64>,
+    json: bool,
+) -> Result<()> {
+    use dial::cli::out::{self, Column, Fit, Role, Style};
+    if json {
+        let rows: Vec<_> = entries
+            .iter()
+            .map(|entry| serde_json::json!({"schedule": entry, "last_run": last_runs.get(&entry.id)}))
+            .collect();
+        return out::json(&serde_json::json!({ "schedules": rows }));
+    }
+    if entries.is_empty() {
+        out::hint("No schedules. Add one with `dial schedule add \"<prompt>\" --every 1d`");
+        return Ok(());
+    }
+    const COLUMNS: [Column; 5] = [
+        Column::new("ID").role(Role::Accent),
+        Column::new("RUNS").fit(Fit::Start(10)),
+        Column::new("ACCESS").fit(Fit::Start(9)).drop_at(2),
+        Column::new("LAST RUN").drop_at(1),
+        Column::new("PROMPT").fit(Fit::Start(16)),
+    ];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs());
+    let rows: Vec<[String; 5]> = entries
+        .iter()
+        .map(|entry| {
+            let last = last_runs.get(&entry.id).map_or("never".to_owned(), |at| {
+                format!(
+                    "{} ago",
+                    dial::stats::duration_text(now.saturating_sub(*at) * 1000)
+                )
+            });
+            [
+                entry.id.clone(),
+                dial::schedule::trigger_text(entry),
+                entry.access_description(),
+                if entry.paused {
+                    "paused".to_owned()
+                } else {
+                    last
+                },
+                dial::ui::text::one_line(&entry.prompt),
+            ]
+        })
+        .collect();
+    print!("{}", out::table(&Style::stdout(), &COLUMNS, &rows));
     Ok(())
 }
 

@@ -19,9 +19,9 @@ pub(crate) fn reliability(cli: &Cli, layout: &Layout, action: &ReliabilityComman
         }
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&value)?);
+        dial::cli::out::json(&value)?;
     } else {
-        println!("{}", dial::reliability::render(&value));
+        dial::cli::out::prose(&dial::reliability::render(&value));
     }
     Ok(())
 }
@@ -57,9 +57,9 @@ pub(crate) fn policy(
         dial::adaptive::report(&config, &serde_json::json!({}))
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&value)?);
+        dial::cli::out::json(&value)?;
     } else {
-        println!("{}", dial::adaptive::render(&value));
+        dial::cli::out::prose(&dial::adaptive::render(&value));
     }
     Ok(())
 }

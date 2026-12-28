@@ -51,9 +51,9 @@ pub(crate) fn chat(
 
     let resume_path = if continue_requested || resume_prefix.is_some() {
         let wanted = resume_prefix.unwrap_or_default();
-        let catalogue = Session::list_by_activity(&layout, usize::MAX)?;
-        let found = if wanted.is_empty() {
+        if wanted.is_empty() {
             // `-c` resumes the most recently active conversation; empty sessions never count.
+            let catalogue = Session::list_by_activity(&layout, usize::MAX)?;
             let latest =
                 dial::storage::session::latest_conversation(&catalogue).map(|s| s.path.clone());
             if latest.is_none() {
@@ -67,26 +67,8 @@ pub(crate) fn chat(
             }
             latest
         } else {
-            let matches: Vec<_> = catalogue
-                .iter()
-                .filter(|s| s.id.starts_with(wanted))
-                .collect();
-            if matches.len() > 1 {
-                let ids: Vec<&str> = matches.iter().take(5).map(|s| s.id.as_str()).collect();
-                bail!(
-                    "session prefix {wanted:?} matches {} sessions ({}); use a longer id",
-                    matches.len(),
-                    ids.join(", ")
-                );
-            }
-            matches.first().map(|s| s.path.clone())
-        };
-        if found.is_none() && !wanted.is_empty() {
-            bail!(
-                "no session in this project starts with {wanted:?}; run `dial sessions` to list ids, or `dial -c` to continue the latest"
-            );
+            Some(dial::cli::session_ref::resolve(&layout, false, wanted)?.path)
         }
-        found
     } else {
         None
     };

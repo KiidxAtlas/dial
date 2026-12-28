@@ -111,6 +111,9 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &OmniCommand) -> Result<()
             "Unexpected Omni test answer: {}",
             result.label
         );
+        if matches!(action, OmniCommand::Check { json: true }) {
+            return dial::cli::out::json(&serde_json::json!({ "ok": true, "endpoint": endpoint }));
+        }
         println!(
             "Omni text decision passed at {endpoint}. Select Omni for the decision role to use it."
         );

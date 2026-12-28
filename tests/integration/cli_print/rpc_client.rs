@@ -139,6 +139,44 @@ fn provider_admin_lists_and_cancels_without_creating_a_chat() {
         for method in ["state", "send", "new_session", "settings", "apply_settings"] {
             assert!(!client.supports(method), "setup exposed {method}");
         }
+        // Without a project, setup also edits the user's own endpoints, and nothing else. A folder
+        // that saves its own endpoints is refused rather than shown as the user's settings.
+        assert_eq!(client.supports("set_setting"), !workspace);
+        if !workspace {
+            let added = json!({"base_url":"http://127.0.0.1:9/v1","label":"Added"});
+            let save = json!({"key":"providers.added","value":added});
+            let error = client.call("set_setting", save.clone(), WAIT).unwrap_err();
+            assert!(error.to_string().contains("own saved endpoints"), "{error}");
+            let project = layout.state_dir.join("config.toml");
+            let kept = std::fs::read_to_string(&project).unwrap();
+            std::fs::remove_file(&project).unwrap();
+            assert_eq!(
+                client.call("set_setting", save, WAIT).unwrap()["scope"],
+                "global"
+            );
+            let table = client
+                .call("get_settings", json!({"key":"providers"}), WAIT)
+                .unwrap();
+            assert_eq!(table["value"]["added"]["label"], "Added");
+            for (method, refused) in [
+                ("set_setting", json!({"key":"model","value":"other"})),
+                ("set_setting", json!({"key":"providers.","value":{}})),
+                (
+                    "set_setting",
+                    json!({"key":"providers.added","value":added,"scope":"project"}),
+                ),
+                ("get_settings", json!({})),
+                ("list_models", json!({})),
+            ] {
+                let error = client.call(method, refused, WAIT).unwrap_err();
+                assert_eq!(code(error), "invalid_params", "{method}");
+            }
+            let removed = client
+                .call("reset_setting", json!({"key":"providers.added"}), WAIT)
+                .unwrap();
+            assert_eq!(removed["removed"], true);
+            std::fs::write(&project, kept).unwrap();
+        }
         let list = client.call("auth_providers", json!({}), WAIT).unwrap();
         assert!(!list.to_string().contains(secret));
         let keys = list["endpoint_keys"].as_array().unwrap();
@@ -953,6 +991,7 @@ fn client_negotiates_and_drives_an_approved_turn_with_coded_refusals() {
     assert_eq!(client.protocol_version(), 2);
     assert!(client.supports("approve") && client.supports("steer"));
     assert!(!client.ready().session_id.is_empty());
+    assert_eq!(client.ready().raw["approval"], "ask");
 
     // Refusals carry stable codes a frontend can branch on.
     assert_eq!(
@@ -998,6 +1037,11 @@ fn client_negotiates_and_drives_an_approved_turn_with_coded_refusals() {
                     .is_some_and(|scope| scope.contains("until revoked"))
             );
             assert_eq!(preview["unavailableReason"], Value::Null);
+            assert!(
+                preview["undo"]
+                    .as_str()
+                    .is_some_and(|undo| undo.starts_with("Checkpointed:"))
+            );
             break approval;
         }
     };
@@ -1405,7 +1449,16 @@ fn events_are_numbered_and_attributed_and_undo_restores_files_and_history() {
         ),
         "not_found"
     );
+    let preview = client.call("undo_preview", json!({}), WAIT).unwrap();
+    assert_eq!(
+        preview["files"]["removed"],
+        json!(["notes.txt"]),
+        "{preview}"
+    );
+    assert_eq!(preview["blocked"], Value::Null, "{preview}");
+    assert!(env.project.path().join("notes.txt").exists());
     let undone = client.undo(1, WAIT).unwrap();
+    assert_eq!(undone["dropped"], preview["messages"], "{undone}");
     assert_eq!(undone["conversation_kept"], false, "{undone}");
     assert!(!env.project.path().join("notes.txt").exists(), "{undone}");
     let history = client

@@ -177,8 +177,7 @@ pub fn check(json: bool) -> Result<()> {
         release::latest_tag(CHECK_TIMEOUT).map_err(|error| format!("{error:#}")),
     );
     if json {
-        println!("{}", serde_json::to_string(&status)?);
-        return Ok(());
+        return dial::cli::out::json(&status);
     }
     let Some(latest) = &status.latest else {
         bail!(
@@ -197,12 +196,20 @@ pub fn check(json: bool) -> Result<()> {
             }
         );
     } else {
-        println!(
-            "Dial {} is up to date (latest release {latest}).",
-            status.current
-        );
+        println!("{}", current_text(&status.current, latest));
     }
     Ok(())
+}
+
+/// What to say when no newer release exists. A development build can be ahead of the last release,
+/// which "up to date" would misreport.
+fn current_text(current: &str, latest: &str) -> String {
+    let latest = latest.trim_start_matches('v');
+    if release::is_newer(current, latest) {
+        format!("Dial {current} is newer than the latest release ({latest}).")
+    } else {
+        format!("Dial {current} is up to date.")
+    }
 }
 
 /// Runs `program ARGS` with this terminal's output (or `/update`'s transcript pipe).
@@ -269,7 +276,21 @@ fn run_package_manager(
             &argv.join(" ")
         )?
     );
+    if let Some(installed) = installed
+        .as_deref()
+        .map(|installed| installed.trim_start_matches('v'))
+        .filter(|installed| *installed != before.trim_start_matches('v'))
+    {
+        hint_notes(installed);
+    }
     Ok(())
+}
+
+/// Where to read what the version that was just installed changed.
+fn hint_notes(version: &str) {
+    dial::cli::out::hint(&format!(
+        "What changed: https://github.com/{REPOSITORY}/releases/tag/v{version}"
+    ));
 }
 
 /// The executable a package manager left active after updating.
@@ -346,10 +367,7 @@ fn confirm_package_update(
                 ""
             }
         ),
-        Some(latest) => Ok(format!(
-            "Dial {before} is up to date (latest release: {}).",
-            latest.trim_start_matches('v')
-        )),
+        Some(latest) => Ok(current_text(before, latest)),
         None => bail!(
             "{} finished, but Dial is still {before}; could not confirm whether a newer release exists.",
             installation.name()
@@ -430,10 +448,7 @@ fn install_release(executable: &Path, version: Option<&str>) -> Result<()> {
             let latest = release::latest_tag(Duration::from_secs(30))
                 .context("checking the latest Dial release")?;
             if !release::is_newer(&latest, release::CURRENT) {
-                println!(
-                    "Dial {} is up to date (latest release: {latest}).",
-                    release::CURRENT
-                );
+                println!("{}", current_text(release::CURRENT, &latest));
                 return Ok(());
             }
             latest
@@ -515,6 +530,7 @@ fn install_release(executable: &Path, version: Option<&str>) -> Result<()> {
         verify_version(path, expected)
     })?;
     println!("Updated Dial to {expected} (backup: {})", backup.display());
+    hint_notes(expected);
     Ok(())
 }
 

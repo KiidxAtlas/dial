@@ -3,25 +3,56 @@
 mod keys;
 
 use super::login;
-use crate::args::{AccountCommand, AuthCommand};
+use crate::args::{AccountCommand, AuthCommand, KeyCommand};
 use anyhow::{Result, bail, ensure};
+use dial::cli::out::{self, Column, Fit, Role, Style};
 use dial::config::paths::Layout;
 use dial::llm::{
-    auth_service::{Logout, Provider, Target, resolve_target},
+    auth_service::{Logout, Provider, Target, list_providers, resolve_target},
     oauth::AccountSummary,
 };
 use std::fmt::Write as _;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 
-pub(crate) fn run(layout: &Layout, action: &AuthCommand) -> Result<()> {
+pub(crate) fn run(layout: &Layout, action: &AuthCommand, yes: bool) -> Result<()> {
     match action {
-        AuthCommand::Accounts { provider, action } => {
-            accounts(&layout.user_dir, provider, action.as_ref())
+        AuthCommand::Login { provider, json } => login::run(layout, provider.as_deref(), *json),
+        AuthCommand::Accounts {
+            provider: None,
+            action: None,
+            json,
+        } => all_accounts(&layout.user_dir, *json),
+        AuthCommand::Accounts {
+            provider: None,
+            action: Some(AccountCommand::List { json }),
+            json: all_json,
+        } => all_accounts(&layout.user_dir, *json || *all_json),
+        AuthCommand::Accounts { provider: None, .. } => {
+            bail!("name the provider, for example `dial auth accounts openai choose`")
         }
-        AuthCommand::Logout { provider } => sign_out(&layout.user_dir, provider),
-        AuthCommand::Key { action } => keys::run(layout, action),
+        AuthCommand::Accounts {
+            provider: Some(provider),
+            action,
+            json,
+        } => {
+            let list = AccountCommand::List { json: true };
+            let action = match action {
+                None | Some(AccountCommand::List { .. }) if *json => Some(&list),
+                action => action.as_ref(),
+            };
+            accounts(&layout.user_dir, provider, action)
+        }
+        AuthCommand::Logout { provider, dry_run } => {
+            sign_out(&layout.user_dir, provider, *dry_run, yes)
+        }
+        AuthCommand::Key { action } => keys::run(layout, action, None),
     }
+}
+
+/// Asks for and saves the key of one endpoint, for an error that already names it.
+pub(crate) fn set_key(layout: &Layout, endpoint: &str) -> Result<()> {
+    keys::run(layout, &KeyCommand::Set, Some(endpoint))
 }
 
 fn require_interactive() -> Result<()> {
@@ -30,14 +61,6 @@ fn require_interactive() -> Result<()> {
         "provider administration requires an interactive terminal"
     );
     Ok(())
-}
-
-fn confirm(prompt: &str, input: &mut impl BufRead, output: &mut impl Write) -> Result<bool> {
-    write!(output, "{prompt} Type yes to confirm: ")?;
-    output.flush()?;
-    let mut line = String::new();
-    input.read_line(&mut line)?;
-    Ok(line.trim() == "yes")
 }
 
 fn choose_index(
@@ -58,21 +81,90 @@ fn choose_index(
         .filter(|i| *i < len))
 }
 
-fn sign_out(user_dir: &Path, provider: &str) -> Result<()> {
-    require_interactive()?;
+fn sign_out(user_dir: &Path, provider: &str, dry_run: bool, yes: bool) -> Result<()> {
     let target = resolve_target(provider)?;
     let store = target.bind(user_dir)?;
     let name = target.name();
+    let directory = clean(&store.directory().display().to_string());
+    if dry_run {
+        println!("Would remove all saved {name} sign-ins in {directory}. API keys are unchanged.");
+        return Ok(());
+    }
     let prompt = format!(
-        "Remove ALL saved {name} sign-ins in {}? API keys are unchanged. This does not request remote revocation.",
-        clean(&store.directory().display().to_string())
+        "Remove ALL saved {name} sign-ins in {directory}? API keys are unchanged. This does not request remote revocation."
     );
-    if !confirm(&prompt, &mut io::stdin().lock(), &mut io::stdout().lock())? {
+    if !out::confirm(&prompt, yes)? {
         println!("No sign-in changed.");
         return Ok(());
     }
     let message = store.logout(Logout::AllLocal)?;
     println!("{}", clean(&message));
+    Ok(())
+}
+
+/// Every signed-in provider with its accounts. Providers without an account picker show the one
+/// identity they are signed in with.
+fn all_accounts(user_dir: &Path, json: bool) -> Result<()> {
+    let mut listed = Vec::new();
+    let mut rows: Vec<[String; 4]> = Vec::new();
+    for row in list_providers(user_dir)
+        .into_iter()
+        .filter(|row| row.signed_in)
+    {
+        let target = resolve_target(row.provider)?;
+        let accounts = if target == Target::Anthropic {
+            Vec::new()
+        } else {
+            target.bind(user_dir)?.accounts()?
+        };
+        if accounts.is_empty() {
+            let identity = row
+                .identity
+                .as_deref()
+                .map_or("signed in".to_owned(), clean);
+            rows.push([
+                row.provider.to_string(),
+                identity,
+                "active".into(),
+                "-".into(),
+            ]);
+        }
+        for account in &accounts {
+            let state = match (account.active, account.cooling) {
+                (true, true) => "active, cooling down",
+                (true, false) => "active",
+                (false, true) => "cooling down",
+                (false, false) => "",
+            };
+            rows.push([
+                row.provider.to_string(),
+                clean(&account.label),
+                state.to_owned(),
+                clean(&account.key),
+            ]);
+        }
+        listed.push(serde_json::json!({
+            "provider": row.provider, "identity": row.identity, "accounts": accounts,
+        }));
+    }
+    if json {
+        return out::json(&serde_json::json!({ "providers": listed }));
+    }
+    if rows.is_empty() {
+        out::hint("Not signed in anywhere. `dial login` lists the providers you can sign in to.");
+        return Ok(());
+    }
+    const COLUMNS: [Column; 4] = [
+        Column::new("PROVIDER").role(Role::Accent),
+        Column::new("ACCOUNT").fit(Fit::Middle(16)),
+        Column::new("STATE"),
+        Column::new("KEY")
+            .role(Role::Muted)
+            .fit(Fit::Middle(12))
+            .drop_at(1),
+    ];
+    print!("{}", out::table(&Style::stdout(), &COLUMNS, &rows));
+    out::hint("\nAdd: `dial login <provider>` · switch: `dial auth accounts <provider> choose`");
     Ok(())
 }
 
@@ -183,15 +275,12 @@ fn review_account<'a>(
         clean(&account.label),
         clean(&account.key)
     );
-    Ok(confirm(&prompt, input, output)?.then_some(account))
+    Ok(out::confirm_on(&prompt, input, output)?.then_some(account))
 }
 
 fn print_list(provider: &str, accounts: &[AccountSummary], json: bool) -> Result<()> {
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json_view(provider, accounts))?
-        );
+        out::json(&json_view(provider, accounts))?;
     } else {
         print!("{}", render(provider, accounts));
     }

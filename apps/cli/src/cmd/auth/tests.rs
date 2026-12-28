@@ -15,7 +15,13 @@ fn parse(args: &[&str]) -> Result<(String, Option<AccountCommand>), clap::Error>
     let cli = Cli::try_parse_from(args)?;
     match cli.command {
         Some(Command::Auth {
-            action: AuthCommand::Accounts { provider, action },
+            action:
+                Some(AuthCommand::Accounts {
+                    provider: Some(provider),
+                    action,
+                    ..
+                }),
+            ..
         }) => Ok((provider, action)),
         _ => panic!("expected `dial auth accounts`"),
     }
@@ -115,7 +121,8 @@ fn standalone_key_edits_have_no_credential_or_destination_arguments() {
         assert!(matches!(
             Cli::try_parse_from(args).unwrap().command,
             Some(Command::Auth {
-                action: AuthCommand::Key { .. }
+                action: Some(AuthCommand::Key { .. }),
+                ..
             })
         ));
         for extra in ["synthetic-token", "https://fixture.invalid/v1"] {
