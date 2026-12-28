@@ -11,6 +11,30 @@ fn everyday_commands_live_in_visible_sections() {
 }
 
 #[test]
+fn everyday_menu_stays_short_and_leads_with_one_command_per_area() {
+    assert!(EVERYDAY.len() <= 21, "{} everyday commands", EVERYDAY.len());
+    for name in START_HERE.iter().chain(STARTERS) {
+        assert!(everyday(name), "/{name} is a starter but not everyday");
+    }
+    for (lead, covered) in [
+        (
+            "activity",
+            &["workers", "processes", "queue", "compute"][..],
+        ),
+        ("sessions", &["session", "rename", "fork"]),
+        ("share", &["export", "dump", "pack", "copy"]),
+        ("extensions", &["skills", "mcp", "marketplace", "tools"]),
+        ("cost", &["usage", "stats"]),
+    ] {
+        assert!(everyday(lead), "/{lead}");
+        for name in covered {
+            assert!(!everyday(name), "/{name} is reached through /{lead}");
+            assert!(command_spec(name).is_some(), "/{name} must keep working");
+        }
+    }
+}
+
+#[test]
 fn every_category_has_a_palette_tab() {
     let tabs = [
         "Sessions", "Models", "Changes", "Tasks", "Modes", "Context", "Tools", "Settings",
@@ -100,4 +124,33 @@ fn every_command_has_a_lowercase_description_and_stop_commands_say_so_while_busy
     assert!(busy_effect(stop.name, idle).is_none());
     assert!(busy_effect("help", busy).is_none());
     assert_eq!(category("seance"), Category::Session);
+}
+
+#[test]
+fn commands_and_their_aliases_are_filed_by_what_they_do() {
+    for (name, expected) in [
+        ("worker", Category::Work),
+        ("workers", Category::Work),
+        ("hub", Category::Work),
+        ("processes", Category::Work),
+        ("jobs", Category::Work),
+        ("models", Category::Model),
+        ("provider", Category::Model),
+        ("evidence", Category::Review),
+        ("peers", Category::Integrations),
+        ("label", Category::Session),
+        ("pack", Category::Session),
+        ("changelog", Category::Maintenance),
+        ("anonymize", Category::Session),
+        ("skills", Category::Integrations),
+        ("marketplace", Category::Integrations),
+        ("compact", Category::Context),
+        ("handoff", Category::Context),
+        ("shake", Category::Context),
+        ("fresh", Category::Context),
+    ] {
+        assert_eq!(category(name), expected, "/{name}");
+    }
+    // "Jobs" means background processes, as it does for the `jobs` tool and RPC `list_jobs`.
+    assert_eq!(command_spec("jobs").unwrap().name, "processes");
 }

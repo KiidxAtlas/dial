@@ -9,32 +9,30 @@ use dial_protocol::{
 };
 
 /// Commands offered in the everyday menu and palette. Every starter list below is a subset.
+/// One command leads each area (`/activity` opens workers, processes and the queue); the ones it
+/// covers stay searchable and keep working.
 pub const EVERYDAY: &[&str] = &[
     "model",
     "providers",
     "settings",
-    "workers",
-    "processes",
     "sessions",
-    "rename",
-    "fork",
     "new",
+    "share",
     "plan",
     "goal",
+    "activity",
     "review",
     "changes",
     "undo",
     "permissions",
-    "skills",
     "memory",
-    "queue",
+    "extensions",
     "cost",
-    "help",
-    "exit",
-    "setup",
     "compact",
     "theme",
-    "extensions",
+    "setup",
+    "help",
+    "exit",
 ];
 
 /// Leading slash-menu entries when `/` is typed alone, in order.
@@ -46,6 +44,7 @@ pub const START_HERE: &[&str] = &[
     "extensions",
     "setup",
     "sessions",
+    "activity",
     "goal",
     "compact",
     "review",

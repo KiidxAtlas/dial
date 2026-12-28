@@ -179,6 +179,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
+        cli: Some("improve"),
         subcommands: &[
             "panel", "status", "jobs", "stop", "cycle", "train", "session", "enable", "disable",
             "versions", "tasks", "rollback", "settings", "models",
@@ -186,7 +187,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "learn",
             "[panel|status|jobs|stop <id>|cycle|train|session|enable|disable|versions|tasks|rollback [version]|settings|models]",
-            "learning and self-improvement actions",
+            "start here for learning: status, jobs, training and versions",
             Category::Learning,
             Surface::Group,
         )
@@ -198,29 +199,6 @@ pub const COMMANDS: &[CommandSpec] = &[
             "worker",
             "<message>",
             "start independent work while a turn runs",
-            Category::Settings,
-            Surface::Builtin,
-        )
-    },
-    CommandSpec {
-        visible: false,
-        aliases: &[
-            CommandAlias {
-                name: "jobs",
-                category: Category::Work,
-            },
-            CommandAlias {
-                name: "hub",
-                category: Category::Integrations,
-            },
-        ],
-        during_turn: DuringTurn::Now,
-        note: Some("Opens now; m messages or continues a worker, x x stops a running one."),
-        help_order: Some(21),
-        ..CommandSpec::new(
-            "workers",
-            "[id]",
-            "open the worker panel: results, cancel and message",
             Category::Work,
             Surface::Builtin,
         )
@@ -228,9 +206,37 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         visible: false,
         aliases: &[CommandAlias {
-            name: "bg",
+            name: "hub",
             category: Category::Work,
         }],
+        during_turn: DuringTurn::Now,
+        note: Some("Opens now; m messages or continues a worker, x x stops a running one."),
+        help_order: Some(21),
+        ..CommandSpec::new(
+            "workers",
+            "[id]",
+            "open the worker panel: results, message and stop",
+            Category::Work,
+            Surface::Builtin,
+        )
+    },
+    CommandSpec {
+        cli: Some("ps"),
+        visible: false,
+        aliases: &[
+            CommandAlias {
+                name: "jobs",
+                category: Category::Work,
+            },
+            CommandAlias {
+                name: "bg",
+                category: Category::Work,
+            },
+            CommandAlias {
+                name: "ps",
+                category: Category::Work,
+            },
+        ],
         during_turn: DuringTurn::Now,
         note: Some("Opens now; keystrokes go to the attached job."),
         help_order: Some(7),
@@ -294,8 +300,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         help_order: Some(25),
         ..CommandSpec::new(
             "queue",
-            "[edit|remove] <number>",
-            "review queued follow-ups; edit or remove one",
+            "[edit|remove|send|up|down] <number>",
+            "review queued follow-ups; edit, reorder, remove or send one",
             Category::Work,
             Surface::Builtin,
         )
@@ -314,7 +320,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "seance",
             "<session id prefix or worker id> <question>",
-            "ask a read-only consultant about a recorded session or worker",
+            "ask read-only questions about a past session or worker",
             Category::Session,
             Surface::Builtin,
         )
@@ -322,7 +328,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         aliases: &[CommandAlias {
             name: "models",
-            category: Category::Settings,
+            category: Category::Model,
         }],
         during_turn: DuringTurn::Now,
         argument_policy: ArgumentPolicy::Model,
@@ -332,7 +338,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "model",
             "[settings|defaults|local|backups]",
-            "choose the main and new-session model; assign roles",
+            "choose the default model for this and new sessions; assign roles",
             Category::Model,
             Surface::Builtin,
         )
@@ -340,7 +346,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         aliases: &[CommandAlias {
             name: "provider",
-            category: Category::Settings,
+            category: Category::Model,
         }],
         during_turn: DuringTurn::Now,
         note: Some("Opens now; changes apply after this turn."),
@@ -354,6 +360,11 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
+        cli: Some("config"),
+        aliases: &[CommandAlias {
+            name: "config",
+            category: Category::Settings,
+        }],
         during_turn: DuringTurn::Now,
         note: Some("Opens now; changes apply after this turn."),
         help_order: Some(5),
@@ -437,7 +448,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "fork",
             "",
-            "copy this conversation into a new session",
+            "copy this conversation into a new session; this one is kept",
             Category::Session,
             Surface::Builtin,
         )
@@ -460,7 +471,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "export",
             "[path] [--html]",
-            "export the conversation as Markdown or HTML",
+            "save the conversation to read or share, as Markdown or HTML",
             Category::Session,
             Surface::Builtin,
         )
@@ -542,7 +553,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "cost",
             "",
-            "show observed runtime cost and usage coverage",
+            "usage panel: what this session has cost",
             Category::Model,
             Surface::Builtin,
         )
@@ -554,7 +565,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "agents",
             "[definitions]",
-            "open the worker panel; list agent definitions",
+            "worker panel: follow, message or stop; or list definitions",
             Category::Work,
             Surface::Builtin,
         )
@@ -587,7 +598,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "compact",
             "[soft|remote|snapcompact|handoff|shake] [focus]",
-            "compact the conversation context",
+            "free context: summarize the conversation and carry on here",
             Category::Context,
             Surface::Builtin,
         )
@@ -622,7 +633,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "skills",
             "[list|install|update|remove|enable|disable|import|sources]",
             "browse, install and manage skills",
-            Category::Context,
+            Category::Integrations,
             Surface::Builtin,
         )
     },
@@ -636,6 +647,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
+        cli: Some("reliability"),
         during_turn: DuringTurn::Now,
         help_order: Some(19),
         ..CommandSpec::new(
@@ -647,6 +659,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
+        cli: Some("policy"),
         during_turn: DuringTurn::Now,
         help_order: Some(20),
         ..CommandSpec::new(
@@ -658,6 +671,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
+        cli: Some("steering"),
         ..CommandSpec::new(
             "steering",
             "",
@@ -721,10 +735,12 @@ pub const COMMANDS: &[CommandSpec] = &[
                 order: 38,
             },
         ],
+        visible: false,
+        cli: Some("omni"),
         ..CommandSpec::new(
             "laya",
             "[status|check|start|on|off]",
-            "migrate retired Laya decisions to local Omni",
+            "retired: explains moving Laya decisions to local Omni",
             Category::Learning,
             Surface::Builtin,
         )
@@ -742,6 +758,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
+        cli: Some("sessions search"),
         during_turn: DuringTurn::Now,
         help_order: Some(15),
         ..CommandSpec::new(
@@ -793,6 +810,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
+        cli: Some("improve"),
         visible: false,
         live_forms: &[
             LiveForm {
@@ -819,12 +837,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "improve",
             "[status|jobs|stop|cycle|train|session|enable|disable]",
-            "self-improvement status and job controls",
+            "self-improvement status and job controls; part of /learn",
             Category::Learning,
             Surface::Builtin,
         )
     },
     CommandSpec {
+        cli: Some("auth accounts"),
+        aliases: &[CommandAlias {
+            name: "auth",
+            category: Category::Settings,
+        }],
         ..CommandSpec::new(
             "accounts",
             "pin",
@@ -1160,7 +1183,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "evidence",
             "inspect <citation> | lineage <citation>... | compare <left> <right> | correct <citation> <text>",
             "inspect citations, lineage, revisions, gaps and append a correction",
-            Category::Settings,
+            Category::Review,
             Surface::Group,
         )
     },
@@ -1222,7 +1245,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "usage",
             "[show|reset [anthropic|openai-codex] [confirm]]",
-            "show provider usage limits for signed-in providers",
+            "usage panel: plan limits left at signed-in providers",
             Category::Model,
             Surface::Group,
         )
@@ -1241,17 +1264,18 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         during_turn: DuringTurn::Now,
-        subcommands: &["list", "add", "remove", "help"],
+        subcommands: &["list", "add", "edit", "test", "remove", "help"],
         help_order: Some(49),
         ..CommandSpec::new(
             "checks",
-            "[list|add <name> [--ext rs,py] [--timeout secs] -- <command>|remove <name>|help]",
-            "list the checks Dial runs after edits; add or remove project checks",
+            "[list|add <name> [--ext rs,py] [--timeout secs] -- <command>|edit <name> [--ext rs,py] [--timeout secs] [-- <command>]|test <name>|remove <name>|help]",
+            "list the checks Dial runs after edits; add, edit, test or remove project checks",
             Category::Review,
             Surface::Group,
         )
     },
     CommandSpec {
+        cli: Some("doctor"),
         subcommands: &[
             "presets",
             "providers",
@@ -1281,7 +1305,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "setup",
             "[<id> [yes]]",
-            "check optional capabilities, set one up, choose memory, or sign in to providers",
+            "set up Dial: check that it works, add capabilities, sign in",
             Category::Settings,
             Surface::Group,
         )
@@ -1360,7 +1384,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "peers",
             "[list|send <id> <text>|claim <paths...>|clear]",
             "show same-checkout sessions, claims and overlaps; message peers or claim paths",
-            Category::Settings,
+            Category::Integrations,
             Surface::Group,
         )
     },
@@ -1369,7 +1393,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "branch",
             "[n]",
-            "pick a user message to rewind to, after confirming (keeps the old path as a branch; alias: rewind)",
+            "go back to an earlier message in this session, after confirming; the old path stays as a branch",
             Category::Session,
             Surface::Group,
         )
@@ -1379,11 +1403,12 @@ pub const COMMANDS: &[CommandSpec] = &[
             "label",
             "[text]",
             "label the latest message so it is easy to find in /tree (no text clears the label)",
-            Category::Settings,
+            Category::Session,
             Surface::Group,
         )
     },
     CommandSpec {
+        cli: Some("sessions delete"),
         ..CommandSpec::new(
             "delete",
             "",
@@ -1416,8 +1441,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "pack",
             "[path]",
-            "write this session as a portable archive with its side history, workers and artifacts",
-            Category::Settings,
+            "save the whole session as one portable archive: history, workers and artifacts",
+            Category::Session,
             Surface::Group,
         )
     },
@@ -1449,12 +1474,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "stats",
             "[range] [--port <port>]",
-            "show local usage statistics; --port starts the loopback dashboard",
+            "usage panel: history across sessions; --port opens a dashboard",
             Category::Maintenance,
             Surface::Group,
         )
     },
     CommandSpec {
+        cli: Some("login"),
         during_turn: DuringTurn::Now,
         help_order: Some(40),
         ..CommandSpec::new(
@@ -1466,6 +1492,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     CommandSpec {
+        cli: Some("auth logout"),
         during_turn: DuringTurn::Now,
         help_order: Some(41),
         ..CommandSpec::new(
@@ -1494,7 +1521,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "changelog",
             "[full|last [N]]",
             "show the Dial changelog: `full`, or `last [N]` (default 1)",
-            Category::Review,
+            Category::Maintenance,
             Surface::Group,
         )
     },
@@ -1536,9 +1563,19 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         expert_workflow: true,
+        live_forms: &[
+            LiveForm {
+                args: "status",
+                order: 54,
+            },
+            LiveForm {
+                args: "stop",
+                order: 55,
+            },
+        ],
         ..CommandSpec::new(
             "loop",
-            "[count|duration] [--while|--until '<command>'] [prompt]",
+            "[status|stop|count|duration] [--while|--until '<command>'] [prompt]",
             "repeat a prompt after each turn, bounded by a count or duration",
             Category::Work,
             Surface::Group,
@@ -1548,8 +1585,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "fresh",
             "",
-            "reset provider stream state without changing the local transcript",
-            Category::Modes,
+            "reset provider stream state; the conversation and its context stay the same",
+            Category::Context,
             Surface::Group,
         )
     },
@@ -1557,8 +1594,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "handoff",
             "[focus]",
-            "summarize the session into a handoff document and compact in place",
-            Category::Modes,
+            "free context: write a handoff document, then continue from it in this session",
+            Category::Context,
             Surface::Group,
         )
     },
@@ -1567,8 +1604,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "shake",
             "[elide]",
-            "elide archived tool results from context",
-            Category::Modes,
+            "free context: remove archived tool results, without summarizing the conversation",
+            Category::Context,
             Surface::Group,
         )
     },
@@ -1577,7 +1614,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "btw",
             "[question]",
-            "browse side threads or ask a side question",
+            "ask a side question, or browse earlier ones, without adding to the main chat",
             Category::Work,
             Surface::Group,
         )
@@ -1596,6 +1633,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "raw-sse",
             "remote-debugger",
             "transcript",
+            "report",
             "clear-cache",
         ],
         ..CommandSpec::new(
@@ -1723,7 +1761,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "anonymize",
             "[SESSION] [-o PATH]",
             "write an anonymized copy of a session (default: this one)",
-            Category::Maintenance,
+            Category::Session,
             Surface::Group,
         )
     },
@@ -1881,7 +1919,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "marketplace",
             "",
             "browse installable skills and extensions",
-            Category::Settings,
+            Category::Integrations,
             Surface::Undiscovered,
         )
     },
@@ -1911,7 +1949,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         ..CommandSpec::new(
             "doctor",
             "[id [yes]]",
-            "diagnose setup, auth and model problems and offer fixes",
+            "check that the model, sign-in and tools work; part of /setup",
             Category::Settings,
             Surface::Group,
         )
