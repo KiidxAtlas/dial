@@ -14,6 +14,7 @@ INSTALL_CLI=1
 INSTALL_DESKTOP=1
 DESKTOP_EXPLICIT=0
 DESKTOP_INSTALLED=0
+DESKTOP_SKIPPED=""
 CLI_VERSION=""
 DESKTOP_VERSION="${DIAL_DESKTOP_VERSION:-}"
 usage() {
@@ -105,6 +106,12 @@ say() {
 
 warn() {
   printf 'warning: %s\n' "$*" >&2
+}
+
+# Leave Dial Desktop out and keep the reason for the closing summary.
+skip_desktop() {
+  DESKTOP_SKIPPED="$1"
+  say "==> Skipping Dial Desktop: $1"
 }
 
 die() {
@@ -237,6 +244,8 @@ verify_minisign() {
 install_cli() {
   cli_script="$(dirname "$0")/install-cli.sh"
   say "==> Installing dial CLI..."
+  # The summary below covers Desktop, so the CLI script leaves its own hint out.
+  export DIAL_DESKTOP_HINT=0
 
   # On Apple Silicon under Rosetta 2, invoke the CLI installer under native arm64
   # so the downloaded dial binary matches the native hardware architecture.
@@ -405,15 +414,15 @@ PY
 
 install_desktop_linux() {
   if is_wsl && [ "$DESKTOP_EXPLICIT" -eq 0 ]; then
-    say "==> WSL2 detected: skipping Linux desktop app (use the Windows PowerShell installer for Dial Desktop or pass --desktop to force)."
+    skip_desktop "this is WSL2; install it on Windows by running this in PowerShell: irm https://dial.rootatlas.dev/install | iex (or pass --desktop for the Linux app)"
     return 0
   fi
   if is_musl && [ "$DESKTOP_EXPLICIT" -eq 0 ]; then
-    say "==> musl Linux detected: skipping glibc Dial Desktop AppImage (pass DIAL_INSTALL_DESKTOP=1 to force)."
+    skip_desktop "it needs glibc and this system uses musl (pass --desktop to install it anyway)"
     return 0
   fi
   if [ "$DESKTOP_EXPLICIT" -eq 0 ] && [ "${DIAL_INSTALL_DESKTOP:-}" != "1" ] && is_headless_linux; then
-    say "==> No graphical session detected (DISPLAY/WAYLAND_DISPLAY unset): skipping Dial Desktop (pass --desktop to install anyway)."
+    skip_desktop "no graphical session was found (pass --desktop to install it anyway)"
     return 0
   fi
   base=$(desktop_base_url)
@@ -423,7 +432,7 @@ install_desktop_linux() {
     if [ "$DESKTOP_EXPLICIT" -eq 1 ]; then
       die "could not fetch the Dial Desktop manifest; check your connection and retry --desktop"
     fi
-    warn "could not fetch Dial Desktop manifest; skipping desktop app"
+    skip_desktop "its release list could not be downloaded (check your connection, then run the installer again with --desktop)"
     return 0
   fi
 
@@ -432,7 +441,7 @@ install_desktop_linux() {
     if [ "$DESKTOP_EXPLICIT" -eq 1 ]; then
       die "no Linux desktop AppImage is published for ${HOST_ARCH} in this release; Dial Desktop was not installed"
     fi
-    say "    No Linux desktop AppImage published for ${HOST_ARCH} in this release; skipped desktop app."
+    skip_desktop "this release has no Linux app for ${HOST_ARCH}"
     return 0
   fi
 
@@ -484,8 +493,13 @@ Icon=dial
 Terminal=false
 Type=Application
 Categories=Development;IDE;
+MimeType=x-scheme-handler/dial;
 StartupWMClass=dial-desktop
 EOF
+    # Register dial:// links. Without this tool, desktops pick the entry up on their next scan.
+    if command -v update-desktop-database >/dev/null 2>&1; then
+      update-desktop-database "$desktop_dir" >/dev/null 2>&1 || true
+    fi
   fi
 
   DESKTOP_INSTALLED=1
@@ -494,6 +508,30 @@ EOF
     say "    Note: libfuse.so.2 was not found; configured launcher with APPIMAGE_EXTRACT_AND_RUN=1."
     say "          Install libfuse2 (Ubuntu/Debian) or fuse-libs (Fedora) for faster AppImage startup."
   fi
+}
+
+# What was installed, what was not and why, and how to start each part.
+summary() {
+  say ""
+  say "Installed:"
+  if [ "$INSTALL_CLI" -eq 1 ]; then
+    say "  CLI:     run dial in a project directory (open a new terminal if dial is not yet on PATH)"
+  fi
+  if [ "$DESKTOP_INSTALLED" -eq 1 ]; then
+    if [ "$HOST_OS" = "macos" ]; then
+      say "  Desktop: open Dial from Applications"
+    else
+      say "  Desktop: run dial-desktop, or open Dial from your applications menu"
+    fi
+  fi
+  if [ "$INSTALL_CLI" -eq 0 ]; then
+    say "Skipped:"
+    say "  CLI:     only Dial Desktop was requested (run the installer again with --cli to add it)"
+  elif [ "$DESKTOP_INSTALLED" -eq 0 ]; then
+    say "Skipped:"
+    say "  Desktop: ${DESKTOP_SKIPPED:-only the CLI was requested (run the installer again with --desktop to add it)}"
+  fi
+  say "Next: choose a local model or a hosted provider when Dial first opens."
 }
 
 main() {
@@ -517,16 +555,7 @@ main() {
     fi
   fi
 
-  if [ "$INSTALL_CLI" -eq 1 ] && [ "$DESKTOP_INSTALLED" -eq 1 ]; then
-    say ""
-    say "Dial Desktop + CLI installed."
-    if [ "$HOST_OS" = "macos" ]; then
-      say "  Desktop: open Dial from Applications"
-    else
-      say "  Desktop: dial-desktop (or open Dial from your applications menu)"
-    fi
-    say "  CLI:     dial (open a new terminal if dial is not yet on PATH)"
-  fi
+  summary
 }
 
 main "$@"

@@ -19,6 +19,14 @@ sha256sums_aarch64=('375e210870235962f5716ec7b5a4847aabeffaf9f01b9b4fa562b06a7e5
 package() {
   cd "dial-v${pkgver}-${CARCH}-unknown-linux-gnu"
   install -Dm755 dial "${pkgdir}/usr/bin/dial"
+  ./dial completions bash | install -Dm644 /dev/stdin "${pkgdir}/usr/share/bash-completion/completions/dial"
+  ./dial completions zsh | install -Dm644 /dev/stdin "${pkgdir}/usr/share/zsh/site-functions/_dial"
+  ./dial completions fish | install -Dm644 /dev/stdin "${pkgdir}/usr/share/fish/vendor_completions.d/dial.fish"
+  # `dial man` first shipped in 0.4.14.
+  if (( $(vercmp "$pkgver" 0.4.14) >= 0 )); then
+    ./dial man --dir man
+    install -Dm644 -t "${pkgdir}/usr/share/man/man1" man/*.1
+  fi
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm644 THIRD_PARTY_NOTICES "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_NOTICES"
   for notice in LICENSE.node LICENSE.python; do

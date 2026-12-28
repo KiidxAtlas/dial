@@ -18,6 +18,12 @@ class Dial < Formula
     ENV["LIBCLANG_PATH"] = formula_opt_lib("llvm").to_s
     ENV["DIAL_BUILD_REVISION"] = "v#{version}"
     system "cargo", "install", *std_cargo_args(path: ".")
+    generate_completions_from_executable(bin/"dial", "completions")
+    # `dial man` first shipped in 0.4.14.
+    if build.head? || version >= "0.4.14"
+      system bin/"dial", "man", "--dir", buildpath/"man"
+      man1.install Dir[buildpath/"man/*.1"]
+    end
   end
 
   test do

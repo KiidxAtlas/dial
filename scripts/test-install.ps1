@@ -80,6 +80,7 @@ function Get-BaseEnvironment {
         DIAL_VERSION                 = $null
         DIAL_INSTALL_DIR             = $null
         DIAL_NO_MODIFY_PATH          = '1'
+        DIAL_DESKTOP_HINT            = $null
     }
 }
 
@@ -438,6 +439,13 @@ try {
         Assert-Contains $run.Output 'Installed Dial 0.1.0'
         Assert-Contains $run.Output 'Next steps:'
         Assert-Contains $run.Output 'Run dial from inside a project directory'
+        Assert-Contains $run.Output 'This installed the CLI only. For Dial Desktop, run:'
+        # Inspect the command as PowerShell would parse it, without executing the download.
+        $hint = ($run.Output -split '\r?\n' | Where-Object { $_ -match '^\s*powershell ' })
+        $command = [scriptblock]::Create($hint).Ast.EndBlock.Statements[0].PipelineElements[0]
+        $argument = $command.CommandElements[-1]
+        Assert-True ($argument -is [System.Management.Automation.Language.StringConstantExpressionAst]) 'calling shell would expand Desktop command'
+        Assert-Contains $argument.Value '$env:DIAL_DESKTOP_ONLY = 1;'
         Assert-True (-not $run.Output.Contains('sandbox.mode off')) 'output still tells the user to disable the sandbox'
         Assert-True (-not ($run.Output -match 'Add .* to PATH')) 'output still tells the user to add to PATH'
     }
@@ -586,9 +594,11 @@ try {
         $embeddedPath = Join-Path $script:WorkRoot 'install-embedded.ps1'
         [IO.File]::WriteAllText($embeddedPath, $embedded)
         $envMap = Get-BaseEnvironment (Get-ScenarioUrl 'ok')
-        $run = Invoke-Installer @('-Version', 'v0.1.0', '-InstallDir', (Join-Path $script:WorkRoot 'bin-embedded')) $envMap $embeddedPath
+        $envMap['DIAL_INSTALL_DIR'] = Join-Path $script:WorkRoot 'bin-embedded'
+        $run = Invoke-Installer @('-Version', 'v0.1.0') $envMap $embeddedPath
         Assert-Equal 0 $run.Code "embedded-key run exit code. Output: $($run.Output)"
         Assert-Contains $run.Output 'Installed Dial 0.1.0'
+        Assert-True (-not $run.Output.Contains('For Dial Desktop')) 'engine install suggested reinstalling Desktop'
     }
 
     Test-Case 'scriptblock form installs a pinned version and leaves no function or preference behind' {

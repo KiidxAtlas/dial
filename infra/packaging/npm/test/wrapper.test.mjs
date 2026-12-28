@@ -158,6 +158,25 @@ test('a pinned Desktop-only install finishes without launching the CLI', { skip:
   assert.equal(result.stdout.trim(), 'desktop-v0.4.4')
 })
 
+test('the closing summary says what was skipped and why', { skip: process.platform === 'win32' }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dial-summary-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  copyFileSync(new URL('../bin/install-unix.sh', import.meta.url), join(dir, 'install-unix.sh'))
+  writeFileSync(join(dir, 'install-cli.sh'), '#!/bin/sh\necho "hint=$DIAL_DESKTOP_HINT"\n')
+  writeFileSync(join(dir, 'uname'), '#!/bin/sh\ncase "$1" in -s) echo Linux;; *) echo x86_64;; esac\n', { mode: 0o755 })
+  writeFileSync(join(dir, 'ldd'), '#!/bin/sh\necho glibc\n', { mode: 0o755 })
+  const run = (...args) => spawnSync('/bin/sh', ['install-unix.sh', ...args], {
+    cwd: dir, encoding: 'utf8', env: { HOME: dir, TMPDIR: dir, PATH: `${dir}:/usr/bin:/bin` }
+  })
+  const headless = run()
+  assert.equal(headless.status, 0, headless.stderr)
+  assert.match(headless.stdout, /hint=0/)
+  assert.match(headless.stdout, /Installed:\n  CLI: [^]*Skipped:\n  Desktop: (no graphical session|this is WSL2)/)
+  const cli = run('--cli')
+  assert.equal(cli.status, 0, cli.stderr)
+  assert.match(cli.stdout, /Skipped:\n  Desktop: only the CLI was requested/)
+})
+
 test('an explicit Desktop install fails visibly when its manifest cannot be fetched', { skip: process.platform === 'win32' }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dial-desktop-install-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
