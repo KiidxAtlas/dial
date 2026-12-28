@@ -78,7 +78,9 @@
   const paste = (target, fill) => {
     const clipboardData = new DataTransfer();
     fill(clipboardData);
-    target.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    const event = new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
   };
   const chip = name => [...document.querySelectorAll('.thumbs .file-chip')].find(el => visible(el) && el.textContent.includes(name));
   const togglePanel = () => dispatchEvent(new KeyboardEvent('keydown', { key: '`', code: 'Backquote', ctrlKey: true, bubbles: true, cancelable: true }));
@@ -205,7 +207,10 @@
       await wait('Return to open the editor', editor);
       if (!pressed('Writer') || pressed('Reviewer')) throw new Error('editing an Identity switched to it');
       await phase('key-escape');
-      await wait('Escape to close the editor', () => !editor());
+      // An occluded WebKit window can retain the leaving sheet. Require the main
+      // UI to be interactive again, not just the start of an animation.
+      await wait('Escape to close the editor', () => !document.querySelector('main').inert &&
+        (!editor() || editor().closest('.sheet-leave-active')));
     }
     document.title = 'review-smoke:relaunch-done';
   }
@@ -291,16 +296,21 @@
       await phase('shell-before');
     }
     await send('Quit during this turn');
-    await wait('the turn to interrupt', stop);
+    // Stop can appear before the send acknowledgement releases the draft for file pastes.
+    await wait('the turn to interrupt', () => stop() && prompt() && prompt().placeholder !== 'Write your next message…');
     type(prompt(), draft.slice(0, 12));
     await new Promise(resolve => setTimeout(resolve, 100));
     // Later typing is saved after a pause, unlike the first characters.
     type(prompt(), draft);
     const bytes = Uint8Array.from(atob(pixel), c => c.charCodeAt(0));
-    paste(prompt(), data => {
+    const field = prompt();
+    field.focus();
+    const accepted = paste(field, data => {
       data.items.add(new File([bytes], 'pixel.png', { type: 'image/png' }));
       data.items.add(new File(['attached bytes survive\n'], attached, { type: 'text/plain' }));
+      if (data.files.length !== 2) throw new Error(`clipboard contains ${data.files.length} files`);
     });
+    if (!accepted) throw new Error(`file paste not handled: ${field.placeholder}`);
     await wait('both attachments', () => chip('pixel.png') && chip(attached));
     await new Promise(resolve => setTimeout(resolve, 600));
     document.title = 'review-smoke:quit-during-turn';
