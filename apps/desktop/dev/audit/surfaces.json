@@ -16,21 +16,21 @@
     "14": "board/BoardCard board/BoardPicture board/BoardReadings WorkingIndicator LiveTimeline PlanCard GoalPill LoopStatus ActivityWatch JobDiscovery",
     "15": "ReceivedRow",
     "16": "Timeline Reveal SelectionActions FindText WorkNotice",
-    "17": "Composer AttachmentChip ContextMeter ModelPicker ModelSettings ApprovalMenu ModesMenu CommandPanel ModelReadiness AnthropicBilling HorizonKvSetup",
-    "19": "Sidebar ChatPreview RecentlyDeleted SessionBranches SessionReview NudgeThresholds ProjectTools ProjectUnderstanding",
+    "17": "Composer ComposerApproval ComposerAttachments ComposerQueue ComposerToolbar AttachmentChip ContextMeter ModelPicker ModelSettings ApprovalMenu ModesMenu CommandPanel ModelReadiness AnthropicBilling HorizonKvSetup",
+    "19": "Sidebar SidebarProject SidebarResize SidebarSearch ChatPreview RecentlyDeleted SessionBranches SessionReview NudgeThresholds ProjectTools ProjectToolPage ProjectUsage ProjectMemory ProjectSkills ProjectConnectors ProjectChecks ProjectFolders ProjectPermissions ProjectSchedules ProjectUnderstanding",
     "20": "TopBar",
     "21": "Toasts CopyButton ErrorNotice LoadingRows ContextMenu Overlay Shortcuts Palette",
     "22": "Welcome EmptyStarters EmptyState UpdateBanner WhatsNew",
-    "23": "Inspector board/BoardJourney workspace/AppPane workspace/BoardCapture workspace/BoardCrash workspace/BoardGoal workspace/BoardPins workspace/BoardProject workspace/BoardSteps workspace/BoardUsb workspace/BoardsPane workspace/BrowserPane workspace/DiffPane workspace/FilesPane workspace/GuestMissing workspace/GuestStart workspace/HostSetup workspace/PtyView workspace/TerminalPane workspace/VmPicker workspace/VmSshLink",
+    "23": "Inspector InspectorActivity InspectorChanges InspectorPlan board/BoardJourney workspace/AppPane workspace/BoardCapture workspace/BoardCrash workspace/BoardGoal workspace/BoardPins workspace/BoardProject workspace/BoardSteps workspace/BoardUsb workspace/BoardsPane workspace/BrowserPane workspace/DiffPane workspace/FilesPane workspace/GuestMissing workspace/GuestStart workspace/HostSetup workspace/PtyView workspace/TerminalPane workspace/VmPicker workspace/VmSshLink",
     "24": "Settings AppearanceSettings AvailableModels BackgroundSettings BackgroundThumb BrowserExtensionSettings HealthSettings ImageSettings IntegrationsSettings LoraTraining MaintenanceSettings ModelLibrary NotificationSettings ProviderSettings RolesPresets RuntimeUpdates SettingRow SettingValue SettingsTransfer SetupProgress UpdatesSettings settings/CompactionTrigger settings/CompanionWakeSetting settings/IdentitySettings settings/SChips settings/SCombo settings/SContextWindow settings/SDefaultThinking settings/SGroup settings/SNumber settings/SPage settings/SPath settings/SRow settings/SSegmented settings/SSwitch settings/SidebarSectionSetting",
     "25": "HearingGuidance PiperVoiceSetup VoiceInputHealth VoicePanel VoiceSetupPrompt WakePreview",
     "26": "RoutinesDialog RoutinesPanel TypeSettings identities/IdentityActions identities/IdentityAgents identities/IdentityDocs identities/IdentityEditor identities/IdentityFiles identities/IdentityLinks identities/IdentityPicker identities/SidebarIdentities types/AppFrame types/BuildProgress types/SidebarTypes types/TypeHistory types/TypePreview types/TypeTools types/TypeView",
     "27": "Icon Logo Backdrop MiddleTruncate"
   },
-  "companion": "CafeArtwork ChatLive CompanionChatControls CompanionMemoryPanel CompanionResearchPanel CompanionResearchResults CompanionSwitch CompanionTabs CompanionWorkPanel GuestClick LivePreview LiveProgressOptions VoiceIsland Widget",
+  "companion": "CafeArtwork ChatLive CompanionChatControls CompanionMemoryPanel CompanionResearchPanel CompanionResearchResults CompanionSwitch CompanionTabs CompanionWorkPanel GuestClick LivePreview LiveProgressOptions VoiceIsland Widget WidgetConversation WidgetLivePanel WidgetPill WidgetSignal",
   "windows": {"20": "index", "21": "overlay", "25": "companion island"},
   "dialogs": {
-    "2": "bridge.ts identities.ts components/ProjectTools.vue",
+    "2": "bridge.ts identities.ts components/ProjectSkills.vue components/ProjectFolders.vue",
     "24": "components/LoraTraining.vue components/SettingsTransfer.vue components/UpdatesSettings.vue components/settings/SChips.vue components/settings/SPath.vue"
   },
   "native": {
@@ -52,11 +52,11 @@
   "dynamic": {
     "teleport": ["components/ChatPreview.vue", "components/SelectionActions.vue", "components/Overlay.vue", "components/Sidebar.vue", "components/types/TypeTools.vue", "components/types/TypeHistory.vue"],
     "iframe": ["components/chat-app/Demo.vue", "components/types/AppFrame.vue"],
-    "html": ["components/CodeBlock.vue", "components/Markdown.vue", "features/companion/Widget.vue"],
+    "html": ["components/CodeBlock.vue", "components/Markdown.vue", "features/companion/WidgetConversation.vue"],
     "component": ["components/ChatApp.vue"]
   },
   "sources": {
-    "menu": "imageActions.ts projects.ts savedTypes.ts sessionActions.ts components/Composer.vue components/ContextMenu.vue components/GoalPill.vue components/Inspector.vue components/Sidebar.vue components/TopBar.vue components/Welcome.vue components/identities/SidebarIdentities.vue components/timeline/AssistantRow.vue components/types/SidebarTypes.vue components/workspace/AppPane.vue components/workspace/BrowserPane.vue components/workspace/DiffPane.vue components/workspace/FilesPane.vue features/companion/CompanionChatControls.vue",
+    "menu": "imageActions.ts projects.ts savedTypes.ts sessionActions.ts components/Composer.vue components/ComposerToolbar.vue components/ContextMenu.vue components/GoalPill.vue components/Inspector.vue components/InspectorChanges.vue components/SidebarProject.vue components/useSidebarSelection.ts components/TopBar.vue components/Welcome.vue components/identities/SidebarIdentities.vue components/timeline/AssistantRow.vue components/types/SidebarTypes.vue components/workspace/AppPane.vue components/workspace/BrowserPane.vue components/workspace/DiffPane.vue components/workspace/FilesPane.vue features/companion/CompanionChatControls.vue",
     "event": "abort beforeinput blur change click ended error focus focusin fullscreenchange input keydown keyup load message mousedown pagehide paste pointercancel pointerdown pointermove pointerup resize scroll selectionchange storage touchmove visibilitychange wheel",
     "listen": "menu-command dial-link voice-island app_runner_import app_runner app_runner_reveal app_runner_host collab-widget-closed snapshot capture-privacy toast attach-session workspace-changed notification-open browser agent-browser identity-preferences-changed identity-delete-request identities-changed type-generation types-changed type-open agent-board scheduler board-job board-serial",
     "devicePreference": "dial.appearance dial.recentModels dial.workedModels dial.modelPickerSort dial.boards.preferences dial.vm.preferences dial.sidebar-sections dial.terminal dial.types-model dial.layout dial.workspace",

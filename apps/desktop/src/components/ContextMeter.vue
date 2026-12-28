@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // A small fill bar shows usage when reported (a bar, so it never reads as a loading spinner);
 // editing the budget does not require a first turn.
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick } from "vue";
+import { useComposerPopover } from "./useComposerPopover";
 import type { ContextView, OpenSnapshot } from "../types";
 import { settings, settingsPage } from "../bridge";
 import { PERCENT_KEY, TOKENS_KEY } from "../compactionSettings";
@@ -10,9 +11,7 @@ import CompactionTrigger from "./settings/CompactionTrigger.vue";
 
 const props = defineProps<{ context: ContextView | null; live: boolean; snap: OpenSnapshot; canCompact?: boolean; local?: boolean }>();
 const emit = defineEmits<{ compact: [] }>();
-const open = ref(false);
-const root = ref<HTMLElement | null>(null);
-const trigger = ref<HTMLButtonElement | null>(null);
+const { trigger, open, close, escape } = useComposerPopover(props, () => props.live, () => settings.load(props.snap));
 const find = (key: string) => settingsPage.value?.settings.find(s => s.key === key);
 // `context_window` is the current model's limit and takes precedence over the cloud/local
 // defaults, so one control covers whichever model is selected.
@@ -24,32 +23,12 @@ const percentTrigger = computed(() => find(PERCENT_KEY));
 const tokenTrigger = computed(() => find(TOKENS_KEY));
 const hasTrigger = computed(() => [percentTrigger.value, tokenTrigger.value].every(s =>
   s?.control.type === 'number' && s.control.auto && !s.redacted));
-watch(open, (shown, _, cleanup) => {
-  if (!shown) return;
-  void settings.load(props.snap);
-  const outside = (event: Event) => { if (!root.value?.contains(event.target as Node)) open.value = false; };
-  document.addEventListener('pointerdown', outside);
-  document.addEventListener('focusin', outside);
-  cleanup(() => {
-    document.removeEventListener('pointerdown', outside);
-    document.removeEventListener('focusin', outside);
-  });
-});
-watch([() => props.live, () => props.snap.workspace.root, () => props.snap.engineId, () => props.snap.sessionId], () => { open.value = false; });
-function close() {
-  open.value = false;
-  trigger.value?.focus();
-}
+
 function show() {
   open.value = true;
   void nextTick(() => trigger.value?.focus());
 }
 defineExpose({ show });
-function escape(event: KeyboardEvent) {
-  if (!open.value) return;
-  event.stopPropagation();
-  close();
-}
 
 // Neither a larger catalog window nor a larger server allocation overrides a smaller limit.
 const capacity = computed(() => {

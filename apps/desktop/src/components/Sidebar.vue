@@ -1,39 +1,40 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import type { OpenSnapshot, Session, TranscriptHit, Workspace } from "../types";
-import { engine, folders, hiddenSessions, showToast, snapshot } from "../bridge";
+import type { Session, TranscriptHit } from "../types";
+import { engine, hiddenSessions } from "../bridge";
 import { changeMainCompanionChat, openCollabChat, startFreshCollab } from "../commands";
-import { commandKey, shortcutLabel } from "../keysGuard";
+import { shortcutLabel } from "../keysGuard";
 import { useTranscriptSearch } from "../transcriptSearch";
 import { hasQueuedFollowUp } from "../queue";
 import { hasDraft } from '../drafts';
 import RecentlyDeleted from "./RecentlyDeleted.vue";
-import { engineUpdateAvailable, installEngine, needsEngineInstall, updateEngine, updates } from "../updates";
-import { focusComposer, openMenu, ui, type MenuItem } from "../ui";
-import { SIDEBAR_MIN } from "../layoutRoom";
-import { dismissSidebarDrawer, sidebarWidth, sidebarWidthLimit, setSidebarWidth, toggleSidebar } from "../workspace";
+import { ui } from "../ui";
+import { dismissSidebarDrawer, sidebarWidth, toggleSidebar } from "../workspace";
 import { sidebarSections } from "../sidebarSections";
-import { clickKind, pickAfter } from "../picking";
-import { activeRoutineCount, activityFilter, changeChatFolders, copyText, useEmptyChatCleanup, fileChatsItem, historyFilter, historyLimit, historySize, isRoutineChat, likelyDuplicates, listRoutines, useSessionRename, goToSession, nameChatFolderItem, newChatInFolder, removeChatFolders, visibleHistory, sessionItems, sessionNote, sessionStatus, startRename } from "../sessionActions";
+import { clickKind } from "../picking";
+import {
+  activeRoutineCount, activityFilter, useEmptyChatCleanup, historyFilter, historyLimit, historySize,
+  isRoutineChat, listRoutines, useSessionRename, goToSession, visibleHistory, sessionNote, sessionStatus, startRename,
+} from "../sessionActions";
 import { dismissType, isTypeSession } from "../savedTypes";
-import { clearRecentProjects, forgetProject, loadRecentProjects, projectItems, recentProjects as recent } from "../projects";
 import Icon from "./Icon.vue";
-import MiddleTruncate from "./MiddleTruncate.vue";
 import SidebarTypes from "./types/SidebarTypes.vue";
 import SidebarIdentities from "./identities/SidebarIdentities.vue";
 import CompanionChatControls from "../features/companion/CompanionChatControls.vue";
 import { chatName, type SidebarView } from '../sidebarView';
-import { modelShortlist, startWithModel } from "../modelRetry";
-import { modelKey } from "../modelPicker";
-import { chatFolders, fileChats, reorderChatFolder, setChatFolderIdentity, setChatFolderModel, toggleChatFolder, type ChatFolder, type FolderModel } from "../chatFolders";
-import { identities } from "../identities";
 import { motionReduced } from '../autoplay';
 import ChatPreview from './ChatPreview.vue';
+import SidebarProject from "./SidebarProject.vue";
+import SidebarResize from "./SidebarResize.vue";
+import SidebarSearch from "./SidebarSearch.vue";
+import { useSidebarDrag } from "./useSidebarDrag";
+import { useSidebarSelection } from "./useSidebarSelection";
 
 const props = defineProps<{ snap: SidebarView }>();
 /** The marker travels from the chat being left to the one being opened. Rows keep their own marker,
  * so nothing here affects layout; long jumps and reduced motion simply switch. */
-const selectedChat = computed(() => (ui.settingsOpen || ui.typeOpen ? null : props.snap.sessions.find(s => s.selected)?.id ?? null));
+const showingChat = computed(() => !ui.settingsOpen && !ui.typeOpen);
+const selectedChat = computed(() => showingChat.value ? props.snap.sessions.find(s => s.selected)?.id : null);
 const markedRow = () => document.querySelector<HTMLElement>('.sidebar .session.selected:not(.collab-session)');
 watch(selectedChat, async (now, before) => {
   if (!now || !before || motionReduced.value) return;
@@ -49,13 +50,12 @@ watch(selectedChat, async (now, before) => {
 
 const live = computed(() => props.snap.connection.state === "live");
 const openingId = computed(() => ui.opening?.root === props.snap.workspace.root ? ui.opening.id : null);
-const collabSelected = computed(() => !!props.snap.collabSessionId && props.snap.sessionId === props.snap.collabSessionId && !ui.settingsOpen && !ui.typeOpen);
+const collabSelected = computed(() => showingChat.value && !!props.snap.collabSessionId && props.snap.sessionId === props.snap.collabSessionId);
 function openCollabRow() {
   const id = props.snap.collabSessionId;
   if (id && props.snap.sessionId === id) void goToSession({ id });
   else void openCollabChat(props.snap.workspace.root);
 }
-const collabTitle = computed(() => props.snap.collabChats?.chats.find(chat => chat.id === props.snap.collabChats?.selected)?.title ?? "Companion chat");
 /** Companion's own chat plus the research and delegated sessions it runs, while they work. */
 const collabActivity = computed(() => {
   const owned = new Set(props.snap.collabSessions ?? []);
@@ -66,7 +66,6 @@ const collabActivity = computed(() => {
   const counts = [waiting && `Needs you · ${waiting}`, working && `Running · ${working}`, queued && `Queued · ${queued}`].filter(Boolean);
   return { counts, label: counts.join(' · '), waiting: waiting > 0 };
 });
-const collabLabel = computed(() => [collabTitle.value, collabActivity.value.label].filter(Boolean).join(', '));
 const routinesOpen = defineModel<boolean>('routinesOpen', { required: true });
 const activeRoutines = computed(() => live.value ? activeRoutineCount(props.snap.workspace.root) : null);
 // Refresh when a new chat arrives, not on every streaming snapshot.
@@ -88,8 +87,9 @@ function findMessages() {
 const visibleHits = computed(() => results.value?.hits.filter(hit => !isTypeSession(hit.session_id) && !hiddenSessions.has(hit.session_id)
   && !isRoutineChat(props.snap.workspace.root, hit.session_id)
   && (hit.session_id === props.snap.collabSessionId || !props.snap.collabSessions?.includes(hit.session_id))) ?? []);
+const projectMenu = ref<InstanceType<typeof SidebarProject> | null>(null);
 function toggleSettings(page?: "updates") {
-  menuOpen.value = false;
+  projectMenu.value?.close();
   if (page) ui.settingsTab = page;
   ui.settingsOpen = !!page || !ui.settingsOpen;
 }
@@ -119,508 +119,64 @@ watch([query, historyFilter, () => project.value.root], () => { historyLimit.val
 const draft = (s: Session) => hasDraft(project.value.root, s.id);
 const page = computed(() => visibleHistory({ sessions: rows.value, workspace: project.value,
   collabSessionId: companion.value, collabSessions: companionSessions.value }));
-const groups = computed(() => page.value.visible);
-const sessions = computed(() => groups.value.flatMap((g) => g.sessions));
-/** ⌘1–9 numbers for the first nine rows, shown while ⌘ is held. */
-const jumpNumber = computed(() => new Map(sessions.value.slice(0, 9).map((s, i) => [s.id, i + 1])));
 const mac = navigator.platform.toLowerCase().includes("mac");
 const mod = mac ? "⌘" : "Ctrl+";
 
-// ⇧⌘F focuses search. Esc clears the query, then leaves.
-const searchInput = ref<HTMLInputElement | null>(null);
-// The search field folds into the Chats heading until it is wanted, or still holds a query.
-const searchOpen = ref(false);
 const viewingActivity = computed(() => activityFilter(historyFilter.value));
-// Collapsed folders can contain all the work, even when no idle chat is visible.
-const activityHelps = computed(() => page.value.scattered &&
-  (page.value.active > sessions.value.length || sessions.value.some(s => !s.running && !s.waiting) ||
-    page.value.waiting > 0));
-const showSearch = computed(() => searchOpen.value || !!ui.sessionFilter || (!!historyFilter.value && !viewingActivity.value));
 const openTray = ref<'identities' | 'types' | null>(null);
 /** A section hidden in settings cannot stay open. */
 const tray = computed(() => openTray.value && sidebarSections[openTray.value] ? openTray.value : null);
 function toggleTray(name: 'identities' | 'types') {
   openTray.value = tray.value === name ? null : name;
 }
-function toggleActivity(filter: 'Active' | 'Needs you') {
-  historyFilter.value = historyFilter.value === filter ? '' : filter;
-}
-function toggleSearch() {
-  if (showSearch.value && !ui.sessionFilter) { searchOpen.value = false; historyFilter.value = ''; }
-  else { searchOpen.value = true; void nextTick(() => searchInput.value?.focus()); }
-}
-function closeIdleSearch(event: FocusEvent) {
-  if (event.relatedTarget instanceof Element && event.relatedTarget.closest('.history-tools, .item.search')) return;
-  if (!ui.sessionFilter) searchIdle.value = true; // Left with text in it, the field stays.
-}
-/** Folding the search field moves the list, so it waits until a press has been delivered to what it
- * landed on, and until a menu that press opened has closed. */
-const searchIdle = ref(false);
-const pressing = ref(false);
-watch(() => searchIdle.value && !pressing.value && !ui.menu, fold => {
-  if (!fold) return;
-  searchIdle.value = false;
-  if (!ui.sessionFilter) searchOpen.value = false;
-});
-watch(pressing, (down, _, cleanup) => {
-  if (!down) return;
-  // The click follows the release within the same task.
-  const release = () => setTimeout(() => { pressing.value = false; });
-  window.addEventListener('pointerup', release, true);
-  window.addEventListener('pointercancel', release, true);
-  cleanup(() => {
-    window.removeEventListener('pointerup', release, true);
-    window.removeEventListener('pointercancel', release, true);
-  });
-}, { flush: 'sync' });
-function startPress() {
-  suppressDragClick = false;
-  pressing.value = true;
-}
 // The list is newest first, so age groups run together without headings.
 const quietGroups = new Set(["Recents", "New chat", "Today", "Yesterday", "This week", "Older"]);
-watch(
-  () => ui.focusSearch,
-  async (request) => {
-    if (!request) return;
-    searchOpen.value = true;
-    await nextTick();
-    if (!searchInput.value || ui.focusSearch !== request) return;
-    ui.focusSearch = 0;
-    searchInput.value?.focus();
-    searchInput.value?.select();
-  },
-  { immediate: true },
-);
-function onSearchKey(event: KeyboardEvent) {
-  if (event.key !== "Escape" || event.isComposing) return;
-  event.preventDefault();
-  event.stopPropagation();
-  if (ui.sessionFilter) ui.sessionFilter = '';
-  else if (historyFilter.value) historyFilter.value = '';
-  else (event.target as HTMLInputElement).blur();
-}
 
-const status = computed(() => {
-  const c = props.snap.connection;
-  switch (c.state) {
-    case "starting":
-      return { tone: "warning", text: "Starting…", retry: false };
-    case "live":
-      return { tone: "success", text: c.engineVersion ? `dial ${c.engineVersion}` : "Connected", retry: false };
-    case "preview":
-      return { tone: "violet", text: "Design preview", retry: false };
-    case "failed":
-      // The error itself, and what to do about it, is in the one banner above the conversation;
-      // the footer only names the state, without a second alarm colour.
-      return {
-        tone: "faint",
-        text: c.problem === "missing" ? "No Dial engine" : c.problem === "incompatible" ? "Engine needs an update" : "Engine could not start",
-        retry: true,
-      };
-    case "ended":
-      return { tone: "faint", text: "Engine stopped", retry: true };
-  }
-  return { tone: "faint", text: "", retry: false };
+const {
+  groups, sessions, pickedFolders, pickedSessions, folderKey, foldersForcedOpen,
+  pick, pickFolder, pickOnClick, rowContextMenu, onKey, removePicked,
+  newSession, newChatFolder, sidebarActions, folderActions, menuFor,
+} = useSidebarSelection(() => props.snap, page, query, live, mac);
+const {
+  dragGhost, dropTarget, startDrag, startChatDrag, trackDrag, finishDrag, clearDrag, stopDragClick, resetDragClick,
+} = useSidebarDrag(project, sessions, pickedSessions);
+/** ⌘1–9 numbers for the first nine rows, shown while ⌘ is held. */
+const jumpNumber = computed(() => new Map(sessions.value.slice(0, 9).map((s, i) => [s.id, i + 1])));
+// Collapsed folders can contain all the work, even when no idle chat is visible.
+const activityHelps = computed(() => page.value.scattered &&
+  (page.value.active > sessions.value.length || sessions.value.some(s => !s.running && !s.waiting) ||
+    page.value.waiting > 0));
+const unfile = computed(() => {
+  const item = dragGhost.value?.item;
+  if (item?.kind !== 'chat' || !item.canUnfile) return null;
+  return dropTarget.value?.side === 'unfile' ? 'over' : 'available';
 });
-
-// The project menu: recent projects and "Open folder…".
-const projectMenu = ref<HTMLElement | null>(null);
-const projectButton = ref<HTMLButtonElement | null>(null);
-const menuOpen = ref(false);
-
-async function toggleMenu() {
-  menuOpen.value = !menuOpen.value;
-  if (menuOpen.value) await loadRecentProjects();
-}
-
-function openFolder(root: string | null) {
-  menuOpen.value = false;
-  if (root) folders.open(root);
-  else folders.choose();
-}
-
-/** Right-click (or "…") on a project: open it elsewhere, reveal it, copy its path, forget it. */
-function projectMenuFor(event: MouseEvent, w: Workspace, current = false, anchor?: HTMLElement | null) {
-  openMenu(event, projectItems(w, current), anchor);
-}
-
-function onOutside(event: MouseEvent) {
-  if (projectMenu.value && !projectMenu.value.contains(event.target as Node)) menuOpen.value = false;
-}
-function onMenuKey(event: KeyboardEvent) {
-  if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || ui.menu || ui.paletteOpen || ui.shortcutsOpen || ui.modelPickerOpen) return;
-  event.preventDefault();
-  event.stopPropagation();
-  menuOpen.value = false;
-  projectButton.value?.focus({ preventScroll: true });
-}
-watch(menuOpen, (isOpen, _, cleanup) => {
-  if (!isOpen) return;
-  document.addEventListener("mousedown", onOutside);
-  document.addEventListener("keydown", onMenuKey, true);
-  cleanup(() => {
-    document.removeEventListener("mousedown", onOutside);
-    document.removeEventListener("keydown", onMenuKey, true);
-  });
-});
-
-function newSession() {
-  ui.settingsOpen = false;
-  engine.newSession();
-  focusComposer();
-}
-
-function createFolderItem(root: string) {
-  return nameChatFolderItem(root, undefined, [], () => {
-    if (project.value.root !== root) return;
-    // A search hides empty folders and an activity filter hides them all; reveal the new one.
-    ui.sessionFilter = '';
-    historyFilter.value = '';
-  });
-}
-
-function newChatFolder(event: MouseEvent) {
-  openMenu(event, [createFolderItem(project.value.root)], event.type === 'click' ? event.currentTarget as HTMLElement : null, 'Chat folders');
-}
-
-/** Only selects: the person sees the rows and decides whether to delete them. */
-function selectDuplicates() {
-  const list = likelyDuplicates(props.snap);
-  if (!list.length) return showToast('No likely duplicates. Dial already clears empty chats.');
-  ui.sessionFilter = '';
-  historyFilter.value = '';
-  const wanted = new Set(list.map(s => s.id));
-  void nextTick(async () => { // Clearing a filter resets the page size, so grow it afterwards.
-    historyLimit.value = Math.max(historyLimit.value, props.snap.sessions.length);
-    await nextTick();
-    ui.picked.clear();
-    for (const s of sessions.value) if (wanted.has(s.id)) ui.picked.add(s.id);
-    showToast(`Selected ${ui.picked.size} short ${ui.picked.size === 1 ? 'chat' : 'chats'} with the same name as a newer one. Review before deleting.`);
-  });
+const search = ref<InstanceType<typeof SidebarSearch> | null>(null);
+function startPress() {
+  resetDragClick();
+  search.value?.startPress();
 }
 
 const preview = ref<InstanceType<typeof ChatPreview> | null>(null);
 
-function sidebarActions(event: MouseEvent) {
-  if (event.defaultPrevented || (event.target as Element | null)?.closest('input, textarea, [contenteditable]')) return;
-  openMenu(event, [
-    { label: 'New chat', icon: 'plus', disabled: !live.value, run: newSession },
-    createFolderItem(project.value.root),
-    { divider: true },
-    { label: 'Select likely duplicates…', icon: 'check', disabled: !live.value, run: selectDuplicates },
-  ], null, 'Chats');
-}
-
-/** The folder's own choice stays listed even when it is no longer among the suggestions. */
-function folderModelItems(root: string, folder: ChatFolder): MenuItem[] {
-  const chosen = folder.defaultModel;
-  const choose = (model?: FolderModel) => changeChatFolders(() => setChatFolderModel(root, folder.id, model));
-  const others = modelShortlist(null, 9).filter(m => !chosen || modelKey(m) !== modelKey(chosen));
-  return [
-    { label: 'Same as the open chat', hint: chosen ? undefined : '✓', run: () => choose() },
-    ...(chosen ? [{ label: chosen.label, hint: '✓', run: () => choose(chosen) }] : []),
-    ...others.map(m => ({ label: m.label, run: () => choose(m) })),
-  ];
-}
-
-function folderActions(event: MouseEvent, folder: ChatFolder) {
-  const root = project.value.root;
-  if (ui.picked.has(folderKey(folder)) && ui.picked.size > 1) {
-    openMenu(event, [selectionDeleteItem(root)], event.type === 'click' ? event.currentTarget as HTMLElement : null);
-    return;
-  }
-  const choose = (id?: string) => changeChatFolders(() => setChatFolderIdentity(root, folder.id, id));
-  const defaultId = identities.list.find(item => item.id === folder.defaultIdentityId)?.id;
-  openMenu(event, [
-    { label: 'New chat in folder', icon: 'plus', disabled: !live.value, run: () => {
-      ui.settingsOpen = false;
-      void newChatInFolder(root, folder.id).then(id => { if (id && folder.defaultModel) return startWithModel(id, folder.defaultModel); });
-    } },
-    { label: 'Default Identity', icon: 'identity', submenu: [
-      { label: 'Default Dial', hint: defaultId ? undefined : '✓', run: () => choose() },
-      ...identities.list.map(item => ({ label: item.name, hint: item.id === defaultId ? '✓' : undefined, run: () => choose(item.id) })),
-    ] },
-    { label: 'Default model', icon: 'chip', submenu: folderModelItems(root, folder) },
-    nameChatFolderItem(root, folder),
-    createFolderItem(root),
-    { label: 'Remove folder (keep chats)', icon: 'trash', danger: true,
-      run: () => removeFolders(root, [folder]),
-    },
-  ], event.type === 'click' ? event.currentTarget as HTMLElement : null, folder.name);
-}
-
-// Folders and chats share display order and the range anchor, not their underlying IDs.
-const folderKey = (folder: ChatFolder) => `folder:${folder.id}`;
-const rowKeys = computed(() => groups.value.flatMap(g => [
-  ...(g.folder ? [folderKey(g.folder)] : []), ...g.sessions.map(s => s.id),
-]));
-const anchor = ref<string | null>(null);
-
-/** A search or filter opens every folder to show its matches, without changing the saved state. */
-const foldersForcedOpen = computed(() => !!query.value || !!historyFilter.value);
-
-function pickRow(id: string, kind: ReturnType<typeof clickKind>) {
-  const current = props.snap.sessions.find(s => s.selected)?.id ?? null;
-  const next = pickAfter({ picked: ui.picked, anchor: anchor.value }, rowKeys.value, id, kind, current);
-  ui.picked.clear();
-  for (const pickedId of next.picked) ui.picked.add(pickedId);
-  anchor.value = next.anchor;
-}
-
-function pickFolder(folder: ChatFolder, kind: ReturnType<typeof clickKind>) {
-  pickRow(folderKey(folder), kind);
-  if (kind === 'open' && !foldersForcedOpen.value) changeChatFolders(() => toggleChatFolder(project.value.root, folder.id, !folder.collapsed));
-}
-
-function pick(session: Session, kind: ReturnType<typeof clickKind>) {
-  pickRow(session.id, kind);
-  if (kind === 'open') {
-    dismissSidebarDrawer();
-    goToSession(session);
-  }
-}
-
-const pickedSessions = computed(() => sessions.value.filter(s => ui.picked.has(s.id)));
-const pickedFolders = computed(() => groups.value.flatMap(g => g.folder && ui.picked.has(folderKey(g.folder)) ? [g.folder] : []));
-
-// macOS reports a primary Ctrl-click as contextmenu; some webviews also emit click.
-const macControlClick = (event: MouseEvent) => mac && event.button === 0 && event.ctrlKey;
-function pickOnClick(event: MouseEvent, run: (kind: ReturnType<typeof clickKind>) => void) {
-  if (!macControlClick(event)) run(clickKind(event));
-}
-function rowContextMenu(event: MouseEvent, toggle: () => void, menu: () => void) {
-  if (!macControlClick(event) || (event.target as Element).closest('.row-btn, input')) return menu();
-  event.preventDefault();
-  event.stopPropagation();
-  toggle();
-}
-
-// Use pointer capture for in-app moves, leaving the native file-drop bridge alone.
-type DragItem = { kind: 'chat'; title: string; ids: string[]; canUnfile: boolean } | { kind: 'folder'; title: string; id: string };
-type DropTarget = { id: string; side: 'inside' | 'before' | 'after' } | { id?: never; side: 'unfile' };
-const dragGhost = ref<{ x: number; y: number; item: DragItem } | null>(null);
-const dropTarget = ref<DropTarget | null>(null);
-let sidebarDrag: { pointer: number; x: number; y: number; root: string; item: DragItem; origin: Element } | null = null;
-let suppressDragClick = false;
-
-function startDrag(event: PointerEvent, item: DragItem) {
-  if (!event.isPrimary || event.button !== 0 || event.pointerType === 'touch' ||
-      (event.target as Element).closest('.row-btn, input')) return;
-  sidebarDrag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, root: project.value.root, item, origin: event.target as Element };
-}
-
-function startChatDrag(event: PointerEvent, session: Session) {
-  if (renamingHere(session.id)) return;
-  const ids = ui.picked.has(session.id) ? pickedSessions.value.map(s => s.id) : [session.id];
-  const canUnfile = chatFolders(project.value.root).some(folder => folder.sessions.some(id => ids.includes(id)));
-  startDrag(event, { kind: 'chat', title: session.title || 'Untitled session', ids, canUnfile });
-}
-
-function targetAtPointer(event: PointerEvent, item: DragItem): DropTarget | null {
-  const hit = document.elementFromPoint(event.clientX, event.clientY);
-  if (!hit || !(event.currentTarget as HTMLElement).contains(hit)) return null;
-  const group = hit.closest<HTMLElement>('[data-chat-folder]');
-  const id = group?.dataset.chatFolder;
-  if (item.kind === 'chat') {
-    if (id) return { id, side: 'inside' };
-    if (item.canUnfile && hit.closest('[data-unfile-drop]') && !hit.closest('.search-all')) return { side: 'unfile' };
-    return null;
-  }
-  if (!group || !id || item.id === id) return null;
-  const box = group.getBoundingClientRect();
-  return { id, side: event.clientY < box.top + box.height / 2 ? 'before' : 'after' };
-}
-
-function trackDrag(event: PointerEvent) {
-  const drag = sidebarDrag;
-  if (!drag || drag.pointer !== event.pointerId) return;
-  if (drag.root !== project.value.root || !(event.buttons & 1)) return clearDrag();
-  if (!dragGhost.value) {
-    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-  }
-  dragGhost.value = { x: event.clientX, y: event.clientY, item: drag.item };
-  dropTarget.value = targetAtPointer(event, drag.item);
-}
-
-function clearDrag(event?: PointerEvent) {
-  if (event && sidebarDrag?.pointer !== event.pointerId) return;
-  sidebarDrag = null;
-  dragGhost.value = null;
-  dropTarget.value = null;
-}
-watch(() => project.value.root, () => clearDrag());
-
-function finishDrag(event: PointerEvent) {
-  const drag = sidebarDrag;
-  if (!drag || drag.pointer !== event.pointerId) return;
-  const moved = !!dragGhost.value;
-  clearDrag();
-  // Deliver the click here when the browser will not. Past the drag threshold, pointer capture
-  // sends it to the sidebar; it still counts if it lands on the row it began on. Without a drag,
-  // the list can move or redraw under a still pointer (another chat starts or finishes), so the
-  // release misses the pressed row and no click reaches it.
-  const hit = document.elementFromPoint(event.clientX, event.clientY);
-  const row = drag.origin.closest('.folder-toggle, .session');
-  const onRow = !!hit && !!row?.contains(hit);
-  suppressDragClick = moved;
-  if (row?.isConnected && (moved ? onRow : !onRow)) {
-    suppressDragClick = false;
-    row.dispatchEvent(new MouseEvent('click', {
-      bubbles: true, cancelable: true, detail: 1, button: 0, clientX: event.clientX, clientY: event.clientY,
-      shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey,
-    }));
-    suppressDragClick = true;
-    return;
-  }
-  const target = moved ? targetAtPointer(event, drag.item) : null;
-  if (!target || drag.root !== project.value.root) return;
-  const { item, root } = drag;
-  if (item.kind === 'folder') {
-    const { id, side } = target;
-    if (side === 'before' || side === 'after') changeChatFolders(() => reorderChatFolder(root, item.id, id, side));
-  } else {
-    const ids = item.ids.filter(id => sessions.value.some(s => s.id === id));
-    if (ids.length) changeChatFolders(() => fileChats(root, ids, target.id));
-  }
-}
-
-function stopDragClick(event: MouseEvent) {
-  if (!suppressDragClick || event.detail === 0) return;
-  suppressDragClick = false;
-  event.preventDefault();
-  event.stopPropagation();
-}
-
-function removeFolders(root: string, list: ChatFolder[]) {
-  const undo = removeChatFolders(root, list.map(folder => folder.id));
-  if (undo) showToast(list.length === 1 ? `Removed folder “${list[0].name}”` : `Removed ${list.length} folders`,
-    { action: { label: 'Undo', run: undo } });
-}
-
-async function remove(root: string, list: Session[], selectedFolders: ChatFolder[]) {
-  if (project.value.root !== root) return;
-  if (!list.length) removeFolders(root, selectedFolders);
-  else if (!await engine.deleteSessions(list, undefined,
-    () => selectedFolders.length ? removeChatFolders(root, selectedFolders.map(folder => folder.id)) : undefined)) return;
-  // Folders that could not be removed are still listed, and stay picked.
-  const kept = new Set(chatFolders(root).map(folder => folder.id));
-  if (project.value.root !== root) return;
-  for (const s of list) ui.picked.delete(s.id);
-  for (const folder of selectedFolders) if (!kept.has(folder.id)) ui.picked.delete(folderKey(folder));
-}
-
-function removePicked() {
-  void remove(project.value.root, pickedSessions.value, pickedFolders.value);
-}
-
-function selectionDeleteItem(root: string) {
-  const list = pickedSessions.value, selectedFolders = pickedFolders.value;
-  const label = selectedFolders.length
-    ? (list.length ? 'Delete selected (keep unselected chats)' : 'Remove selected folders (keep chats)')
-    : `Move ${list.length} chats to Recently Deleted`;
-  return { label, icon: 'trash', danger: true, hint: shortcutLabel('⌫', mac), run: () => remove(root, list, selectedFolders) };
-}
-
-function menuFor(event: MouseEvent, s: Session, anchor?: HTMLElement | null) {
-  if (ui.picked.size > 1 && ui.picked.has(s.id)) {
-    const root = project.value.root;
-    const list = pickedSessions.value;
-    const pinned = list.every(p => p.pinned);
-    openMenu(event, pickedFolders.value.length ? [selectionDeleteItem(root)] : [
-      {
-        label: pinned ? `Unpin ${list.length} sessions` : `Pin ${list.length} sessions`,
-        icon: pinned ? 'unpin' : 'pin',
-        run: () => list.forEach(p => engine.pinSession(p.id, !pinned)),
-      },
-      fileChatsItem(root, list),
-      { divider: true },
-      selectionDeleteItem(root),
-    ], anchor);
-    return;
-  }
-  // The session menu reads the whole conversation (export, compact…), which the sidebar is not handed.
-  openMenu(event, sessionItems(snapshot.value as OpenSnapshot, s, "sidebar"), anchor);
-}
-
 // Editing a session's name in its row.
 const { renameDraft, finishRename } = useSessionRename('sidebar', id => rows.value.find(s => s.id === id));
 const renameInput = ref<HTMLInputElement[]>([]);
-watch(
-  () => ui.renaming,
-  async (now) => {
-    if (now?.place !== "sidebar") return;
-    await nextTick();
-    const input = renameInput.value[0];
-    input?.focus();
-    input?.select();
-  },
-);
-function onRenameKey(event: KeyboardEvent, s: Session) {
-  if (event.key === "Enter" && !event.isComposing) {
-    event.preventDefault();
-    finishRename(s.id);
-  } else if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    ui.renaming = null;
-  }
+watch(() => ui.renaming, async edit => {
+  if (edit?.place !== 'sidebar') return;
+  await nextTick();
+  const input = renameInput.value[0];
+  input?.focus();
+  input?.select();
+});
+function submitRename(event: KeyboardEvent, id: string) {
+  if (event.isComposing) return;
+  event.preventDefault();
+  finishRename(id);
 }
 const renamingHere = (id: string) => ui.renaming?.id === id && ui.renaming.place === "sidebar";
 const queuedFollowUp = (s: Session) => s.activity !== 'queued' && hasQueuedFollowUp(props.snap.workspace.root, s.id);
-
-// Bulk actions apply only to rows still visible in the current list, never hidden matches.
-watch(rowKeys, keys => {
-  if (!ui.picked.size && !anchor.value) return;
-  const visible = new Set(keys);
-  for (const id of ui.picked) if (!visible.has(id)) ui.picked.delete(id);
-  if (anchor.value && !visible.has(anchor.value)) anchor.value = null;
-}, { immediate: true });
-
-function onKey(event: KeyboardEvent) {
-  const target = event.target as HTMLElement | null;
-  const typing = target?.closest("input, textarea, select, [contenteditable]");
-  if (typing || event.defaultPrevented || event.isComposing) return;
-  if (ui.picked.size && (event.key === "Delete" || event.key === "Backspace") && !event.metaKey && !event.ctrlKey && !event.altKey) {
-    event.preventDefault();
-    removePicked();
-  } else if (commandKey(event, mac) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "a") {
-    event.preventDefault();
-    for (const s of sessions.value) ui.picked.add(s.id);
-  }
-}
-
 const width = computed(sidebarWidth);
-const widthLimit = computed(sidebarWidthLimit);
-const resizeDrag = ref<{ id: number; x: number; width: number } | null>(null);
-
-function startResize(event: PointerEvent) {
-  if (event.button !== 0 || resizeDrag.value) return;
-  const handle = event.currentTarget as HTMLElement;
-  handle.focus();
-  handle.setPointerCapture(event.pointerId);
-  resizeDrag.value = { id: event.pointerId, x: event.clientX, width: width.value };
-}
-
-function moveResize(event: PointerEvent) {
-  const drag = resizeDrag.value;
-  if (drag?.id === event.pointerId) setSidebarWidth(drag.width + event.clientX - drag.x);
-}
-
-function endResize(event: PointerEvent) {
-  if (resizeDrag.value?.id === event.pointerId) resizeDrag.value = null;
-}
-
-function resizeByKey(event: KeyboardEvent) {
-  const step = event.shiftKey ? 64 : 16;
-  if (event.key === "ArrowLeft") setSidebarWidth(width.value - step);
-  else if (event.key === "ArrowRight") setSidebarWidth(width.value + step);
-  else if (event.key === "Home") setSidebarWidth(SIDEBAR_MIN);
-  else if (event.key === "End") setSidebarWidth(widthLimit.value);
-  else return;
-  event.preventDefault();
-}
 </script>
 
 <template>
@@ -637,88 +193,7 @@ function resizeByKey(event: KeyboardEvent) {
       </button>
     </div>
 
-    <div ref="projectMenu" class="project">
-      <Transition name="pop">
-        <div v-if="menuOpen" class="menu">
-          <div class="menu-head">
-            <span class="menu-path mono truncate" :title="snap.workspace.root">{{ snap.workspace.display }}</span>
-            <button class="head-btn" title="Project actions" aria-label="Project actions" @click.stop="projectMenuFor($event, snap.workspace, true, $event.currentTarget as HTMLElement)">
-              <Icon name="more" :size="13" />
-            </button>
-          </div>
-          <template v-if="recent.length">
-            <div class="menu-label">
-              <span>Recent</span>
-              <button class="clear" title="Remove every project from this list (folders stay on disk)" @click.stop="clearRecentProjects()">Clear</button>
-            </div>
-            <div v-for="w in recent" :key="w.root" class="menu-item" @contextmenu="projectMenuFor($event, w)">
-              <button class="menu-row" :title="`${w.root}\nRight-click for more`" @click="openFolder(w.root)">
-                <Icon name="folder" :size="14" />
-                <MiddleTruncate :text="w.name" />
-              </button>
-              <button class="forget" :aria-label="`Remove ${w.name} from recent projects`" :title="`Remove from this list (the folder stays on disk)`" @click.stop="forgetProject(w.root)">
-                <Icon name="cross" :size="12" />
-              </button>
-            </div>
-          </template>
-          <div class="menu-divider" />
-          <button class="menu-row" @click="openFolder(null)">
-            <Icon name="plus" :size="14" /> <span>Open folder…</span>
-          </button>
-          <button class="menu-row" @click="menuOpen = false; folders.choose(true)">
-            <Icon name="external" :size="14" /> <span>Open folder in new window…</span>
-          </button>
-          <p v-if="updates.appVersion" class="menu-version">Dial {{ updates.appVersion }}</p>
-        </div>
-      </Transition>
-      <!-- One line: the project and its engine state as a dot; the state's words show
-           only when something needs attention. -->
-      <div class="project-row">
-        <button ref="projectButton" class="project-btn" :aria-expanded="menuOpen" :title="`${snap.workspace.root} · ${status.text}${updates.appVersion ? ` · Dial ${updates.appVersion}` : ''} · switch project`" @click="toggleMenu">
-          <span class="state" :class="status.tone" :aria-label="status.text"><i /></span>
-          <span class="project-text">
-            <MiddleTruncate class="name" :text="snap.workspace.name" />
-            <span v-if="status.tone !== 'success' && status.tone !== 'violet'" class="truncate state" :class="status.tone">{{ status.text }}</span>
-          </span>
-          <Icon class="project-chevron" name="chevronDown" :size="13" />
-        </button>
-        <button v-if="updates.app || engineUpdateAvailable()" class="update-btn" title="Update available" aria-label="Update available" @click="toggleSettings('updates')">
-          <Icon name="download" :size="16" />
-        </button>
-      </div>
-      <!-- With the conversation showing, its banner carries the engine error and its buttons;
-           here they are only offered while settings cover that banner. -->
-      <template v-if="ui.settingsOpen">
-        <span v-if="snap.connection.state === 'failed' && updates.engineProgress" role="status">{{ updates.engineProgress }}</span>
-        <button
-          v-if="snap.connection.state === 'failed' && needsEngineInstall(snap.connection.problem)"
-          class="btn btn-primary retry"
-          :disabled="!!updates.engineBusy || updates.appPhase !== 'idle'"
-          @click="installEngine()"
-        >
-          <Icon name="download" :size="13" /> {{ updates.engineBusy ? "Installing…" : "Install Dial engine" }}
-        </button>
-        <button
-          v-else-if="snap.connection.state === 'failed' && snap.connection.problem === 'incompatible'"
-          class="btn btn-primary retry"
-          :disabled="!!updates.engineBusy || updates.appPhase !== 'idle'"
-          @click="updateEngine()"
-        >
-          <Icon name="download" :size="13" /> {{ updates.engineBusy ? "Updating…" : "Update Dial engine" }}
-        </button>
-        <button v-if="snap.connection.state === 'failed' && snap.connection.problem === 'other'" class="btn btn-secondary retry" @click="copyText(snap.connection.state === 'failed' ? snap.connection.error : '', 'Error copied')">
-          <Icon name="copy" :size="13" /> Copy error
-        </button>
-        <button v-if="status.retry" class="btn btn-secondary retry" @click="engine.reconnect()">
-          <Icon name="refresh" :size="13" /> Reconnect
-        </button>
-      </template>
-      <button
-        v-if="snap.connection.state === 'live' && !(snap.model?.modelId || snap.connection.model)"
-        class="btn btn-secondary retry"
-        @click="ui.settingsTab = 'providers'; ui.settingsOpen = true"
-      >Set up a provider</button>
-    </div>
+    <SidebarProject ref="projectMenu" :snap="snap" @updates="toggleSettings('updates')" />
     <button type="button" class="new-chat" :disabled="!live" :title="`New chat (${mod}N)`" aria-label="New chat" @click="newSession">
       <Icon name="plus" :size="16" /><span>New chat</span><kbd aria-hidden="true">{{ mod }}N</kbd>
     </button>
@@ -730,12 +205,12 @@ function resizeByKey(event: KeyboardEvent) {
       :start-fresh="() => void startFreshCollab(snap.workspace.root)">
       <template #trigger="{ title, manage, switchChats, expanded, unavailable }">
         <button type="button" class="session collab-session" :class="{ selected: collabSelected, busy: !!collabActivity.label, waiting: collabActivity.waiting }"
-          :aria-current="collabSelected ? 'true' : undefined" :aria-label="collabLabel" :disabled="!live"
-          :title="`${title} · right-click to manage`"
+          :aria-current="collabSelected ? 'true' : undefined" :disabled="!live"
+          :aria-label="[title, collabActivity.label].filter(Boolean).join(', ')" :title="`${title} · right-click to manage`"
           @click="openCollabRow" @contextmenu.prevent.stop="manage($event)">
           <Icon name="chat" :size="17" class="chat-ico" />
           <span class="name">
-            <span class="chat-title">{{ title }}</span>
+            <span class="chat-title truncate">{{ title }}</span>
             <span v-if="collabActivity.label" class="doing" aria-hidden="true">
               <span v-for="count in collabActivity.counts" :key="count">{{ count }}</span>
             </span>
@@ -756,47 +231,13 @@ function resizeByKey(event: KeyboardEvent) {
       :disabled="!live" title="Routines: things Dial does on a schedule" aria-haspopup="dialog" :aria-expanded="routinesOpen"
       @click="routinesOpen = true">
       <Icon name="clock" :size="17" class="chat-ico" />
-      <span class="name"><span class="chat-title">Routines</span></span>
+      <span class="name"><span class="chat-title truncate">Routines</span></span>
       <span v-if="activeRoutines" class="routine-count on"
         :aria-label="`${activeRoutines} active ${activeRoutines === 1 ? 'routine' : 'routines'}`">{{ activeRoutines }}</span>
     </button>
 
-    <!-- Chats heads its list like Identities and Types: its actions sit on the heading. -->
-    <div class="chats-head" data-unfile-drop>
-      <span class="rail-head">Chats</span>
-      <div class="chats-head-actions">
-        <button class="head-act" :class="{ on: showSearch }" :title="`Search chats (⇧${mod}F)`" aria-label="Search chats" :aria-expanded="showSearch"
-          @mousedown.prevent @click="toggleSearch">
-          <Icon name="search" :size="14" />
-        </button>
-        <button class="head-act" title="New chat folder" aria-label="New chat folder" @click="newChatFolder">
-          <Icon name="folder" :size="14" />
-        </button>
-      </div>
-      <span v-if="dragGhost?.item.kind === 'chat' && dragGhost.item.canUnfile" class="unfile-drop"
-        :class="{ 'over': dropTarget?.side === 'unfile' }">Drop to remove from folder</span>
-    </div>
-    <div v-if="!showSearch && (viewingActivity || activityHelps)" class="chat-activity" role="group" aria-label="Chat activity">
-      <button class="head-act" :aria-pressed="historyFilter === 'Active'" :title="historyFilter === 'Active' ? 'Show all chats' : 'Show only active chats'" @click="toggleActivity('Active')">
-        Active · {{ page.active }}<Icon v-if="historyFilter === 'Active'" name="cross" :size="11" />
-      </button>
-      <button v-if="page.waiting || historyFilter === 'Needs you'" class="head-act" :aria-pressed="historyFilter === 'Needs you'" :title="historyFilter === 'Needs you' ? 'Show all chats' : 'Show only chats that need you'" @click="toggleActivity('Needs you')">
-        <i class="activity waiting" aria-hidden="true" />Needs you · {{ page.waiting }}<Icon v-if="historyFilter === 'Needs you'" name="cross" :size="11" />
-      </button>
-    </div>
-    <form v-if="showSearch" class="item search" @submit.prevent="findMessages">
-      <Icon name="search" :size="16" />
-      <input ref="searchInput" v-model="ui.sessionFilter" placeholder="Search chats and messages" aria-label="Search chats" spellcheck="false" @keydown="onSearchKey" @focus="searchIdle = false" @blur="closeIdleSearch" />
-      <button v-if="ui.sessionFilter" type="button" class="icon-btn" aria-label="Clear search"
-        @click="ui.sessionFilter = ''; searchInput?.focus()"><Icon name="cross" :size="12" /></button>
-    </form>
-    <div v-if="showSearch" class="history-tools" @focusin="searchIdle = false" @focusout="closeIdleSearch">
-      <select v-model="historyFilter" aria-label="Filter chat titles">
-        <option value="">{{ query ? 'All titles' : 'All chats' }}</option>
-        <option v-for="name in ['Pinned', 'Inbox', 'Active', 'Needs you', 'Today', 'Yesterday', 'This week', 'Older']" :key="name">{{ name }}</option>
-      </select>
-      <button v-if="query" class="btn btn-secondary" @click="ui.filePaletteQuery = query; ui.filePalette = true; ui.paletteOpen = true">Find files</button>
-    </div>
+    <SidebarSearch ref="search" :mod="mod" :query="query" :page="page" :activity-helps="activityHelps" :unfile="unfile"
+      @find-messages="findMessages" @new-chat-folder="newChatFolder" />
     <nav class="list" aria-label="Chats" data-unfile-drop @keydown="onKey">
       <div v-if="query" class="label"><span>Chat titles</span>
         <button v-if="live" type="button" class="message-jump" @click="findMessages">Messages ↓</button>
@@ -808,7 +249,7 @@ function resizeByKey(event: KeyboardEvent) {
       <p v-else-if="!groups.length" class="empty">
         {{ query && live ? 'No matching titles.' : snap.sessions.length ? 'No chats match.' : 'Your chats appear here.' }}
       </p>
-      <div v-for="group in groups" :key="group.folder ? `folder:${group.folder.id}` : group.name"
+      <div v-for="group in groups" :key="group.folder ? folderKey(group.folder) : group.name"
         class="session-group" :data-chat-folder="group.folder?.id" :data-quiet="quietGroups.has(group.name) && !group.folder || undefined"
         :class="group.folder && dropTarget?.id === group.folder.id && {
           'drop-folder': dropTarget.side === 'inside',
@@ -845,7 +286,7 @@ function resizeByKey(event: KeyboardEvent) {
           :key="s.id"
           class="session"
           :class="{
-            selected: s.selected && !ui.settingsOpen && !ui.typeOpen,
+            selected: s.selected && showingChat,
             filed: !!group.folder,
             opening: openingId === s.id,
             picked: ui.picked.has(s.id),
@@ -856,12 +297,12 @@ function resizeByKey(event: KeyboardEvent) {
           role="button"
           tabindex="0"
           :aria-pressed="ui.picked.has(s.id)"
-          :aria-current="s.selected && !ui.settingsOpen && !ui.typeOpen ? 'true' : undefined"
+          :aria-current="s.selected && showingChat ? 'true' : undefined"
           :aria-busy="openingId === s.id || undefined"
           :aria-label="renamingHere(s.id) ? undefined : [s.title || chatName('', s.empty), sessionStatus(s, snap), draft(s) && 'Draft', queuedFollowUp(s) && 'Queued'].filter(Boolean).join(', ')"
           @pointerenter="!renamingHere(s.id) && preview?.over($event, s, sessionStatus(s, snap))"
           @pointerleave="preview?.hide()"
-          @pointerdown="preview?.hide(); startChatDrag($event, s)"
+          @pointerdown="preview?.hide(); !renamingHere(s.id) && startChatDrag($event, s)"
           @click="renamingHere(s.id) || pickOnClick($event, kind => pick(s, kind))"
           @dblclick="!renamingHere(s.id) && clickKind($event) === 'open' && startRename(s.id, 'sidebar')"
           @contextmenu="rowContextMenu($event, () => !renamingHere(s.id) && pick(s, 'toggle'), () => menuFor($event, s))"
@@ -876,12 +317,13 @@ function resizeByKey(event: KeyboardEvent) {
             v-model="renameDraft"
             spellcheck="false"
             aria-label="Chat name"
-            @keydown="onRenameKey($event, s)"
+            @keydown.enter="submitRename($event, s.id)"
+            @keydown.esc.prevent.stop="ui.renaming = null"
             @blur="finishRename(s.id)"
           />
           <template v-else>
             <span class="name">
-              <span class="chat-title">{{ !query && s.empty && draft(s) && (!s.title || s.title === 'Untitled session') ? 'Unsent draft' : (query && s.title) || chatName(s.title, s.empty) }}</span>
+              <span class="chat-title truncate">{{ !query && s.empty && draft(s) && (!s.title || s.title === 'Untitled session') ? 'Unsent draft' : (query && s.title) || chatName(s.title, s.empty) }}</span>
               <span class="doing">
                 <span v-if="sessionNote(s, snap)" class="truncate">{{ sessionNote(s, snap) }}</span>
                 <span v-if="draft(s)">Draft</span>
@@ -961,14 +403,7 @@ function resizeByKey(event: KeyboardEvent) {
         <Icon name="gear" :size="16" />
       </button>
     </div>
-    <div class="sidebar-resize" :class="{ active: resizeDrag }"
-      role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize sidebar"
-      :aria-valuemin="SIDEBAR_MIN" :aria-valuemax="widthLimit" :aria-valuenow="width"
-      title="Drag or use the arrow keys to resize"
-      @pointerdown.stop.prevent="startResize" @pointermove.stop="moveResize"
-      @pointerup.stop="endResize" @pointercancel.stop="endResize" @lostpointercapture.stop="endResize"
-      @keydown="resizeByKey"
-    />
+    <SidebarResize />
     <!-- Inside the root element, so the sidebar has one root and takes `inert` and its transition. -->
     <Teleport to="body">
       <div v-if="dragGhost" class="drag-ghost" aria-hidden="true"
@@ -993,26 +428,6 @@ function resizeByKey(event: KeyboardEvent) {
   color: var(--text);
   border-right: 1px solid var(--border);
 }
-.sidebar-resize {
-  position: absolute;
-  inset: 0 0 0 auto;
-  width: 8px;
-  z-index: 2;
-  cursor: col-resize;
-  touch-action: none;
-}
-.sidebar-resize::after {
-  content: "";
-  position: absolute;
-  inset: 0 0 0 auto;
-  width: 2px;
-  background: transparent;
-  transition: background-color var(--dur-fast) var(--ease);
-}
-.sidebar-resize:hover::after { background: var(--border-strong); }
-.sidebar-resize.active::after { background: var(--accent); }
-.sidebar-resize:focus-visible { outline-offset: -2px; }
-:global(.shell:has(.sidebar-resize.active) > .inspector) { transition: none; }
 .brand {
   display: flex;
   align-items: center;
@@ -1034,24 +449,15 @@ function resizeByKey(event: KeyboardEvent) {
   border-radius: var(--radius-sm);
   color: var(--text-faint);
   opacity: 0.55;
-  transition:
-    opacity var(--dur-fast) var(--ease),
-    background var(--dur-fast) var(--ease);
+  transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
-.sidebar:hover .collapse,
-.collapse:focus-visible {
-  opacity: 1;
-}
-.collapse:hover {
+.sidebar:hover .collapse, .collapse:focus-visible { opacity: 1; }
+.collapse:hover, .settings-btn:hover, .project :deep(.update-btn:hover), .row-btn:hover,
+.pick-action:hover, .search-all:hover, .foot-btn:hover, .foot-btn[aria-expanded="true"] {
   background: var(--hover);
   color: var(--text);
 }
-.project-row { display: flex; align-items: stretch; gap: var(--space-xs-sm); container-type: inline-size; }
-.project-row .project-btn { flex: 1; min-width: 0; }
-@container (max-width: 210px) {
-  .project-btn { gap: 7px; padding-inline: var(--space-sm-md); }
-}
-.settings-btn, .update-btn {
+.settings-btn, .project :deep(.update-btn) {
   flex: none;
   display: grid;
   place-items: center;
@@ -1064,65 +470,8 @@ function resizeByKey(event: KeyboardEvent) {
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .settings-btn { margin-inline-start: auto; }
-.update-btn { color: var(--accent); }
-.settings-btn:hover, .update-btn:hover { background: var(--hover); color: var(--text); }
-.settings-btn.on {
-  background: var(--active);
-  color: var(--text);
-}
-.item {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm-md);
-  height: 34px;
-  padding: 0 var(--space-sm-md);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-ui);
-  color: var(--text-muted);
-  text-align: left;
-  transition:
-    background var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease);
-}
-.item:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
-}
-.item:disabled {
-  opacity: var(--disabled);
-}
-.search {
-  flex: none;
-  margin: 0 0 var(--space-sm);
-  padding-right: 5px;
-  background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--border);
-  cursor: text;
-}
-.item.search:hover {
-  background: var(--hover);
-}
-.search:focus-within {
-  box-shadow: inset 0 0 0 1px var(--focus-border);
-  color: var(--text);
-}
-.search input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  outline: none;
-  background: none;
-  color: var(--text);
-  font: inherit;
-}
-.search input::placeholder {
-  color: var(--text-muted);
-}
-.search:focus-within input::placeholder {
-  color: var(--text-faint);
-}
-.history-tools { display: flex; gap: 6px; margin-bottom: var(--space-sm); }
-.history-tools select { flex: 1; }
+.project :deep(.update-btn) { color: var(--accent); }
+.settings-btn.on { background: var(--active); color: var(--text); }
 .message-jump { color: var(--accent); min-height: 24px; }
 .message-jump:hover { text-decoration: underline; }
 /* Date groups and folders inside Chats: quieter than the section names. */
@@ -1131,24 +480,7 @@ function resizeByKey(event: KeyboardEvent) {
   font: var(--text-xs) / 1.4 var(--font-label);
   color: var(--text-faint);
 }
-.chats-head {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  flex: none;
-  min-height: 24px;
-  row-gap: var(--space-xs);
-  container: chats-head / inline-size;
-  border-top: 1px solid var(--border-strong);
-  padding: var(--space-sm) var(--space-xs) 0 var(--space-sm-md);
-  margin: var(--space-sm) 0 var(--space-xs-sm);
-}
-.collab-row ~ .chats-head {
-  margin-top: var(--space-md);
-}
 .sidebar-content :deep(.rail-head) { color: var(--text-faint); }
-.sidebar-content .chats-head .rail-head { color: var(--text); font-weight: 650; }
 .list .label:not(.folder-header) {
   display: flex;
   align-items: center;
@@ -1164,53 +496,6 @@ function resizeByKey(event: KeyboardEvent) {
   height: 1px;
   background: var(--border);
 }
-.chats-head:has(.unfile-drop) > :is(.rail-head, .chats-head-actions) { visibility: hidden; }
-.unfile-drop {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  display: grid;
-  place-items: center;
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  pointer-events: none;
-}
-.unfile-drop.over { border-color: var(--accent); background: var(--hover); color: var(--text); }
-.chats-head-actions {
-  display: flex;
-  align-items: center;
-  flex: none;
-  gap: var(--space-xs);
-  margin-inline-start: auto;
-}
-/* Secondary actions share the sizing of the other sidebar heading buttons. */
-.head-act {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  color: var(--text-faint);
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-.head-act:hover:not(:disabled), .head-act.on { background: var(--hover); color: var(--text); }
-.head-act:disabled { opacity: var(--disabled); }
-.chat-activity { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin: 0 var(--space-xs) var(--space-xs-sm); }
-.chat-activity .head-act {
-  display: inline-flex;
-  gap: var(--space-xs);
-  width: auto;
-  padding: 0 var(--space-sm);
-  border-radius: 999px;
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--border);
-  font-size: var(--text-xs);
-  color: var(--text-muted);
-}
-.chat-activity .head-act[aria-pressed="true"] { background: var(--text); color: var(--bg); box-shadow: none; font-weight: 550; }
 .new-chat {
   display: flex;
   align-items: center;
@@ -1233,10 +518,7 @@ function resizeByKey(event: KeyboardEvent) {
 .new-chat:disabled { opacity: var(--disabled); }
 .rail-foot { display: flex; flex: none; align-items: center; gap: var(--space-xxs); padding-top: var(--space-sm); }
 .foot-btn { display: inline-flex; align-items: center; gap: var(--space-xs-sm); height: 30px; padding: 0 var(--space-sm); border-radius: var(--radius-sm); font-size: var(--text-sm); color: var(--text-muted); transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
-.foot-btn:hover, .foot-btn[aria-expanded="true"] { background: var(--hover); color: var(--text); }
-.list .label {
-  padding-top: var(--space-xs);
-}
+.list .label { padding-top: var(--space-xs); }
 .session-group {
   position: relative;
   display: flex;
@@ -1251,9 +533,7 @@ function resizeByKey(event: KeyboardEvent) {
 /* Folders and the return to unfiled chats have no section caption. */
 .session-group + .session-group:is([data-chat-folder], [data-quiet])::before { content: ''; height: 1px; margin: 0 var(--space-sm-md) 3px; background: var(--border); }
 .folder-header { display: flex; align-items: center; gap: var(--space-xs); padding: 0 var(--space-xs); user-select: none; }
-.drop-folder::after,
-.drop-before::after,
-.drop-after::after {
+.drop-folder::after, .drop-before::after, .drop-after::after {
   content: "";
   position: absolute;
   inset: var(--group-gap, 0px) 0 0;
@@ -1373,9 +653,7 @@ function resizeByKey(event: KeyboardEvent) {
   font-size: var(--text-ui);
   color: var(--text-muted);
   cursor: default;
-  transition:
-    background var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .session:not(.editing) { user-select: none; }
 .list .session:not(.editing) { gap: var(--space-xs-sm); padding-right: var(--space-xs); }
@@ -1384,22 +662,19 @@ function resizeByKey(event: KeyboardEvent) {
    gets a second line. */
 .list .session > .activity { margin-inline: var(--space-xs) var(--space-xs-sm); }
 .chat-ico { flex: none; color: var(--text-faint); }
-.session .name { font-size: inherit; gap: 3px; color: inherit; }
+.session .name { gap: 3px; }
 .session:hover .chat-ico { color: var(--text-muted); }
 .session.selected .chat-ico { color: var(--text); }
-.session .name {
+.name {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-width: 0;
+  font-weight: 500;
+  color: inherit;
 }
 /* One line each; the row's tooltip has the whole name. */
-.chat-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  line-height: 1.35;
-}
+.chat-title { line-height: 1.35; }
 .session .doing {
   display: flex;
   align-items: center;
@@ -1408,21 +683,14 @@ function resizeByKey(event: KeyboardEvent) {
   color: var(--text-faint);
 }
 .session .doing:empty { display: none; }
-.session.waiting .doing {
-  color: var(--warning);
-}
+.session.waiting .doing { color: var(--warning); }
 .session:where(:not(:disabled)):hover,
 .session:focus-within {
   background: var(--hover);
   color: var(--text);
 }
-.session:focus-visible {
-  outline-offset: -2px;
-}
-.session.selected {
-  background: var(--active);
-  color: var(--text-strong);
-}
+.session:focus-visible { outline-offset: -2px; }
+.session.selected { background: var(--active); color: var(--text-strong); }
 .session.selected:not(.picked, :disabled):is(:hover, :focus-within) {
   background: color-mix(in srgb, var(--active) 90%, var(--text) 6%);
 }
@@ -1436,9 +704,6 @@ function resizeByKey(event: KeyboardEvent) {
   width: 3px;
   border-radius: 2px;
   background: var(--text-muted);
-}
-@keyframes select-row {
-  from { opacity: 0; transform: scaleY(0.3); }
 }
 /* Keep the visible session selected while showing which one is still opening. */
 .session.opening {
@@ -1465,9 +730,7 @@ function resizeByKey(event: KeyboardEvent) {
   font-size: var(--text-xs);
   color: var(--text-muted);
 }
-.picking span {
-  flex: 1;
-}
+.picking span { flex: 1; }
 .pick-action {
   display: flex;
   align-items: center;
@@ -1478,13 +741,7 @@ function resizeByKey(event: KeyboardEvent) {
   font-size: var(--text-xs);
   color: var(--text-muted);
 }
-.pick-action:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.pick-action.danger {
-  color: var(--danger);
-}
+.pick-action.danger { color: var(--danger); }
 .pick-action.danger:hover {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
@@ -1522,7 +779,6 @@ function resizeByKey(event: KeyboardEvent) {
   font-size: var(--text-ui); color: var(--text-muted); text-align: left; user-select: none; cursor: default;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.routines-row .name { display: flex; flex: 1; flex-direction: column; min-width: 0; color: inherit; }
 .routines-row:hover:not(:disabled), .routines-row:focus-visible { background: var(--hover); color: var(--text); border-color: var(--border-strong); }
 .routines-row:hover:not(:disabled) .chat-ico { color: var(--text-muted); }
 .routines-row:focus-visible { outline-offset: -2px; }
@@ -1564,7 +820,7 @@ function resizeByKey(event: KeyboardEvent) {
 @keyframes hint-in {
   from { opacity: 0; transform: scale(0.9); }
 }
-.activity {
+.activity, .sidebar-content :deep(.chat-activity .activity) {
   flex: none;
   width: 7px;
   height: 7px;
@@ -1574,7 +830,7 @@ function resizeByKey(event: KeyboardEvent) {
   background: var(--success);
   animation: pulse 1.2s ease-in-out infinite;
 }
-.activity.waiting {
+.activity.waiting, .sidebar-content :deep(.chat-activity .activity.waiting) {
   background: var(--warning);
 }
 .row-btn {
@@ -1589,10 +845,7 @@ function resizeByKey(event: KeyboardEvent) {
   pointer-events: none;
   transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.session:is(:hover, :focus-within) .row-btn {
-  opacity: 1;
-  pointer-events: auto;
-}
+.session:is(:hover, :focus-within) .row-btn { opacity: 1; pointer-events: auto; }
 /* Out of the flow until shown, so titles get the whole row; still in tab order. */
 @media (hover: hover) {
   .session:not(:hover, :focus-within) .row-btn { position: absolute; inset-inline-end: var(--space-xs); }
@@ -1600,223 +853,15 @@ function resizeByKey(event: KeyboardEvent) {
 @media (hover: none) {
   .session .row-btn { opacity: 1; pointer-events: auto; }
 }
-.row-btn:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.project {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  flex: none;
-  gap: var(--space-xs-sm);
-}
-.project-btn {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: var(--space-sm-md);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  text-align: left;
-  color: var(--text-muted);
-  transition: background var(--dur-fast) var(--ease);
-}
-.project-btn:is(:hover, [aria-expanded="true"]) {
-  background: var(--hover);
-}
-.project-chevron {
-  flex: none;
-  transition: transform var(--dur-base) var(--ease);
-}
-.project-btn[aria-expanded="true"] .project-chevron {
-  transform: rotate(180deg);
-}
-.project-btn .name { font-size: var(--text-lg); font-weight: 650; color: var(--text-strong); }
-.menu-version {
-  padding: var(--space-xs) var(--space-sm);
-  color: var(--text-faint);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-}
-.project-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  line-height: 1.3;
-}
-/* The engine's state can be a short sentence ("Engine could not start"): wrap it, don't cut it. */
-.project-text .state {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  white-space: normal;
-}
-.name {
-  font-size: var(--text-ui);
-  font-weight: 500;
-  color: var(--text);
-}
-.state {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs-sm);
-  font-size: var(--text-xs);
-  --tone: var(--text-faint);
-}
-.state i {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--tone);
-}
-.state.success {
-  --tone: var(--success);
-}
-.state.warning {
-  --tone: var(--warning);
-}
-.state.warning i {
-  animation: pulse 1.4s ease-in-out infinite;
-}
-.state.danger {
-  --tone: var(--danger);
-  color: var(--danger);
-}
-.state.violet {
-  --tone: var(--violet);
-}
-.retry {
-  width: 100%;
-}
-.fail-text {
-  margin: 0;
-  padding: 0 var(--space-xs);
-  max-height: 6.5em;
-  overflow-y: auto;
-  font-size: var(--text-xs);
-  color: var(--danger);
-  overflow-wrap: anywhere;
-  user-select: text;
-  -webkit-user-select: text;
-}
-.menu {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: calc(100% + var(--pop-gap));
-  z-index: var(--z-popover);
-  padding: var(--space-xs-sm);
-  border-radius: var(--radius-md);
-  background: var(--raised);
-  box-shadow: var(--shadow-pop);
-}
-.menu-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  padding: 2px 3px 6px 8px;
-}
-.menu-path {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--text-xs);
-  color: var(--text-faint);
-}
-.head-btn {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-sm);
-  color: var(--text-faint);
-}
-.head-btn:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.menu-label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--space-xs-sm) var(--space-sm) var(--space-xs);
-  font-size: var(--text-xs);
-  color: var(--text-faint);
-}
-.menu-label .clear {
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  font-size: var(--text-xs);
-  color: var(--text-faint);
-}
-.menu-label .clear:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.menu-divider {
-  height: 1px;
-  margin: var(--space-xs) var(--space-xs-sm);
-  background: var(--border);
-}
-.menu-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  width: 100%;
-  height: 32px;
-  padding: 0 var(--space-sm);
-  border-radius: var(--radius-sm);
-  text-align: left;
-  font-size: var(--text-base);
-  color: var(--text-muted);
-}
-.menu-row:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.menu-item {
-  position: relative;
-}
-.menu-item .menu-row {
-  padding-right: var(--space-xxl);
-}
-.forget {
-  position: absolute;
-  top: 50%;
-  right: 5px;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-sm);
-  color: var(--text-faint);
-  opacity: 0;
-  transform: translateY(-50%);
-  transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-.menu-item:hover .forget,
-.forget:focus-visible {
-  opacity: 1;
-}
-.forget:hover {
-  background: color-mix(in srgb, var(--danger) 14%, transparent);
-  color: var(--danger);
-}
-.pop-enter-active,
-.pop-leave-active {
+.pop-enter-active, .project :deep(.menu.pop-enter-active),
+.pop-leave-active, .project :deep(.menu.pop-leave-active) {
   transition:
     opacity var(--dur-base) var(--ease),
     transform var(--dur-base) var(--ease);
 }
-.pop-leave-active { pointer-events: none; transition-duration: var(--dur-fast); }
-.menu { transform-origin: top left; }
-.pop-enter-from,
-.pop-leave-to {
+.pop-leave-active, .project :deep(.menu.pop-leave-active) { pointer-events: none; transition-duration: var(--dur-fast); }
+.pop-enter-from, .project :deep(.menu.pop-enter-from),
+.pop-leave-to, .project :deep(.menu.pop-leave-to) {
   opacity: 0;
   transform: translateY(4px) scale(0.985);
 }
@@ -1835,5 +880,4 @@ function resizeByKey(event: KeyboardEvent) {
   font-size: var(--text-sm);
   text-align: left;
 }
-.search-all:hover { background: var(--hover); color: var(--text); }
 </style>

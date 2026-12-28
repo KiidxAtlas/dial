@@ -1,0 +1,59 @@
+/* Keep the Identities and Types headings and add buttons aligned. */
+.head {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 var(--space-xs) 0 var(--space-sm-md);
+}
+.add, .edit-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+}
+.add:hover, .edit-btn:hover { background: var(--hover); color: var(--text); }
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow-y: auto;
+}
+.row-wrap, .row { display: flex; align-items: center; }
+.row {
+  color: var(--text-muted);
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.row:hover { color: var(--text); }
+.glyph {
+  flex: none;
+  width: 16px;
+  text-align: center;
+  font-size: var(--text-lg);
+  line-height: 1;
+}
+.name { flex: 1; }
+.count { color: var(--text-faint); }
+.about {
+  margin: 0;
+  padding: var(--space-xs) var(--space-sm-md) var(--space-sm);
+  color: var(--text-faint);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+.hint { color: var(--text-faint); }
+.naming { background: var(--hover); }
+.naming:focus-within { box-shadow: inset 0 0 0 1px var(--focus-border); }
+.name-field {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}

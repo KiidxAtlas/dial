@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // How much Dial may do without asking, like a terminal agent's permission modes.
-import { computed, ref, watch } from "vue";
+import { computed } from "vue";
+import { useComposerPopover } from "./useComposerPopover";
 import type { ApprovalMode, OpenSnapshot } from "../types";
 import { engine } from "../bridge";
 import { APPROVAL_MODES as MODES, approvalMode } from "../approvalModes";
@@ -9,44 +10,19 @@ import Icon from "./Icon.vue";
 const props = defineProps<{ snap: OpenSnapshot }>();
 const emit = defineEmits<{ modes: [] }>();
 
-const root = ref<HTMLElement | null>(null);
-const trigger = ref<HTMLButtonElement | null>(null);
-const open = ref(false);
 const current = computed(() => approvalMode(props.snap.approval));
 const usable = computed(() => props.snap.connection.state === "live" || props.snap.connection.state === "preview");
+const { trigger, open, close, escape } = useComposerPopover(props, usable);
 defineExpose({ show: () => {
   if (!usable.value || !current.value) return;
   open.value = true;
   trigger.value?.focus();
 } });
 
-function close() {
-  open.value = false;
-  trigger.value?.focus();
-}
-
-function escape(event: KeyboardEvent) {
-  if (!open.value) return;
-  event.stopPropagation();
-  close();
-}
-
 function pick(mode: ApprovalMode) {
   void engine.setApproval(props.snap, mode);
   close();
 }
-
-watch(open, (shown, _, cleanup) => {
-  if (!shown) return;
-  const outside = (event: Event) => { if (!root.value?.contains(event.target as Node)) open.value = false; };
-  document.addEventListener('pointerdown', outside);
-  document.addEventListener('focusin', outside);
-  cleanup(() => {
-    document.removeEventListener('pointerdown', outside);
-    document.removeEventListener('focusin', outside);
-  });
-});
-watch([usable, () => props.snap.workspace.root, () => props.snap.engineId, () => props.snap.sessionId], () => { open.value = false; });
 </script>
 
 <template>

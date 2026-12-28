@@ -44,7 +44,7 @@ const SKIP = '.markdown, .md, pre, code, .code, svg, img, video, canvas, iframe,
 const ACCEPTED = new Map([
   ['font-size|components/identities/SidebarIdentities.vue|span.glyph', 'identity emoji glyph, sized as an icon'],
   ['radius|components/timeline/AssistantRow.vue|span', 'answer mark: a 9px square rotated into a diamond'],
-  ['radius|components/Inspector.vue|input', '15px custom checkbox; 4px keeps its corner in proportion'],
+  ['radius|components/InspectorChanges.vue|input', '15px custom checkbox; 4px keeps its corner in proportion'],
 ]);
 function collect([scale, skip]) {
   const ownerOf = el => {

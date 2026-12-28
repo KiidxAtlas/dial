@@ -99,6 +99,15 @@ export interface IdentitySummary {
   project?: string;
 }
 
+export function identityResources(item: IdentitySummary): string {
+  const parts: string[] = [];
+  if (item.hasAgentsMd) parts.push("AGENTS.md");
+  if (item.fileCount) parts.push(`${item.fileCount} ${item.fileCount === 1 ? "file" : "files"}`);
+  if (item.linkCount) parts.push(`${item.linkCount} ${item.linkCount === 1 ? "link" : "links"}`);
+  if (item.docCount) parts.push(`${item.docCount} ${item.docCount === 1 ? "doc" : "docs"}`);
+  return parts.join(" · ");
+}
+
 export interface IdentityFull {
   def: IdentityDef;
   agentsMd: string;

@@ -416,21 +416,6 @@ watch(
   .cmd-head { flex-wrap: wrap; row-gap: 0; }
   .command-status { flex-basis: 100%; }
 }
-.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-xxs);
-  margin-top: var(--space-xl);
-  text-align: center;
-}
-.empty strong {
-  font-weight: 500;
-  color: var(--text-muted);
-}
-.empty span {
-  font-size: var(--text-sm);
-  color: var(--text-faint);
-}
 .ask-failed { flex: none; min-height: 24px; padding: 2px var(--space-sm); font-size: var(--text-xs); }
 </style>
+<style scoped src="./paneEmpty.css"></style>

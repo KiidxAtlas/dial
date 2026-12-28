@@ -205,9 +205,8 @@ test(`${browserName}: Pending — the sidebar shows which chats need you, filter
   assert.equal(waiting.length, 1);
   await needs.click();
   assert.equal(await needs.getAttribute('aria-pressed'), 'true');
-  const rows = () => sidebar.getByRole('navigation', { name: 'Chats' }).locator('.title, .truncate').allInnerTexts();
-  const shown = (await rows()).map(s => s.trim()).filter(Boolean);
-  assert.equal(shown.length, 1, `only the waiting chat is listed: ${shown} (waiting: ${waiting})`);
+  const chats = sidebar.getByRole('navigation', { name: 'Chats' }).locator('.session .chat-title');
+  assert.deepEqual(await chats.allInnerTexts(), waiting, 'only the waiting chat is listed');
   // The decision is made elsewhere: the filter stays on and says nothing needs you, with a way back.
   await page.evaluate(() => window.__preview.patch({ approvals: [],
     sessions: window.__preview.snap.sessions.map(s => ({ ...s, waiting: false })) }));

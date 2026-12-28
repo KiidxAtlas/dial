@@ -735,26 +735,5 @@ section[aria-current] .hunk { box-shadow: inset 2px 0 var(--accent); color: var(
 .file-context strong { font-weight: 600; }
 .file-preview { min-height: 0; }
 .file-preview .note { padding: var(--space-xs) var(--space-sm); }
-.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-xxs);
-  margin-top: var(--space-xl);
-  text-align: center;
-}
-.empty strong {
-  font-weight: 500;
-  color: var(--text-muted);
-}
-.empty span {
-  font-size: var(--text-sm);
-  color: var(--text-faint);
-  color: var(--text-faint);
-}
-.empty .detail {
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  font-size: var(--text-xs);
-}
 </style>
+<style scoped src="./paneEmpty.css"></style>

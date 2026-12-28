@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref } from "vue";
+import { useSidebarNaming, vSelectName } from "../useSidebarNaming";
 import { ask } from "../../confirmation";
 import { showToast } from "../../bridge";
 import { openMenu, ui } from "../../ui";
@@ -8,60 +8,14 @@ import Icon from "../Icon.vue";
 
 /** The sidebar's Types: each one opens as its own small app in place of the transcript. */
 
-/** The name field: a new type (`null` id) or a rename. */
-const naming = ref<{ id: string | null; before: string } | null>(null);
-const draft = ref('');
-// A template ref inside v-for would be an array, even with only one editor.
-const vSelectName = { mounted(input: HTMLInputElement) { input.focus(); input.select(); } };
-const busy = ref(false);
-
-/** What had focus before the name field took it. */
-let opener: HTMLElement | null = null;
-
-function startNaming(id: string | null = null, before = "") {
-  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  draft.value = before;
-  naming.value = { id, before };
-}
-
-async function finishNaming() {
-  const target = naming.value;
-  const name = draft.value.trim();
-  if (!target || busy.value) return;
-  if (!name || name === target.before) return cancelNaming();
-  busy.value = true;
-  try {
-    if (target.id) {
-      await typeApi.update(target.id, { name });
-      await refreshTypes();
-    } else {
-      await createType(name);
-    }
-  } catch (error) {
-    showToast(String(error));
-  } finally {
-    busy.value = false;
-    naming.value = null;
+const { naming, draft, busy, startNaming, finishNaming, onKey } = useSidebarNaming(async (id, name) => {
+  if (id) {
+    await typeApi.update(id, { name });
+    await refreshTypes();
+  } else {
+    await createType(name);
   }
-}
-function cancelNaming() {
-  naming.value = null;
-}
-function onKey(event: KeyboardEvent) {
-  if (event.key === "Enter" && !event.isComposing) {
-    event.preventDefault();
-    void finishNaming();
-  } else if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    cancelNaming();
-    // Esc removes the focused field; put the focus back instead of leaving it nowhere.
-    const back = opener;
-    void nextTick(() => {
-      if (document.activeElement === document.body && back?.isConnected) back.focus();
-    });
-  }
-}
+});
 
 async function remove(t: Summary) {
   const sure = await ask(`“${t.name}” and everything saved in it will be deleted. This cannot be undone.`, {
@@ -131,109 +85,28 @@ function menu(event: MouseEvent, t: Summary) {
   </section>
 </template>
 
+<style scoped src="../sidebarTray.css"></style>
 <style scoped>
 .types {
   flex: none;
 }
-.head {
-  display: flex;
-  align-items: center;
-  height: 24px;
-  /* The heading text lines up with the Pinned and Recents labels (10px in); the fold chevron
-     follows the word instead of pushing it right. */
-  padding: 0 var(--space-xs) 0 var(--space-sm-md);
-}
-.fold {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  height: 24px;
-  text-align: left;
-}
-.fold:hover,
-.add:hover {
-  color: var(--text);
-}
 .head .add { margin-left: auto; }
-.add {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-sm);
-  color: var(--text-faint);
-}
-.add:hover {
-  background: var(--hover);
-}
-.rows {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  max-height: 30vh;
-  overflow-y: auto;
-}
+.rows { max-height: 30vh; }
 .row {
-  display: flex;
-  align-items: center;
   gap: 9px;
   height: 30px;
   flex: none;
   padding: 0 var(--space-sm-md);
   border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  text-align: left;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.row-wrap { display: flex; align-items: center; }
 .row-wrap .row { flex: 1; min-width: 0; }
-.row:hover {
-  background: var(--hover);
-  color: var(--text);
-}
+.row:hover { background: var(--hover); }
 .row.on {
   background: color-mix(in srgb, var(--type-accent) 16%, var(--active));
   color: var(--text);
 }
-.glyph {
-  flex: none;
-  width: 16px;
-  text-align: center;
-  font-size: var(--text-lg);
-  line-height: 1;
-  color: var(--type-accent, var(--accent));
-}
-.name {
-  flex: 1;
-}
-.count {
-  color: var(--text-faint);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-}
-.about { margin: 0; padding: var(--space-xs) var(--space-sm-md) var(--space-sm); color: var(--text-faint); font-size: var(--text-sm); line-height: 1.4; }
-.hint {
-  color: var(--text-faint);
-  font-size: var(--text-sm);
-}
-.naming {
-  background: var(--hover);
-}
-.naming:focus-within {
-  box-shadow: inset 0 0 0 1px var(--focus-border);
-}
-.name-field {
-  flex: 1;
-  min-width: 0;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--text-sm);
-}
+.glyph { color: var(--type-accent, var(--accent)); }
+.count { font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.hint { font-size: var(--text-sm); }
+.name-field { padding: 0; font-size: var(--text-sm); }
 </style>

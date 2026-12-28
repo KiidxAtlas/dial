@@ -6,6 +6,7 @@ import {
   activeIdentitySummary,
   createIdentity,
   identitiesForProject,
+  identityResources,
   identitySwitchedByAgent,
   openIdentityEditor,
   setActiveIdentity,
@@ -74,15 +75,6 @@ async function submitCreate() {
   } finally {
     busy.value = false;
   }
-}
-
-function summaryLine(item: IdentitySummary): string {
-  const parts: string[] = [];
-  if (item.hasAgentsMd) parts.push("AGENTS.md");
-  if (item.fileCount) parts.push(`${item.fileCount} ${item.fileCount === 1 ? "file" : "files"}`);
-  if (item.linkCount) parts.push(`${item.linkCount} ${item.linkCount === 1 ? "link" : "links"}`);
-  if (item.docCount) parts.push(`${item.docCount} ${item.docCount === 1 ? "doc" : "docs"}`);
-  return parts.join(" · ") || item.description || "Empty Identity";
 }
 
 function onOutside(event: MouseEvent) {
@@ -181,7 +173,7 @@ watch(open, (isOpen, _, cleanup) => {
               <span class="opt-glyph">{{ item.icon || "✦" }}</span>
               <span class="opt-body">
                 <span class="opt-name truncate">{{ item.name }}</span>
-                <span class="opt-sub truncate">{{ summaryLine(item) }}</span>
+                <span class="opt-sub truncate">{{ identityResources(item) || item.description || "Empty Identity" }}</span>
               </span>
               <Icon v-if="active?.id === item.id" name="check" :size="13" class="check" />
             </button>

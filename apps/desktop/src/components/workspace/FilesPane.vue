@@ -821,11 +821,6 @@ onMounted(() => {
 .hit-text {
   font-size: var(--text-xs);
 }
-.detail {
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  font-size: var(--text-xs);
-}
 .viewer.reader { padding: 0; border: 0; }
 .reader-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); padding-bottom: var(--space-sm); font-size: var(--text-sm); }
 .tree {
@@ -979,19 +974,6 @@ onMounted(() => {
   outline: none;
   border-color: var(--border-strong);
 }
-.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-xxs);
-  margin-top: var(--space-xl);
-  text-align: center;
-}
-.empty strong {
-  font-weight: 500;
-  color: var(--text-muted);
-}
-.empty span,
 .faint {
   font-size: var(--text-sm);
   color: var(--text-faint);
@@ -1005,3 +987,4 @@ onMounted(() => {
   padding: var(--space-xs-sm);
 }
 </style>
+<style scoped src="./paneEmpty.css"></style>

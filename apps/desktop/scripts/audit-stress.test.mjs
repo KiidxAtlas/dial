@@ -105,7 +105,8 @@ test(`${browserName}: a missing thumbnail does not disable a neighboring generat
   });
   const thumbs = page.locator('.generated.compact');
   const missing = thumbs.getByRole('status');
-  assert.equal(await missing.innerText(), 'No preview');
+  assert.equal(await missing.innerText(), 'No preview\nRetry');
+  assert.ok(await missing.getByRole('button', { name: 'Retry preview of missing.png' }).isEnabled());
   assert.match(await missing.getAttribute('title'), /missing\.png: .*File removed/);
   await thumbs.getByRole('button', { name: 'present.png' }).press('Enter');
   const viewer = page.getByRole('dialog', { name: 'present.png' });

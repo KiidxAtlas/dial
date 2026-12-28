@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, ref } from "vue";
+import { useSidebarNaming, vSelectName } from "../useSidebarNaming";
 import { showToast, snapshot } from "../../bridge";
 import { openMenu, ui } from "../../ui";
 import {
@@ -10,6 +11,7 @@ import {
   identities,
   identitiesForProject,
   identityApi,
+  identityResources,
   openIdentityEditor,
   refreshIdentities,
   refreshIdentityPreferences,
@@ -19,7 +21,6 @@ import {
   type IdentitySummary,
 } from "../../identities";
 import Icon from "../Icon.vue";
-
 
 const activeId = computed(() => activeIdentityId());
 const hasWorkspace = computed(() => !!snapshot.value?.workspace);
@@ -35,11 +36,6 @@ async function scopeToProject(item: IdentitySummary, root: string) {
   }
 }
 
-const naming = ref<{ id: string | null; before: string } | null>(null);
-const draft = ref('');
-// A template ref inside v-for would be an array, even with only one editor.
-const vSelectName = { mounted(input: HTMLInputElement) { input.focus(); input.select(); } };
-const busy = ref(false);
 const locking = ref(false);
 /** Until preferences load, `agentLocked` is only the client default, so don't state it. */
 const lockUnknown = computed(() => !identities.preferencesLoaded && !identities.preferencesError);
@@ -58,55 +54,14 @@ async function toggleAgentLock() {
   }
 }
 
-/** What had focus before the name field took it. */
-let opener: HTMLElement | null = null;
-
-function startNaming(id: string | null = null, before = "") {
-  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  draft.value = before;
-  naming.value = { id, before };
-}
-
-async function finishNaming() {
-  const target = naming.value;
-  const name = draft.value.trim();
-  if (!target || busy.value) return;
-  if (!name || name === target.before) return cancelNaming();
-  busy.value = true;
-  try {
-    if (target.id) {
-      await identityApi.update(target.id, { name });
-      await refreshIdentities();
-    } else {
-      await createIdentity(name, { activate: hasWorkspace.value, openEditor: true });
-    }
-  } catch (error) {
-    showToast(String(error));
-  } finally {
-    busy.value = false;
-    naming.value = null;
+const { naming, draft, busy, startNaming, finishNaming, onKey } = useSidebarNaming(async (id, name) => {
+  if (id) {
+    await identityApi.update(id, { name });
+    await refreshIdentities();
+  } else {
+    await createIdentity(name, { activate: hasWorkspace.value, openEditor: true });
   }
-}
-
-function cancelNaming() {
-  naming.value = null;
-}
-
-function onKey(event: KeyboardEvent) {
-  if (event.key === "Enter" && !event.isComposing) {
-    event.preventDefault();
-    void finishNaming();
-  } else if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    cancelNaming();
-    // Esc removes the focused field; put the focus back instead of leaving it nowhere.
-    const back = opener;
-    void nextTick(() => {
-      if (document.activeElement === document.body && back?.isConnected) back.focus();
-    });
-  }
-}
+});
 
 async function chooseIdentity(id: string | null, name: string) {
   try {
@@ -127,12 +82,7 @@ function resourceCount(item: IdentitySummary): number {
 }
 
 function resourceSummary(item: IdentitySummary): string {
-  const parts: string[] = [];
-  if (item.hasAgentsMd) parts.push("AGENTS.md");
-  if (item.fileCount) parts.push(`${item.fileCount} ${item.fileCount === 1 ? "file" : "files"}`);
-  if (item.linkCount) parts.push(`${item.linkCount} ${item.linkCount === 1 ? "link" : "links"}`);
-  if (item.docCount) parts.push(`${item.docCount} ${item.docCount === 1 ? "doc" : "docs"}`);
-  const detail = parts.length ? parts.join(" · ") : "No resources yet";
+  const detail = identityResources(item) || "No resources yet";
   const prefix = activeId.value === item.id ? "Active in this chat · click to turn off" : "Click to turn on for this chat";
   return `${item.description ? `${item.description}\n` : ""}${detail}\n${prefix}`;
 }
@@ -272,31 +222,13 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   </section>
 </template>
 
+<style scoped src="../sidebarTray.css"></style>
 <style scoped>
-/* The rule ends the session list: these headings look like its date groups otherwise. */
 .identities {
   flex: none;
   /* The heading adapts to the sidebar's width rather than spilling past it. */
   container-type: inline-size;
 }
-.head {
-  display: flex;
-  align-items: center;
-  height: 24px;
-  /* Same inset as the Types heading below, so the two + buttons share a column. */
-  padding: 0 var(--space-xs) 0 var(--space-sm-md);
-}
-.fold {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 var(--space-xs) 0 0;
-  border-radius: var(--radius-sm);
-  transition: color var(--dur-fast) var(--ease);
-}
-.fold:hover { color: var(--text-muted); }
 .agent-lock {
   display: inline-flex;
   align-items: center;
@@ -321,30 +253,16 @@ function menu(event: MouseEvent, item: IdentitySummary) {
 .agent-lock:hover { background: var(--hover); color: var(--text); }
 .agent-lock:disabled { opacity: var(--disabled); }
 .agent-badge { flex: none; color: var(--text-muted); font-size: var(--text-xs); }
-.add {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-sm);
-  color: var(--text-faint);
+.add, .edit-btn {
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.add:hover { background: var(--hover); color: var(--text); }
-
+.edit-btn { margin-right: var(--space-xs); }
 .rows {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
   max-height: 180px;
-  overflow-y: auto;
   padding: var(--space-xxs) 0;
 }
 .row-wrap {
   position: relative;
-  display: flex;
-  align-items: center;
   margin: var(--space-xxs) 0;
   border-radius: var(--radius-md);
   /* Each Identity reads as a card, as in the editor; on and editing deepen it. */
@@ -365,8 +283,6 @@ function menu(event: MouseEvent, item: IdentitySummary) {
 .row {
   flex: 1;
   min-width: 0;
-  display: flex;
-  align-items: center;
   gap: var(--space-sm);
   height: 42px;
   min-height: 24px;
@@ -374,31 +290,15 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   border-radius: var(--radius-md);
   font-size: var(--text-ui);
   font-weight: 500;
-  color: var(--text-muted);
-  text-align: left;
-  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
-.row:hover { color: var(--text); }
 .row-wrap.active .row { color: var(--text); font-weight: 500; }
-.about { margin: 0; padding: var(--space-xs) var(--space-sm-md) var(--space-sm); color: var(--text-faint); font-size: var(--text-sm); line-height: 1.4; }
-.row.hint { color: var(--text-faint); }
 .row.hint:hover { background: var(--hover); color: var(--text-muted); }
-.row.naming { padding: 0 var(--space-sm) 0 var(--space-sm-md); background: var(--hover); }
-.row.naming:focus-within { box-shadow: inset 0 0 0 1px var(--focus-border); }
-
-.glyph {
-  flex: none;
-  width: 16px;
-  text-align: center;
-  font-size: var(--text-lg);
-  line-height: 1;
-  color: var(--id-accent, var(--accent));
-}
-.name { flex: 1; min-width: 0; }
+.row.naming { padding: 0 var(--space-sm) 0 var(--space-sm-md); }
+.glyph { color: var(--id-accent, var(--accent)); }
+.name { min-width: 0; }
 .count {
   flex: none;
   font: var(--text-xs) / 1 var(--font-label);
-  color: var(--text-faint);
   font-variant-numeric: tabular-nums;
 }
 .active-badge {
@@ -409,31 +309,5 @@ function menu(event: MouseEvent, item: IdentitySummary) {
   color: var(--on-accent);
   background: var(--id-accent, var(--accent));
 }
-.edit-btn {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  margin-right: var(--space-xs);
-  border-radius: var(--radius-sm);
-  color: var(--text-faint);
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-.edit-btn:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.name-field {
-  flex: 1;
-  min-width: 0;
-  height: 24px;
-  padding: 0 var(--space-xs);
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--text-base);
-}
+.name-field { padding: 0 var(--space-xs); font-size: var(--text-base); }
 </style>
