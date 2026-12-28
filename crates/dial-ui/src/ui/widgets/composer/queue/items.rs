@@ -48,6 +48,14 @@ impl Items {
     pub fn remove(&mut self, index: usize) -> Option<Message> {
         self.entries.remove(index).map(|(_, message)| message)
     }
+    /// Exchange two messages. Each keeps its identity, so open panels still target the same one.
+    pub fn swap(&mut self, a: usize, b: usize) -> bool {
+        let valid = a < self.len() && b < self.len();
+        if valid {
+            self.entries.swap(a, b);
+        }
+        valid
+    }
     pub fn take_steering(&mut self) -> Vec<String> {
         let mut steering = Vec::new();
         let mut kept = VecDeque::new();

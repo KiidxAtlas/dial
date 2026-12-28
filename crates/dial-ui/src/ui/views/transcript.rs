@@ -215,7 +215,7 @@ struct Reveal {
 
 /// Backlog, in seconds of reveal, a smooth reveal trails the stream by; its pace follows the
 /// incoming rate instead of jumping when a chunk arrives.
-const REVEAL_LAG: f64 = 0.25;
+const REVEAL_LAG: f64 = 0.15;
 /// Slowest and fastest reveal pace, in graphemes per second.
 const REVEAL_MIN_SPEED: f64 = 30.0;
 const REVEAL_MAX_SPEED: f64 = 4000.0;
@@ -948,8 +948,10 @@ fn answer_rows(source: &str, width: u16, theme: &Theme, lead: bool) -> Rows {
 pub fn routine_notice(title: &str, text: &str) -> bool {
     match title {
         "Omni" => text.starts_with("Strategy: ") || text.starts_with("Thinking effort: "),
-        "Notice" => {
+        // Workers' own notices arrive as "Background".
+        "Notice" | "Background" => {
             text.starts_with("Active runtime limits: ")
+                || text.starts_with("Workspace VCS: ")
                 || text == "No other Dial sessions are active in this checkout."
                 || text.strip_suffix(" other Dial session(s) active in this checkout. /peers lists scopes and messaging ids.")
                     .is_some_and(|count| count.parse::<usize>().is_ok())
@@ -1706,11 +1708,12 @@ impl Transcript {
 
     /// One reveal step at `now`: the pace eases toward the backlog divided by [`REVEAL_LAG`], and
     /// the cut moves forward by the whole graphemes that pace earned since the previous step,
-    /// never past the newest grapheme. A new reveal starts empty at the slowest pace.
+    /// never past the newest grapheme. A new reveal opens with everything received so far: the
+    /// first words of an answer are what the user is waiting for, so only later text is paced.
     fn reveal_step(text: &str, reveal: Option<Reveal>, now: Instant) -> Reveal {
         let Some(mut reveal) = reveal else {
             return Reveal {
-                cut: 0,
+                cut: Self::reveal_limit(text),
                 at: now,
                 speed: REVEAL_MIN_SPEED,
                 carry: 0.0,

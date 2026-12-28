@@ -21,6 +21,23 @@ pub struct RecoverySnapshot {
     explicit: Vec<(String, bool)>,
     editing: Option<(usize, String, bool)>,
     images: Vec<(String, String)>,
+    /// Written only when used, so a record without a stash stays readable by an older Dial.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stash: Option<Stash>,
+}
+
+/// A draft set aside with the stash key, with the payloads its chips need.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Stash {
+    pub(super) text: String,
+    pub(super) pastes: Vec<(String, String)>,
+}
+
+impl Stash {
+    fn contains(&self, needle: &str) -> bool {
+        self.text.contains(needle) || self.pastes.iter().any(|(_, text)| text.contains(needle))
+    }
 }
 
 /// An in-memory checkpoint key. It carries no clipboard bytes and is only comparable against
@@ -104,6 +121,9 @@ impl RecoverySnapshot {
                 expand(text)
             ));
         }
+        if let Some(stash) = &self.stash {
+            lines.push(format!("Stashed draft:\n{}", excerpt(&stash.text)));
+        }
         lines.join("\n\n")
     }
 
@@ -112,6 +132,7 @@ impl RecoverySnapshot {
             && self.queued.is_empty()
             && self.explicit.is_empty()
             && self.editing.is_none()
+            && self.stash.is_none()
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -145,7 +166,11 @@ impl RecoverySnapshot {
                 .sum::<usize>()
             + self.queued.iter().map(|(t, _)| t.len()).sum::<usize>()
             + self.explicit.iter().map(|(t, _)| t.len()).sum::<usize>()
-            + self.editing.as_ref().map_or(0, |(_, t, _)| t.len());
+            + self.editing.as_ref().map_or(0, |(_, t, _)| t.len())
+            + self.stash.as_ref().map_or(0, |stash| {
+                let pastes = stash.pastes.iter().map(|(a, b)| a.len() + b.len());
+                stash.text.len() + pastes.sum::<usize>()
+            });
         ensure!(bytes <= TEXT_LIMIT, "recovered text exceeds 2 MiB");
         ensure!(
             self.images
@@ -177,12 +202,19 @@ impl RecoverySnapshot {
         if let Some((_, text, _)) = &mut self.editing {
             *text = text.replace(old, new);
         }
+        if let Some(stash) = &mut self.stash {
+            stash.text = stash.text.replace(old, new);
+            for (_, text) in &mut stash.pastes {
+                *text = text.replace(old, new);
+            }
+        }
     }
 }
 
 pub(super) enum Take {
     Draft,
     FollowUp,
+    Queued(usize),
     Steering,
     Explicit(SteerKind),
 }
@@ -220,6 +252,7 @@ impl Composer {
                 .recoverable_edit()
                 .map(|(index, text, follow_up)| (index, text.to_owned(), follow_up)),
             images: Vec::new(),
+            stash: self.stash.clone(),
         }
     }
 
@@ -251,6 +284,7 @@ impl Composer {
             && self.editor.text == text.draft
             && self.paste_count == text.paste_count
             && self.pastes == text.pastes
+            && self.stash == text.stash
             && self.queued.iter().eq(&text.queued)
             && self.recoverable_explicit().eq(text
                 .explicit
@@ -281,7 +315,8 @@ impl Composer {
                 || snapshot
                     .editing
                     .as_ref()
-                    .is_some_and(|(_, t, _)| t.contains(&name));
+                    .is_some_and(|(_, t, _)| t.contains(&name))
+                || snapshot.stash.as_ref().is_some_and(|s| s.contains(&name));
             if !referenced {
                 continue;
             }
@@ -352,6 +387,7 @@ impl Composer {
         self.editor.set(&snapshot.draft);
         self.pastes = snapshot.pastes;
         self.paste_count = snapshot.paste_count;
+        self.stash = snapshot.stash;
         self.queued = snapshot.queued.into();
         self.explicit = snapshot
             .explicit
@@ -383,6 +419,7 @@ impl Composer {
         self.editing_queue = None;
         self.queued.clear();
         self.explicit.clear();
+        self.stash = None;
         self.recovery_held = false;
         self.clipboard_read = None;
         self.pastes.clear();
@@ -416,6 +453,11 @@ impl Composer {
                 Take::FollowUp => {
                     if !snapshot.queued.is_empty() {
                         snapshot.queued.remove(0);
+                    }
+                }
+                Take::Queued(index) => {
+                    if index < snapshot.queued.len() {
+                        snapshot.queued.remove(index);
                     }
                 }
                 Take::Steering => snapshot.queued.retain(|(_, follow_up)| *follow_up),

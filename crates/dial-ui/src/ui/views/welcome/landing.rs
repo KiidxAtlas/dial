@@ -125,7 +125,8 @@ fn hero(info: &WelcomeInfo, width: usize, budget: usize, theme: &Theme, view: &V
     let (sweep, idle) = (view.sweep, view.idle);
     let art = if theme.ascii() {
         None
-    } else if budget > mark::LOCKUP.1 && width >= mark::LOCKUP.0 {
+    } else if info.recent.len() < MAX_RECENT && budget > mark::LOCKUP.1 && width >= mark::LOCKUP.0 {
+        // The full mark greets the first few conversations; after that the small one is enough.
         Some(mark::lockup(theme, sweep, idle))
     } else if budget > mark::WORDMARK.1 && width >= mark::WORDMARK.0 {
         Some(mark::wordmark(theme, sweep, idle))
@@ -235,10 +236,9 @@ pub fn frame(
 
     let budget = height.saturating_sub(rows.len() + auxiliary.len());
     let mut context = Vec::new();
-    if !place.is_empty() && budget > 0 {
-        context.push(centered(place, inner, theme));
-    }
-    if budget > context.len() {
+    let place_rows = place.len();
+    context.extend(place.into_iter().take(budget));
+    if place_rows < 2 && budget > context.len() {
         context.push(Line::default());
     }
 
@@ -285,10 +285,15 @@ pub fn frame(
         let base = format!("{send}/ commands{browse}");
         // How Dial will act on the first request, and the key that changes it, before it is sent.
         // The mode name is padded to the longest one, so cycling never shifts the centered row.
-        let hint = if info.approval.is_empty() || info.approval_key.is_empty() {
+        let hint = if info.approval.is_empty() {
             base
         } else {
             let key = text::one_line(&info.approval_key);
+            let mode_key = if key.is_empty() {
+                String::new()
+            } else {
+                format!("{key} mode: ")
+            };
             let label = crate::ui::status::approval_label(&info.approval);
             let longest = ["ask", "write", "auto", "readonly"]
                 .into_iter()
@@ -300,13 +305,15 @@ pub fn frame(
                 " ".repeat(longest.saturating_sub(text::width(label)))
             );
             [
-                format!("{base}  {key} mode: {label}"),
+                format!("{base}  {mode_key}{label}"),
                 format!("{base}  {key} {label}"),
-                base.clone(),
+                format!("{base}  {label}"),
+                format!("{send}/ commands  {label}"),
+                format!("{send}{label}"),
             ]
             .into_iter()
-            .find(|hint| text::width(hint.trim_end()) <= inner)
-            .unwrap_or(base)
+            .find(|hint| text::width(hint) <= inner)
+            .unwrap_or(label)
         };
         context.push(centered(
             vec![Span::styled(hint, theme.fg(Tok::Dim))],
@@ -338,15 +345,6 @@ pub fn frame(
     }
     let left = budget.saturating_sub(context.len());
     if info.tour && view.selected.is_none() && left >= 4 {
-        let actions = [
-            (&info.submit_key, "sends"),
-            (&info.actions_key, "opens actions"),
-        ]
-        .into_iter()
-        .filter(|(key, _)| !key.is_empty())
-        .map(|(key, label)| format!("{} {label}", text::one_line(key)))
-        .collect::<Vec<_>>()
-        .join(&theme.dot_sep());
         let dismiss = if info.dismiss_key.is_empty() {
             String::new()
         } else {
@@ -357,16 +355,12 @@ pub fn frame(
             )
         };
         let hints = [
-            ("1", "Type a request in your own words".to_owned()),
+            ("1", "/models picks a model".to_owned()),
             (
                 "2",
-                if actions.is_empty() {
-                    "/ opens commands".into()
-                } else {
-                    actions
-                },
+                "/approval chooses what Dial may do without asking".to_owned(),
             ),
-            ("3", format!("/models picks a model{dismiss}")),
+            ("3", format!("Type a request in your own words{dismiss}")),
         ];
         let steps: Vec<Vec<Span<'static>>> = hints
             .iter()
@@ -441,8 +435,8 @@ pub(super) fn safety_notice(approval: &str, sandbox: &str) -> Option<String> {
 }
 
 /// What will answer and where it will work: the model, then the current directory and branch.
-/// The directory keeps its informative tail when the line is short.
-fn place(info: &WelcomeInfo, theme: &Theme, width: usize) -> Vec<Span<'static>> {
+/// A long branch uses the spacer below the project rather than disappearing.
+fn place(info: &WelcomeInfo, theme: &Theme, width: usize) -> Rows {
     let ascii = theme.ascii();
     let model = text::one_line(info.model.trim());
     let project = text::one_line(info.project.trim());
@@ -455,7 +449,11 @@ fn place(info: &WelcomeInfo, theme: &Theme, width: usize) -> Vec<Span<'static>> 
         spans.push(Span::styled(model, theme.fg(Tok::Accent)));
     }
     if project.is_empty() {
-        return spans;
+        return if spans.is_empty() {
+            Vec::new()
+        } else {
+            vec![centered(spans, width, theme)]
+        };
     }
     let sep = if spans.is_empty() {
         String::new()
@@ -469,29 +467,39 @@ fn place(info: &WelcomeInfo, theme: &Theme, width: usize) -> Vec<Span<'static>> 
         let icon = if icon.is_empty() { "on" } else { icon };
         format!("  {icon} {branch}")
     };
-    // The tail of the path names the project. When the whole path does not fit, its last
-    // component alone reads better than a path cut mid-word; the branch goes before that does.
+    // Prefer the project name to a path cut mid-word.
     let fits = |project: &str, branch: &str| {
         text::width(&sep) + text::width(project) + text::width(branch) <= room
     };
     let last = project
-        .trim_end_matches('/')
-        .rsplit('/')
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
         .next()
         .filter(|name| !name.is_empty())
         .unwrap_or(&project)
         .to_owned();
-    let (project, branch) = if fits(&project, &branch) {
-        (project, branch)
+    // The change count is the first thing to go when the row is short.
+    let changed = match info.changes {
+        Some(n) if n > 0 && !branch.is_empty() => {
+            format!("{branch}{}{n} changed", theme.dot_sep())
+        }
+        _ => branch.clone(),
+    };
+    let mut extra = None;
+    let (project, branch) = if fits(&project, &changed) {
+        (project, changed)
+    } else if fits(&last, &changed) {
+        (last, changed)
     } else if fits(&last, &branch) {
         (last, branch)
-    } else if fits(&last, "") {
-        (last, String::new())
     } else {
-        let keep = room.saturating_sub(text::width(&sep));
-        if keep < 6 {
-            return spans;
+        if !branch.is_empty() {
+            extra = Some(Span::styled(
+                branch.trim_start().to_owned(),
+                theme.fg(Tok::StatusGitClean),
+            ));
         }
+        let keep = room.saturating_sub(text::width(&sep));
         (text::ellipsize_start(&last, keep, ascii), String::new())
     };
     spans.push(Span::styled(sep, theme.fg(Tok::Dim)));
@@ -499,7 +507,11 @@ fn place(info: &WelcomeInfo, theme: &Theme, width: usize) -> Vec<Span<'static>> 
     if !branch.is_empty() {
         spans.push(Span::styled(branch, theme.fg(Tok::StatusGitClean)));
     }
-    spans
+    let mut rows = vec![centered(spans, width, theme)];
+    if let Some(branch) = extra {
+        rows.push(centered(vec![branch], width, theme));
+    }
+    rows
 }
 
 #[cfg(test)]

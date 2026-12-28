@@ -341,8 +341,20 @@ fn every_family_hangs_its_body_off_the_shared_gutter() {
         ("eval", r#"{"code":"1 + 1"}"#),
         ("web_fetch", r#"{"url":"https://example.com"}"#),
     ] {
-        for failed in [false, true] {
-            let t = settled(name, input, "first\nsecond", failed, 0.4);
+        for state in [
+            ToolState::Running,
+            ToolState::Completed,
+            ToolState::Failed,
+            ToolState::Incomplete,
+        ] {
+            let mut t = settled(
+                name,
+                input,
+                "first\nsecond",
+                state == ToolState::Failed,
+                0.4,
+            );
+            t.state = state;
             for width in [frame::MIN_W as u16, 40, 80] {
                 let rows = tool_rows(&t, width, &ctx);
                 assert!(rows.iter().all(|r| text::line_width(r) <= width as usize));
@@ -350,7 +362,7 @@ fn every_family_hangs_its_body_off_the_shared_gutter() {
                 assert!(!lines[0].starts_with('│'), "{name} at {width}: {lines:?}");
                 assert!(
                     lines.len() > 1 && lines[1..].iter().all(|l| l.starts_with("│  ")),
-                    "{name} at {width}: {lines:?}"
+                    "{name} {state:?} at {width}: {lines:?}"
                 );
             }
         }

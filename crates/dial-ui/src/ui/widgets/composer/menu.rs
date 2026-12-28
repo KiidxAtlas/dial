@@ -91,6 +91,27 @@ pub(super) fn rank(commands: &[CommandEntry], query: &str) -> Vec<Match> {
     rank_until(commands, query, &|| false).unwrap_or_default()
 }
 
+/// How many recently run commands lead the bare `/` menu.
+pub(super) const RECENT_MAX: usize = 3;
+
+/// Moves up to [`RECENT_MAX`] of the listed commands run most recently to the front, newest first.
+/// The rest keep their order. A command the bare menu leaves out stays out.
+pub(super) fn lead_with_recent(matches: &mut [Match], entries: &[CommandEntry], recent: &[String]) {
+    let mut front = 0;
+    for name in recent {
+        if front == RECENT_MAX {
+            break;
+        }
+        if let Some(at) = matches[front..]
+            .iter()
+            .position(|hit| entries[hit.index].name == *name)
+        {
+            matches[front..=front + at].rotate_right(1);
+            front += 1;
+        }
+    }
+}
+
 /// How many candidates a ranking scores between checks of its cancellation flag.
 pub(super) const RANK_CANCEL_STRIDE: usize = 256;
 
@@ -233,6 +254,14 @@ impl Composer {
         self.menu = None;
         self.refresh();
         self.restore_selection(selection);
+    }
+
+    /// Remember a command that was run, by its canonical name, for the bare `/` menu.
+    pub fn remember_command(&mut self, name: &str) {
+        const KEEP: usize = 8;
+        self.recent_commands.retain(|earlier| earlier != name);
+        self.recent_commands.insert(0, name.to_owned());
+        self.recent_commands.truncate(KEEP);
     }
 
     /// The controller publishes cheap cached state; rendering never probes the workspace.

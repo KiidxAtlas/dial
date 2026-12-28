@@ -211,10 +211,10 @@ fn plan_picker_summarizes_the_plan_and_does_not_repeat_the_status() {
     assert_eq!(spec.summary, "4 steps, 1 done, 1 blocked");
     assert_eq!(spec.prompt, "Filter steps:");
     let working = &spec.items[0];
-    assert!(working.label.contains("Working: b"), "{}", working.label);
+    assert!(working.label.contains("Running: b"), "{}", working.label);
     assert!(!working.detail.contains("Status:"), "{}", working.detail);
     // The standalone step view keeps the status, since it has no label beside it.
-    assert!(step_detail(&todo.tasks()[1]).contains("Status: Working"));
+    assert!(step_detail(&todo.tasks()[1]).contains("Status: Running"));
 }
 
 #[test]

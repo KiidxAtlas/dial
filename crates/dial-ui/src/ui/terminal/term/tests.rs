@@ -802,6 +802,27 @@ fn suspend_erases_the_viewport_and_the_next_paint_redraws_without_touching_histo
 }
 
 #[test]
+fn a_handoff_notice_is_on_screen_before_the_program_runs_and_only_once() {
+    let mut rig = Rig::new(40, 8);
+    rig.paint(&["input"], Some((0, 0)));
+    let bytes = rig.bytes.clone();
+    let mut at_call = Vec::new();
+    rig.term
+        .suspend_with_notice("Close the\neditor to return.", || {
+            at_call = bytes.0.lock().clone();
+        })
+        .unwrap();
+    let before_f = String::from_utf8(at_call).unwrap();
+    assert!(
+        before_f.ends_with("Close the editor to return.\r\n"),
+        "{before_f:?}"
+    );
+    rig.sync();
+    rig.paint(&["input"], Some((0, 0)));
+    assert_eq!(rig.transcript(), ["Close the editor to return.", "input"]);
+}
+
+#[test]
 fn rows_committed_before_a_suspend_are_written_once_after_it() {
     let mut rig = Rig::new(20, 8);
     rig.paint(&["input"], Some((0, 0)));

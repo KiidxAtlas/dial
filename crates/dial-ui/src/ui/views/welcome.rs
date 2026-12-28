@@ -42,15 +42,18 @@ pub struct WelcomeInfo {
     pub setup_hint: String,
     /// Current git branch; empty outside a repository.
     pub branch: String,
+    /// Files with uncommitted changes; `None` outside a repository or until Git has answered.
+    pub changes: Option<u32>,
     /// Approval mode as configured (`write`, `ask`, `auto`, `readonly`); empty hides the row.
     pub approval: String,
+    /// What the approval mode allows, in its engine owner's words; empty when unknown.
+    pub approval_meaning: String,
     /// Sandbox mode (`dev`, `strict`, `off`).
     pub sandbox: String,
     /// The key that cycles the approval mode (`Shift+Tab`); empty hides the home's mode hint.
     pub approval_key: String,
     /// Bound composer actions for launch hints; empty labels omit unbound actions.
     pub submit_key: String,
-    pub actions_key: String,
     pub dismiss_key: String,
     /// Cheap, already-known startup diagnostics; never runs a probe while drawing.
     pub doctor_issues: usize,
@@ -64,6 +67,20 @@ const STARTERS: [&str; 3] = [
     "find and fix a failing test",
     "review my uncommitted changes",
 ];
+
+/// Replaces the review starter once Git reports nothing to review. Rows keep their places, so an
+/// answer that arrives late never moves the selection onto another request.
+const CLEAN_STARTER: &str = "explain what the latest commit changed";
+
+fn starters(info: &WelcomeInfo) -> [&'static str; 3] {
+    let [explain, test, review] = STARTERS;
+    let last = if info.changes == Some(0) {
+        CLEAN_STARTER
+    } else {
+        review
+    };
+    [explain, test, last]
+}
 
 const MAX_RECENT: usize = 3;
 /// Recent-session rows never stretch wider than this, so the age stays near its title.
@@ -118,22 +135,16 @@ fn row(margin: usize, spans: Vec<Span<'static>>, width: usize, ellipsis: &str) -
     Line::from(out)
 }
 
-/// What an approval mode means, in a few words.
-pub(in crate::ui) fn approval_meaning(mode: &str) -> &'static str {
-    match mode {
-        "write" => "edits and safe commands run; risky ones ask",
-        "ask" => "asks before every edit and command",
-        "auto" => "runs tools without asking",
-        "readonly" => "reads only; no edits or commands",
-        _ => "",
-    }
+/// Whether ordinary tools run without a prompt in this mode.
+fn runs_unasked(mode: &str) -> bool {
+    matches!(mode.trim(), "auto" | "yolo")
 }
 
 /// Whether a fact row is a warning the user should act on (rather than reassurance).
 fn fact_warns(info: &WelcomeInfo, name: &str) -> bool {
     match name {
         "model" | "next" => info.model.trim().is_empty(),
-        "approval" => info.approval.trim() == "auto",
+        "approval" => runs_unasked(&info.approval),
         "sandbox" => info.sandbox.trim().eq_ignore_ascii_case("off"),
         _ => false,
     }
@@ -213,7 +224,7 @@ fn facts(
         if let Some(name) = spans.last_mut() {
             name.style = name.style.add_modifier(Modifier::BOLD);
         }
-        let meaning = approval_meaning(&approval);
+        let meaning = text::one_line(info.approval_meaning.trim());
         if !meaning.is_empty() {
             spans.push(Span::styled(format!("{dot}{meaning}"), muted));
         }
@@ -222,7 +233,7 @@ fn facts(
     // Isolation is a separate fact, not a tail that disappears behind a long approval sentence.
     let sandbox = text::one_line(info.sandbox.trim());
     if !sandbox.is_empty() {
-        let unguarded = approval == "auto" && sandbox.eq_ignore_ascii_case("off");
+        let unguarded = runs_unasked(&approval) && sandbox.eq_ignore_ascii_case("off");
         let style = if unguarded {
             theme.fg(Tok::Warning)
         } else {
@@ -378,8 +389,8 @@ fn list_parts(
 
     // first visit to this project: things to try
     if info.recent.is_empty() {
-        let rows = STARTERS
-            .iter()
+        let rows = starters(info)
+            .into_iter()
             .enumerate()
             .skip(start)
             .take(shown)
@@ -808,7 +819,7 @@ impl Home {
     pub fn pick(&mut self) -> Option<Pick> {
         let i = self.selected.take()?;
         if self.info.recent.is_empty() {
-            STARTERS.get(i).map(|s| Pick::Draft(s))
+            starters(&self.info).get(i).copied().map(Pick::Draft)
         } else {
             self.sessions.get(i).cloned().map(Pick::Resume)
         }

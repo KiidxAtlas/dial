@@ -9,7 +9,6 @@ use super::{
     Rows, chrome, tasks, text,
     theme::{Theme, Tok},
     tool_cards::frame::Frame,
-    welcome,
 };
 use crate::agent::workflow::todo::{Status, Task, TodoList};
 use ratatui::{
@@ -58,6 +57,8 @@ impl Tab {
 /// Session facts the mode tab shows, and the key labels the panel advertises.
 pub struct Facts<'a> {
     pub approval: &'a str,
+    /// What that mode allows, in its engine owner's words; empty when unknown.
+    pub approval_meaning: &'a str,
     pub sandbox: &'a str,
     /// Label of the key that switches tabs; empty when unbound.
     pub tab_key: &'a str,
@@ -189,9 +190,9 @@ fn detail(
                 name.style = name.style.add_modifier(Modifier::BOLD);
             }
             let mut out = vec![chip];
-            let meaning = welcome::approval_meaning(&mode);
+            let meaning = text::one_line(facts.approval_meaning.trim());
             if !meaning.is_empty() {
-                out.push(line(meaning.into(), Tok::Muted));
+                out.push(line(meaning, Tok::Muted));
             }
             let sandbox = text::one_line(facts.sandbox.trim());
             if !sandbox.is_empty() {

@@ -38,11 +38,12 @@ fn info() -> WelcomeInfo {
         resume_hint: "/resume to continue one".into(),
         setup_hint: "Ctrl+K to choose one".into(),
         branch: String::new(),
+        changes: None,
         approval: "ask".into(),
+        approval_meaning: "asks before every edit and command".into(),
         sandbox: "dev".into(),
         approval_key: String::new(),
         submit_key: "Enter".into(),
-        actions_key: "F1".into(),
         dismiss_key: "Esc".into(),
         doctor_issues: 0,
         tour: false,
@@ -271,11 +272,12 @@ fn long_and_hostile_fields_are_sanitized_and_ellipsized() {
         resume_hint: "/resume\x1b[2J".repeat(30),
         setup_hint: String::new(),
         branch: String::new(),
-        approval: String::new(),
+        changes: None,
+        approval: "ask".into(),
+        approval_meaning: "allowed\n\x1b[31m".into(),
         sandbox: String::new(),
         approval_key: String::new(),
         submit_key: String::new(),
-        actions_key: String::new(),
         dismiss_key: String::new(),
         doctor_issues: 0,
         tour: false,
@@ -605,4 +607,23 @@ fn tight_homes_keep_only_warnings_beside_the_selected_action() {
         "{rows:?}"
     );
     assert!(rows.iter().any(|row| row.contains(STARTERS[2])), "{rows:?}");
+}
+
+#[test]
+fn unasked_approval_modes_warn() {
+    for mode in crate::config::types::Approval::NAMES {
+        let info = WelcomeInfo {
+            approval: (*mode).to_owned(),
+            sandbox: "off".to_owned(),
+            ..info()
+        };
+        let unasked = matches!(*mode, "auto" | "yolo");
+        assert_eq!(fact_warns(&info, "approval"), unasked, "{mode}");
+        let text = plain(&rows(&info, 120, &Theme::dark())).join("\n");
+        assert_eq!(
+            text.contains("tools are not isolated"),
+            unasked,
+            "{mode}\n{text}"
+        );
+    }
 }

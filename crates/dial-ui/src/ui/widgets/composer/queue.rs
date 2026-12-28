@@ -75,9 +75,9 @@ impl BusyChoice {
     pub(super) fn label(self) -> &'static str {
         match self {
             BusyChoice::Auto => "Let Dial choose (auto)",
-            BusyChoice::Redirect => "Redirect current task now",
-            BusyChoice::AfterTurn => "After this turn",
-            BusyChoice::Independent => "Run independently",
+            BusyChoice::Redirect => "Send note now",
+            BusyChoice::AfterTurn => "Queue for next turn",
+            BusyChoice::Independent => "Send to independent worker",
             BusyChoice::KeepWorking => "Keep working",
             BusyChoice::StopAndSend => "Stop and send oldest",
         }
@@ -330,6 +330,17 @@ impl Composer {
         removed
     }
 
+    /// Move one queued message a single place earlier or later. Returns its new index, or `None`,
+    /// changing nothing, when it is missing or already at that end.
+    pub fn move_queued(&mut self, index: usize, earlier: bool) -> Option<usize> {
+        let to = if earlier {
+            index.checked_sub(1)?
+        } else {
+            index.checked_add(1)?
+        };
+        self.queued.swap(index, to).then_some(to)
+    }
+
     pub fn edit_queued(&mut self, index: usize) -> bool {
         if !self.editor.text.is_empty() || self.editing_queue.is_some() {
             return false;
@@ -519,6 +530,33 @@ impl Composer {
         }
         self.choice = None;
         None
+    }
+
+    /// Hand one queued message to the running turn as an explicit steer, keeping the rest queued.
+    /// It stays in the composer until the agent takes it, so nothing is lost if the turn ends first.
+    /// Returns false, changing nothing, when no turn runs, input is held or the strip is full.
+    pub fn steer_queued(&mut self, index: usize) -> bool {
+        if !self.busy || self.recovery_held || self.explicit.len() >= 16 {
+            return false;
+        }
+        let Some((text, _)) = self.queued.remove(index) else {
+            return false;
+        };
+        self.explicit.push(Explicit::new(text, SteerKind::Steer));
+        self.queue_notice = None;
+        true
+    }
+
+    /// Take one queued message to send as the next turn while idle. Held input may be sent this
+    /// way: choosing one message is the explicit review its hold waits for.
+    pub fn take_queued(&mut self, index: usize) -> Option<String> {
+        if self.busy
+            || index >= self.queued.len()
+            || !self.recovery_before_take(super::recovery::Take::Queued(index))
+        {
+            return None;
+        }
+        self.queued.remove(index).map(|(text, _)| text)
     }
 
     /// Sends the oldest queued message now. Only an explicit stop does this; queuing already recorded it.

@@ -1131,6 +1131,11 @@ impl InlineTerminal {
     /// the viewport below wherever the cursor ended up. Committed rows (pending or already
     /// written) are neither dropped nor repeated. The terminal is re-armed even if `f` panics.
     pub fn suspend<R>(&mut self, f: impl FnOnce() -> R) -> Result<R> {
+        self.suspend_with_notice("", f)
+    }
+
+    /// [`Self::suspend`], first leaving one line that says who has the terminal and how to return.
+    pub fn suspend_with_notice<R>(&mut self, notice: &str, f: impl FnOnce() -> R) -> Result<R> {
         self.flush_output()?;
         // A panel never covers an external program; it comes back afterwards.
         let reopen = self.overlay.is_some();
@@ -1151,6 +1156,11 @@ impl InlineTerminal {
         super::termcaps::set_focus(None);
         // The shell (or the program) owns the tab while Dial is away; the next paint restores it.
         s.push_str(&self.signal_update(None));
+        if !notice.is_empty() {
+            // Raw mode is still on here, so the line needs its own carriage return.
+            s.push_str(&crate::ui::text::one_line(notice));
+            s.push_str("\r\n");
+        }
         self.out.write_all(s.as_bytes())?;
         self.out.flush()?;
         // The viewport no longer exists; the cursor now rests where it began.
@@ -1218,7 +1228,7 @@ impl InlineTerminal {
     #[cfg(unix)]
     pub fn suspend_process(&mut self) -> Result<()> {
         // SIGTSTP rather than SIGSTOP: an orphaned group ignores it instead of stopping forever.
-        self.suspend(|| {
+        self.suspend_with_notice("Dial is paused. Type fg to return.", || {
             // SAFETY: kill(2) with pid 0 signals our own process group; no memory is involved.
             unsafe { libc::kill(0, libc::SIGTSTP) };
         })

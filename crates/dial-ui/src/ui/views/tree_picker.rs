@@ -198,7 +198,7 @@ impl Picker {
     }
 
     pub fn handle(&mut self, event: &Event, height: usize) -> Action {
-        if self.help.handle_key(event, true) {
+        if self.help.handle_key(event, &self.keys, true) {
             return Action::None;
         }
         let page = Self::layout(height).0;

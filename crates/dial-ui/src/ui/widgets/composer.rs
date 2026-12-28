@@ -24,7 +24,7 @@ use super::{
 };
 #[cfg(test)]
 use crate::llm::model_config::ComposerShape;
-use menu::{SYNC_RANK_LIMIT, rank, rank_until};
+use menu::{SYNC_RANK_LIMIT, lead_with_recent, rank, rank_until};
 use paste::expand_pastes;
 #[cfg(test)]
 use paste::quote_mention;
@@ -284,6 +284,8 @@ pub struct Composer {
     history_index: Option<usize>,
     saved_draft: Option<Editor>,
     commands: Vec<CommandEntry>,
+    /// Names of commands run this session, most recent first; they lead the bare `/` menu.
+    recent_commands: Vec<String>,
     command_context: crate::ui::command_surface::AvailabilityContext,
     /// Push-to-talk is capturing: `Some(hold)` while recording (`hold` means release ends it).
     recording: Option<bool>,
@@ -330,6 +332,8 @@ pub struct Composer {
     /// the full expanded text.
     recalls: Vec<ChipRecall>,
     paste_count: usize,
+    /// One draft set aside with [`Action::DraftStash`]; saved with the rest of the unsent input.
+    stash: Option<recovery::Stash>,
     /// Keep pasted-image files alive for the session because message expansion happens after submit.
     pasted_images: Vec<tempfile::TempPath>,
     /// A clipboard image being read on a worker thread; the shell attaches it when it arrives.
@@ -339,6 +343,10 @@ pub struct Composer {
     word_store: Option<std::path::PathBuf>,
     /// Mirrors `ui.word_completion`; when false no ghost word is offered.
     word_completion: bool,
+    /// The next prompt offered in an empty, idle input (see [`Composer::offered_suggestion`]).
+    suggestion: Option<String>,
+    /// A command has run long enough that moving it to the background is worth mentioning.
+    background_hint: bool,
     project_root: Option<std::path::PathBuf>,
     /// Identifiers and file-name stems of the project, scanned off the UI thread.
     project_words: WordIndex,
@@ -369,12 +377,13 @@ impl Composer {
             history_index: None,
             saved_draft: None,
             commands: Vec::new(),
+            recent_commands: Vec::new(),
             command_context: Default::default(),
             menu: None,
             dismissed: None,
             search: None,
             busy: false,
-            busy_send: BusySend::Choose,
+            busy_send: BusySend::default(),
             recording: None,
             exit_armed: false,
             eof_armed: false,
@@ -383,6 +392,7 @@ impl Composer {
             recalls: Vec::new(),
             clipboard_read: None,
             paste_count: 0,
+            stash: None,
             pasted_images: Vec::new(),
             queued: Default::default(),
             recovery_held: false,
@@ -404,6 +414,8 @@ impl Composer {
             words: WordModel::default(),
             word_store: None,
             word_completion: true,
+            suggestion: None,
+            background_hint: false,
             project_root: None,
             project_words: WordIndex::default(),
             vocab_tx,
@@ -486,14 +498,14 @@ impl Composer {
                 Some(last) => format!("choose route (last: {})", last.short()),
                 None => "choose send action".to_owned(),
             },
-            BusySend::Redirect => "redirect task".to_owned(),
+            BusySend::Redirect => "send note now".to_owned(),
             BusySend::AfterTurn => "send after turn".to_owned(),
             BusySend::Independent => "run independently".to_owned(),
             BusySend::Auto => "route automatically".to_owned(),
         }
     }
 
-    /// While busy, Enter uses the explicitly saved preference (a chooser by default).
+    /// While busy, Enter uses the saved preference (steering by default).
     /// Alt-Enter queues a follow-up directly. Ending the turn closes any open
     /// choice and leaves the draft as it was.
     pub fn set_busy(&mut self, busy: bool) {
@@ -730,6 +742,16 @@ impl Composer {
         if let Some(action) = APP_ACTIONS.into_iter().find(|a| keys.triggers(*a, &key)) {
             return ComposerEvent::Action(action);
         }
+        if self.busy
+            && self.editor.text.is_empty()
+            && keys.triggers(Action::CommandBackground, &key)
+        {
+            return ComposerEvent::Action(Action::CommandBackground);
+        }
+        if keys.triggers(Action::DraftStash, &key) {
+            self.toggle_stash();
+            return ComposerEvent::None;
+        }
         if keys.matches(Action::HistorySearch, &key) {
             // Search every remembered prompt, as `ui.history_limit` promises (0 = unlimited).
             // Newest first, each prompt once: a repeated `/cost` keeps only its latest place.
@@ -797,7 +819,9 @@ impl Composer {
         if keys.matches(Action::Submit, &key) {
             return self.submit();
         }
-        if keys.matches(Action::Complete, &key) && (self.complete_menu() || self.accept_ghost()) {
+        if keys.matches(Action::Complete, &key)
+            && (self.complete_menu() || self.accept_ghost() || self.accept_suggestion())
+        {
             return ComposerEvent::None;
         }
 
@@ -946,6 +970,39 @@ impl Composer {
         self.clear();
     }
 
+    /// Set the draft aside, bring it back, or swap the two, so no press ever discards text.
+    fn toggle_stash(&mut self) {
+        if self.editing_queue.is_some() || self.history_index.is_some() {
+            self.queue_notice =
+                Some("Return to your own draft first (Esc or Down); nothing was stashed.".into());
+            return;
+        }
+        let outgoing = (!self.editor.text.trim().is_empty()).then(|| recovery::Stash {
+            text: self.editor.text.clone(),
+            pastes: self
+                .pastes
+                .iter()
+                .filter(|(marker, _)| self.editor.text.contains(marker.as_str()))
+                .cloned()
+                .collect(),
+        });
+        let incoming = self.stash.take();
+        if outgoing.is_none() && incoming.is_none() {
+            return;
+        }
+        self.stash = outgoing;
+        let text = incoming.map_or_else(String::new, |stash| {
+            // Chip numbers are never reused, so returning payloads cannot collide.
+            for paste in stash.pastes {
+                if !self.pastes.iter().any(|(marker, _)| *marker == paste.0) {
+                    self.pastes.push(paste);
+                }
+            }
+            stash.text
+        });
+        self.set_draft(&text);
+    }
+
     fn refresh(&mut self) {
         self.prune_pastes();
         if self
@@ -1007,6 +1064,7 @@ impl Composer {
                             entries[matched.index].kind != CommandKind::Builtin
                                 || super::command_surface::everyday(&entries[matched.index].name)
                         });
+                        lead_with_recent(&mut matches, entries, &self.recent_commands);
                     }
                     (matches, false)
                 };

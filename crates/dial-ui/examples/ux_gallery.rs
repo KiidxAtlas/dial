@@ -221,9 +221,11 @@ fn main() -> anyhow::Result<()> {
             project: "~/projects/atlas".into(),
             branch: "main".into(),
             approval: "write".into(),
+            approval_meaning: dial_llm::config::types::Approval::Write
+                .description()
+                .into(),
             sandbox: "dev".into(),
             submit_key: keys.label(dial_ui::ui::keys::Action::Submit),
-            actions_key: keys.label(dial_ui::ui::keys::Action::CommandPalette),
             dismiss_key: keys.label(dial_ui::ui::keys::Action::Dismiss),
             tips: vec![
                 (
@@ -721,6 +723,7 @@ fn main() -> anyhow::Result<()> {
             let tab_key = keys.label(dial_ui::ui::keys::Action::WorkTab);
             let facts = Facts {
                 approval: "ask",
+                approval_meaning: dial_llm::config::types::Approval::Ask.description(),
                 sandbox: "workspace",
                 tab_key: &tab_key,
                 cycle_key: "Shift+Tab",

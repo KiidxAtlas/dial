@@ -80,6 +80,8 @@ pub enum Action {
     EditExternal,
     PasteImage,
     VoiceInput,
+    CommandBackground,
+    DraftStash,
     DisplayReset,
     CommandPalette,
     ModelSelect,
@@ -172,6 +174,8 @@ impl Action {
         Action::SectionPrev,
         Action::PasteImage,
         Action::VoiceInput,
+        Action::CommandBackground,
+        Action::DraftStash,
         Action::EditorLeft,
         Action::EditorRight,
         Action::EditorWordLeft,
@@ -281,6 +285,8 @@ impl Action {
             Action::SectionPrev => "tui.section.prev",
             Action::PasteImage => "app.clipboard.pasteImage",
             Action::VoiceInput => "app.voice.input",
+            Action::CommandBackground => "app.command.background",
+            Action::DraftStash => "app.draft.stash",
             Action::EditorLeft => "tui.editor.cursorLeft",
             Action::EditorRight => "tui.editor.cursorRight",
             Action::EditorWordLeft => "tui.editor.cursorWordLeft",
@@ -354,6 +360,10 @@ impl Action {
             Action::SectionPrev => "Previous section",
             Action::PasteImage => "Attach the clipboard image (or copied image file)",
             Action::VoiceInput => "Speak a turn (press again to stop)",
+            Action::CommandBackground => {
+                "Move the running command to the background (while busy, with an empty draft)"
+            }
+            Action::DraftStash => "Set the draft aside, or bring it back",
             Action::EditorLeft => "Move the cursor left",
             Action::EditorRight => "Move the cursor right",
             Action::EditorWordLeft => "Move to the previous word",
@@ -388,7 +398,9 @@ impl Action {
             | Action::HistorySearch
             | Action::EditExternal
             | Action::PasteImage
-            | Action::VoiceInput => "Input",
+            | Action::VoiceInput
+            | Action::CommandBackground
+            | Action::DraftStash => "Input",
             Action::CommandPalette
             | Action::ModelSelect
             | Action::ModelRoles
@@ -494,6 +506,9 @@ impl Action {
             Action::PasteImage => &["Ctrl+V"],
             Action::VoiceInput if windows => &["F9"],
             Action::VoiceInput => alt_or_function!("Alt+V", "F9"),
+            // Shares the editor's cursor-left chord: it applies only where that has nothing to do.
+            Action::CommandBackground => &["Ctrl+B"],
+            Action::DraftStash => &["Ctrl+S"],
             Action::EditorLeft => &["Left", "Ctrl+B"],
             Action::EditorRight => &["Right", "Ctrl+F"],
             Action::EditorWordLeft => &["Alt+Left", "Ctrl+Left", "Alt+B"],
@@ -1079,6 +1094,17 @@ impl Keymap {
         next.save(user_dir)?;
         *self = next;
         Ok(())
+    }
+
+    /// The other action that owns `chord` where `action` applies, which [`Keymap::edit_and_save`]
+    /// refuses to take over. Lets an editor say so before saving.
+    pub fn conflict(&self, action: Action, chord: &Chord) -> Option<Action> {
+        Action::ALL.iter().copied().find(|other| {
+            *other != action
+                && other.context() == action.context()
+                && !(other.overlap_exempt() && action.overlap_exempt())
+                && self.chords(*other).contains(chord)
+        })
     }
 
     pub fn chords(&self, action: Action) -> &[Chord] {

@@ -501,6 +501,7 @@ impl Composer {
             && self.queue_notice.is_none()
             && self.search.is_none()
             && self.queued.is_empty()
+            && self.stash.is_none()
             && self.attachments.summary().is_none();
         let menu_width = if wide { menu_width } else { width as usize };
         self.view_parts(width, ctx, true, menu_width)
@@ -650,8 +651,34 @@ impl Composer {
             }
             let placeholder = self.editor.text.is_empty();
             let used = if placeholder {
-                let options: &[&str] = if self.editing_queue.is_some() {
+                let key = ctx.keys.label(Action::Complete);
+                // With no key bound there is no way to accept it, so nothing is offered.
+                let offered = self
+                    .offered_suggestion()
+                    .filter(|_| !key.is_empty())
+                    .map(|text| [format!("{text}  {key} to use"), text.to_owned()]);
+                let offered = offered
+                    .as_ref()
+                    .map(|labels| labels.each_ref().map(String::as_str));
+                let background = ctx.keys.label(Action::CommandBackground);
+                let background = (self.busy && self.background_hint && !background.is_empty())
+                    .then(|| {
+                        [
+                            format!(
+                                "Add direction, or {background} runs this command in the background"
+                            ),
+                            format!("{background} runs in background"),
+                        ]
+                    });
+                let background = background
+                    .as_ref()
+                    .map(|labels| labels.each_ref().map(String::as_str));
+                let options: &[&str] = if let Some(offered) = &offered {
+                    offered
+                } else if self.editing_queue.is_some() {
                     &["Edit the queued message", "Edit queued message"]
+                } else if let Some(background) = &background {
+                    background
                 } else if self.busy {
                     &["Add direction while Dial works", "Add direction"]
                 } else if landing {
@@ -917,6 +944,24 @@ impl Composer {
             queued.extend(rows);
             rows = queued;
         }
+        if let Some(stash) = &self.stash {
+            rows.insert(
+                0,
+                strip_row(
+                    theme,
+                    w,
+                    vec![Span::raw(" ")],
+                    ("Stashed", Tok::Accent),
+                    &match ctx.keys.label(Action::DraftStash) {
+                        key if key.is_empty() => "draft".to_owned(),
+                        key if self.editor.text.is_empty() => format!("{key} to restore"),
+                        key => format!("{key} to swap"),
+                    },
+                    &stash.text,
+                ),
+            );
+            cursor.0 += 1;
+        }
         if let Some(summary) = self.attachments.summary() {
             rows.insert(
                 0,
@@ -1095,7 +1140,7 @@ impl Composer {
             let dash = if theme.ascii() { "-" } else { "–" };
             let mut shortcut = format!("1{dash}{total} pick directly");
             if self.keyboard_enhanced() {
-                shortcut.push_str(&format!(" {dot} Ctrl+Enter redirect"));
+                shortcut.push_str(&format!(" {dot} Ctrl+Enter send note"));
             }
             shortcut.push_str(&format!(" {dot} /worker <message> starts a worker"));
             // A route chosen every time can be the default: the setting skips the chooser.

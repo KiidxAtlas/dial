@@ -662,6 +662,9 @@ fn successful_turn_stays_in_place_and_details_reopen_with_the_bound_key() {
     t.push_user("Read this");
     t.notice("Omni", "Strategy: focused");
     t.notice("Notice", "Active runtime limits: model=example.");
+    t.notice("Notice", "Workspace VCS: main, 2 changed");
+    t.notice("Background", "Workspace VCS: worker checkout");
+    t.notice("Background", "build failed");
     t.notice("Notice", "mcp `demo`: connected but offers no tools");
     t.notice(
         "Notice",
@@ -690,11 +693,14 @@ fn successful_turn_stays_in_place_and_details_reopen_with_the_bound_key() {
     assert_eq!(footer.len(), 1, "{compact:?}");
     assert!(footer[0].contains("1 action") && footer[0].contains("Ctrl+O details"));
     assert!(compact.join(" ").contains("failed to connect"));
+    assert!(compact.join(" ").contains("build failed"));
     context.tools_expanded = true;
     let expanded = plain(&t.all_rows(80, &context)).join(" ");
     for detail in [
         "Strategy:",
         "Active runtime limits:",
+        "Workspace VCS: main",
+        "worker checkout",
         "offers no tools",
         "other Dial session(s)",
         "Main model attempts:",

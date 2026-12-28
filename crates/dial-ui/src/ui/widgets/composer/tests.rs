@@ -129,6 +129,28 @@ fn queued_handles_survive_shifts_but_never_retarget_replacement_messages() {
 }
 
 #[test]
+fn moving_a_queued_message_keeps_its_handle_and_route_and_stops_at_the_ends() {
+    let mut composer = Composer::new(Vec::new(), 100);
+    composer.set_busy(true);
+    for (text, follow_up) in [("one", true), ("two", false), ("three", true)] {
+        composer.set_draft(text);
+        composer.submit_queued(follow_up);
+    }
+    let two = composer.queued_items()[1].0;
+    assert_eq!(composer.move_queued(1, true), Some(0));
+    assert_eq!(composer.queued_index(two), Some(0));
+    let order = [("two", false), ("one", true), ("three", true)]
+        .map(|(text, follow_up)| (text.to_owned(), follow_up));
+    assert_eq!(composer.queued_messages(), order);
+    assert_eq!(composer.move_queued(0, true), None);
+    assert_eq!(composer.move_queued(2, false), None);
+    assert_eq!(composer.move_queued(9, true), None);
+    assert_eq!(composer.queued_messages(), order);
+    assert_eq!(composer.move_queued(0, false), Some(1));
+    assert_eq!(composer.queued_index(two), Some(1));
+}
+
+#[test]
 fn empty_draft_during_queue_edit_does_not_retarget_another_selection() {
     let mut c = composer();
     c.restore_pending_messages(vec!["first".into(), "second".into()]);
@@ -567,15 +589,21 @@ fn busy_session() -> (Env, Composer) {
 }
 
 fn empty_session() -> (Env, Composer) {
-    (Env::new(), Composer::new(vec![], 10))
+    let mut c = Composer::new(vec![], 10);
+    c.set_busy_send(BusySend::Choose);
+    (Env::new(), c)
 }
 
 fn command_session() -> (Env, Composer) {
     (Env::new(), with_commands())
 }
 
+/// Asks on every busy Enter, so tests can reach each chooser route. The shipped default steers; see
+/// `busy_enter_steers_at_once_by_default`.
 fn composer() -> Composer {
-    Composer::new(vec!["older prompt".into(), "recent prompt".into()], 100)
+    let mut c = Composer::new(vec!["older prompt".into(), "recent prompt".into()], 100);
+    c.set_busy_send(BusySend::Choose);
+    c
 }
 
 #[test]
@@ -1257,6 +1285,33 @@ fn app_shortcuts_come_from_the_keymap_and_remapping_is_honored() {
         "{:?}",
         hint_border(&c, &env, 110)
     );
+}
+
+#[test]
+fn the_background_key_acts_only_while_busy_with_an_empty_draft() {
+    let (env, mut c) = empty_session();
+    assert_eq!(ctrl(&mut c, &env, 'b'), ComposerEvent::None, "idle");
+    c.set_busy(true);
+    assert_eq!(
+        ctrl(&mut c, &env, 'b'),
+        ComposerEvent::Action(Action::CommandBackground)
+    );
+    let hinted = |c: &Composer| {
+        screen(c, &env, 100)
+            .join("\n")
+            .contains("in the background")
+    };
+    assert!(!hinted(&c), "short commands get no hint");
+    c.set_background_hint(true);
+    assert!(hinted(&c));
+    c.set_busy(false);
+    assert!(!hinted(&c), "nothing is running");
+    c.set_busy(true);
+    c.set_draft("ab");
+    assert!(!hinted(&c));
+    assert_eq!(ctrl(&mut c, &env, 'b'), ComposerEvent::None);
+    press(&mut c, &env, KeyCode::Char('x'));
+    assert_eq!(c.draft(), "axb", "in a draft the chord moves the cursor");
 }
 
 // ---- editing, keys, submit --------------------------------------------------------------
@@ -2598,6 +2653,7 @@ fn guarded_raw_paste_never_submits_or_steers_an_active_turn() {
         assert_eq!(c.draft(), "first line\nsecond line\n");
         assert!(c.history().is_empty());
         assert!(c.take_steering().is_empty());
+        assert!(c.take_explicit_steering().is_empty());
         assert!(c.take_follow_up().is_none());
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(
@@ -2607,10 +2663,8 @@ fn guarded_raw_paste_never_submits_or_steers_an_active_turn() {
         let event = c.handle_key(enter, &env.ctx());
         if busy {
             assert_eq!(event, ComposerEvent::None);
-            assert!(c.choice_open());
-            assert!(c.take_steering().is_empty());
-            assert_eq!(c.handle_key(enter, &env.ctx()), ComposerEvent::None);
-            assert_eq!(c.take_steering(), vec!["first line\nsecond line\n"]);
+            assert!(!c.choice_open());
+            assert_immediate_routes(&mut c, BusySend::Redirect, "first line\nsecond line\n");
         } else {
             assert_eq!(
                 event,
@@ -2980,19 +3034,19 @@ fn consistent_ux_slash_menu_starts_small_and_finds_legacy_commands() {
     let env = Env::new();
     let mut composer = Composer::new(vec![], 10);
     composer.set_commands(vec![
-        cmd("workers", "Open workers", CommandKind::Builtin),
-        cmd("hub", "Legacy workers", CommandKind::Builtin),
+        cmd("activity", "Open activity", CommandKind::Builtin),
+        cmd("workers", "Worker panel", CommandKind::Builtin),
         cmd("custom", "User command", CommandKind::Custom),
     ]);
     composer.set_draft("/");
     let initial = screen(&composer, &env, 80).join("\n");
-    assert!(initial.contains("workers") && initial.contains("custom"));
-    assert!(!initial.contains("Legacy workers"));
-    composer.set_draft("/hub");
+    assert!(initial.contains("activity") && initial.contains("custom"));
+    assert!(!initial.contains("Worker panel"));
+    composer.set_draft("/workers");
     assert!(
         screen(&composer, &env, 80)
             .join("\n")
-            .contains("Legacy workers")
+            .contains("Worker panel")
     );
 }
 
@@ -3589,9 +3643,9 @@ fn busy_enter_offers_automatic_routing_or_queue_and_waits_for_a_choice() {
     // One option per row, each with its effect.
     assert!(
         rows.contains("Let Dial choose (auto)")
-            && rows.contains("Redirect current task now")
-            && rows.contains("After this turn")
-            && rows.contains("Run independently")
+            && rows.contains("Send note now")
+            && rows.contains("Queue for next turn")
+            && rows.contains("Send to independent worker")
             && rows.contains("uses configured routing"),
         "{rows}"
     );
@@ -4581,11 +4635,34 @@ fn arrow_navigation_selects_each_intent_without_mixing_routes() {
 }
 
 #[test]
+fn busy_enter_steers_at_once_by_default() {
+    let env = Env::new();
+    let mut c = Composer::new(Vec::new(), 100);
+    c.set_busy(true);
+    c.set_draft("keep the API");
+    assert!(
+        c.hint(&env.ctx())
+            .iter()
+            .any(|h| h.contains("send note now"))
+    );
+    assert_eq!(press(&mut c, &env, KeyCode::Enter), ComposerEvent::None);
+    assert!(!c.choice_open());
+    assert!(c.draft().is_empty());
+    assert_immediate_routes(&mut c, BusySend::Redirect, "keep the API");
+    // Stopping the turn still asks: an empty Enter with queued work opens that menu.
+    c.set_draft("later");
+    c.submit_queued(true);
+    press(&mut c, &env, KeyCode::Enter);
+    assert!(c.choice_open());
+    assert_eq!(c.queued_messages(), vec![("later".into(), true)]);
+}
+
+#[test]
 fn busy_send_preferences_use_existing_routes_without_learning_from_choices() {
     let env = Env::new();
     for (preference, hint, route) in [
         (BusySend::Choose, "choose send action", BusySend::Redirect),
-        (BusySend::Redirect, "redirect task", BusySend::Redirect),
+        (BusySend::Redirect, "send note now", BusySend::Redirect),
         (BusySend::AfterTurn, "send after turn", BusySend::AfterTurn),
         (
             BusySend::Independent,
@@ -4681,9 +4758,7 @@ fn queue_chooser_does_not_offer_or_accept_draft_route_shortcuts() {
         press(&mut c, &env, KeyCode::Enter);
         let shown = screen(&c, &env, 100).join("\n");
         assert!(shown.contains("Keep working") && shown.contains("Stop and send oldest"));
-        assert!(
-            !shown.contains("Redirect current task now") && !shown.contains("Run independently")
-        );
+        assert!(!shown.contains("Send note now") && !shown.contains("Send to independent worker"));
         press(&mut c, &env, KeyCode::Char(shortcut));
         assert_eq!(c.draft(), shortcut.to_string());
         assert_eq!(c.queued_messages(), [("queued".into(), true)]);
@@ -4776,7 +4851,7 @@ fn the_busy_chooser_reopens_on_the_route_picked_last_and_still_waits_for_enter()
     assert_eq!(
         c.queued_messages(),
         vec![("first".into(), true), ("second".into(), true)],
-        "Enter confirms the remembered After this turn"
+        "Enter confirms the remembered queue choice"
     );
 }
 
@@ -4826,6 +4901,7 @@ fn scattered_subsequences_do_not_match_commands() {
 fn busy_chooser_names_and_marks_the_route_remembered_this_session() {
     let env = Env::new();
     let mut c = Composer::new(vec![], 100);
+    c.set_busy_send(BusySend::Choose);
     c.set_busy(true);
     c.set_draft("first");
     assert!(
@@ -4835,7 +4911,7 @@ fn busy_chooser_names_and_marks_the_route_remembered_this_session() {
     );
     press(&mut c, &env, KeyCode::Enter);
     assert!(c.choice_open());
-    // Pick "After this turn" directly by its number.
+    // Pick "Queue for next turn" directly by its number.
     press(&mut c, &env, KeyCode::Char('3'));
     assert!(!c.choice_open());
     c.set_draft("second");
@@ -4856,10 +4932,10 @@ fn busy_chooser_names_and_marks_the_route_remembered_this_session() {
     // The remembered route carries a ` ·` mark after its label; the others do not.
     let row = |label: &str| rows.iter().find(|r| r.contains(label)).expect("option row");
     assert!(
-        row("3 After this turn").contains("After this turn ·"),
+        row("3 Queue for next turn").contains("Queue for next turn ·"),
         "{rows:#?}"
     );
-    assert!(!row("2 Redirect").contains("now ·"), "{rows:#?}");
+    assert!(!row("2 Send note").contains("now ·"), "{rows:#?}");
     assert!(
         rows.iter()
             .any(|r| r.contains("default: /settings › Enter while working")),
@@ -5104,4 +5180,126 @@ fn recalling_a_sent_draft_brings_its_chips_back() {
         press(&mut c, &env, KeyCode::Enter),
         ComposerEvent::Submit(sent)
     );
+}
+
+#[test]
+fn a_suggested_prompt_shows_only_in_an_idle_empty_input_and_fills_the_draft() {
+    let (mut env, mut c) = empty_session();
+    let shown = |c: &Composer, env: &Env| screen(c, env, 80).join("\n").contains("Commit these");
+    c.set_suggestion(Some("Commit these changes".into()));
+    assert!(shown(&c, &env));
+    assert_eq!(
+        press(&mut c, &env, KeyCode::Enter),
+        ComposerEvent::None,
+        "Enter never sends an offer"
+    );
+    assert_eq!(c.draft(), "");
+
+    c.set_busy(true);
+    assert!(!shown(&c, &env));
+    press(&mut c, &env, KeyCode::Tab);
+    assert_eq!(
+        c.draft(),
+        "",
+        "a running turn hides the offer from the key too"
+    );
+    c.set_busy(false);
+
+    typed(&mut c, &env, "x");
+    assert!(!shown(&c, &env));
+    c.clear();
+
+    assert_eq!(press(&mut c, &env, KeyCode::Tab), ComposerEvent::None);
+    assert_eq!(c.draft(), "Commit these changes");
+    c.clear();
+
+    env.keys.rebind(Action::Complete, &[]).unwrap();
+    assert!(
+        !shown(&c, &env),
+        "nothing is offered without a key to accept it"
+    );
+    c.set_suggestion(None);
+    press(&mut c, &env, KeyCode::Tab);
+    assert_eq!(c.draft(), "");
+}
+
+#[test]
+fn stashing_sets_a_draft_aside_swaps_it_and_never_drops_text() {
+    let (env, mut c) = empty_session();
+    ctrl(&mut c, &env, 's');
+    assert_eq!(c.draft(), "", "nothing to stash");
+    let paste = "pasted line\n".repeat(40);
+    typed(&mut c, &env, "first ");
+    c.handle_paste(&paste);
+    let expanded = c.expanded_draft();
+    assert_ne!(c.draft(), expanded, "the paste became a chip");
+    ctrl(&mut c, &env, 's');
+    assert_eq!(c.draft(), "");
+    assert!(screen(&c, &env, 80).join("\n").contains("Stashed"));
+
+    // Sending something else clears that draft's payloads, not the stash's.
+    typed(&mut c, &env, "quick question");
+    assert_eq!(
+        press(&mut c, &env, KeyCode::Enter),
+        ComposerEvent::Submit("quick question".into())
+    );
+    let mut restored = Composer::new(vec![], 10);
+    restored
+        .restore_recovery(c.recovery_snapshot().unwrap(), false)
+        .unwrap();
+    for c in [&mut c, &mut restored] {
+        typed(c, &env, "second");
+        ctrl(c, &env, 's');
+        assert_eq!(c.expanded_draft(), expanded, "swapped");
+        ctrl(c, &env, 's');
+        assert_eq!(c.draft(), "second");
+        c.clear();
+        ctrl(c, &env, 's');
+        assert_eq!(c.expanded_draft(), expanded);
+        assert!(!screen(c, &env, 80).join("\n").contains("Stashed"));
+    }
+
+    typed(&mut c, &env, "x");
+    c.clear_recovery_input();
+    ctrl(&mut c, &env, 's');
+    assert_eq!(c.draft(), "", "a session switch leaves no stash behind");
+}
+
+#[test]
+fn recently_run_commands_lead_only_the_bare_slash_menu() {
+    let mut composer = Composer::new(Vec::new(), 10);
+    composer.set_commands(vec![
+        cmd("model", "Models", CommandKind::Builtin),
+        cmd("settings", "Settings", CommandKind::Builtin),
+        cmd("theme", "Theme", CommandKind::Builtin),
+        cmd("undo", "Undo", CommandKind::Builtin),
+        cmd("help", "Help", CommandKind::Builtin),
+        cmd("workers", "Not in the bare menu", CommandKind::Builtin),
+    ]);
+    let names = |composer: &Composer| -> Vec<String> {
+        let menu = composer.menu.as_ref().expect("open menu");
+        menu.matches
+            .iter()
+            .map(|hit| composer.commands[hit.index].name.clone())
+            .collect()
+    };
+    composer.set_draft("/");
+    let usual = names(&composer);
+    composer.set_draft("");
+    for name in ["model", "help", "undo", "workers", "theme", "undo"] {
+        composer.remember_command(name);
+    }
+    composer.set_draft("/");
+    let recent = names(&composer);
+    assert_eq!(recent[..3], ["undo", "theme", "help"]);
+    let rest: Vec<_> = usual
+        .iter()
+        .filter(|name| !recent[..3].contains(name))
+        .cloned()
+        .collect();
+    assert_eq!(recent[3..], rest);
+    assert!(!recent.contains(&"workers".to_owned()));
+
+    composer.set_draft("/mod");
+    assert_eq!(names(&composer)[0], "model");
 }
