@@ -14,8 +14,8 @@ const thread = (exchanges, anchor = 'A1') => ({ id: 'T1', title: 'first', anchor
 const streaming = (answer) => ({ thread_id: 'T1', question: 'new question', answer });
 const askReply = { message: 'thread T1 is streaming; /btw cancel stops it', state: { threads: [thread([OLD])], streaming: streaming('') } };
 const saved = (outcome, answer, anchor) => thread([OLD, { question: 'new question', answer, outcome }], anchor);
-const LEAVE = 'Switched to another session. This side answer stays with the session that asked; open that session to see it.';
-const NOT_ASKED = 'Switched to another session before this question was sent; nothing was asked. Ask it again in that session.';
+const LEAVE = 'Switched to another chat. This side answer stays with the chat that asked; open that chat to see it.';
+const NOT_ASKED = 'Switched to another chat before this question was sent; nothing was asked. Ask it again in that chat.';
 
 // `lists` are the successive `side_thread list` replies; the last one repeats once they run out.
 // `onAsk` runs when the ask is accepted; `listError` makes every poll fail with that message, and
@@ -59,7 +59,7 @@ const cases = [
     name: 'a same-id thread from another conversation is never applied',
     forbidden: ['OTHER SESSION ANSWER'],
     lists: [{ threads: [thread([OLD, { question: 'new question', answer: 'OTHER SESSION ANSWER', outcome: 'answered' }], 'B9')], streaming: null }],
-    shown: [{ busy: false, error: 'This side thread belongs to another conversation; ask again.' }],
+    shown: [{ busy: false, error: 'This side question belongs to another chat; ask again.' }],
     listCalls: 1,
   },
   {

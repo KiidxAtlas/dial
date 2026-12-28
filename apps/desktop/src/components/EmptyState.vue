@@ -22,8 +22,9 @@ function dismiss() {
   dismissed.value = true;
   localStorage.setItem(dismissalKey.value, "1");
 }
-function providers() {
-  ui.settingsTab = "providers";
+/** The same two paths, names and order as the terminal's first launch. */
+function openSetup(tab: "library" | "providers") {
+  ui.settingsTab = tab;
   ui.settingsOpen = true;
 }
 </script>
@@ -41,16 +42,17 @@ function providers() {
       @click="openIdentityEditor(identity.id)"
     >
       <span class="glyph">{{ identity.icon || "✦" }}</span>
-      <span><b>{{ identity.name }}</b> is on for this session</span>
+      <span><b>{{ identity.name }}</b> is on for this chat</span>
     </button>
     <div v-if="setup" class="setup" role="region" aria-label="Finish setup">
       <div class="setup-text">
         <b>Finish setup</b>
-        <span>{{ snap.model ? `Couldn’t confirm setup for ${snap.model.label}. Check its provider or choose another model.` : 'Choose a model to start. Connect a provider if needed.' }}</span>
+        <span>{{ snap.model ? `Couldn’t confirm setup for ${snap.model.label}. Check its provider or choose another model.` : 'Use a local model, or sign in to a hosted provider or add its API key.' }}</span>
       </div>
       <div class="setup-actions">
-        <button class="btn btn-primary" @click="providers">Set up a provider</button>
-        <button class="btn btn-secondary" @click="ui.modelPickerOpen = true">Choose a model</button>
+        <button v-if="models.length" class="btn btn-primary" @click="ui.modelPickerOpen = true">Choose a model</button>
+        <button class="btn btn-secondary" @click="openSetup('library')">Local model</button>
+        <button class="btn btn-secondary" @click="openSetup('providers')">Hosted provider</button>
         <button class="dismiss" title="Hide for this project" aria-label="Hide setup for this project" @click="dismiss"><Icon name="cross" :size="12" /></button>
       </div>
     </div>
@@ -93,6 +95,16 @@ h2 {
   letter-spacing: -0.02em;
   color: var(--text);
   text-shadow: var(--hero-shadow);
+}
+/* Built-in artwork leaves a quiet centre for the title; the user's own image may not. */
+.photo h2,
+.photo .identity {
+  padding: var(--space-xs-sm) var(--space-md-lg);
+  border-radius: var(--radius-lg);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  text-shadow: none;
 }
 .setup {
   display: flex;
@@ -147,7 +159,7 @@ h2 {
   gap: var(--space-sm-md);
   padding: var(--space-xs-sm) var(--space-md-lg);
   border-radius: var(--radius-md);
-  font-size: 17px;
+  font-size: var(--text-lg);
   color: var(--text-muted);
   text-shadow: var(--hero-shadow);
   animation: rise 360ms var(--ease) both;

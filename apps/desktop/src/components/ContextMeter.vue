@@ -102,7 +102,6 @@ const title = computed(() => {
       type="button"
       class="meter"
       :class="tone"
-      :title="title"
       :aria-label="title"
       :aria-expanded="open"
       :disabled="!live"
@@ -111,6 +110,11 @@ const title = computed(() => {
       <span class="bar" aria-hidden="true"><span v-if="share !== null" class="fill" :style="{ width: `${Math.max(share * 100, 4)}%` }" /></span>
       <span class="pct">{{ share === null ? 'Context' : `${Math.round(share * 100)}%` }}</span>
     </button>
+    <div v-if="!open" class="meter-hint" aria-hidden="true">
+      <strong>{{ share === null ? 'Chat memory' : `Chat memory: ${Math.round(share * 100)}% full` }}</strong>
+      <span>{{ label }}</span>
+      <span>{{ tone ? 'Space is running low. Compact to make room.' : 'What the model can keep in view of this chat. Compacting summarizes earlier messages to make room.' }}</span>
+    </div>
     <section v-if="open" class="context-panel" aria-label="Context window">
       <header>
         <strong>Context window</strong>
@@ -119,9 +123,9 @@ const title = computed(() => {
         <span v-else-if="local && context && !context.loadedWindow" class="faint-note">Configured limit — actual server window is confirmed after the first request.</span>
       </header>
       <p v-if="snap.turnRunning">Wait for this turn to finish before compacting.</p>
-      <p v-else-if="!canCompact">Start a conversation before compacting.</p>
+      <p v-else-if="!canCompact">Start a chat before compacting.</p>
       <p v-else>{{ tone ? 'Space is running low. ' : '' }}Compact to summarize earlier messages and make room for new ones. Some details may be lost.</p>
-      <button class="btn btn-secondary" :disabled="!canCompact" @click="close(); emit('compact')">Compact conversation</button>
+      <button class="btn btn-secondary" :disabled="!canCompact" @click="close(); emit('compact')">Compact chat</button>
       <template v-if="modelContext || (hasTrigger && percentTrigger && tokenTrigger)">
         <p>Changes here apply to this project.</p>
         <SettingRow v-if="modelContext" :setting="{ ...modelContext, modified: modelContext.modified && modelContext.source !== 'global' }" :snap="snap" page-scope="project" reset-at="project" />
@@ -156,6 +160,25 @@ const title = computed(() => {
 .context-panel :deep(.s-row) { flex-direction: column; align-items: stretch; gap: 7px; padding: var(--space-sm-md) 0; border-top: 1px solid var(--border); }
 .context-panel :deep(.s-control) { max-width: none; justify-content: flex-start; flex-wrap: wrap; }
 .context-panel .btn { margin-bottom: var(--space-sm); }
+.meter-hint {
+  visibility: hidden;
+  position: absolute;
+  z-index: var(--z-popover);
+  right: 0;
+  bottom: calc(100% + var(--pop-gap));
+  display: grid;
+  gap: var(--space-xxs);
+  width: min(300px, 100%);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  pointer-events: none;
+}
+.meter-hint strong { color: var(--text); font-weight: 600; }
+.meter:is(:hover, :focus-visible) + .meter-hint { visibility: visible; }
 .meter {
   display: inline-flex;
   align-items: center;

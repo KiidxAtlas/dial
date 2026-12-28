@@ -40,6 +40,10 @@
   /* Hairline outlines around blocks (composer, cards, sheets). */
   --ink: rgb(255 255 255 / 14%);
   --composer-focus: rgb(255 255 255 / 22%);
+  --bubble-tint: 9%;
+  --primary: #d2d3d4;
+  --primary-hover: #e6e7e8;
+  --scrim: rgb(8 10 12 / 34%);
   --glyph-shade: 0%;
   --user-bubble: #252a30;
   --shadow-pop: 0 24px 64px rgb(0 0 0 / 52%), 0 0 0 1px rgb(255 255 255 / 10%);
@@ -51,7 +55,7 @@
   --sidebar: #ededea;
   --surface: #fcfcfb;
   --raised: #ffffff;
-  --bubble: #ebebe8;
+  --bubble: #f0f0ee;
   --hover: rgb(22 22 22 / 5%);
   --active: rgb(22 22 22 / 9%);
   --border: rgb(22 22 22 / 8%);
@@ -76,15 +80,25 @@
   --teal: #1e665c;
   --ink: rgb(22 22 22 / 16%);
   --composer-focus: rgb(22 22 22 / 26%);
+  /* Less accent in the bubble than in the dark set: on paper it turns the grey muddy. */
+  --bubble-tint: 3%;
+  --primary: #161616;
+  --primary-hover: #000000;
+  --scrim: rgb(22 24 28 / 22%);
   /* Identity accents are user-picked; on paper their glyphs take this much ink to stay legible. */
   --glyph-shade: 30%;
-  --user-bubble: #e7e5df;
+  --user-bubble: #e9e9e6;
   --shadow-pop: 0 20px 56px rgb(20 22 26 / 14%), 0 2px 8px rgb(20 22 26 / 6%), 0 0 0 1px rgb(22 22 22 / 8%);
 
   color-scheme: light;
 }
 
 :root {
+  /* What voice is doing, in the same colour in the main window, the Companion and the island. */
+  --voice-listening: var(--teal);
+  --voice-thinking: var(--violet);
+  --voice-working: var(--warning);
+  --voice-speaking: var(--info);
 
   /* Spacing: the main steps, then the half steps between them for dense rows and small controls.
      One-pixel nudges (1, 3, 5, 7px…) are optical corrections and stay literal where they are. */
@@ -114,6 +128,7 @@
   --edge: 1px;
 
   --control-height: 30px;
+  --disabled: 0.45; /* every unavailable control fades by the same amount */
 
   --content: 800px;
   --inspector-width: 300px;
@@ -132,7 +147,8 @@
   --text-base: 13px; /* buttons, inputs, group headings */
   --text-ui: 13.5px; /* setting labels, list rows */
   --text-md: 14px;
-  --text-lg: 16px; /* figures in stat tiles */
+  --text-input: 15px; /* the message box and large search fields */
+  --text-lg: 16px; /* figures in stat tiles, dialog titles */
   --text-title: 22px; /* Settings page titles */
   --text-mono: 12.5px;
   --reading-size: var(--transcript-size, 16px);
@@ -145,8 +161,6 @@
   --dur-base: 160ms;
   --dur-slow: 240ms;
 
-  /* Dimmed backdrop behind centred sheets (palette, shortcuts, command output). */
-  --scrim: rgb(8 10 12 / 42%);
   /* Space between a popover and the control it opens from. */
   --pop-gap: 8px;
   /* Layers that cover other parts of the window, lowest first. Stacking inside one component
@@ -158,6 +172,7 @@
   --z-viewer: 75;
   --z-menu: 78;
   --z-toast: 80;
+  --z-fullscreen: 90;
   --z-drag: 100;
 
   /* Floating cards (composer, approvals, questions). Over a background they turn to glass. */
@@ -185,6 +200,13 @@
   --glass: color-mix(in srgb, var(--bg) 80%, transparent);
   --glass-soft: color-mix(in srgb, var(--bg) 52%, transparent);
   --hero-shadow: none;
+}
+/* The user's own image can be any brightness, so what sits behind text covers nearly all of it:
+   92% keeps the faintest text at 4.5:1 over pure white or black, undimmed, in every palette. */
+:root[data-theme] .has-backdrop.photo {
+  --glass: color-mix(in srgb, var(--bg) 92%, transparent);
+  --glass-soft: var(--glass);
+  --page-cover: 0.92;
 }
 /* With the sidebar hidden, the macOS window buttons sit over the title bar (TopBar.vue).
    Full screen has no window buttons, so nothing is reserved there (App.vue). */
@@ -262,7 +284,7 @@ button:disabled {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-border);
   outline-offset: 2px;
 }
 
@@ -353,11 +375,11 @@ kbd {
   transform: scale(0.97);
 }
 .btn-primary {
-  background: var(--text);
+  background: var(--primary);
   color: var(--bg);
 }
 .btn-primary:hover:not(:disabled) {
-  background: var(--text-strong);
+  background: var(--primary-hover);
 }
 .btn-secondary {
   background: var(--hover);
@@ -375,7 +397,50 @@ kbd {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 .btn:disabled {
-  opacity: 0.4;
+  opacity: var(--disabled);
+}
+
+/* Every dropdown, searchable ones (a button) included. Components set only width and placement. */
+select,
+button.s-select {
+  appearance: none;
+  height: var(--control-height);
+  min-width: 0;
+  padding: 0 28px 0 var(--space-sm-md);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b8981' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 10l5 5 5-5'/%3E%3C/svg%3E") no-repeat right 9px center;
+  color: var(--text);
+  font-size: var(--text-base);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+:is(select, button.s-select):hover:not(:disabled) { border-color: var(--focus-border); }
+:is(select, button.s-select):disabled { opacity: var(--disabled); cursor: default; }
+
+/* Choosing between views of one thing: a tray with the chosen part raised. */
+.segmented {
+  display: inline-flex;
+  flex: none;
+  max-width: 100%;
+  padding: var(--space-xxs);
+  border-radius: var(--radius-sm);
+  background: var(--active);
+}
+.segmented button {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.segmented button:hover { color: var(--text); }
+.segmented button.on {
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--shadow-lift);
 }
 
 /* Square icon-only buttons: pane toolbars, sheet headers, list rows. */
@@ -402,7 +467,7 @@ kbd {
   transform: scale(0.94);
 }
 .icon-btn:disabled {
-  opacity: 0.4;
+  opacity: var(--disabled);
 }
 
 .pill {
@@ -464,7 +529,9 @@ kbd {
     animation-iteration-count: 1 !important;
     transition-delay: 0ms !important;
     scroll-behavior: auto !important;
-    transition-duration: 0.01ms !important;
+    /* Zero, not a tiny value: any duration gives every element a transition, and inherited colours
+       then trail a theme change by a few frames. */
+    transition-duration: 0s !important;
   }
 }
 @media (prefers-contrast: more) {
@@ -796,6 +863,16 @@ kbd {
   border-radius: var(--radius-lg);
   background: var(--surface);
 }
+.prose .table-block {
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 0.9em;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bubble);
+  overflow: hidden;
+}
+.prose .table-block > table { margin: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; }
 .prose :is(table, pre).scroll-x {
   --fade: 20px;
   scroll-padding-inline: var(--fade);

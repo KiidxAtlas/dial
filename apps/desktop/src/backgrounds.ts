@@ -5,6 +5,7 @@ import { computed, reactive, ref, watch } from "vue";
 import { demoSignal, PRESETS, type Painter, type Preset, type Signal } from "@kiidxatlas/dial-backgrounds";
 import { files, showToast } from "./bridge";
 import { motionReduced } from './autoplay';
+import { onBattery } from './power';
 
 export { PRESETS, type Painter, type Preset, type Signal };
 
@@ -118,9 +119,9 @@ const STILL_TIME = 40;
 /** Animation frame budget: about 30 frames a second is smooth for slow motion. */
 const FRAME_MS = 1000 / 30;
 
-/** Whether moving backgrounds may move: the user's switch and the system's "reduce motion". */
+/** Whether moving backgrounds may move: the user's switch, the system's "reduce motion" and mains power. */
 export function motionAllowed() {
-  return background.motion && !motionReduced.value;
+  return background.motion && !motionChanged.value;
 }
 
 /**
@@ -144,15 +145,25 @@ export function paintCanvas(canvas: HTMLCanvasElement, p: Preset, time = STILL_T
  * Keep `canvas` showing `p`: animated at about 30 frames a second when it moves and motion is
  * allowed, else painted once and again after resizing. `still` holds a moving background still.
  * `feed` gives a reactive background its signal each frame. Nothing is scheduled while the
- * window is hidden. Returns the function that stops it.
+ * window is hidden; while `paused` answers true the picture freezes and later moves on from there.
+ * Returns the function that stops it.
  */
-export function show(canvas: HTMLCanvasElement, p: Preset, still = false, feed?: SignalFeed): () => void {
+export function show(canvas: HTMLCanvasElement, p: Preset, still = false, feed?: SignalFeed, paused?: () => boolean): () => void {
   const ready = p.prepare?.().catch(() => { /* Keep the printed layout if an asset cannot load. */ });
   if (p.moving && !still && motionAllowed()) {
-    const start = performance.now() - STILL_TIME * 1000;
+    let start = performance.now() - STILL_TIME * 1000;
+    let wake: ReturnType<typeof setTimeout> | undefined;
     let last = -Infinity;
     let frame = 0;
     const tick = (now: number) => {
+      if (paused?.() && last > 0) {
+        const since = performance.now();
+        wake = setTimeout(() => {
+          start += performance.now() - since;
+          frame = requestAnimationFrame(tick);
+        }, 250);
+        return;
+      }
       frame = requestAnimationFrame(tick);
       if (now - last < FRAME_MS) return;
       last = now;
@@ -160,6 +171,7 @@ export function show(canvas: HTMLCanvasElement, p: Preset, still = false, feed?:
     };
     const run = () => {
       cancelAnimationFrame(frame);
+      clearTimeout(wake);
       frame = document.hidden ? 0 : requestAnimationFrame(tick);
     };
     document.addEventListener("visibilitychange", run);
@@ -167,6 +179,7 @@ export function show(canvas: HTMLCanvasElement, p: Preset, still = false, feed?:
     return () => {
       document.removeEventListener("visibilitychange", run);
       cancelAnimationFrame(frame);
+      clearTimeout(wake);
     };
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -187,4 +200,5 @@ export function show(canvas: HTMLCanvasElement, p: Preset, still = false, feed?:
   };
 }
 
-export { motionReduced as motionChanged };
+/** Something other than the user's switch holds backgrounds still. */
+export const motionChanged = computed(() => motionReduced.value || onBattery.value);

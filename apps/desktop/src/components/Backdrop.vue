@@ -19,6 +19,27 @@ const blur = computed(() => props.dimmed ? background.blur : 0);
 const canvas = ref<HTMLCanvasElement | null>(null);
 let stop = () => {};
 
+/** Typing or scrolling: hold the picture so nothing moves beside what is being read or written. */
+const QUIET_MS = 2500;
+const busyReading = ref(false);
+let quietTimer: ReturnType<typeof setTimeout> | undefined;
+function holdStill() {
+  if (!props.dimmed) return;
+  busyReading.value = true;
+  clearTimeout(quietTimer);
+  quietTimer = setTimeout(() => { busyReading.value = false; }, QUIET_MS);
+}
+// Wheel and key presses are the reader's own; a transcript following new output is not.
+window.addEventListener('keydown', holdStill, { capture: true, passive: true });
+window.addEventListener('wheel', holdStill, { capture: true, passive: true });
+window.addEventListener('touchmove', holdStill, { capture: true, passive: true });
+onBeforeUnmount(() => {
+  clearTimeout(quietTimer);
+  window.removeEventListener('keydown', holdStill, { capture: true });
+  window.removeEventListener('wheel', holdStill, { capture: true });
+  window.removeEventListener('touchmove', holdStill, { capture: true });
+});
+
 const live = new LiveSignal();
 // A new object per change is not guaranteed, so follow the fields the signal reads.
 const observed = ref(0);
@@ -43,7 +64,7 @@ watch(
   [canvas, preset, () => background.motion, motionChanged, resolvedTheme, stillKey],
   ([el, p]) => {
     stop();
-    stop = el && p ? show(el, p, false, p.reactive ? feed : undefined) : () => {};
+    stop = el && p ? show(el, p, false, p.reactive ? feed : undefined, () => busyReading.value) : () => {};
   },
   { flush: "post" },
 );
@@ -54,7 +75,7 @@ onBeforeUnmount(() => stop());
     <div class="artwork" :class="{ softened: blur > 0 }" :style="{ '--scene-blur': `${blur}px` }">
       <slot>
         <canvas v-if="preset" ref="canvas" />
-        <CafeArtwork v-else-if="background.id === CAFE.id" :animated="background.motion" />
+        <CafeArtwork v-else-if="background.id === CAFE.id" :animated="motionAllowed()" :paused="busyReading" />
         <img v-else-if="customUrl" :src="customUrl" alt="" />
       </slot>
     </div>
@@ -127,7 +148,7 @@ canvas {
   -webkit-mask-image: var(--page-mask);
   mask-image: var(--page-mask);
 }
-.reading .page { opacity: 0.72; }
+.reading .page { opacity: var(--page-cover, 0.88); }
 @media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
   .reading .scrim {
     opacity: 1;

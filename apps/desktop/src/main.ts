@@ -67,11 +67,17 @@ function openProjectFile(href: string, source?: HTMLElement) {
   }
 }
 
-// Copy buttons in rendered code blocks.
+/** Tab-separated, so a copied table pastes into spreadsheets as cells. */
+function tableText(table: HTMLTableElement) {
+  return Array.from(table.rows, row => Array.from(row.cells, cell => (cell.textContent ?? '').trim().replace(/\s+/g, ' ')).join('\t')).join('\n');
+}
+
+// Copy buttons in rendered code blocks and tables.
 document.addEventListener("click", (event) => {
   const button = (event.target as Element | null)?.closest?.("[data-copy]");
   if (!(button instanceof HTMLElement)) return;
-  const code = button.closest(".code-block")?.querySelector("pre")?.textContent ?? "";
+  const table = button.closest(".table-block")?.querySelector("table");
+  const code = table ? tableText(table) : button.closest(".code-block")?.querySelector("pre")?.textContent ?? "";
   navigator.clipboard.writeText(code).then(
     () => {
       button.textContent = "✓ Copied";

@@ -22,7 +22,7 @@ import { displayChatTitle } from './features/companion/liveInstructions';
 import { canRestore, confirmReplayWrite, restartDone, settingOwner, trackSettingChange, type SettingChange } from './settingsFeedback';
 import { applySettingsChange, settingsApplyNote } from './engineTools';
 import { inspectorShown, ui } from './ui';
-import type { UndoReply } from './undoReport';
+import { undoPreviewText, type UndoPreview, type UndoReply } from './undoReport';
 import { activeIdentityId, recordIdentityTurn, settleIdentitySelection } from "./identities";
 import { createVoiceReadiness, isPiperModelChoice, useVoiceSetup, type VoiceProgress, type VoiceTarget, type VoiceSetupReport } from './voiceSetup';
 import type {
@@ -152,10 +152,10 @@ export const modelDownloads = {
   search: (query: string, format: 'MLX' | 'GGUF' | 'Images', sort: HubSort = 'downloads') => invoke<HubModel[]>('model_hub_search', { query, format, sort }),
   hostMemory: () => invoke<number | null>('model_host_memory'),
   files: (repo: string) => invoke<HubFile[]>('model_hub_files', { repo }),
-  async start(repo: string, size: string, bytes: number, file?: string, useImage = false) {
+  async start(repo: string, size: string, bytes: number, file?: string, useFor: '' | 'image' | 'chat' = '') {
     const what = file ? `${file} from ${repo}` : repo;
-    const effect = useImage ? 'After the download, Dial will check the generator and use it for the image role if it works. Any required runtime installation asks separately.' : 'This does not switch your session model.';
-    if (!await ask(`Download ${what} (${bytes ? `about ${size}` : size}) from Hugging Face to this computer? ${effect}`, { title: 'Download model?' })) return null;
+    const effect = useFor === 'chat' ? 'Dial then uses it in this chat. If it needs an engine, Dial asks before installing it.' : useFor === 'image' ? 'After the download, Dial will check the generator and use it for the image role if it works. Any required runtime installation asks separately.' : 'This does not switch your chat model.';
+    if (!await ask(`Download ${what} (${bytes ? `about ${size}` : size}) from Hugging Face to this computer? ${effect}`, { title: 'Download model?', okLabel: 'Download' })) return null;
     const start = () => invoke<DownloadStatus | null>('model_download_start', { repo, file: file ?? null, expectedBytes: bytes });
     const started = await start();
     if (started) return started;
@@ -173,7 +173,7 @@ export const modelDownloads = {
   },
   /** Delete a downloaded model from the Hugging Face cache after confirming; the bytes freed, or `null` if cancelled. */
   async remove(repo: string, size: string) {
-    if (!await ask(`Delete the entire ${repo} repository (${size}) from this computer?\n\nAll its cached files and revisions will be removed. They can be downloaded again later.`, { title: 'Delete entire repository?', kind: 'warning', okLabel: 'Delete repository' })) return null;
+    if (!await ask(`Delete the entire ${repo} repository (${size}) from this computer?\n\nAll its cached files and revisions will be deleted. They can be downloaded again later.`, { title: 'Delete entire repository?', kind: 'warning', okLabel: 'Delete repository' })) return null;
     return invoke<number>('model_cache_remove', { repo });
   },
 };
@@ -422,7 +422,7 @@ export function trashEmptySessions(root: string, ids: string[]) {
 }
 export async function purgeSessions(root: string, sessions: Deletable[]) {
   if (!sessions.length || snapshot.value?.workspace?.root !== root) return;
-  const subject = sessions.length === 1 ? `“${sessions[0].title || 'Untitled session'}”` : `${sessions.length} sessions`;
+  const subject = sessions.length === 1 ? `“${sessions[0].title || 'Untitled chat'}”` : `${sessions.length} chats`;
   if (!await ask(`${subject} and all associated history will be deleted. This cannot be undone.`, { title: 'Delete permanently?', okLabel: 'Delete permanently', kind: 'warning' })) return;
   if (snapshot.value?.workspace?.root !== root) return;
   const sessionIds = sessions.map(s => s.id).filter(id => hiddenSessions.has(id));
@@ -484,6 +484,8 @@ async function withProgress<T, Event = string>(command: string, args: Record<str
   finally { progress.onmessage = () => {}; }
 }
 
+/** How the native side reports a setup the user cancelled. */
+export const SETUP_CANCELLED = "Setup stopped.";
 export const runtimeSetup = ref("");
 export const runtimeProgress = ref("");
 
@@ -507,7 +509,7 @@ export const engine = {
       if (live && !live.current()) return false;
       const current = snapshot.value;
       if (!current || current.workspace?.root !== scope.workspaceRoot || current.sessionId !== scope.sessionId || current.engineId !== scope.engineId) {
-        showToast('The conversation changed. The prompt was not sent.');
+        showToast('The chat changed. The prompt was not sent.');
         return false;
       }
       const settle = lastSubmission.start(current, scope, text, attachments);
@@ -588,7 +590,7 @@ export const engine = {
   localModelDetails: (workspaceRoot: string, model: string) =>
     invoke<import("./types").LocalModelRemoval>("local_model_removal", { workspaceRoot, model, dryRun: true }),
   async removeLocalModel(workspaceRoot: string, model: string, preview: import("./types").LocalModelRemoval) {
-    const confirmed = await ask(`Remove ${preview.label} from disk?\n\n${preview.folder}\n\nThis removes the entire model folder and cannot be undone.`, { title: "Remove downloaded model?", kind: "warning" });
+    const confirmed = await ask(`Delete ${preview.label} from disk?\n\n${preview.folder}\n\nThis deletes the entire model folder and cannot be undone.`, { title: "Delete downloaded model?", kind: "warning", okLabel: "Delete model" });
     if (!confirmed) return false;
     const result = await invoke<import("./types").LocalModelRemoval>("local_model_removal", { workspaceRoot, model, dryRun: false });
     if (!result.deleted) throw new Error("Dial did not confirm removal");
@@ -603,8 +605,7 @@ export const engine = {
     if (!root || !sessions.length) return false;
     const ids = sessions.map(s => s.id);
     const busy = () => snapshot.value?.sessions.some(s => ids.includes(s.id) && (s.running || s.waiting));
-    if (busy()) { showToast('Stop the running session before moving it to Recently Deleted'); return false; }
-    if (ids.length > 1 && !await ask('You can restore these sessions from Recently Deleted in the sidebar.', { title: `Move ${ids.length} sessions?`, okLabel: 'Move sessions' })) return false;
+    if (busy()) { showToast('Stop the running chat before moving it to Recently Deleted'); return false; }
     const { goToSession, sessionGroups } = await import('./sessionActions');
     const current = snapshot.value;
     if (current?.workspace?.root !== root || busy()) return false;
@@ -634,7 +635,7 @@ export const engine = {
       };
     }
     const undoAlongside = alongside?.();
-    showToast(`Moved ${ids.length === 1 ? 'session' : `${ids.length} sessions`} to Recently Deleted`,
+    showToast(`Moved ${ids.length === 1 ? 'chat' : `${ids.length} chats`} to Recently Deleted`,
       { action: { label: 'Undo', run: () => { undoAlongside?.(); undo(); } } });
     return true;
   },
@@ -661,9 +662,9 @@ export const engine = {
     const root = snap.workspace.root;
     try {
       const question = edit
-        ? "Create a copy ending before this prompt and put the prompt in the box to edit? The original conversation and working files stay unchanged."
-        : "Create a copy ending before this prompt? The original conversation and working files stay unchanged.";
-      if (!await ask(question, { title: edit ? "Edit from this message?" : "Fork from this message?", okLabel: edit ? "Edit in a copy" : undefined })) return null;
+        ? "Create a copy ending before this prompt and put the prompt in the box to edit? The original chat and working files stay unchanged."
+        : "Create a copy ending before this prompt? The original chat and working files stay unchanged.";
+      if (!await ask(question, { title: edit ? "Edit from this message?" : "Fork from this message?", okLabel: edit ? "Edit in a copy" : "Fork" })) return null;
       const id = await invoke<string>("fork_before", { ...sessionDestination(snap), prompt, occurrence, matches });
       if (sameSessionWorker(snapshot.value, snap)) await engine.resume(id, root);
       else showToast("Fork created in the original project");
@@ -676,19 +677,19 @@ export const engine = {
   /** Ask where to save, inside the project folder, and export the session on screen as Markdown
    * or as a standalone HTML page. */
   async exportSession(snap: OpenSnapshot, title: string, format: "markdown" | "html" = "markdown") {
-    if (!sameSessionWorker(snapshot.value, snap)) return showToast("The conversation changed. Nothing was exported.");
+    if (!sameSessionWorker(snapshot.value, snap)) return showToast("The chat changed. Nothing was exported.");
     const root = snap.workspace.root;
     const destination = sessionDestination(snap);
     const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "session";
     const html = format === "html";
     try {
       const path = await saveDialog({
-        title: `Export session as ${html ? "HTML" : "Markdown"}`,
+        title: `Export chat as ${html ? "HTML" : "Markdown"}`,
         defaultPath: `${root}/${slug}.${html ? "html" : "md"}`,
         filters: [html ? { name: "HTML", extensions: ["html"] } : { name: "Markdown", extensions: ["md"] }],
       });
       if (!path) return;
-      if (!sameSessionWorker(snapshot.value, snap)) return showToast("The conversation changed. Nothing was exported.");
+      if (!sameSessionWorker(snapshot.value, snap)) return showToast("The chat changed. Nothing was exported.");
       await call("export_session", { ...destination, path });
     } catch (error) {
       showToast(`Could not open the save dialog: ${error}`);
@@ -707,10 +708,17 @@ export const engine = {
     if (!stillCurrent()) return null;
     const destination = sessionDestination(snap);
     const regenerate = !!edit?.regenerate;
+    const preview = await undoPreview(snap, 1);
+    if (!stillCurrent()) return null;
+    if (preview?.blocked) {
+      showToast(`This turn can’t be undone: ${preview.blocked}`);
+      return null;
+    }
     const confirmed = await ask(
       (regenerate
         ? 'Dial restores the files the last turn changed, removes its answer, and sends the same prompt again' + (edit?.model ? ` with ${edit.model.label}. The chat keeps its own model.` : '.')
-        : 'Dial restores the files the last turn changed and removes that prompt and its answer from the conversation.') +
+        : 'Dial restores the files the last turn changed and removes that prompt and its answer from the chat.') +
+        (preview ? `\n\n${undoPreviewText(preview)}` : '') +
         (edit?.missingImages ? `\n\nOnly the prompt text can be restored. You’ll need to attach ${edit.missingImages === 1 ? 'the image' : `all ${edit.missingImages} images`} again. Cancel to keep the original turn.` : ''),
       {
         title: regenerate ? 'Regenerate the last answer?' : edit ? 'Edit the last prompt?' : 'Undo the last turn?',
@@ -803,6 +811,14 @@ export const folders = {
   },
   /** Switch projects in this window without stopping the previous project's sessions. */
   open: (path: string) => call("open_workspace", { path }),
+  /** Make the sample project in the home folder, or find the earlier one, and open it. */
+  async sample() {
+    try {
+      await folders.open(await invoke<string>("create_sample_project"));
+    } catch (error) {
+      showToast(`Could not create the sample project: ${error}`);
+    }
+  },
   /** Ask for a folder with the system dialog and open it. */
   async choose(newWindow = false) {
     try {
@@ -845,6 +861,13 @@ export const files = {
     invoke<ImageFile>("read_transcript_image", { workspaceRoot, path }),
   readTranscriptVideo: (workspaceRoot: string, path: string) =>
     invoke<string>("read_transcript_video", { workspaceRoot, path }),
+  openTranscriptVideo: (workspaceRoot: string, path: string) =>
+    invoke<void>("open_transcript_video", { workspaceRoot, path }).catch((error) => showToast(String(error))),
+  async saveTranscriptVideo(workspaceRoot: string, path: string) {
+    try {
+      if (await invoke<boolean>("save_transcript_video", { workspaceRoot, path })) showToast("Video saved");
+    } catch (error) { showToast(String(error)); }
+  },
   /** Open a project image in the system's default viewer (Preview on a Mac). */
   openTranscriptImage: (workspaceRoot: string, path: string) =>
     invoke<void>("open_transcript_image", { workspaceRoot, path }).catch((error) => showToast(String(error))),
@@ -854,6 +877,11 @@ export const files = {
   async chooseFiles(): Promise<string[]> {
     const picked = await openDialog({ multiple: true, title: 'Attach files' });
     return Array.isArray(picked) ? picked : picked ? [picked] : [];
+  },
+  /** Ask for one program with the system dialog; `null` when cancelled. */
+  async chooseExecutable(name: string): Promise<string | null> {
+    const picked = await openDialog({ multiple: false, title: `Choose the ${name} executable` });
+    return typeof picked === "string" ? picked : null;
   },
   /** Ask for one background image with the system dialog; `null` when cancelled. */
   async chooseBackground(): Promise<string | null> {
@@ -914,27 +942,27 @@ export const settings = {
   },
 };
 
-/** Restart this worker and confirm it reopened the conversation before clearing its reminders. */
-/** The worker to restart when its turn ends; asking again withdraws the request. */
-export const queuedRestart = shallowRef<OpenSnapshot | null>(null);
-export const restartQueued = (snap?: Snapshot | null) => !!snap && !!queuedRestart.value &&
-  sameSessionWorker(snap, queuedRestart.value);
-let stopRestartWatch: (() => void) | undefined;
+const queuedRestarts = reactive(new Map<string, { cancel: () => void; result: Promise<boolean> }>());
+export const restartQueued = (snap?: Snapshot | null) => !!snap?.workspace &&
+  queuedRestarts.has(settingOwner({ ...snap, workspace: snap.workspace }));
 
-/** Restart this chat's engine now, or once its running turn ends. */
-export async function restartWhenIdle(snap: OpenSnapshot): Promise<boolean> {
-  stopRestartWatch?.();
-  const again = restartQueued(snap);
-  queuedRestart.value = null;
+/** A second button press cancels; automatic callers share the pending reconnect. */
+export async function restartWhenIdle(snap: OpenSnapshot, pending: 'toggle' | 'join' = 'toggle'): Promise<boolean> {
+  const owner = settingOwner(snap);
+  const queued = queuedRestarts.get(owner);
+  if (queued) {
+    if (pending === 'toggle') queued.cancel();
+    return queued.result;
+  }
   if (!snap.turnRunning) return restartForSettings(snap);
-  if (again) return false;
-  queuedRestart.value = snap;
-  return new Promise(resolve => {
-    let trying = false;
+  let trying = false;
+  let cancel!: () => void;
+  const result = new Promise<boolean>(resolve => {
     const stop = watch(snapshot, async now => {
-      if (trying || !now || !sameSessionWorker(now, snap)) return; // Resumes when this chat is shown again.
+      if (trying || !now || now.workspace?.root !== snap.workspace.root || now.sessionId !== snap.sessionId) return;
+      if (!sameSessionWorker(now, snap)) return finish(false);
       if (now.connection.state !== 'live') return finish(false);
-      if (!now.canSend) return;
+      if (now.turnRunning || !now.canSend) return;
       trying = true;
       try {
         await invoke('reconnect', sessionDestination(snap));
@@ -943,19 +971,20 @@ export async function restartWhenIdle(snap: OpenSnapshot): Promise<boolean> {
       } catch (error) {
         trying = false;
         // Another turn, such as a queued message, started first. Keep waiting for that one.
-        if (snapshot.value?.turnRunning) return;
+        if (sameSessionWorker(snapshot.value, snap) && snapshot.value.turnRunning) return;
         showToast(String(error));
         finish(false);
       }
     });
     function finish(done: boolean) {
       stop();
-      if (stopRestartWatch === cancel) { stopRestartWatch = undefined; queuedRestart.value = null; }
+      queuedRestarts.delete(owner);
       resolve(done);
     }
-    const cancel = () => finish(false);
-    stopRestartWatch = cancel;
+    cancel = () => { if (!trying) finish(false); };
   });
+  queuedRestarts.set(owner, { cancel, result });
+  return result;
 }
 
 export async function restartForSettings(snap: OpenSnapshot) {
@@ -1123,6 +1152,15 @@ function setVoiceImages(snap: OpenSnapshot, updateOnly: boolean) {
   return voiceImagesSent;
 }
 
+/** What undoing `turns` turns would change, or `null` when the engine cannot say (it predates the
+ * method, or did not answer soon): the confirmation then stays general instead of blocking undo. */
+export async function undoPreview(snap: OpenSnapshot, turns: number): Promise<UndoPreview | null> {
+  const reply = invoke<UndoPreview | null>('engine_call', { ...sessionDestination(snap), method: 'undo_preview', params: { turns } }).catch(() => null);
+  const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000));
+  const preview = await Promise.race([reply, late]);
+  return typeof preview?.messages === 'number' ? preview : null;
+}
+
 function sessionDestination(snap: OpenSnapshot) {
   return { workspaceRoot: snap.workspace.root, expectSession: { sessionId: snap.sessionId, engineId: snap.engineId } };
 }
@@ -1158,7 +1196,7 @@ export async function restoreSettingChange(snap: OpenSnapshot, change: SettingCh
   const owner = settingOwner(snap);
   if (!delta || owner !== change.owner) return false;
   const prompt = delta.inherited ? 'Remove this project override and use the global value again?'
-    : `Restore ${change.label} from ${delta.after} to ${delta.before} for ${scope === 'project' ? 'this project' : 'all projects'}?`;
+    : `Restore ${change.label} from ${delta.after} to ${delta.before} for ${scope === 'project' ? 'this project' : 'every project'}?`;
   if (!await ask(prompt, { title: `Undo ${change.label}?`, okLabel: 'Undo change' })) return false;
   const refreshed = await settings.refresh(snap);
   const row = settingsPage.value?.settings.find(s => s.key === key);
@@ -1189,8 +1227,11 @@ export const diagnosticsApi = {
   validateEngine: (path: string) => invoke<string>("engine_validate", { path }),
 };
 /** One optional capability from `dial doctor --all` (`engine_cli::Capability`). */
-export interface Capability { id: string; name: string; installed: boolean; path: string | null; setupBlocker?: string | null }
-export interface DoctorReport { capabilities: Capability[]; notes: string[] }
+/** `supported` is false when this computer can never run it; older engines leave it out. */
+export interface Capability { id: string; name: string; installed: boolean; status?: string; supported?: boolean; path: string | null; setupBlocker?: string | null; takesExecutable?: boolean; chosenExecutable?: string | null }
+export interface DoctorReport { capabilities: Capability[]; notes: string[]; debuggers?: ProjectDebugger[] }
+/** One language in the open project, and the one next step when it has no debugger (`engine_cli::ProjectDebugger`). */
+export interface ProjectDebugger { adapter: string; fileTypes: string[]; installed: boolean; setupId?: string | null; fix: string }
 /** One stored sign-in of an OAuth provider (`engine_cli::Account`). */
 export interface StoredAccount { key: string; detail: string; active: boolean }
 /** Whether `dial` in a terminal runs Desktop's engine (`engine_cli::CliLink`). `shell` is the
@@ -1202,12 +1243,18 @@ export const setupApi = {
   /** What setting `id` up would run; with `apply`, run it. Returns the command's output. */
   fix: (id: string, apply: boolean, workspaceRoot?: string, report?: (line: string) => void) =>
     withProgress<string>("doctor_fix", { id, apply, workspaceRoot }, report),
+  /** Ask a running setup to stop; `false` when nothing with this id is running. */
+  cancel: (id: string) => invoke<boolean>("setup_cancel", { id }),
+  /** Check an existing local model server and use it in every project; `null` stops using it. */
+  useExecutable: (id: string, path: string | null) => invoke<string>("use_executable", { id, path }),
   accounts: (provider: string, action?: "select" | "remove", key?: string) =>
     invoke<StoredAccount[]>("auth_accounts", { provider, action: action ?? null, key: key ?? null }),
   cliLink: () => invoke<CliLink>("cli_link_status"),
   setCliLink: (remove: boolean) => invoke<CliLink>("cli_link_set", { remove }),
   /** Append the PATH line to the login shell's profile; show `shell` to the user first. */
   addCliPath: () => invoke<CliLink>("cli_path_add"),
+  /** Read the login shell's PATH and API keys again, for engines started from now on. Names only. */
+  reloadShellEnv: () => invoke<{ changed: string[]; stale: string[] }>("shell_env_reload"),
   /** A maintenance report: gc, images, images_purge, ps, ps_stop, ps_kill, ps_logs, ps_restart or rules. */
   report: <T = any>(kind: string, options: { apply?: boolean; target?: string } = {}) =>
     invoke<T>("engine_report", { kind, apply: options.apply ?? false, target: options.target ?? null }),
@@ -1216,6 +1263,8 @@ export const setupApi = {
 export const settingsFiles = {
   write: (path: string, text: string) => invoke<void>("settings_file_write", { path, text }),
   read: (path: string) => invoke<string>("settings_file_read", { path }),
+  /** Which of these program paths have no file on this computer. */
+  missingPrograms: (paths: string[]) => invoke<string[]>("settings_missing_programs", { paths }),
 };
 
 interface NotificationDestination { workspaceRoot: string; sessionId: string }
@@ -1272,6 +1321,7 @@ export type ProviderEvent =
   | { event: "auth_progress"; provider: string; message: string }
   | { event: "auth_prompt"; provider: string; prompt_id: string; message: string; placeholder?: string; allow_empty: boolean; secret: boolean }
   | { event: "failed"; message: string };
+export type EndpointMethod = "get_settings" | "set_setting" | "reset_setting" | "list_models";
 const setupCall = <T>(id: number, method: string, params = {}) => invoke<T>("provider_setup_call", { id, method, params });
 export const providerApi = {
   /** `workspaceRoot` null: no project is open, so sign-in runs in the home folder. */
@@ -1286,11 +1336,19 @@ export const providerApi = {
   cancel: (id: number, provider: string) => setupCall(id, "auth_cancel", { provider }),
   logout: (id: number, provider: string) => setupCall(id, "logout", { provider }),
   removeKey: (id: number, provider: string) => setupCall(id, "remove_api_key", { provider, confirm: true }),
+  /** Without a project: read, change or test the user's own endpoints. Older engines refuse. */
+  endpoint: <T>(id: number, method: EndpointMethod, params: Record<string, unknown>) => setupCall<T>(id, method, params),
   close: (id: number) => invoke<void>("provider_setup_close", { id }),
 };
 
 /** Shells for the Terminal panel, running in the project folder. Calls throw. */
 export type TerminalTask = { kind: "slash"; command: string } | { kind: "scheduler"; once?: boolean } | { kind: "attach"; session: string } | { kind: "prepareGguf"; source: string; output: string };
+/** The Dial Chrome extension (`dial browser-relay`). Calls throw a readable message. */
+export const browserExtensionApi = {
+  status: (port: number) => invoke<{ connected: boolean; message: string }>("browser_extension_status", { port }),
+  /** Writes the extension files; returns the folder to load in Chrome. */
+  install: (port: number) => invoke<string>("browser_extension_install", { port }),
+};
 /** Session and collaboration tools that run the engine's own commands (`src-tauri/src/engine_cli.rs`). Calls throw a readable message. */
 export const sessionToolsApi = {
   /** `dial share`: an encrypted link to the session's active branch, or a secret gist through `gh`. */
