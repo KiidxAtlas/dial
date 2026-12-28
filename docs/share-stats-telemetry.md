@@ -18,6 +18,8 @@ Set `[share].server_url` or `DIAL_SHARE_SERVER`, then run `dial share [session-p
 
 The CLI, `/stats`, the Stats panel, dashboard and RPC `stats` use the same rolling window: `7d` means the last seven days relative to report generation, not a calendar week. Hourly aggregates include the hour containing the cutoff.
 
+In Desktop’s **Usage & stats**, changing the range updates only **All projects**. Use **Refresh** to also update provider limits and the current chat’s totals.
+
 The stats page uses the same stylesheet as the collaboration and share viewers. Its content security policy pins the embedded script and stylesheet by hash and allows data requests only to the dashboard itself.
 
 The report also covers whole turns, which request and tool rows cannot show. Each finished turn of a top-level session records its outcome (`completed`, `answered`, `incomplete`, `needs_input`, `blocked` or `failed`), step count, duration, whether you interrupted it, the provider error class when one ended it, and how many files it changed. `/undo` and the Alt+Up / Alt+Down ratings are recorded as counts. `dial stats` prints the settled share (`completed` or `answered` and not interrupted), the outcome breakdown, interrupted, undone and rated turns, and p50/p90 turn time; `--json` carries the same under `turns`. Worker sessions are excluded. Turns that ran before this was recorded are not reconstructed.

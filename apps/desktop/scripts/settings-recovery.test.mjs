@@ -109,6 +109,41 @@ test(`${browserName}: Undo puts a removed check back with its timeout`, async t 
   ]);
 });
 
+test(`${browserName}: Undo cannot restore a removed check into another project`, async t => {
+  const { page, settings } = await settingsPage(t, 'checks', () => {
+    window.__projectChecks = { calls: [], configured: [{ name: 'tests', command: 'npm test' }], suggested: [] };
+  });
+  await settings.getByRole('button', { name: 'Remove tests', exact: true }).click();
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  await undo.waitFor();
+  await page.evaluate(() => window.__preview.patch({ workspace: { ...window.__preview.snap.workspace, root: '/other' } }));
+  await undo.click();
+  await page.getByText('Another project is open, so the check was not put back.').first().waitFor();
+  assert.deepEqual(await page.evaluate(() => window.__projectChecks.calls.map(c => c.method)), ['remove_check']);
+});
+
+test(`${browserName}: embedded permission rules and extra folders recover independently`, async t => {
+  const { settings } = await settingsPage(t, 'safety', () => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    let first = true;
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === 'engine_call' && args.method === 'list_permission_rules') return { rules: [] };
+      if (cmd === 'engine_call' && args.method === 'list_dirs') {
+        if (first) { first = false; throw new Error('Folder list unavailable'); }
+        return { root: '/project', dirs: ['/shared'], read_only_dirs: ['/reference'] };
+      }
+      return invoke(cmd, args);
+    };
+  });
+  const rules = settings.getByText('No rules. Dial asks according to the approval mode in the composer.');
+  await rules.waitFor();
+  await settings.getByText('Could not load extra folders').waitFor();
+  await settings.getByRole('button', { name: 'Try again', exact: true }).click();
+  await settings.getByText('/shared', { exact: true }).waitFor();
+  await settings.getByText('/reference', { exact: true }).waitFor();
+  assert.ok(await rules.isVisible());
+});
+
 test(`${browserName}: a taken relay port offers the next one`, async t => {
   const { page, settings } = await settingsPage(t, 'integrations', () => {
     const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
@@ -144,6 +179,32 @@ test(`${browserName}: an empty usage period says so and leads to all time`, asyn
   await all.click();
   await all.waitFor({ state: 'detached' });
   assert.equal(await page.evaluate(() => window.ranges.at(-1)), '');
+});
+
+test(`${browserName}: switching usage ranges only loads history and ignores late replies`, async t => {
+  const { page, settings } = await settingsPage(t, 'usage', () => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    window.usageCalls = [];
+    ipc.invoke = async (cmd, args) => {
+      if (cmd !== 'engine_call' || !['usage', 'get_session_stats', 'stats'].includes(args.method)) return invoke(cmd, args);
+      window.usageCalls.push(args.method === 'stats' ? args.params.range : args.method);
+      if (args.method === 'usage') return { providers: [] };
+      if (args.method === 'get_session_stats') return {};
+      if (args.params.range === '1d') return new Promise(resolve => { window.finishDay = resolve; });
+      return { report: { overall: { requests: args.params.range === '30d' ? 321 : 0 } } };
+    };
+  });
+  await settings.getByRole('radio', { name: '1d' }).click();
+  await page.waitForFunction(() => !!window.finishDay);
+  await settings.getByRole('radio', { name: '30d' }).click();
+  const latest = settings.getByText('321', { exact: true });
+  await latest.waitFor();
+  await page.evaluate(async () => {
+    window.finishDay({ report: { overall: { requests: 1 } } });
+    await new Promise(requestAnimationFrame);
+  });
+  assert.ok(await latest.isVisible(), 'the 1d response must not replace 30d totals');
+  assert.deepEqual(await page.evaluate(() => window.usageCalls), ['usage', 'get_session_stats', '7d', '1d', '30d']);
 });
 
 test(`${browserName}: the first Identity is created in place without switching to it`, async t => {
