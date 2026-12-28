@@ -122,6 +122,13 @@ test('Desktop routes learning, extensions and redacted reports without starting 
   assert.match(commandResult.value.text, /weights status/);
   assert.equal(terminalRequest.value, null);
   assert.deepEqual(calls, []);
+  snapshot.value = liveProject();
+  for (const [name, rest, command] of [['weights', '', '/weights status'], ['weights', 'edit "two words" --layers 10,11', '/weights edit "two words" --layers 10,11'], ['learn', 'weights history', '/weights history']]) {
+    assert.equal(runTyped(snapshot.value, name, rest, [{ name, kind: 'builtin', rpc: { surface: 'terminal' } }]), true);
+    assert.equal(terminalRequest.value?.task.command, command);
+    terminalRequest.value = null;
+  }
+  assert.deepEqual(calls, []);
 });
 
 test('/update opens Updates, and a chosen version still runs in the terminal', async t => {
@@ -660,7 +667,7 @@ test('schedule and Activity logs stay in their originating project and never fal
     runTyped(selected, name, rest, []);
     await new Promise(setImmediate);
     assert.deepEqual(calls.pop(), { workspaceRoot: '/selected', method: 'schedule_log', params: { id: 'audit-1' } });
-    assert.match(commandResult.value.text, /latest retained output.\nrecent output/);
+    assert.match(commandResult.value.text, /latest saved output.\nrecent output/);
   }
   runTyped(selected, 'activity', 'schedule log audit-1 extra', []);
   assert.equal(calls.length, 0);

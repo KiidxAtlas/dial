@@ -559,6 +559,10 @@ sensitivity plus a grid of attention heads, and refreshes while a job runs. `/im
 tab with the same per-layer bars. The agent can run the operations through the `model_weights` tool
 once it is listed in `integrations`; each call that reads the model needs approval.
 
+In Dial Desktop, `/weights` opens in the Terminal panel and uses the project's model, which can differ
+from the chat's. `/weights promote` and `/weights revert` are refused there because they switch the
+model of the terminal session that runs them; use a Dial terminal session for those.
+
 The browser dashboard's **Adjust weights** tab has a linked slider and number box for each
 listed tensor (run `map` or `stats` first), plus a tensor-name filter. These set whole-tensor
 scale factors in [-4, 4]: 1 leaves the tensor unchanged, 0 zeros it, and a negative value inverts

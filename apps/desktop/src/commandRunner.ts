@@ -85,7 +85,7 @@ function call(
 export function openScheduleLog(root: string, id: string) {
   return call(`Schedule log · ${id}`, "schedule_log", { id }, (reply) => ({
     text: !reply.found ? `No runs logged for ${id}.`
-      : [reply.truncated ? "Showing the latest retained output.\n" : "", reply.text || "The log is empty."].join(""),
+      : [reply.truncated ? "Showing the latest saved output.\n" : "", reply.text || "The log is empty."].join(""),
   }), root);
 }
 
@@ -146,7 +146,7 @@ export function openTaskTerminal(task: TerminalTask, root: string) {
   showPanel("terminal");
 }
 
-const PROJECT_TERMINAL_COMMANDS = new Set(["/git", "/wt", "/changes", "/commit", "/setup", "/update", "/providers", "/peers", "/security", "/schedule", "/learn", "/autoresearch", "/understanding", "/usage", "/code-history", "/gc", "/marketplace", "/changelog"]);
+const PROJECT_TERMINAL_COMMANDS = new Set(["/git", "/wt", "/changes", "/commit", "/setup", "/update", "/providers", "/peers", "/security", "/schedule", "/learn", "/weights", "/autoresearch", "/understanding", "/usage", "/code-history", "/gc", "/marketplace", "/changelog"]);
 
 export function terminalBlocker(name: string) {
   return PROJECT_TERMINAL_COMMANDS.has(name) ? "" : `${name} cannot run against this chat from a separate terminal. Run it in the owning chat instead.`;
@@ -1425,10 +1425,16 @@ const HANDLERS: Record<string, Handler> = {
     usage(name, "[mcp|skills|tools|hooks]");
   },
   marketplace: context => HANDLERS.extensions(context),
-  learn: ({ snap, args, name }) => {
+  learn: ({ snap, args, rest, name }) => {
     const [action = "settings"] = args;
     if (action === "laya") return showResult({ title: "Learning", text: "Laya is retired. In Settings → Roles & presets, choose Omni for the Decision role. No settings changed." });
-    if (action === "weights") return showResult({ title: "Learning · Weights", text: "Desktop can’t run weight experiments. Open the Dial terminal with the target MLX model and use /weights status. Nothing was changed." });
+    if (action === "weights") {
+      // Promotion switches the model of the session that runs it, so a separate terminal session
+      // would leave this chat on the old one.
+      if (["promote", "revert"].includes(args[1]?.toLowerCase())) return showResult({ title: "Learning · Weights", text: "Promoting or reverting an edit switches the model of the terminal session that runs it, not this chat. Use /weights status to review saved edits, then promote from a Dial terminal session. Nothing was changed." });
+      showToast("Weight commands use the project’s model, which can differ from this chat’s");
+      return runInTerminal(`/weights ${after(rest, name === "weights" ? 0 : 1) || "status"}`);
+    }
     if (args.length <= 1) {
       if (action === "status") return learningStatus();
       if (["jobs", "versions", "tasks", "steering"].includes(action)) return call(`Learning · ${action}`, "learning_status", { view: action }, r => ({ text: textOf(r) }), snap.workspace.root, sessionScope(snap));
