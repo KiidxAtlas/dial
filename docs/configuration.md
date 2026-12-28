@@ -34,8 +34,8 @@ pending changes.
 **Settings → Appearance → Performance profile** is an optional device preference (**Economy**,
 **Balanced** (default), or **Performance**). **Economy** holds moving chat backgrounds still,
 skips streaming text fades and suppresses new automatic GIF, demo and walkthrough starts without
-interrupting running tasks or changing model resource limits. **Settings → Overview → Back up
-and move settings → Restore point** lets you mark the current non-secret, non-permission settings
+interrupting running tasks or changing model resource limits. **Settings → Storage & processes →
+Import & export → Restore point** lets you mark the current non-secret, non-permission settings
 as a local restore point and preview/confirm differences before restoring.
 
 For native Anthropic models with declared effort support, `--effort low|medium|high|xhigh|max`
@@ -95,6 +95,8 @@ incompatible adapter. Sessions, skills, memory and prompt history remain project
 
 Service options are settings too. `fast_mode`, `slow_mode` and `extended_context` are the flags behind `/fast`, `/slow` and `/extended-context`; `/settings` → Model → Requests shows and toggles the same rows, and `service_tier` sets an explicit tier that takes precedence over them. Session-only modes (`/mode read-only-tools`, `/mode skillful`, `/advisor`, `/external-thinking`) are not stored in config. `/controls` and the composer control strip expose their existing session owners rather than saving a second configuration.
 
+In Desktop and the terminal, `/fast`, `/slow`, `/extended-context` and `/drafter` toggle the current preference. Add `status` to inspect without changing it, or `on` or `off` to set it explicitly. Desktop takes queued changes into account. `/fast ultra` requests the ultrafast tier.
+
 ## Interactive management and coverage
 
 `/settings` exposes persistent configuration, including learning preferences; `/improve settings`
@@ -132,6 +134,12 @@ deadline and report connection failures normally.
 
 ## Settings layout
 
+In Desktop, check the scope beside a setting before resetting it. Device preferences such as appearance and sidebar visibility stay local even when the project scope is selected. Reset restores that preference without resetting its neighbors. Experimental settings describe where a feature works and what changes when you enable it.
+
+For the official Anthropic provider, **Auto** in the model picker checks the active engine’s sign-in state. This predicts the billing route, not the credential used by an earlier request. If the status is unknown, check Providers before sending.
+
+On macOS and Linux, reloading the shell environment in Health & setup also drops obsolete shell imports for newly launched processes. It does not change a running process. On Windows, reopen Desktop.
+
 The shared schema groups settings by purpose: **Common**, **Appearance**, **Keys**, **Model**,
 **Connections**, **Safety**, **Tools**, **Memory**, **Learning**, **Experimental**, and **Advanced**,
 followed by the panel's setup launchers. Categories run horizontally across the top, with the
@@ -142,6 +150,25 @@ Safety keeps approval, isolation, allowed directories and permission rules toget
 that automatic approval provides a sandbox. Learning preferences remain separate from Learn's jobs.
 The registry retains historical locations as search metadata and uses its `LAYOUT` section order
 within these purpose-based categories. Section counts show saved overrides, not active jobs.
+Settings named `experimental.*` are experiments, including the few that are on by default: their
+benefit has not been measured, and they may change or be removed. Both Settings screens say so. The
+[ledger](benchmarks.md#experimental-settings-ledger) records the status of each one.
+
+Desktop shows the same settings beside its own controls, so some tabs have another name there:
+
+| Terminal tab | Desktop page |
+| --- | --- |
+| Common | Overview |
+| Appearance | Appearance, with Notifications as a tab; voice settings are under Voice |
+| Keys | Appearance → Keyboard |
+| Model | Model settings |
+| Connections | Hooks & SSH |
+| Safety | Tools → Permissions; serial ports are under Boards & VMs |
+| Tools | Tools; screen replay is under Privacy |
+| Learning | Memory → Learning |
+| Experimental | Advanced |
+
+Memory and Advanced keep their names.
 
 Reordering changes only presentation: configuration keys, files and saved overrides are untouched.
 
@@ -156,6 +183,10 @@ keep their contract. An interactive first run that never chose a mode instead sa
 `approval = "write"` (Edit freely) to the global config and says so once; from then on it is an
 ordinary user setting that `/approval` or Settings can change.
 Choose `yolo` explicitly to also run eligible tool calls recovered from model text without asking. It does not turn off the sandbox, override permission denials or grant directory access.
+
+Approvals and the sandbox are separate protections. `approval` decides when Dial asks before acting;
+`sandbox.mode` limits what a command can reach once it runs, whether or not you were asked. Changing
+one does not change the other: with the sandbox off, an approved command runs with your own access.
 
 | Setting | Was | Now | Why |
 | --- | --- | --- | --- |
@@ -248,6 +279,12 @@ generation and totals, not added to them. Concurrent worker timings
 must not be added to estimate turn duration; compare the report's `duration_ms` separately.
 The status distinguishes **waiting for first response** from **provider retry backoff**.
 
+`inference_latency.turn` records when progress first appeared, in milliseconds since the turn was
+admitted: `request_started_ms` (when the first model request began, so it includes Dial's own
+preparation), `first_output_ms` (first reasoning, tool arguments or text) and `first_text_ms` (first
+non-blank answer text). A mark that never happened is null. The turn report shows them as
+**Since turn start**.
+
 For reproducible local scheduling measurements (no paid model calls), run:
 
 ```sh
@@ -326,6 +363,8 @@ With `auto = true` (default), the tool is exposed when a route resolves with the
 
 ### Per-model image settings (`[image.models.<key>]`)
 
+In Desktop, `/image settings` opens **Settings → Image generation**. `/image generate`, `/image gif` and `/image edit` run in the chat where you type them, with the same approval and plan-mode rules as in the terminal. If the request is refused, the command returns to an empty composer.
+
 `/image settings` opens a panel for the image model the next `image_gen` call would use, through the same routing as above. It works like `/model settings`: `↑/↓` move, `←/→` cycle a choice or step a number, `Enter` types an exact value, `r` resets a row, `s` switches between project and global storage, and every change validates and saves immediately. Each entry matches one exact model identifier. The key is any bare TOML name; the panel derives `image_<16 hex>` from the model. Unset values leave the endpoint's own default. Saving never changes the chat model or its profile.
 
 ```toml
@@ -358,7 +397,7 @@ Values set for another API are kept but not sent. A LoRA `path` is absolute, or 
 ## Screen replay (`[replay]`)
 
 Like a game recorder's instant replay. Off by default; turn it on in Desktop under
-**Settings → Overview → Screen replay**, with `/settings`, or in TOML:
+**Settings → Privacy → Screen replay**, with `/settings`, or in TOML:
 
 ```toml
 [replay]
@@ -574,6 +613,7 @@ status_right = ["context"]
 status_separator = "powerline-thin"
 composer_shape = "line"            # line (default) | box | band
 smooth_reveal = true               # false shows incoming text without pacing
+prompt_suggestions = true          # false stops offering the next prompt in an empty input
 symbols = "auto"                   # auto | unicode | nerd | ascii (auto: ascii on TERM=dumb/linux or a non-UTF-8 locale)
 show_tools = true
 history_limit = 0

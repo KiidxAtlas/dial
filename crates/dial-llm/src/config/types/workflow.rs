@@ -139,6 +139,10 @@ pub struct ExperimentalConfig {
     /// Offer `check.expect` (pass/fail prediction); a mismatch is reported as a fact and the next
     /// request asks the model to account for it before editing again.
     pub check_predictions: bool,
+    /// Attach HorizonKV (`horizonkv.attach`) to Dial's local Apple Silicon MLX-LM server to spill
+    /// cold KV-cache blocks to NVMe with a bounded GPU working set. Requires `horizonkv` in Dial's
+    /// Python runtime.
+    pub horizon_kv: bool,
 }
 
 impl Default for ExperimentalConfig {
@@ -169,6 +173,7 @@ impl Default for ExperimentalConfig {
             background_checks: false,
             background_check_slots: 1,
             check_predictions: false,
+            horizon_kv: false,
         }
     }
 }

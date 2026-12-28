@@ -61,18 +61,18 @@ fn eval_language_defaults_to_python_and_maps_settings_to_tool_tags() {
 }
 
 #[test]
-fn busy_send_is_explicit_typed_and_persisted_with_a_safe_default() {
+fn busy_send_is_typed_and_persisted_and_steers_by_default() {
     use crate::llm::model_config::BusySend;
 
     for source in ["", "[ui]\n", "[ui]\nhistory_limit = 20"] {
         let config: Config = toml::from_str(source).unwrap();
-        assert_eq!(config.ui.busy_send, BusySend::Choose);
+        assert_eq!(config.ui.busy_send, BusySend::Redirect);
     }
     let path = "ui.busy_send";
     let setting = registry().iter().find(|s| s.path == path).unwrap();
     assert_eq!(
         setting.default_value(),
-        Some(Value::String("choose".into()))
+        Some(Value::String("redirect".into()))
     );
     for (stored, preference) in [
         ("choose", BusySend::Choose),

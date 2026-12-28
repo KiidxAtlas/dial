@@ -91,8 +91,8 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         "codex_websocket",
         MO,
         "Requests",
-        "Codex WebSocket",
-        "Prefer Responses WebSocket transport; handshake failure falls back to SSE.",
+        "Responses WebSocket",
+        "Keep one connection open per session for ChatGPT Codex and for OpenAI API keys on api.openai.com, and send only what is new. HTTP is used where the connection or request is refused.",
         Kind::Bool
     ),
     structured!(

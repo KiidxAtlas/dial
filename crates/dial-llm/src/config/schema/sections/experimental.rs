@@ -219,6 +219,14 @@ pub(in crate::config::schema) static EXPERIMENTS: &[SettingDef] = &[
         "Offer an optional `expect` (pass or fail) on `verify`. A mismatch is reported as a fact and the next request asks the model to explain it before editing again. Predictions never skip a check.",
         Kind::Bool,
     ),
+    field!(
+        experimental.horizon_kv,
+        EX,
+        "Local runtime",
+        "HorizonKV NVMe offload (MLX)",
+        "Attach HorizonKV (ashhart/HKV) to Dial's local Apple Silicon MLX-LM server to cap GPU KV-cache memory and spill cold blocks to NVMe. Off by default. When enabled, install the package inline from Settings (or `/setup horizon-kv yes`); toggling restarts the local MLX-LM server.",
+        Kind::Bool,
+    ),
 ];
 
 pub(in crate::config::schema) static OUTPUT_EFFORT: &[SettingDef] = &[field!(

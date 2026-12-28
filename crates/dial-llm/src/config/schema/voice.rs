@@ -26,6 +26,14 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         numeric!(Int, 0..=100, step = 5),
     ),
     field!(
+        voice.tts.speed,
+        VO,
+        "Read-aloud",
+        "Speech speed",
+        "1 is normal speed. Applies to Kokoro, macOS say, espeak-ng and OpenAI. Piper uses its own pace. Restart live voice to use a new speed.",
+        numeric!(Float, 0.5..=2.5, step = 0.1),
+    ),
+    field!(
         voice.stt.input_device,
         VO,
         "Microphone",
@@ -86,7 +94,7 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         VO,
         "Dictation",
         "Send speech",
-        "Send finished speech as a normal turn, or queue it after the active turn. Existing drafts and command-like transcripts stay for review. Never keeps all speech in the composer until Enter.",
+        "Terminal dictation only. Send a turn or queue it after the active turn. Existing drafts and commands stay for review. Choose Never to review before pressing Enter. Desktop live voice sends automatically.",
         Kind::Enum(&[
             ("release", "When recording finishes"),
             ("never", "Never (review first)"),

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default, deny_unknown_fields)]
 pub struct GitConfig {
     /// Skip repository hooks (`--no-verify`, empty hooksPath) on commit/push in the agent git
-    /// tool, the `/git` panel, and `dial commit`. The agent tool also skips commit signing, since it
+    /// tool, the `/git` panel, `dial commit` and Desktop's Commit staged. The agent tool also skips commit signing, since it
     /// cannot answer a pinentry prompt; user-initiated commits keep the configured signing.
     pub bypass_hooks: bool,
 }

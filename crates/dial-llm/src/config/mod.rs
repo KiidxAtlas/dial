@@ -676,6 +676,9 @@ pub fn migrate_model_role_table(table: &mut toml::Table) -> bool {
     *table != before
 }
 
+/// How [`Config::require_model`]'s error starts. The CLI recognises it to offer setup.
+pub const NO_MODEL: &str = "no model is set up";
+
 impl Config {
     /// Values for the settings UI and queries, including process-only edit-mode pins.
     pub fn settings_values(&self) -> Result<toml::Table> {
@@ -748,7 +751,7 @@ impl Config {
             && let Some(key) = half_override
         {
             eprintln!(
-                "memory.semantic.{key} was set without its partner ({}), so it was never used; removed it. Assign the embedding role (Alt+M) or run /setup embeddings.",
+                "memory.semantic.{key} was set without its partner ({}), so it was never used; removed it. Assign the embedding role (/roles) or run /setup embeddings.",
                 if key == "embedding_model" {
                     "embedding_base_url"
                 } else {
@@ -1227,7 +1230,7 @@ impl Config {
     pub fn require_model(&self) -> Result<()> {
         ensure!(
             !self.model.trim().is_empty(),
-            "no model configured: run `dial setup --model <mlx-model>` or pass --model (add [endpoint] for an OpenAI-compatible server)"
+            "{NO_MODEL}. Run `dial` to choose one, `dial login` to sign in to a provider, or `dial setup -m <model>` to download a local one"
         );
         Ok(())
     }
@@ -1647,7 +1650,7 @@ impl Config {
         self.model_roles.get(role)
     }
 
-    /// Alt+M Roles rows in `ROLES` order: the model each role uses now and where that model comes from.
+    /// `/roles` rows in `ROLES` order: the model each role uses now and where that model comes from.
     /// `turn_drafter` is listed only while `experimental.turn_optimizer` is on.
     pub fn role_statuses(&self) -> Vec<crate::llm::model_config::RoleStatus> {
         use crate::llm::model_config::{RoleSource, RoleStatus, TURN_DRAFTER};
@@ -1709,7 +1712,7 @@ impl Config {
             .find(|role| self.role_selection(role).is_none())
             .map(|role| {
                 format!(
-                    "the {} backend needs a model, so assign the {role} role in /roles (Alt+M)",
+                    "the {} backend needs a model, so assign the {role} role in /roles",
                     self.memory.backend.as_str()
                 )
             })

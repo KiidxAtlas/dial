@@ -3,7 +3,7 @@ use super::{settings_store::Change, types::Config};
 use anyhow::{Result, bail};
 
 /// Provider families whose `priority` tier Dial sends (`/fast`).
-const PRIORITY_PROVIDERS: &[&str] = &[
+pub const PRIORITY_PROVIDERS: &[&str] = &[
     "openai",
     "openai-codex",
     "chatgpt",
@@ -13,9 +13,9 @@ const PRIORITY_PROVIDERS: &[&str] = &[
     "google-vertex",
 ];
 /// Provider families with OpenAI's `ultrafast` tier.
-const ULTRAFAST_PROVIDERS: &[&str] = &["openai", "openai-codex"];
+pub const ULTRAFAST_PROVIDERS: &[&str] = &["openai", "openai-codex"];
 /// Provider families with the `flex` tier (`/slow`). Anthropic's low-priority lane is not supported.
-const FLEX_PROVIDERS: &[&str] = &["openai", "openai-codex", "chatgpt", "google", "gemini"];
+pub const FLEX_PROVIDERS: &[&str] = &["openai", "openai-codex", "chatgpt", "google", "gemini"];
 
 /// A `/fast` or `/slow` outcome: the note to show and the settings writes it needs.
 pub struct TierPlan {

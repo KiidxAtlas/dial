@@ -5,7 +5,7 @@ pub(super) static APPROVAL_POLICY: &[SettingDef] = &[field!(
     IN,
     "Approvals",
     "Approval mode",
-    "Write: edits and non-destructive commands run; destructive and outside-project actions ask. Ask: prompt before edits and commands. Auto: ordinary tool calls run; calls recovered from model text still ask. YOLO: also runs eligible calls recovered from text, including unintended ones. Explicit denials and sandbox limits still apply. Read-only: only read tools run.",
+    "When Dial asks before acting. This does not confine what an approved command can reach; Sandbox mode does. Write: edits and non-destructive commands run; destructive and outside-project actions ask. Ask: prompt before edits and commands. Auto: ordinary tool calls run; calls recovered from model text still ask. YOLO: also runs eligible calls recovered from text, including unintended ones. Explicit denials and sandbox limits still apply. Read-only: only read tools run.",
     Kind::Enum(APPROVAL),
 )];
 
@@ -23,7 +23,7 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         TO,
         "Sandbox",
         "Sandbox mode",
-        "Off: no confinement. Dev: read most of the system, write only the project. Strict: workspace only, no network.",
+        "What commands can reach once they run, whether or not you were asked. Approval mode decides when Dial asks. Off: no confinement. Dev: read most of the system, write only the project. Strict: workspace only, no network.",
         Kind::Enum(SANDBOX),
         true
     ),
