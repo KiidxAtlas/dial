@@ -144,8 +144,7 @@ pub fn install(app: &tauri::App) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     let builder = builder.background_color(tauri::window::Color(0, 0, 0, 0));
 
-    let overlay = builder.build()?;
-    let _ = overlay.set_ignore_cursor_events(true);
+    builder.build()?;
     Ok(())
 }
 
@@ -159,10 +158,18 @@ fn sync_window_visibility(app: &AppHandle, visible: bool) {
     let Some(window) = app.get_webview_window(LABEL) else {
         return;
     };
-    let _ = window.set_ignore_cursor_events(true);
     if visible {
         fit_to_active_monitor(app, &window);
-        let _ = window.show();
+        // Tao needs a realized GDK window to set the input region on Linux.
+        // Queue show first there, and never touch the input region on a hidden window.
+        if cfg!(target_os = "linux") {
+            if window.show().is_ok() {
+                let _ = window.set_ignore_cursor_events(true);
+            }
+        } else {
+            let _ = window.set_ignore_cursor_events(true);
+            let _ = window.show();
+        }
     } else {
         let _ = window.hide();
     }
