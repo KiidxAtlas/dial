@@ -1,5 +1,5 @@
 //! Native RPC checkpoint methods served by the actor: `list_checkpoints`, `checkpoint_files`,
-//! `checkpoint_diff`, `restore_checkpoint_files` and `undo`. They call the same storage and
+//! `checkpoint_diff`, `restore_checkpoint_files`, `undo_preview` and `undo`. They call the same storage and
 //! rewind owners as the terminal's `/review`, `/changes` and `/undo`, through the active agent's
 //! checkpoint journal; a separate journal handle would race the running turn's pre-images.
 use super::{coded, invalid};
@@ -250,6 +250,20 @@ pub(in crate::rpc) fn undo_turns(params: &Value) -> Result<usize> {
             .and_then(|turns| usize::try_from(turns).ok())
             .ok_or_else(|| invalid("turns must be a positive integer")),
     }
+}
+
+/// Wire form of what `undo` would change for the same `turns`.
+pub(in crate::rpc) fn undo_preview(turns: usize, preview: crate::rewind::UndoPreview) -> Value {
+    let files = preview.files.map(|files| {
+        json!({"restored":files.restored,"removed":files.removed,"unrestorable":files.unrestorable,"edited_since":files.edited_since})
+    });
+    json!({
+        "turns": turns,
+        "files": files,
+        "messages": preview.messages,
+        "prompt": preview.prompt,
+        "blocked": preview.blocked,
+    })
 }
 
 /// Wire form of an undo that started, or the coded refusal of one that did not.

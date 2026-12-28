@@ -1225,6 +1225,7 @@ pub(in crate::rpc) fn current(config: &Config) -> Value {
         "model_id": selection.model,
         "local": !selection.model.is_empty() && config.local_main_model(),
         "managed_local": !selection.model.is_empty() && config.runs_dial_mlx(),
+        "horizon_kv": config.experimental.horizon_kv,
         "thinking": {
             "level": level.map(|effort| effort.as_str()),
             "default_level": default_level.map(|effort| effort.as_str()),

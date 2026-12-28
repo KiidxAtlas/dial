@@ -56,7 +56,7 @@ fn comparison_follows_siblings_and_never_restores_workspace_or_reuses_checks() {
     let answer = session
         .append(json!({"role":"assistant","content":"original".repeat(200)}))
         .unwrap();
-    session.settle_turn(json!({"outcome":"completed","checkpoint_turn":turn,"changed_files":["file","other",".env","../outside"],"recorded_checks":[{"name":"test","status":"passed"}],"checks_current":true})).unwrap();
+    session.settle_turn(json!({"outcome":"completed","checkpoint_turn":turn,"changed_files":["file","other",".env","../outside"],"recorded_checks":[{"name":"test","status":"passed","reused":true}],"checks_current":true})).unwrap();
     session.navigate_to(&target).unwrap();
     let current = session.append(json!({"role":"user","content":"new","dial_checkpoint":{"session":"foreign","turn":turn}})).unwrap();
     session
@@ -86,6 +86,7 @@ fn comparison_follows_siblings_and_never_restores_workspace_or_reuses_checks() {
     );
     assert_eq!(result["truncated"], true);
     assert_eq!(result["checks"][0]["status"], "passed");
+    assert_eq!(result["checks"][0]["reused"], true);
     std::fs::write(&path, "later").unwrap();
     assert_eq!(compare()["files"][0]["workspace"], "differs");
     assert_eq!(snapshot(&session, None, None).unwrap(), listing);

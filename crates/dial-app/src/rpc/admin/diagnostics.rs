@@ -133,7 +133,8 @@ fn checks_snapshot(agent: &Agent<'_>) -> Value {
     json!({
         "session_id": session.id(),
         "run_id": recorded_run_id(session, summary),
-        "checks_current": summary["checks_current"] == true,
+        // Null when nothing recorded whether the checks cover the final edits.
+        "checks_current": summary["checks_current"].as_bool(),
         "recorded_checks": recorded_checks,
     })
 }

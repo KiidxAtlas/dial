@@ -426,7 +426,10 @@ fn desktop_default_repairs_bare_chatgpt_and_skips_ambiguous_or_unavailable_model
     );
     assert!(inventory::chat_default(&layout, &cfg, None).is_none());
     assert_eq!(current(&cfg)["managed_local"], false);
+    assert_eq!(current(&cfg)["horizon_kv"], false);
     assert_eq!(current(&cfg)["provider"], "");
+    cfg.experimental.horizon_kv = true;
+    assert_eq!(current(&cfg)["horizon_kv"], true);
 }
 
 #[test]

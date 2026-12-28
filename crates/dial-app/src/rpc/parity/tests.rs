@@ -34,6 +34,7 @@ fn surfaces_serialize_with_their_method_or_reason() {
     );
     assert_eq!(parity("theme").unwrap().json()["surface"], "client");
     assert_eq!(parity("wt"), Some(Parity::Method("list_worktrees")));
+    assert_eq!(parity("mcp"), Some(Parity::Method("list_mcp_servers")));
     assert_eq!(parity("changes"), Some(Parity::Method("list_changes")));
     assert_eq!(
         parity("fresh"),
@@ -51,11 +52,9 @@ const TERMINAL_BASELINE: &[&str] = &[
     "autoresearch",
     "debug",
     "gc",
-    "image", // Its broker-only method was retired; the existing terminal command remains.
     "images",
     "modelpreset",
     "relay",
-    "security",
     "setup",
     "update",
     "weights",

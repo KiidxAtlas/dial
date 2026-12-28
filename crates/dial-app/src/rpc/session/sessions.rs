@@ -355,6 +355,14 @@ pub(in crate::rpc) fn delete(
         }
         Err(error) => return Err(error),
     };
+    delete_saved(layout, &info)?;
+    Ok(json!({"session_id": wanted, "deleted": true}))
+}
+
+/// Removes one saved session with everything stored for it; shared with `dial sessions delete`.
+/// A journal another writer holds is refused.
+pub fn delete_saved(layout: &Layout, info: &crate::storage::session::SessionInfo) -> Result<()> {
+    let wanted = info.id.as_str();
     if Session::open_elsewhere(&info.path) {
         return Err(coded(
             ErrorCode::Busy,
@@ -379,7 +387,7 @@ pub(in crate::rpc) fn delete(
             ),
         )
     })?;
-    Ok(json!({"session_id": wanted, "deleted": true}))
+    Ok(())
 }
 
 /// Whether `error` is the protocol `not_found` refusal, as opposed to any other failure.

@@ -94,7 +94,7 @@ pub(crate) fn ready_frame(
     let question_input = if acp {
         json!({"supported":false,"reason":"ACP custom input capability was not negotiated"})
     } else {
-        json!({"supported":true,"protocol":1,"presentation_ack_required":true,"answer_method":"question_answer","presentation_method":"question_presented","images":"explicit_user_paths","preview":"text"})
+        json!({"supported":true,"protocol":1,"presentation_ack_required":true,"answer_method":"question_answer","presentation_method":"question_presented","skip":true,"images":"explicit_user_paths","preview":"text"})
     };
     json!({
         "event":"ready",

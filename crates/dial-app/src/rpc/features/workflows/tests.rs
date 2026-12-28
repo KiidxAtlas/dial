@@ -124,6 +124,25 @@ fn persistent_modes_preserve_scope_and_tier_ownership() {
 }
 
 #[test]
+fn advertised_tiers_match_enable_requests() {
+    for provider in ["mlx", "openai", "anthropic", "google", "google-vertex"] {
+        let config = crate::config::Config {
+            provider: Some(provider.into()),
+            ..Default::default()
+        };
+        let support = tier_support(&config);
+        assert_eq!(support["provider"], provider);
+        for (key, request) in [
+            ("fast", json!({"mode":"fast","state":"on"})),
+            ("ultra", json!({"mode":"fast","state":"ultra"})),
+            ("slow", json!({"mode":"slow","enabled":true})),
+        ] {
+            assert_eq!(support[key], mode_settings(&config, &request).is_ok());
+        }
+    }
+}
+
+#[test]
 fn unsupported_tiers_are_coded_refusals_and_off_is_always_available() {
     for (provider, request) in [
         ("mlx", json!({"mode":"fast","state":"on"})),

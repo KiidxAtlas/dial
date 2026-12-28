@@ -104,6 +104,86 @@ fn job_controls_target_only_the_reviewed_model_and_ignore_stale_state() {
 }
 
 #[test]
+fn rollback_restores_the_previous_version_only_from_the_reviewed_one() {
+    use crate::config::types::{Admission, SuiteScore};
+    let root = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(root.path(), root.path().join("user")).unwrap();
+    let saved = Config {
+        use_case: "coding".into(),
+        ..Config::default()
+    };
+    let config = target(&layout, &saved, "selected-base").unwrap();
+    let act = |version: Option<i64>| {
+        let mut params = json!({"model":"selected-base","action":"rollback","confirm":true});
+        if let Some(version) = version {
+            params["version"] = json!(version);
+        }
+        action(&layout, &saved, &Session::ephemeral(), &params)
+    };
+    let code = |result: Result<Value>| {
+        let error = result.unwrap_err();
+        error
+            .downcast_ref::<super::super::RequestError>()
+            .unwrap()
+            .code
+    };
+    assert_eq!(code(act(Some(1))), ErrorCode::NotFound);
+
+    let store = Store::open(
+        &config.state_dir,
+        &config.model,
+        &config.use_case,
+        &config.harness,
+    )
+    .unwrap();
+    let base = store.active().unwrap();
+    assert_eq!(code(act(Some(base.id))), ErrorCode::Refused);
+    let candidate = store
+        .candidate(base.id, "lora", &base.harness, None)
+        .unwrap();
+    let score = |name: &str, primary, baseline, candidate| SuiteScore {
+        name: name.into(),
+        primary,
+        baseline,
+        candidate,
+        cases: 10,
+        candidate_only: 0,
+        baseline_only: 0,
+        tier: None,
+    };
+    store
+        .admit(&Admission {
+            candidate: candidate.id,
+            baseline: base.id,
+            passed: true,
+            reason: "evaluated".into(),
+            scores: vec![
+                score("primary", true, 50.0, 60.0),
+                score("guard", false, 100.0, 100.0),
+            ],
+        })
+        .unwrap();
+    let status_now = || status(&layout, &saved, &json!({"model":"selected-base"})).unwrap();
+    let before = status_now();
+    assert_eq!(before["version"]["id"], candidate.id);
+    assert_eq!(before["previous_version"], base.id);
+    assert_eq!(before["evaluation"]["activated"], true);
+    assert_eq!(before["evaluation"]["scores"][0]["candidate"], 60.0);
+
+    assert_eq!(code(act(None)), ErrorCode::InvalidParams);
+    assert_eq!(code(act(Some(base.id))), ErrorCode::Conflict);
+    let lock = auto::lock_file(&config.state_dir.join("control.lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(code(act(Some(candidate.id))), ErrorCode::Busy);
+    drop(lock);
+    assert_eq!(status_now()["version"]["id"], candidate.id);
+
+    assert_eq!(act(Some(candidate.id)).unwrap()["version"], base.id);
+    assert_eq!(status_now()["version"]["id"], base.id);
+    assert_eq!(code(act(Some(candidate.id))), ErrorCode::Conflict);
+}
+
+#[test]
 fn training_status_reports_exl3_config_and_export_action_validation() {
     let root = tempfile::tempdir().unwrap();
     let layout = Layout::with_user_dir(root.path(), root.path().join("user")).unwrap();

@@ -1,6 +1,6 @@
 //! Controller access to the session's background process registry and the separate durable-job namespace.
 use super::coded;
-use crate::tools::integrations::ext::Tool;
+use crate::tools::integrations::ext::{JobEntry, JobsView, Tool};
 use anyhow::Result;
 use dial_protocol::ErrorCode;
 use serde::Deserialize;
@@ -64,8 +64,98 @@ pub(in crate::rpc) fn handle(
             .map_err(|error| coded(ErrorCode::NotFound, error))?;
             Ok(json!({"name": name, "stopped": stopped}))
         }
+        "send_job_input" => send_input(background.ok_or_else(unavailable)?.as_ref(), params),
         _ => Err(super::unknown_method()),
     }
+}
+
+/// Most bytes one `send_job_input` accepts; pasted text fits, and a reply stays prompt.
+const INPUT_BYTES: usize = 16 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobInput {
+    name: String,
+    instance: String,
+    text: String,
+    #[serde(default)]
+    enter: bool,
+}
+
+/// Writes to the terminal or open stdin pipe of the exact job instance `list_jobs` showed.
+///
+/// The PTY has its own random id. It is read before the listed instance is checked, so a job that
+/// takes over the name in between fails one of the two checks and never receives the text.
+fn send_input(background: &dyn Tool, params: &Value) -> Result<Value> {
+    let invalid = |message: &str| coded(ErrorCode::InvalidParams, message);
+    let input = JobInput::deserialize(params).map_err(|error| {
+        coded(
+            ErrorCode::InvalidParams,
+            format!("invalid send_job_input params: {error}"),
+        )
+    })?;
+    let instance = input
+        .instance
+        .parse::<u64>()
+        .ok()
+        .filter(|&id| id > 0)
+        .ok_or_else(|| invalid("invalid job instance"))?;
+    let mut bytes = input.text.into_bytes();
+    if bytes.is_empty() && !input.enter {
+        return Err(invalid("send_job_input requires text or enter"));
+    }
+    if bytes.len() + usize::from(input.enter) > INPUT_BYTES {
+        return Err(coded(
+            ErrorCode::InvalidParams,
+            format!("job input exceeds {INPUT_BYTES} bytes"),
+        ));
+    }
+    let terminal = background.job_pty_view(&input.name, None);
+    let jobs = background
+        .jobs_view(None)
+        .map(|view| view.jobs)
+        .unwrap_or_default();
+    let job = jobs
+        .iter()
+        .find(|job| job.name == input.name)
+        .ok_or_else(|| {
+            coded(
+                ErrorCode::NotFound,
+                format!("no job named {:?}", input.name),
+            )
+        })?;
+    if job.instance != instance {
+        return Err(coded(
+            ErrorCode::Conflict,
+            "another job now uses this name; nothing was sent",
+        ));
+    }
+    if !job.running || job.stop_requested {
+        return Err(coded(
+            ErrorCode::NotPending,
+            "this job is no longer running; nothing was sent",
+        ));
+    }
+    if !job.terminal && !job.stdin {
+        return Err(coded(
+            ErrorCode::Refused,
+            "this job does not accept input; nothing was sent",
+        ));
+    }
+    if input.enter {
+        // The Enter key on a terminal; a line end for a program reading a pipe.
+        bytes.push(if job.terminal { b'\r' } else { b'\n' });
+    }
+    let sent = if job.terminal {
+        let terminal = terminal.map_err(|error| coded(ErrorCode::Conflict, error))?;
+        background.job_pty_input(&input.name, &terminal.instance, &bytes)
+    } else {
+        background.job_pipe_input(&input.name, instance, &bytes)
+    };
+    let written = sent
+        // The owner reports how much of an interrupted write was already delivered.
+        .map_err(|error| coded(ErrorCode::Failed, error))?;
+    Ok(json!({"name": input.name, "instance": input.instance, "written": written}))
 }
 
 #[derive(Deserialize)]
@@ -156,9 +246,10 @@ fn list(background: &dyn Tool, output: bool) -> Value {
                 "running": job.running,
                 "stop_requested": job.stop_requested,
                 "terminal": job.terminal,
+                "stdin": job.stdin,
                 "elapsed_secs": job.elapsed_secs,
             });
-            if let Some(activity) = job.activity {
+            if let Some(activity) = &job.activity {
                 row["activity"] = json!(activity);
             }
             if let Some(typical) = job.typical_secs {
@@ -166,16 +257,50 @@ fn list(background: &dyn Tool, output: bool) -> Value {
             }
             if output {
                 // A read-only peek at the newest rows; it never consumes the job's output.
-                let screen = background
-                    .jobs_view(Some(&job.name))
-                    .map(|view| view.screen)
-                    .unwrap_or_default();
+                let screen = if job.terminal {
+                    terminal_screen(background, &job)
+                } else {
+                    background
+                        .jobs_view(Some(&job.name))
+                        .and_then(|view| attached_screen(&job, view))
+                        .unwrap_or_default()
+                };
                 row["output"] = json!(output_tail(&screen));
             }
             row
         })
         .collect();
     json!({"jobs": jobs})
+}
+
+/// A running terminal job's visible screen as plain rows. The view carries only the PTY's own id,
+/// so the listed instance is checked again afterwards: had the name been reused before the view,
+/// that check would see the replacement.
+fn terminal_screen(background: &dyn Tool, job: &JobEntry) -> Vec<String> {
+    let Ok(view) = background.job_pty_view(&job.name, None) else {
+        return Vec::new();
+    };
+    let same = background.jobs_view(None).is_some_and(|table| {
+        table
+            .jobs
+            .iter()
+            .any(|row| row.name == job.name && row.instance == job.instance)
+    });
+    if same {
+        view.text
+            .lines()
+            .map(|line| line.trim_end().to_owned())
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The selected screen and table share a snapshot, but the initial list was a separate read.
+/// Do not label a replacement process's output with the old command and stop handle.
+fn attached_screen(job: &JobEntry, view: JobsView) -> Option<Vec<String>> {
+    let mut matches = view.jobs.iter().filter(|row| row.name == job.name);
+    (matches.next()?.instance == job.instance && matches.next().is_none()).then_some(view.screen)
 }
 
 fn output_tail(lines: &[String]) -> Vec<String> {
@@ -199,3 +324,6 @@ fn output_tail(lines: &[String]) -> Vec<String> {
 
 #[cfg(test)]
 mod output_tests;
+
+#[cfg(test)]
+mod input_tests;

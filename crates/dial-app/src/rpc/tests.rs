@@ -218,6 +218,12 @@ fn approval_changes_follow_turns_but_never_modify_a_switching_session() {
             assert_eq!(result.unwrap()["approval"], "readonly", "{case}");
         }
     }
+    for name in Approval::NAMES {
+        let approval = LiveApproval::new(Approval::Ask);
+        let reply = change_approval(&approval, &json!({"mode":name})).unwrap();
+        assert_eq!(reply["approval"], *name);
+        assert_eq!(reply["description"], approval.get().description(), "{name}");
+    }
 }
 
 #[test]
@@ -809,6 +815,7 @@ fn ready_frame_announces_versions_limits_and_transport_capabilities() {
     for method in [
         "list_checks",
         "add_check",
+        "edit_check",
         "remove_check",
         "evidence",
         "evidence_correct",

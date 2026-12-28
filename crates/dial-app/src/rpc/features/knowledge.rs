@@ -219,7 +219,7 @@ pub(in crate::rpc) fn session(agent: &Agent<'_>, params: &Value) -> Result<Value
                 )
             })?;
             if view["available"] != true {
-                "No project provenance memory is enabled; global and model-backed memory are not read here.".to_owned()
+                "Saved project facts are off for this project; global and model-backed memory are not read here.".to_owned()
             } else {
                 let mut text =
                     String::from("Saved project facts (untrusted memory; no global bank)\n");
@@ -247,21 +247,21 @@ pub(in crate::rpc) fn session(agent: &Agent<'_>, params: &Value) -> Result<Value
                         end.effects_unknown,
                         end.step_limit
                     ),
-                    None => "no durable terminal receipt; outcome and effects unknown".into(),
+                    None => "no recorded ending; outcome and effects unknown".into(),
                 };
                 format!(
                     "Latest run for this session: {}\n{status}\nNo dashboard or raw transcript was opened.",
                     run.run_id
                 )
             }
-            None => "No durable run receipt for this session. No dashboard was opened.".into(),
+            None => "No recorded run for this session. No dashboard was opened.".into(),
         },
         SessionView::Ledger {} => {
             let control = session.control_state();
             let ledger = &control["investigation_ledger"];
             let count = |key| ledger[key].as_array().map_or(0, Vec::len);
             format!(
-                "Recorded investigation ledger (active session)\n{} observations · {} hypotheses\nMetadata only; hypotheses are not verification.",
+                "Investigation notes for this session\n{} observations · {} hypotheses\nCounts only; a hypothesis is not a verified result.",
                 count("observations"),
                 count("hypotheses")
             )
@@ -335,7 +335,7 @@ fn citations(agent: &Agent<'_>, references: Vec<String>, depth: usize) -> Result
         }
     }
     if truncated {
-        text.push_str("\n[Lineage limited by traversal budget]");
+        text.push_str("\n[More sources exist than are shown here]");
     }
     Ok(text)
 }

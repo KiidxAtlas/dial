@@ -378,6 +378,23 @@ fn steering_admission_is_scoped_and_settlement_discards_unconsumed_input() {
 }
 
 #[test]
+fn a_background_request_needs_its_turn_is_taken_once_and_ends_with_the_turn() {
+    let mut steering = Steering::default();
+    assert!(steering.request_background(None).is_err(), "no turn");
+    steering.begin("session", json!(1));
+    assert!(steering.request_background(Some("other")).is_err());
+    assert!(!steering.background);
+    steering.request_background(Some("session")).unwrap();
+    assert!(steering.background);
+    assert!(steering.take().is_empty(), "no message is queued");
+    steering.end();
+    assert!(
+        !steering.background,
+        "a request never reaches the next turn"
+    );
+}
+
+#[test]
 fn panic_after_steering_begin_closes_admission_and_discards_pending_input() {
     let retained = RefCell::new(None);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1400,6 +1417,9 @@ fn add_and_remove_dir_use_the_workspace_owner() {
                 .unwrap();
             assert_eq!(added["changed"], true);
             assert_eq!(added["dirs"], json!([path]));
+            let workspace = crate::rpc::state_projection(&runtime.agent)["workspace"].clone();
+            assert_eq!(workspace["dirs"], json!([path]));
+            assert_eq!(workspace["read_only_dirs"], json!([]));
             assert_eq!(
                 runtime.agent.workspace().additional_roots(),
                 std::slice::from_ref(&path)
@@ -1993,7 +2013,7 @@ fn diagnostics_answer_reads_for_a_session_without_recorded_checks() {
                 .unwrap();
             assert_eq!(
                 checks,
-                json!({"session_id": runtime.agent.session().id(), "run_id": null, "checks_current": false, "recorded_checks": []})
+                json!({"session_id": runtime.agent.session().id(), "run_id": null, "checks_current": null, "recorded_checks": []})
             );
             let policy = runtime
                 .handle_request(&json!({"method":"policy","params":{}}))
@@ -2949,4 +2969,126 @@ fn a_goal_set_by_the_running_request_can_be_paused_from_its_snapshot() {
             );
         },
     );
+}
+
+#[test]
+fn run_shell_refuses_timeouts_outside_the_user_shell_limits() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let max = crate::app::USER_SHELL_MAX_TIMEOUT_SECS;
+            for (timeout, named) in [
+                (json!(0), "timeout_secs"),
+                (json!(max + 1), "timeout_secs"),
+                (json!(-1), "timeout_secs"),
+                (json!("30"), "timeout_secs"),
+                // Accepted limits get as far as the missing command.
+                (json!(1), "command"),
+                (json!(max), "command"),
+                (Value::Null, "command"),
+            ] {
+                let error = runtime
+                    .run_shell(&json!({"command": " ", "timeout_secs": timeout}), false)
+                    .unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<RequestError>().unwrap().code,
+                    ErrorCode::InvalidParams
+                );
+                assert!(error.to_string().contains(named), "{timeout}: {error}");
+            }
+        },
+    );
+}
+
+/// Serve one OpenAI-style image reply on loopback.
+fn image_server() -> (String, std::thread::JoinHandle<String>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let served = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+            if line.trim().is_empty() {
+                break;
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let reply = json!({"data":[{"b64_json":PNG}]}).to_string();
+        write!(
+            reader.into_inner(),
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        )
+        .unwrap();
+        String::from_utf8(body).unwrap()
+    });
+    (base, served)
+}
+
+#[test]
+fn generate_image_runs_the_shared_owner_under_session_policy() {
+    let (base, served) = image_server();
+    with_runtime(
+        |config| {
+            config.user_dir = config.state_dir.join("image-user");
+            config.image.base_url = base;
+            config.image.model = "fixture-image".into();
+            // An explicit API needs no key on loopback.
+            config.image.api = Some(crate::llm::profiles::ImageGenerationApi::Images);
+        },
+        |runtime| {
+            runtime.acp = false;
+            let (writer, events) = crate::output::StdoutWriter::memory_only(64 * 1024);
+            runtime.ui.out.writer = writer;
+            let request = |params: Value| json!({"method":"generate_image","params":params});
+            let code = |result: Result<Value>| {
+                let error = result.unwrap_err();
+                error
+                    .downcast_ref::<RequestError>()
+                    .unwrap_or_else(|| panic!("uncoded: {error:#}"))
+                    .code
+            };
+            let kite = request(json!({"action":"generate","prompt":"a red kite"}));
+            assert_eq!(code(runtime.handle_request(&kite)), ErrorCode::Refused);
+            runtime.ui.out.output.lock().unwrap().interactive = true;
+            for params in [
+                json!({"action":"generate","prompt":" "}),
+                json!({"action":"edit","prompt":"brighter"}),
+                json!({"action":"gif","prompt":"spin","source":"a.png"}),
+                json!({"action":"settings","prompt":"x"}),
+                json!({"action":"generate","prompt":"x","output":"chosen.png"}),
+            ] {
+                let result = runtime.handle_request(&request(params.clone()));
+                assert_eq!(code(result), ErrorCode::InvalidParams, "{params}");
+            }
+            runtime.agent.set_plan_mode(true);
+            assert_eq!(code(runtime.handle_request(&kite)), ErrorCode::Refused);
+            runtime.agent.set_plan_mode(false);
+
+            let reply = runtime.handle_request(&kite).unwrap();
+            assert_eq!(reply["is_error"], false, "{reply}");
+            let output = reply["output"].as_str().unwrap();
+            assert!(output.starts_with("image-a-red-kite."), "{reply}");
+            assert!(runtime.agent.workspace().root().join(output).is_file());
+            let mut names = Vec::new();
+            while let Ok(frame) = events.recv_timeout(std::time::Duration::ZERO) {
+                let event: Value = serde_json::from_slice(&frame).unwrap();
+                names.extend(event["event"].as_str().map(str::to_owned));
+            }
+            for expected in ["tool_call", "tool_result", "generated_image"] {
+                assert!(names.iter().any(|name| name == expected), "{names:?}");
+            }
+        },
+    );
+    assert!(served.join().unwrap().contains("a red kite"));
 }

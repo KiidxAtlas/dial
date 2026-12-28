@@ -6,6 +6,7 @@ use crate::llm::{
     local_format::{self, LocalFormat},
     model_config::ModelSelection,
 };
+use crate::platform::lock::HeldLock;
 use crate::storage::store::Store;
 use anyhow::Result;
 use serde::Deserialize;
@@ -105,6 +106,8 @@ pub(in crate::rpc) fn status(layout: &Layout, saved: &Config, params: &Value) ->
         "approved_snapshots": 0,
         "job": null,
         "version": null,
+        "previous_version": null,
+        "evaluation": null,
         "has_adapter": false,
         "adapter_path": null,
         "config": {
@@ -149,6 +152,20 @@ pub(in crate::rpc) fn status(layout: &Layout, saved: &Config, params: &Value) ->
         let store = Store::open_read_only(&config.state_dir)?;
         let version = store.active()?;
         result["version"] = json!({"id":version.id,"kind":version.kind});
+        result["previous_version"] = json!(version.parent);
+        result["evaluation"] =
+            store
+                .latest_lora_admission()?
+                .map_or(Value::Null, |(report, activated, decision)| {
+                    json!({
+                        "candidate": report.candidate,
+                        "baseline": report.baseline,
+                        "activated": activated,
+                        "decision": decision,
+                        "reason": report.reason,
+                        "scores": report.scores,
+                    })
+                });
         result["has_adapter"] = json!(version.adapter.is_some());
         result["adapter_path"] = json!(version.adapter);
         result["verified_turns"] = json!(store.verified_live_turns()?);
@@ -169,6 +186,7 @@ enum Operation {
     Start,
     Stop,
     Resume,
+    Rollback,
     Fuse,
     ExportPeft,
     ExportGgufLora,
@@ -276,6 +294,7 @@ pub(in crate::rpc) fn action(
     let needs_existing_store = matches!(
         request.action,
         Operation::Resume
+            | Operation::Rollback
             | Operation::Stop
             | Operation::Fuse
             | Operation::ExportPeft
@@ -307,6 +326,35 @@ pub(in crate::rpc) fn action(
             auto::resume(state)?;
             store.set_meta("auto_enabled", "true")?;
             Ok(json!({"message":"Scheduling resumed for this model."}))
+        }
+        // `version` names the live version the user reviewed, so a stale page cannot undo a newer one.
+        Operation::Rollback => {
+            let reviewed = request.version.ok_or_else(|| {
+                coded(
+                    ErrorCode::InvalidParams,
+                    "Name the live version to roll back from",
+                )
+            })?;
+            let control = auto::lock_file(&state.join("control.lock"))?;
+            let _control = HeldLock::try_acquire(control)?.ok_or_else(|| {
+                coded(
+                    ErrorCode::Busy,
+                    "Wait for this model’s active job to finish",
+                )
+            })?;
+            let active = store.active()?;
+            if active.id != reviewed {
+                return Err(coded(
+                    ErrorCode::Conflict,
+                    "The live version changed. Review the rollback again.",
+                ));
+            }
+            let restored = improve::rollback_to_parent(&store, &active)
+                .map_err(|e| coded(ErrorCode::Refused, e))?;
+            Ok(json!({
+                "message": format!("v{} is live again. v{} stays recorded.", restored.id, active.id),
+                "version": restored.id,
+            }))
         }
         Operation::Approve => {
             let r = session::approve(&config, &store, source)?;

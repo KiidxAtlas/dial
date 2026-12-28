@@ -26,12 +26,24 @@ pub(in crate::rpc) fn nonempty_param<'a>(params: &'a Value, field: &str) -> Resu
     nonempty(params[field].as_str().unwrap_or_default(), field)
 }
 
+fn tier_support(config: &crate::config::Config) -> Value {
+    use crate::config::working_modes::{FLEX_PROVIDERS, PRIORITY_PROVIDERS, ULTRAFAST_PROVIDERS};
+    let provider = config.selection().provider;
+    json!({
+        "provider": provider,
+        "fast": PRIORITY_PROVIDERS.contains(&provider.as_str()),
+        "ultra": ULTRAFAST_PROVIDERS.contains(&provider.as_str()),
+        "slow": FLEX_PROVIDERS.contains(&provider.as_str()),
+    })
+}
+
 /// Session modes, including the persistent goal coordinator.
 pub(in crate::rpc) fn modes(agent: &Agent<'_>) -> Value {
     let config = agent.effective_config();
     json!({"plan":agent.plan_mode(), "modes":agent.modes(),
         "advisor":{"enabled":agent.advisor_enabled(),"completion_only":agent.advisor_completion_only(),"model":agent.advisor_model()},
         "external_thinking":agent.external_thinking_enabled(),
+        "tier_support":tier_support(config),
         "settings":{"turn_optimizer":config.experimental.turn_optimizer,"fast_mode":config.fast_mode,
             "slow_mode":config.slow_mode,"service_tier":config.service_tier,"extended_context":config.extended_context,
             "laya":false,"model_profile":config.model_profile},

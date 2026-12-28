@@ -11,7 +11,11 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
     path::Path,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -26,6 +30,91 @@ const METHODS: &[&str] = &[
     "logout",
     "remove_api_key",
 ];
+
+/// Custom endpoints without a project: only the user-level `providers` table can be read or
+/// changed here, and `list_models` only refreshes (a connection test).
+const ENDPOINT_METHODS: &[&str] = &[
+    "get_settings",
+    "set_setting",
+    "reset_setting",
+    "list_models",
+];
+
+/// Answers one [`ENDPOINT_METHODS`] request. `list_models` probes servers, so it answers from its
+/// own thread and sign-in stays responsive.
+fn endpoint_request(
+    out: &Sender,
+    layout: &Layout,
+    scanning: &Arc<AtomicBool>,
+    load_config: impl FnOnce() -> Result<Config>,
+    method: &str,
+    id: &Value,
+    params: &Value,
+) -> Result<()> {
+    let refuse = |message: &str| super::coded(super::ErrorCode::InvalidParams, message);
+    // Also hides the text of a configuration error, which can quote a credential.
+    let config = load_config()?;
+    if method == "list_models" {
+        if params["refresh"] != true {
+            return Err(refuse(
+                "provider setup only lists models with refresh: true",
+            ));
+        }
+        let provider = match &params["provider"] {
+            Value::Null => None,
+            Value::String(provider) if !provider.is_empty() => Some(provider.clone()),
+            _ => return Err(refuse("provider must be a non-empty string")),
+        };
+        if scanning.swap(true, Ordering::SeqCst) {
+            return Err(super::coded(
+                super::ErrorCode::Busy,
+                "a connection test is already running",
+            ));
+        }
+        let (out, layout, id) = (out.clone(), layout.clone(), id.clone());
+        let scanning = scanning.clone();
+        std::thread::spawn(move || {
+            let provider = provider.as_deref();
+            let (checked, found) =
+                super::models::refresh_and_check(&layout, &config, None, provider);
+            let models = super::models::chat_list(
+                &config,
+                &config.selection(),
+                &layout.user_dir,
+                provider,
+                Some(&found),
+            );
+            scanning.store(false, Ordering::SeqCst);
+            out.result(&id, Ok(json!({"models": models, "checked": checked})));
+        });
+        return Ok(());
+    }
+    let key = params["key"].as_str().unwrap_or_default();
+    let endpoint = key
+        .strip_prefix("providers.")
+        .is_some_and(|id| !id.is_empty());
+    if !(endpoint || method == "get_settings" && key == "providers") {
+        return Err(refuse("provider setup only changes providers.<id>"));
+    }
+    if super::settings::scope(params)? != Scope::Global {
+        return Err(refuse("open the project to change its own endpoints"));
+    }
+    // The working folder is not an open project, so its saved settings must not show as the user's.
+    if settings_store::load_layer(layout, Scope::Project)
+        .map_or(true, |project| project.contains_key("providers"))
+    {
+        return Err(refuse(
+            "This folder has its own saved endpoints. Open it as a project to change them",
+        ));
+    }
+    let reply = match method {
+        "get_settings" => super::settings::get(layout, params),
+        "set_setting" => super::settings::set(layout, params),
+        _ => super::settings::reset(layout, params),
+    }?;
+    out.result(id, Ok(reply));
+    Ok(())
+}
 
 /// Serve provider setup over the launching client's pipes. Without an explicitly selected
 /// workspace, only user settings apply even if the process happens to start inside a project.
@@ -64,15 +153,19 @@ fn serve(cwd: &Path, workspace: bool, generation: bool) -> Result<()> {
     let out = Sender::new(writer, None, Envelope::default());
     let frames = read_stdio(MAX_REQUEST)?;
     let state = Arc::new(auth::AuthState::default());
+    // With a project open, its own engine edits endpoints: it knows both saved layers.
+    let endpoints = !generation && !workspace;
     let (methods, capability) = if generation {
         (
-            &["hello", "shutdown", "generate_text"][..],
+            vec!["hello", "shutdown", "generate_text"],
             "text_generation",
         )
     } else {
-        (METHODS, "provider_admin")
+        let extra = if endpoints { ENDPOINT_METHODS } else { &[] };
+        ([METHODS, extra].concat(), "provider_admin")
     };
     let mut job = super::text_generation::Job::default();
+    let scanning = Arc::new(AtomicBool::new(false));
     out.emit(json!({
         "event":"ready",
         "protocol_version": super::PROTOCOL_VERSION,
@@ -125,6 +218,13 @@ fn serve(cwd: &Path, workspace: bool, generation: bool) -> Result<()> {
                 }
                 "generate_text" if generation => {
                     if let Err(error) = job.start(&out, id, params, load_config) {
+                        out.result(id, Err(error));
+                    }
+                }
+                method if endpoints && ENDPOINT_METHODS.contains(&method) => {
+                    if let Err(error) =
+                        endpoint_request(&out, &layout, &scanning, load_config, method, id, params)
+                    {
                         out.result(id, Err(error));
                     }
                 }

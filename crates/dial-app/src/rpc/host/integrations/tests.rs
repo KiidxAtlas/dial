@@ -265,6 +265,93 @@ fn worktrees_mark_the_primary_checkout_this_engine_runs_in() {
 }
 
 #[test]
+fn worktrees_are_created_beside_the_repository_and_removed_only_when_clean() {
+    let holder = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let root = holder.path().canonicalize().unwrap().join("site");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    git::initialize_private_snapshot(&root).unwrap();
+    // Global conversion drivers (Git LFS) would otherwise refuse every guarded checkout.
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    for [_, setting] in git::filters_off_args(&root, &cancel)
+        .unwrap()
+        .as_chunks::<2>()
+        .0
+    {
+        let (key, value) = setting.split_once('=').unwrap();
+        git::run_checked(&root, &["config", "--local", key, value], true).unwrap();
+    }
+    std::fs::write(root.join("a.txt"), "edited\n").unwrap();
+    let layout = Layout::with_user_dir(&root, home.path().to_path_buf()).unwrap();
+    let refused =
+        |result: Result<Value>| assert_eq!(code_of(result.unwrap_err()), ErrorCode::Refused);
+
+    refused(create_worktree(
+        &layout,
+        &json!({"branch": "x", "confirm": false}),
+    ));
+    refused(create_worktree(
+        &layout,
+        &json!({"branch": "bad..name", "confirm": true}),
+    ));
+    let made = create_worktree(&layout, &json!({"branch": "fix/one", "confirm": true})).unwrap();
+    let path = root.with_file_name("site-fix-one");
+    assert_eq!(made["path"], json!(path));
+    assert_eq!(made["carried_changes"], false);
+    assert_eq!(
+        std::fs::read_to_string(path.join("a.txt")).unwrap(),
+        "one\n"
+    );
+    refused(create_worktree(
+        &layout,
+        &json!({"branch": "fix/one", "confirm": true}),
+    ));
+    let carried = create_worktree(
+        &layout,
+        &json!({"branch": "two", "carry_changes": true, "confirm": true}),
+    )
+    .unwrap();
+    assert_eq!(carried["carried_changes"], true);
+    let edited = root.with_file_name("site-two");
+    assert_eq!(
+        std::fs::read_to_string(edited.join("a.txt")).unwrap(),
+        "edited\n"
+    );
+
+    let remove = |path: &Path| json!({"path": path, "confirm": true});
+    refused(remove_worktree(&layout, &[], &remove(&root)));
+    refused(remove_worktree(&layout, &[], &remove(&edited)));
+    refused(remove_worktree(
+        &layout,
+        std::slice::from_ref(&path),
+        &remove(&path),
+    ));
+    let there = Layout::with_user_dir(&path, home.path().to_path_buf()).unwrap();
+    let session = crate::storage::coordination::Participant::join(&there, "other").unwrap();
+    refused(remove_worktree(&layout, &[], &remove(&path)));
+    drop(session);
+    let gone = remove_worktree(&layout, &[], &remove(&path)).unwrap();
+    assert_eq!(gone["branch"], "fix/one");
+    assert!(!path.exists() && edited.exists());
+    git::run_checked(
+        &root,
+        &["rev-parse", "--verify", "refs/heads/fix/one"],
+        false,
+    )
+    .unwrap();
+}
+
+#[test]
+fn sessions_do_not_move_into_private_storage() {
+    let (_project, _home, layout) = layout();
+    let inside = layout.user_dir.join("wt/feat");
+    std::fs::create_dir_all(&inside).unwrap();
+    let refusal = crate::app::relocation_target(&layout, inside.to_str().unwrap()).unwrap();
+    assert!(refusal.unwrap_err().contains("private storage"));
+}
+
+#[test]
 fn imports_name_a_source_and_only_accept_listed_transcripts() {
     let (_project, _home, layout) = layout();
     for params in [json!({}), json!({"source": "cursor"}), json!([])] {
@@ -290,6 +377,31 @@ fn imports_name_a_source_and_only_accept_listed_transcripts() {
 }
 
 #[test]
+fn doctor_reports_debuggers_for_the_projects_languages() {
+    let (_project, _home, layout) = layout();
+    let rows =
+        |config: Option<&Config>| doctor(&layout, config, &json!({})).unwrap()["debuggers"].clone();
+    assert_eq!(rows(None), json!([]));
+    std::fs::write(layout.project_root.join("composer.json"), "{}").unwrap();
+    let mut config = Config::default();
+    let mut php = crate::config::tools::dap::defaults()
+        .remove("php-debug-adapter")
+        .unwrap();
+    php.program = "dial-test-absent-php".into();
+    config.dap.insert("php-debug-adapter".into(), php);
+    assert_eq!(
+        rows(Some(&config)),
+        json!([{
+            "adapter": "php-debug-adapter",
+            "fileTypes": [".php", ".phtml"],
+            "installed": false,
+            "setupId": null,
+            "fix": "Install `dial-test-absent-php` and put it on PATH",
+        }])
+    );
+}
+
+#[test]
 fn doctor_reports_scoped_host_resolved_capabilities() {
     let (_project, _home, layout) = layout();
     let full = doctor(&layout, None, &json!({"all": true})).unwrap();
@@ -305,6 +417,8 @@ fn doctor_reports_scoped_host_resolved_capabilities() {
         let status = resolved.runtimes.get(id).expect("runtime entry present");
         let expected_state = if row["installed"] == true {
             dial_protocol::CapabilityState::Available
+        } else if row["supported"] == false {
+            dial_protocol::CapabilityState::Unsupported
         } else {
             dial_protocol::CapabilityState::RequiresSetup
         };
@@ -350,5 +464,39 @@ fn doctor_reports_scoped_host_resolved_capabilities() {
     assert_eq!(
         model.supports_parallel_calls,
         dial_protocol::CapabilityState::Unknown
+    );
+}
+
+#[test]
+fn use_executable_needs_confirmation_and_a_server_that_takes_one() {
+    let (_home, _project, layout) = layout();
+    for (params, code) in [
+        (
+            json!({"id":"vllm", "path":"/x/vllm"}),
+            ErrorCode::InvalidParams,
+        ),
+        (
+            json!({"id":"vllm", "confirm":true}),
+            ErrorCode::InvalidParams,
+        ),
+        (
+            json!({"id":"nope", "path":null, "confirm":true}),
+            ErrorCode::NotFound,
+        ),
+        (
+            json!({"id":"gopls", "path":null, "confirm":true}),
+            ErrorCode::InvalidParams,
+        ),
+        (
+            json!({"id":"vllm", "path":"relative", "confirm":true}),
+            ErrorCode::Failed,
+        ),
+    ] {
+        let error = use_executable(&layout, &params).unwrap_err();
+        assert_eq!(code_of(error), code, "{params}");
+    }
+    assert!(
+        use_executable(&layout, &json!({"id":"vllm", "path":null, "confirm":true})).unwrap()["detail"]
+            .is_string()
     );
 }
