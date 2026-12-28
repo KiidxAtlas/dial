@@ -738,7 +738,7 @@ impl Worker {
             .is_mutation()
             .then(|| InputLease::acquire(token))
             .transpose()?;
-        #[cfg(dial_desktop_macos)]
+        #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
         let foreground = match &lease {
             Some(lease) if request.foreground_input(token) => lease.foreground(token)?,
             _ => None,
@@ -754,14 +754,41 @@ impl Worker {
         let previous_frame = request
             .frame_target()
             .and_then(|target| self.frames.remove(target.key()));
+        let overlay_active = request.is_mutation();
+        if overlay_active {
+            crate::computer::system1::emit_global_overlay(
+                crate::computer::system1::DesktopOverlayState {
+                    mode: crate::computer::system1::OverlayMode::Acting,
+                    status_text: Some("Dial · Performing desktop action".into()),
+                    can_interrupt: true,
+                    ..crate::computer::system1::DesktopOverlayState::default()
+                },
+            );
+        }
         let result = self.process(request, token);
         // Finish any in-flight interruption before the final token check.
-        #[cfg(dial_desktop_macos)]
+        #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
         drop(foreground);
         let result = result.and_then(|response| {
             token.check()?;
             Ok(response)
         });
+        if overlay_active {
+            let cancelled = result
+                .as_ref()
+                .err()
+                .is_some_and(|err| err.code == error::ErrorCode::Cancelled);
+            crate::computer::system1::emit_global_overlay(if cancelled {
+                crate::computer::system1::DesktopOverlayState {
+                    mode: crate::computer::system1::OverlayMode::YieldedToUser,
+                    status_text: Some("Yielded to user".into()),
+                    can_interrupt: false,
+                    ..crate::computer::system1::DesktopOverlayState::default()
+                }
+            } else {
+                crate::computer::system1::DesktopOverlayState::default()
+            });
+        }
         if result.is_err()
             && let Some(target) = request.frame_target()
         {

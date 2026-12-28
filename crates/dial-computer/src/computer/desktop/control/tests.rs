@@ -324,7 +324,7 @@ fn menu_delivery_defaults_follow_control_without_overriding_explicit_false() {
         delivery_mode(Some(false), &source.token()),
         DeliveryMode::Background
     );
-    #[cfg(dial_desktop_macos)]
+    #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
     {
         use super::super::{Request, Target};
         for (target, takeover, expected) in [
@@ -350,4 +350,40 @@ fn menu_delivery_defaults_follow_control_without_overriding_explicit_false() {
     );
     drop(source);
     remove_test_lock();
+}
+
+#[test]
+fn physical_input_state_interrupts_armed_foreground_and_bumps_activity() {
+    let source = CancellationSource::default();
+    let state = PhysicalInputState::new(EmergencyStop(Arc::downgrade(&source.0)));
+    let before = user_activity();
+
+    // Outside foreground: non-Escape physical input bumps activity without cancelling.
+    let token = source.token();
+    state.record_physical(false);
+    assert!(user_activity() > before);
+    token
+        .check()
+        .expect("non-Escape outside foreground must not cancel");
+
+    // Armed foreground: non-Escape physical input cancels with UserInput.
+    state.arm_foreground(token.generation);
+    state.record_physical(false);
+    assert_eq!(source.reason_for(token.generation), CancelReason::UserInput);
+    let err = token.check().unwrap_err();
+    assert!(
+        err.message
+            .contains("physical input interrupted foreground control")
+    );
+
+    // Disarmed foreground: fresh token is unaffected by non-Escape, but Escape always stops.
+    state.disarm_foreground();
+    let fresh = source.token();
+    state.record_physical(false);
+    fresh.check().expect("disarmed foreground must not cancel");
+    state.record_physical(true);
+    assert_eq!(
+        source.reason_for(fresh.generation),
+        CancelReason::EmergencyStop
+    );
 }
