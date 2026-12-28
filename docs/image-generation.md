@@ -75,7 +75,7 @@ call, sends the OpenAI Images request, and stops the server afterwards. Edits up
 its `images/edits` route. Configured `steps` and `seed` travel in sd-server's
 `<sd_cpp_extra_args>` prompt extension, and `image.timeout_secs` bounds the model load and then the
 generation. When no `sd-server` is installed, the call asks to install one (as `/setup sd-cpp` does)
-and fails with that hint if declined or unattended; `DIAL_SD_SERVER` selects another build.
+and fails with that hint if declined or unattended; `/setup sd-cpp use <path>` or `DIAL_SD_SERVER` selects another build.
 An MLX image pack (MLX-quantized weights, or a model in `~/.mlx-serve/models`) runs on MLX-Serve
 instead, on macOS with Apple Silicon only: `image_gen` starts `mlx-serve --model <pack> --serve` on
 a free loopback port, waits until `/v1/models` lists the model as ready, sends the MLX-Serve Images

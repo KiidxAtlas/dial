@@ -20,6 +20,7 @@ not by crate ownership. In the terminal, `/help <topic>` prints a focused docume
 - [Turns, steering and review](terminal-turns.md) — Steer and queue work; review outcomes and handle interruptions safely.
 - [Sessions and history](terminal-sessions.md) — Resume, search, branch, export and share conversation history.
 - [Keyboard shortcuts](terminal-shortcuts.md) — Find, customize and troubleshoot keyboard shortcuts.
+- [Scripting](scripting.md) — Use `dial` from scripts: JSON, exit codes, approvals and pipes.
 - [Models and roles](terminal-models.md) — Select models and roles, manage favorites and download weights.
 - [Terminal settings](terminal-settings.md) — Search settings, choose storage scope and review setup presets.
 - [Terminal integration](terminal-integration.md) — Use terminal signals, clickable links and the live side pane.
@@ -55,6 +56,7 @@ not by crate ownership. In the terminal, `/help <topic>` prints a focused docume
 
 ## Internals
 
+- [CLI style guide](cli-style.md) — Words, layout, colour and checks for what `dial <command>` prints.
 - [Everyday UX acceptance](ux-journeys.md) — Offline journey coverage, measurement boundaries and the separately approved real-service test plan.
 - [Agent loop and context maintenance](agent-loop.md) — Trace agent execution, context maintenance, verification and completion.
 - [Architectural redesign plan](architectural-redesign-plan.md) — Five workstreams for eliminating duplicate decisions, starting with agent completion, with before-and-after checks and an outcome scorecard.
@@ -79,6 +81,18 @@ not by crate ownership. In the terminal, `/help <topic>` prints a focused docume
 - [Experimental system investigations](system-investigation.md) — Investigate runtime behavior and cross-system boundaries.
 - [Tool-effectiveness evaluation](tool-effectiveness.md) — Interpret tool usage, effectiveness and reliability signals.
 - [TUI rendering](tui-rendering.md) — Understand terminal rendering, frame pacing and transcript updates.
+- [Tool audit](tool-audit.md) — Inventory tool families, their owners and the checks that cover them.
+- [Offline voice benchmark](voice-benchmark.md) — Measure speech recognition with generated audio.
+
+## Reviews and proposals
+
+Working records, not descriptions of finished behavior.
+
+- [Polish review](polish-review.md) — Status of each polish item, with what is still unverified.
+- [Manual setup gaps](settings-setup-gaps.md) — Setup steps that Desktop still asks people to do by hand.
+- [Centralized controls acceptance](control-surface-acceptance.md) — Evidence and open boundaries for the control proposals.
+- [Coding harness roadmap](harness-roadmap.md) — Planned experiments on the edit path and prompts.
+- [Ideas](ideas.md) — Proposals that are not implemented.
 
 ## Known limits
 
@@ -95,8 +109,9 @@ not by crate ownership. In the terminal, `/help <topic>` prints a focused docume
   automatic evaluation. `bash` runs unconfined by default. With `sandbox.mode = "dev"` or
   `"strict"` on macOS and Linux/WSL2 it runs inside the OS sandbox (Linux needs bubblewrap and
   unprivileged user namespaces, and refuses to run commands without them rather than falling
-  back). Windows supports `dev` through Low integrity, but cannot confine general reads or network
-  access and refuses `strict`; see [Windows security](windows.md#security). Browser and `eval`
+  back). On Windows, `dev` runs commands at Low integrity, which confines writes but not general
+  reads or network access; `strict` runs them in an AppContainer, which confines all three. The
+  browser still refuses `strict` there; see [Windows security](windows.md#security). Browser and `eval`
   containment requirements are platform-specific; see [execution tools](execution-and-web.md).
   Generated evaluations always require the strict sandbox.
 

@@ -51,6 +51,10 @@ Ask Dial to delegate a clearly bounded task when it can run independently, such 
 test investigation. Open `/workers` to inspect the worker's progress, and review its result before
 accepting it. See [Subagents](subagents.md) for worker controls and limits.
 
+In Desktop, workers awaiting approval appear first. Match the tool-call ID to the request in the conversation. The role limits what a worker may do; it does not authorize a call. Running chats have their own **Show more** control, separate from recent history.
+
+The title menu, sidebar chat menu and command palette share the current chat’s available actions. If a transcript image or video fails to load, use **Retry**. An interactive example still arriving shows a preparation message instead of incomplete source.
+
 ## Steer
 
 While Dial works, type a correction or another request. Follow the input's busy choices to
@@ -61,16 +65,25 @@ open or a draft in the composer, the first press closes the panel or clears the 
 ## Review
 
 Name the check that would show the goal is met, and inspect the results on the delivered changes.
-`/checks` lists the project's check plan; seeing a check listed does not mean it ran.
+`/checks` lists the project's check plan and suggests test, lint and type-check commands the project
+already declares; seeing a check listed does not mean it ran. `/checks test <name>` runs one now,
+`/checks add` saves it, and `/checks edit` changes it in place.
 
 After an edit, read the compact turn report before accepting the patch. It names changed paths
 and shows whether the recorded checks passed, failed, or no longer cover the latest edit.
 Unverified means Dial has no verdict it can rely on. **Ctrl+O** expands the evidence and tool
 output. Unfinished tasks and effects outside `/undo` remain visible; plain answers stay quiet.
 
+Desktop counts **Reused** separately from new passes. It means a previous result still applies, not that the check ran again. **Unknown** means a verdict was not recorded; **Not run** means the check was skipped.
+
 Use `/review uncommitted` for an AI review or `/review files` to inspect checkpointed changes
 yourself. Read failures and stale-check notices before treating work as done. A current check is
 not necessarily a passing check; inspect the expanded report for the recorded results.
+In Desktop, **Changes → Review with AI** is separate from **Commit…**, which shows the staged
+paths before you confirm. In Files, **Try again** retries a failed folder or file read.
+
+In the prompt, select the **Pasted text** chip to highlight a multiline or long paste for editing.
+The text stays in the prompt. After sending, recognized file mentions open in Files.
 
 In Desktop, expand a changed-file count or deferred completion in the chat to read the
 original notice. Chat search reveals matching text even when the notice is collapsed.
@@ -104,6 +117,8 @@ After an interruption or failure, send a new message to continue with the saved 
 its unfinished tasks. Tell Dial what to retry or change rather than starting over unnecessarily.
 
 In Desktop, **Types** and **Identities** are below **Chats**, just above **Recently Deleted** when it has entries.
+
+Choose **Open chat inbox** in the command palette or **Inbox** in the chat search filter. Waiting chats appear first, then failed and completed chats, regardless of pins and folders. In the search field, **Esc** clears any search text first, then the filter.
 
 ## Settings and models
 

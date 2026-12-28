@@ -22,7 +22,8 @@ Use **Read aloud** on a message to synthesize it again, or **Stop reading** duri
 - In a connected Desktop chat, use the microphone beside Send to start or end voice mode. The adjacent speaker turns spoken replies on or off for this chat without starting the microphone. Both controls stay visible when off.
 - In Desktop chat, the TTS speaker icon appears to the left of an agent message when it is queued to be read aloud. Silent replies do not get the icon.
 - **Read aloud** on a Desktop reply and automatic playback skip the controller’s failed-check diagnostic when it accompanies a copy of the reply. The diagnostic stays visible in chat.
-- In Desktop, go to **Settings → Health & setup → Local voice** and click **Download and use** to select Kokoro-82M. Dial downloads and verifies about 130 MB, then tests synthesis before switching speech output. No Python, terminal, or API key is needed. This English voice runs offline after setup; microphone recognition is separate. An already-open hands-free session keeps its original voice settings until restarted.
+- In Desktop, go to **Settings → Updates → Health & setup → Local voice** and click **Download and use** to select Kokoro-82M. Dial downloads and verifies about 130 MB, then tests synthesis before switching speech output. No Python, terminal, or API key is needed. This English voice runs offline after setup; microphone recognition is separate. An already-open hands-free session keeps its original voice settings until restarted.
+- If Kokoro is unavailable, choose a **Piper voice** in the same section when supported. Checking setup leaves your current voice alone. Only choosing and successfully testing a replacement switches voices.
 - In the Desktop composer, open the **model picker → Voice** to change the speech program for the project or choose a Piper voice. This does not change the model that answers or the microphone settings.
 - In Desktop, select **Piper** under **Settings → Voice → Speech program**, then choose **Jarvis**, **Hfc Male**, **Ryan**, **Cori**, or **Mei**. Dial installs Piper if needed, verifies the selected ONNX model and its matching JSON, and tests speech before switching. Piper runs offline afterward. Lessac is no longer offered; existing models stay on disk, and your current voice keeps working until you switch. Failed downloads leave your settings unchanged.
   - **Selected** marks the saved voice. Choose **Use voice** for an installed model or **Download and use** for a new one. The progress bar shows reported transfer progress and stays indeterminate during setup and verification. If setup fails, correct the reported problem and choose **Retry**.
@@ -31,6 +32,8 @@ Use **Read aloud** on a message to synthesize it again, or **Stop reading** duri
 - Automatic Piper installation supports macOS on Apple Silicon and Intel, glibc Linux on arm64 and x64, and Windows on x64. Where Dial cannot install Piper automatically, you can use an existing compatible Piper program or choose another speech program.
   Windows uses its built-in WAV player. On Linux, playback needs an existing system audio player such as `paplay`, `aplay`, `pw-play`, or `ffplay`.
 - `voice.tts.backend` picks the program: `auto` (first installed), `say` (built into macOS), `piper`, `kokoro`, `espeak` (espeak-ng), or `openai`. To switch away from Kokoro, choose a different **Speech program** in `/settings` → **Voice**.
+- While Desktop reads a reply, use **Stop reading** or open **Voice settings** beside it. **Speech speed** (`voice.tts.speed`, 0.5–2.5, default 1) applies to new readings with Kokoro, macOS `say`, espeak-ng and OpenAI. Piper keeps its own pace. Restart live voice to use the new speed.
+- If Kokoro is unavailable, open a connected project and choose a Piper voice directly in **Health & setup → Local voice**. This does not turn on the microphone.
 - Dial plays 250 ms of silence before the first clip after playback has been idle for a second, so Bluetooth outputs don't cut off the first words. Set `voice.tts.lead_in_ms` to change it (up to 1000), or to `0` to turn it off. Custom players receive the silence as a separate WAV file first.
 - The `tts` tool uses the same backend.
 - A missing program is reported as an error; nothing is claimed as spoken when it was not.
@@ -49,7 +52,7 @@ Kokoro uses the Apache-2.0 [hexgrad Kokoro-82M](https://huggingface.co/hexgrad/K
 - `voice.stt.input_sensitivity` (**Input sensitivity**, 0–100%, default 50) sets how loud sound must be to count as speech. 0 needs four times the usual level and 100 a quarter of it. It never makes Dial more likely to mistake its own playback for you.
 - `voice.stt.noise_suppression` (**Noise suppression**, off by default) removes steady background noise on this computer (RNNoise) before speech detection and transcription, adding about 11 ms. It runs after playback echo is removed, and does not apply to wake-phrase standby.
 - These three also apply to dictation. An open voice session uses changes the next time its microphone opens. Screen replay's own microphone recording uses only the input volume.
-- Desktop **Settings → Voice → Test microphone** shows the level, the current speech threshold as a line, and whether speech is detected, using the settings above. It records and sends nothing, and closes when you stop it, leave the page or after two minutes.
+- Desktop **Settings → Voice → Test microphone** shows the level, the current speech threshold as a line, and whether speech is detected, using the settings above. It records and sends nothing, and closes when you stop it, leave the page or after two minutes. **Speaker → Play sample** beside it reads a short sentence in the voice Dial replies with.
 - The detector measures background sound during the first 300 ms and uses it to set a speech threshold. Both dictation and live voice ignore broadband noise such as hiss when deciding whether speech has started or ended. Short sounds below `voice.stt.min_speech_ms` are not sent for recognition.
 - Live microphone capture accepts quieter speech when the neural detector confirms it. This does not lower the threshold for talking over playback.
 - For live microphone previews and recognition, Dial boosts speech that passes the neural check by up to 4× toward a 10% peak. This does not change system gain or the input meter.
@@ -73,7 +76,7 @@ The composer shows the active shortcut and how to stop. Both modes stop at `voic
 
 ### Sending or reviewing speech
 
-**Send speech** (`voice.stt.submit_trigger`) controls what happens after recognition:
+**Send speech** (`voice.stt.submit_trigger`) controls terminal dictation, not Desktop’s live microphone. Desktop and Companion send speech automatically. To correct a request in progress, use **Edit** or **Edit in composer**, review the text and send it again. Stopping does not undo work already done.
 
 - **When recording finishes** (`release`, default): send the transcript, including single-word replies, without Enter.
 - **Never (review first)** (`never`): insert the transcript into the composer; review and press Enter yourself. Set this to restore dictation-only behavior.
@@ -101,6 +104,7 @@ On macOS, the Companion panel stays above your work across Spaces and full-scree
 the composer to type without raising the main Dial window, or use **Open Companion chat in Dial**
 to switch to the full chat. Drag the handle to move the panel; its native background follows macOS
 Reduce Transparency.
+The floating widget and its Companion chat in the main window show the same conversation, separate from ordinary chats. **Memory** keeps project notes, leads and recent history across restarts. Find completed reports under **Research → Finished**.
 
 Use **Collapse** to shrink Companion to a 124 × 40 pill. Drag the dotted handle to move it.
 Click the label or press Enter on **Expand** to return to your draft. **New reply** means
@@ -120,7 +124,7 @@ In Desktop and Companion, microphone and speaker setup follow the selected backe
 New replies use the saved speaker settings. After changing recognition or input settings,
 close and reopen the microphone to apply them, including in wake-word standby.
 
-In Desktop, Companion shows **Microphone listening** while voice mode is on and **Hearing you…**
+In Desktop, Companion shows **Listening** while voice mode is on and **Hearing you…**
 while you talk. When you pause and the recognizer finishes, **You said** shows the transcript while
 Companion works on its reply. With Dial's managed MLX Whisper installation and cached weights,
 one offline recognizer decodes successive audio snapshots for up to 12 seconds of live drafts.
@@ -278,12 +282,14 @@ is unavailable, use the widget controls. Closing Companion releases the shortcut
 
 ### Desktop capture privacy
 
-Open the lock in the composer to check this project’s screen replay, system audio,
-replay and voice microphones, wake standby, recognition settings, Hearing destination
-and computer use. Automatic recognition can use a remote service; wake standby requires
-local recognition. A setting is not proof that a device is recording.
+Open **Capture privacy** from the composer’s **+** menu to check Live screen sharing, this
+project’s screen replay, system audio, replay and voice microphones, wake standby, recognition
+settings, Hearing destination and computer use. While any of these is in use, the lock also
+appears in the composer, and its tooltip names each one. Automatic recognition can use a remote
+service; wake standby requires local recognition. A setting is not proof that a device is recording.
+**Settings → Privacy** shows the screen replay history length and retention limit. Turning off **Screen replay** clears its in-memory history, not existing attachments in drafts or chats.
 
-**Pause all capture** stops Desktop voice (including dictation), wake standby and replay
+**Pause all capture** stops Live screen sharing, Desktop voice (including dictation), wake standby and replay
 in open and parked projects and clears their replay buffers. Each Desktop window
 checks for changes separately; confirmation covers only this window. The pause persists across
 Desktop restarts. **Resume capture** reapplies saved replay and wake preferences; start
@@ -294,12 +300,12 @@ or control standalone terminal or other independent Dial processes.
 
 ### Wake-word standby across Desktop chats
 
-**Settings → Companion → Wake word** is off by default and applies to Companion on this
+**Settings → Voice → Wake word** is off by default and applies to Companion on this
 computer. Turning it on enables an installed local recognizer and opens the microphone in
 the current project, even when another chat is open. If a recognizer is missing, choose
 one in the setup prompt. Allow microphone access if your operating system asks. Wait for
 **Microphone on · Listening for “Hey Dial”** before speaking. Opening a project with the
-setting on also starts standby. Every chat shows the shared listener above the composer.
+setting on also starts standby. Every chat shows the shared listener above the composer. **Companion mic** names the chat holding the microphone, not necessarily the destination of your next request.
 **Not listening** means the setting is enabled but the microphone has not confirmed capture.
 Use the Companion microphone to stop standby without changing the saved
 preference, or turn the setting off to stop all Companion wake-word capture immediately.
@@ -484,7 +490,7 @@ microphone keep going, and what you said is queued like any other utterance. Wit
 plays on and your words wait for it to finish. Dial keeps roughly 420 ms of audio before the 300 ms
 confirmation window so it can recognize the first words.
 
-In Desktop chat, the voice panel’s microphone button pauses or resumes capture even while Dial
+In Desktop chat, **Mute** and **Unmute** in the voice panel pause or resume capture even while Dial
 works or speaks. The meter shows input level. **Draft** shows tentative words when available;
 only the final transcript starts a request. **Stop reading aloud** interrupts playback without
 changing the microphone. Cmd/Ctrl+Shift+V starts voice, stops playback if speaking, or toggles
@@ -525,7 +531,7 @@ latest message is queued; all recent reports remain in **Research results**. Com
 the message in project context so you can reply to it naturally.
 
 Attached recordings use local whisper.cpp for transcripts, even if the live mic uses a different
-recognizer. **Settings → Health & setup → whisper.cpp** prepares the model and reuses an existing
+recognizer. **Settings → Updates → Health & setup → whisper.cpp** prepares the model and reuses an existing
 `whisper-cli` when available.
 
 Protocol clients (not the TUI) run hands-free sessions over the RPC control channel:

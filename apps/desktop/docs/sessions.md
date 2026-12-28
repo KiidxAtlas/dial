@@ -34,7 +34,7 @@ Changed files appear below tool calls, with **+added −removed** line counts. S
 
 In a mixed run, expand a summary to see individual routine successes. Find reveals matching calls, and Activity keeps the full log. Expand **Plan** to see all steps. Use **Stop** or Escape to request cancellation. While Dial works, the send button shows the primary action; its menu offers other available destinations.
 
-In **Activity → Background jobs**, session jobs refresh while the panel is open and work is running. Engines can report progress, elapsed time and the typical duration of successful runs. Expand a job to inspect its command and recent output without consuming the log. **Stop** asks you to confirm the exact job; engines without job identifiers are read-only here. Refresh manually to update persistent jobs, which are listed separately and read-only.
+In **Activity → Background jobs**, session jobs refresh while the panel is open and work is running. Engines can report progress, elapsed time and the typical duration of successful runs. Expand a job to inspect its command and recent output without consuming the log. Session jobs have no time limit: they run until they exit, you stop them or the chat’s engine closes. **Stop** asks you to confirm the exact job; engines without job identifiers are read-only here. Refresh manually to update persistent jobs, which are listed separately and read-only.
 
 Use **+** to choose attachments directly. On macOS, right-click it or press Shift+F10 for clipboard options. Removing an attachment moves focus to the next removal button or back to the prompt.
 
@@ -60,9 +60,12 @@ The sidebar has three blocks: **Companion chat** at the top, **Chats** in the mi
 In narrow windows, **Needs you** keeps its label but drops the animated dot to leave more of the conversation title visible.
 
 Use **More actions** beside a Type or Identity to open its menu with the keyboard. The command palette lists up to 12 chats before you type; enter a search to match older chats too.
+The palette and chat menu both offer **Duplicate**, **Move to another project…** and **Move to Recently Deleted** for eligible chats. `/fork` duplicates a saved, nonempty chat. `/delete` moves it to Recently Deleted. If the chat is busy, finish or stop the turn first.
+
+Sidebar search lists **Chat titles** separately from **Messages**. The filter above the results applies to titles only.
 In conversation Find, use **Jump to a request** to move to an earlier prompt without scrolling through the intervening messages. When a final status repeats an answer, the warning stays visible and **Earlier copy of this answer** opens the original text. Finished plans stay available in Plan without showing as active work.
 
-Select the check status in a turn summary to review stale, skipped or failed checks. **Show receipt** opens recorded output, never runs the command. Turn-end verification describes that revision only; tool receipts alone do not verify later edits.
+Select the check status in a turn summary to review stale, skipped or failed checks. **Show output** opens recorded output, never runs the command. Turn-end verification describes that revision only; tool receipts alone do not verify later edits.
 
 **Couldn’t load recorded turn results** means Desktop could not read the chat’s history, not that a check failed. Expand it and choose **Reload results** to retry the read without rerunning work.
 
@@ -81,6 +84,8 @@ In the Companion widget, **Add to draft** appends the report without sending it 
 An open routine form stays available when narrowing the window hides the sidebar. Enter a valid time before saving. Changing projects resets the form and cancels any pending removal confirmation.
 
 Desktop keeps up to eight unanswered question forms in memory across chat switches, including attached images. Answering or skipping clears the form. These drafts do not survive quitting Desktop.
+
+An unsent prompt draft does survive quitting. If you quit during a turn, the prompt you sent stays in the chat and only text you had not sent returns to the prompt box. Dial does not restart the interrupted turn.
 
 When a permission and a question appear together, scroll inside each card for more details. **Always allow…** previews the matching session or project scope without granting it. Return to **Fewer options** to review queued requests before a batch decision. If a confirmation is replaced, focus returns to **Cancel**.
 
