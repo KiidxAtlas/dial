@@ -167,7 +167,7 @@ const interactive = (html: string) => /(?:<table\b|class="(?:code-block|reply-ap
 <template>
   <div ref="prose" class="prose" :class="{ answer: !nested, live: streaming }">
     <div v-if="reading" class="depth" role="group" aria-label="Reading depth">
-      <button v-for="(label, i) in depths" :key="label" :aria-pressed="depth === label"
+      <button v-for="(label, i) in depths" :key="label" class="depth-option" :aria-pressed="depth === label"
         :title="['Opening and closing paragraphs with section leads', 'Include supporting paragraphs', 'Show the full answer'][i]"
         @click="chooseDepth(label)">{{ label }}</button>
     </div>
@@ -192,7 +192,7 @@ const interactive = (html: string) => /(?:<table\b|class="(?:code-block|reply-ap
 .answer > .markdown-part :deep(> p) { text-wrap: pretty; }
 .answer > .markdown-part[data-part="0"] :deep(> p:only-child) {
   color: var(--text-strong);
-  font-size: 1.06em;
+  font-size: var(--reading-lead-size);
   line-height: 1.55;
   letter-spacing: -.008em;
   font-weight: 500;
@@ -210,14 +210,14 @@ const interactive = (html: string) => /(?:<table\b|class="(?:code-block|reply-ap
   border-bottom: 1px solid var(--border);
   max-inline-size: 68ch;
 }
-.depth button, .read-more {
+.depth-option, .read-more {
   color: var(--text-muted);
   font: 500 var(--text-sm)/1.5 var(--font-ui);
   padding: var(--space-xs-sm) var(--space-sm);
 }
-.depth button { border-bottom: 2px solid transparent; }
-.depth button[aria-pressed="true"] { color: var(--text-strong); border-color: var(--accent); }
-.depth button:hover, .read-more:hover { color: var(--text-strong); background: var(--hover); }
+.depth-option { border-bottom: 2px solid transparent; }
+.depth-option[aria-pressed="true"] { color: var(--text-strong); border-color: var(--accent); }
+.depth-option:hover, .read-more:hover { color: var(--text-strong); background: var(--hover); }
 .read-more { display: flex; align-items: center; gap: var(--space-xs); margin: -.5em 0 1em; }
 .read-more svg { color: var(--accent); }
 .section-toggle {
