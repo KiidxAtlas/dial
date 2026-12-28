@@ -400,7 +400,25 @@ includes `seconds` and optional diagnostics:
   prompt processing and retries. **End-to-end** (`e2e`) speeds in aggregate usage reports likewise
   divide total output by total model request time. Neither measures decode speed alone.
 
-### Codex transport diagnostics
+### Responses WebSocket
+
+`codex_websocket` (on by default) covers ChatGPT Codex and OpenAI API keys on `api.openai.com`.
+A session keeps one connection open and sends only what is new. For API keys:
+
+- Other Responses hosts, and requests outside a session, use HTTP.
+- A socket is used only with the key and headers it was opened with. Dial keeps a hash of them, not
+  the key. A rotated or replaced key opens a new socket.
+- If the server lost the previous response or the socket reached its age limit, Dial opens a new
+  socket and sends the full request.
+- If the server refuses a request before producing anything, Dial sends it over HTTP
+  (`http_fallback_rejected`), where the usual recovery applies. After a request or key refusal the
+  session stays on HTTP for that model; after a rate or quota limit it does not.
+- A redirect during an answer starts a new request instead of steering the running one.
+
+Typing a message reopens a hosted connection that has expired. This opens a socket or an HTTPS
+connection only; it sends no prompt and no model request.
+
+### Responses transport diagnostics
 
 Request stats distinguish `websocket_new`, `websocket_reused` and `websocket_new_replay`.
 The `_chained` suffix means Dial sent only a delta referencing the previous response;

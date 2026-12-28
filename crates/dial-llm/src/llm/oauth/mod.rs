@@ -566,6 +566,15 @@ fn not_signed_in(flow: &Flow) -> String {
     )
 }
 
+/// The provider id in a "not signed in" message, wherever it sits in a longer error. Print mode gets
+/// engine errors as text, so the CLI reads the provider to offer signing in to from there.
+pub fn sign_in_needed(error: &str) -> Option<&str> {
+    let (_, after) = error.split_once("not signed in to ")?;
+    let (_, after) = after.split_once("run `dial login ")?;
+    let (id, _) = after.split_once('`')?;
+    flow(id).map(|_| id)
+}
+
 /// The account store as it is on disk, read under its lock.
 fn snapshot(path: &Path, cancel: &AtomicBool) -> Result<Grants> {
     let _lock = locked_cancellable(path, cancel)?;

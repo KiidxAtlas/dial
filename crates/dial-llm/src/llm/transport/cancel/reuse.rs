@@ -267,7 +267,18 @@ fn prewarm_target(base_url: &str) -> Option<String> {
     Some(format!("https://{}", uri.authority()?))
 }
 
+/// Whether a pooled connection for `origin` will stay usable for a while, so that opening another
+/// would gain nothing.
+fn has_fresh_connection(origin: &str) -> bool {
+    POOL.lock()
+        .get(origin)
+        .is_some_and(|list| list.iter().any(|idle| idle.since.elapsed() < MAX_IDLE / 2))
+}
+
 fn should_prewarm(origin: &str) -> bool {
+    if has_fresh_connection(origin) {
+        return false;
+    }
     let now = Instant::now();
     let mut last = LAST_PREWARM.lock();
     if let Some(prev) = last.get(origin)
@@ -280,8 +291,9 @@ fn should_prewarm(origin: &str) -> bool {
 }
 
 /// Fires a non-billing background `HEAD` request to populate [`POOL`] with a warm TCP+TLS
-/// connection for `base_url`. Best-effort: skips local/non-HTTPS URLs, deduplicates within
-/// [`PREWARM_COOLDOWN`], and ignores all network errors.
+/// connection for `base_url`. Best-effort: skips local/non-HTTPS URLs and origins that already
+/// have a fresh pooled connection, deduplicates within [`PREWARM_COOLDOWN`], and ignores all
+/// network errors. Cheap enough to call on every keystroke of a draft.
 pub(crate) fn prewarm_origin(base_url: &str) {
     let Some(origin) = prewarm_target(base_url) else {
         return;

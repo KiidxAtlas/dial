@@ -327,7 +327,8 @@ pub(in crate::llm) fn request_with_limits(
 
 /// Open `url` in the user's browser; false when no opener succeeded (the caller shows the URL).
 pub fn open_browser(url: &str) -> bool {
-    if std::env::var_os("DIAL_NO_BROWSER").is_some() {
+    // Sign-in tests run the real flows; they must never reach the developer's browser.
+    if cfg!(test) || std::env::var_os("DIAL_NO_BROWSER").is_some() {
         return false;
     }
     #[cfg(target_os = "macos")]

@@ -382,3 +382,12 @@ fn accounts_by_provider_lists_only_providers_with_stored_accounts() {
     // A provider directory with no grant files has nothing to list.
     assert!(accounts_by_provider(&dir.path().join("empty")).is_empty());
 }
+
+#[test]
+fn the_not_signed_in_message_names_a_provider_that_can_be_read_back() {
+    for flow in flows() {
+        let message = format!("request failed: {}", not_signed_in(flow));
+        assert_eq!(sign_in_needed(&message), Some(flow.id), "{message}");
+    }
+    assert_eq!(sign_in_needed("run `dial login kimi-code`"), None);
+}

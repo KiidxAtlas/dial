@@ -447,3 +447,57 @@ fn strict_tools_keep_the_edit_guidance_tool_unpromoted() {
     assert_eq!(body["tools"][1]["name"], "write_notes");
     assert_eq!(body["tools"][1]["strict"], true);
 }
+
+#[test]
+fn only_bound_api_key_sessions_on_the_openai_api_try_a_websocket_and_a_refusal_uses_http() {
+    let completed = || {
+        Script::Sse(format!(
+            "data: {}\n\n",
+            json!({"type":"response.completed","response":{"id":"r","status":"completed","output":[{"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":1,"output_tokens":1}}})
+        ))
+    };
+    let upgrades = |server: &fake::Fake| {
+        server
+            .requests()
+            .iter()
+            .map(|raw| raw.starts_with(b"GET "))
+            .collect::<Vec<_>>()
+    };
+    let remote = |server: &fake::Fake| {
+        backend(endpoint(&format!("{}/v1", server.url)))
+            .with_protocol(Some(ApiProtocol::Responses))
+            .with_codex_websocket(true)
+    };
+
+    let server = fake::serve(vec![
+        fake::json(404, &json!({"error":"no upgrade"})),
+        completed(),
+        completed(),
+    ]);
+    let first_party = llm::responses::test_first_party(&server.url);
+    let mut bound = remote(&server).with_session_id(format!("api-socket-{}", server.url));
+    for _ in 0..2 {
+        assert_eq!(bound.chat(None, &request(), 5, None).unwrap().text, "ok");
+    }
+    assert_eq!(
+        upgrades(&server),
+        [true, false, false],
+        "one refused upgrade, then HTTP for good"
+    );
+    drop(first_party);
+
+    for (case, first_party, bind, enabled) in [
+        ("another host", false, true, true),
+        ("no bound session", true, false, true),
+        ("setting off", true, true, false),
+    ] {
+        let server = fake::serve(vec![completed()]);
+        let _first_party = first_party.then(|| llm::responses::test_first_party(&server.url));
+        let mut plain = remote(&server).with_codex_websocket(enabled);
+        if bind {
+            plain = plain.with_session_id(format!("api-http-{}", server.url));
+        }
+        assert_eq!(plain.chat(None, &request(), 5, None).unwrap().text, "ok");
+        assert_eq!(upgrades(&server), [false], "{case}");
+    }
+}

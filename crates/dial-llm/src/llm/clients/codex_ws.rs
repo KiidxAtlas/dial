@@ -1,4 +1,9 @@
-//! OpenAI Codex Responses over its WebSocket transport.
+//! OpenAI Responses over WebSocket: ChatGPT Codex accounts, and API keys on `api.openai.com`.
+//!
+//! The two routes differ in how a request is built ([`Request`]) and share the socket cache,
+//! chaining, replay and streaming below. API-key requests never steer a live response (only some
+//! models accept it), and one the server rejects before producing anything goes to HTTP, whose
+//! status and headers the provider's recovery reads.
 //!
 //! One socket per session/account/model is reused across turns while it has been idle for at most
 //! `MAX_IDLE_REUSE`; a reused socket that fails before any event is replaced and the request
@@ -78,10 +83,15 @@ struct Session {
     accepted: Vec<(String, Vec<Value>)>,
     /// When the socket last finished a response (or connected).
     idle_since: Instant,
+    /// The API key and headers the socket was opened with; `None` on Codex sockets, whose account
+    /// is part of the cache key and whose token may be renewed while the socket lives.
+    opened_with: Option<Fingerprint>,
 }
+type Fingerprint = [u8; 32];
 impl Session {
     fn new(socket: Socket) -> Self {
         Self {
+            opened_with: None,
             idle_since: Instant::now(),
             socket,
             last_request: None,
@@ -121,6 +131,127 @@ pub fn forget(session_key: &str) {
     for mut session in removed {
         let _ = session.socket.close(None);
     }
+}
+
+/// Minimum interval between warm-up attempts for one socket key, so a failing route is not
+/// retried on every keystroke.
+const WARM_COOLDOWN: Duration = Duration::from_secs(20);
+const WARM_TIMEOUT_SECS: u64 = 10;
+static LAST_WARM: LazyLock<Mutex<HashMap<String, Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The route a warm-up opens a socket for; it must match the next request's to be reused.
+pub(in crate::llm) struct WarmRoute {
+    pub url: String,
+    /// `None` for an API key.
+    pub account_id: Option<String>,
+    pub model: String,
+    pub service_tier: Option<String>,
+    pub session_key: String,
+}
+
+/// What a warm-up authenticates with, read on its own thread.
+pub(in crate::llm) struct WarmAuth {
+    pub token: crate::llm::auth::SecretToken,
+    pub headers: Vec<(String, String)>,
+}
+
+/// Opens the socket the next request of this session will use, on a background thread. No request
+/// is sent, and a cached socket that is still usable (with its append baseline) is kept. Every
+/// failure is ignored: the request then connects for itself. Returns `false` when this route is
+/// pinned to HTTP. Cheap enough to call on every keystroke.
+pub(in crate::llm) fn warm(
+    route: WarmRoute,
+    auth: impl FnOnce(Arc<AtomicBool>) -> Result<WarmAuth> + Send + 'static,
+) -> bool {
+    let account = route.account_id.as_deref().unwrap_or(API_ACCOUNT);
+    let key = socket_key(&route.session_key, Some(account), &route.model);
+    if SSE_ONLY.lock().contains(&key) {
+        return false;
+    }
+    if !claim_warm(&route.session_key, &key) {
+        return true;
+    }
+    let _ = std::thread::Builder::new()
+        .name("dial-codex-warm".into())
+        .spawn(move || {
+            let _ = open_warm(&route, key, auth);
+        });
+    true
+}
+
+fn claim_warm(session_key: &str, key: &str) -> bool {
+    if LIVE.lock().contains_key(session_key)
+        || SESSIONS
+            .lock()
+            .get(key)
+            .is_some_and(|idle| idle.idle_since.elapsed() <= MAX_IDLE_REUSE)
+    {
+        return false;
+    }
+    let mut last = LAST_WARM.lock();
+    last.retain(|_, at| at.elapsed() < WARM_COOLDOWN);
+    if last.contains_key(key) {
+        return false;
+    }
+    last.insert(key.to_owned(), Instant::now());
+    true
+}
+
+fn open_warm(
+    route: &WarmRoute,
+    key: String,
+    auth: impl FnOnce(Arc<AtomicBool>) -> Result<WarmAuth>,
+) -> Result<()> {
+    let interrupt = Arc::new(AtomicBool::new(false));
+    let auth = auth(Arc::clone(&interrupt))?;
+    let headers: Vec<(&str, &str)> = auth
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let endpoint = super::responses::Endpoint {
+        url: &route.url,
+        token: auth.token.as_str(),
+        account_id: route.account_id.as_deref(),
+        model: &route.model,
+        headers: &headers,
+    };
+    let (mut identity, opened_with) = if route.account_id.is_some() {
+        let identity = identity(endpoint, &route.session_key, route.service_tier.as_deref());
+        (identity, None)
+    } else {
+        (api_identity(endpoint), Some(fingerprint(endpoint)))
+    };
+    // The stored state belongs to the finished turn; this socket serves the next one.
+    identity.retain(|(name, _)| *name != super::responses::TURN_STATE_HEADER);
+    let mut session = Session::new(connect(endpoint, &identity, WARM_TIMEOUT_SECS, &interrupt)?);
+    session.opened_with = opened_with;
+    // A request that started meanwhile has its own socket, whose append baseline is worth more.
+    let displaced = {
+        let live = LIVE.lock();
+        let mut sessions = SESSIONS.lock();
+        let usable = sessions
+            .get(&key)
+            .is_some_and(|idle| idle.idle_since.elapsed() <= MAX_IDLE_REUSE);
+        if usable || live.contains_key(&route.session_key) {
+            Some(session)
+        } else {
+            session.idle_since = Instant::now();
+            sessions.insert(key, session)
+        }
+    };
+    if let Some(mut displaced) = displaced {
+        let _ = displaced.socket.close(None);
+    }
+    Ok(())
+}
+
+/// The account slot of an API-key socket's cache key.
+const API_ACCOUNT: &str = "api-key";
+
+fn socket_key(session_key: &str, account_id: Option<&str>, model: &str) -> String {
+    format!("{session_key}\0{}\0{model}", account_id.unwrap_or(""))
 }
 
 /// Submits exact prepared input for an active response. `None` means local replay is required.
@@ -265,8 +396,22 @@ fn plan_steered(delta: Option<&[Value]>, steering: &[Value]) -> Plan {
     }
 }
 
-/// `None` selects HTTP streaming before any response callbacks have run. An incomplete WS
-/// response remains an error so the caller can discard partial callbacks before retrying via SSE.
+/// One request prepared for a route.
+struct Request<'a> {
+    endpoint: super::responses::Endpoint<'a>,
+    body: Value,
+    replay_scope: String,
+    /// Handshake headers besides authorization.
+    identity: Vec<(&'a str, String)>,
+    socket_key: String,
+    session_key: &'a str,
+    /// Set for an API key ([`Session::opened_with`]).
+    api_key: Option<Fingerprint>,
+}
+
+/// Runs a ChatGPT Codex request. `None` selects HTTP streaming before any response callbacks have
+/// run. An incomplete WS response remains an error so the caller can discard partial callbacks
+/// before retrying via SSE.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::llm) fn exchange(
     endpoint: super::responses::Endpoint<'_>,
@@ -297,17 +442,94 @@ pub(in crate::llm) fn exchange(
     if let Some(state) = super::responses::codex_turn_state(session_key) {
         body["client_metadata"][super::responses::TURN_STATE_HEADER] = json!(state);
     }
-    let identity = identity(endpoint, session_key, body["service_tier"].as_str());
-    let socket_key = format!(
-        "{session_key}\0{}\0{}",
-        endpoint.account_id.unwrap_or(""),
-        endpoint.model
-    );
+    let request = Request {
+        endpoint,
+        replay_scope,
+        identity: identity(endpoint, session_key, body["service_tier"].as_str()),
+        socket_key: socket_key(session_key, endpoint.account_id, endpoint.model),
+        session_key,
+        api_key: None,
+        body,
+    };
+    run(request, timeout, on_text, interrupt, on_event)
+}
+
+/// Runs an API-key request; the caller has checked that the host is OpenAI's own. `None` selects
+/// HTTP as for [`exchange`], and also when the server rejected the request itself.
+pub(in crate::llm) fn exchange_api(
+    endpoint: super::Endpoint<'_>,
+    call: &mut super::transports::Exchange<'_, '_>,
+    cache_key: Option<&str>,
+    session_key: &str,
+) -> Result<Option<Reply>> {
+    let endpoint = super::responses::Endpoint {
+        headers: endpoint.headers,
+        url: endpoint.url,
+        token: endpoint.auth.unwrap_or(""),
+        account_id: None,
+        model: endpoint.model,
+    };
+    let (replay_scope, chat) = super::responses::validate_history(endpoint, call.req)?;
+    let mut body = super::responses::request_body(endpoint, &chat, call.profile, cache_key)?;
+    // The socket always streams; the field belongs to HTTP.
+    if let Some(body) = body.as_object_mut() {
+        body.remove("stream");
+    }
+    let request = Request {
+        endpoint,
+        body,
+        replay_scope,
+        identity: api_identity(endpoint),
+        socket_key: socket_key(session_key, Some(API_ACCOUNT), endpoint.model),
+        session_key,
+        api_key: Some(fingerprint(endpoint)),
+    };
+    run(
+        request,
+        call.limits.timeout_secs,
+        call.on_text,
+        call.limits.interrupt.clone(),
+        call.on_event,
+    )
+}
+
+fn run(
+    request: Request<'_>,
+    timeout: u64,
+    on_text: &mut Option<&mut dyn FnMut(&str) -> bool>,
+    interrupt: Arc<AtomicBool>,
+    on_event: &mut dyn FnMut(&StreamEvent) -> bool,
+) -> Result<Option<Reply>> {
+    let Request {
+        endpoint,
+        body,
+        replay_scope,
+        identity,
+        socket_key,
+        session_key,
+        api_key,
+    } = request;
+    let open = || {
+        // HTTP works wherever an API key does, so a network that swallows upgrades must not hold
+        // the request for its whole idle limit.
+        let timeout = match (api_key, timeout) {
+            (None, timeout) => timeout,
+            (Some(_), 0) => WARM_TIMEOUT_SECS,
+            (Some(_), timeout) => timeout.min(WARM_TIMEOUT_SECS),
+        };
+        connect(endpoint, &identity, timeout, &interrupt).map(|socket| {
+            let mut session = Session::new(socket);
+            session.opened_with = api_key;
+            session
+        })
+    };
     // Take the entry in its own statement: a `match` on `lock().remove(..)` would keep the global
     // session mutex held while an expired socket's close frame is written.
     let taken = SESSIONS.lock().remove(&socket_key);
     let cached = match taken {
-        Some(mut idle) if idle.idle_since.elapsed() > MAX_IDLE_REUSE => {
+        Some(mut idle)
+            if idle.idle_since.elapsed() > MAX_IDLE_REUSE || idle.opened_with != api_key =>
+        {
             // Replay in full on a fresh socket; any accepted steering is carried as history.
             let _ = idle.socket.close(None);
             None
@@ -320,6 +542,7 @@ pub(in crate::llm) fn exchange(
     } else {
         "websocket_new"
     };
+    let started = Instant::now();
     let mut session = match cached {
         Some(session) => session,
         None if SSE_ONLY.lock().contains(&socket_key) => {
@@ -327,16 +550,21 @@ pub(in crate::llm) fn exchange(
             return Ok(None);
         }
         // A failed handshake can select SSE immediately: no response data has been delivered.
-        None => match connect(endpoint, &identity, timeout, &interrupt) {
-            Ok(socket) => Session::new(socket),
+        None => match open() {
+            Ok(session) => session,
             Err(error) => {
                 if error.downcast_ref::<Interrupted>().is_some() {
                     return Err(error);
                 }
-                if let Some(tungstenite::Error::Http(response)) =
-                    error.downcast_ref::<tungstenite::Error>()
-                    && matches!(response.status().as_u16(), 200 | 404 | 405 | 426)
-                {
+                let refused = matches!(
+                    error.downcast_ref::<tungstenite::Error>(),
+                    Some(tungstenite::Error::Http(response))
+                        if matches!(response.status().as_u16(), 200 | 404 | 405 | 426)
+                );
+                // Without an answer in time, later requests must not wait for another.
+                let swallowed = api_key.is_some()
+                    && started.elapsed() >= Duration::from_secs(WARM_TIMEOUT_SECS);
+                if refused || swallowed {
                     SSE_ONLY.lock().insert(socket_key);
                 }
                 super::wire::set_route("http_fallback_setup");
@@ -378,8 +606,8 @@ pub(in crate::llm) fn exchange(
                 // The server continues from input this request cannot line up with: a fresh
                 // socket drops that queue and the full transcript carries the steering.
                 let _ = session.socket.close(None);
-                session = match connect(endpoint, &identity, timeout, &interrupt) {
-                    Ok(socket) => Session::new(socket),
+                session = match open() {
+                    Ok(session) => session,
                     Err(error) if error.downcast_ref::<Interrupted>().is_some() => {
                         return Err(error);
                     }
@@ -399,7 +627,13 @@ pub(in crate::llm) fn exchange(
         });
     }
     let (tx, rx) = std::sync::mpsc::sync_channel(STEER_QUEUE);
-    LIVE.lock().insert(session_key.to_owned(), tx);
+    // Marks the response as active. An API key's entry is closed, so steering replays locally.
+    let live = if api_key.is_some() {
+        std::sync::mpsc::sync_channel(0).0
+    } else {
+        tx
+    };
+    LIVE.lock().insert(session_key.to_owned(), live);
     let mut run = Run {
         pending: VecDeque::new(),
         accepted: Vec::new(),
@@ -426,7 +660,12 @@ pub(in crate::llm) fn exchange(
         Err(error) if error.downcast_ref::<SteerCommitFailed>().is_some() => true,
         // A reused socket the server already dropped fails before any event: nothing reached
         // the caller, so replay in full on a fresh socket rather than pin this key to SSE.
-        Err(error) => reused && error.downcast_ref::<SocketGone>().is_some(),
+        Err(error) => {
+            reused
+                && (error.downcast_ref::<SocketGone>().is_some()
+                    || run.response_id.is_none()
+                        && terminal(error).is_some_and(|failure| failure.stale_socket()))
+        }
         Ok(_) => false,
     };
     if replay {
@@ -434,8 +673,8 @@ pub(in crate::llm) fn exchange(
         for (_, _, ticket) in run.pending.drain(..) {
             let _ = ticket.send(SteerOutcome::Uncertain);
         }
-        session = match connect(endpoint, &identity, timeout, &interrupt) {
-            Ok(socket) => Session::new(socket),
+        session = match open() {
+            Ok(session) => session,
             Err(error) => {
                 LIVE.lock().remove(session_key);
                 while let Ok(command) = rx.try_recv() {
@@ -485,13 +724,29 @@ pub(in crate::llm) fn exchange(
         let _ = ticket.send(SteerOutcome::Uncertain);
     }
     let tainted = run.tainted || uncertain;
+    if api_key.is_some()
+        && run.response_id.is_none()
+        && let Err(error) = &result
+        && let Some(failure) = terminal(error)
+        && failure.is_error_event()
+    {
+        use crate::llm::errors::ErrorClass;
+        // Limits, faults and an oversized prompt say nothing about the socket; a refusal of the
+        // request or key would repeat on it.
+        if matches!(failure.class(), ErrorClass::Fatal | ErrorClass::Auth) {
+            SSE_ONLY.lock().insert(socket_key);
+        }
+        let _ = session.socket.close(None);
+        super::wire::set_route("http_fallback_rejected");
+        return Ok(None);
+    }
     if let Ok(reply) = &mut result {
         super::responses::stamp_history(reply, &replay_scope);
     }
     match &result {
         Ok(reply) => {
             // Only a completed attempt's turn state is kept; a failed one never leaks into the turn.
-            if let Some(state) = run.turn_state.as_deref() {
+            if let Some(state) = run.turn_state.as_deref().filter(|_| api_key.is_none()) {
                 super::responses::record_codex_turn_state(session_key, state);
             }
             let items: Vec<Value> = reply
@@ -611,7 +866,7 @@ fn write_error(error: tungstenite::Error) -> anyhow::Error {
         | tungstenite::Error::Protocol(
             tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
         ) => super::stream::IncompleteStream(
-            "Codex WebSocket write failed before response.completed; no tool calls were executed",
+            "Responses WebSocket write failed before response.completed; no tool calls were executed",
         )
         .into(),
         error => error.into(),
@@ -681,7 +936,7 @@ fn stream_bound(
         let mut request = body
             .as_object()
             .cloned()
-            .context("invalid Codex request body")?;
+            .context("invalid Responses request body")?;
         request.insert("type".into(), json!("response.create"));
         let wire = Value::Object(request).to_string();
         let prompt = body.get("previous_response_id").is_some().then_some(full);
@@ -719,7 +974,7 @@ fn stream_bound(
                 let _ = command.outcome.send(SteerOutcome::Uncertain);
                 run.tainted = true;
                 return Err(
-                    write_error(error).context("Codex WebSocket steering submission failed")
+                    write_error(error).context("Responses WebSocket steering submission failed")
                 );
             }
             run.pending.push_back((id, items, command.outcome));
@@ -730,10 +985,10 @@ fn stream_bound(
                 bytes = bytes.saturating_add(text.len());
                 ensure!(
                     bytes <= super::MAX_STREAM_BYTES,
-                    "Codex WebSocket response exceeded size limit"
+                    "Responses WebSocket response exceeded size limit"
                 );
-                let event: Value =
-                    serde_json::from_str(text.as_ref()).context("invalid Codex WebSocket event")?;
+                let event: Value = serde_json::from_str(text.as_ref())
+                    .context("invalid Responses WebSocket event")?;
                 let kind = event["type"].as_str().unwrap_or("");
                 if kind == "response.steer.accepted" || kind == "response.steer.failed" {
                     let steer = &event["steer"];
@@ -802,8 +1057,7 @@ fn stream_bound(
                 socket.send(Message::Pong(payload)).map_err(write_error)?
             }
             Ok(Message::Close(_)) => {
-                const CLOSED: &str =
-                    "Codex WebSocket closed before response.completed; no tool calls were executed";
+                const CLOSED: &str = "Responses WebSocket closed before response.completed; no tool calls were executed";
                 return Err(if received {
                     super::stream::IncompleteStream(CLOSED).into()
                 } else {
@@ -829,7 +1083,7 @@ fn stream_bound(
                     tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
                 ),
             ) => {
-                const DROPPED: &str = "Codex WebSocket dropped before response.completed; no tool calls were executed";
+                const DROPPED: &str = "Responses WebSocket dropped before response.completed; no tool calls were executed";
                 return Err(if received {
                     super::stream::IncompleteStream(DROPPED).into()
                 } else {
@@ -857,15 +1111,43 @@ fn identity(
     })
 }
 
+/// An API key's handshake carries the configured request headers only.
+fn api_identity<'a>(endpoint: super::responses::Endpoint<'a>) -> Vec<(&'a str, String)> {
+    endpoint
+        .headers
+        .iter()
+        .map(|(name, value)| (*name, (*value).to_owned()))
+        .collect()
+}
+
+/// Identifies the key and headers without keeping them.
+fn fingerprint(endpoint: super::responses::Endpoint<'_>) -> Fingerprint {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let fields = endpoint
+        .headers
+        .iter()
+        .flat_map(|(name, value)| [*name, *value]);
+    for field in std::iter::once(endpoint.token).chain(fields) {
+        hash.update((field.len() as u64).to_le_bytes());
+        hash.update(field);
+    }
+    hash.finalize().into()
+}
+
+fn terminal(error: &anyhow::Error) -> Option<&super::responses::TerminalFailure> {
+    error.downcast_ref()
+}
+
 fn connect(
     endpoint: super::responses::Endpoint<'_>,
-    identity: &[(&'static str, String)],
+    identity: &[(&str, String)],
     timeout: u64,
     interrupt: &Arc<AtomicBool>,
 ) -> Result<Socket> {
     let mut url = url::Url::parse(endpoint.url)?;
     url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
-        .map_err(|_| anyhow::anyhow!("invalid Codex WebSocket scheme"))?;
+        .map_err(|_| anyhow::anyhow!("invalid Responses WebSocket scheme"))?;
     let mut request = url.as_str().into_client_request()?;
     request.headers_mut().insert(
         "authorization",

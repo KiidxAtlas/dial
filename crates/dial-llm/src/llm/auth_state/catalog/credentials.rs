@@ -328,10 +328,29 @@ fn snowflake_account_label(value: &str) -> &str {
 /// No key is saved or set for an endpoint that needs one. Clients can repair this in provider
 /// setup; unreadable stores and invalid or mismatched keys are different errors.
 #[derive(Debug)]
-pub struct MissingCredential;
+pub struct MissingCredential {
+    pub base_url: String,
+}
+impl MissingCredential {
+    const START: &'static str = "provider credentials are missing for ";
+    const END: &'static str = "; configure an API key in /providers";
+
+    /// The endpoint named by this message, wherever it sits in a longer error. Print mode gets
+    /// engine errors as text, so the CLI reads the endpoint to offer saving a key for from there.
+    pub fn endpoint_in(error: &str) -> Option<&str> {
+        let (_, after) = error.split_once(Self::START)?;
+        after.split_once(Self::END).map(|(url, _)| url)
+    }
+}
 impl std::fmt::Display for MissingCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("provider credentials are missing; configure an API key in /providers or set its credential environment variable")
+        write!(
+            f,
+            "{}{}{} or set its credential environment variable",
+            Self::START,
+            self.base_url,
+            Self::END
+        )
     }
 }
 impl std::error::Error for MissingCredential {}
@@ -366,7 +385,10 @@ pub fn resolve_credential(
         credential_token(user_dir, base_url)?
     };
     if variable.is_some() && token.is_none() {
-        return Err(MissingCredential.into());
+        return Err(MissingCredential {
+            base_url: base_url.to_owned(),
+        }
+        .into());
     }
     Ok(token)
 }

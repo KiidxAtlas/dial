@@ -23,9 +23,12 @@ pub fn resolve_target(raw: &str) -> Result<Target> {
                 .into_iter()
                 .chain(oauth::flows().map(|flow| flow.id))
                 .collect::<Vec<_>>();
+            let near = dial_core::suggest::closest(id, ids.iter().copied(), 3)
+                .map(|near| format!("; did you mean {near:?}?"))
+                .unwrap_or_default();
             format!(
-                "unknown sign-in provider {id:?}; known providers: {}",
-                ids.join(", ")
+                "unknown sign-in provider {id:?}{near}\nKnown providers:\n  {}",
+                ids.join("\n  ")
             )
         }),
     }

@@ -109,6 +109,18 @@ impl TerminalFailure {
             details,
         }
     }
+    /// The server no longer holds this socket's response chain, or the socket reached its age
+    /// limit. Sending the full request on a new socket succeeds.
+    pub(in crate::llm) fn stale_socket(&self) -> bool {
+        matches!(
+            self.code,
+            "previous_response_not_found" | "websocket_connection_limit_reached"
+        )
+    }
+    /// A bare `error` event, as opposed to a response that started and then failed.
+    pub(in crate::llm) fn is_error_event(&self) -> bool {
+        self.kind == "error"
+    }
     pub(in crate::llm) fn invalid_encrypted_content(&self) -> bool {
         self.code == "invalid_encrypted_content"
     }
@@ -325,7 +337,7 @@ pub fn test_first_party(origin: &str) -> TestFirstParty {
 }
 
 /// Whether `url` is the OpenAI API's own host (exactly `api.openai.com`).
-fn first_party(url: &str) -> bool {
+pub(in crate::llm) fn first_party(url: &str) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if super::test_origin_matches(&TEST_FIRST_PARTY, url) {
         return true;
@@ -1367,6 +1379,43 @@ pub(in crate::llm) fn exchange_codex_body(
         None,
     )
 }
+/// The Responses body for a chat whose history [`validate_history`] accepted. API-key requests
+/// send the same body over HTTP and WebSocket.
+pub(in crate::llm) fn request_body(
+    endpoint: Endpoint<'_>,
+    chat: &Chat,
+    profile: Option<&super::profiles::ModelProfile>,
+    cache_key: Option<&str>,
+) -> Result<Value> {
+    let Endpoint {
+        url,
+        account_id,
+        model,
+        ..
+    } = endpoint;
+    let codex = account_id.is_some();
+    let exposure = tool_exposure(url, account_id);
+    let offered = super::tool_offer::normalize(chat, exposure);
+    let chat = &*offered;
+    let mut body = if codex {
+        request_codex(model, chat, profile)?
+    } else {
+        request_api(model, chat, profile)?
+    };
+    if exposure == super::tool_offer::Exposure::AllowedTools && !chat.tools.is_empty() {
+        apply_allowed_tools(&mut body, chat);
+    }
+    if sends_prompt_cache_key(profile, codex, url)
+        && let Some(key) = cache_key
+    {
+        body["prompt_cache_key"] = json!(key);
+    }
+    if !codex {
+        apply_api_prompt_cache(&mut body, profile, url);
+    }
+    apply_dialect(&mut body, dialect(url, codex, model));
+    Ok(body)
+}
 pub(in crate::llm) fn exchange_with_keys(
     endpoint: Endpoint<'_>,
     chat: &Chat,
@@ -1391,27 +1440,9 @@ pub(in crate::llm) fn exchange_with_keys(
         ..
     } = endpoint;
     let (replay_scope, chat) = validate_history(endpoint, chat)?;
-    let exposure = tool_exposure(url, codex_account_id);
-    let offered = super::tool_offer::normalize(&chat, exposure);
-    let chat = &*offered;
-    let mut body = if codex_account_id.is_some() {
-        request_codex(model, chat, profile)?
-    } else {
-        request_api(model, chat, profile)?
-    };
-    if exposure == super::tool_offer::Exposure::AllowedTools && !chat.tools.is_empty() {
-        apply_allowed_tools(&mut body, chat);
-    }
-    if sends_prompt_cache_key(profile, codex_account_id.is_some(), url)
-        && let Some(key) = cache_key
-    {
-        body["prompt_cache_key"] = json!(key);
-    }
-    if codex_account_id.is_none() {
-        apply_api_prompt_cache(&mut body, profile, url);
-    }
+    let chat = &*chat;
+    let body = request_body(endpoint, chat, profile, cache_key)?;
     let dialect = dialect(url, codex_account_id.is_some(), model);
-    apply_dialect(&mut body, dialect);
     if let (Some(_), Some(session)) = (codex_account_id, session_key) {
         begin_codex_turn(session, chat);
     }

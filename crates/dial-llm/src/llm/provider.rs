@@ -69,6 +69,7 @@ pub struct AdapterRuntime {
 pub type AdapterMonitor = Arc<parking_lot::Mutex<AdapterRuntime>>;
 
 /// The inputs `catalog::resolve_credential` needs to read an endpoint's key again at each dispatch.
+#[derive(Clone)]
 struct CredentialSource {
     user_dir: PathBuf,
     base_url: String,
@@ -101,8 +102,9 @@ pub struct RequestControls {
     failover: Option<crate::config::types::FallbackOn>,
 }
 
+/// How OpenAI Responses requests travel: ChatGPT Codex, and API keys on OpenAI's own host.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CodexTransport {
+enum ResponsesTransport {
     Http,
     WebSocket,
     HttpAfterStall,
@@ -155,7 +157,7 @@ pub struct Backend {
     /// A generated transport correlation ID is not a persistent conversation binding.
     /// Set only when an owner supplies a session ID or binds session state.
     session_bound: bool,
-    codex_transport: CodexTransport,
+    responses_transport: ResponsesTransport,
     image_notices: llm::images::NoticeTracker,
     /// The llama.cpp tool-template notice was shown in this conversation.
     tool_template_noticed: bool,
@@ -320,7 +322,7 @@ impl Backend {
             oauth: None,
             credential: None,
             key_pool: None,
-            codex_transport: CodexTransport::Http,
+            responses_transport: ResponsesTransport::Http,
             image_notices: Default::default(),
             tool_template_noticed: false,
             schema_omission_noticed: false,
@@ -341,17 +343,17 @@ impl Backend {
         self.agy_approval = approval;
     }
     pub fn with_codex_websocket(mut self, enabled: bool) -> Self {
-        self.codex_transport = if enabled {
-            CodexTransport::WebSocket
+        self.responses_transport = if enabled {
+            ResponsesTransport::WebSocket
         } else {
-            CodexTransport::Http
+            ResponsesTransport::Http
         };
         self
     }
     /// Session key of a Codex WebSocket response that may accept live steering; `None` means
     /// steering must be journaled and replayed locally. Matches the key `exchange` registers.
     pub fn live_steering_key(&self) -> Option<String> {
-        (self.codex_transport == CodexTransport::WebSocket).then(|| {
+        (self.responses_transport == ResponsesTransport::WebSocket).then(|| {
             self.session_id
                 .clone()
                 .unwrap_or_else(|| "codex-default".into())
@@ -1100,23 +1102,42 @@ impl Backend {
     ) -> Option<llm::profiles::ModelProfile> {
         std::mem::replace(&mut self.next_profile, profile)
     }
-    /// Forgets the bound Codex WebSocket chain so the next request is sent unchained.
+    /// The session whose WebSocket carries this backend's API-key request to `url`; `None` means
+    /// HTTP. Only OpenAI's own host documents the socket, and a one-off request without a bound
+    /// session would pay for a handshake it never reuses.
+    fn api_socket_session(&self, url: &str) -> Option<&str> {
+        (self.responses_transport == ResponsesTransport::WebSocket
+            && self.session_bound
+            && self.oauth.is_none()
+            && matches!(self.kind, ProviderKind::Endpoint { .. })
+            && self.endpoint_protocol() == ApiProtocol::Responses
+            && llm::responses::first_party(url))
+        .then_some(self.session_id.as_deref())
+        .flatten()
+    }
+
+    /// Forgets the bound Responses WebSocket chain so the next request is sent unchained.
     pub fn reset_provider_stream(&mut self) {
         llm::codex_ws::forget(self.session_id.as_deref().unwrap_or("codex-default"));
         llm::gitlab_duo_agent::forget(self.session_id.as_deref().unwrap_or(""));
         llm::agy::forget(self.session_id.as_deref().unwrap_or(""));
     }
-    /// After the caller's silence watchdog has settled an attempt, avoid retrying a stuck Codex
+    /// After the caller's silence watchdog has settled an attempt, avoid retrying a stuck Responses
     /// WebSocket route. This backend uses HTTP streaming until rebuilt; configuration is unchanged.
     /// Never call this for ordinary user cancellation.
     pub fn recover_stalled_stream(&mut self) -> bool {
-        if self.codex_transport != CodexTransport::WebSocket
-            || !matches!(self.kind, ProviderKind::ChatGpt { .. })
-        {
+        let on_socket = match &self.kind {
+            ProviderKind::ChatGpt { .. } => {
+                self.responses_transport == ResponsesTransport::WebSocket
+            }
+            ProviderKind::Endpoint { base_url, .. } => self.api_socket_session(base_url).is_some(),
+            _ => false,
+        };
+        if !on_socket {
             return false;
         }
         self.reset_provider_stream();
-        self.codex_transport = CodexTransport::HttpAfterStall;
+        self.responses_transport = ResponsesTransport::HttpAfterStall;
         true
     }
 
@@ -1125,8 +1146,9 @@ impl Backend {
         self
     }
     /// Whether a compaction Handoff may keep the live request prefix: only stateless, non-local
-    /// chat-completions, Responses or Anthropic Messages routes. Codex/ChatGPT subscription,
-    /// WebSocket, local, Gemini, Ollama and transport-shaped routes answer `false`.
+    /// chat-completions, Responses or Anthropic Messages routes. An API key's Responses WebSocket
+    /// counts: it sends the full request whenever the previous one is not its prefix.
+    /// Codex/ChatGPT subscription, local, Gemini, Ollama and transport-shaped routes answer `false`.
     pub fn supports_live_handoff(&self) -> bool {
         if self.local_inference() {
             return false;
@@ -1560,6 +1582,105 @@ impl Backend {
         }
         self.prepare_local_model(interrupt)?;
         Ok(self.has_resident_server())
+    }
+
+    /// Open the connection the next hosted request will use, in the background and without
+    /// sending a model request. Best-effort and deduplicated, so callers may call it on every
+    /// keystroke of a draft. Does nothing for local models.
+    pub fn warm_connection(&self) {
+        match &self.kind {
+            ProviderKind::ChatGpt { model, user_dir } => {
+                let url = format!("{}/codex/responses", llm::chatgpt::BASE_URL);
+                #[cfg(any(test, feature = "test-support"))]
+                let url = self.chatgpt_url.clone().unwrap_or(url);
+                if self.responses_transport == ResponsesTransport::WebSocket
+                    && let Some(account_id) = self.account_id()
+                {
+                    let service_tier = self
+                        .next_profile
+                        .as_ref()
+                        .or(self.profile.as_ref())
+                        .and_then(|profile| {
+                            profile.request_tiers.service_tier_for(&profile.provider)
+                        })
+                        .map(str::to_owned);
+                    let route = llm::codex_ws::WarmRoute {
+                        url: url.clone(),
+                        account_id: Some(account_id.to_owned()),
+                        model: model.clone(),
+                        service_tier,
+                        session_key: self
+                            .session_id
+                            .clone()
+                            .unwrap_or_else(|| "codex-default".into()),
+                    };
+                    let (user_dir, account) = (user_dir.clone(), account_id.to_owned());
+                    if llm::codex_ws::warm(route, move |cancel| {
+                        Ok(llm::codex_ws::WarmAuth {
+                            token: llm::chatgpt::scoped_account_access(
+                                &user_dir, &account, cancel,
+                            )?
+                            .1,
+                            headers: Vec::new(),
+                        })
+                    }) {
+                        return;
+                    }
+                }
+                llm::prewarm_origin(&url);
+            }
+            ProviderKind::AnthropicSubscription { .. } => {
+                llm::prewarm_origin(llm::anthropic::BASE_URL);
+            }
+            ProviderKind::Endpoint { base_url, .. }
+            | ProviderKind::AnthropicEndpoint { base_url, .. } => {
+                if !self.warm_api_socket(base_url) {
+                    llm::prewarm_origin(base_url);
+                }
+            }
+            ProviderKind::Local { .. }
+            | ProviderKind::Apple
+            | ProviderKind::Unconfigured { .. } => {}
+        }
+    }
+
+    /// Whether the next API-key request uses a WebSocket, whose opening this then starts.
+    fn warm_api_socket(&self, base_url: &str) -> bool {
+        let (Some(session), Some(source)) = (self.api_socket_session(base_url), &self.credential)
+        else {
+            return false;
+        };
+        let Ok(url) =
+            llm::transports::route_url(ApiProtocol::Responses, base_url, self.allow_insecure)
+        else {
+            return false;
+        };
+        let route = llm::codex_ws::WarmRoute {
+            url,
+            account_id: None,
+            model: self.route_model().to_owned(),
+            service_tier: None,
+            session_key: session.to_owned(),
+        };
+        let source = source.clone();
+        let variable = match &self.key_pool {
+            Some(pool) => Some(pool.active().to_owned()),
+            None => source.api_key_env.clone(),
+        };
+        let headers = self.headers.clone();
+        llm::codex_ws::warm(route, move |_| {
+            let key = source
+                .resolve_with(variable.as_deref())?
+                .context("no API key is available")?;
+            let headers = llm::model_config::resolve_validated_headers(&headers)?;
+            Ok(llm::codex_ws::WarmAuth {
+                token: llm::auth::SecretToken::new(key),
+                headers: headers
+                    .pairs()
+                    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                    .collect(),
+            })
+        })
     }
 
     /// Stop the managed local server if it has been idle for at least `max_idle`. Returns `true`
@@ -2318,7 +2439,7 @@ impl Backend {
                         model: &model,
                         headers: &[],
                     };
-                    let websocket = if self.codex_transport == CodexTransport::WebSocket {
+                    let websocket = if self.responses_transport == ResponsesTransport::WebSocket {
                         llm::codex_ws::exchange(
                             endpoint,
                             sent,
@@ -2331,7 +2452,7 @@ impl Backend {
                             self.session_id.as_deref().unwrap_or("codex-default"),
                         )
                     } else {
-                        if self.codex_transport == CodexTransport::HttpAfterStall {
+                        if self.responses_transport == ResponsesTransport::HttpAfterStall {
                             llm::wire::set_route("http_fallback_stall");
                         }
                         Ok(None)
@@ -2355,7 +2476,19 @@ impl Backend {
                 }
                 Wire::Anthropic => anthropic_exchange(endpoint, call, None),
                 Wire::Responses => {
-                    llm::responses::exchange_api(endpoint, call, self.prompt_cache_key.as_deref())
+                    let mut call = call;
+                    let cache_key = self.prompt_cache_key.as_deref();
+                    let websocket = match self.api_socket_session(url) {
+                        Some(session) => {
+                            llm::codex_ws::exchange_api(endpoint, &mut call, cache_key, session)
+                        }
+                        None => Ok(None),
+                    };
+                    match websocket {
+                        Ok(Some(reply)) => Ok(reply),
+                        Ok(None) => llm::responses::exchange_api(endpoint, call, cache_key),
+                        Err(error) => Err(error),
+                    }
                 }
                 Wire::Gemini => llm::gemini::exchange(endpoint, call),
                 Wire::Ollama => llm::ollama::exchange(endpoint, call, self.explicit_context_cap()),
