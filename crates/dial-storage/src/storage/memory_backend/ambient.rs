@@ -105,17 +105,22 @@ fn terms(text: &str) -> BTreeSet<String> {
 /// A short subject can match one word. Long prompts need several independent content matches;
 /// lexical admission is deliberately conservative even when a backend also ranks by embeddings.
 /// Explicit recall remains available for synonyms and broader historical questions.
-pub fn relevant(query: &str, content: &str) -> bool {
+pub(super) fn matching_terms(query: &str, content: &str) -> Option<Vec<String>> {
     let query_terms = terms(query);
     if query_terms.is_empty() {
-        return false;
+        return None;
     }
     let required = if super::semantic_store::query_tokens(query).len() > 8 {
         query_terms.len().clamp(2, 3)
     } else {
         1
     };
-    terms(content).intersection(&query_terms).count() >= required
+    let matches: Vec<_> = terms(content)
+        .intersection(&query_terms)
+        .take(3)
+        .cloned()
+        .collect();
+    (matches.len() >= required).then_some(matches)
 }
 
 /// Synthetic messages may carry role=user for provider compatibility, but are not recall subjects.

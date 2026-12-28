@@ -100,6 +100,8 @@ Semantic recall ranks each bank with reciprocal rank fusion over up to three voi
 
 `/memory view` lists every saved fact, project bank first and then the user-wide bank, most recently updated first (up to 500 per bank, with the total shown when more exist). Each row shows the fact's reference, revision, age and text, with its source underneath. With the semantic backend you can pass the reference and revision straight to `/memory forget`, `update` or `history`, and the view ends with the auto-retain state: the role it extracts with, or why it is paused, and how many completed turns are waiting. `/memory view project` and `/memory view user` show one bank (`/memory view project|global` with provenance memory). Over RPC, `memory {"command": "view"}` returns the same data as structured JSON (`view.banks[]` with `scope`, `total`, `truncated` and `facts[]` of `ref`, `id`, `revision`, `content`, `source`, `created`, `updated`; semantic adds `view.autoRetain` with `state`, `role` and `pendingTurns`). The local, Hindsight and Sharpshooter backends refuse `view` with a pointer to `/memory status`.
 
+In Desktop, search results show the source, scope and revision when available. Edit or forget a semantic fact directly from the results. **Everywhere** uses `/memory save-global <text>`; `/memory save <text>` always saves in this project. For provenance facts, ask Dial in chat to correct the displayed reference and revision.
+
 Fact references: a project fact is `<n>` and a user-wide fact is `user:<n>`. `/memory forget <ref> <revision>`, `/memory update <ref> <revision> <text>` and `/memory history <ref>` take either form and require the current revision. `/memory rebuild` recomputes the index and missing embeddings in both banks. `/memory clear` clears only the project bank; `/memory clear user` clears the user-wide bank. `/memory help` lists the commands of the selected backend; text that is not a command searches memory. With the backend off, `/memory` says how to choose one. `/setup memory` lists each backend with its prerequisite and sets `memory.backend`.
 
 `dial -p` runs one bounded memory maintenance pass before it exits, so a one-shot turn is retained. Hindsight flushes every queued write for its endpoint, including writes from earlier sessions.
@@ -217,6 +219,8 @@ still prevent overlapping or too-frequent passes; a successful partial pass does
 explicitly. RPC `memory` accepts `{ "command": "status" }` through the same owner.
 Provenance retains `/memory QUERY` and `/memory clear [project|global]`.
 
+For semantic memory, Desktop shows **Recalled in this chat** beside matching facts in the list and search results. The rank and matching terms refer to a recall delivered on this branch. Editing the fact invalidates that attribution. Use the fact’s correction controls to update it; a search match alone does not indicate delivery.
+
 Hindsight automatic recall is staged before the first eligible prompt per transcript;
 only delivery of the winning user message consumes it. Setup has a five-second deadline.
 Authenticated branch replacement invalidates stale work. Authentic archived user/assistant
@@ -275,6 +279,8 @@ The header shows how many of the project's files the source map holds, and the s
 symbol index used by code search and change-impact hints. In Desktop, choose **Project index** in
 the command palette, or **Settings → Memory → Project understanding**.
 
+An uncited file is not necessarily unused. Check callers, configuration, dynamic entry points and tests before deleting it. Shared citations do not prove a dependency.
+
 This inspects existing saved knowledge without refreshing the index or generating new claims.
 Coverage is limited to supported, permitted indexed files; it does not imply the model knows every
 file or that agent findings have been independently verified. `/todo` shows current session tasks,
@@ -293,6 +299,10 @@ Only that selection enables Omni advice on new user turns and Companion inputs. 
 fixed, predefined hints, not model-written instructions or actions. Advice does not replace
 deterministic checks. See [Unified decision role](model-routing.md#unified-decision-role)
 for local server setup. Legacy `[laya]` settings have no effect; `/laya` only explains the migration.
+
+In Desktop, `/learn` and `/improve` open Learning. Use `/learn status` to inspect versions, `/learn models` for role assignments and `/learn train` to review training options. Opening the page does not start training.
+
+**Retirement plan:** keep `/laya` as a typed migration notice while older configurations are supported. Before removing it, publish the replacement in the upgrade notes, remove the command and its parity entry together, and test that legacy settings still load without starting a service. Removing the command must not delete local checkpoints.
 
 The `small` role writes architecture summaries. Settings → Model → Project understanding → **Architecture model** defaults to local `mlx-community/Qwen2.5-3B-Instruct-4bit`, a compact summarization model. It requires the MLX runtime and model weights; unavailable local inference defers maintenance rather than sending it to the coding provider. Clear this setting to follow the main coding model. An explicit `small` assignment in the model picker (/roles) takes precedence; clearing that role also clears the local fallback.
 

@@ -1009,13 +1009,14 @@ impl MemoryRuntime {
         let mut value = driver.search(&op, query.search_text(), limit, runner)?;
         if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
             items.retain(|item| {
-                ambient::relevant(
+                ambient::matching_terms(
                     &query.subject,
                     item["content"]
                         .as_str()
                         .or_else(|| item["text"].as_str())
                         .unwrap_or(""),
                 )
+                .is_some()
             });
         }
         op.check()?;
@@ -1082,8 +1083,13 @@ impl MemoryRuntime {
             previous.store(true, Ordering::SeqCst);
         }
         op.cancel = cancel.clone();
-        op.deadline = Some(std::time::Instant::now() + RECALL_DEADLINE);
-        let timer = DeadlineGuard::start(RECALL_DEADLINE, cancel);
+        let recall_deadline = if semantic {
+            SEMANTIC_RECALL_DEADLINE
+        } else {
+            RECALL_DEADLINE
+        };
+        op.deadline = Some(std::time::Instant::now() + recall_deadline);
+        let timer = DeadlineGuard::start(recall_deadline, cancel);
         let limit = if self.config.context_limit == 0 {
             default_limit
         } else {
@@ -1101,19 +1107,23 @@ impl MemoryRuntime {
         let mut fresh: Vec<(String, Value)> = Vec::new();
         {
             let active = self.active.lock();
-            for item in result["items"].as_array().into_iter().flatten() {
+            for (index, item) in result["items"].as_array().into_iter().flatten().enumerate() {
                 let shown_key = fact_key(item);
                 let content = item["content"]
                     .as_str()
                     .or_else(|| item["text"].as_str())
                     .unwrap_or("");
                 if fresh.len() < limit
-                    && ambient::relevant(&query.subject, content)
+                    && let Some(terms) = ambient::matching_terms(&query.subject, content)
                     && !content.trim().is_empty()
                     && !active.shown.contains(&shown_key)
                     && !fresh.iter().any(|(seen, _)| *seen == shown_key)
                 {
-                    fresh.push((shown_key, item.clone()));
+                    let mut item = item.clone();
+                    if semantic {
+                        item["automaticRecall"] = json!({"rank": index + 1, "terms": terms});
+                    }
+                    fresh.push((shown_key, item));
                 }
             }
         }
@@ -1376,7 +1386,7 @@ impl MemoryRuntime {
         self.stop_maintenance();
         let mut driver = self.foreground_driver(&op, model)?;
         op.check()?;
-        match command {
+        let mut response = match command {
             "" | "status" => driver.status(&op),
             "stats" => driver.stats(&op, model),
             "diagnose" => driver.diagnose(&op, model),
@@ -1411,13 +1421,16 @@ impl MemoryRuntime {
             }
             "enqueue" => driver.enqueue(&op, model),
             "search" => driver.search(&op, &clean(args, 8192)?, 20, model),
-            "save" => driver.save(
+            "save-global" if self.id() != MemoryBackendId::Semantic => {
+                anyhow::bail!("Saving everywhere requires semantic memory")
+            }
+            "save" | "save-global" => driver.save(
                 &op,
                 &SaveInput {
                     content: clean(args, 8192)?,
                     context: None,
                     source: Some("user-memory-command".into()),
-                    global: false,
+                    global: command == "save-global",
                 },
                 model,
             ),
@@ -1425,7 +1438,34 @@ impl MemoryRuntime {
                 Some(result) => result,
                 None => driver.search(&op, &clean(input, 8192)?, 20, model),
             },
+        }?;
+        if self.id() == MemoryBackendId::Semantic && matches!(command, "view" | "search") {
+            let active = self.active.lock();
+            op.check()?;
+            // Only explain delivered facts on this branch, never a replacement revision.
+            let annotate = |fact: &mut Value| {
+                if let Some(shown) = active.shown_items.iter().find(|item| {
+                    item["ref"] == fact["ref"]
+                        && item["revision"] == fact["revision"]
+                        && item["content"] == fact["content"]
+                }) {
+                    fact["automaticRecall"] = shown["automaticRecall"].clone();
+                }
+            };
+            if let Some(banks) = response
+                .pointer_mut("/view/banks")
+                .and_then(Value::as_array_mut)
+            {
+                for bank in banks {
+                    if let Some(facts) = bank["facts"].as_array_mut() {
+                        facts.iter_mut().for_each(annotate);
+                    }
+                }
+            } else if let Some(items) = response.get_mut("items").and_then(Value::as_array_mut) {
+                items.iter_mut().for_each(annotate);
+            }
         }
+        Ok(response)
     }
     /// The memory actions the selected backend offers; empty when it offers no memory tool.
     pub fn actions(&self) -> Vec<&'static str> {
@@ -1445,6 +1485,7 @@ impl MemoryRuntime {
                 "/memory view [project|user]: every saved fact with its ref, revision and age",
                 "/memory search <query>: keyword (and, with embeddings, vector) search over project and user-wide facts",
                 "/memory save <text>: save a project fact",
+                "/memory save-global <text>: save a fact shared by every project",
                 "/memory forget <ref> <revision>: forget a fact; <ref> is <n> for a project fact or user:<n> for a user-wide fact",
                 "/memory update <ref> <revision> <text>: correct a fact",
                 "/memory history <ref>: a fact's corrections",
@@ -1483,6 +1524,9 @@ impl MemoryRuntime {
 }
 /// How long automatic recall may take before the turn proceeds without it.
 const RECALL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+/// The same limit for semantic memory. It is shorter because a slow embedding service costs only the
+/// vector ranking: keyword results still arrive, so the message need not wait for the service.
+const SEMANTIC_RECALL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The memory actions `config`'s backend offers to the model.
 pub fn actions(config: &MemoryConfig) -> Vec<&'static str> {

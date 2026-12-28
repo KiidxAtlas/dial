@@ -689,7 +689,7 @@ fn build_embedder(
             return Ok(None);
         }
         anyhow::bail!(
-            "memory.semantic.embedding = \"on\" needs an assigned embedding model role (Alt+M) or embedding_base_url and embedding_model"
+            "memory.semantic.embedding = \"on\" needs an assigned embedding model role (/roles) or embedding_base_url and embedding_model"
         );
     };
     let route = match route {
@@ -839,7 +839,7 @@ pub fn role_from_config(config: &crate::config::types::Config) -> EmbeddingRole 
         .then(|| resolved.selection());
     let Some(endpoint) = resolved.endpoint else {
         return Err(
-            "the embedding model role's provider has no endpoint; assign a model served over an OpenAI-compatible, Ollama or Gemini API in Alt+M"
+            "the embedding model role's provider has no endpoint; assign a model served over an OpenAI-compatible, Ollama or Gemini API in /roles"
                 .to_owned(),
         );
     };
@@ -849,13 +849,13 @@ pub fn role_from_config(config: &crate::config::types::Config) -> EmbeddingRole 
         Some(ApiProtocol::Gemini) => EmbeddingWire::Gemini,
         other => {
             return Err(format!(
-                "the embedding model role uses the {} API, which Dial cannot call for embeddings; assign a model served over an OpenAI-compatible, Ollama or Gemini API in Alt+M",
+                "the embedding model role uses the {} API, which Dial cannot call for embeddings; assign a model served over an OpenAI-compatible, Ollama or Gemini API in /roles",
                 other.map_or("unknown", |protocol| protocol.as_str())
             ));
         }
     };
     if resolved.model.trim().is_empty() {
-        return Err("the embedding model role has no model; assign one in Alt+M".to_owned());
+        return Err("the embedding model role has no model; assign one in /roles".to_owned());
     }
     Ok(Some(EmbeddingSource::Http(EmbeddingRoute {
         catalog_selection: catalog_selection.map(Box::new),
@@ -1768,18 +1768,18 @@ impl Semantic {
                     .into(),
             ),
             (None, None) => notes.push(
-                "No embedding model is assigned, so recall uses keyword search only; assign the embedding role (Alt+M) to add vector search."
+                "No embedding model is assigned, so recall uses keyword search only; assign the embedding role (/roles) to add vector search."
                     .into(),
             ),
         }
         if self.retain_paused {
             notes.push(
-                "Auto-retain is paused: assign the memory role (or the small role) in Alt+M to save facts automatically. Recall and the retain tool still work."
+                "Auto-retain is paused: assign the memory role (or the small role) in /roles to save facts automatically. Recall and the retain tool still work."
                     .into(),
             );
         } else if self.auto_retain && self.retain_role != MEMORY_ROLE {
             notes.push(format!(
-                "Auto-retain extracts facts with the {} role; assign the memory role (Alt+M) to use a dedicated model.",
+                "Auto-retain extracts facts with the {} role; assign the memory role (/roles) to use a dedicated model.",
                 self.retain_role
             ));
         }

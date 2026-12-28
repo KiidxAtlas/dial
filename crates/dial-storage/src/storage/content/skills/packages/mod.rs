@@ -662,33 +662,64 @@ pub fn list_text(layout: &Layout) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
-/// Searches every configured registry index. Each registry that fails is reported without stopping the rest.
+/// What one configured registry offers for a query, or why it could not be read.
+#[derive(Debug, Serialize)]
+pub struct RegistryHits {
+    pub registry: String,
+    pub skills: Vec<registry::Entry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Searches every configured registry index. A registry that fails carries its error and does not
+/// stop the rest.
+pub fn search(registries: &BTreeMap<String, String>, query: &str) -> Result<Vec<RegistryHits>> {
+    registries
+        .iter()
+        .map(|(name, url)| {
+            ensure!(
+                source::valid_package_name(name),
+                "registry name {name:?} must use letters, digits, '-', '_' or '.'"
+            );
+            let (skills, error) = match registry::fetch_index(url) {
+                Ok(entries) => (
+                    registry::search(&entries, query)
+                        .into_iter()
+                        .cloned()
+                        .collect(),
+                    None,
+                ),
+                Err(error) => (Vec::new(), Some(format!("{error:#}"))),
+            };
+            Ok(RegistryHits {
+                registry: name.clone(),
+                skills,
+                error,
+            })
+        })
+        .collect()
+}
+
+/// [`search`] as text for `/skills search`.
 pub fn search_text(registries: &BTreeMap<String, String>, query: &str) -> Result<String> {
     if registries.is_empty() {
         return Ok(NO_REGISTRIES.into());
     }
     let mut lines = Vec::new();
-    for (name, url) in registries {
-        ensure!(
-            source::valid_package_name(name),
-            "registry name {name:?} must use letters, digits, '-', '_' or '.'"
-        );
-        match registry::fetch_index(url) {
-            Ok(entries) => {
-                let hits = registry::search(&entries, query);
-                if hits.is_empty() {
-                    lines.push(format!("{name}: no matching skills"));
-                }
-                for entry in hits {
-                    lines.push(format!(
-                        "{name}/{} — {} [{}]",
-                        entry.name, entry.description, entry.url
-                    ));
-                }
-            }
-            Err(error) => lines.push(format!(
-                "{name}: could not read the registry index: {error:#}"
-            )),
+    for found in search(registries, query)? {
+        let name = &found.registry;
+        if let Some(error) = &found.error {
+            lines.push(format!(
+                "{name}: could not read the registry index: {error}"
+            ));
+        } else if found.skills.is_empty() {
+            lines.push(format!("{name}: no matching skills"));
+        }
+        for entry in &found.skills {
+            lines.push(format!(
+                "{name}/{} — {} [{}]",
+                entry.name, entry.description, entry.url
+            ));
         }
     }
     lines.push("Install with /skills install <registry>/<skill>[@ref].".into());

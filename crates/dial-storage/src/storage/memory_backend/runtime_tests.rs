@@ -91,6 +91,30 @@ fn fact_refs_parse_both_banks_and_reject_garbage() {
 }
 
 #[test]
+fn semantic_save_scope_is_not_inferred_from_fact_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, auth) = semantic_runtime(dir.path(), Some("memory"));
+    let mut runner = FakeRunner::new("{}");
+    for (command, scope, text) in [
+        ("save", "project", "--global is a literal flag"),
+        ("save-global", "global", "Prefer concise reviews"),
+    ] {
+        let saved = runtime
+            .command(&auth, &format!("{command} {text}"), &mut runner)
+            .unwrap();
+        assert_eq!(saved["scope"], scope);
+        let view = runtime.command(&auth, "view", &mut runner).unwrap();
+        let bank = view["view"]["banks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|bank| bank["scope"] == scope)
+            .unwrap();
+        assert_eq!(bank["facts"][0]["content"], text);
+    }
+}
+
+#[test]
 fn every_user_message_recalls_only_facts_not_already_shown() {
     let dir = tempfile::tempdir().unwrap();
     let (runtime, auth) = semantic_runtime(dir.path(), Some("memory"));
@@ -108,7 +132,22 @@ fn every_user_message_recalls_only_facts_not_already_shown() {
         .unwrap();
     let context = first.context.clone().unwrap();
     assert!(context.contains("vault token rotates"), "{context}");
+    let listed = runtime.command(&auth, "view", &mut runner).unwrap();
+    assert!(listed["view"]["banks"][0]["facts"][0]["automaticRecall"].is_null());
     assert!(first.commit(&auth));
+    let listed = runtime.command(&auth, "view", &mut runner).unwrap();
+    let fact = &listed["view"]["banks"][0]["facts"][0];
+    assert_eq!(
+        fact["automaticRecall"],
+        json!({"rank": 1, "terms": ["deploy", "vault"]})
+    );
+    let searched = runtime
+        .command(&auth, "search deploy", &mut runner)
+        .unwrap();
+    assert_eq!(
+        searched["items"][0]["automaticRecall"],
+        fact["automaticRecall"]
+    );
     runtime
         .command(
             &auth,
@@ -344,7 +383,7 @@ fn auto_retain_pauses_without_a_memory_role_but_recall_and_retain_work() {
     assert!(
         status["notes"]
             .to_string()
-            .contains("assign the memory role (or the small role) in Alt+M"),
+            .contains("assign the memory role (or the small role) in /roles"),
         "{status}"
     );
     runtime
