@@ -17,6 +17,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.14] - 2026-12-28
+
 ### Added
 
 - Desktop: restored the **+** button to the right of the folder icon in the **Chats** heading.
@@ -343,7 +345,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
   It no longer recommends installed utilities, which led models to try `subprocess` and fail.
   [Eval](docs/execution-and-web.md)
 
-## [0.4.14] - 2026-12-24
+### Additional changes
 
 - `dial update` verifies the active version after a Homebrew or Cargo update and fails when
   the package manager reported success without installing a newer build, instead of saying the
