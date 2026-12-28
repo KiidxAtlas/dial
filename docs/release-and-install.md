@@ -607,19 +607,26 @@ integration tests instead of compiling a separate host first. Native contract ru
 build the standalone host explicitly.
 This does not install or replace your running Dial binary.
 
-For a Windows Desktop review/restore failure, run just that smoke test on a **pushed**
-branch containing the focused CI workflow (replace `BRANCH` with the branch name):
+For a failure on one platform, dispatch only that platform on a **pushed** branch.
+Use `linux`, `macos`, or `windows` for native behavior, or `windows-review-smoke`
+for just the Windows Desktop review/restore check:
 
 ```sh
+gh workflow run ci.yml --ref BRANCH -f scope=macos
 gh workflow run ci.yml --ref BRANCH -f scope=windows-review-smoke
 ```
 
-The focused run builds the frontend and CLI engine on a hosted Windows runner and
-runs the same native smoke step as regular CI. It does not satisfy required PR checks
-or release admission. Use a new dispatch after pushing a fix; rerunning a failed job
-from an older run tests that older commit. Regular CI runs the Linux, macOS, and
-Windows behavior jobs alongside logic and cross-build checks. Within a platform job,
-a failed CLI check does not hide Desktop failures if setup succeeded.
+These dispatches skip unrelated jobs and have a separate result. They cannot satisfy
+required PR checks or release admission. Use a new dispatch after pushing a fix;
+rerunning a failed job tests the original commit. On the same commit, use **Re-run
+failed jobs** rather than dispatching the full suite.
+
+PRs from `release/*` always require Linux, macOS and Windows native behavior before
+merge, even for changes that would otherwise take a lightweight route. Changes to CI
+routing or the native review smoke test also select all three platforms. Other full-route
+PRs run Linux and list macOS and Windows as skipped in the **CI result** summary, not
+as passing jobs. Use `full-ci` before the next push to include all platforms. Within a
+platform job, a failed CLI check does not hide Desktop failures if setup succeeded.
 
 Only changes to the root `README.md` or regular PNG files directly under `docs/images/readme/`
 can take the README route. That route checks local references and decodes screenshots; it skips

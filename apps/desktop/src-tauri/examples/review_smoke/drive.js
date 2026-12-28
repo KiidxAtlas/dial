@@ -168,6 +168,8 @@
     }
 
     await send('/plan on');
+    // The composer clears slash commands before the engine confirms the mode change.
+    await wait('plan mode to turn on', () => contains('Plan mode on'));
     await send('Plan the edit');
     const plan = await wait('the plan approval', () => find('.approval:not(.pop-leave-active) button', 'Allow once'));
     if (!plan.closest('.approval').innerText.includes('start work on this plan')) throw new Error('the plan approval does not say it starts work');

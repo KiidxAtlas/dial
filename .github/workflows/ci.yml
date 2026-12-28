@@ -11,6 +11,9 @@ on:
         default: full
         options:
           - full
+          - linux
+          - macos
+          - windows
           - windows-review-smoke
 
 permissions:
@@ -18,12 +21,14 @@ permissions:
 
 # A newer push to the same PR supersedes its running checks. Pushes to main each finish.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}-${{ inputs.scope == 'windows-review-smoke' && 'focused' || 'full' }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}-${{ inputs.scope || 'full' }}
   cancel-in-progress: true
 
 jobs:
   route:
     uses: ./.github/workflows/ci-route.yml
+    with:
+      dispatch_scope: ${{ inputs.scope || 'full' }}
 
   reuse:
     name: Find same-tree PR checks
@@ -53,7 +58,7 @@ jobs:
   readme:
     name: README links and screenshots
     needs: [route, reuse]
-    if: ${{ !cancelled() && needs.route.result == 'success' && needs.reuse.outputs.run == '' && inputs.scope != 'windows-review-smoke' }}
+    if: ${{ !cancelled() && needs.route.result == 'success' && needs.reuse.outputs.run == '' && (inputs.scope || 'full') == 'full' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
@@ -67,7 +72,7 @@ jobs:
   logic:
     name: Web and Python
     needs: [route, reuse]
-    if: ${{ !cancelled() && contains(fromJSON('["full","desktop-css","sdk-python"]'), needs.route.outputs.scope) && needs.reuse.outputs.run == '' && inputs.scope != 'windows-review-smoke' }}
+    if: ${{ !cancelled() && contains(fromJSON('["full","desktop-css","sdk-python"]'), needs.route.outputs.scope) && needs.reuse.outputs.run == '' && (inputs.scope || 'full') == 'full' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -122,7 +127,7 @@ jobs:
   lint:
     name: Lint and contracts
     needs: [route, reuse]
-    if: &full ${{ !cancelled() && needs.route.outputs.scope == 'full' && needs.reuse.outputs.run == '' && inputs.scope != 'windows-review-smoke' }}
+    if: &full ${{ !cancelled() && needs.route.outputs.scope == 'full' && needs.reuse.outputs.run == '' && (inputs.scope || 'full') == 'full' }}
     runs-on: &linux ${{ github.event_name == 'push' && vars.DIAL_LINUX_RUNNER || 'ubuntu-22.04' }}
     timeout-minutes: 45
     steps:
@@ -255,21 +260,20 @@ jobs:
           retention-days: 7
 
   # Pillar 2: Native cross-platform behavior verification (CLI + Desktop on Linux, macOS, Windows).
-  # Ordinary PRs defer macOS and Windows. Main also skips any native leg that
-  # really ran on the matching PR tree; skipped legs report why on a Linux runner.
+  # Omit unselected platforms rather than passing placeholder jobs on Linux.
   behavior:
-    name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused Windows Desktop review smoke' || format('Behavior ({0})', matrix.label) }}
+    name: ${{ (inputs.scope || 'full') != 'full' && format('Focused ({0})', inputs.scope) || format('Behavior ({0})', matrix.label) }}
     needs: [route, reuse]
     if: ${{ !cancelled() && needs.route.outputs.scope == 'full' }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.scope == 'windows-review-smoke' && '[{"label":"windows","os":"windows-2025"}]' || '[{"label":"linux","os":"ubuntu-22.04"},{"label":"macos","os":"macos-15"},{"label":"windows","os":"windows-2025"}]') }}
+        include: ${{ fromJSON(needs.route.outputs.native) }}
     env:
       REUSED: ${{ needs.reuse.outputs.run != '' && (matrix.label == 'linux' || needs.reuse.outputs[matrix.label] == 'true') }}
-      NATIVE: ${{ !(needs.reuse.outputs.run != '' && (matrix.label == 'linux' || needs.reuse.outputs[matrix.label] == 'true')) && (github.event_name != 'pull_request' || matrix.label == 'linux' || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
+      NATIVE: ${{ !(needs.reuse.outputs.run != '' && (matrix.label == 'linux' || needs.reuse.outputs[matrix.label] == 'true')) }}
     runs-on: >-
-      ${{ (needs.reuse.outputs.run != '' && (matrix.label == 'linux' || needs.reuse.outputs[matrix.label] == 'true') || github.event_name == 'pull_request' && matrix.label != 'linux' && !contains(github.event.pull_request.labels.*.name, 'full-ci')) && 'ubuntu-22.04' ||
+      ${{ needs.reuse.outputs.run != '' && (matrix.label == 'linux' || needs.reuse.outputs[matrix.label] == 'true') && 'ubuntu-22.04' ||
           github.event_name == 'push' && matrix.label == 'linux' && vars.DIAL_LINUX_RUNNER ||
           github.event_name == 'push' && matrix.label == 'macos' && vars.DIAL_MACOS_RUNNER ||
           github.event_name == 'push' && matrix.label == 'windows' && vars.DIAL_WINDOWS_RUNNER ||
@@ -281,10 +285,6 @@ jobs:
         env:
           PR_RUN: ${{ needs.reuse.outputs.run }}
         run: echo "Native ${{ matrix.label }} checks passed in PR CI run $PR_RUN." | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Native ${{ matrix.label }} checks deferred to main
-        if: env.NATIVE != 'true' && env.REUSED != 'true'
-        run: |
-          echo "Native ${{ matrix.label }} behavior was NOT run for this pull request. It runs on the main push, or here with the \`full-ci\` label." | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.NATIVE == 'true'
       - name: Install Linux OS fixtures
@@ -327,7 +327,7 @@ jobs:
           shared-key: behavior
           key: behavior-${{ matrix.os }}
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' && inputs.scope != 'windows-review-smoke' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && (inputs.scope || 'full') == 'full' }}
       - name: Report native Rust cache match
         if: env.NATIVE == 'true'
         run: echo "Rust dependency cache exact hit - ${{ steps.rust-cache.outputs.cache-hit || 'false' }}" >> "$GITHUB_STEP_SUMMARY"
@@ -385,7 +385,7 @@ jobs:
 
   # Pillar 3: Linux cross-compile verification. Apple and MSVC checks run on native runners above.
   builds-cross:
-    name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused mode (no cross checks)' || 'Build check (cross targets)' }}
+    name: ${{ (inputs.scope || 'full') != 'full' && 'Focused mode (no cross checks)' || 'Build check (cross targets)' }}
     needs: [route, reuse]
     if: *full
     runs-on: *linux
@@ -419,7 +419,7 @@ jobs:
         run: cargo xtask test-builds --mode cross --os linux --profile ci --strict
 
   result:
-    name: ${{ inputs.scope == 'windows-review-smoke' && 'Focused smoke result' || 'CI result' }}
+    name: ${{ (inputs.scope || 'full') != 'full' && 'Focused native result' || 'CI result' }}
     if: always()
     needs: [route, reuse, readme, logic, lint, archive, rust, behavior, builds-cross]
     runs-on: ubuntu-22.04
@@ -433,7 +433,8 @@ jobs:
         env:
           SELECTED: ${{ needs.route.outputs.scope }}
           SELECT_RESULT: ${{ needs.route.result }}
-          FOCUSED: ${{ inputs.scope == 'windows-review-smoke' }}
+          FOCUSED: ${{ (inputs.scope || 'full') != 'full' }}
+          PLATFORMS: ${{ join(fromJSON(needs.route.outputs.native || '[]').*.label, ', ') }}
           PR_RUN: ${{ needs.reuse.outputs.run }}
           REUSE_RESULT: ${{ needs.reuse.result }}
           README: ${{ needs.readme.result }}
@@ -445,6 +446,12 @@ jobs:
           CROSS: ${{ needs.builds-cross.result }}
         run: |
           scope=$SELECTED
+          if [[ $scope == full ]]; then
+            echo "Selected native platforms: $PLATFORMS" >> "$GITHUB_STEP_SUMMARY"
+            if [[ $GITHUB_EVENT_NAME == pull_request && $PLATFORMS == linux ]]; then
+              echo 'Skipped: macOS and Windows. Release branches and PRs with full-ci require both.' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
           if [[ $FOCUSED == true && $scope == full ]]; then scope=focused; fi
           if [[ -n $PR_RUN && $scope == full ]]; then scope=reused; fi
           if [[ $scope == reused ]]; then

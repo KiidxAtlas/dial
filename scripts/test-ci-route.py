@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from ci_route import check_results, diff_scope, docker_checks, route, tested_diff
+from ci_route import check_results, diff_scope, docker_checks, native_checks_changed, native_platforms, route, tested_diff
 import ci_reuse
 
 
@@ -15,6 +15,29 @@ def change(path, modes=b'100644 100644'):
 
 
 class RouteTests(unittest.TestCase):
+    def test_native_check_edits_require_all_hosts(self):
+        ordinary = change(b'apps/desktop/src/app.ts')
+        self.assertFalse(native_checks_changed(ordinary))
+        self.assertTrue(native_checks_changed(None))
+        for path in (b'.github/workflows/ci.yml', b'.github/workflows/ci-route.yml', b'scripts/ci_route.py',
+                     b'apps/desktop/src-tauri/examples/review_smoke.rs',
+                     b'apps/desktop/src-tauri/examples/review_smoke/drive.js'):
+            self.assertTrue(native_checks_changed(ordinary + change(path)), path)
+
+    def test_native_platforms(self):
+        all_hosts = ['linux', 'macos', 'windows']
+        for branch in ('release/0.4.14', 'release/next'):
+            self.assertEqual(native_platforms('pull_request', branch), all_hosts)
+        self.assertEqual(native_platforms('pull_request', 'fix/release/next'), ['linux'])
+        self.assertEqual(native_platforms('pull_request', 'feature', full=True), all_hosts)
+        self.assertEqual(native_platforms('push', 'main'), all_hosts)
+        self.assertEqual(native_platforms('workflow_dispatch', '', 'full'), all_hosts)
+        for host in all_hosts:
+            self.assertEqual(native_platforms('workflow_dispatch', '', host), [host])
+        self.assertEqual(native_platforms('workflow_dispatch', '', 'windows-review-smoke'), ['windows'])
+        with self.assertRaises(ValueError):
+            native_platforms('workflow_dispatch', '', 'unknown')
+
     def test_literal_paths_and_modes(self):
         readme = change(b'README.md')
         self.assertEqual(diff_scope(readme + change(b'docs/images/readme/hero.png')), 'readme')
@@ -63,7 +86,7 @@ class RouteTests(unittest.TestCase):
         for diff in (None, b'incomplete', b'\0'):
             self.assertEqual(docker_checks(diff), (True, True))
 
-    @mock.patch.dict(os.environ, {'FULL_CI': 'false'})
+    @mock.patch.dict(os.environ, {'FULL_CI': 'false', 'GITHUB_HEAD_REF': 'feature'})
     def test_actual_git_comparison_and_event_defaults(self):
         cwd = Path.cwd()
         with tempfile.TemporaryDirectory() as tmp:
@@ -82,6 +105,8 @@ class RouteTests(unittest.TestCase):
                 git('commit', '-qm', 'docs')
                 docs = git('rev-parse', 'HEAD')
                 self.assertEqual(route('pull_request', base, docs), 'readme')
+                with mock.patch.dict(os.environ, {'GITHUB_HEAD_REF': 'release/0.4.14'}):
+                    self.assertEqual(route('pull_request', base, docs), 'full')
                 self.assertEqual(route('push', base, docs), 'readme')
                 self.assertEqual(docker_checks(tested_diff('push', base, docs)), (False, False))
                 with mock.patch.dict(os.environ, {'FULL_CI': 'true'}):
@@ -154,6 +179,9 @@ class ReuseTests(unittest.TestCase):
                 job('Rust tests (2/2)', 'Run archived tests (2/2)'),
                 job('Build check (cross targets)', 'Cross-check Linux CLI targets and slim build'),
                 behavior('linux'), behavior('macos'), job('Behavior (windows)', 'Native windows checks deferred to main')]
+        complete = jobs[:-1] + [behavior('windows')]
+        self.assertEqual(ci_reuse.coverage(complete), {'macos': True, 'windows': True})
+        self.assertEqual(ci_reuse.coverage(jobs[:-1]), {'macos': True, 'windows': False})
         for missing in jobs:
             if missing['name'] not in ('Behavior (windows)', 'Behavior (macos)'):
                 with self.subTest(missing=missing['name']):

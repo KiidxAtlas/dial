@@ -1,10 +1,17 @@
 name: Select CI checks
 on:
   workflow_call:
+    inputs:
+      dispatch_scope:
+        type: string
+        default: full
     outputs:
       scope:
         description: The checks to run on the tested tree
         value: ${{ jobs.route.outputs.scope }}
+      native:
+        description: Native behavior matrix entries
+        value: ${{ jobs.route.outputs.native }}
 
 permissions:
   contents: read
@@ -15,6 +22,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       scope: ${{ steps.select.outputs.scope }}
+      native: ${{ steps.select.outputs.native }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,8 +31,11 @@ jobs:
       - id: select
         env:
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          DISPATCH_SCOPE: ${{ inputs.dispatch_scope }}
           BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
           PUSH_FORCED: ${{ toJSON(github.event.forced) }}
         run: |
           scope=$(python3 scripts/ci_route.py select)
           echo "scope=$scope" >> "$GITHUB_OUTPUT"
+          native=$(python3 scripts/ci_route.py native)
+          echo "native=$native" >> "$GITHUB_OUTPUT"

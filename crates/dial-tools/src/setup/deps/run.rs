@@ -649,6 +649,7 @@ pub(in crate::setup) fn download_to(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<()> {
+    dial_core::install_tls_provider();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(DOWNLOAD_TIMEOUT))
         .build()
