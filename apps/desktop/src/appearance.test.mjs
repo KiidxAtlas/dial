@@ -10,6 +10,28 @@ async function previewServer(t) {
   return server;
 }
 
+test('idle preview animates behind an existing chat unless artwork was configured', async t => {
+  let saved = null;
+  for (const [key, value] of Object.entries({
+    location: { pathname: '/dev/ui-preview.html', search: '?state=idle' },
+    localStorage: { getItem: key => key === 'dial.background' ? saved : null },
+  })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
+  }
+  const load = async () => (await previewServer(t)).ssrLoadModule('/src/backgrounds.ts');
+  const { background, preset } = await load();
+  assert.equal(preset.value?.moving, true);
+  assert.equal(background.placement, 'always');
+  assert.equal(background.motion, true);
+  saved = JSON.stringify({ id: 'none' });
+  assert.equal((await load()).background.id, 'none');
+  saved = null;
+  location.pathname = '/';
+  assert.equal((await load()).background.id, 'none');
+});
+
 test('conversation blur is bounded without replacing the saved wallpaper or dim level', async t => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   Object.defineProperty(globalThis, 'localStorage', { value: { getItem: () => null }, configurable: true });

@@ -69,7 +69,13 @@ function stored(): string | null {
   }
 }
 
-export const background = reactive<BackgroundPrefs>(parsePrefs(stored()));
+const saved = stored();
+// Show motion behind the populated idle fixture without saving a preview choice.
+const previewIdle = import.meta.env.DEV && typeof location !== 'undefined' &&
+  location.pathname === '/dev/ui-preview.html' && new URLSearchParams(location.search).get('state') === 'idle';
+export const background = reactive<BackgroundPrefs>(saved === null && previewIdle
+  ? { ...DEFAULT_PREFS, id: 'koi-pond', placement: 'always', dim: 0.4, blur: 1 }
+  : parsePrefs(saved));
 watch(background, (prefs) => {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
