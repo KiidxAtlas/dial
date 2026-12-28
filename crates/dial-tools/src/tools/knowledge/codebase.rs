@@ -126,7 +126,7 @@ pub fn render_understanding(report: &Value, limit: usize) -> String {
     let saved = report["saved_findings"].as_u64().unwrap_or(0);
     let mut out = format!("Project: {}\n", text(&report["project"]));
     if indexed == 0 && saved == 0 {
-        out.push_str("\nNot mapped yet: Dial has not read this project's files. Run /understanding build to map it now (one model call).\n");
+        out.push_str("\nNot mapped yet: Dial has not read this project's files. In Dial, `/understanding build` maps it with one model call.\n");
     } else {
         let partial = if report["coverage_partial"] == true {
             " · partly read: a size or time limit was hit"
@@ -176,7 +176,7 @@ pub fn render_understanding(report: &Value, limit: usize) -> String {
     }
     let total = findings.len() + files.len();
     if total > limit {
-        out.push_str(&format!("\nShowing {limit} of {total} matching entries. Narrow with /understanding <query>, or run dial understanding --json for the complete export.\n"));
+        out.push_str(&format!("\nShowing {limit} of {total} matching entries. Narrow with /understanding <query>, or run `dial understanding --full` for all of them.\n"));
     }
     let any_stale = findings.iter().chain(files).any(|e| {
         matches!(
@@ -319,7 +319,7 @@ fn render_architecture(report: &Value, limit: usize) -> String {
     let mut out = format!("Architecture of {}\n", text(&report["project"]));
     if report["indexed_files"].as_u64().unwrap_or(0) == 0 {
         out.push_str("\nNot mapped yet: Dial has not read this project's files.\n");
-        out.push_str("Run /understanding build to map it now (one model call).\n");
+        out.push_str("In Dial, `/understanding build` maps it with one model call.\n");
         return out;
     }
     let list = |key: &str| {

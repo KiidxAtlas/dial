@@ -75,7 +75,8 @@ pub(crate) fn append_contract(
     let valid = all_actions(contracts, &schema_actions);
     if !valid.is_empty() {
         let mut suggestion = String::new();
-        if let Some(closest) = closest_match(action, &valid) {
+        let limit = (action.len() / 2).clamp(1, 3);
+        if let Some(closest) = dial_core::suggest::closest(action, valid.iter().copied(), limit) {
             suggestion = format!(" Did you mean `{closest}`?");
         }
         error.push_str(&format!(
@@ -183,35 +184,6 @@ pub(crate) fn looks_like_argument_error(error: &str) -> bool {
     ]
     .iter()
     .any(|needle| lower.contains(needle))
-}
-
-fn closest_match<'a>(input: &str, candidates: &[&'a str]) -> Option<&'a str> {
-    let input_lower = input.to_ascii_lowercase();
-    let max_dist = (input_lower.len() / 2).clamp(1, 3);
-    candidates
-        .iter()
-        .filter_map(|&cand| {
-            let d = levenshtein(&input_lower, &cand.to_ascii_lowercase());
-            (d <= max_dist).then_some((d, cand))
-        })
-        .min_by_key(|&(d, cand)| (d, cand))
-        .map(|(_, cand)| cand)
-}
-
-fn levenshtein(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut curr = vec![0; b.len() + 1];
-    for (i, &ca) in a.iter().enumerate() {
-        curr[0] = i + 1;
-        for (j, &cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
-        }
-        std::mem::swap(&mut prev, &mut curr);
-    }
-    prev[b.len()]
 }
 
 #[cfg(test)]

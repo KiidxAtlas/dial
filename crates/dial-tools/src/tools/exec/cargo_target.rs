@@ -52,11 +52,20 @@ pub(crate) fn dir_for(root: &Path, session: &str) -> PathBuf {
 // inode would allow two owners. Workspace clones retain a shared lease until their jobs finish.
 fn lease_file(root: &Path, session: &str) -> Result<File> {
     ensure!(valid_session(session), "invalid Cargo session name");
-    let dir = root
+    let base = root
         .join(crate::workspace_copy::SCRATCH_DIR)
-        .join(TARGET_ROOT)
-        .join(".leases");
+        .join(TARGET_ROOT);
+    let dir = base.join(".leases");
     crate::platform::atomic::private_dir(&dir)?;
+    // Leases exist from the first launch, so without this a clean project would show a change.
+    // Best effort: the ignore file only affects what Git reports.
+    if let Ok(mut ignore) = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(base.join(".gitignore"))
+    {
+        let _ = std::io::Write::write_all(&mut ignore, b"*\n");
+    }
     let file = crate::platform::fs::open_nofollow_nonblocking(
         OpenOptions::new().read(true).write(true).create(true),
         &dir.join(session),

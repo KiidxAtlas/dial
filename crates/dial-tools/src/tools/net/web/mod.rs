@@ -61,6 +61,27 @@ pub fn tools(_config: &Config) -> Vec<Arc<dyn Tool>> {
     ]
 }
 
+/// One search as data, for `dial search --json`. The network policy, settings and providers are the
+/// `web_search` tool's own; pages are never fetched.
+pub fn search_data(config: &Config, args: &Value) -> Result<Value, String> {
+    require_network(config, "web_search").map_err(|denied| denied.text)?;
+    let tool = WebSearch {
+        client: Arc::new(Client::new()),
+        readiness: Default::default(),
+    };
+    let input = SearchArgs::parse(args)?;
+    let query = input.query;
+    let _operation = tool.client.begin_operation();
+    let reply = tool.reply(config, args, input)?;
+    Ok(json!({
+        "query": query,
+        "provider": reply.via,
+        "answer": reply.answer,
+        "note": reply.note,
+        "results": reply.results,
+    }))
+}
+
 /// The `web_search` tool for the history-compatibility test in `tools::surface::contracts`.
 #[cfg(test)]
 pub(crate) fn search_tool_for_contract_tests() -> impl Tool {
@@ -381,6 +402,21 @@ struct SearchReply {
 }
 
 impl WebSearch {
+    /// Run a parsed request. The caller holds the client operation.
+    fn reply(
+        &self,
+        config: &Config,
+        args: &Value,
+        input: SearchArgs<'_>,
+    ) -> Result<SearchReply, String> {
+        self.client.set_timeout_secs(config.web.timeout_secs);
+        if input.targets.is_empty() {
+            self.search(config, args, input)
+        } else {
+            self.search_targets(config, args, input)
+        }
+    }
+
     fn search(
         &self,
         config: &Config,
@@ -579,17 +615,22 @@ impl WebSearch {
         let fetch = WebFetch {
             client: self.client.clone(),
         };
-        for result in results.iter().take(count) {
+        for (index, result) in results.iter().take(count).enumerate() {
+            let rank = index + 1;
             let fetched = fetch.fetch(
                 ctx.config,
                 ctx.workspace,
                 &json!({"url": result.url, "max_chars": SEARCH_PAGE_CHARS}),
             );
             let section = match fetched {
-                Ok(body) => format!("\n\nSource URL: {}\n{body}", result.url),
+                Ok(body) => format!("\n\nResult {rank} · Source URL: {}\n{body}", result.url),
                 Err(error) => untrusted(
                     "a failed search-result fetch",
-                    &format!("Source URL: {}\nFetch failed: {error}", result.url),
+                    &format!(
+                        "Result {rank} · Source URL: {}\nFetch failed: {error}\n\
+                         Page not retrieved. Check the URL and any Retry-After delay before retrying this URL with web_fetch.",
+                        result.url
+                    ),
                 ),
             };
             text.push_str(&untrusted(
@@ -666,6 +707,10 @@ fn format_results(
             "Answer: {}\n\n",
             content::truncate_chars(answer.to_owned(), MAX_ANSWER_CHARS)
         ));
+        if results.is_empty() {
+            out.push_str("No source URLs returned. Verify this answer before citing it.");
+            return out;
+        }
     }
     if results.is_empty() {
         out.push_str(&format!("No results for {query:?}."));
@@ -763,13 +808,7 @@ impl Tool for WebSearch {
         let fetch_top = input.fetch_top;
         let query = input.query;
         let _operation = self.client.begin_operation();
-        self.client.set_timeout_secs(ctx.config.web.timeout_secs);
-        let reply = if input.targets.is_empty() {
-            self.search(ctx.config, args, input)
-        } else {
-            self.search_targets(ctx.config, args, input)
-        };
-        match reply {
+        match self.reply(ctx.config, args, input) {
             Ok(reply) => {
                 let text = untrusted(
                     &format!("a web search for {query:?}"),

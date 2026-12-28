@@ -950,6 +950,46 @@ fn pty_start_observes_initial_screen_and_keeps_the_running_job() {
 }
 
 #[test]
+fn pinned_pipe_input_reaches_one_instance_until_its_stdin_closes() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    let start = |stdin: bool| {
+        let out = bg(
+            &tool,
+            &ws,
+            json!({"action":"start","name":"reader","stdin":stdin,
+            "command":"while IFS= read -r x; do printf 'received:[%s]\\n' \"$x\"; done; sleep 60"}),
+        );
+        assert!(!out.is_error, "{}", out.text);
+        let job = tool.jobs_view(None).jobs.remove(0);
+        assert_eq!(job.stdin, stdin);
+        job.instance
+    };
+    let first = start(true);
+    tool.kill_reviewed_job("reader", first).unwrap();
+    assert!(!tool.jobs_view(None).jobs[0].stdin);
+    let current = start(true);
+    assert!(tool.job_pipe_input("reader", first, b"stale\n").is_err());
+    assert_eq!(tool.job_pipe_input("reader", current, b"current\n"), Ok(8));
+    let seen = bg(
+        &tool,
+        &ws,
+        json!({"action":"wait","name":"reader","until":"received:\\[current\\]","timeout":5}),
+    );
+    assert!(seen.text.contains("received:[current]"), "{}", seen.text);
+    assert!(!seen.text.contains("stale"), "{}", seen.text);
+    let closed = bg(&tool, &ws, json!({"action":"close_stdin","name":"reader"}));
+    assert!(!closed.is_error, "{}", closed.text);
+    let job = tool.jobs_view(None).jobs.remove(0);
+    assert!(job.running && !job.stdin);
+    assert!(tool.job_pipe_input("reader", current, b"late\n").is_err());
+
+    tool.kill_reviewed_job("reader", current).unwrap();
+    let plain = start(false);
+    assert!(tool.job_pipe_input("reader", plain, b"x\n").is_err());
+}
+
+#[test]
 fn pinned_pty_input_does_not_follow_reused_job_name() {
     let (_dir, ws) = open_workspace();
     let tool = tool();

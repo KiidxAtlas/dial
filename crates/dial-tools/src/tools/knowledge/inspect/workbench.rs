@@ -194,51 +194,43 @@ pub fn run(ws: &Workspace, value: &Value) -> Result<ToolOutput> {
     Ok(out)
 }
 
-/// Plain-text presentation for the scrollable terminal transcript, never ANSI/HTML source rendering.
+/// Plain-text presentation: each citation leads with its claim, then where it came from and what
+/// limits it. Lifecycle records stay in the structured data; only a problem with them is shown.
+/// Never ANSI/HTML source rendering.
 pub fn render(value: &Value) -> Result<String> {
     let Some(nodes) = value["nodes"].as_array() else {
         bail!("missing workbench nodes")
     };
-    let mut text = String::from("EVIDENCE WORKBENCH — untrusted data, not verification\n");
+    let mut lines = vec![
+        "Saved evidence. These are recorded claims, not verified facts; sources were not reopened, so they may have changed since.".to_owned(),
+    ];
     for node in nodes {
-        text.push_str(&format!(
-            "\n{}\nStatus: {}\n",
-            node["reference"].as_str().unwrap_or("?"),
-            node["status"].as_str().unwrap_or("?")
-        ));
-        text.push_str(&format!(
-            "Manifest lifecycle: {}\nRepresentation lifecycle: {}\nSnapshot lifecycle: {}\n",
-            node["manifest_retention"],
-            node["representation_retention"],
-            node["snapshot_retention"]
-        ));
-        if let Some(record) = node.get("record") {
-            text.push_str(&format!("Source: {}\nProducer: {} · {}\nSummary: {}\nLocation: {}\nCoverage: {}\nParents: {}\nRepresentation: {}\nFreshness: unknown (source not reopened)\n", record["evidence"]["source"].as_str().unwrap_or("?"), record["evidence"]["producer"].as_str().unwrap_or("?"), record["evidence"]["kind"].as_str().unwrap_or("?"), record["evidence"]["summary"].as_str().unwrap_or("?"), record["evidence"]["location"], record["evidence"]["context"]["coverage"], record["evidence"]["context"]["parents"], node["representation_status"].as_str().unwrap_or("?")));
-            if let Some(preview) = node["preview"]["text"].as_str() {
-                text.push_str(&format!(
-                    "Preview (truncated={}):\n{preview}\n",
-                    node["preview"]["truncated"]
-                ));
-            }
-            text.push_str(&format!(
-                "Limitations: {}\n",
-                record["evidence"]["limitations"]
-            ));
-        } else {
-            text.push_str(&format!(
-                "{}\n",
-                node["error"].as_str().unwrap_or("unavailable")
+        lines.push(String::new());
+        render_node(node, &mut lines);
+    }
+    let conflicts = value["conflicting_snapshots"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    if !conflicts.is_empty() {
+        lines.push("\nDifferent versions of the same source were captured (possibly revisions, not necessarily a contradiction):".into());
+        for conflict in conflicts {
+            lines.push(format!(
+                "  {}: {}",
+                conflict["source"].as_str().unwrap_or("unknown source"),
+                strings(&conflict["snapshots"]).join(", ")
             ));
         }
     }
-    text.push_str(&format!(
-        "\nConflicting source snapshots: {}\nUnvisited citations: {}\n",
-        value["conflicting_snapshots"], value["omitted_references"]
-    ));
-    text.push_str(&format!(
-        "Bounds: {}\nLimitations: {}\n",
-        value["bounds"], value["limitations"]
-    ));
+    let omitted = strings(&value["omitted_references"]);
+    if !omitted.is_empty() {
+        lines.push("\nLinked evidence not shown here:".into());
+        lines.extend(omitted.iter().map(|reference| format!("  {reference}")));
+    }
+    lines.push(
+        "\nLater corrections are not found automatically; inspect their citations to see them."
+            .into(),
+    );
+    let text = lines.join("\n") + "\n";
     // Prevent embedded terminal controls or bidi overrides from impersonating UI chrome.
     Ok(text
         .chars()
@@ -252,6 +244,124 @@ pub fn render(value: &Value) -> Result<String> {
             }
         })
         .collect())
+}
+
+fn render_node(node: &Value, lines: &mut Vec<String>) {
+    let reference = node["reference"].as_str().unwrap_or("unknown citation");
+    let Some(evidence) = node.get("record").map(|record| &record["evidence"]) else {
+        lines.push("Evidence unavailable".into());
+        lines.push(format!("  Citation: {reference}"));
+        lines.push(format!(
+            "  Reason: {}",
+            node["error"].as_str().unwrap_or("not recorded")
+        ));
+        return;
+    };
+    let field = |key: &str| evidence[key].as_str().unwrap_or("unknown");
+    lines.push(format!("Claim: {}", field("summary")));
+    let basis = match evidence["kind"].as_str() {
+        Some("observation") => "observed",
+        Some("inference") => "inferred, not observed",
+        _ => "unknown",
+    };
+    lines.push(format!(
+        "  Basis: {basis} · {} · recorded by {}",
+        field("method").replace('_', " "),
+        field("producer")
+    ));
+    lines.push(format!(
+        "  Source: {}{}",
+        field("source"),
+        place(&evidence["location"])
+            .map(|place| format!(", {place}"))
+            .unwrap_or_default()
+    ));
+    if let Some(coverage) = coverage(&evidence["context"]["coverage"]) {
+        lines.push(format!("  Coverage: {coverage}"));
+    }
+    let parents = strings(&evidence["context"]["parents"]);
+    if !parents.is_empty() {
+        lines.push(format!("  Based on: {}", parents.join(", ")));
+    }
+    for limitation in strings(&evidence["limitations"]) {
+        lines.push(format!("  Limit: {limitation}"));
+    }
+    match node["representation_status"].as_str() {
+        Some("authenticated") => {}
+        Some("not_read_budget_exhausted") => {
+            lines.push("  Saved content: not read, because this view reached its size limit".into())
+        }
+        status => lines.push(format!(
+            "  Saved content: {}",
+            status.unwrap_or("unknown").replace('_', " ")
+        )),
+    }
+    if node["snapshot_retention"]["state"] == "missing_after_retention" {
+        lines.push("  Captured source copy: no longer stored".into());
+    }
+    lines.push(format!("  Citation: {reference}"));
+    if let Some(preview) = node["preview"]["text"].as_str() {
+        lines.push(if node["preview"]["truncated"] == true {
+            format!(
+                "  Saved content (first {} of {} bytes):",
+                preview.len(),
+                node["preview"]["total_bytes"]
+            )
+        } else {
+            "  Saved content:".into()
+        });
+        lines.push(preview.to_owned());
+    }
+}
+
+fn strings(value: &Value) -> Vec<&str> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+/// Source coordinates in words; `None` for the whole source.
+fn place(location: &Value) -> Option<String> {
+    Some(match location["kind"].as_str()? {
+        "whole" => return None,
+        "lines" if location["start"] == location["end"] => format!("line {}", location["start"]),
+        "lines" => format!("lines {}–{}", location["start"], location["end"]),
+        "page" => format!("page {}", location["number"]),
+        "time" => format!("{}–{} ms", location["start_ms"], location["end_ms"]),
+        "region" => format!(
+            "image region x {}, y {}, {} × {} (millionths)",
+            location["x"], location["y"], location["width"], location["height"]
+        ),
+        _ => location.to_string(),
+    })
+}
+
+/// What was looked at, with every recorded gap; `None` when the producer recorded nothing.
+fn coverage(value: &Value) -> Option<String> {
+    let mut parts = vec![value["extent"].as_str()?.to_owned()];
+    for (key, label) in [("inspected", "covers"), ("omitted", "leaves out")] {
+        let places: Vec<_> = value[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| place(item).unwrap_or_else(|| "the whole source".into()))
+            .collect();
+        if !places.is_empty() {
+            parts.push(format!("{label} {}", places.join(", ")));
+        }
+    }
+    if value["truncated"] == true {
+        parts.push("cut short".into());
+    }
+    parts.extend(
+        strings(&value["failures"])
+            .iter()
+            .map(|failure| format!("failed: {failure}")),
+    );
+    Some(parts.join(" · "))
 }
 
 #[cfg(test)]

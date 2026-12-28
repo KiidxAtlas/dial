@@ -928,6 +928,10 @@ fn search_fetch_top_is_opt_in_ordered_bounded_and_keeps_partial_failures() {
         assert_eq!(*paths.lock().unwrap(), expected, "fetch_top={count}");
         if count >= 2 {
             assert!(out.text.contains("Fetch failed: HTTP 503"), "{}", out.text);
+            assert!(out.text.contains("Result 2 · Source URL:"));
+            assert!(out.text.contains("retrying this URL with web_fetch"));
+        } else {
+            assert!(!out.text.contains("retrying this URL with web_fetch"));
         }
         if count == 3 {
             assert!(out.text.contains("third page body"), "{}", out.text);
@@ -989,6 +993,13 @@ fn search_fetch_results_reuses_shipping_guards_and_does_not_scrape_answer_links(
         assert!(out.contains(url), "{out}");
     }
     let answer = "Grounded answer with https://example.com/ in prose";
+    let formatted = format_results("x", &[], None, Some(answer), None);
+    assert!(formatted.contains("No source URLs returned"));
+    assert!(!formatted.contains("No results for"));
+    assert_eq!(
+        format_results("x", &[], None, Some(" "), None),
+        "No results for \"x\"."
+    );
     let out = tool.fetch_results(&ctx, answer.into(), &[], 3);
     assert!(out.starts_with(answer), "{out}");
     assert!(out.contains("No eligible structured result URLs"), "{out}");

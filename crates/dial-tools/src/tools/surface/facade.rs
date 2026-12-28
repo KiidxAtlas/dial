@@ -833,6 +833,12 @@ impl Tool for Facade {
             .ok_or("no native PTY owner")?
             .job_pty_input(name, instance, bytes)
     }
+    fn job_pipe_input(&self, name: &str, instance: u64, bytes: &[u8]) -> Result<usize, String> {
+        self.native
+            .as_ref()
+            .ok_or("no native job owner")?
+            .job_pipe_input(name, instance, bytes)
+    }
     /// Every owner's jobs (background processes and watches) in one panel.
     fn jobs_view(&self, attached: Option<&str>) -> Option<JobsView> {
         let mut merged: Option<JobsView> = None;

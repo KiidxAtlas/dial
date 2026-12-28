@@ -212,6 +212,8 @@ The terminal workbench displays records in the existing **scrollable transcript*
 graphical panel:
 
 ```text
+/evidence checks
+/evidence check <name>
 /evidence inspect artifact://<manifest>
 /evidence lineage artifact://<manifest> artifact://<correction>
 /evidence compare artifact://<left> artifact://<right>
@@ -223,8 +225,9 @@ representation bytes. Use `read` on a plain artifact (`:bytes=0+N` for binary da
 turn it into a citation.
 
 The model-facing `read.evidence` action offers `audit`, `lineage`, and `correct` with `references`.
-It shows authenticated manifests, bounded text previews, producer/selection/coverage/limitations,
-parent links, storage lifecycle and missing/invalid representations. Different captured hashes of
+Each citation leads with its claim, then whether it was observed or inferred, its source and place,
+coverage, limitations, the evidence it is based on and a bounded text preview. Storage problems such as
+a missing blob are named; the full lifecycle records stay in the structured tool result. Different captured hashes of
 the same source are flagged as revisions, **not automatically contradictory claims**. Missing
 recorded blobs are distinguished from references with no local record; expiration/removal causes
 are not guessed. Source freshness stays unknown: this viewer never reopens mutable paths.

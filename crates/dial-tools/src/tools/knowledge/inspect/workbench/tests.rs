@@ -137,3 +137,38 @@ fn exhausted_representation_budget_is_visible_and_lineage_node_limit_is_honest()
     assert_eq!(data["nodes"].as_array().unwrap().len(), MAX_NODES);
     assert_eq!(data["omitted_references"].as_array().unwrap().len(), 16);
 }
+
+/// The reader sees claims, sources and gaps in words; storage records stay in the data.
+#[test]
+fn text_leads_with_the_claim_and_names_source_limits_and_gaps() {
+    let (_work, _state, ws) = testkit::workspace_with_artifacts();
+    let parent = source_record(&ws, "before", vec![]);
+    let child = source_record(&ws, "after", vec![parent.clone()]);
+    let missing = format!("artifact://{}", "0".repeat(64));
+    let out = run(
+        &ws,
+        &json!({"action":"inspect","references":[child, missing]}),
+    )
+    .unwrap();
+    for expected in [
+        "Claim: fixture\n  Basis: observed · read · recorded by test\n  Source: fixture.txt\n",
+        "  Limit: test limitation\n",
+        "  Saved content:\nafter\n",
+        "Evidence unavailable\n",
+        "not verified facts",
+    ] {
+        assert!(out.text.contains(expected), "{expected}\n{}", out.text);
+    }
+    assert!(out.text.contains(&format!("  Based on: {parent}")));
+    assert!(out.text.contains(&format!("not shown here:\n  {parent}")));
+    assert!(!out.text.contains("{\""), "{}", out.text);
+
+    assert_eq!(
+        coverage(
+            &json!({"extent":"partial","inspected":[{"kind":"lines","start":2,"end":9}],
+            "omitted":[{"kind":"page","number":3}],"truncated":true,"failures":["timeout"]})
+        )
+        .unwrap(),
+        "partial · covers lines 2–9 · leaves out page 3 · cut short · failed: timeout"
+    );
+}

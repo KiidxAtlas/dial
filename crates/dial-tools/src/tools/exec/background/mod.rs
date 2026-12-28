@@ -145,6 +145,8 @@ pub fn tool_call_request(args: &Value) -> Result<Option<ToolCallRequest>, String
 const MAX_COMMAND: usize = 64 * 1024;
 const MAX_PATTERN: usize = 512;
 const MAX_INPUT: usize = 64 * 1024;
+/// How long a controller waits for a job to accept typed input before reporting a partial write.
+const USER_INPUT_WAIT: Duration = Duration::from_millis(500);
 /// Most bytes one `output` call returns; the rest of a larger burst is reported as omitted.
 const MAX_OUTPUT: usize = 32 * 1024;
 /// 16 hex digits, two separators, and two unsigned 64-bit decimal fields.
@@ -285,6 +287,9 @@ impl Background {
                 running: proc.is_running(),
                 stop_requested: lock(&proc.ring).stop_requested,
                 terminal: proc.terminal,
+                stdin: !proc.terminal
+                    && proc.is_running()
+                    && proc.input.as_ref().is_some_and(|input| input.is_open()),
             })
             .collect();
         let (screen, cursor, terminal) = attached
@@ -2159,7 +2164,28 @@ impl Tool for Background {
             name,
             Some(instance),
             bytes,
-            Some(Instant::now() + Duration::from_millis(500)),
+            Some(Instant::now() + USER_INPUT_WAIT),
+        )
+    }
+    fn job_pipe_input(&self, name: &str, instance: u64, bytes: &[u8]) -> Result<usize, String> {
+        static NO_CANCEL: AtomicBool = AtomicBool::new(false);
+        if bytes.len() > MAX_INPUT {
+            return Err(format!("job input exceeds {MAX_INPUT} bytes"));
+        }
+        // The clone belongs to the instance checked under this lock, never to a later namesake.
+        let input = self
+            .refreshed_table()
+            .procs
+            .iter()
+            .find(|proc| proc.name == name && proc.instance == instance)
+            .filter(|proc| !proc.terminal && proc.is_running())
+            .and_then(|proc| proc.input.clone())
+            .ok_or_else(|| format!("{name:?} is not that running job with a stdin pipe"))?;
+        input.write(
+            bytes,
+            Some(Instant::now() + USER_INPUT_WAIT),
+            &NO_CANCEL,
+            &NO_CANCEL,
         )
     }
     fn jobs_view(&self, attached: Option<&str>) -> Option<JobsView> {
