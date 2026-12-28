@@ -5,7 +5,7 @@ const emit = defineEmits<{ "update:modelValue": [value: string] }>();
 </script>
 
 <template>
-  <div class="s-seg" role="radiogroup" :aria-label="label">
+  <div class="s-seg segmented" role="radiogroup" :aria-label="label">
     <button
       v-for="o in options"
       :key="o.value"

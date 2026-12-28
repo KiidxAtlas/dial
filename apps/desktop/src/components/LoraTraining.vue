@@ -4,9 +4,10 @@ import { ask } from "../confirmation";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openTaskTerminal } from '../commandRunner';
 import { engine, models, runtimeProgress, runtimeSetup } from '../bridge';
-import { installPercent } from '../modelDownloadProgress';
+import SetupProgress from "./SetupProgress.vue";
 import { engineCall, readable, type SessionScope } from '../engineTools';
 import {
+  evaluationSummary,
   EXL3_BPW_OPTIONS,
   GGUF_LORA_DTYPES,
   GGUF_QUANT_OPTIONS,
@@ -40,7 +41,7 @@ const data = ref<TrainingStatus | null>(null), error = ref(''), notice = ref('')
 const savingSetting = ref(false);
 const readLocked = computed(() => !canRead.value || pending.value);
 const locked = computed(() => readLocked.value || props.snap.turnRunning);
-const blocked = computed(() => data.value ? trainingBlock(data.value) : 'Choose a training base first.');
+const blocked = computed(() => loading.value ? 'Checking training prerequisites…' : data.value ? trainingBlock(data.value) : 'Choose a training base first.');
 const cfg = computed(() => data.value?.config);
 const caps = computed(() => data.value?.capabilities);
 const hasAdapter = computed(() => Boolean(data.value?.has_adapter || data.value?.version?.kind === 'lora'));
@@ -142,24 +143,40 @@ async function prepareGguf() {
 }
 
 const actions = {
-  approve: ['Approve session', 'Import eligible turns from this session for training? Saved requests may contain private code and tool data. Only approve material you have permission to use. This does not start a run.'],
+  approve: ['Approve chat', 'Import eligible turns from this chat for training? Saved requests may contain private code and tool data. Only approve material you have permission to use. This does not start a run.'],
   start: ['Start training', 'Queue local training and held-out evaluation? This uses compute and can admit a new version for this base. Your chat model and original weights stay unchanged.'],
   stop: ['Stop job', 'Request a safe stop and pause future learning jobs for this base? You can resume scheduling later.'],
   resume: ['Resume scheduling', 'Allow learning jobs for this base again? This does not start a training run.'],
 } as const;
 async function act(action: keyof typeof actions) {
-  if (locked.value || !data.value) return;
+  if (locked.value || !data.value || (action === 'start' && blocked.value)) return;
   const target = model.value, expected = scope();
   pending.value = true; notice.value = ''; error.value = '';
   try {
     const [title, explanation] = actions[action];
     if (!await ask(`${explanation}\n\nTraining base: ${label.value}`, { title, okLabel: title, cancelLabel: 'Cancel' })) return;
-    if (!inScope(expected) || props.snap.turnRunning || model.value !== target) return;
+    if (!inScope(expected) || props.snap.turnRunning || model.value !== target || (action === 'start' && blocked.value)) return;
     const reply = await engineCall<{ message?: string; approved?: number; already?: number; judged?: number; unusable?: number }>('training_action', {
       action, model: target, confirm: true, ...(action === 'approve' ? { session_id: expected.sessionId } : {}),
     }, root, expected);
     if (!inScope(expected)) return;
-    notice.value = action === 'approve' ? `${reply.approved} new turns approved · ${reply.already} previously approved · ${(reply.judged ?? 0) + (reply.unusable ?? 0)} skipped.${!reply.approved && !reply.already ? ' For future sessions, enable request retention in Learning settings before you chat.' : ''}` : reply.message || '';
+    notice.value = action === 'approve' ? `${reply.approved} new turns approved · ${reply.already} previously approved · ${(reply.judged ?? 0) + (reply.unusable ?? 0)} skipped.${!reply.approved && !reply.already ? ' For future chats, enable request retention in Learning settings before you chat.' : ''}` : reply.message || '';
+    await refresh();
+  } catch (e) { if (inScope(expected)) error.value = readable(e); }
+  finally { pending.value = false; }
+}
+
+async function rollBack() {
+  const live = data.value?.version?.id, previous = data.value?.previous_version;
+  if (locked.value || live == null || previous == null) return;
+  const target = model.value, expected = scope();
+  pending.value = true; notice.value = ''; error.value = '';
+  try {
+    if (!await ask(`Make v${previous} live again? v${live} stays recorded.\n\nTraining base: ${label.value}`, { title: 'Roll back', okLabel: 'Roll back', cancelLabel: 'Cancel' })) return;
+    if (!inScope(expected) || props.snap.turnRunning || model.value !== target) return;
+    const reply = await engineCall<{ message?: string }>('training_action', { action: 'rollback', model: target, version: live, confirm: true }, root, expected);
+    if (!inScope(expected)) return;
+    notice.value = reply.message || '';
     await refresh();
   } catch (e) { if (inScope(expected)) error.value = readable(e); }
   finally { pending.value = false; }
@@ -298,10 +315,7 @@ async function installMissingRuntime() {
           <span>{{ data.unavailable }}</span>
           <template v-if="missingRuntime">
             <button class="btn btn-secondary" style="display:block;margin-top:8px" :disabled="locked || !!runtimeSetup" @click="installMissingRuntime">{{ runtimeSetup === missingRuntime.id ? 'Setting up' : 'Set up' }} {{ missingRuntime.label }}…</button>
-            <p v-if="runtimeSetup" role="status">
-              <progress aria-label="Runtime setup" :value="installPercent(runtimeProgress)" max="100" />
-              {{ runtimeProgress || (runtimeSetup === missingRuntime.id ? 'Checking runtime requirements…' : `Setting up ${runtimeSetup}…`) }}
-            </p>
+            <SetupProgress v-if="runtimeSetup" :id="runtimeSetup" :name="runtimeSetup === missingRuntime.id ? missingRuntime.label : runtimeSetup" :line="runtimeProgress" label="Runtime setup" />
           </template>
         </div>
         <template v-if="data?.gguf_file"><button class="btn btn-secondary prepare" :disabled="locked" @click="prepareGguf">Prepare training weights…</button><p>Dequantizes a single unsplit GGUF into a trainable FP16 safetensors folder. After preparation, select the new checkpoint folder above.</p></template>
@@ -309,7 +323,7 @@ async function installMissingRuntime() {
       </div>
     </SGroup>
 
-    <SGroup v-if="cfg" title="2 · Training hyperparameters">
+    <SGroup v-if="cfg" title="2 · Training hyperparameters" description="Saved everywhere. A value set for this project overrides it.">
       <div class="step">
         <div class="grid">
           <label class="field"><span>Adapter family</span>
@@ -373,10 +387,10 @@ async function installMissingRuntime() {
 
     <SGroup :title="cfg ? '3 · Prepare examples' : '2 · Prepare examples'">
       <div class="step">
-        <div v-if="data && !data.unavailable" class="facts"><span><b>{{ data.approved_snapshots }}</b> approved session turns</span><span><b>{{ data.verified_turns }}</b> verified local turns</span></div>
-        <p v-if="data">Dial needs {{ data.minimum }} curated training examples and at least {{ data.validation_minimum }} separate validation example{{ data.validation_minimum === 1 ? '' : 's' }}. One session stays on one side of the split.</p>
-        <p v-else>Approve useful sessions, including work done with a hosted, GGUF, or EXL3 model. Use more than one session so Dial can keep validation examples separate.</p>
-        <div class="line"><button class="btn btn-secondary" :disabled="locked || !data || !!data.unavailable || !!data.job?.active || !snap.sessionId" @click="act('approve')">Approve this session…</button><button class="link" @click="emit('settings')">Learning settings</button></div>
+        <div v-if="data && !data.unavailable" class="facts"><span><b>{{ data.approved_snapshots }}</b> approved chat turns</span><span><b>{{ data.verified_turns }}</b> verified local turns</span></div>
+        <p v-if="data">Dial needs {{ data.minimum }} curated training examples and at least {{ data.validation_minimum }} separate validation example{{ data.validation_minimum === 1 ? '' : 's' }}. One chat stays on one side of the split.</p>
+        <p v-else>Approve useful chats, including work done with a hosted, GGUF, or EXL3 model. Use more than one chat so Dial can keep validation examples separate.</p>
+        <div class="line"><button class="btn btn-secondary" :disabled="locked || !data || !!data.unavailable || !!data.job?.active || !snap.sessionId" @click="act('approve')">Approve this chat…</button><button class="link" @click="emit('settings')">Learning settings</button></div>
       </div>
     </SGroup>
 
@@ -394,10 +408,19 @@ async function installMissingRuntime() {
         </template>
         <p v-if="data?.version">Stored version: <b>v{{ data.version.id }}</b> · {{ data.version.kind }}. {{ hasAdapter ? 'This is the admitted adapter for this base.' : 'A completed run is not automatically an admitted adapter.' }}</p>
         <p v-else>Training runs in the background with pre-screening and adapter soup. Only a candidate that passes held-out checks can become the active version.</p>
+        <template v-if="data?.evaluation">
+          <p>Latest evaluation: {{ evaluationSummary(data.evaluation) }}</p>
+          <ul v-if="data.evaluation.scores.length" class="scores">
+            <li v-for="s in data.evaluation.scores" :key="s.name">{{ s.name }}: {{ s.baseline.toFixed(1) }} → {{ s.candidate.toFixed(1) }} over {{ s.cases }} case{{ s.cases === 1 ? '' : 's' }}</li>
+          </ul>
+        </template>
+        <p v-else-if="data && !data.unavailable">No evaluation result reported for this checkpoint.</p>
+        <p v-if="data && !data.unavailable && !data.job?.active">{{ data.previous_version === undefined ? 'This engine does not report rollback support.' : data.previous_version == null || !data.version ? 'No previous version is available to restore.' : `Rollback restores v${data.previous_version} and keeps v${data.version.id} on record.` }}</p>
         <div class="line"><button v-if="data?.job?.active" class="btn btn-secondary" :disabled="locked || data.job.stop_requested" @click="act('stop')">Stop job…</button>
           <button v-else-if="data?.paused" class="btn btn-secondary" :disabled="locked" @click="act('resume')">Resume scheduling…</button>
           <button v-else class="btn btn-primary" :disabled="locked || !!blocked" @click="act('start')">Start training…</button>
-          <button v-if="model" class="link" :disabled="readLocked || loading" @click="refresh">Refresh status</button></div>
+          <button v-if="model" class="link" :disabled="readLocked || loading" @click="refresh">Refresh status</button>
+          <button v-if="data?.version && data.previous_version != null" class="btn btn-secondary" :disabled="locked || !!data.job?.active" @click="rollBack">Roll back to v{{ data.previous_version }}…</button></div>
         <p v-if="data && blocked && !data.unavailable && !data.job?.active">{{ blocked }}</p>
       </div>
     </SGroup>
@@ -479,6 +502,7 @@ async function installMissingRuntime() {
 </template>
 
 <style scoped>
+.scores { margin: 0; padding-left: 18px; }
 .step { padding: 15px 17px; display: grid; gap: var(--space-sm-md); min-width: 0; }
 .step label, .step strong { font-size: var(--text-ui); font-weight: 600; color: var(--text); }
 .step p, .formats p, .banner { margin: 0; color: var(--text-muted); font-size: var(--text-sm); line-height: 1.55; overflow-wrap: anywhere; }

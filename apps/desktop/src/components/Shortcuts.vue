@@ -83,7 +83,7 @@ header {
 h2 {
   flex: 1;
   margin: 0;
-  font-size: 15px;
+  font-size: var(--text-input);
   font-weight: 600;
 }
 .filter {

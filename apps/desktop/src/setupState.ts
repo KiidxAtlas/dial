@@ -12,15 +12,15 @@ export interface SetupStep {
 }
 
 /** The welcome screen's checklist for the engine check `engine` (`null` until it ran). */
-export function welcomeSteps(engine: EngineUpdateView | null, checking: boolean): SetupStep[] {
+export function welcomeSteps(engine: EngineUpdateView | null): SetupStep[] {
   let state: StepState;
   let detail: string;
   if (!engine) {
     state = "checking";
-    detail = checking ? "Looking for the Dial engine…" : "Not checked yet.";
+    detail = "Looking for the Dial engine…";
   } else if (engine.state === "missing") {
     state = "next";
-    detail = "Not found on this computer. Install a copy for Desktop below.";
+    detail = "Not found on this computer. Install a copy for Desktop to use.";
   } else if (engine.state === "unlaunchable") {
     state = "next";
     detail = `The selected engine could not start: ${engine.error}`;
@@ -34,8 +34,8 @@ export function welcomeSteps(engine: EngineUpdateView | null, checking: boolean)
   const ready = state === "done";
   return [
     { id: "engine", title: "Dial engine", detail, state },
-    { id: "folder", title: "Open a project folder", detail: "Dial works on the code in that folder.", state: ready || state === "problem" ? "next" : "later" },
-    { id: "provider", title: "Connect a model", detail: "Sign in to a provider or add an API key with Connect a model (before or after opening a folder), or download a local model.", state: "later" },
+    { id: "folder", title: "Open a project folder", detail: "Dial works on the files in that folder.", state: ready || state === "problem" ? "next" : "later" },
+    { id: "provider", title: "Connect a model", detail: "Your first chat asks for this, or do it now: sign in, add an API key or download a local model.", state: "later" },
   ];
 }
 
@@ -59,16 +59,40 @@ export function needsModelSetup(live: boolean, selected: Selection, models: Mode
   return live && (!selected || selectedRoute(selected, models) === 'Setup not confirmed');
 }
 
-export type FailureKind = 'auth' | 'not-found' | 'rate-limit' | 'local-oom' | 'unavailable' | 'config' | 'unknown';
+export type FailureKind = 'auth' | 'not-found' | 'rate-limit' | 'local-oom' | 'local-context' | 'local-load' | 'local-server' | 'unavailable' | 'config' | 'unknown';
 export interface FailureDiagnosis {
   kind: FailureKind;
   summary: string;
   action: string;
 }
 
+export type LocalFailure = 'memory' | 'context' | 'load' | 'server';
+/** What went wrong with a local model, most specific cause first: a server that ran out of memory
+ *  also exits, and an oversized prompt can be what exhausted the memory. */
+export function localFailure(message: string | null | undefined): LocalFailure | null {
+  const text = (message ?? '').toLowerCase();
+  if (/\boom\b|out ?of ?memory|(insufficient|not enough|unable to allocate|failed to allocate).{0,40}(memory|buffer|vram)|memory guard|sigkill/.test(text)) return 'memory';
+  if (/n_ctx|token limit|context[ _](window|length|size)|(prompt|input|request|tokens?).{0,60}(too (long|large)|exceed).{0,60}(context|tokens?)|exceeds? the (available )?context/.test(text)) return 'context';
+  if (/while loading|(failed|unable|could not|couldn.t) to load|(error|failed) loading|unknown model architecture|unsupported model|missing (llama-server|mlx)/.test(text)) return 'load';
+  if (/model server|server (exited|stopped)|connection (refused|reset)|econnrefused|broken pipe|address already in use|not running|could not start/.test(text)) return 'server';
+  return null;
+}
+const LOCAL_FAILURES: Record<LocalFailure, FailureDiagnosis> = {
+  memory: { kind: 'local-oom', summary: 'The local model ran out of memory.', action: 'Close other apps, lower the context window or choose a smaller model.' },
+  context: { kind: 'local-context', summary: 'The chat is too long for this model’s context window.', action: 'Compact the chat or raise the context window.' },
+  load: { kind: 'local-load', summary: 'The local model could not be loaded.', action: 'Check that the download is complete and that the engine supports this model.' },
+  server: { kind: 'local-server', summary: 'The local model server stopped or could not be reached.', action: 'Restart the model, then try again.' },
+};
+export const localFailureAdvice = (message: string | null | undefined): FailureDiagnosis | null => {
+  const kind = localFailure(message);
+  return kind && LOCAL_FAILURES[kind];
+};
+
 /** Classify a provider or model failure into a fixed category and actionable next step.
  *  Never echoes raw provider error text so callers can safely log or display the result. */
 export function classifyFailure(message: string | null | undefined, local = false): FailureDiagnosis {
+  const advice = local ? localFailureAdvice(message) : null;
+  if (advice) return advice;
   const text = (message ?? '').toLowerCase();
   if (/\b(401|403|unauthorized|unauthenticated|expired|invalid[_\s-]?api[_\s-]?key|auth)\b/.test(text)) {
     return { kind: 'auth', summary: 'Provider authentication was rejected or expired.', action: 'Reconnect the provider or update its credentials in Providers.' };
@@ -78,9 +102,6 @@ export function classifyFailure(message: string | null | undefined, local = fals
   }
   if (/\b(429|rate[_\s-]?limit|usage[_\s-]?limit|quota|too many requests)\b/.test(text)) {
     return { kind: 'rate-limit', summary: 'The provider rate or usage limit was reached.', action: 'Wait for the cooldown or switch to another configured model.' };
-  }
-  if (local && /\b(oom|out of memory|insufficient memory|metal|cuda|vram|context.*(too large|exceed))\b/.test(text)) {
-    return { kind: 'local-oom', summary: 'The local model exceeded available memory.', action: 'Lower the context window or choose a smaller local model.' };
   }
   if (/\b(502|503|504|overloaded|temporarily unavailable|timeout|timed out|connection refused|econnrefused|network)\b/.test(text)) {
     return { kind: 'unavailable', summary: 'The provider or local server is temporarily unreachable.', action: 'Retry shortly or check provider status and local server health.' };
@@ -118,7 +139,7 @@ export function setupAnswers(snap: Snapshot) {
     const answer = connection.state === 'failed' ? `Start failed (${connection.problem}). Check the engine in Updates.`
       : connection.state === 'starting' ? 'The engine is starting.'
       : connection.state === 'preview' ? 'Design preview has no live engine.'
-      : connection.state === 'ended' ? 'The engine stopped. Check Updates and reconnect.' : 'The conversation is still loading.';
+      : connection.state === 'ended' ? 'The engine stopped. Check Updates and reconnect.' : 'The chat is still loading.';
     return [{ question: 'Why can’t I send?', answer }];
   }
   const failed = model && failure && failure.sessionId === snap.sessionId && failure.provider === model.provider && failure.modelId === model.modelId;
@@ -126,7 +147,7 @@ export function setupAnswers(snap: Snapshot) {
     : connection.model ? `${connection.model}. Waiting for provider details.` : 'No model selected.';
   const activity = snap.approvals.length ? 'Waiting for approval. Review the request in this chat.'
     : snap.question ? 'Waiting for your answer in this chat.'
-    : snap.compacting ? 'Making room in the conversation context.'
+    : snap.compacting ? 'Making room in the chat context.'
     : snap.loadingLocalModel ? 'Loading a local model.'
     : snap.turnRunning && snap.waitingForBackground ? 'Waiting for background work to finish.'
     : snap.turnRunning ? 'A turn is running. Check progress in this chat.'

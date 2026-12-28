@@ -1,11 +1,14 @@
 <script setup lang="ts">
+import { isExperiment, localComparison } from "./settings/rowComparison";
 // Settings: a sidebar of pages grouped by purpose, and the page. Desktop pages work without an
 // engine; engine pages come from its settings reference and save through `dial config`.
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { DEFAULTS as appearanceDefaults } from "../appearancePrefs";
+import { computed, nextTick, onMounted, provide, ref, watch } from "vue";
+import LoadingRows from "./LoadingRows.vue";
 import { ask } from "../confirmation";
 import { appRevealRequest, VM_PROVIDERS } from "../appRunner";
 import { BAUDS } from "../boardConsole";
-import { boardPrefs, vmPrefs } from "../panelPreferences";
+import { boardPrefs, vmPrefs, BOARDS_DEFAULTS, VM_DEFAULTS } from "../panelPreferences";
 import { showPanel } from "../workspace";
 import { refreshReplay, replayStatus } from "../replay";
 import type { OpenSnapshot, Setting, SettingScope, Snapshot } from "../types";
@@ -13,10 +16,10 @@ import { resetSettingRow, restartQueued, restartWhenIdle, restoreSettingChange, 
 import { appearance, type Theme } from "../appearance";
 import { notifications, setNotifications } from "../notifications";
 import { canRestore, settingFeedback, settingOwner } from "../settingsFeedback";
-import { changedCounts, changedTitle, hasSources, resetScope, saveScope } from "../settingScope";
+import { PAGE_SAVES, PAGE_SCOPE, changedCounts, changedTitle, hasSources, resetScope, saveScope } from "../settingScope";
 import { settingMatches } from "../settingSearch";
 import { setupAnswers } from '../setupState';
-import { entryOf, navGroups as buildNav, pageInfo, pageOfSetting, resolvePage, type NavPage } from "../settingsNav";
+import { APP_ROWS, entryOf, navGroups as buildNav, pageInfo, pageOfSetting, resolvePage, type NavPage } from "../settingsNav";
 import { COMPACTION_GROUPS, compactionSection, isCompactionSetting, isCompactionThreshold, PERCENT_KEY, TOKENS_KEY } from "../compactionSettings";
 import { ui } from "../ui";
 import { engineUpdateAvailable, updates } from "../updates";
@@ -28,6 +31,7 @@ import UpdatesSettings from "./UpdatesSettings.vue";
 import HealthSettings from "./HealthSettings.vue";
 import VoiceInputHealth from "./VoiceInputHealth.vue";
 import PiperVoiceSetup from "./PiperVoiceSetup.vue";
+import HorizonKvSetup from "./HorizonKvSetup.vue";
 import MaintenanceSettings from "./MaintenanceSettings.vue";
 import NotificationSettings from "./NotificationSettings.vue";
 import TypeSettings from "./TypeSettings.vue";
@@ -47,6 +51,7 @@ import SDefaultThinking from "./settings/SDefaultThinking.vue";
 import SSwitch from "./settings/SSwitch.vue";
 import SidebarSectionSetting from "./settings/SidebarSectionSetting.vue";
 import IdentitySettings from "./settings/IdentitySettings.vue";
+import NudgeThresholds from "./NudgeThresholds.vue";
 import CompanionWakeSetting from "./settings/CompanionWakeSetting.vue";
 import SSegmented from "./settings/SSegmented.vue";
 import RoutinesPanel from "./RoutinesPanel.vue";
@@ -89,6 +94,12 @@ const current = computed<PageId>(() => {
   return pageInfo(id) ? id : "overview";
 });
 const info = computed(() => pageInfo(current.value));
+// Search results span pages, so they carry no single place.
+provide(PAGE_SCOPE, computed(() => {
+  if (overlay.value || needsProject.value) return null;
+  if (current.value === "voice" && !project.value) return PAGE_SAVES.computer;
+  return info.value?.saves ? PAGE_SAVES[info.value.saves] : null;
+}));
 /** The page needs a project and none is open. */
 const needsProject = computed(() => !project.value && !info.value?.noProject);
 // A slash command or palette entry can ask for a page while Settings is already open. The request
@@ -105,6 +116,8 @@ onMounted(() => {
   ui.settingsTab = "";
 });
 const sheet = ref<HTMLElement | null>(null);
+/** Bumped when the timer form saves, so the list above it reloads. */
+const scheduleRevision = ref(0);
 /** A printable key pressed outside a field starts a settings search. */
 function typeToSearch(event: KeyboardEvent) {
   if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.key.length !== 1 || event.key === " ") return;
@@ -116,16 +129,26 @@ function typeToSearch(event: KeyboardEvent) {
 watch([() => project.value?.workspace.root, () => project.value?.engineId, () => project.value?.sessionId, live, () => props.snap.historyLoading],
   () => { if (project.value && live.value && !props.snap.historyLoading) void settings.load(project.value); }, { immediate: true });
 
+/** Plainer words for the recording switches on Privacy. */
+const REPLAY_WORDS: Record<string, { label: string; description: string }> = {
+  "replay.enabled": { label: "Screen replay", description: "Keep the last few minutes of your screen in memory, never on disk, so you can ask an agent about something that already happened. Needs screen recording permission." },
+  "replay.audio": { label: "Replay sound", description: "Keep computer audio in memory. Ask “What was that sound?” or attach the replay with sound. Sending it shares audio or a transcript with your model." },
+  "replay.microphone": { label: "Replay microphone", description: "Record nearby voices continuously during Screen replay, including in replay attachments. Get permission first. Turning this off clears microphone history." },
+};
 // The engine owns the schema and values. Give its compaction keys their own page even when
 // the connected engine files them under Model or another tab, then file each on its page.
 const all = computed(() => (page.value?.settings ?? []).map(s => {
   const row = isCompactionSetting(s.key) ? { ...s, tab: "Compaction", section: compactionSection(s.key) } : s;
-  return { ...row, page: pageOfSetting(row) };
+  return { ...row, ...REPLAY_WORDS[row.key], page: pageOfSetting(row) };
 }));
 const piperSelected = computed(() => all.value.some(s => s.key === "voice.tts.backend" && s.value === "piper"));
+const horizonKvEnabled = computed(() => all.value.some(s => s.key === "experimental.horizon_kv" && s.value === true));
 /** The pages the engine's settings land on, or `null` until they load. */
 const engineIds = computed(() => (page.value ? new Set(all.value.map((s) => s.page)) : null));
-const nav = computed(() => buildNav({ project: !!project.value, engineIds: engineIds.value }));
+// An identically named sole page already labels its purpose. Don't add a second stop to hide it.
+const nav = computed(() => buildNav({ project: !!project.value, engineIds: engineIds.value }).map(group => ({
+  ...group, standalone: group.pages.length === 1 && group.pages[0].label === group.title,
+})));
 /** The menu entry holding the current page, and the pages it shows as tabs. */
 const currentEntry = computed(() => nav.value.flatMap((g) => g.pages).find((e) => e.id === entryOf(current.value)));
 const tabs = computed(() => (!overlay.value && (currentEntry.value?.members.length ?? 0) > 1 ? currentEntry.value!.members : []));
@@ -138,8 +161,9 @@ function toggleGroup(id: string) {
 
 const percentTrigger = computed(() => all.value.find(s => s.key === PERCENT_KEY));
 const tokenTrigger = computed(() => all.value.find(s => s.key === TOKENS_KEY));
-const hasTriggerPicker = computed(() => [percentTrigger.value, tokenTrigger.value].every(s =>
-  s?.control.type === "number" && s.control.auto && !s.redacted));
+const triggerRows = computed(() => [percentTrigger.value, tokenTrigger.value].filter(s => s !== undefined));
+const hasTriggerPicker = computed(() => triggerRows.value.length === 2 && triggerRows.value.every(s =>
+  s.control.type === "number" && s.control.auto && !s.redacted));
 const changedOn = computed(() => {
   const totals = new Map<string, number>();
   for (const s of all.value) if (s.modified) totals.set(s.page, (totals.get(s.page) ?? 0) + 1);
@@ -169,16 +193,23 @@ const pageLabel = (id: PageId) => pageInfo(id)?.label ?? id;
 const pageHits = computed(() => {
   if (!searching.value || changedOnly.value) return [];
   return nav.value.flatMap((g) => g.pages.flatMap((e) => (e.hub ? [e, ...e.members] : e.members).map((p) => ({ ...p, category: g.title })))).filter((p) => has(`${p.category} ${p.label} ${p.about} ${p.words ?? ""}`) || (
-    p.id === "compaction" && hasTriggerPicker.value && [percentTrigger.value, tokenTrigger.value].some(s => s && settingMatches(terms.value, s, "Compaction"))
+    p.id === "compaction" && hasTriggerPicker.value && triggerRows.value.some(s => settingMatches(terms.value, s, "Compaction"))
   ));
 });
 
+/** The app's own rows that match, on pages listed now. */
+const appRowHits = computed(() => {
+  if (!searching.value || changedOnly.value) return [];
+  const listed = new Set(nav.value.flatMap((g) => g.pages.flatMap((e) => e.members.map((m) => m.id))));
+  return APP_ROWS.filter((r) => listed.has(r.page) && (project.value || pageInfo(r.page)?.noProject) && has(`${r.label} ${r.words}`));
+});
+
 /** The engine files leftovers under "Configuration"; on a page that reads as "General". */
-const sectionName = (s: Setting) => (!s.section || s.section === "Configuration" || s.section === s.tab ? "General" : s.section);
+const sectionName = (s: Setting) => !s.section || s.section === "Configuration" || s.section === s.tab ? "General" : s.section;
 
 /** Settings shown on the current page, or found by search, grouped by section. */
 const groups = computed(() => {
-  const out: { id: string; title: string; items: Setting[] }[] = [];
+  const out: { id: string; title: string; items: (Setting & { page: string })[] }[] = [];
   for (const s of all.value) {
     if (listing.value === "project" && s.source !== "project") continue;
     if (listing.value === "changed" && !s.modified) continue;
@@ -187,13 +218,18 @@ const groups = computed(() => {
       if (!changedOnly.value && hasTriggerPicker.value && isCompactionThreshold(s.key)) continue;
       if (!settingMatches(terms.value, s, pageLabel(s.page))) continue;
     } else if (!changedOnly.value && (s.page !== current.value || isRawTable(s))) continue;
-    const title = searching.value || changedOnly.value ? [pageLabel(s.page), sectionName(s)].filter((x) => x !== "General").join(" · ") || "General" : sectionName(s);
+    const section = sectionName(s);
+    const title = searching.value || changedOnly.value
+      ? section === "General" ? pageLabel(s.page) : `${pageLabel(s.page)} · ${section}`
+      : section;
     let g = out.find((x) => x.title === title);
     if (!g) out.push((g = { id: `sec-${out.length}`, title, items: [] }));
     g.items.push(s);
   }
   return out;
 });
+const experimentNote = computed(() => groups.value.some(g => g.items.some(isExperiment))
+  ? 'Experimental · Benefits are unproven. These settings can change or disappear, and may affect quality, speed or cost. Try one in This project. Reset removes the saved value; another layer may still apply.' : '');
 const orderedGroups = computed(() => current.value === "compaction" && !overlay.value
   ? [...groups.value].sort((a, b) => COMPACTION_GROUPS.indexOf(a.title) - COMPACTION_GROUPS.indexOf(b.title))
   : groups.value);
@@ -233,6 +269,21 @@ function go(id: string) {
     }
   });
 }
+/** Open a search result where it lives: its page, scrolled to the row, marked and focused. */
+async function locate(pageId: string, find: (row: HTMLElement) => boolean) {
+  go(pageId);
+  await nextTick();
+  const row = [...(body.value?.querySelectorAll<HTMLElement>(".s-row") ?? [])].find(find);
+  if (!row) return;
+  const folded = row.closest("details");
+  if (folded) folded.open = true;
+  row.scrollIntoView({ block: "center" });
+  row.querySelector<HTMLElement>(".s-control :is(button, input, select, textarea):not(:disabled)")?.focus({ preventScroll: true });
+  row.classList.add("located");
+  setTimeout(() => row.classList.remove("located"), 2400);
+}
+const locateSetting = (s: { key: string; page: string }) => locate(s.page, (row) => row.dataset.setting === s.key);
+const locateAppRow = (r: { page: string; label: string }) => locate(r.page, (row) => row.querySelector(".s-label > span")?.textContent?.trim() === r.label);
 function jump(id: string) {
   const target = body.value?.querySelector(`#${id}`);
   if (target instanceof HTMLDetailsElement) target.open = true;
@@ -256,12 +307,9 @@ const QUICK: Record<string, { label: string; description: string }> = {
   // The row adds its own line about the session picker; a second description would repeat it.
   model: { label: "Default model", description: "" },
   local_context_window: { label: "Local model context window", description: "Default token limit for local models. Auto follows the model or server capacity. A custom current-model limit takes precedence." },
-  approval: { label: "Ask before acting", description: "When Dial stops to ask before it edits files or runs commands." },
-  "sandbox.mode": { label: "Sandbox", description: "Off, project writes only (Dev), or project only with no network (Strict)." },
+  approval: { label: "Ask before acting", description: "When Dial stops to ask before it edits files or runs commands. It does not limit what a command can reach once it runs; Sandbox does." },
+  "sandbox.mode": { label: "Sandbox", description: "What commands can reach once they run, even if you approved them: no limits (Off), project writes only (Dev), or project only with no network (Strict)." },
   "ui.show_thinking": { label: "Preview reasoning", description: "Show a short preview in folded reasoning rows. Click a row to read the full reasoning either way." },
-  "replay.enabled": { label: "Screen replay", description: "Keep the last few minutes of your screen in memory, never on disk, so you can ask an agent about something that already happened. Needs screen recording permission." },
-  "replay.audio": { label: "Replay sound", description: "Keep computer audio in memory. Ask “What was that sound?” or attach the replay with sound. Sending it shares audio or a transcript with your model." },
-  "replay.microphone": { label: "Replay microphone", description: "Record nearby voices continuously during Screen replay, including in replay attachments. Get permission first. Turning this off clears microphone history." },
 };
 const quick = computed(() =>
   Object.entries(QUICK).flatMap(([key, words]) => {
@@ -276,28 +324,30 @@ const replayEnabled = (key: string) => all.value.find((s) => s.key === key)?.val
 const replayScreen = computed(() => replayEnabled("replay.enabled"));
 const replaySound = computed(() => replayEnabled("replay.audio"));
 const replayMic = computed(() => replayEnabled("replay.microphone"));
-watch([replayScreen, replaySound, replayMic, () => project.value?.workspace.root, () => project.value?.engineId, live],
-  ([screen, , mic, root, , connected], _previous, onCleanup) => {
+watch([replayScreen, replaySound, replayMic, () => project.value?.workspace.root, () => project.value?.engineId, live, current],
+  ([screen, , , root, , connected, page], _previous, onCleanup) => {
     if (!root || !connected) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     onCleanup(() => { stopped = true; clearTimeout(timer); });
     const update = async () => {
       await refreshReplay(root);
-      // Microphone startup and permission errors can arrive after the first status reply.
-      if (!stopped && screen && mic) timer = setTimeout(update, 2000);
+      // Keep the visible history and recorder errors current without polling other pages.
+      if (!stopped && screen && page === 'privacy') timer = setTimeout(update, 2000);
     };
     void update();
   }, { immediate: true });
 const replayNote = computed(() => {
   const root = project.value?.workspace.root;
-  const status = root ? replayStatus.value[root] : undefined;
-  if (!status?.enabled) return "";
-  if (status.capture_paused) return "Paused in Capture privacy. Resume from the composer lock button.";
-  if (status.error) return `Screen replay: ${status.error}`;
-  if (!status.recording) return "";
-  const sound = !status.audio ? "" : status.audio_error ? ` Sound: ${status.audio_error}` : ` With sound (${status.audio_secs ?? 0}s).`;
-  return `Screen replay is recording: ${status.span_secs}s of history so far (keeps ${status.seconds}s).${sound} Use the replay button in the composer, or just ask about something that happened on screen.`;
+  if (!replayScreen.value) return '';
+  const status = root && live.value ? replayStatus.value[root] : undefined;
+  if (!status) return 'Screen replay status unknown. Reconnect to verify capture.';
+  if (status.capture_paused) return 'Paused in Capture privacy. Replay history cleared. Resume from the composer lock button.';
+  const retention = `Keeps up to ${status.seconds}s in memory. Turn off Screen replay to clear history. Existing attachments stay in chats and drafts.`;
+  if (status.error) return `Screen replay: ${status.error} ${retention}`;
+  if (!status.enabled || !status.recording) return `Screen replay is not recording. ${retention}`;
+  const sound = !status.audio ? '' : status.audio_error ? ` Sound: ${status.audio_error}` : ` With sound (${status.audio_secs ?? 0}s).`;
+  return `Screen replay is recording: ${status.span_secs}s of history so far.${sound} ${retention}`;
 });
 const replayMicNote = computed(() => {
   const root = project.value?.workspace.root;
@@ -409,7 +459,7 @@ async function restartEngine() {
               :title="listing === 'changed' ? 'Show every page' : changedTitle(counts, sourced)"
               @click="toggleListing('changed')"
             >
-              {{ changedTotal }} changed
+              {{ listing === 'changed' ? 'Show all pages' : `Show ${changedTotal} changed` }}
             </button>
             <button
               v-if="sourced && projectTotal"
@@ -419,23 +469,23 @@ async function restartEngine() {
               :title="listing === 'project' ? 'Show every page' : `Show the ${projectTotal} setting${projectTotal === 1 ? '' : 's'} saved for this project only`"
               @click="toggleListing('project')"
             >
-              {{ projectTotal }} this project
+              {{ listing === 'project' ? 'Show all pages' : `Show ${projectTotal} for this project` }}
             </button>
           </span>
         </div>
 
         <div class="entries">
           <template v-for="g in nav" :key="g.id">
-            <button class="nav-label" :aria-expanded="!collapsed.has(g.id)" @click="toggleGroup(g.id)">
+            <button v-if="!g.standalone" class="nav-label" :aria-label="`${g.title} group`" :aria-expanded="!collapsed.has(g.id)" @click="toggleGroup(g.id)">
               <span class="truncate">{{ g.title }}</span>
               <Icon :name="collapsed.has(g.id) ? 'chevronRight' : 'chevronDown'" :size="12" />
             </button>
             <button
               v-for="p in g.pages"
-              v-show="!collapsed.has(g.id)"
+              v-show="g.standalone || !collapsed.has(g.id)"
               :key="p.id"
               class="item"
-              :class="{ active: entryOf(current) === p.id && !overlay, off: !project && !p.noProject }"
+              :class="{ standalone: g.standalone, active: entryOf(current) === p.id && !overlay, off: !project && !p.noProject }"
               :aria-current="entryOf(current) === p.id && !overlay ? 'page' : undefined"
               :aria-label="p.shortLabel ? p.label : undefined"
               :title="!project && !p.noProject ? 'Open a project to change these settings' : p.members.length > 1 ? p.members.map((m) => m.label).join(' · ') : p.about"
@@ -467,7 +517,7 @@ async function restartEngine() {
             </button>
           </div>
         </div>
-        <!-- Pages that share a menu entry, as tabs (Features: Companion, Voice, Types…). -->
+        <!-- Pages that share a menu entry, such as Updates and Health. -->
         <nav v-if="tabs.length && currentEntry" class="subtabs" :aria-label="`${currentEntry.label} pages`">
           <button
             v-for="t in tabs"
@@ -505,27 +555,37 @@ async function restartEngine() {
             <SSegmented v-model="scope" :options="scopeOptions" label="Save changes for" />
             <span class="s-note" :title="scopeHelp">Edits apply to {{ scopeDestination }}.</span>
           </div>
+          <p v-if="experimentNote" class="scope-note">{{ experimentNote }}</p>
           <SGroup v-for="g in groups" :key="g.id" :title="g.title">
-            <SettingRow
-              v-for="s in g.items"
-              :key="`${snap.workspace?.root}:${scope}:${s.key}`"
-              :setting="s"
-              v-if="project"
-              :snap="project"
-              :page-scope="scope"
-            />
+            <template v-for="s in g.items" :key="`${snap.workspace?.root}:${scope}:${s.key}`">
+              <SettingRow
+                v-if="project"
+                :setting="s"
+                :snap="project"
+                :page-scope="scope"
+                :found-on="pageLabel(s.page)"
+                @locate="locateSetting(s)"
+              />
+              <HorizonKvSetup v-if="project && s.key === 'experimental.horizon_kv' && horizonKvEnabled" :snap="project" />
+            </template>
+          </SGroup>
+          <SGroup v-if="appRowHits.length" title="App settings">
+            <button v-for="r in appRowHits" :key="`${r.page}:${r.label}`" class="s-row link-row" @click="locateAppRow(r)">
+              <div class="s-row-text"><div class="s-label">{{ r.label }} <span class="s-tag">{{ pageLabel(r.page) }}</span></div></div>
+              <Icon name="chevronRight" :size="12" class="go" />
+            </button>
           </SGroup>
           <SGroup v-if="pageHits.length" title="Pages">
             <button v-for="p in pageHits" :key="p.id" class="s-row link-row" @click="go(p.id)">
               <Icon :name="icon(p)" :size="15" />
               <div class="s-row-text">
-                <div class="s-label">{{ p.label }} <span class="s-tag">{{ p.category }}</span></div>
+                <div class="s-label">{{ p.label }} <span v-if="p.category !== p.label" class="s-tag">{{ p.category }}</span></div>
                 <p v-if="p.about" class="s-desc">{{ p.about }}</p>
               </div>
               <Icon name="external" :size="12" class="go" />
             </button>
           </SGroup>
-          <p v-if="!computerHit && !pageHits.length && !groups.length" class="nothing">{{ searching ? 'Nothing matches. Try a shorter word.' : listing === 'project' ? 'No project overrides remain.' : listing === 'restart' ? 'No settings require a restart.' : 'No settings differ from the default.' }}</p>
+          <p v-if="!computerHit && !pageHits.length && !appRowHits.length && !groups.length" class="nothing">{{ searching ? 'Nothing matches. Try a shorter word.' : listing === 'project' ? 'No project overrides remain.' : listing === 'restart' ? 'No settings require a restart.' : 'No settings differ from the default.' }}</p>
           <p v-if="searching && project && !page" class="s-note">Engine settings are searchable once the engine is connected.</p>
           <p v-else-if="searching && !project" class="s-note">Open a project to search engine settings.</p>
         </SPage>
@@ -552,7 +612,9 @@ async function restartEngine() {
             <template v-if="quick.length || essentials.length" #aside>
               <SSegmented v-model="scope" :options="scopeOptions" label="Save changes for" :title="scopeHelp" />
             </template>
-            <SRow label="App theme" description="Light, dark, or follow the system. Applies to this computer.">
+            <SRow label="App theme"
+              v-bind="localComparison(appearance.theme, appearanceDefaults.theme, v => appearance.theme = v, 'System')"
+              :badge="PAGE_SAVES.computer" description="Light, dark, or follow the system.">
               <SSegmented :model-value="appearance.theme" :options="THEMES" label="App theme" @update:model-value="appearance.theme = $event as Theme" />
             </SRow>
             <template v-for="s in quick" :key="`${snap.workspace?.root}:${scope}:${s.key}`">
@@ -570,9 +632,9 @@ async function restartEngine() {
               <SettingRow v-for="s in essentials" :key="`${snap.workspace?.root}:${scope}:${s.key}`"
                 :setting="s" :snap="project" :page-scope="saveScope(s.source, scope)" />
             </template>
-            <p v-if="replayNote" class="s-note">{{ replayNote }}</p>
-            <p v-if="replayMicNote" class="s-note">{{ replayMicNote }}</p>
-            <SRow label="Desktop notifications" description="An alert on this computer when Dial needs you or finishes in the background.">
+            <SRow label="Desktop notifications"
+              v-bind="localComparison(notifications.enabled, false, setNotifications)"
+              :badge="PAGE_SAVES.computer" description="An alert when Dial needs you or finishes in the background.">
               <SSwitch
                 :model-value="notifications.enabled"
                 :disabled="notifications.busy"
@@ -582,13 +644,13 @@ async function restartEngine() {
             </SRow>
             <template v-if="project && (quick.length || essentials.length)" #after>
               <p class="s-note model-link">
-                Engine changes apply to {{ scopeDestination }}. Project overrides stay local.
-                <button v-if="quick.some((q) => q.key === 'model')" class="link" @click="close(); ui.modelPickerOpen = true">Switch this session’s model…</button>
+                Engine changes apply to {{ scopeDestination }}. Rows marked This project always save to this project here.
+                <button v-if="quick.some((q) => q.key === 'model')" class="link" @click="close(); ui.modelPickerOpen = true">Switch this chat’s model…</button>
               </p>
             </template>
           </SGroup>
           <SGroup title="This setup">
-            <SRow v-if="project" label="Model in this session" :description="setup.model || 'No model is set up yet.'">
+            <SRow v-if="project" label="Model in this chat" :description="setup.model || 'No model is set up yet.'">
               <button class="btn btn-secondary" @click="go('providers')">Providers</button>
             </SRow>
             <SRow label="Versions" :description="setup.versions">
@@ -621,7 +683,7 @@ async function restartEngine() {
 
         <!-- Pages that draw their own header. -->
         <SPage v-else-if="!project && current === 'usage' && info" :title="info.label" :description="info.about">
-          <SGroup><div class="s-empty">Open a project to view plan limits, session tokens, and recorded usage.</div></SGroup>
+          <SGroup><div class="s-empty">Open a project to view plan limits, chat tokens, and recorded usage.</div></SGroup>
         </SPage>
         <RolesPresets v-else-if="project && current === 'roles'" :snap="project" />
         <RolesPresets v-else-if="project && current === 'companion'" :snap="project" companion :description="info?.about">
@@ -637,9 +699,9 @@ async function restartEngine() {
         </RolesPresets>
         <LoraTraining v-else-if="project && current === 'training'" :key="JSON.stringify([project.workspace.root, project.sessionId, project.connection.state])" :snap="project" @library="go('library')" @settings="go('learning')" />
         <ProjectTools v-else-if="project && PROJECT_TABS.some((t) => t.id === current)" :key="`${current}:${project.workspace.root}`" :which="current as ProjectTab" :snap="project" @providers="go('providers')" />
-        <div v-else-if="current === 'library' || (project && current === 'images')" class="s-page own">
-          <ModelLibrary v-if="current === 'library'" :preview="snap.connection.state === 'preview'" />
-          <ImageSettings v-else-if="project" :snap="project" />
+        <ImageSettings v-else-if="project && current === 'images'" :snap="project" />
+        <div v-else-if="current === 'library'" class="s-page own">
+          <ModelLibrary :preview="snap.connection.state === 'preview'" />
         </div>
 
         <!-- Desktop pages. -->
@@ -659,22 +721,30 @@ async function restartEngine() {
             <IdentitySettings />
             <SidebarSectionSetting section="identities" name="Identities" />
           </template>
-          <template v-else-if="current === 'boards'">
-            <SGroup title="On this device">
-              <SRow label="Show Boards in More panels" description="You can still open Boards here or from the command palette.">
+          <template v-else-if="current === 'devices'">
+            <SGroup title="Serial boards">
+              <SRow label="Show Boards in More panels"
+                v-bind="localComparison(boardPrefs.showShortcut, BOARDS_DEFAULTS.showShortcut, v => boardPrefs.showShortcut = v)"
+                description="You can still open Boards here or from the command palette.">
                 <SSwitch v-model="boardPrefs.showShortcut" label="Show Boards in More panels" />
               </SRow>
-              <SRow label="Show all serial ports" description="Include Bluetooth and built-in ports alongside USB devices.">
+              <SRow label="Show all serial ports"
+                v-bind="localComparison(boardPrefs.allPorts, BOARDS_DEFAULTS.allPorts, v => boardPrefs.allPorts = v)"
+                description="Include Bluetooth and built-in ports alongside USB devices.">
                 <SSwitch v-model="boardPrefs.allPorts" label="Show all serial ports" />
               </SRow>
             </SGroup>
             <SGroup title="Defaults for boards without a profile">
-              <SRow label="Baud rate" description="Saved settings for individual boards take priority.">
+              <SRow label="Baud rate"
+                v-bind="localComparison(boardPrefs.baud, BOARDS_DEFAULTS.baud, v => boardPrefs.baud = v)"
+                description="Saved settings for individual boards take priority.">
                 <select class="s-select" aria-label="Default baud rate" v-model.number="boardPrefs.baud">
                   <option v-for="rate in BAUDS" :key="rate" :value="rate">{{ rate }}</option>
                 </select>
               </SRow>
-              <SRow label="Line ending" description="Appended to text commands in the console.">
+              <SRow label="Line ending"
+                v-bind="localComparison(boardPrefs.ending, BOARDS_DEFAULTS.ending, v => boardPrefs.ending = v, 'LF (newline)')"
+                description="Appended to text commands in the console.">
                 <select class="s-select" aria-label="Default line ending" v-model="boardPrefs.ending">
                   <option value="lf">LF (newline)</option><option value="crlf">CR + LF</option><option value="cr">CR</option><option value="none">None</option>
                 </select>
@@ -685,19 +755,22 @@ async function restartEngine() {
                 <button type="button" class="btn btn-secondary" @click="openFeature('boards')">Open Boards</button>
               </SRow>
             </SGroup>
-            <p v-else class="s-note">Open a project to view serial devices and configure sandbox access.</p>
-          </template>
-          <template v-else-if="current === 'vm'">
-            <SGroup title="On this device">
-              <SRow label="Show VM in the App panel" description="You can still open the picker here. Active sessions stay accessible.">
+            <SGroup title="Virtual machines">
+              <SRow label="Show VM in the App panel"
+                v-bind="localComparison(vmPrefs.showShortcut, VM_DEFAULTS.showShortcut, v => vmPrefs.showShortcut = v)"
+                description="You can still open the picker here. Active chats stay accessible.">
                 <SSwitch v-model="vmPrefs.showShortcut" label="Show VM in the App panel" />
               </SRow>
-              <SRow label="List first" description="Changes the order of providers without selecting a machine.">
+              <SRow label="List first"
+                v-bind="localComparison(vmPrefs.firstProvider, VM_DEFAULTS.firstProvider, v => vmPrefs.firstProvider = v, VM_PROVIDERS.find(p => p.value === VM_DEFAULTS.firstProvider)?.label)"
+                description="Changes the order of providers without selecting a machine.">
                 <select class="s-select" aria-label="List first" v-model="vmPrefs.firstProvider">
                   <option v-for="provider in VM_PROVIDERS" :key="provider.value" :value="provider.value">{{ provider.label }}</option>
                 </select>
               </SRow>
-              <SRow label="Expand provider checks" description="Show setup details by default, even when machines are available.">
+              <SRow label="Expand provider checks"
+                v-bind="localComparison(vmPrefs.expandReadiness, VM_DEFAULTS.expandReadiness, v => vmPrefs.expandReadiness = v)"
+                description="Show setup details by default, even when machines are available.">
                 <SSwitch v-model="vmPrefs.expandReadiness" label="Expand provider checks" />
               </SRow>
             </SGroup>
@@ -706,14 +779,14 @@ async function restartEngine() {
                 <button type="button" class="btn btn-secondary" @click="openFeature('vm')">Open VM picker</button>
               </SRow>
             </SGroup>
-            <p v-else class="s-note">Open a project to view registered virtual machines.</p>
+            <p v-else class="s-note">Open a project to view serial devices and virtual machines, and to configure sandbox access.</p>
           </template>
           <template v-else-if="current === 'routines'">
-            <SGroup v-if="project" title="This project">
-              <div class="s-row routines-row"><RoutinesPanel :root="project.workspace.root" :live="live" :active="true" /></div>
+            <SGroup v-if="project">
+              <div class="s-row routines-row"><RoutinesPanel :root="project.workspace.root" :live="live" :active="true" :revision="scheduleRevision" /></div>
             </SGroup>
-            <p v-else class="s-note">Open a project to see, add and edit its routines.</p>
-            <p v-if="project" class="s-note">To keep routines running after Dial quits, <button class="schedule-link" @click="go('schedules')">open Schedules</button>.</p>
+            <ProjectTools v-if="project && live" :key="`schedules:${project.workspace.root}`" class="continued" which="schedules" :snap="project" embedded @changed="scheduleRevision++" />
+            <p v-if="!project" class="s-note">Open a project to see, add and edit its routines.</p>
             <SidebarSectionSetting section="routines" name="Routines" />
           </template>
           <HealthSettings v-else-if="current === 'health'" />
@@ -739,8 +812,7 @@ async function restartEngine() {
             <span>The design preview has no engine. Start the app normally to edit these settings.</span>
           </template>
           <template v-else-if="live">
-            <div class="spinner" />
-            <p>Loading settings…</p>
+            <LoadingRows label="Loading settings" :rows="5" />
           </template>
           <template v-else>
             <Icon name="gear" :size="22" />
@@ -762,6 +834,7 @@ async function restartEngine() {
             <SSegmented v-model="scope" :options="scopeOptions" label="Save changes for" :title="scopeHelp" />
           </div>
           <p class="scope-note" :title="scopeHelp">Edits save for {{ scopeDestination }}. Project values override Everywhere.</p>
+          <p v-if="experimentNote" class="scope-note">{{ experimentNote }}</p>
           <div v-if="groups.length > 2" class="jump" aria-label="Sections">
             <button v-for="g in orderedGroups" :key="g.id" @click="jump(g.id)">{{ g.title }}</button>
           </div>
@@ -775,17 +848,36 @@ async function restartEngine() {
             </details>
             <SGroup v-else :id="g.id" :title="g.title">
               <template v-for="s in g.items" :key="`${snap.workspace?.root}:${project?.engineId}:${project?.sessionId}:${scope}:${s.key}`">
-                <CompactionTrigger v-if="project && hasTriggerPicker && s.key === PERCENT_KEY && percentTrigger && tokenTrigger"
-                  :percent="percentTrigger" :tokens="tokenTrigger" :snap="project" :scope="scope" />
+                <template v-if="project && hasTriggerPicker && s.key === PERCENT_KEY && percentTrigger && tokenTrigger">
+                  <CompactionTrigger :percent="percentTrigger" :tokens="tokenTrigger" :snap="project" :scope="scope" />
+                  <details v-if="triggerRows.some(row => row.source || row.modified)" class="raw trigger-values">
+                    <summary>Saved trigger values and resets</summary>
+                    <SettingRow v-for="row in triggerRows" :key="row.key" :setting="row" :snap="project" :page-scope="scope" comparison-only />
+                  </details>
+                </template>
                 <SettingRow v-else-if="project && !(hasTriggerPicker && isCompactionThreshold(s.key))"
                   :setting="s" :snap="project" :page-scope="scope" />
                 <PiperVoiceSetup v-if="project && s.key === 'voice.tts.backend' && piperSelected" :snap="project" />
+                <HorizonKvSetup v-if="project && s.key === 'experimental.horizon_kv' && horizonKvEnabled" :snap="project" />
               </template>
             </SGroup>
             <VoiceInputHealth v-if="project && current === 'voice' && g.items.some((s) => s.key === 'voice.stt.input_device')"
               :key="`${project.engineId}:${project.sessionId}`" :voice="project.voice" />
           </template>
-          <CompanionWakeSetting v-if="current === 'voice'" />
+          <template v-if="current === 'privacy'">
+            <p v-if="replayNote" class="s-note">{{ replayNote }}</p>
+            <p v-if="replayMicNote" class="s-note">{{ replayMicNote }}</p>
+            <SGroup title="Always listening">
+              <SRow label="“Hey Dial” wake word" description="When it is on, the microphone stays open to hear the wake word.">
+                <button type="button" class="btn btn-secondary" @click="locateAppRow({ page: 'voice', label: 'Wake word' })">Voice settings</button>
+              </SRow>
+            </SGroup>
+          </template>
+          <template v-if="current === 'voice'">
+            <p class="scope-note">Wake word · {{ PAGE_SAVES.computer.label }}</p>
+            <CompanionWakeSetting />
+          </template>
+          <NudgeThresholds v-if="project && current === 'model' && !overlay" :snap="project" />
           <p v-if="!groups.length && !rawTables.length && current !== 'voice'" class="nothing">This page has no settings.</p>
           <details v-if="rawTables.length" class="raw">
             <summary>Full configuration tables ({{ rawTables.length }})</summary>
@@ -870,6 +962,12 @@ h1 {
   border-right: 1px solid var(--border);
 }
 .entries { display: contents; }
+/* The row a search result opened. */
+.body :deep(.s-row.located) {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.body :deep(.s-row) { transition: background var(--dur-slow, 300ms) var(--ease); }
 .nav > *, .entries > * {
   flex-shrink: 0;
 }
@@ -955,6 +1053,8 @@ h1 {
 }
 .body > :deep(.s-page:has(+ .s-page.continued)) { padding-bottom: 0; }
 .body > .s-page.continued { padding-top: var(--space-xl); }
+/* A shared section drawn inside a page lines up with that page's own cards. */
+.body :deep(.s-page .s-page.continued) { max-width: none; margin: 0; padding: var(--space-xl) 0; }
 .filters {
   display: flex;
   flex-wrap: wrap;
@@ -1041,7 +1141,7 @@ h1 {
 }
 .nav-hint {
   padding: var(--space-xs) var(--space-sm-md);
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
 }
 
@@ -1104,7 +1204,6 @@ h1 {
 }
 .subtab:hover { background: var(--hover); color: var(--text); }
 .subtab.active { color: var(--text); background: var(--active); font-weight: 600; }
-.schedule-link { color: var(--accent); text-decoration: underline; }
 @container settings-body (max-width: 620px) {
   .body > :deep(.s-page), .subtabs, .body > .restart-wrap { padding-inline: var(--space-lg); }
   .body .jump { margin-inline: calc(-1 * var(--space-lg)); padding-inline: var(--space-lg); }
@@ -1132,7 +1231,7 @@ h1 {
 .scope-note {
   margin: 0 0 var(--space-md);
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.6;
   color: var(--text-faint);
 }
@@ -1154,7 +1253,7 @@ h1 {
   padding: 0 11px;
   border: 1px solid var(--border-strong);
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-muted);
 }
 .jump button:hover {
@@ -1170,6 +1269,7 @@ h1 {
 .raw {
   margin-top: 30px;
 }
+.raw.trigger-values { margin: var(--space-sm) var(--space-md); }
 .raw summary {
   margin: 0 var(--space-xs) var(--space-sm);
   font-size: var(--text-sm);
@@ -1235,7 +1335,7 @@ h1 {
   color: var(--text);
 }
 .tile-about {
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.45;
   color: var(--text-faint);
 }

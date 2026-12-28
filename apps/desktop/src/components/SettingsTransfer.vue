@@ -4,10 +4,11 @@
 import { computed, ref } from "vue";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { ask } from "../confirmation";
-import { settings, settingsFiles } from "../bridge";
+import { providerApi, settings, settingsFiles } from "../bridge";
 import { applySettingsChange, engineCall, readable, settingsApplyNote } from "../engineTools";
-import { buildExport, captureRestorePoint, importPlan, parseImport, preview, restorePlan, type ImportItem, type RestorePoint } from "../settingsTransfer";
+import { buildExport, captureRestorePoint, importPlan, parseImport, preview, programPaths, restorePlan, type ImportItem, type RestorePoint, type TransferAccount } from "../settingsTransfer";
 import type { OpenSnapshot, Setting, SettingScope } from "../types";
+import { ui } from "../ui";
 import SGroup from "./settings/SGroup.vue";
 import SRow from "./settings/SRow.vue";
 import SSegmented from "./settings/SSegmented.vue";
@@ -19,18 +20,32 @@ const scopeOptions = [{ value: "global", label: "Everywhere" }, { value: "projec
 const withProject = ref(false);
 const busy = ref(false), error = ref(""), notice = ref("");
 
+/** Providers with a sign-in or saved key on this computer. */
+async function connectedAccounts(): Promise<TransferAccount[]> {
+  const id = await providerApi.open(props.snap.workspace.root, () => {});
+  try {
+    const { providers, key_providers = [], endpoint_keys = [] } = await providerApi.list(id);
+    return [...providers.filter((p) => p.signed_in), ...[...key_providers, ...endpoint_keys].filter((p) => p.key_saved)]
+      .map((p) => ({ id: p.provider, name: p.name }));
+  } finally {
+    void providerApi.close(id).catch(() => {});
+  }
+}
+
 async function exportSettings() {
   if (busy.value) return;
   error.value = notice.value = "";
   if (!props.rows.length) { error.value = "Engine settings load with the engine; try again once Dial is connected."; return; }
-  const file = buildExport(props.rows, withProject.value);
-  const count = Object.keys(file.settings).length + Object.keys(file.project ?? {}).length;
   busy.value = true;
   try {
+    const rows = props.rows, project = withProject.value;
+    const accounts = await connectedAccounts().catch(() => null);
+    const file = buildExport(rows, project, new Date(), accounts ?? []);
+    const count = Object.keys(file.settings).length + Object.keys(file.project ?? {}).length;
     const path = await saveDialog({ title: "Export Dial settings", defaultPath: "dial-settings.json", filters: [{ name: "Dial settings", extensions: ["json"] }] });
     if (!path) return;
     await settingsFiles.write(path, `${JSON.stringify(file, null, 2)}\n`);
-    notice.value = `Exported ${count} setting${count === 1 ? "" : "s"} to ${path}. Credentials and hidden values are left out.`;
+    notice.value = `Exported ${count} setting${count === 1 ? "" : "s"} to ${path}. Credentials and hidden values are left out.${accounts ? "" : " The list of accounts to sign in to could not be read, so it is not included."}`;
   } catch (e) {
     error.value = `Could not export: ${readable(e)}`;
   } finally {
@@ -40,6 +55,10 @@ async function exportSettings() {
 
 /** The file being imported, until applied or cancelled. */
 const pending = ref<{ path: string; settings: Record<string, unknown>; project: Record<string, unknown> | null } | null>(null);
+/** Imported program paths with no file here, and accounts from the file not connected here. */
+const missing = ref(new Set<string>());
+const signIns = ref<TransferAccount[]>([]);
+const missingIn = (item: ImportItem) => programPaths(item.key, item.value).filter((path) => missing.value.has(path));
 const part = ref<"settings" | "project">("settings");
 const target = ref<SettingScope>("global");
 const plan = computed<ImportItem[]>(() => (pending.value ? importPlan((part.value === "project" ? pending.value.project : pending.value.settings) ?? {}, props.rows) : []));
@@ -54,7 +73,12 @@ async function chooseImport() {
     const path = await openDialog({ title: "Import Dial settings", multiple: false, directory: false, filters: [{ name: "Dial settings", extensions: ["json"] }] });
     if (typeof path !== "string") return;
     const parsed = parseImport(await settingsFiles.read(path));
-    pending.value = { path, ...parsed };
+    const programs = [parsed.settings, parsed.project ?? {}].flatMap((values) => Object.entries(values).flatMap(([key, value]) => programPaths(key, value)));
+    missing.value = new Set(programs.length ? await settingsFiles.missingPrograms([...new Set(programs)]) : []);
+    // Unknown is shown as still to do: listing an account that is connected costs less than hiding one that isn't.
+    const here = new Set(parsed.accounts.length ? (await connectedAccounts().catch(() => [])).map((a) => a.id) : []);
+    signIns.value = parsed.accounts.filter((a) => !here.has(a.id));
+    pending.value = { path, settings: parsed.settings, project: parsed.project };
     part.value = "settings";
     target.value = "global";
     if (!Object.keys(parsed.settings).length && parsed.project && Object.keys(parsed.project).length) {
@@ -189,6 +213,7 @@ async function previewRestorePoint() {
             <span class="kind">{{ KIND_TEXT[item.kind] }}</span>
             <span v-if="item.kind === 'change'" class="values"><code>{{ preview(item.current) }}</code> → <code>{{ preview(item.value) }}</code></span>
             <span v-else-if="item.kind === 'new'" class="values"><code>{{ preview(item.value) }}</code></span>
+            <span v-if="missingIn(item).length" class="missing">Program not found on this computer: {{ missingIn(item).join(", ") }}</span>
           </li>
         </ul>
         <p v-else class="s-note">This file has no settings to import.</p>
@@ -199,6 +224,10 @@ async function previewRestorePoint() {
           </button>
         </div>
       </div>
+    </SRow>
+    <SRow v-if="signIns.length" label="Accounts to connect" :description="`${signIns.map((a) => a.name).join(', ')}. Credentials are never in a settings file, so connect these again on this computer.`">
+      <button class="btn btn-secondary" @click="signIns = []">Dismiss</button>
+      <button class="btn btn-secondary" @click="ui.settingsTab = 'providers'">Open Providers</button>
     </SRow>
     <template #after>
       <p v-if="error" role="alert" class="s-note s-note-error">{{ error }}</p>
@@ -217,6 +246,7 @@ async function previewRestorePoint() {
 .plan .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .plan .kind { color: var(--text-faint); }
 .plan .values { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
+.plan .missing { grid-column: 1 / -1; overflow-wrap: anywhere; color: var(--text); }
 .plan li.same, .plan li.secret { opacity: 0.6; }
 .plan code { font-family: var(--font-mono); font-size: var(--text-xs); }
 .actions { display: flex; justify-content: flex-end; gap: var(--space-sm); }

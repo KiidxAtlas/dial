@@ -1,8 +1,10 @@
 <script setup lang="ts">
 // Every Identity on this computer, including ones listed only in another project.
 import { computed, onMounted, ref } from "vue";
+import LoadingRows from "../LoadingRows.vue";
+import ErrorNotice from "../ErrorNotice.vue";
 import { showToast, snapshot } from "../../bridge";
-import { identities, refreshIdentities, setIdentityProject, type IdentitySummary } from "../../identities";
+import { createIdentity, identities, refreshIdentities, setIdentityProject, type IdentitySummary } from "../../identities";
 import SGroup from "./SGroup.vue";
 import SRow from "./SRow.vue";
 
@@ -14,6 +16,21 @@ const sorted = computed(() =>
 );
 
 onMounted(() => void refreshIdentities());
+
+const newName = ref("");
+async function create() {
+  if (busy.value || !newName.value.trim()) return;
+  busy.value = "new";
+  try {
+    // Made from a list, not chosen for the open chat.
+    await createIdentity(newName.value.trim(), { activate: false, openEditor: false });
+    newName.value = "";
+  } catch (error) {
+    showToast(String(error));
+  } finally {
+    busy.value = null;
+  }
+}
 
 function folderName(path: string): string {
   return path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
@@ -39,10 +56,15 @@ async function scope(item: IdentitySummary, project: string) {
 
 <template>
   <SGroup title="All Identities">
-    <button v-if="identities.listError" type="button" class="s-empty retry" @click="refreshIdentities">
-      Couldn’t load Identities · Retry
-    </button>
-    <div v-else-if="!sorted.length" class="s-empty">{{ identities.loaded ? "No Identities yet." : "Loading…" }}</div>
+    <ErrorNotice v-if="identities.listError" title="Could not load Identities" :error="identities.listError" @retry="refreshIdentities" />
+    <LoadingRows v-else-if="!sorted.length && !identities.loaded" label="Loading Identities" />
+    <div v-else-if="!sorted.length" class="s-empty">
+      An Identity gives Dial its own name, instructions and tools for one kind of work.
+      <form class="first" @submit.prevent="create">
+        <input v-model="newName" class="s-input" aria-label="Identity name" placeholder="Name, e.g. Reviewer" />
+        <button class="btn btn-primary" :disabled="!newName.trim() || busy === 'new'">Create Identity</button>
+      </form>
+    </div>
     <SRow
       v-for="item in sorted"
       v-else
@@ -74,10 +96,5 @@ async function scope(item: IdentitySummary, project: string) {
 </template>
 
 <style scoped>
-.retry {
-  width: 100%;
-}
-.retry:hover {
-  color: var(--text);
-}
+.first { display: flex; justify-content: center; gap: var(--space-sm); margin-top: var(--space-md); }
 </style>

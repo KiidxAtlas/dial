@@ -50,7 +50,8 @@ export function healthDiagnostics(input: {
     capabilities: capabilities ? {
       total: capabilities.length,
       installed: capabilities.filter(c => c.installed).length,
-      manual: capabilities.filter(c => !c.installed && c.setupBlocker).length,
+      manual: capabilities.filter(c => !c.installed && c.supported !== false && c.setupBlocker).length,
+      unavailable: capabilities.filter(c => !c.installed && c.supported === false).length,
     } : doctorFailed ? 'check-failed' : 'unknown',
   };
 }

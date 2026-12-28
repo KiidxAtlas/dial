@@ -305,7 +305,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", outside, true));
 .none {
   margin: 0;
   padding: var(--space-sm-md) var(--space-sm);
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
 }
 </style>

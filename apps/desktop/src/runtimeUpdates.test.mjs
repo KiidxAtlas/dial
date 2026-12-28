@@ -298,7 +298,7 @@ test('the page shows the state of the session on screen, which outlives the page
   assert.ok(buttons.has('Check again'));
   assert.doesNotMatch(buttons.get('Check again'), /\bdisabled\b/);
   assert.match(buttons.get('Update all'), /\bdisabled\b/);
-  assert.match(buttons.get('Restart engine'), /\bdisabled\b/);
+  assert.doesNotMatch(buttons.get('Restart after this turn'), /\bdisabled\b/, 'a restart can wait for the turn');
   await checkRuntimes(runtimeState(a), { ...runningHost, call: fake.call });
   assert.deepEqual(fake.calls, ['check']);
   assert.equal(runtimeState(a).rows[0].detail, 'old');
@@ -316,7 +316,7 @@ test('the page shows the state of the session on screen, which outlives the page
   await show('/work', 'A', 'live', false, 3);
   assert.equal(runningHost.checkReady(), false, 'the previous engine cannot dispatch a check');
   assert.deepEqual(runtimeState(a).updated, []);
-  assert.ok(!(await render()).includes('Restart engine'));
+  assert.doesNotMatch(await render(), /Restart (engine|after)/);
   assert.deepEqual(other.updated, ['mlx'], "another project's engine did not restart");
 
   const { explain } = runtimeHost(a);
@@ -347,7 +347,7 @@ test('the page shows the state of the session on screen, which outlives the page
     assert.doesNotMatch(await render(), /<progress/);
     assert.deepEqual(fake.calls, ['review mlx', 'review llama', 'apply mlx', 'review llama'], kind);
     await show('/work', 'C', 'live', true, 5);
-    assert.match(await render(), /Runtime updates paused.*Completed: mlx\. Remaining: llama\..*<button[^>]+disabled[^>]*>Resume updates/s);
+    assert.match(await render(), /Runtime updates paused.*Updated: mlx\. Remaining: llama\..*<button[^>]+disabled[^>]*>Resume updates/s);
     await show('/work', 'C', 'live', false, 5);
     const resumeButton = (await render()).match(/<button([^>]*)>Resume updates<\/button>/);
     assert.ok(resumeButton, 'Resume action is rendered');

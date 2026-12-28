@@ -155,7 +155,7 @@ function add() {
 .empty {
   margin: 0;
   padding: var(--space-sm-md);
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
 }
 .add {

@@ -3,9 +3,11 @@
 // Works without a project. Nothing installs until the user has seen what would run.
 import { computed, onMounted, ref } from "vue";
 import { ask } from "../confirmation";
-import { setupApi, showToast, snapshot, type Capability, type CliLink } from "../bridge";
-import { capabilitySetup, checkCapabilities, installCapabilities, reviewCapabilities } from "../capabilitySetup";
-import { installPercent } from "../modelDownloadProgress";
+import { files, openExternal, restartWhenIdle, setupApi, showToast, snapshot, type Capability, type CliLink } from "../bridge";
+import type { OpenSnapshot } from "../types";
+import { capabilitySetup, checkCapabilities, installCapabilities, manualStep, reviewCapabilities } from "../capabilitySetup";
+import { copyText } from "../sessionActions";
+import SetupProgress from "./SetupProgress.vue";
 import { needsEngineInstall, updates } from "../updates";
 import { ui } from "../ui";
 import Icon from "./Icon.vue";
@@ -29,15 +31,28 @@ const load = () => checkCapabilities(true);
 const kokoro = computed(() => report.value?.capabilities.find((c) => c.id === "kokoro"));
 const shown = (c: Capability) => !query.value.trim() || `${c.name} ${c.id}`.toLowerCase().includes(query.value.trim().toLowerCase());
 const installed = computed(() => (report.value?.capabilities ?? []).filter((c) => c.id !== "kokoro" && c.installed && shown(c)));
-const available = computed(() => (report.value?.capabilities ?? []).filter((c) => c.id !== "kokoro" && !c.installed && shown(c)));
-const total = computed(() => report.value?.capabilities.length ?? 0);
+const missing = computed(() => (report.value?.capabilities ?? []).filter((c) => c.id !== "kokoro" && !c.installed && shown(c)));
+/** Nothing to set up on this computer, so these stay out of the counts and the setup list. */
+const unavailable = computed(() => missing.value.filter((c) => c.supported === false));
+const automatic = computed(() => missing.value.filter((c) => c.supported !== false && !c.setupBlocker));
+const manual = computed(() => missing.value.filter((c) => c.supported !== false && c.setupBlocker));
+const available = computed(() => [...automatic.value, ...manual.value]
+  .map((c) => ({ ...c, manual: c.setupBlocker ? manualStep(c.setupBlocker) : null })));
+const total = computed(() => report.value?.capabilities.filter((c) => c.installed || c.supported !== false).length ?? 0);
+/** With a matching setup, its own review button or manual step is the fix; otherwise the engine's text is. */
+const debuggers = computed(() => (snapshot.value?.workspace ? report.value?.debuggers ?? [] : []).map((d) => {
+  const setup = d.installed ? undefined : report.value?.capabilities.find((c) => c.id === d.setupId && !c.installed);
+  return { ...d, setup: setup && !setup.setupBlocker ? setup : undefined, step: setup ? setup.setupBlocker || "" : d.fix };
+}));
 
-const automatic = computed(() => available.value.filter((c) => c.setupBlocker === ""));
+/** The batch covers only setups whose plan this engine can preview (older ones omit the blocker). */
+const batch = computed(() => automatic.value.filter((c) => c.setupBlocker === ""));
 const open = ref(""), plan = ref(""), planError = ref(""), busy = ref<"" | "preview" | "install">("");
 const log = ref(""), notice = ref("");
 const verified = ref(false);
 const chosen = ref<Capability[]>([]);
 const locked = computed(() => !!busy.value || !!capabilitySetup.installing);
+const installingName = computed(() => capabilitySetup.report?.capabilities.find((c) => c.id === capabilitySetup.installing)?.name || capabilitySetup.installing);
 const kokoroError = ref(""), kokoroNotice = ref("");
 async function useKokoro() {
   if (locked.value || !kokoro.value || kokoro.value.setupBlocker) return;
@@ -79,7 +94,8 @@ async function install() {
     const result = await installCapabilities(chosen.value);
     log.value = result.log;
     notice.value = result.notice;
-    planError.value = result.error;
+    planError.value = result.cancelled ? "" : result.error;
+    if (result.cancelled) notice.value = [result.error, result.notice].filter(Boolean).join(" ");
     verified.value = !result.error;
     if (verified.value) showToast(`${chosen.value.length === 1 ? chosen.value[0].name : "Selected capabilities"} set up and verified`);
   } catch (e) {
@@ -87,6 +103,25 @@ async function install() {
   } finally {
     plan.value = "";
     busy.value = "";
+  }
+}
+
+/** Local model servers can run a copy the user already has, instead of an install. */
+const choosing = ref(""), choiceNote = ref<{ id: string; text: string; failed: boolean } | null>(null);
+async function chooseExecutable(c: Capability, reset = false) {
+  if (locked.value || choosing.value) return;
+  choosing.value = c.id;
+  choiceNote.value = null;
+  try {
+    const path = reset ? null : await files.chooseExecutable(c.name);
+    if (!reset && !path) return;
+    const text = await setupApi.useExecutable(c.id, path);
+    choiceNote.value = { id: c.id, text, failed: false };
+    await load();
+  } catch (e) {
+    choiceNote.value = { id: c.id, text: String(e), failed: true };
+  } finally {
+    choosing.value = "";
   }
 }
 
@@ -140,6 +175,37 @@ async function addPath() {
     linking.value = false;
   }
 }
+
+// ── Shell environment ────────────────────────────────────────────────────────
+
+const reloading = ref(false), shellNotice = ref(""), shellError = ref("");
+/** Re-read the profile, then restart this chat's engine: a running engine keeps its environment. */
+async function reloadShell() {
+  if (reloading.value) return;
+  reloading.value = true;
+  shellNotice.value = shellError.value = "";
+  try {
+    const { changed, stale } = await setupApi.reloadShellEnv();
+    const kept = stale.length ? ` Reopen Desktop to drop ${stale.join(", ")}.` : "";
+    if (!changed.length) {
+      shellNotice.value = `Nothing new in your shell profile.${kept}`;
+      return;
+    }
+    const found = `Updated ${changed.join(", ")}.`;
+    const snap = snapshot.value;
+    if (snap?.workspace && snap.connection.state === "live") {
+      shellNotice.value = `${found} ${snap.turnRunning ? "This chat restarts when its turn ends." : "Restarting this chat…"}${kept}`;
+      void loadLink();
+      const restarted = await restartWhenIdle(snap as OpenSnapshot, 'join');
+      shellNotice.value = `${found} ${restarted ? "This chat now uses it." : "This chat did not restart, so it keeps the old values."} Other open chats use it after they restart.${kept}`;
+    } else shellNotice.value = `${found} New chats use it.${kept}`;
+    void load();
+  } catch (e) {
+    shellError.value = String(e);
+  } finally {
+    reloading.value = false;
+  }
+}
 const linkLine = computed(() => {
   const l = link.value;
   if (!l) return linkError.value ? "" : "Checking…";
@@ -187,13 +253,16 @@ onMounted(() => { void load(); void loadLink(); });
       <button class="btn btn-primary" @click="ui.settingsTab = 'updates'">Open Updates</button>
     </div>
 
-    <SGroup v-if="kokoro" title="Local voice">
-      <SRow label="Kokoro-82M" description="English speech for read-aloud and Companion replies. Runs offline after setup; no API key or Python. This does not set up your microphone.">
-        <button v-if="!kokoro.setupBlocker" class="btn btn-primary" :disabled="locked || loading" @click="useKokoro">
+    <SGroup v-if="kokoro || voiceSession" title="Local voice">
+      <SRow v-if="kokoro" label="Kokoro-82M" description="English speech for read-aloud and Companion replies. Runs offline after setup; no API key or Python. This does not set up your microphone.">
+        <button v-if="kokoro.supported !== false && !kokoro.setupBlocker" class="btn btn-primary" :disabled="locked || loading" @click="useKokoro">
           <Icon name="download" :size="14" /> {{ capabilitySetup.installing === 'kokoro' ? 'Setting up…' : kokoro.installed ? 'Use Kokoro' : 'Download and use' }}
         </button>
         <template #below-text>
-          <p v-if="kokoro.setupBlocker" class="s-desc">{{ kokoro.setupBlocker }}</p>
+          <p v-if="kokoro.supported === false || kokoro.setupBlocker" class="s-desc">
+            {{ kokoro.setupBlocker || 'Kokoro is not available on this computer.' }}
+            {{ voiceSession ? 'Check Piper below for offline speech.' : 'Open a connected project to check Piper voices.' }}
+          </p>
           <p v-else-if="!kokoro.installed" class="s-desc">About 130 MB · Apache-2.0 model</p>
           <p v-if="capabilitySetup.installing === 'kokoro'" role="status" class="s-desc">Downloading, verifying and testing the local voice…</p>
           <p v-if="kokoroError" role="alert" class="s-error">{{ kokoroError }}</p>
@@ -217,21 +286,35 @@ onMounted(() => { void load(); void loadLink(); });
           <p v-if="linkError" role="alert" class="s-error">{{ linkError }}</p>
         </template>
       </SRow>
+      <SRow v-if="snapshot && snapshot.platform !== 'windows'" label="Shell environment" description="Desktop reads PATH and API keys from your shell profile when it opens. Reload after you edit the profile.">
+        <button class="btn btn-secondary" :disabled="reloading" @click="reloadShell"><Icon name="refresh" :size="14" /> {{ reloading ? "Reloading…" : "Reload" }}</button>
+        <template v-if="shellNotice || shellError" #below-text>
+          <p v-if="shellNotice" role="status" class="s-desc">{{ shellNotice }}</p>
+          <p v-if="shellError" role="alert" class="s-error">{{ shellError }}</p>
+        </template>
+      </SRow>
+      <SRow v-else-if="snapshot" label="Environment variables" description="After changing PATH or API keys in Windows, quit Desktop and reopen it from the Start menu. If you launch from a terminal, open a new terminal first." />
+    </SGroup>
+
+    <SGroup v-if="debuggers.length && !error" title="Debuggers for this project" description="Dial picks a debugger from the project's files. These are the languages it found here.">
+      <SRow v-for="d in debuggers" :key="d.adapter" :label="d.adapter" :hint="d.fileTypes.join(' ')" :description="d.step || undefined" :status="d.installed ? { text: 'Ready', kind: 'ok' } : { text: 'Not set up' }">
+        <button v-if="d.setup" class="btn btn-secondary" :disabled="locked || loading" :aria-label="`Review setup for the ${d.adapter} debugger`" @click="previewFix(d.setup.id, [d.setup])">Review setup</button>
+      </SRow>
     </SGroup>
 
     <SGroup title="Optional capabilities" :description="report ? `${report.capabilities.filter((c) => c.installed).length} of ${total} set up. Language servers, voice, local runtimes and helpers Dial uses when they exist.` : 'Language servers, voice, local runtimes and helpers Dial uses when they exist.'">
       <div class="capability-actions">
         <input v-if="total > 8" v-model="query" class="s-input find" placeholder="Filter" aria-label="Filter capabilities" spellcheck="false" />
         <button class="btn btn-secondary" :disabled="loading" @click="load"><Icon name="refresh" :size="14" /> {{ loading ? "Checking…" : "Check again" }}</button>
-        <button v-if="automatic.length > 1" class="btn btn-primary" :disabled="locked || loading" @click="previewFix('batch', automatic)">Review {{ automatic.length }} {{ query.trim() ? 'matching' : 'available' }} setups</button>
+        <button v-if="batch.length > 1" class="btn btn-primary" :disabled="locked || loading" @click="previewFix('batch', batch)">Review {{ batch.length }} {{ query.trim() ? 'matching' : 'available' }} setups</button>
+        <p v-if="batch.length > 1 && manual.length" class="s-desc batch-note">{{ manual.length }} more {{ manual.length === 1 ? 'needs' : 'need' }} a manual step and {{ manual.length === 1 ? 'is' : 'are' }} not included.</p>
       </div>
       <SRow v-if="error" label="Could not run the check" :description="error">
         <button class="btn btn-secondary" @click="load">Try again</button>
       </SRow>
       <SRow v-else-if="!report" label="Checking what is installed…" />
-      <section v-if="!open && capabilitySetup.installing" role="status" class="plan">
-        {{ capabilitySetup.progress }}
-        <progress :value="installPercent(capabilitySetup.progress)" max="100" aria-label="Capability setup" />
+      <section v-if="!open && capabilitySetup.installing" class="plan">
+        <SetupProgress :id="capabilitySetup.installing" :name="installingName" :line="capabilitySetup.progress" label="Capability setup" />
       </section>
       <section v-if="open" class="plan" aria-label="Capability setup">
         <div class="plan-actions">
@@ -239,8 +322,8 @@ onMounted(() => { void load(); void loadLink(); });
           <button class="btn btn-secondary" :disabled="locked" @click="open = ''">Close review</button>
         </div>
         <p v-if="busy === 'preview'" role="status" class="s-desc">Checking what setup would do…</p>
-        <p v-if="busy === 'install'" role="status" class="s-desc">{{ capabilitySetup.progress || 'Checking setup…' }}</p>
-        <progress v-if="busy" :value="installPercent(capabilitySetup.progress)" max="100" aria-label="Capability setup" />
+        <SetupProgress v-if="busy === 'install' && capabilitySetup.installing" :id="capabilitySetup.installing" :name="installingName" :line="capabilitySetup.progress" label="Capability setup" />
+        <progress v-else-if="busy" max="100" aria-label="Capability setup" />
         <pre v-if="plan">{{ plan }}</pre>
         <div v-if="plan && busy !== 'install'" class="plan-actions">
           <span class="s-desc">Optional. Nothing installs until you confirm.</span>
@@ -253,13 +336,30 @@ onMounted(() => { void load(); void loadLink(); });
       </section>
       <p v-if="open && verified" role="status" class="s-desc">Setup complete. Dial verified the selected capabilities are ready.</p>
       <template v-if="report && !error">
-        <SRow v-for="c in available" :key="c.id" class="capability-row" :label="c.name" :hint="c.id" :description="c.setupBlocker ?? undefined" :status="{ text: c.setupBlocker ? 'Manual step needed' : 'Not set up' }">
+        <SRow v-for="c in available" :key="c.id" class="capability-row" :label="c.name" :hint="c.id" :description="c.setupBlocker ?? undefined" :status="{ text: c.status ?? (c.setupBlocker ? 'Manual step needed' : 'Not set up') }">
           <button v-if="!c.setupBlocker" class="btn btn-secondary" :disabled="locked || loading" :aria-expanded="open === c.id" @click="previewFix(c.id, [c])">Review setup</button>
+          <template v-else-if="c.manual">
+            <button v-if="c.manual.url" class="btn btn-secondary" :title="c.manual.url" :aria-label="`Open instructions for ${c.name}`" @click="openExternal(c.manual.url)">Open instructions</button>
+            <button v-if="c.manual.command" class="btn btn-secondary" :title="c.manual.command" :aria-label="`Copy setup command for ${c.name}`" @click="copyText(c.manual.command, 'Command copied')">Copy command</button>
+            <button v-if="!c.manual.url && !c.manual.command" class="btn btn-secondary" :aria-label="`Copy instructions for ${c.name}`" @click="copyText(c.setupBlocker, 'Instructions copied')">Copy instructions</button>
+          </template>
+          <button v-if="c.chosenExecutable" class="btn btn-secondary" :disabled="locked || !!choosing" :aria-label="`Stop using the chosen ${c.name} executable`" @click="chooseExecutable(c, true)">Stop using it</button>
+          <button v-if="c.takesExecutable" class="btn btn-secondary" :disabled="locked || !!choosing" :aria-label="`Choose an existing ${c.name} executable`" @click="chooseExecutable(c)">{{ choosing === c.id ? 'Checking…' : 'Choose existing…' }}</button>
+          <template v-if="choiceNote?.id === c.id" #below-text><p :role="choiceNote.failed ? 'alert' : 'status'" :class="choiceNote.failed ? 's-error' : 's-desc'">{{ choiceNote.text }}</p></template>
         </SRow>
         <SRow v-for="c in installed" :key="c.name" :label="c.name" :status="{ text: 'Ready', kind: 'ok' }">
-          <template v-if="c.path" #below-text><code class="path" :title="c.path">{{ c.path }}</code></template>
+          <button v-if="c.chosenExecutable" class="btn btn-secondary" :disabled="locked || !!choosing" :aria-label="`Stop using the chosen ${c.name} executable`" @click="chooseExecutable(c, true)">Stop using it</button>
+          <button v-if="c.takesExecutable" class="btn btn-secondary" :disabled="locked || !!choosing" :aria-label="`Choose another ${c.name} executable`" @click="chooseExecutable(c)">{{ choosing === c.id ? 'Checking…' : 'Change…' }}</button>
+          <template v-if="c.path || choiceNote?.id === c.id" #below-text>
+            <code v-if="c.path" class="path" :title="c.path">{{ c.path }}</code>
+            <p v-if="choiceNote?.id === c.id" :role="choiceNote.failed ? 'alert' : 'status'" :class="choiceNote.failed ? 's-error' : 's-desc'">{{ choiceNote.text }}</p>
+          </template>
         </SRow>
-        <SRow v-if="!available.length && !installed.length" label="Nothing matches" description="Try a shorter word." />
+        <details v-if="unavailable.length" class="unavailable" :open="!!query.trim()">
+          <summary>Not available on this computer ({{ unavailable.length }})</summary>
+          <SRow v-for="c in unavailable" :key="c.id" :label="c.name" :hint="c.id" :description="c.setupBlocker?.replace(/^Not available on this computer: /, '')" />
+        </details>
+        <SRow v-if="!available.length && !installed.length && !unavailable.length" label="Nothing matches" description="Try a shorter word." />
       </template>
     </SGroup>
 
@@ -275,6 +375,15 @@ onMounted(() => { void load(); void loadLink(); });
   flex-wrap: wrap;
   gap: var(--space-sm);
   padding: var(--space-md) var(--space-lg);
+}
+.batch-note {
+  flex-basis: 100%;
+  margin: 0;
+}
+.unavailable > summary {
+  padding: var(--space-md) var(--space-lg);
+  color: var(--text-muted);
+  cursor: pointer;
 }
 .capability-row {
   flex-wrap: wrap;

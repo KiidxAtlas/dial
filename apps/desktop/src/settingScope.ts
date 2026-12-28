@@ -2,7 +2,17 @@
 // it; the settings page passes it on as `source`). Older engines send nothing, so every helper
 // falls back to the scope the user picked on the page.
 
+import type { InjectionKey, Ref } from "vue";
+import type { NavPage } from "./settingsNav";
 import type { SettingScope } from "./types";
+
+/** What the tag beside a page's title says when everything on the page saves in one place. */
+export const PAGE_SAVES: Record<NonNullable<NavPage["saves"]>, { label: string; title: string }> = {
+  computer: { label: "This computer", title: "Saved on this computer, for every project" },
+  project: { label: "This project", title: "Saved for this project only" },
+  everywhere: { label: "Everywhere", title: "Saved for every project; a project can still have its own value" },
+};
+export const PAGE_SCOPE: InjectionKey<Ref<{ label: string; title: string } | null>> = Symbol("settings page scope");
 
 interface Sourced {
   source?: SettingScope | null;

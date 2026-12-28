@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { entryOf, navGroups, pageInfo, pageOfSetting, PAGES, resolvePage } from "./settingsNav.ts";
+import { APP_ROWS, entryOf, navGroups, pageInfo, pageOfSetting, PAGES, resolvePage } from "./settingsNav.ts";
 
 // The engine's tabs and the sections each holds (schema.rs `LAYOUT` after `settings_group`).
 const ENGINE = {
@@ -14,16 +14,17 @@ const ENGINE = {
   Tools: ["Shell", "Web", "Browser"],
   Memory: ["Memory", "Semantic memory"],
   Learning: ["Laya", "Training"],
-  Advanced: ["Runtime", "Local worker"],
   Experimental: ["Reasoning"],
+  Advanced: ["Runtime", "Local worker"],
 };
 
 test("every engine tab and section lands on exactly one listed page", () => {
-  const ids = new Set(PAGES.filter((p) => !p.hub).map((p) => p.id));
+  const engineIds = new Set([...PAGES.filter(p => p.engineOnly).map(p => p.id), 'engine:Experimental']);
+  const ids = navGroups({ project: true, engineIds }).flatMap(g => g.pages.flatMap(p => p.members.map(m => m.id)));
   for (const [tab, sections] of Object.entries(ENGINE)) {
     for (const section of sections) {
       const page = pageOfSetting({ tab, section, key: `x.${section}` });
-      assert.ok(ids.has(page), `${tab} › ${section} → ${page}`);
+      assert.equal(ids.filter(id => id === page).length, 1, `${tab} › ${section} → ${page}`);
     }
   }
   assert.equal(new Set(PAGES.map((p) => p.id)).size, PAGES.length, "page ids are unique");
@@ -53,9 +54,10 @@ test("old page ids still open the page that now holds them", () => {
   assert.equal(resolvePage("engine:Keys"), "keyboard");
   assert.equal(resolvePage("engine:Plugins"), "engine:Plugins");
   assert.equal(resolvePage("providers"), "providers");
-  for (const id of ["updates", "health", "library", "providers", "roles", "images", "training", "appearance", "usage", "skills", "extensions", "checks", "memory", "schedules", "integrations", "routines", "companion", "voice"]) {
+  for (const id of ["updates", "health", "library", "providers", "roles", "images", "training", "appearance", "usage", "skills", "extensions", "checks", "memory", "schedules", "integrations", "routines", "companion", "voice", "features", "boards", "vm", "experimental", "privacy", "devices"]) {
     assert.ok(pageInfo(resolvePage(id)), id);
   }
+  for (const [old, now] of [["schedules", "routines"], ["boards", "devices"], ["vm", "devices"], ["experimental", "engine:Experimental"], ["engine:Experimental", "engine:Experimental"]]) assert.equal(resolvePage(old), now);
   // A menu entry with no page of its own opens its first tab.
   assert.equal(resolvePage("features"), "companion");
   assert.equal(resolvePage("model-settings"), "model");
@@ -65,40 +67,55 @@ test("the sidebar lists engine pages only with a project, and only those the eng
   const none = ids(navGroups({ project: false, engineIds: null }));
   assert.ok(!none.includes("model") && !none.includes("keyboard"));
   assert.ok(none.includes("providers") && none.includes("voice"));
-  assert.ok(none.includes("boards") && none.includes("vm"));
+  assert.ok(none.includes("devices") && none.includes("routines"));
   const loading = ids(navGroups({ project: true, engineIds: null }));
-  assert.ok(loading.includes("experimental"), "listed while the engine loads");
+  assert.ok(loading.includes("advanced"), "listed while the engine loads");
   const loaded = ids(navGroups({ project: true, engineIds: new Set(["model", "tools", "engine:Plugins"]) }));
   assert.ok(loaded.includes("model") && loaded.includes("engine:Plugins"));
-  assert.ok(!loaded.includes("experimental") && !loaded.includes("keyboard"));
+  assert.ok(!loaded.includes("advanced") && !loaded.includes("keyboard"));
   const groups = navGroups({ project: true, engineIds: null });
-  assert.deepEqual(groups.map(g => g.title), ["General", "Models", "Agent", "System"]);
+  const populated = navGroups({ project: true, engineIds: new Set(Object.keys(ENGINE).map(tab => pageOfSetting({ tab, key: 'x' }))) });
+  assert.deepEqual(populated.map(g => g.title), Object.keys(ENGINE).filter(tab => tab !== 'Compaction'));
   assert.deepEqual(ids(groups).sort(), PAGES.filter(p => !p.hub).map(p => p.id).sort(), "every page is reachable, hubs only as menu entries");
   const compact = groups.flatMap(g => g.pages.map(p => p.shortLabel ?? p.label));
   assert.equal(new Set(compact).size, compact.length, "compact navigation labels are unambiguous");
 });
 
-test("the menu follows the four-group layout and folds related pages into tabs", () => {
+test("the menu follows engine purposes and folds related pages into tabs", () => {
   const groups = navGroups({ project: true, engineIds: null });
   const menu = Object.fromEntries(groups.map(g => [g.id, g.pages.map(p => p.shortLabel ?? p.label)]));
   assert.deepEqual(menu, {
-    general: ["Overview", "Appearance", "Updates", "Features"],
-    models: ["Providers", "Local", "Roles", "Usage", "Settings"],
-    agent: ["Skills", "Connectors", "Tools", "Memory"],
-    system: ["Connections", "Health", "Storage", "Import & export", "Advanced", "Experimental"],
+    common: ["Overview", "Companion", "Identities", "Types"],
+    appearance: ["Appearance", "Voice"],
+    keys: ["Keyboard"],
+    model: ["Local", "Roles", "Settings"],
+    connections: ["Providers", "Connectors", "Hooks & SSH"],
+    safety: ["Privacy", "Permissions"],
+    tools: ["Routines", "Boards & VMs", "Skills", "Tools"],
+    memory: ["Memory"],
+    learning: ["Learning"],
+    advanced: ["Updates", "Storage", "Advanced"],
   });
   const tabs = (id) => groups.flatMap(g => g.pages).find(p => p.id === id).members.map(m => m.id);
-  assert.deepEqual(tabs("features"), ["companion", "voice", "types", "identities", "routines", "schedules", "boards", "vm"]);
-  assert.equal(pageOfSetting({ tab: "Safety", key: "sandbox.serial_ports" }), "boards");
+  assert.deepEqual(tabs("providers"), ["providers", "usage"]);
+  assert.deepEqual(tabs("updates"), ["updates", "health"]);
+  assert.deepEqual(tabs("storage"), ["storage", "transfer"]);
+  assert.equal(pageOfSetting({ tab: "Appearance", section: "Screen replay", key: "replay.audio" }), "privacy");
+  assert.equal(pageOfSetting({ tab: "Safety", key: "sandbox.serial_ports" }), "devices");
   assert.equal(pageOfSetting({ tab: "Safety", key: "sandbox.mode" }), "safety");
-  assert.deepEqual(tabs("appearance"), ["appearance", "notifications", "keyboard"]);
+  assert.deepEqual(tabs("appearance"), ["appearance", "notifications"]);
   assert.deepEqual(tabs("model-settings"), ["model", "compaction", "images"]);
-  assert.deepEqual(tabs("tools"), ["tools", "safety", "checks"]);
-  assert.equal(entryOf("voice"), "features");
+  assert.deepEqual(tabs("tools"), ["tools", "checks"]);
+  assert.equal(entryOf("voice"), "voice");
   assert.equal(entryOf("overview"), "overview");
   // Without an engine, an entry whose lead page is engine-only still opens its other tabs.
   const bare = navGroups({ project: true, engineIds: new Set() }).flatMap(g => g.pages);
-  assert.deepEqual(bare.find(p => p.id === "tools").members.map(m => m.id), ["safety", "checks"]);
+  assert.deepEqual(bare.find(p => p.id === "tools").members.map(m => m.id), ["checks"]);
   assert.deepEqual(bare.find(p => p.id === "model-settings").members.map(m => m.id), ["images"]);
   assert.ok(!bare.some(p => p.id === "advanced"), "an entry with nothing to show is not listed");
+});
+
+test("every app row search can open sits on a listed page", () => {
+  for (const row of APP_ROWS) assert.ok(PAGES.some(p => p.id === row.page && !p.hub), `${row.label} → ${row.page}`);
+  assert.equal(new Set(APP_ROWS.map(r => `${r.page}:${r.label}`)).size, APP_ROWS.length);
 });

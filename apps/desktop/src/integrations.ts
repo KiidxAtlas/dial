@@ -104,6 +104,14 @@ export function engineTooOld(error: unknown): boolean {
   return /unknown(?:[ _]rpc)?[ _]method|does not serve `|method[ _]not[ _]found/i.test(String(error instanceof Error ? error.message : error));
 }
 
+/** The port in `browser.relay_url`; empty means the engine's default. Throws on an unusable address. */
+export function relayPort(url: unknown): number {
+  if (typeof url !== "string" || !url.trim()) return 9224;
+  const port = Number(/^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)\/?$/.exec(url.trim())?.[1]);
+  if (!(port > 0 && port <= 65535)) throw new Error(`The browser relay address “${url}” is not usable. Use one like http://127.0.0.1:9224.`);
+  return port;
+}
+
 /** Change only computer use in the layer that supplies the effective integrations list. */
 export function computerSetting(current: { value: unknown; scope?: "global" | "project" }, on: boolean) {
   if (!Array.isArray(current.value) || !current.value.every((name): name is string => typeof name === "string")) {

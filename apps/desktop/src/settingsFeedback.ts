@@ -79,7 +79,7 @@ export async function confirmReplayWrite(
   if (values['replay.audio'] === true) sources.push('computer audio');
   if (values['replay.microphone'] === true) sources.push('microphone audio, including nearby voices');
   if (!sources.length) return true;
-  const where = scope === 'global' ? 'all projects by default' : 'this project';
+  const where = scope === 'global' ? 'every project by default' : 'this project';
   return ask(`Allow Dial to record ${sources.join(' and ')} for ${where}? While Screen replay is on, Dial continuously keeps recent recordings in memory. Agents can access replay history and send it to your model. Enabling the screen also starts any replay audio sources already selected.`,
     { title: 'Allow replay recording?', kind: 'warning', okLabel: 'Allow recording' });
 }

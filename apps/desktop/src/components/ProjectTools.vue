@@ -23,6 +23,10 @@ const pending = new Map<string, ReturnType<typeof newOperation>>();
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { approvalActionFor } from "../approvalText";
+import LoadingRows from "./LoadingRows.vue";
+import ErrorNotice from "./ErrorNotice.vue";
+import Icon from "./Icon.vue";
 import { useDocumentVisible } from "../documentVisible";
 import { trackReadableOverflow } from '../scrollFade';
 import { invoke } from "@tauri-apps/api/core";
@@ -32,12 +36,12 @@ import { installPercent } from "../modelDownloadProgress";
 import { ask } from "../confirmation";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { OpenSnapshot, PendingChange } from "../types";
-import { openExternal, providerApi, showToast, type ProviderEvent } from "../bridge";
-import { mcpLoginRequest, openScheduleLog, openTaskTerminal, words as commandWords } from "../commandRunner";
-import { dueLabel, nextRun, saveSchedule, schedulerHeadline, type SchedulerService, type SchedulerStatus } from "../schedules";
-import { whenLabel } from "../routines";
-import { applySaved, cancelSessionChange, changeSession, count, engineCall, loadEngineCommands, readable, tryEngine, usd, type SessionScope } from "../engineTools";
+import { openExternal, providerApi, showToast, snapshot, type ProviderEvent } from "../bridge";
+import { mcpLoginRequest, openTaskTerminal, testCheck, words as commandWords, type ProjectCheck } from "../commandRunner";
+import { saveSchedule, schedulerHeadline, type SchedulerService, type SchedulerStatus } from "../schedules";
+import { applySaved, cancelSessionChange, changeSession, costLabel, count, engineCall, loadEngineCommands, readable, tryEngine, usd, type SessionScope } from "../engineTools";
 import { installedPackages, listedSkills, type SkillPackage } from "../skills";
+import { providerName } from "../modelName";
 import { ui } from "../ui";
 import { addToPrompt } from "../workspace";
 import { connectorBlock, connectorCategory, connectorPrompt, matchesConnector, mentionable, oneClick, reviewConnectors, type ConnectorReview, type ConnectorRow } from "../connectors";
@@ -50,7 +54,7 @@ import ProjectUnderstanding from "./ProjectUnderstanding.vue";
 
 /** `embedded`: drawn under another page (Extra folders under Permissions), so it has no page header. */
 const props = defineProps<{ which: ProjectTab; snap: OpenSnapshot; embedded?: boolean }>();
-const emit = defineEmits<{ providers: [] }>();
+const emit = defineEmits<{ providers: []; changed: [] }>();
 const live = computed(() => props.snap.connection.state === "live");
 const loading = ref(false);
 const error = ref("");
@@ -61,7 +65,7 @@ const limitsError = ref("");
 const statsError = ref("");
 
 const TITLES: Record<ProjectTab, [string, string]> = {
-  usage: ["Usage & stats", "Plan limits for signed-in providers, this session's tokens, and your recorded usage."],
+  usage: ["Usage & stats", "Plan limits for signed-in providers, this chat's tokens, and your recorded usage."],
   memory: ["Memory", "Manage remembered facts and inspect what Dial has learned about this codebase."],
   skills: ["Skills", "Browse and install reusable procedures, or choose which skills Dial can use."],
   extensions: ["Connectors", "Connect apps through MCP. Enabled means configured, not connected. Test a server to check access."],
@@ -71,6 +75,8 @@ const TITLES: Record<ProjectTab, [string, string]> = {
   permissions: ["Permissions", "Rules for what Dial may do without asking and what it must never do. The first matching rule wins."],
 };
 
+/** Whether a load has finished, so a page without data can tell waiting from an empty reply. */
+const settled = ref(false);
 async function load() {
   if (props.which === "memory") return loadFactList();
   if (!live.value) return;
@@ -120,6 +126,7 @@ async function load() {
     error.value = readable(e);
   } finally {
     loading.value = false;
+    settled.value = true;
   }
 }
 onMounted(() => { if (props.which !== "memory") void load(); });
@@ -127,9 +134,18 @@ onMounted(() => { if (props.which !== "memory") void load(); });
 watch(live, (now) => {
   if (now && props.which !== "memory" && props.which !== "extensions") void load();
 });
+/** Pages load themselves once the engine connects, so an empty page says what it waits for. */
+const waitingFor = computed(() => {
+  switch (props.snap.connection.state) {
+    case "live": return settled.value ? "Dial’s engine returned nothing for this page." : "Loading…";
+    case "starting": return "Starting Dial… This page loads when it is ready.";
+    case "failed": return "Dial's engine could not start, so this page has nothing to show.";
+    default: return "This page loads when this project's engine is running.";
+  }
+});
 /** A change was saved, but the running session did not pick it up. */
 function reloadFailed(e: unknown) {
-  showToast(`Saved, but could not reload the running session: ${readable(e)}. Restart the engine to use it.`);
+  showToast(`Saved, but could not reload the running chat: ${readable(e)}. Restart the engine to use it.`);
 }
 
 // ── Usage ──
@@ -153,12 +169,13 @@ const session = computed(() => {
   const s = data.value?.session;
   if (!s) return null;
   const m = s.metrics ?? {};
+  const cost = s.usage?.total?.all ? costLabel(s.usage.total.all) : { value: usd(s.observed_cost ?? s.cost), note: "" };
   return [
     ["Messages", count(s.messages)],
     ["Input", count(m.prompt_tokens)],
     ["Output", count(m.output_tokens)],
     ["Cached", count(m.cached_tokens)],
-    ["Cost", usd(s.observed_cost ?? s.cost)],
+    ["Cost", cost.value, cost.note],
   ];
 });
 const report = computed(() => data.value?.stats?.report ?? null);
@@ -167,17 +184,20 @@ const overall = computed(() => {
   if (!r) return [];
   const o = r.overall ?? {};
   const s = r.sessions ?? {};
+  const cost = costLabel(o);
   return [
     ["Requests", count(o.requests)],
     ["Input tokens", count(o.input)],
     ["Output tokens", count(o.output)],
     ["Cache hit", o.cache_rate != null ? `${Math.round(o.cache_rate)}%` : "—"],
-    ["Sessions", count(s.sessions)],
+    ["Chats", count(s.sessions)],
     ["Tool calls", count(s.tool_calls)],
-    ["Cost", usd(o.cost_usd)],
+    ["Cost", cost.value, cost.note],
     ["Request errors", o.error_rate != null ? `${o.error_rate.toFixed(1)}%` : "—"],
   ];
 });
+/** Nothing recorded for the range: one sentence instead of a grid of dashes. */
+const noUsage = computed(() => !report.value || (!report.value.overall?.requests && !report.value.sessions?.sessions));
 const daily = computed<{ day: string; requests: number }[]>(() => report.value?.daily ?? []);
 const dayMax = computed(() => Math.max(1, ...daily.value.map((d) => d.requests)));
 const models = computed<any[]>(() => (report.value?.by_model ?? []).slice(0, 6));
@@ -189,8 +209,12 @@ function setRange(r: string) {
 }
 
 // ── Memory ──
-interface Fact { ref: string; content: string; revision: number }
-interface Bank { scope: string; facts: Fact[]; total: number }
+interface Fact {
+  ref: string; content: string; revision: number; source?: string; scope?: string;
+  automaticRecall?: { rank: number; terms: string[] };
+}
+interface Bank { scope: string; facts: Fact[]; total: number; truncated?: boolean }
+const editableFacts = computed(() => data.value?.backend === 'semantic');
 const banks = computed<Bank[]>(() => data.value?.view?.banks ?? []);
 const memoryView = ref("facts");
 // A command can ask for a view, even while this page is open. The request is consumed.
@@ -201,11 +225,22 @@ watch(() => ui.memoryView, view => {
 }, { immediate: true });
 const MEMORY_VIEWS = [{ value: "facts", label: "Facts" }, { value: "understanding", label: "Project understanding" }];
 const newFact = ref("");
+const factInput = ref<HTMLInputElement | null>(null);
+/** From an empty list: aim the form above at that list and start typing. */
+function startFact(everywhere: boolean) {
+  newGlobal.value = everywhere;
+  factInput.value?.focus();
+}
 const newGlobal = ref(false);
 const editing = ref("");
 const editText = ref("");
 const memoryQuery = ref("");
-const hits = ref<{ content: string }[] | null>(null);
+interface FactSearch { items?: Fact[]; entries?: (Omit<Fact, 'ref'> & { id: number })[]; mode?: string; truncated?: boolean }
+const hits = ref<Fact[] | null>(null);
+const matchInfo = ref('');
+const factGroups = computed(() => hits.value === null ? banks.value : [
+  { scope: 'matches', facts: hits.value, total: hits.value.length, truncated: false },
+]);
 let memoryGeneration = 0, factRequest = 0, searchRequest = 0;
 
 function factContext() {
@@ -248,10 +283,14 @@ onBeforeUnmount(() => { ++memoryGeneration; });
 watch(memoryQuery, () => { ++searchRequest; hits.value = null; }, { flush: "sync" });
 
 async function memory(command: string, what: string, { root, scope, current } = factContext()) {
-  if (!current() || !live.value) return false;
+  if (!current() || !live.value || !editableFacts.value) return false;
   try {
-    await engineCall("memory", { command }, root, scope);
-    if (current()) await loadFactList();
+    const result = await engineCall<{ backend?: string; scope?: string }>('memory', { command }, root, scope);
+    if (!current()) return false;
+    if (result.backend !== 'semantic' || !result.scope) throw new Error('Change not confirmed. Refresh the fact list.');
+    ++searchRequest;
+    hits.value = null;
+    await loadFactList();
     return current();
   } catch (e) {
     if (current()) showToast(`${what}: ${readable(e)}`);
@@ -262,12 +301,13 @@ async function saveFact() {
   const draft = newFact.value;
   const text = draft.trim().replace(/\s+/g, " ");
   if (!text) return;
-  if (await memory(`save ${newGlobal.value ? "--global " : ""}${text}`, "Could not save") && newFact.value === draft) newFact.value = "";
+  if (await memory(`${newGlobal.value ? 'save-global' : 'save'} ${text}`, 'Could not save') && newFact.value === draft) newFact.value = '';
 }
 async function updateFact(f: Fact) {
   const text = editText.value.trim().replace(/\s+/g, " ");
-  editing.value = "";
-  if (text && text !== f.content) await memory(`update ${f.ref} ${f.revision} ${text}`, "Could not update");
+  if (!text) return;
+  if (text !== f.content && !await memory(`update ${f.ref} ${f.revision} ${text}`, 'Could not update')) return;
+  if (editing.value === f.ref && editText.value.trim().replace(/\s+/g, ' ') === text) editing.value = '';
 }
 async function forgetFact(f: Fact) {
   const context = factContext();
@@ -281,8 +321,10 @@ async function searchMemory() {
   const { root, scope, current } = factContext();
   const latest = () => current() && request === searchRequest;
   try {
-    const r = await engineCall<{ items?: { content: string }[]; entries?: { content: string }[] }>("memory", { command: `search ${q}` }, root, scope);
-    if (latest()) hits.value = r.entries ?? r.items ?? [];
+    const r = await engineCall<FactSearch>('memory', { command: `search ${q}` }, root, scope);
+    if (!latest()) return;
+    hits.value = r.entries?.map(f => ({ ...f, ref: String(f.id) })) ?? r.items ?? [];
+    matchInfo.value = [r.entries ? 'Keyword search' : r.mode, r.truncated ? 'Partial results' : ''].filter(Boolean).join(' · ');
   } catch (e) {
     if (latest()) showToast(`Search failed: ${readable(e)}`);
   }
@@ -300,7 +342,8 @@ const operationKey = `${props.which}:${props.snap.workspace.root}`;
 const operation = pending.get(operationKey) ?? newOperation();
 const { busy, skillPhase, installPhase, skillError, mcpError, servicePhase, serviceError } = operation;
 operation.mounted = true;
-if (!props.embedded) pending.set(operationKey, operation);
+// Schedules sit under Routines, but installing their service still outlives the page.
+if (!props.embedded || props.which === "schedules") pending.set(operationKey, operation);
 function releaseOperation() {
   if (!operation.mounted && !busy.value && !servicePhase.value && pending.get(operationKey) === operation) {
     pending.delete(operationKey);
@@ -386,7 +429,7 @@ async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage,
     skillPhase.value = "Refreshing installed skills…";
     showToast(done.text);
     if (!unmounted && props.snap.workspace.root === root) {
-      await applySaved(root).catch(e => showToast(`Skill change saved, but could not reload the running session: ${readable(e)}`));
+      await applySaved(root).catch(e => showToast(`Skill change saved, but could not reload the running chat: ${readable(e)}`));
       if (unmounted || props.snap.workspace.root !== root) return;
       await Promise.all([load(), loadEngineCommands(true)]);
       if (!unmounted && skillCatalogOpen.value && props.snap.workspace.root === root && ["install", "import", "remove"].includes(action)) await browseSkills();
@@ -411,14 +454,17 @@ const category = ref("");
 const connectorRows = computed<ConnectorRow[]>(() => data.value?.mcp ?? []);
 const connectorReview = ref<ConnectorReview | null>(null);
 const reviewError = ref("");
+const connectorTests = ref(new Map<string, { ok: boolean; message: string }>());
 let connectorGeneration = 0;
 watch([() => props.snap.workspace.root, () => props.snap.sessionId, () => props.snap.engineId, live], () => {
+  connectorTests.value.clear();
   ++connectorGeneration;
   connectorReview.value = null;
   if (props.which === "extensions" && live.value) void load();
 });
 async function loadConnectors() {
   const generation = ++connectorGeneration;
+  connectorTests.value.clear();
   const root = props.snap.workspace.root;
   const scope = { sessionId: props.snap.sessionId, engineId: props.snap.engineId };
   connectorReview.value = null;
@@ -452,7 +498,7 @@ async function changeBlock(row: ConnectorRow) {
   const verb = rule ? "Unblock" : "Block";
   const affected = connectorRows.value.filter(other => other.deny_selector?.startsWith(selector.slice(0, -1)));
   const names = affected.map(other => other.id).join(", ");
-  if (!await ask(`${verb} tool calls for ${names} in this session?\n\nThis affects every tool matching ${selector}, including future tools sharing this prefix. It does not disconnect servers or stop running calls. Other permission rules still apply.`,
+  if (!await ask(`${verb} tool calls for ${names} in this chat?\n\nThis affects every tool matching ${selector}, including future tools sharing this prefix. It does not disconnect servers or stop running calls. Other permission rules still apply.`,
     { title: `${verb} connector calls`, kind: "warning", okLabel: verb })) return;
   if (unmounted || review !== connectorReview.value || mcpLocked.value) return;
   // During a turn the change waits for it to end, and the other connectors stay usable.
@@ -545,6 +591,23 @@ async function act(intent: Record<string, unknown>, what: string, key: string, q
     return null;
   } finally { busy.value = installPhase.value = ""; releaseOperation(); }
 }
+
+// A test is a point-in-time receipt, not a live session connection or a settings change.
+async function testConnector(id: string) {
+  if (mcpLocked.value) return;
+  const generation = connectorGeneration;
+  busy.value = `test:${id}`;
+  connectorTests.value.delete(id);
+  try {
+    const result = await engineCall<{ ok: boolean; message: string }>("extension_action", { intent: { op: "test_mcp", id }, confirm: true }, props.snap.workspace.root);
+    if (!unmounted && generation === connectorGeneration) connectorTests.value.set(id, result);
+  } catch (e) {
+    if (!unmounted && generation === connectorGeneration) connectorTests.value.set(id, { ok: false, message: readable(e) });
+  } finally {
+    busy.value = "";
+    releaseOperation();
+  }
+}
 async function extension(x: any, intent: Record<string, unknown>, verb?: string) {
   if (mcpLocked.value) return;
   if (intent.op === "toggle_mcp" && intent.enable === false &&
@@ -608,7 +671,7 @@ async function submitForm() {
 async function signOut(server: string) {
   const root = props.snap.workspace.root;
   const scope = { sessionId: props.snap.sessionId, engineId: props.snap.engineId };
-  if (mcpLocked.value || !await ask(`Remove the saved OAuth grant for ${server}? This does not revoke access at the provider or remove the server. Other sessions may need to reconnect.`,
+  if (mcpLocked.value || !await ask(`Remove the saved OAuth grant for ${server}? This does not revoke access at the provider or remove the server. Other chats may need to reconnect.`,
     { title: "Sign out of connector", kind: "warning", okLabel: "Sign out" })) return;
   if (unmounted || mcpLocked.value || props.snap.workspace.root !== root) return;
   busy.value = `change:${server}`;
@@ -722,7 +785,7 @@ async function addCustomServer() {
     : customSandbox.value
       ? "runs this command inside Dial's OS sandbox"
       : "runs this command on your computer";
-  if (!(await ask(`${exists ? "Replace" : "Add"} the MCP server ${name}?\n\n${target}\n\nDial ${what} whenever a session starts, in every project.`, { title: "Add MCP server", kind: "warning", okLabel: exists ? "Replace" : "Add" }))) return;
+  if (!(await ask(`${exists ? "Replace" : "Add"} the MCP server ${name}?\n\n${target}\n\nDial ${what} whenever a chat starts, in every project.`, { title: `${exists ? "Replace" : "Add"} MCP server`, kind: "warning", okLabel: exists ? "Replace" : "Add" }))) return;
   if (unmounted || mcpLocked.value) return;
   busy.value = "custom";
   mcpError.value = "";
@@ -747,25 +810,53 @@ async function addCustomServer() {
 const checkName = ref("");
 const checkCommand = ref("");
 const checkExt = ref("");
-async function addCheck() {
+/** The saved check the form is changing; empty while it adds a new one. */
+const editingCheck = ref("");
+const checkCommandInput = ref<HTMLInputElement | null>(null);
+function clearCheckForm() {
+  editingCheck.value = checkName.value = checkCommand.value = checkExt.value = "";
+}
+async function editCheck(check: ProjectCheck) {
+  editingCheck.value = checkName.value = check.name;
+  checkCommand.value = check.command;
+  checkExt.value = (check.file_extensions ?? []).join(", ");
+  await nextTick();
+  checkCommandInput.value?.focus();
+}
+async function saveCheck() {
   const name = checkName.value.trim();
   const command = checkCommand.value.trim();
   if (!name || !command) return;
-  if (!(await ask(`Dial will run this after every edit:\n\n${command}`, { title: `Add check “${name}”`, okLabel: "Add check" }))) return;
   const file_extensions = checkExt.value.split(/[\s,]+/).map((x) => x.replace(/^\./, "")).filter(Boolean);
-  const done = await tryEngine("add_check", { name, command, confirm: true, ...(file_extensions.length ? { file_extensions } : {}) }, "Could not add the check");
-  if (done !== null) {
-    checkName.value = checkCommand.value = checkExt.value = "";
-    await applySaved().catch(reloadFailed);
-    await load();
-  }
+  if (await writeCheck({ name, command, file_extensions }, !!editingCheck.value)) clearCheckForm();
 }
-async function removeCheck(name: string) {
-  if (!(await ask(`Stop running “${name}” after edits?`, { title: "Remove check", kind: "warning", okLabel: "Remove" }))) return;
-  if ((await tryEngine("remove_check", { name, confirm: true }, "Could not remove the check")) !== null) {
-    await applySaved().catch(reloadFailed);
-    await load();
-  }
+async function writeCheck(check: ProjectCheck, edit = false): Promise<boolean> {
+  const when = check.file_extensions?.length ? `after edits to ${check.file_extensions.join(", ")} files` : "after every edit";
+  if (!(await ask(`Dial will run this ${when}:\n\n${check.command}`, { title: `${edit ? "Save" : "Add"} check “${check.name}”`, okLabel: edit ? "Save" : "Add check" }))) return false;
+  const saved = await tryEngine(edit ? "edit_check" : "add_check",
+    { name: check.name, command: check.command, file_extensions: check.file_extensions ?? [], confirm: true },
+    `Could not ${edit ? "save" : "add"} the check`);
+  if (saved === null) return false;
+  await applySaved().catch(reloadFailed);
+  await load();
+  return true;
+}
+async function removeCheck(check: ProjectCheck) {
+  const { name } = check;
+  const root = props.snap.workspace.root;
+  if ((await tryEngine("remove_check", { name, confirm: true }, "Could not remove the check")) === null) return;
+  showToast(`Removed the check “${name}”`, { action: { label: "Undo", run: () => void restoreCheck(check, root) } });
+  if (editingCheck.value === name) clearCheckForm();
+  await applySaved().catch(reloadFailed);
+  await load();
+}
+/** Put a removed check back with everything it had. The engine refuses a name that is in use again. */
+async function restoreCheck({ name, command, file_extensions = [], timeout_secs }: ProjectCheck, root: string) {
+  if (snapshot.value?.workspace?.root !== root) return showToast("Another project is open, so the check was not put back.");
+  const saved = await tryEngine("add_check", { name, command, file_extensions, ...(timeout_secs ? { timeout_secs } : {}), confirm: true }, "Could not restore the check");
+  if (saved === null) return;
+  await applySaved().catch(reloadFailed);
+  if (!unmounted) await load();
 }
 
 // ── Folders ──
@@ -775,9 +866,17 @@ async function addFolder() {
   if (await changeSession(props.snap, "add_dir", { path }, "Could not add the folder") && !unmounted) await load();
 }
 async function removeFolder(path: string) {
-  if (!(await ask(`Stop letting Dial read and write ${path}?`, { title: "Remove folder", kind: "warning", okLabel: "Remove" }))) return;
-  if (await changeSession(props.snap, "remove_dir", { path }, "Could not remove the folder") && !unmounted) await load();
+  const snap = props.snap;
+  if (!await changeSession(snap, "remove_dir", { path }, "Could not remove the folder")) return;
+  showToast(`Dial can no longer use ${path}`, { action: { label: "Undo", run: () => void restoreFolder(snap, path) } });
+  if (!unmounted) await load();
 }
+/** Give the folder back to the chat it was removed from, even if another chat is open now. */
+async function restoreFolder(snap: typeof props.snap, path: string) {
+  if (await changeSession(snap, "add_dir", { path }, "Could not add the folder back") && !unmounted) await load();
+}
+/** Granted at launch with --read-only-dir; the engine cannot remove these while it runs. */
+const readOnlyDirs = computed<string[]>(() => data.value?.read_only_dirs ?? []);
 const dirs = computed<string[]>(() => (data.value?.dirs ?? []).map((d: any) => (typeof d === "string" ? d : d.path ?? JSON.stringify(d))));
 
 const removingDir = (path: string) => waitingChanges.value.find(c => c.method === "remove_dir" && c.params.path === path);
@@ -822,7 +921,11 @@ async function addRule() {
   }
 }
 async function removeRule(rule: Rule) {
-  if (!(await ask(`Remove the rule “${ruleText(rule)}”? It is also removed from this project's saved rules.`, { title: "Remove rule", kind: "warning", okLabel: "Remove" }))) return;
+  const { workspace: { root }, sessionId, engineId } = props.snap;
+  const reach = rule.saved === false ? "It applies only to this chat." : rule.saved ? "It is also removed from this project's saved rules." : "This may also remove a saved project rule.";
+  if (!(await ask(`Remove the ${rule.effect} rule “${ruleLabel(rule)}”? ${reach}`, { title: "Remove rule", kind: "warning", okLabel: "Remove" }))) return;
+  if (unmounted || !live.value || props.snap.workspace.root !== root || props.snap.sessionId !== sessionId
+      || props.snap.engineId !== engineId || !rules.value.includes(rule)) return;
   const { index, saved, effect, tool, command_prefix, paths } = rule;
   const params = saved === undefined ? { index, persist: true }
     : { index, persist: saved, expected: { session_id: props.snap.sessionId, saved, rule: { effect, tool, command_prefix, paths } } };
@@ -831,13 +934,17 @@ async function removeRule(rule: Rule) {
 }
 const sameRule = (a: Partial<Rule>, b: Partial<Rule>) => a.effect === b.effect && a.tool === b.tool && ruleText(a as Rule) === ruleText(b as Rule);
 const removingRule = (rule: Rule) => waitingChanges.value.find(({ method, params }) => method === "remove_permission_rule" &&
-  (params.expected ? sameRule(params.expected.rule, rule) : params.index === rule.index));
+  params.index === rule.index && (!params.expected || (params.expected.saved === rule.saved && sameRule(params.expected.rule, rule))));
 const addingRules = computed(() => waitingChanges.value.filter(c => c.method === "add_permission_rule"));
 function ruleText(rule: Rule) {
   const prefix = (rule.command_prefix ?? []).join(" ");
   const paths = (rule.paths ?? []).join(", ");
   if (!rule.tool) return rule.scope ?? "";
   return [rule.tool, prefix, paths && `on ${paths}`].filter(Boolean).join(" ") + (!prefix && !paths ? " (every call)" : "");
+}
+function ruleLabel(rule: Rule) {
+  const action = rule.tool && approvalActionFor(rule.tool);
+  return action ? `${action} · ${ruleText(rule)}` : ruleText(rule);
 }
 
 // ── Schedules ──
@@ -857,7 +964,9 @@ async function createSchedule() {
       schedulePrompt.value = "";
       showToast("Schedule saved");
       await load();
+      emit("changed");
       await offerBackground(root);
+      emit("changed");
     }
   } catch (e) { showToast(readable(e)); }
   finally { saving.value = false; }
@@ -876,12 +985,6 @@ async function runDueNow() {
     openTaskTerminal({ kind: "scheduler", once: true }, root);
   }
 }
-async function removeSchedule(entry: { id: string; prompt: string }) {
-  const root = props.snap.workspace.root;
-  if (!(await ask(`Remove the schedule “${entry.prompt}”?`, { title: "Remove schedule", kind: "warning", okLabel: "Remove" }))) return;
-  try { await engineCall("remove_schedule", { id: entry.id, confirm: true }, root); await load(); }
-  catch (e) { showToast(readable(e)); }
-}
 
 // The app-owned background scheduler: live through the `scheduler` event plus light polling.
 const runner = ref<SchedulerStatus | null>(null);
@@ -889,16 +992,13 @@ const runnerBusy = ref(false);
 const showLog = ref(false);
 const now = ref(Date.now());
 const runnerActive = computed(() => runner.value?.phase === "running" || runner.value?.phase === "restarting");
-const headline = computed(() => (void now.value, schedulerHeadline(runner.value, !!extra.value?.running)));
+const headline = computed(() => (void now.value, schedulerHeadline(runner.value, extra.value?.running)));
+const canStartRunner = computed(() => !runnerActive.value && extra.value?.running === false && schedules.value.length > 0);
 const runnerExit = computed(() => {
   const exit = runner.value?.lastExit;
   if (!exit || runner.value?.phase === "running") return "";
   return `Last exit ${exit.code == null ? "without a code" : `code ${exit.code}`} at ${new Date(exit.atMs).toLocaleTimeString()}${runner.value?.restarts ? ` · ${runner.value.restarts} restarts` : ""}`;
 });
-function nextLabel(s: { entry: { every_secs?: number; created?: number }; last_run?: number | null; next_run?: number | null }) {
-  const due = s.next_run ?? nextRun(s.entry, s.last_run);
-  return due == null ? "" : `Next ${dueLabel(due, now.value)}`;
-}
 async function refreshRunner(withEngine = false) {
   const root = props.snap.workspace.root;
   try {
@@ -913,7 +1013,7 @@ async function refreshRunner(withEngine = false) {
   if (withEngine && live.value && props.which === "schedules") {
     const [status, list] = await Promise.all([engineCall("schedule_status", {}, root).catch(() => undefined), engineCall("list_schedules", {}, root).catch(() => undefined)]);
     if (props.snap.workspace.root !== root || props.which !== "schedules") return;
-    if (status !== undefined) extra.value = status;
+    extra.value = status ?? null;
     if (list !== undefined && data.value) data.value = list;
   }
 }
@@ -929,18 +1029,10 @@ async function callRunner(action: "scheduler_start" | "scheduler_stop", backgrou
 function consent(root: string, title: string) {
   return ask(`Run this project's saved schedules in the background while ${root} is open? Due tasks may start immediately, with each schedule's saved tool approvals. No terminal is needed; Dial stops them when the project closes or the app quits.`, { title, kind: "warning", okLabel: "Run in background", cancelLabel: "Not now" });
 }
-async function startBackground() {
-  if (await consent(props.snap.workspace.root, "Start scheduler")) await callRunner("scheduler_start");
-}
-/** The option: on runs now and whenever the project opens; off stops and stays off. */
-async function setBackground(on: boolean) {
-  if (!on) return callRunner("scheduler_stop", false);
-  if (runnerActive.value || (await consent(props.snap.workspace.root, "Run schedules in the background"))) await callRunner("scheduler_start", true);
-}
 /** The first saved schedule asks once whether to keep schedules running with the project. */
 async function offerBackground(root: string) {
   await refreshRunner(true);
-  if (props.snap.workspace.root !== root || runner.value?.background != null || runnerActive.value || extra.value?.running) return;
+  if (props.snap.workspace.root !== root || runner.value?.background != null || runnerActive.value || extra.value?.running !== false) return;
   const yes = await consent(root, "Run schedules in the background");
   if (props.snap.workspace.root === root) await callRunner(yes ? "scheduler_start" : "scheduler_stop", yes);
 }
@@ -1007,7 +1099,7 @@ onBeforeUnmount(() => {
 <template>
   <SPage :title="embedded ? '' : TITLES[which][0]" :description="embedded ? undefined : TITLES[which][1]">
     <template v-if="live && !embedded && (which !== 'memory' || memoryView === 'facts')" #actions>
-      <button class="btn btn-secondary" :disabled="loading || !!busy" @click="load">Refresh</button>
+      <button class="btn btn-secondary" :disabled="loading || !!busy" @click="load"><Icon name="refresh" :size="14" /> Refresh</button>
     </template>
 
     <div v-if="skillPhase || busy.startsWith('install:') || busy === 'form' || busy === 'custom'" class="install-status s-card s-row" role="status">
@@ -1022,12 +1114,13 @@ onBeforeUnmount(() => {
         <ProjectUnderstanding :root="snap.workspace.root" :engine-id="snap.engineId" :active="memoryView === 'understanding'" />
       </div>
       <template v-if="memoryView === 'facts'">
-        <SGroup v-if="error" title="Remembered facts"><div class="s-empty"><span class="bad">{{ error }}</span> <button class="btn btn-secondary" :disabled="loading" @click="load">Try again</button></div></SGroup>
-        <SGroup v-else-if="!data" title="Remembered facts"><div class="s-empty">Loading facts…</div></SGroup>
+        <SGroup v-if="error" title="Remembered facts"><ErrorNotice title="Could not load facts" :error="error" safe="Saved facts are unchanged." :busy="loading" @retry="load" /></SGroup>
+        <SGroup v-else-if="!data" title="Remembered facts"><LoadingRows label="Loading facts" /></SGroup>
         <template v-else>
-          <SGroup title="Remember something">
-            <form class="s-row" @submit.prevent="saveFact">
-              <input v-model="newFact" class="s-input grow" aria-label="Fact to remember" placeholder="e.g. Use pnpm, not npm, in this repo" />
+          <SGroup :title="editableFacts ? 'Remember something' : 'Remembered facts'">
+            <p v-if="!editableFacts" class="s-note">To correct a saved project fact, ask Dial in chat and include its reference and revision.</p>
+            <form v-else class="s-row" @submit.prevent="saveFact">
+              <input ref="factInput" v-model="newFact" class="s-input grow" aria-label="Fact to remember" placeholder="e.g. Use pnpm, not npm, in this repo" />
               <label class="opt"><SSwitch v-model="newGlobal" label="Remember everywhere" /> Everywhere</label>
               <button class="btn btn-primary" :disabled="!newFact.trim()">Save</button>
             </form>
@@ -1039,22 +1132,25 @@ onBeforeUnmount(() => {
               <p class="s-note">{{ extra.facts }} project facts · {{ extra.userFacts ?? 0 }} everywhere · auto-remember {{ extra.autoRetain }}</p>
             </template>
           </SGroup>
-          <SGroup v-if="hits" title="Matches">
-            <div v-if="!hits.length" class="s-empty">Nothing matches.</div>
-            <div v-for="(f, i) in hits" :key="i" class="s-row"><span class="grow text">{{ f.content }}</span></div>
-          </SGroup>
-          <SGroup v-for="b in banks" :key="b.scope" :title="b.scope === 'global' ? 'Everywhere' : 'This project'">
-            <template #aside><span class="s-muted small">{{ b.total }}</span></template>
-            <div v-if="!b.facts.length" class="s-empty">Nothing yet.</div>
+          <SGroup v-for="b in factGroups" :key="b.scope" :title="b.scope === 'matches' ? 'Matches' : b.scope === 'global' ? 'Everywhere' : 'This project'">
+            <template #aside><span class="s-muted small">{{ b.total }}{{ b.truncated ? ' · Partial list' : '' }}</span></template>
+            <p v-if="b.scope === 'matches' && matchInfo" class="s-note">{{ matchInfo }}</p>
+            <div v-if="!b.facts.length && b.scope === 'matches'" class="s-empty">Nothing matches.</div>
+            <div v-else-if="!b.facts.length" class="s-empty">{{ b.scope === 'global' ? 'No facts apply everywhere yet.' : 'No facts saved for this project yet.' }} <button v-if="editableFacts" type="button" class="s-link" @click="startFact(b.scope === 'global')">Add a fact</button></div>
             <div v-for="f in b.facts" :key="f.ref" class="s-row">
               <template v-if="editing === f.ref">
                 <input v-model="editText" class="s-input grow" aria-label="Edit fact" @keydown.enter="updateFact(f)" @keydown.esc.stop="editing = ''" />
                 <button class="btn btn-primary" @click="updateFact(f)">Save</button>
               </template>
               <template v-else>
-                <span class="grow text" @dblclick="editing = f.ref; editText = f.content">{{ f.content }}</span>
-                <button class="s-link" @click="editing = f.ref; editText = f.content">Edit</button>
-                <button class="s-link danger" @click="forgetFact(f)">Forget</button>
+                <span class="grow text" @dblclick="if (editableFacts) { editing = f.ref; editText = f.content }">{{ f.content }}<br />
+                  <small class="s-muted">{{ f.scope === 'global' ? 'Everywhere · ' : f.scope === 'project' ? 'This project · ' : '' }}{{ f.ref }} · revision {{ f.revision }}{{ f.source ? ` · ${f.source}` : '' }}</small>
+                  <template v-if="f.automaticRecall"><br />
+                    <small>Recalled in this chat · result #{{ f.automaticRecall.rank }} · matched {{ f.automaticRecall.terms.join(', ') }}</small>
+                  </template>
+                </span>
+                <button v-if="editableFacts" class="s-link" @click="editing = f.ref; editText = f.content">Edit</button>
+                <button v-if="editableFacts" class="s-link danger" @click="forgetFact(f)">Forget</button>
               </template>
             </div>
           </SGroup>
@@ -1062,22 +1158,22 @@ onBeforeUnmount(() => {
       </template>
     </template>
     <!-- Embedded under another page, the status card names what it is waiting for. -->
-    <SGroup v-else-if="error" :title="embedded ? TITLES[which][0] : undefined"><div class="s-empty"><span class="bad">{{ error }}</span> <button class="btn btn-secondary" :disabled="loading" @click="load">Try again</button></div></SGroup>
-    <SGroup v-else-if="loading && !data" :title="embedded ? TITLES[which][0] : undefined"><div class="s-empty">Loading…</div></SGroup>
-    <SGroup v-else-if="!data" :title="embedded ? TITLES[which][0] : undefined"><div class="s-empty">Not loaded yet. <button class="btn btn-secondary" @click="load">Load</button></div></SGroup>
+    <SGroup v-else-if="error" :title="embedded ? TITLES[which][0] : undefined"><ErrorNotice :title="`Could not load ${TITLES[which][0].toLowerCase()}`" :error="error" :busy="loading" @retry="load" /></SGroup>
+    <SGroup v-else-if="loading && !data" :title="embedded ? TITLES[which][0] : undefined"><LoadingRows :label="`Loading ${TITLES[which][0].toLowerCase()}`" /></SGroup>
+    <SGroup v-else-if="!data" :title="embedded ? TITLES[which][0] : undefined"><div class="s-empty" role="status">{{ waitingFor }} <button v-if="live && settled" type="button" class="s-link" @click="load">Try again</button></div></SGroup>
 
     <template v-else-if="data">
       <!-- Usage -->
       <template v-if="which === 'usage'">
         <SGroup v-if="limitsError" title="Provider plan limits">
-          <div class="s-card-pad bad small" role="alert">Couldn’t load provider limits: {{ limitsError }}</div>
+          <ErrorNotice title="Could not load provider limits" :error="limitsError" :busy="loading" @retry="load" />
         </SGroup>
         <SGroup v-else-if="!providers.length" title="Provider plan limits">
           <SRow label="No provider limits to show" :description="snap.model?.provider === 'antigravity-cli' ? 'Antigravity CLI sign-in doesn’t share plan limits with Dial.' : undefined">
             <button class="btn btn-secondary" @click="emit('providers')">Open Providers</button>
           </SRow>
         </SGroup>
-        <SGroup v-for="p in providers" :key="p.provider" class="cap" :title="p.provider" :description="p.plan">
+        <SGroup v-for="p in providers" :key="p.provider" :class="{ cap: providerName(p.provider) === p.provider }" :title="providerName(p.provider)" :description="p.plan">
           <div v-if="p.error" class="s-card-pad bad small">{{ p.error }}</div>
           <div v-else-if="!p.limits.length" class="s-empty">No limits reported.</div>
           <SRow v-for="l in p.limits" :key="l.id" :label="l.label">
@@ -1087,16 +1183,17 @@ onBeforeUnmount(() => {
             <span class="s-muted small">{{ Math.round((l.amount.used_fraction ?? 0) * 100) }}% used <template v-if="resets(l.window?.resets_at_ms)">· {{ resets(l.window?.resets_at_ms) }}</template></span>
           </SRow>
         </SGroup>
-        <SGroup v-if="session" title="This session" plain>
+        <SGroup v-if="session" title="This chat" plain>
           <div class="cards">
-            <div v-for="[k, v] in session" :key="k" class="card"><span class="s-muted">{{ k }}</span><b>{{ v }}</b></div>
+            <div v-for="[k, v, note] in session" :key="k" class="card"><span class="s-muted">{{ k }}</span><b>{{ v }}</b><span v-if="note" class="s-muted small">{{ note }}</span></div>
           </div>
         </SGroup>
         <SGroup title="All projects" plain>
           <template #aside><SSegmented :model-value="range" :options="RANGES" label="Usage range" @update:model-value="setRange" /></template>
-          <p v-if="statsError" class="s-empty bad" role="alert">Couldn’t load usage history: {{ statsError }}</p>
+          <ErrorNotice v-if="statsError" title="Could not load usage history" :error="statsError" :busy="loading" @retry="load" />
+          <p v-else-if="noUsage" class="s-empty">No requests recorded in this period. <button v-if="range" type="button" class="s-link" @click="setRange('')">Show all time</button></p>
           <div v-else class="cards">
-            <div v-for="[k, v] in overall" :key="k" class="card"><span class="s-muted">{{ k }}</span><b>{{ v }}</b></div>
+            <div v-for="[k, v, note] in overall" :key="k" class="card"><span class="s-muted">{{ k }}</span><b>{{ v }}</b><span v-if="note" class="s-muted small">{{ note }}</span></div>
           </div>
           <div v-if="daily.length > 1" class="chart" :title="'Requests per day'">
             <div v-for="d in daily" :key="d.day" class="bar" :style="{ height: `${(d.requests / dayMax) * 100}%` }" :title="`${d.day}: ${d.requests} requests`" />
@@ -1131,12 +1228,12 @@ onBeforeUnmount(() => {
           <template v-else>
             <div class="s-row">
               <input v-model="skillCatalogFilter" class="s-input grow" aria-label="Search the skill catalog" placeholder="Search by skill, publisher, or task" />
-              <button class="btn btn-secondary" :disabled="skillCatalogLoading || !!busy" @click="browseSkills">{{ skillCatalogError ? 'Retry' : 'Refresh catalog' }}</button>
+              <button v-if="!skillCatalogError" class="btn btn-secondary" :disabled="skillCatalogLoading || !!busy" @click="browseSkills">Refresh catalog</button>
             </div>
-            <p v-if="skillCatalogLoading" class="s-empty" role="status">Loading skill catalog…</p>
-            <p v-if="skillCatalogError" class="s-empty bad" role="alert">{{ skillCatalogError }}</p>
+            <LoadingRows v-if="skillCatalogLoading && !shownCatalogSkills.length" label="Loading skill catalog" />
+            <ErrorNotice v-if="skillCatalogError" title="Could not load the skill catalog" :error="skillCatalogError" safe="Installed skills are unchanged." :busy="skillCatalogLoading || !!busy" @retry="browseSkills" />
             <p v-if="skillCatalog?.message" class="s-card-pad s-desc">{{ skillCatalog.message }}</p>
-            <p v-if="skillCatalog && !shownCatalogSkills.length && !skillCatalogLoading" class="s-empty">No matching skills.</p>
+            <p v-if="skillCatalog && !shownCatalogSkills.length && !skillCatalogLoading && !skillCatalogError" class="s-empty"><span>No matching skills.</span> <button v-if="skillCatalogFilter" type="button" class="s-link" @click="skillCatalogFilter = ''">Clear search</button></p>
             <div v-for="row in shownCatalogSkills" :key="row.id + ':' + row.title" class="s-row">
               <div class="s-row-text">
                 <div class="s-label"><b>{{ row.title }}</b><span class="s-tag">{{ row.tags[0] }}</span></div>
@@ -1153,8 +1250,8 @@ onBeforeUnmount(() => {
             <button type="button" class="btn btn-secondary" :disabled="!!busy || loading" @click="changeSkill('import')">{{ busy === "import" ? "Importing…" : "Import folder…" }}</button>
           </form>
         </SGroup>
-        <SGroup title="Installed packages">
-          <div v-if="!packages.length" class="s-empty">No skill packages installed.</div>
+        <SGroup title="Installed packages" description="Update affects the whole package. Turn individual skills on or off below.">
+          <div v-if="!packages.length" class="s-empty">No skill packages installed. Browse the catalog or add one above.</div>
           <div v-for="pkg in packages" :key="pkg.name" class="s-row">
             <div class="s-row-text">
               <div class="s-label"><b class="mono">{{ pkg.name }}</b><span v-for="scope in pkg.scopes" :key="scope" class="s-tag">{{ scope }}</span></div>
@@ -1166,12 +1263,12 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </SGroup>
-        <SGroup title="Skills in this project">
+        <SGroup title="Skills in this project" description="Start a chat message with /skill:name followed by your task to request an enabled skill.">
           <template #aside><input v-model="skillFilter" class="s-input filter" aria-label="Filter skills" placeholder="Filter skills" /></template>
-          <div v-if="!shownSkills.length" class="s-empty">No skills.</div>
+          <div v-if="!shownSkills.length" class="s-empty"><template v-if="skillFilter">No skill matches “{{ skillFilter }}”. <button type="button" class="s-link" @click="skillFilter = ''">Clear filter</button></template><template v-else>No skills in this project yet. Install one from the catalog or a git URL above.</template></div>
           <div v-for="s in shownSkills" :key="s.name" class="s-row">
             <div class="s-row-text">
-              <div class="s-label"><b class="mono">{{ s.name }}</b><span v-if="s.origin" class="s-tag">{{ s.origin }}</span></div>
+              <div class="s-label"><b class="mono">{{ s.on ? `/skill:${s.name}` : s.name }}</b><span v-if="s.origin" class="s-tag">{{ s.origin }}</span><span v-if="!s.on" class="s-tag">Off</span></div>
               <p class="s-desc">{{ s.description }}</p>
             </div>
             <SSwitch :model-value="s.on" :label="s.name" :disabled="!!busy || loading" :title="s.on ? 'Turn off' : 'Turn on'" @update:model-value="changeSkill(s.on ? 'disable' : 'enable', s.name)" />
@@ -1202,21 +1299,22 @@ onBeforeUnmount(() => {
           </form>
         </SGroup>
         <SGroup v-if="installedRows.length" title="Installed" description="Type @ to mention a connector in chat. Mentions do not grant access. Retrieved content may be sent to your model provider.">
-          <p v-if="reviewError" class="s-card-pad bad small" role="alert">Session permissions unavailable: {{ reviewError }}</p>
+          <p v-if="reviewError" class="s-card-pad bad small" role="alert">Chat permissions unavailable: {{ reviewError }}</p>
           <template v-for="x in installedRows" :key="x.id">
               <div class="s-row connector-row" :class="{ dim: busy === `change:${x.id}` }">
                 <div class="s-row-text">
                   <div class="s-label"><b>{{ x.title ?? x.id }}</b><span class="s-tag" :class="{ ok: x.state === 'enabled' }">{{ x.state }}</span></div>
                   <p class="s-desc">{{ x.summary || (x.details ?? []).join(' · ') }}</p>
-                  <p v-if="blockFor(x)" class="s-desc">{{ blockFor(x)?.saved ? 'Blocked by project rule' : 'Blocked in this session' }} · {{ blockFor(x)?.tool }}</p>
+                  <p v-if="blockFor(x)" class="s-desc">{{ blockFor(x)?.saved ? 'Blocked by project rule' : 'Blocked in this chat' }} · {{ blockFor(x)?.tool }}</p>
+                  <p v-if="connectorTests.has(x.id)" class="s-desc" :class="{ bad: !connectorTests.get(x.id)?.ok }" :role="connectorTests.get(x.id)?.ok ? 'status' : 'alert'">Last test: {{ connectorTests.get(x.id)?.message }}</p>
                 </div>
                 <div class="s-control connector-actions">
                   <button v-if="mentionable(x) && !blockFor(x) && (!x.deny_selector || connectorReview)" class="s-link" :disabled="mcpLocked" @click="useConnector(x.id)">Use in chat</button>
                   <button v-if="blockChange(x)" class="s-link" title="Applies when this turn ends" @click="undoChange(blockChange(x)!)">{{ blockChange(x)!.method === 'add_permission_rule' ? 'Blocks after this turn · Undo' : 'Unblocks after this turn · Undo' }}</button>
-                  <button v-else-if="x.deny_selector && connectorReview && (!blockFor(x) || (blockFor(x)?.saved === false && blockFor(x)?.tool === x.deny_selector))" class="s-link" :disabled="mcpLocked" @click="changeBlock(x)">{{ blockFor(x) ? 'Unblock in session' : 'Block in session' }}</button>
+                  <button v-else-if="x.deny_selector && connectorReview && (!blockFor(x) || (blockFor(x)?.saved === false && blockFor(x)?.tool === x.deny_selector))" class="s-link" :disabled="mcpLocked" @click="changeBlock(x)">{{ blockFor(x) ? 'Unblock in chat' : 'Block in chat' }}</button>
                   <button v-if="remote(x)" class="s-link" :disabled="mcpLocked" @click="signOut(x.id)">Sign out</button>
                   <button v-if="remote(x)" class="s-link" :disabled="mcpLocked || !!signing" title="Sign in to this server in your browser" @click="signIn(String(x.id))">{{ signing?.server === x.id ? "Signing in…" : "Sign in" }}</button>
-                  <button class="s-link" :disabled="mcpLocked" @click="extension(x, { op: 'test_mcp', id: x.id }, 'Test')">Test</button>
+                  <button class="s-link" :disabled="mcpLocked" @click="testConnector(x.id)">{{ busy === `test:${x.id}` ? 'Testing…' : 'Test' }}</button>
                   <button class="s-link danger" :disabled="mcpLocked" @click="extension(x, { op: 'remove_mcp', id: x.id }, 'Remove')">Remove</button>
                   <SSwitch :model-value="x.state === 'enabled'" :label="x.title ?? x.id" :disabled="mcpLocked" :title="x.state === 'enabled' ? 'Turn off' : 'Turn on'" @update:model-value="extension(x, { op: 'toggle_mcp', id: x.id, enable: x.state !== 'enabled' })" />
                 </div>
@@ -1298,19 +1396,33 @@ onBeforeUnmount(() => {
             <div class="s-row-text">
               <div class="s-label"><b>{{ c.name }}</b></div>
               <p class="s-desc mono">{{ c.command }}</p>
+              <p v-if="c.file_extensions?.length" class="s-desc">Only after edits to {{ c.file_extensions.join(", ") }} files</p>
             </div>
-            <button class="s-link danger" @click="removeCheck(c.name)">Remove</button>
+            <button class="s-link" :aria-label="`Test ${c.name}`" title="Run it once now in this chat" @click="testCheck(snap, c)">Test</button>
+            <button class="s-link" :aria-label="`Edit ${c.name}`" @click="editCheck(c)">Edit</button>
+            <button class="s-link danger" :aria-label="`Remove ${c.name}`" @click="removeCheck(c)">Remove</button>
           </div>
-          <form class="s-row stacked" @submit.prevent="addCheck">
+          <form class="s-row stacked" @submit.prevent="saveCheck">
             <div class="inline">
-              <input v-model="checkName" class="s-input narrow" aria-label="Check name" placeholder="Name, e.g. tests" />
-              <input v-model="checkCommand" class="s-input grow mono" aria-label="Check command" placeholder="Command, e.g. npm test" />
+              <input v-model="checkName" class="s-input narrow" aria-label="Check name" placeholder="Name, e.g. tests" :disabled="!!editingCheck" />
+              <input ref="checkCommandInput" v-model="checkCommand" class="s-input grow mono" aria-label="Check command" placeholder="Command, e.g. npm test" />
             </div>
             <div class="inline">
               <input v-model="checkExt" class="s-input grow" aria-label="Only for file types (optional)" placeholder="Only for file types (optional): ts, vue" />
-              <button class="btn btn-primary" :disabled="!checkName.trim() || !checkCommand.trim()">Add check</button>
+              <button v-if="editingCheck" type="button" class="btn btn-secondary" @click="clearCheckForm">Cancel</button>
+              <button class="btn btn-primary" :disabled="!checkName.trim() || !checkCommand.trim()">{{ editingCheck ? "Save check" : "Add check" }}</button>
             </div>
           </form>
+        </SGroup>
+        <SGroup v-if="(data.suggested ?? []).length" title="Suggested" description="Found in this project. They do not run until you add them.">
+          <div v-for="c in data.suggested" :key="c.name" class="s-row">
+            <div class="s-row-text">
+              <div class="s-label"><b>{{ c.name }}</b></div>
+              <p class="s-desc mono">{{ c.command }}</p>
+            </div>
+            <button class="s-link" :aria-label="`Test ${c.name}`" title="Run it once now in this chat" @click="testCheck(snap, c)">Test</button>
+            <button class="s-link" :aria-label="`Add ${c.name}`" @click="writeCheck(c)">Add</button>
+          </div>
         </SGroup>
         <SGroup v-if="(data.automatic ?? []).length" title="Automatic" description="For files changed now">
           <div v-for="c in data.automatic" :key="c.name" class="s-row"><span class="grow text">{{ c.name }}</span></div>
@@ -1322,11 +1434,16 @@ onBeforeUnmount(() => {
         <SGroup :title="embedded ? 'Extra folders' : 'Folders'" :description="embedded ? TITLES.folders[1] : undefined">
           <template #aside><button class="btn btn-secondary" @click="addFolder">Add folder…</button></template>
           <div class="s-row"><span class="grow text mono">{{ data.root }}</span><span class="s-tag">Project</span></div>
-          <div v-if="!dirs.length && !addingDirs.length" class="s-empty">No extra folders. Dial works only inside this project.</div>
+          <div v-if="!dirs.length && !readOnlyDirs.length && !addingDirs.length" class="s-empty">No extra folders. Dial works only inside this project.</div>
           <div v-for="d in dirs" :key="d" class="s-row">
             <span class="grow text mono">{{ d }}</span>
+            <span class="s-tag" title="Saved with this chat; other chats do not get it">Read and write · this chat</span>
             <button v-if="removingDir(d)" class="s-link" @click="undoChange(removingDir(d)!)">Removes after this turn · Undo</button>
             <button v-else class="s-link danger" @click="removeFolder(d)">Remove</button>
+          </div>
+          <div v-for="d in readOnlyDirs" :key="`ro:${d}`" class="s-row">
+            <span class="grow text mono">{{ d }}</span>
+            <span class="s-tag" title="Granted when Dial started; not saved">Read-only · until Dial restarts</span>
           </div>
           <div v-for="c in addingDirs" :key="`add:${c.params.path}`" class="s-row">
             <span class="grow text mono">{{ c.params.path }}</span>
@@ -1341,13 +1458,14 @@ onBeforeUnmount(() => {
           <div v-if="!rules.length && !addingRules.length" class="s-empty">No rules. Dial asks according to the approval mode in the composer.</div>
           <div v-for="r in rules" :key="r.index" class="s-row">
             <span class="s-tag" :class="r.effect === 'deny' ? 'bad' : 'ok'">{{ r.effect === "deny" ? "Never" : "Always" }}</span>
-            <span class="grow text mono">{{ ruleText(r) }}</span>
+            <span class="grow text mono">{{ ruleLabel(r) }}</span>
+            <span class="s-tag">{{ r.saved === undefined ? 'Scope unknown' : r.saved ? 'Saved in this project' : 'This chat only' }}</span>
             <button v-if="removingRule(r)" class="s-link" @click="undoChange(removingRule(r)!)">Removes after this turn · Undo</button>
-            <button v-else class="s-link danger" @click="removeRule(r)">Remove</button>
+            <button v-else class="s-link danger" :aria-label="`Remove ${r.effect} rule for ${ruleLabel(r)}`" @click="removeRule(r)">Remove</button>
           </div>
           <div v-for="(c, i) in addingRules" :key="`add:${i}`" class="s-row">
             <span class="s-tag" :class="c.params.effect === 'deny' ? 'bad' : 'ok'">{{ c.params.effect === "deny" ? "Never" : "Always" }}</span>
-            <span class="grow text mono">{{ ruleText(c.params as Rule) }}</span>
+            <span class="grow text mono">{{ ruleLabel(c.params as Rule) }}</span>
             <button class="s-link" @click="undoChange(c)">Adds after this turn · Undo</button>
           </div>
         </SGroup>
@@ -1369,7 +1487,7 @@ onBeforeUnmount(() => {
 
       <!-- Schedules -->
       <template v-else-if="which === 'schedules'">
-        <SGroup title="Create a read-only schedule">
+        <SGroup title="Run on a timer or when files change" description="Read-only: it can look things up, but not change anything. For set times, use New routine.">
           <form class="s-row stacked" @submit.prevent="createSchedule">
             <label class="form-field">Prompt <textarea v-model="schedulePrompt" class="s-input prompt" rows="3" required placeholder="Summarize recent changes" /></label>
             <div class="inline">
@@ -1380,19 +1498,14 @@ onBeforeUnmount(() => {
             </div>
           </form>
         </SGroup>
-        <SGroup title="Scheduler">
-          <div class="s-row">
+        <SGroup title="Running in the background" description="All schedules appear under Routines. Keep the project open in Dial unless a separate scheduler or background service is running.">
+          <div v-if="runnerExit || runner?.phase === 'restarting' || runner?.phase === 'failed'" class="s-row">
             <div class="s-row-text">
-              <div class="s-label"><span class="dot" :class="{ on: headline.ours || !!extra?.running, warn: runner?.phase === 'restarting' || runner?.phase === 'failed' }" /><b>{{ headline.title }}</b></div>
+              <div class="s-label"><span class="dot warn" /><b>{{ headline.title }}</b></div>
               <p class="s-desc">{{ headline.detail }}</p>
               <p v-if="runnerExit" class="s-desc">{{ runnerExit }}</p>
             </div>
-            <button v-if="headline.ours" class="btn btn-secondary" :disabled="runnerBusy" @click="callRunner('scheduler_stop')">Stop</button>
-            <button v-else class="btn btn-secondary" :disabled="runnerBusy || !schedules.length || !!extra?.running" @click="startBackground">Start</button>
           </div>
-          <SRow v-if="!service?.installed" label="Run schedules in the background while this project is open">
-            <SSwitch :model-value="runner?.background === true" label="Run schedules in the background" :disabled="runnerBusy" @update:model-value="setBackground" />
-          </SRow>
           <SRow v-if="service" label="Keep running after Dial quits" :description="[service.detail, service.installed && service.log && `Log: ${service.log}`].filter(Boolean).join(' ')">
             <SSwitch :model-value="service.installed" label="Keep running after Dial quits" :disabled="runnerBusy || !!servicePhase || !service.supported || (!service.installed && !schedules.length)" @update:model-value="setService" />
           </SRow>
@@ -1401,21 +1514,10 @@ onBeforeUnmount(() => {
           <div class="s-row stacked">
             <div class="inline">
               <button class="s-link" :disabled="!runner?.log.length" @click="showLog = !showLog">{{ showLog ? "Hide log" : "Show log" }}</button>
-              <button class="s-link" :disabled="runnerActive || !!extra?.running || !schedules.length" title="A scheduler in a Terminal tab; it ends when the tab closes" @click="startRunner">Open in Terminal instead</button>
-              <button class="s-link" :disabled="runnerActive || !!extra?.running || !schedules.length" title="Run the schedules that are due right now, once, then stop" @click="runDueNow">Run due now</button>
+              <button class="s-link" :disabled="!canStartRunner" title="A scheduler in a Terminal tab; it ends when the tab closes" @click="startRunner">Open in Terminal instead</button>
+              <button class="s-link" :disabled="!canStartRunner" title="Run the schedules that are due right now, once, then stop" @click="runDueNow">Run due now</button>
             </div>
             <pre v-if="showLog" class="log">{{ runner?.log.join("\n") || "No output yet." }}</pre>
-          </div>
-        </SGroup>
-        <SGroup title="Saved schedules">
-          <div v-if="!schedules.length" class="s-empty">No schedules yet.</div>
-          <div v-for="s in schedules" :key="s.entry.id" class="s-row">
-            <div class="s-row-text">
-              <div class="s-label"><b>{{ s.entry.prompt }}</b></div>
-              <p class="s-desc">{{ [whenLabel(s.entry), s.access, (runnerActive || extra?.running) && nextLabel(s)].filter(Boolean).join(' · ') }}</p>
-            </div>
-            <button class="s-link" @click="openScheduleLog(snap.workspace.root, s.entry.id)">Run log</button>
-            <button class="s-link danger" @click="removeSchedule(s.entry)">Remove</button>
           </div>
         </SGroup>
       </template>

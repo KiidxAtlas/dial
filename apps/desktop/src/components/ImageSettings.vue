@@ -3,13 +3,14 @@
 // settings for that model (the terminal's `/image settings`). Reads `image_settings`; the model is
 // the `image` role, and per-model values save as one `image.models.<key>` entry.
 import { computed, onMounted, ref } from "vue";
+import LoadingRows from "./LoadingRows.vue";
 import type { OpenSnapshot } from "../types";
 import { showToast } from "../bridge";
 import { applySaved, engineCall, engineTooOld, readable } from "../engineTools";
 import { assignListedRole, unassignRole } from "../roles";
 import { imageModelLabel, matchesImageRoute, type ImageModelsChecked, type RoleModel } from "../imageModels";
 import { discoverImageModels } from "../imageModelDiscovery";
-import { modelRowName } from "../modelName";
+import { modelRowName, providerName } from "../modelName";
 import { roleOffered } from "../roleInventory";
 import ModelReadiness from "./ModelReadiness.vue";
 import Icon from "./Icon.vue";
@@ -78,7 +79,7 @@ const key = (provider: string, model: string) => `${provider}\u0000${model}`;
 const groups = computed(() => {
   const by = new Map<string, RoleModel[]>();
   for (const m of models.value.filter((row) => roleOffered(row, "image"))) {
-    const name = m.provider_label ?? m.provider;
+    const name = providerName(m.provider_label ?? m.provider);
     by.set(name, [...(by.get(name) ?? []), m]);
   }
   return [...by.entries()].sort(([a], [b]) => a.localeCompare(b));
@@ -102,7 +103,7 @@ const routeName = computed(() => {
 });
 const cacheHint = computed(() => {
   if (!inventoryNotice.value) return groups.value.length
-    ? "When unassigned, Dial uses the conversation model if it can generate images."
+    ? "When unassigned, Dial uses the chat model if it can generate images."
     : "No usable image generators found. Refresh to list providers and downloads.";
   if (refreshing.value) return "Refreshing configured providers and caching capable image models…";
   if (!models.value.length) return "No image generators cached yet. Refresh to list configured providers.";
@@ -110,7 +111,7 @@ const cacheHint = computed(() => {
   const capable = models.value.length - candidates;
   const parts = [`${capable} capable`];
   if (candidates) parts.push(`${candidates} candidates`);
-  const base = `Cached across ${groups.value.length} provider${groups.value.length === 1 ? "" : "s"} (${parts.join(", ")}). Unassigned follows the conversation model when it can generate images.`;
+  const base = `Cached across ${groups.value.length} provider${groups.value.length === 1 ? "" : "s"} (${parts.join(", ")}). Unassigned follows the chat model when it can generate images.`;
   return checkedSummary.value
     ? `${base} Last checked ${checkedSummary.value.providers} providers.`
     : base;
@@ -173,7 +174,7 @@ const word = (s: string) => (s === "auto" ? "Automatic" : s[0].toUpperCase() + s
 <template>
   <SPage title="Image generation" description="Which model makes images when Dial is asked for one, and how it renders them.">
     <template #actions>
-      <button v-if="live" class="btn btn-secondary" :disabled="loading || busy" @click="load(true)">{{ refreshing ? "Refreshing…" : "Refresh models" }}</button>
+      <button v-if="live" class="btn btn-secondary" :disabled="loading || busy" @click="load(true)"><Icon name="refresh" :size="14" /> {{ refreshing ? "Refreshing…" : "Refresh" }}</button>
     </template>
 
     <div v-if="!live" class="empty">Connect to the Dial engine to change image settings.</div>
@@ -198,7 +199,7 @@ const word = (s: string) => (s === "auto" ? "Automatic" : s[0].toUpperCase() + s
             <details v-if="groups.length">
               <summary>Image model status</summary>
               <div v-for="m in groups.flatMap(([, list]) => list)" :key="key(m.provider, m.model_id)" class="s-desc">
-                <strong :title="m.model_id">{{ modelRowName(m) }}</strong> · {{ m.provider_label ?? m.provider }}
+                <strong :title="m.model_id">{{ modelRowName(m) }}</strong> · {{ providerName(m.provider_label ?? m.provider) }}
                 <ModelReadiness :model="m" role="image" />
               </div>
             </details>
@@ -206,7 +207,7 @@ const word = (s: string) => (s === "auto" ? "Automatic" : s[0].toUpperCase() + s
         </SRow>
       </SGroup>
 
-      <SGroup v-if="page.ok && page.settings?.length" title="Generation" :description="`Saved for this model only. ${page.api} uses the settings shown; others are kept for other models.`">
+      <SGroup v-if="page.ok && page.settings?.length" title="Generation" :description="`Saved everywhere, for this model only. ${page.api} uses the settings shown; others are kept for other models.`">
         <SRow v-if="has('size')" label="Default size" description="Used when a request doesn't choose a size." :modified="!!entry.size" @reset="set('size', undefined)">
           <select class="s-select" :value="entry.size ?? ''" :disabled="busy" aria-label="Default size" @change="set('size', ($event.target as HTMLSelectElement).value)">
             <option value="">Model default</option>
@@ -271,7 +272,7 @@ const word = (s: string) => (s === "auto" ? "Automatic" : s[0].toUpperCase() + s
         </template>
       </SGroup>
     </template>
-    <div v-else-if="loading" class="empty">Loading…</div>
+    <LoadingRows v-else-if="loading" label="Loading image settings" />
   </SPage>
 </template>
 
@@ -301,12 +302,12 @@ const word = (s: string) => (s === "auto" ? "Automatic" : s[0].toUpperCase() + s
 }
 .status p {
   margin-top: var(--space-xxs);
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }
 .status.ok > svg {
-  color: var(--success, #2f9e5b);
+  color: var(--success);
 }
 .status.bad > svg,
 .status.bad b {
@@ -314,7 +315,7 @@ const word = (s: string) => (s === "auto" ? "Automatic" : s[0].toUpperCase() + s
 }
 .note {
   padding: var(--space-sm) var(--space-md-lg) var(--space-md);
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
 }
 .empty {

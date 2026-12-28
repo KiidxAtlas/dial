@@ -4,6 +4,8 @@
 // `ssh_hosts`, `get_settings` and `computer_status`; changes save through `set_setting`/
 // `reset_setting` and reload the running session. The relay is a `dial relay` process Desktop owns.
 import { computed, onMounted, ref } from "vue";
+import LoadingRows from "./LoadingRows.vue";
+import ErrorNotice from "./ErrorNotice.vue";
 import { ask } from "../confirmation";
 import { sessionToolsApi, showToast, snapshot } from "../bridge";
 import { applySaved, engineCall, readable } from "../engineTools";
@@ -11,8 +13,10 @@ import {
   engineTooOld, hookFromDraft, joinCommand, savedHook, sshFromDraft,
   type Hook, type HookDraft, type SshDraft, type SshHost,
 } from "../integrations";
+import { paneError } from "../paneErrors";
 import Icon from "./Icon.vue";
 import ComputerUseSettings from "./ComputerUseSettings.vue";
+import BrowserExtensionSettings from "./BrowserExtensionSettings.vue";
 import SGroup from "./settings/SGroup.vue";
 import SRow from "./settings/SRow.vue";
 
@@ -22,8 +26,8 @@ const tooOld = ref(false);
 
 /** Plain names for the hook events; unknown events keep their own name. */
 const EVENT_LABELS: Record<string, string> = {
-  session_start: "Session starts",
-  session_end: "Session ends",
+  session_start: "Chat starts",
+  session_end: "Chat ends",
   user_prompt_submit: "You send a message",
   pre_tool_use: "Before a tool runs",
   post_tool_use: "After a tool runs",
@@ -35,12 +39,19 @@ const EVENT_LABELS: Record<string, string> = {
   assistant_message: "The model answers",
   after_provider_response: "After a model response",
   session_before_branch: "Before branching",
-  session_before_switch: "Before switching sessions",
+  session_before_switch: "Before switching chats",
 };
 const eventLabel = (e: string) => EVENT_LABELS[e] ?? e;
 
 // ── Hooks ────────────────────────────────────────────────────────────────────
 const hooks = ref<Hook[] | null>(null);
+const hookScope = ref<"project" | "global" | null>(null);
+const hookLocation = computed(() => hookScope.value === "project" ? "this project" : "all projects");
+async function savedScope(key: string, root: string | undefined) {
+  const result = await engineCall<{ scope?: "project" | "global" }>("get_settings", { key }, root);
+  // Only a successful read with no saved layer means the default. Never guess on failure.
+  return result.scope;
+}
 const events = ref<string[]>([]);
 const hooksError = ref("");
 const hookBusy = ref(false);
@@ -51,23 +62,30 @@ const hookError = ref("");
 async function loadHooks() {
   hooksError.value = "";
   try {
-    const r = await engineCall<{ hooks: Hook[]; events: string[] }>("list_hooks");
+    const root = snapshot.value?.workspace?.root;
+    const r = await engineCall<{ hooks: Hook[]; events: string[] }>("list_hooks", {}, root);
+    const where = await savedScope("hooks", root);
+    if (root !== snapshot.value?.workspace?.root) return;
+    hookScope.value = where ?? "global";
     hooks.value = r.hooks ?? [];
     events.value = r.events ?? [];
   } catch (e) {
+    hooks.value = null;
+    hookScope.value = null;
     if (engineTooOld(e)) tooOld.value = true;
     else hooksError.value = readable(e);
   }
 }
 
 /** Save the whole list where `hooks` is set now (the project layer wins), or for every project. */
-async function saveHooks(next: Hook[]) {
-  const where = await engineCall<{ scope?: "project" | "global" }>("get_settings", { key: "hooks" })
-    .then((r) => r.scope ?? "global")
-    .catch(() => "global" as const);
-  if (next.length) await engineCall("set_setting", { key: "hooks", value: next.map(savedHook), scope: where });
-  else await engineCall("reset_setting", { key: "hooks", scope: where });
-  await applySaved().catch((e) => showToast(`Saved, but the running session did not reload: ${readable(e)}`));
+async function saveHooks(next: Hook[], restoreEmptyLayer?: "project" | "global") {
+  const root = snapshot.value?.workspace?.root;
+  // Removing the final hook resets the key. Undo must restore its original layer.
+  const where = await savedScope("hooks", root) ?? restoreEmptyLayer ?? "global";
+  if (where !== (restoreEmptyLayer ?? hookScope.value) || root !== snapshot.value?.workspace?.root) throw new Error("Hook settings changed. Review them before saving again.");
+  if (next.length) await engineCall("set_setting", { key: "hooks", value: next.map(savedHook), scope: where }, root);
+  else await engineCall("reset_setting", { key: "hooks", scope: where }, root);
+  await applySaved(root).catch((e) => showToast(`Saved, but the running chat did not reload: ${readable(e)}`));
 }
 
 async function addHook() {
@@ -96,15 +114,38 @@ async function addHook() {
 
 async function removeHook(index: number) {
   const list = hooks.value;
-  if (hookBusy.value || !list) return;
+  const scope = hookScope.value;
+  if (hookBusy.value || !list || !scope) return;
   const hook = list[index];
-  if (!(await ask(`Remove the hook that runs “${joinCommand(hook.command)}” when: ${eventLabel(hook.event).toLowerCase()}?`, { title: "Remove hook", kind: "warning", okLabel: "Remove" }))) return;
+  const root = snapshot.value?.workspace?.root;
+  const rest = list.filter((_, i) => i !== index);
+  hookBusy.value = true;
+  let failed = "";
+  try {
+    await saveHooks(rest);
+    showToast(`Removed the hook that runs “${joinCommand(hook.command)}”`, { action: { label: "Undo", run: () => void restoreHook(hook, index, rest, root, scope) } });
+  } catch (e) {
+    failed = readable(e);
+  } finally {
+    hookBusy.value = false;
+  }
+  await loadHooks();
+  if (failed) showToast(`Could not remove the hook: ${failed}`);
+}
+
+/** Put a removed hook back in its place, unless the list or project changed since. */
+async function restoreHook(hook: Hook, index: number, rest: Hook[], root: string | undefined, scope: "project" | "global") {
+  if (hookBusy.value) return showToast("Hooks are being saved. Add the hook again when that finishes.");
   hookBusy.value = true;
   try {
-    await saveHooks(list.filter((_, i) => i !== index));
-    showToast("Hook removed");
+    const current = (await engineCall<{ hooks: Hook[] }>("list_hooks")).hooks ?? [];
+    if (snapshot.value?.workspace?.root !== root || (rest.length && scope !== hookScope.value) || JSON.stringify(current.map(savedHook)) !== JSON.stringify(rest.map(savedHook))) {
+      showToast("Hooks changed since, so the removed one was not put back.");
+      return;
+    }
+    await saveHooks([...rest.slice(0, index), hook, ...rest.slice(index)], rest.length ? undefined : scope);
   } catch (e) {
-    hooksError.value = readable(e);
+    showToast(`Could not restore the hook: ${readable(e)}`);
   } finally {
     hookBusy.value = false;
   }
@@ -115,7 +156,7 @@ const hookAbout = (h: Hook) =>
   [
     h.matcher ? `tools matching ${h.matcher}` : "",
     h.timeout_secs === 0 ? "no time limit" : `stops after ${h.timeout_secs}s`,
-    h.fails_closed ? "a failure blocks the action" : "a failure is ignored",
+    h.fails_closed ? "a failure blocks the action" : "the action continues on failure",
   ].filter(Boolean).join(" · ");
 
 // ── SSH hosts ────────────────────────────────────────────────────────────────
@@ -149,7 +190,7 @@ async function addHost() {
   sshBusy.value = entry.name;
   try {
     await engineCall("set_setting", { key: `ssh_hosts.${entry.name}`, value: entry.value, scope: "global" });
-    await applySaved().catch((e) => showToast(`Saved, but the running session did not reload: ${readable(e)}`));
+    await applySaved().catch((e) => showToast(`Saved, but the running chat did not reload: ${readable(e)}`));
     addingHost.value = false;
     sshDraft.value = { name: "", host: "", user: "", port: "", key: "" };
     showToast(`Added ${entry.name}`);
@@ -163,17 +204,39 @@ async function addHost() {
 
 async function removeHost(h: SshHost) {
   if (sshBusy.value) return;
-  if (!(await ask(`Remove ${h.name} from Dial’s hosts? Your ~/.ssh/config is not changed.`, { title: "Remove SSH host", kind: "warning", okLabel: "Remove" }))) return;
+  const root = snapshot.value?.workspace?.root;
   sshBusy.value = h.name;
   try {
-    const where = await engineCall<{ scope?: "project" | "global" }>("get_settings", { key: `ssh_hosts.${h.name}` })
-      .then((r) => r.scope ?? "global")
-      .catch(() => "global" as const);
-    await engineCall("reset_setting", { key: `ssh_hosts.${h.name}`, scope: where });
-    await applySaved().catch((e) => showToast(`Removed, but the running session did not reload: ${readable(e)}`));
-    showToast(`Removed ${h.name}`);
+    const where = await savedScope(`ssh_hosts.${h.name}`, root);
+    if (!where) throw new Error("Host settings changed. Refresh the host list before removing it.");
+    if (root !== snapshot.value?.workspace?.root) return;
+    await engineCall("reset_setting", { key: `ssh_hosts.${h.name}`, scope: where }, root);
+    await applySaved(root).catch((e) => showToast(`Removed, but the running chat did not reload: ${readable(e)}`));
+    showToast(`Removed ${h.name}`, { action: { label: "Undo", run: () => void restoreHost(h, where, root) } });
   } catch (e) {
-    hostsError.value = readable(e);
+    showToast(`Could not remove ${h.name}: ${readable(e)}`);
+    return;
+  } finally {
+    sshBusy.value = "";
+  }
+  await loadHosts();
+}
+
+/** Put a removed host back where it was saved, unless the project changed or the name was added again. */
+async function restoreHost(h: SshHost, scope: "project" | "global", root: string | undefined) {
+  if (sshBusy.value) return showToast("Hosts are being saved. Add the host again when that finishes.");
+  sshBusy.value = h.name;
+  try {
+    const current = (await engineCall<{ hosts: SshHost[] }>("ssh_hosts")).hosts ?? [];
+    if (snapshot.value?.workspace?.root !== root || current.some((x) => x.name === h.name && x.origin === "dial")) {
+      showToast(`Hosts changed since, so ${h.name} was not put back.`);
+      return;
+    }
+    const value = Object.fromEntries((["host", "user", "port", "key"] as const).flatMap((k) => h[k] ? [[k, h[k]]] : []));
+    await engineCall("set_setting", { key: `ssh_hosts.${h.name}`, value, scope });
+    await applySaved().catch((e) => showToast(`Restored, but the running chat did not reload: ${readable(e)}`));
+  } catch (e) {
+    showToast(`Could not restore ${h.name}: ${readable(e)}`);
   } finally {
     sshBusy.value = "";
   }
@@ -210,7 +273,7 @@ async function useProfile(name: string | null) {
   try {
     if (name) await engineCall("set_setting", { key: "model_profile", value: name, scope: "project" });
     else await engineCall("reset_setting", { key: "model_profile", scope: "project" });
-    await applySaved().catch((e) => showToast(`Saved, but the running session did not reload: ${readable(e)}`));
+    await applySaved().catch((e) => showToast(`Saved, but the running chat did not reload: ${readable(e)}`));
     showToast(name ? `Using the ${name} profile in this project` : "Profile off: using the selected model");
   } catch (e) {
     profilesError.value = readable(e);
@@ -230,14 +293,25 @@ const relayAddress = ref("127.0.0.1:7331");
 const relayBusy = ref(false);
 const relayError = ref("");
 
+/** When the chosen port is taken, the same address on the next port. */
+const nextRelayAddress = computed(() => {
+  const at = /^(.*):(\d+)$/.exec(relayAddress.value.trim());
+  return at && Number(at[2]) < 65535 && paneError(relayError.value).title === "That port is already in use" ? `${at[1]}:${Number(at[2]) + 1}` : "";
+});
+function useNextRelayPort() {
+  relayAddress.value = nextRelayAddress.value;
+  void relay("start");
+}
+
 async function relay(action: "status" | "start" | "stop") {
   if (relayBusy.value) return;
   relayError.value = "";
-  if (action === "start" && !/^(127\.|localhost|\[::1\])/.test(relayAddress.value.trim())
-    && !(await ask(`Listen on ${relayAddress.value.trim()}? Other machines on that network can then reach the relay; rooms still need their invite.`, { title: "Start relay", kind: "warning", okLabel: "Start" }))) return;
+  const address = relayAddress.value.trim();
+  if (action === "start" && !/^(?:127(?:\.\d{1,3}){3}|localhost|\[::1\]):\d+$/.test(address)
+    && !(await ask(`Listen on ${address}? Other machines on that network can then reach the relay; rooms still need their invite.`, { title: "Start relay", kind: "warning", okLabel: "Start" }))) return;
   relayBusy.value = true;
   try {
-    relayBind.value = (await sessionToolsApi.relay(action, action === "start" ? relayAddress.value.trim() : undefined)).bind;
+    relayBind.value = (await sessionToolsApi.relay(action, action === "start" ? address : undefined)).bind;
   } catch (e) {
     relayError.value = readable(e);
   } finally {
@@ -263,12 +337,12 @@ onMounted(load);
     <SRow label="This engine cannot list hooks or SSH hosts" description="Update Dial in Settings → Updates to manage them here. Until then, /hooks and /ssh work in the terminal." />
   </SGroup>
   <template v-else>
-    <SGroup title="Lifecycle hooks" description="Programs Dial runs at moments in a session. They run unsandboxed, like MCP servers, and get the event as JSON on standard input.">
+    <SGroup title="Lifecycle hooks" description="These programs run outside the sandbox and receive event JSON on standard input. Test a trusted command with sample input before saving.">
       <template #aside>
         <button class="btn btn-secondary" :disabled="hookBusy" @click="loadHooks"><Icon name="refresh" :size="14" /> Refresh</button>
       </template>
-      <SRow v-if="hooksError" label="Could not load hooks" :description="hooksError" />
-      <SRow v-else-if="!hooks" label="Loading…" />
+      <ErrorNotice v-if="hooksError" title="Could not load hooks" :error="hooksError" :busy="hookBusy" @retry="loadHooks" />
+      <LoadingRows v-else-if="!hooks" label="Loading hooks" :rows="2" />
       <SRow v-else-if="!hooks.length && !addingHook" label="No hooks" description="Add one to check a command before it runs, log every tool call, or notify you when a turn ends." />
       <SRow
         v-for="(h, i) in hooks ?? []"
@@ -276,6 +350,7 @@ onMounted(load);
         :label="eventLabel(h.event)"
         :description="hookAbout(h)"
         :hint="h.event"
+        :badge="{ label: hookLocation, title: `hooks[${i}]` }"
       >
         <code class="cmd" :title="joinCommand(h.command)">{{ joinCommand(h.command) }}</code>
         <button class="btn btn-secondary" :disabled="hookBusy" @click="removeHook(i)">Remove</button>
@@ -304,7 +379,7 @@ onMounted(load);
               <option value="open">Carry on</option>
             </select>
           </label>
-          <p class="s-note wide">Saved {{ hooks.length ? "with your other hooks" : "for every project" }}. Quotes group words; nothing is expanded by a shell.</p>
+          <p class="s-note wide">Applies to {{ hookLocation }}. Quotes group words; nothing is expanded by a shell.</p>
           <p v-if="hookError" role="alert" class="s-note bad wide">{{ hookError }}</p>
           <div class="actions wide">
             <button class="btn btn-secondary" type="button" :disabled="hookBusy" @click="addingHook = false">Cancel</button>
@@ -314,12 +389,12 @@ onMounted(load);
       </SRow>
     </SGroup>
 
-    <SGroup title="SSH hosts" description="Machines Dial may run commands on, with your approval. Hosts from ~/.ssh/config appear on their own; add others here.">
+    <SGroup title="SSH hosts" description="Saving a host doesn’t connect. Dial accepts new host keys by default. Verify the fingerprint and add the key to known_hosts first for stricter trust.">
       <template #aside>
         <button class="btn btn-secondary" :disabled="!!sshBusy" @click="loadHosts"><Icon name="refresh" :size="14" /> Refresh</button>
       </template>
-      <SRow v-if="hostsError" label="Could not load hosts" :description="hostsError" />
-      <SRow v-else-if="!hosts" label="Loading…" />
+      <ErrorNotice v-if="hostsError" title="Could not load hosts" :error="hostsError" :busy="!!sshBusy" @retry="loadHosts" />
+      <LoadingRows v-else-if="!hosts" label="Loading hosts" :rows="2" />
       <SRow v-else-if="!hosts.length && !addingHost" label="No hosts" description="Nothing in ~/.ssh/config, and none added to Dial yet." />
       <SRow
         v-for="h in hosts ?? []"
@@ -330,6 +405,7 @@ onMounted(load);
       >
         <button v-if="h.origin === 'dial'" class="btn btn-secondary" :disabled="!!sshBusy" @click="removeHost(h)">{{ sshBusy === h.name ? "Removing…" : "Remove" }}</button>
       </SRow>
+      <SRow v-if="hosts?.length" label="Remote files" description="Use ssh://name/path in chat. Each operation needs approval. Remote commands run outside the workspace sandbox." />
       <SRow v-if="hosts && !addingHost" label="Add a host">
         <button class="btn btn-secondary" :disabled="!!sshBusy" @click="addingHost = true; sshError = ''">Add host</button>
       </SRow>
@@ -350,6 +426,7 @@ onMounted(load);
           <label class="wide">Key file (optional)
             <input v-model="sshDraft.key" class="s-input mono" placeholder="~/.ssh/id_ed25519" autocomplete="off" spellcheck="false" />
           </label>
+          <p class="s-note wide">Saved for all projects. A Dial host overrides the same name in ~/.ssh/config.</p>
           <p v-if="sshError" role="alert" class="s-note bad wide">{{ sshError }}</p>
           <div class="actions wide">
             <button class="btn btn-secondary" type="button" :disabled="!!sshBusy" @click="addingHost = false">Cancel</button>
@@ -363,8 +440,8 @@ onMounted(load);
       <template #aside>
         <button class="btn btn-secondary" :disabled="profileBusy" @click="loadProfiles"><Icon name="refresh" :size="14" /> Refresh</button>
       </template>
-      <SRow v-if="profilesError" label="Could not load profiles" :description="profilesError" />
-      <SRow v-else-if="!profiles" label="Loading…" />
+      <ErrorNotice v-if="profilesError" title="Could not load profiles" :error="profilesError" :busy="profileBusy" @retry="loadProfiles" />
+      <LoadingRows v-else-if="!profiles" label="Loading profiles" :rows="2" />
       <SRow v-else-if="!Object.keys(profiles).length" label="No profiles" description="Define one under [model_profiles] in config.toml to switch whole model setups at once." />
       <SRow
         v-for="(p, name) in profiles ?? {}"
@@ -379,8 +456,9 @@ onMounted(load);
     </SGroup>
   </template>
   <ComputerUseSettings v-if="live && snapshot?.workspace" :key="snapshot.workspace.root" :root="snapshot.workspace.root" />
+  <BrowserExtensionSettings v-if="live && snapshot?.workspace" :key="`chrome:${snapshot.workspace.root}`" :root="snapshot.workspace.root" />
 
-  <SGroup title="Collaboration relay" description="A relay others can join your shared sessions through. Rooms stay end-to-end encrypted; the relay only forwards them. It stops when Dial quits.">
+  <SGroup title="Collaboration relay" description="Starting the relay doesn’t share a chat. It forwards encrypted rooms until you stop it or quit Dial.">
     <SRow v-if="relayBind" label="Running" :description="`Listening on ${relayBind}`">
       <button class="btn btn-secondary" :disabled="relayBusy" @click="relay('stop')">{{ relayBusy ? "Stopping…" : "Stop" }}</button>
     </SRow>
@@ -388,7 +466,10 @@ onMounted(load);
       <input v-model="relayAddress" class="s-input mono" aria-label="Relay address" autocomplete="off" spellcheck="false" />
       <button class="btn btn-secondary" :disabled="relayBusy || !relayAddress.trim()" @click="relay('start')">{{ relayBusy ? "Starting…" : "Start" }}</button>
     </SRow>
-    <p v-if="relayError" role="alert" class="s-note bad">{{ relayError }}</p>
+    <SRow v-if="relayBind" label="Share from the terminal" description="Set collab.relay_url on the host. Use /collab view for read-only or /collab to allow prompts. Hosts close with /collab stop; guests use /leave." />
+    <ErrorNotice v-if="relayError" title="The relay did not respond as expected" :error="relayError" :busy="relayBusy" retry-label="Check again" @retry="relay('status')">
+      <button v-if="nextRelayAddress" type="button" class="btn btn-primary" :disabled="relayBusy" @click="useNextRelayPort">Use port {{ nextRelayAddress.split(":").pop() }}</button>
+    </ErrorNotice>
   </SGroup>
 </template>
 

@@ -1,5 +1,5 @@
 import { reactive } from "vue";
-import { setupApi, snapshot, type Capability, type DoctorReport } from "./bridge";
+import { SETUP_CANCELLED, setupApi, snapshot, type Capability, type DoctorReport } from "./bridge";
 import { applySettingsChange } from "./engineTools";
 
 export const capabilitySetup = reactive({
@@ -27,6 +27,14 @@ export function checkCapabilities(refresh = false): Promise<DoctorReport | null>
   return pending;
 }
 
+/** What a "Manual step needed" row can offer: the page and the command its instructions name. */
+export function manualStep(blocker: string): { url: string; command: string } {
+  return {
+    url: blocker.match(/https?:\/\/[^\s`'"<>()]+/)?.[0].replace(/[.,;:]+$/, "") ?? "",
+    command: blocker.match(/\brun `([^`]+)`/i)?.[1] ?? "",
+  };
+}
+
 /** Review every named plan first. This never runs an installer. */
 export async function reviewCapabilities(items: readonly Capability[]): Promise<string> {
   return (await Promise.all(items.map(async (item) => {
@@ -45,7 +53,7 @@ export async function installCapabilities(items: readonly Capability[], { reappl
   const workspaceRoot = destination?.workspace?.root;
   capabilitySetup.installing = items[0]?.id ?? "";
   const logs: string[] = [];
-  let error = "", notice = "";
+  let error = "", notice = "", cancelled = false;
   try {
     for (const [index, item] of items.entries()) {
       try {
@@ -57,7 +65,8 @@ export async function installCapabilities(items: readonly Capability[], { reappl
           capabilitySetup.progress = `${label} · ${line}`;
         }));
       } catch (cause) {
-        error = `Could not set up ${item.name}: ${String(cause)}`;
+        cancelled = String(cause) === SETUP_CANCELLED;
+        error = cancelled ? `${item.name} setup stopped.` : `Could not set up ${item.name}: ${String(cause)}`;
         break;
       }
     }
@@ -75,7 +84,7 @@ export async function installCapabilities(items: readonly Capability[], { reappl
         row.installed && (row.id === item.id || (!row.id && row.name === item.name))));
       if (unverified.length) error = `Dial couldn't verify: ${unverified.map((item) => item.name).join(", ")}.`;
     }
-    return { log: logs.join("\n\n"), error, notice };
+    return { log: logs.join("\n\n"), error, notice, cancelled };
   } finally {
     capabilitySetup.installing = "";
     capabilitySetup.progress = "";

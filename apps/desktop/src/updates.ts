@@ -4,8 +4,9 @@
 import { reactive } from "vue";
 import { ask } from "./confirmation";
 import type { Update } from "@tauri-apps/plugin-updater";
-import { engine, restartQueued, restartWhenIdle, showToast, snapshot, updatesApi } from "./bridge";
+import { engine, restartWhenIdle, showToast, snapshot, updatesApi } from "./bridge";
 import type { EngineProblem, EngineUpdateView, OpenSnapshot } from "./types";
+import { offerTerminalCommand } from "./terminalCommand";
 import { createAppInstaller, restartBlocked } from "./appInstaller";
 
 const RECHECK_MS = 6 * 60 * 60 * 1000;
@@ -110,14 +111,13 @@ async function finishEngineChange(message: string) {
   await refreshEngineStatus();
   if (snapshot.value?.workspace) {
     if (snapshot.value.turnRunning) {
-      // Asking twice withdraws a queued restart, so keep one that is already waiting.
-      if (!restartQueued(snapshot.value)) void restartWhenIdle(snapshot.value as OpenSnapshot);
-      showToast(`${message} This session reconnects when its turn ends.`);
+      void restartWhenIdle(snapshot.value as OpenSnapshot, 'join');
+      showToast(`${message} This chat reconnects when its turn ends.`);
       return;
     }
-    updates.engineProgress = "Reconnecting this session…";
+    updates.engineProgress = "Reconnecting this chat…";
     if (!(await engine.reconnect())) {
-      showToast(`${message} Use Reconnect this session in Settings › Updates.`);
+      showToast(`${message} Use Reconnect this chat in Settings › Updates.`);
       return;
     }
   }
@@ -169,6 +169,7 @@ export async function installEngine() {
     updates.engineProgress = "Installing the signed Dial engine…";
     updates.engineLog = await updatesApi.installEngine(line => { updates.engineProgress = line; });
     await finishEngineChange("Dial engine installed for Desktop.");
+    void offerTerminalCommand();
   } catch (error) {
     updates.engineError = String(error);
     showToast(snapshot.value?.workspace ? "Could not install the Dial engine; see Settings › Updates." : "Could not install the Dial engine. You can retry here.");

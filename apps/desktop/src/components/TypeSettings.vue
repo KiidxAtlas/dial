@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { localComparison } from "./settings/rowComparison";
 // Defaults for new Type conversations and where to save new Types.
 import { computed } from "vue";
 import { engine } from "../bridge";
@@ -40,15 +41,19 @@ const note = computed(() => {
 </script>
 
 <template>
-  <SGroup title="Conversation">
-    <SRow label="Default Types model" description="Used for new Type chats on this computer. Existing chats keep their model. The fallback uses Dial’s normal default.">
+  <SGroup title="Chat">
+    <SRow label="Default Types model"
+      v-bind="localComparison(typeModel, null, () => chooseModel(null), 'Dial’s default')"
+      description="Used for new Type chats on this computer. Existing chats keep their model. The fallback uses Dial’s normal default.">
       <ModelPicker :snap="snap" :role="{ label: 'Default Types model', options, selected, savedLabel,
         disabled: snap.connection.state !== 'live' && snap.connection.state !== 'preview', choose: chooseModel }"
         @refresh="engine.refreshModels(snap)" />
     </SRow>
   </SGroup>
   <SGroup title="Save new types">
-    <SRow label="Where" description="Types you already have stay where they are; both places are always listed.">
+    <SRow label="Where"
+      v-bind="localComparison(typeLocation.saveIn, 'app', setTypeLocation, 'In the app')"
+      description="Types you already have stay where they are; both places are always listed.">
       <SSegmented
         :model-value="typeLocation.saveIn"
         :options="PLACES"

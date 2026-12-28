@@ -12,6 +12,35 @@ export interface SettingsExport {
   exported: string;
   settings: Record<string, unknown>;
   project?: Record<string, unknown>;
+  /** Providers that were connected, by id and name only, so another computer can list what to sign in to. */
+  accounts?: TransferAccount[];
+}
+
+export interface TransferAccount { id: string; name: string }
+
+/** Accounts named in a file. It may be hand-edited, so malformed rows are dropped and text is bounded. */
+function readAccounts(value: unknown): TransferAccount[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  return value.slice(0, 100).flatMap((row) => {
+    const { id, name } = (row ?? {}) as Record<string, unknown>;
+    if (typeof id !== "string" || !id || id.length > 200 || seen.has(id)) return [];
+    seen.add(id);
+    return [{ id, name: typeof name === "string" && name ? name.slice(0, 100) : id }];
+  });
+}
+
+/** Settings outside the `program` naming pattern whose value is a program. */
+const PROGRAM_KEYS = new Set(["python", "eval.node", "ida.python"]);
+const ABSOLUTE = /^(\/|\\\\|[a-z]:[\\/])/i;
+
+/** Absolute program paths inside `value`; a bare name is looked up on PATH, so it is not one. */
+export function programPaths(key: string, value: unknown): string[] {
+  if (typeof value === "string") {
+    return (PROGRAM_KEYS.has(key) || /(^|[._])program$/.test(key)) && ABSOLUTE.test(value) ? [value] : [];
+  }
+  if (!value || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([field, child]) => programPaths(`${key}.${field}`, child));
 }
 
 /** Credential field names, including common HTTP header and camelCase spellings.
@@ -57,14 +86,15 @@ export function exportable(rows: readonly Setting[], scope: SettingScope): Recor
   return out;
 }
 
-export function buildExport(rows: readonly Setting[], withProject: boolean, now = new Date()): SettingsExport {
+export function buildExport(rows: readonly Setting[], withProject: boolean, now = new Date(), accounts: readonly TransferAccount[] = []): SettingsExport {
   const file: SettingsExport = { format: EXPORT_FORMAT, version: 1, exported: now.toISOString(), settings: exportable(rows, "global") };
   if (withProject) file.project = exportable(rows, "project");
+  if (accounts.length) file.accounts = accounts.map(({ id, name }) => ({ id, name }));
   return file;
 }
 
 /** The settings in an export, or a plain `{ key: value }` object; throws a readable message. */
-export function parseImport(text: string): { settings: Record<string, unknown>; project: Record<string, unknown> | null } {
+export function parseImport(text: string): { settings: Record<string, unknown>; project: Record<string, unknown> | null; accounts: TransferAccount[] } {
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -77,9 +107,9 @@ export function parseImport(text: string): { settings: Record<string, unknown>; 
   if (root.format === EXPORT_FORMAT) {
     const settings = table(root.settings);
     if (!settings) throw new Error("This settings file has no settings.");
-    return { settings, project: table(root.project) };
+    return { settings, project: table(root.project), accounts: readAccounts(root.accounts) };
   }
-  return { settings: root, project: null };
+  return { settings: root, project: null, accounts: [] };
 }
 
 export type ImportKind = "change" | "same" | "new" | "secret";
