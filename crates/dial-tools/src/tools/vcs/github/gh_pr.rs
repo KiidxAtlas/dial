@@ -9,7 +9,6 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::gh_common::{GH_TIMEOUT, gh, gh_json, push_line, strings, valid_repo};
 use crate::tools::{ToolOutput, Workspace, opt_bool, opt_str};
@@ -17,8 +16,6 @@ use crate::tools::{ToolOutput, Workspace, opt_bool, opt_str};
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Fetch and push run under a 30 minute network budget.
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-/// Worktree attempts per PR: the base name, then `-2` through `-100`.
-const MAX_WORKTREE_SUFFIX: usize = 100;
 
 const PR_VIEW_FIELDS: &str = "author,baseRefName,body,createdAt,files,headRefName,isDraft,labels,mergeStateStatus,number,reviews,reviewDecision,state,title,updatedAt,url";
 const PR_CHECKOUT_FIELDS: &str = "baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,maintainerCanModify,number,title,url";
@@ -578,7 +575,7 @@ fn checkout_pull_request(
 
     let (worktree, reused) = match existing {
         Some(path) => (path, true),
-        None => (add_worktree(env, &trees, number, &local)?, false),
+        None => (add_worktree(env, &local)?, false),
     };
     Ok(Checkout {
         number,
@@ -727,65 +724,8 @@ fn list_worktrees(env: &Env) -> Result<Vec<Worktree>, String> {
     Ok(trees)
 }
 
-/// The primary checkout: the parent of the shared `.git` directory.
-fn primary_root(env: &Env) -> Result<PathBuf, String> {
-    let common = env.git_text(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-    let common = PathBuf::from(common.trim());
-    Ok(common.parent().map(Path::to_path_buf).unwrap_or(common))
-}
-
-/// `~/.dial/wt`, the worktree root.
-pub(crate) fn worktrees_root() -> Result<PathBuf, String> {
-    #[cfg(test)]
-    if let Some((_, home)) = TEST_ENV.with(|value| value.borrow().clone()) {
-        return Ok(home.join(".dial").join("wt"));
-    }
-    crate::config::paths::user_dir()
-        .map(|root| crate::config::paths::worktrees_dir(&root))
-        .map_err(|error| error.to_string())
-}
-
-/// First 7 hex digits of SHA-256 over the path.
-pub(crate) fn hash_path(path: &Path) -> String {
-    let mut hex = crate::hex(&Sha256::digest(path.to_string_lossy().as_bytes())[..4]);
-    hex.truncate(7);
-    hex
-}
-
-/// Base path, then `-2` through `-100`, skipping existing paths and registered worktrees.
-fn available_worktree_path(
-    base: &Path,
-    segment: &str,
-    registered: &[Worktree],
-) -> Result<PathBuf, String> {
-    for attempt in 1..=MAX_WORKTREE_SUFFIX {
-        let name = if attempt == 1 {
-            segment.to_owned()
-        } else {
-            format!("{segment}-{attempt}")
-        };
-        let candidate = base.join(name);
-        if !candidate.exists() && !registered.iter().any(|tree| tree.path == candidate) {
-            return Ok(candidate);
-        }
-    }
-    Err(format!(
-        "no available worktree path under {} for {segment}",
-        base.display()
-    ))
-}
-
-fn add_worktree(
-    env: &Env,
-    trees: &[Worktree],
-    number: u64,
-    local: &str,
-) -> Result<PathBuf, String> {
-    let primary = primary_root(env)?;
-    let segment = format!("{number}-{}", hash_path(&primary));
-    let base = worktrees_root()?;
-    fs::create_dir_all(&base).map_err(|e| format!("could not create {}: {e}", base.display()))?;
-    let path = available_worktree_path(&base, &segment, trees)?;
+fn add_worktree(env: &Env, local: &str) -> Result<PathBuf, String> {
+    let path = crate::tools::vcs::git::free_worktree_beside(env.root(), local)?;
     let path_text = path.to_string_lossy().into_owned();
     env.git_text(&["worktree", "add", path_text.as_str(), local])?;
     fs::canonicalize(&path).map_err(|e| format!("could not resolve {}: {e}", path.display()))

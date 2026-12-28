@@ -11,6 +11,7 @@
 use super::gh_common::clip_with_hint;
 pub mod reviewed;
 mod worktree_carry;
+mod worktree_manage;
 use crate::config::types::Config;
 use crate::tools::integrations::ext::{Tool, ToolContext, ToolEvent};
 use crate::tools::{ToolOutput, Workspace, opt_bool, opt_str, opt_u64, req_str, tool_schema};
@@ -22,6 +23,8 @@ use std::{
     time::Duration,
 };
 pub use worktree_carry::worktree_add_guarded_carry;
+pub use worktree_manage::{NewWorktree, plan_worktree, removable_worktree};
+pub(in crate::tools::vcs) use worktree_manage::{free_worktree_beside, worktree_beside};
 
 /// Hard ceiling on captured bytes; pipes are still drained past it so git never sees SIGPIPE.
 const MAX_CAPTURE: usize = 64 * 1024 * 1024;
@@ -253,14 +256,7 @@ enum Hooks {
     Repository,
 }
 
-/// `-c` overrides that point `core.hooksPath` at the null device, so repository hooks do not run.
-/// Shared by the agent tool, the `/git` panel, and `dial commit` when `git.bypass_hooks` is set.
-pub fn hooks_off_args() -> [&'static str; 2] {
-    #[cfg(windows)]
-    return ["-c", "core.hooksPath=NUL"];
-    #[cfg(not(windows))]
-    return ["-c", "core.hooksPath=/dev/null"];
-}
+pub use dial_core::platform::git::hooks_off_args;
 
 const SAFE_GIT_ARGS: &[&str] = &[
     "-c",
@@ -924,13 +920,6 @@ pub(crate) fn guarded_checkout_git(
     } else {
         Err(combine(out.stdout_text(), err).trim().to_owned())
     }
-}
-
-/// Worktree location for `branch`: `~/.dial/wt/<hash of root>/<branch with / as ->`.
-pub fn worktree_path_for(root: &Path, branch: &str) -> Result<PathBuf, String> {
-    let base = super::gh_pr::worktrees_root()?;
-    let hash = super::gh_pr::hash_path(root);
-    Ok(base.join(hash).join(branch.replace('/', "-")))
 }
 
 /// Run a git command and return stdout, or git's stderr on failure.

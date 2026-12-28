@@ -208,15 +208,20 @@ fn pr_checkout_resolves_pr_number_and_creates_worktree() {
     fs::create_dir(&bin).unwrap();
     let repo = tmp.path().join("repo");
     fs::create_dir(&repo).unwrap();
+    // Placement reads the real repository; the fake answers the PR commands.
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(init.success());
     let gh_log = tmp.path().join("gh.log");
     let git_log = tmp.path().join("git.log");
     let _gh = fake_gh(&bin, &gh_log);
     fake_git(
         &bin,
         &git_log,
-        &format!(
-            r#"  "rev-parse --path-format=absolute --git-common-dir") echo '{}/.git' ;;
-  "worktree list --porcelain") ;;
+        r#"  "worktree list --porcelain") ;;
   "remote") echo origin ;;
   "config --get remote.origin.url") echo https://github.com/o/r.git ;;
   "fetch origin +refs/heads/feat:refs/remotes/origin/feat") ;;
@@ -225,8 +230,6 @@ fn pr_checkout_resolves_pr_number_and_creates_worktree() {
   "config --get "*) exit 1 ;;
   "config "*) ;;
   "worktree add "*) mkdir -p "$3" ;;"#,
-            repo.display()
-        ),
     );
     let _env = FakeEnv::install(&bin, tmp.path());
 
@@ -248,7 +251,11 @@ fn pr_checkout_resolves_pr_number_and_creates_worktree() {
             .any(|l| l == "branch pr-42 refs/remotes/origin/feat"),
         "{git_calls:?}"
     );
-    assert!(git_calls.iter().any(|l| l.starts_with("worktree add ")));
+    let beside = tmp.path().canonicalize().unwrap().join("repo-pr-42");
+    assert!(
+        git_calls.contains(&format!("worktree add {} pr-42", beside.display())),
+        "{git_calls:?}"
+    );
     assert!(out.text.starts_with("# Checked Out Pull Request #42"));
 }
 
@@ -271,7 +278,6 @@ fn fake_environment_is_scoped_to_pr_commands_not_other_git_consumers() {
     .unwrap();
     assert!(output.success);
     assert_eq!(output.stdout.trim(), "scoped-fake");
-    assert_eq!(worktrees_root().unwrap(), tmp.path().join(".dial/wt"));
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
