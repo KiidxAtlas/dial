@@ -487,6 +487,85 @@ fn every_wait_on_a_deadlocked_job_ends_with_a_stall_report_but_a_busy_one_does_n
     }
 }
 
+/// Work that only looks alive: a loop polling for something that never comes, and a program that
+/// keeps printing the same line.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_wait_sees_through_polling_loops_and_repeated_output() {
+    let (_dir, ws) = open_workspace();
+    // The embedded shell sleeps inside its own process, which already looks idle.
+    let ws = ws.with_shell_backend(crate::config::types::ShellBackend::System);
+    let tool = tool();
+    for (name, script, expected) in [
+        (
+            "polling",
+            "while [ ! -f never ]; do sleep 0.3; done",
+            "polling loop",
+        ),
+        (
+            "repeating",
+            "i=0; while :; do i=$((i+1)); echo \"waiting for server (${i}s elapsed)\"; sleep 0.3; done",
+            "only repeated output",
+        ),
+    ] {
+        assert!(!start(&tool, &ws, name, script).is_error);
+        await_child(&tool, name, "sleep");
+        hasten_idle(&tool, name);
+        // Well above the loop's own period, so a busy machine cannot make a pause between two
+        // prints look like silence.
+        tool.table()
+            .procs
+            .iter_mut()
+            .find(|p| p.name == name)
+            .unwrap()
+            .idle
+            .report_after = Duration::from_secs(3);
+        let out = bg(
+            &tool,
+            &ws,
+            json!({"action":"wait", "name":name, "until_exit":true, "timeout":20}),
+        );
+        assert!(
+            out.text.starts_with("possible stall:") && out.text.contains(expected),
+            "{name}: {}",
+            out.text
+        );
+        assert!(!out.execution.observation.as_ref().unwrap().satisfied);
+        assert!(tool.has_live_work(), "{name} is only reported");
+        assert!(!bg(&tool, &ws, json!({"action":"kill", "name":name})).is_error);
+    }
+}
+
+#[test]
+fn a_wait_without_a_timeout_checks_in_ever_less_often() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    let script = "echo begun; echo detail > run.log; sleep 30";
+    assert!(!start(&tool, &ws, "long", script).is_error);
+    let ring = tool.table().snapshot("long").unwrap().ring;
+    lock(&ring).check_in = Duration::from_millis(500);
+    let wait = |timeout: u64| {
+        bg(
+            &tool,
+            &ws,
+            json!({"action":"wait", "name":"long", "until_exit":true, "timeout":timeout}),
+        )
+    };
+    // A wait with its own bound ends there instead.
+    assert!(wait(2).text.starts_with("not ready: timed out"));
+    let out = wait(0);
+    assert!(out.text.starts_with("check-in: long"), "{}", out.text);
+    assert!(
+        out.text.contains("begun") && out.text.contains("run.log (7 bytes"),
+        "{}",
+        out.text
+    );
+    assert!(!out.is_error && !out.execution.observation.as_ref().unwrap().satisfied);
+    assert_eq!(lock(&ring).check_in, Duration::from_secs(1));
+    assert!(tool.has_live_work());
+    assert!(!bg(&tool, &ws, json!({"action":"kill", "name":"long"})).is_error);
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn an_idle_command_that_moved_to_the_background_wakes_the_controller_once() {
@@ -868,6 +947,46 @@ fn pty_start_observes_initial_screen_and_keeps_the_running_job() {
         )
         .is_error
     );
+}
+
+#[test]
+fn pinned_pipe_input_reaches_one_instance_until_its_stdin_closes() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    let start = |stdin: bool| {
+        let out = bg(
+            &tool,
+            &ws,
+            json!({"action":"start","name":"reader","stdin":stdin,
+            "command":"while IFS= read -r x; do printf 'received:[%s]\\n' \"$x\"; done; sleep 60"}),
+        );
+        assert!(!out.is_error, "{}", out.text);
+        let job = tool.jobs_view(None).jobs.remove(0);
+        assert_eq!(job.stdin, stdin);
+        job.instance
+    };
+    let first = start(true);
+    tool.kill_reviewed_job("reader", first).unwrap();
+    assert!(!tool.jobs_view(None).jobs[0].stdin);
+    let current = start(true);
+    assert!(tool.job_pipe_input("reader", first, b"stale\n").is_err());
+    assert_eq!(tool.job_pipe_input("reader", current, b"current\n"), Ok(8));
+    let seen = bg(
+        &tool,
+        &ws,
+        json!({"action":"wait","name":"reader","until":"received:\\[current\\]","timeout":5}),
+    );
+    assert!(seen.text.contains("received:[current]"), "{}", seen.text);
+    assert!(!seen.text.contains("stale"), "{}", seen.text);
+    let closed = bg(&tool, &ws, json!({"action":"close_stdin","name":"reader"}));
+    assert!(!closed.is_error, "{}", closed.text);
+    let job = tool.jobs_view(None).jobs.remove(0);
+    assert!(job.running && !job.stdin);
+    assert!(tool.job_pipe_input("reader", current, b"late\n").is_err());
+
+    tool.kill_reviewed_job("reader", current).unwrap();
+    let plain = start(false);
+    assert!(tool.job_pipe_input("reader", plain, b"x\n").is_err());
 }
 
 #[test]
@@ -2938,6 +3057,111 @@ fn name_defaults_to_the_only_running_job_and_otherwise_lists_choices() {
         ambiguous.text
     );
     assert!(!bg(&tool, &ws, json!({"action":"kill", "all":true})).is_error);
+}
+
+/// Two workspaces stand in for two sessions that share one machine-wide build slot.
+#[test]
+fn a_build_waits_for_another_sessions_slot_and_then_starts_by_itself() {
+    use crate::tools::exec::schedule::Ticket;
+    use std::os::unix::fs::PermissionsExt;
+    let slots = tempfile::tempdir().unwrap();
+    let (other_dir, other) = open_workspace();
+    let other = other.with_build_slots(slots.path(), 1);
+    let (dir, ws) = open_workspace();
+    let ws = ws.with_build_slots(slots.path(), 1);
+    let cargo = dir.path().join("cargo");
+    // `sleep` is no compiler, so this stands in for a build that has moved on to its tests.
+    fs::write(&cargo, "#!/bin/sh\necho ran >> launched\nsleep 30\n").unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let launched = || dir.path().join("launched").exists();
+    let await_true = |what: &str, done: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let holder = Ticket::reserve(&other, other_dir.path(), "make all").unwrap();
+    assert!(holder.ready());
+
+    let tool = tool();
+    let queued = start(&tool, &ws, "next", "./cargo test 2>&1 | cat");
+    assert!(
+        queued.text.starts_with("queued next") && queued.text.contains("at most 1 heavy build"),
+        "{}",
+        queued.text
+    );
+    let list = bg(&tool, &ws, json!({"action":"list"}));
+    assert!(
+        list.text.contains("queued for a build slot"),
+        "{}",
+        list.text
+    );
+    // Anything that is not a heavy build is unaffected.
+    assert!(
+        start(&tool, &ws, "light", "echo hi")
+            .text
+            .starts_with("started light")
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!launched());
+    holder.release();
+    await_true("the queued build did not start", &|| {
+        let _ = tool.has_job_event();
+        launched()
+    });
+    // It still runs, but no longer compiles, so the slot is free again for the other session.
+    let next = Ticket::reserve(&other, other_dir.path(), "make all").unwrap();
+    await_true("the slot was not given back", &|| next.ready());
+    assert!(tool.has_live_work());
+    assert!(!bg(&tool, &ws, json!({"action":"kill", "all":true})).is_error);
+}
+
+/// A `bash background:true` build is handed to the job owner instead of starting without a slot.
+#[test]
+fn a_shell_build_without_a_slot_becomes_a_queued_job() {
+    use crate::tools::exec::schedule::Ticket;
+    use crate::tools::exec::shell::{Adopter, ForegroundJob, bash_tool_streaming_with_adopter};
+    struct Owner<'a>(&'a Background);
+    impl Adopter for Owner<'_> {
+        fn adopt(&self, job: ForegroundJob) -> Result<String, String> {
+            self.0.adopt_job(AdoptedJob::Shell(Box::new(job)))
+        }
+        fn queue(&self, job: QueuedShell) -> Option<Result<String, String>> {
+            Some(self.0.adopt_job(AdoptedJob::Queued(Box::new(job))))
+        }
+    }
+    let slots = tempfile::tempdir().unwrap();
+    let (_dir, ws) = open_workspace();
+    let ws = ws.with_build_slots(slots.path(), 1);
+    let holder = Ticket::reserve(&ws, ws.root(), "make all").unwrap();
+    assert!(holder.ready());
+    let tool = tool();
+    let out = bash_tool_streaming_with_adopter(
+        &ws,
+        &json!({"command":"make --version-of-nothing", "background":true}),
+        60,
+        0,
+        &|_| {},
+        &AtomicBool::new(false),
+        &Owner(&tool),
+    )
+    .unwrap();
+    assert!(
+        !out.is_error && out.text.contains("not started yet"),
+        "{}",
+        out.text
+    );
+    let id = out.data.unwrap()["background_job"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    {
+        let table = tool.table();
+        let job = table.procs.iter().find(|p| p.name == id).unwrap();
+        assert!(job.pid == 0 && job.adopted && job.requested);
+    }
+    assert!(!bg(&tool, &ws, json!({"action":"kill", "name":id})).is_error);
 }
 
 #[test]

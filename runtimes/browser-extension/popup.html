@@ -4,18 +4,44 @@
     <meta charset="utf-8" />
     <title>Dial Browser Relay</title>
     <style>
-      body { font: 13px -apple-system, system-ui, sans-serif; margin: 12px; width: 280px; color: #1f2328; }
-      h1 { font-size: 14px; margin: 0 0 8px; }
-      #status { margin: 0 0 8px; }
-      #detail { color: #57606a; margin: 0 0 10px; word-break: break-word; }
-      button { font: inherit; padding: 4px 10px; }
+      :root {
+        color-scheme: light dark;
+        --bg: #fcfcfb; --sunken: #efefec; --border: rgb(22 22 22 / 14%); --text: #161616; --muted: #4a4a4a;
+        --accent: #7b5400; --success: #226740; --warn: #7b5400; --button: #161616; --on-button: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #1b1e21; --sunken: #101214; --border: rgb(255 255 255 / 13%); --text: #ececec; --muted: #bdbdbd;
+          --accent: #e3b341; --success: #6cbf86; --warn: #e3b341; --button: #ececec; --on-button: #161616;
+        }
+      }
+      body { box-sizing: border-box; width: 320px; margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+        font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+      header { display: flex; align-items: center; gap: 10px; }
+      svg { flex: none; width: 24px; height: 24px; }
+      h1 { margin: 0; font-size: 14px; font-weight: 600; }
+      #status { display: flex; align-items: center; gap: 8px; margin: 14px 0 4px; font-weight: 600; }
+      #status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+      [data-state="connected"] #status::before { background: var(--success); }
+      [data-state="disconnected"] #status::before { background: var(--warn); }
+      #detail { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+      #help { margin: 12px 0 0; padding: 10px 12px; background: var(--sunken); border: 1px solid var(--border); border-radius: 10px; color: var(--muted); }
+      code { color: var(--text); font: 12px "SF Mono", ui-monospace, Menlo, Consolas, monospace; user-select: all; }
+      button { width: 100%; margin-top: 14px; padding: 7px 12px; border: 0; border-radius: 8px; background: var(--button); color: var(--on-button); font: inherit; font-weight: 500; cursor: pointer; }
+      button:disabled { opacity: .6; cursor: default; }
+      button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      [hidden] { display: none !important; }
     </style>
   </head>
-  <body>
-    <h1>Dial Browser Relay</h1>
-    <p id="status">Checking…</p>
+  <body data-state="checking">
+    <header>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="3" width="29" height="29" fill="#16140f"/><rect x="1" y="1" width="27" height="27" fill="#f5b14c" stroke="#16140f" stroke-width="2"/><circle cx="14.5" cy="14.5" r="7.6" fill="#fbf8f1" stroke="#16140f" stroke-width="2.4"/><line x1="14.5" y1="14.5" x2="18.6" y2="10.4" stroke="#16140f" stroke-width="2.6" stroke-linecap="square"/></svg>
+      <h1>Dial Browser Relay</h1>
+    </header>
+    <p id="status" role="status">Checking…</p>
     <p id="detail"></p>
-    <button id="reconnect" type="button">Reconnect</button>
+    <p id="help" hidden>Dial starts the relay when it first uses your browser. To check it yourself, run <code>dial browser-relay status</code>.</p>
+    <button id="reconnect" type="button" hidden>Reconnect</button>
     <script src="popup.js"></script>
   </body>
 </html>

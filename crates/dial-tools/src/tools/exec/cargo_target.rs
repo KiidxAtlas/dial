@@ -52,11 +52,20 @@ pub(crate) fn dir_for(root: &Path, session: &str) -> PathBuf {
 // inode would allow two owners. Workspace clones retain a shared lease until their jobs finish.
 fn lease_file(root: &Path, session: &str) -> Result<File> {
     ensure!(valid_session(session), "invalid Cargo session name");
-    let dir = root
+    let base = root
         .join(crate::workspace_copy::SCRATCH_DIR)
-        .join(TARGET_ROOT)
-        .join(".leases");
+        .join(TARGET_ROOT);
+    let dir = base.join(".leases");
     crate::platform::atomic::private_dir(&dir)?;
+    // Leases exist from the first launch, so without this a clean project would show a change.
+    // Best effort: the ignore file only affects what Git reports.
+    if let Ok(mut ignore) = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(base.join(".gitignore"))
+    {
+        let _ = std::io::Write::write_all(&mut ignore, b"*\n");
+    }
     let file = crate::platform::fs::open_nofollow_nonblocking(
         OpenOptions::new().read(true).write(true).create(true),
         &dir.join(session),
@@ -321,6 +330,23 @@ fn check_build_space(
         return Some(refusal);
     }
     None
+}
+
+/// Free space below which builds are likely to fill the volume soon.
+const LOW_SPACE: u64 = 10 * 1024 * 1024 * 1024;
+/// Least time between two notes about it in one session.
+const LOW_SPACE_EVERY: Duration = Duration::from_secs(30 * 60);
+
+/// Advice for a heavy build started while little space is left. It never holds the build back.
+pub(super) fn low_space_note(ws: &crate::tools::Workspace, script: &str) -> Option<String> {
+    super::schedule::build_slots::classify(script)?;
+    let free = disk_free(ws.root()).filter(|bytes| *bytes < LOW_SPACE)?;
+    ws.schedule.space_note_due(LOW_SPACE_EVERY).then(|| {
+        format!(
+            "[hint] Only {:.1} GiB free on the volume this project builds on, and every session's builds share it. Avoid new build directories and remove build output this session created and no longer needs. Leave other sessions' directories alone; tell the user if more space is needed.",
+            free as f64 / f64::from(1u32 << 30)
+        )
+    })
 }
 
 fn idle_budget(mib: Option<u64>, available: Option<u64>) -> Option<u64> {

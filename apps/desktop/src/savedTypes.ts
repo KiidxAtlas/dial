@@ -489,7 +489,7 @@ export function followTypeSession(root: string | undefined, id: string | null, p
 export async function createType(name: string, save?: PendingSave): Promise<boolean> {
   try {
     if (save && (save.workspace !== snapshot.value?.workspace?.root || save.sessionId !== snapshot.value?.sessionId)) {
-      throw new Error('The conversation changed. Open Save on the answer again.');
+      throw new Error('The chat changed. Open Save on the answer again.');
     }
     const def = await typeApi.create({ name });
     await refreshTypes();

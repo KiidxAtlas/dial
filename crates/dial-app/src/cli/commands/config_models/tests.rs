@@ -4,33 +4,47 @@ fn words(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
 }
 
+const PIPE: Style = Style {
+    color: false,
+    ascii: false,
+    width: None,
+};
+
 #[test]
-fn routes_model_subcommands_and_provider_filters() {
-    assert_eq!(route(&[]).unwrap(), ModelsRoute::List(None));
-    assert_eq!(route(&words(&["ls"])).unwrap(), ModelsRoute::List(None));
+fn model_words_are_commands_or_a_filter() {
+    use clap::{Args as _, FromArgMatches as _};
+    let parse = |items: &[&str]| {
+        let command = ModelsArgs::augment_args(clap::Command::new("models"));
+        let matches =
+            command.try_get_matches_from(std::iter::once("models").chain(items.iter().copied()))?;
+        ModelsArgs::from_arg_matches(&matches)
+    };
+    // `dial models <provider> --json` is a scripting contract.
+    let filtered = parse(&["openrouter", "--json"]).unwrap();
     assert_eq!(
-        route(&words(&["ls", "anthropic"])).unwrap(),
-        ModelsRoute::List(Some("anthropic".into()))
+        (filtered.action, filtered.filter),
+        (None, words(&["openrouter"]))
     );
-    assert_eq!(
-        route(&words(&["openrouter"])).unwrap(),
-        ModelsRoute::List(Some("openrouter".into()))
-    );
-    assert_eq!(
-        route(&words(&["find", "qwen", "coder"])).unwrap(),
-        ModelsRoute::Find("qwen coder".into())
-    );
-    assert!(route(&words(&["find"])).is_err());
-    assert_eq!(route(&words(&["refresh"])).unwrap(), ModelsRoute::Refresh);
-    assert_eq!(route(&words(&["check"])).unwrap(), ModelsRoute::Check(None));
-    assert_eq!(
-        route(&words(&["check", "openrouter"])).unwrap(),
-        ModelsRoute::Check(Some("openrouter".into()))
-    );
-    assert_eq!(
-        route(&words(&["recommend"])).unwrap(),
-        ModelsRoute::Recommend
-    );
+    assert!(filtered.json);
+    for (typed, expected) in [
+        (
+            &["ls", "xai"][..],
+            ModelsAction::List {
+                filter: words(&["xai"]),
+            },
+        ),
+        (
+            &["find", "qwen", "coder"],
+            ModelsAction::Find {
+                pattern: words(&["qwen", "coder"]),
+            },
+        ),
+        (&["check"], ModelsAction::Check { filter: vec![] }),
+        (&["status", "--json"], ModelsAction::Status),
+    ] {
+        assert_eq!(parse(typed).unwrap().action, Some(expected), "{typed:?}");
+    }
+    assert!(parse(&["find"]).is_err());
 }
 
 #[test]
@@ -98,7 +112,7 @@ fn value_with_extra_assignments_is_rejected_instead_of_truncated() {
 
 #[test]
 fn table_has_header_and_aligned_rows() {
-    let table = format_table(&[]);
+    let table = format_table(&PIPE, &[], &Config::default());
     assert!(table.starts_with("PROVIDER"));
     assert_eq!(table.lines().count(), 1);
 }
@@ -111,7 +125,7 @@ fn model_list_exposes_declared_purpose_without_reading_source_prose() {
         "context_window":null, "metadata":{"kind":"embedding"}
     }))
     .unwrap();
-    let table = format_table(&[entry]);
+    let table = format_table(&PIPE, &[entry], &Config::default());
     assert!(table.lines().next().unwrap().contains("KIND"));
     let cells: Vec<_> = table.lines().nth(1).unwrap().split_whitespace().collect();
     assert_eq!(&cells[..4], &["custom", "vectors", "embedding", "yes"]);
@@ -126,8 +140,10 @@ fn model_kind_cli_filter_accepts_declared_types_and_rejects_typos() {
         let args = <ModelsArgs as clap::FromArgMatches>::from_arg_matches(&matches).unwrap();
         assert_eq!(args.kind.as_deref(), Some(kind));
         assert_eq!(
-            route(&args.words).unwrap(),
-            ModelsRoute::Find("custom".into())
+            args.action,
+            Some(ModelsAction::Find {
+                pattern: words(&["custom"])
+            })
         );
     }
     assert!(
@@ -212,7 +228,6 @@ fn unknown_keys_suggest_the_closest_setting() {
         Some("ui.history_limit")
     );
     assert_eq!(closest_key("nonexistent.key", &known), None);
-    assert_eq!(edit_distance("kitten", "sitting"), 3);
 }
 
 #[test]

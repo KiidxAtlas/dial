@@ -23,6 +23,7 @@ pub use outcome::completion::TurnOutcome;
 pub mod modes;
 #[cfg(test)]
 mod verification_state_tests;
+pub use verify::verification::test_targets::suggested_checks;
 pub use verify::verification::{plan_with_runner, related_tests_with_runner};
 pub use workers::live_tasks::{LiveTaskControl, WorkerActivity, WorkerActivityKind};
 
@@ -198,6 +199,8 @@ struct OncePerTurn {
     unattended_check_hint_sent: bool,
     /// Completion already asked for current evidence this turn.
     unattended_check_noted: bool,
+    /// Completion was already deferred this turn. Local models get no further optional advice.
+    local_completion_deferred: bool,
     /// The check-never-read-the-named-input deferral already fired this turn.
     unread_input_noted: bool,
     /// `shell.undo_snapshot` already said this turn that no pre-image could be taken.
@@ -212,6 +215,10 @@ struct OncePerTurn {
 struct OutsideEffects {
     /// At least one tool settled with uncertain effects; never inferred from diagnostic prose.
     effects_unknown: bool,
+    /// Something of this session that checkpoints do not observe may have written files.
+    unobserved_work: bool,
+    /// Some of that work ran without a pre-image to compare its changes with.
+    uncompared_work: bool,
     /// Non-read-only shell attempts outside checkpoint observation.
     uncheckpointed_shell_commands: u64,
     disclosed_shell_commands: u64,
@@ -243,6 +250,8 @@ struct BackgroundWaits {
     max_wait: std::time::Duration,
     /// Last active background jobs/watches snapshot announced to the model; reset on compaction.
     last_notice: Option<String>,
+    /// Whether jobs or workers were running at the last look, for crediting file changes.
+    work_seen: bool,
     /// Session and durable jobs whose results are still owed; see `run::job_ledger`.
     ledger: run::job_ledger::State,
 }
@@ -256,6 +265,7 @@ impl Default for BackgroundWaits {
             attended_wait_noticed: Default::default(),
             max_wait: run::waiting::BACKGROUND_JOB_WAIT,
             last_notice: None,
+            work_seen: false,
             ledger: Default::default(),
         }
     }
@@ -291,6 +301,8 @@ struct StepChecks {
     autonomous_continuation: bool,
     /// Slow check commands and the last observed native-edit count; hints never authorize reuse.
     slow_checks: std::collections::BTreeMap<String, u64>,
+    /// The related tests were already suggested in place of a whole test run.
+    related_tests_suggested: bool,
     /// Consultation allowance and failure ledger span all repair reentries in this user turn.
     auto_escalation: verify::auto_escalation::AutoEscalation,
     visual: verify::visual::Review,
@@ -526,6 +538,9 @@ pub struct Agent<'a> {
     memory: Option<Arc<ProvenanceMemory>>,
     memory_runtime: Option<Arc<crate::storage::memory_backend::MemoryRuntime>>,
     codebase: Option<Arc<Codebase>>,
+    /// A worker's handle on its owner's project index, for searches and post-edit hints only. The
+    /// saved notes, checks and guardrails behind `codebase` stay with the owner.
+    worker_index: Option<Arc<Codebase>>,
     guardrails: memory::knowledge::GuardrailState,
     /// Per-turn code diffs searchable across sessions (`code_history`); `None` when disabled.
     history: Option<Arc<crate::tools::knowledge::history::ChangeHistory>>,
@@ -644,6 +659,8 @@ pub struct Agent<'a> {
     identity_read_only_root: Option<PathBuf>,
     /// Last workspace VCS snapshot announced to the model, so unchanged state is not repeated.
     last_vcs_notice: Option<String>,
+    /// The turn's version-control probe while it runs beside admission.
+    vcs_probe: Option<std::thread::JoinHandle<window::workspace_state::VcsState>>,
     /// Local date string embedded in the cached system prompt; checked at turn start for midnight rollover.
     session_date: String,
     /// Last active route/runtime-limits snapshot announced to the model; reset on compaction.
@@ -651,9 +668,9 @@ pub struct Agent<'a> {
     /// Cached capability of the active backend while `self.backend` is borrowed by the turn loop.
     image_input_supported: bool,
     request_prefix: window::request_prefix::Tracker,
-    /// The workspace files as the last turn left them. The next turn's scan reads only the
-    /// files that changed since.
-    file_snapshot: Option<run::turn_loop::file_changes::Snapshot>,
+    /// The workspace files as the last turn left them; during a turn, as it found them. The next
+    /// scan reads only the files that changed since.
+    file_snapshot: Option<run::turn_loop::file_changes::Baseline>,
     /// True while this agent owns the session lifecycle: `session_start` has been fired for the
     /// session and `session_end` is due when the agent goes away.
     session_lifecycle: bool,

@@ -68,7 +68,7 @@ pub(super) const TICK: Duration = Duration::from_millis(80);
 pub(super) const STATUS_TTL: Duration = Duration::from_secs(2);
 
 /// Streaming text repaints at most this often; tool events always repaint.
-pub(super) const PAINT_EVERY: Duration = Duration::from_millis(40);
+pub(super) const PAINT_EVERY: Duration = Duration::from_millis(33);
 
 pub(super) struct Shell {
     files: file_discovery::Files,
@@ -112,8 +112,8 @@ pub(super) struct Shell {
     /// Latest-request background `/search` state; see `search.rs`.
     search: search::Search,
     pub(super) busy_overlay: Option<BusyOverlay>,
-    /// The live session's cost report, captured with the agent just before `/stats` opens, so the
-    /// agent-free stats panel can lead with it.
+    /// The live session's cost report, captured with the agent just before the usage panel opens,
+    /// so the agent-free panel can lead with it.
     pub(super) stats_session: Option<String>,
     /// Palette actions run this session, most recent first; they lead the next palette.
     pub(super) palette_recent: Vec<String>,
@@ -188,6 +188,8 @@ pub(super) struct Shell {
     /// as soon as the turn finishes.
     pub(super) deferred: std::collections::VecDeque<String>,
     pub(super) deferred_editor: bool,
+    /// The user asked to move the running command to the background; the next tool poll takes it.
+    pub(super) background_requested: bool,
     /// Shift+Tab pressed during a turn; applied at the next idle boundary.
     pub(super) deferred_approval_cycle: bool,
     /// Input read before the main loop could take it (typing while the first agent is built);

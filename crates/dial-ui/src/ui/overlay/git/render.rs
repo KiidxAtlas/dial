@@ -222,7 +222,7 @@ impl GitOverlay {
                 "Ctrl+S commit".to_owned(),
                 "Ctrl+G generate".to_owned(),
                 "Ctrl+T amend".to_owned(),
-                "Esc stop editing".to_owned(),
+                hint(ctx.keys, Action::SelectCancel, "stop editing"),
             ];
         }
         let arrows = arrows(ctx.theme, Axis::Vertical);
@@ -262,7 +262,7 @@ impl GitOverlay {
             hints.extend(line_hints.into_iter().skip(1));
         }
         if self.focus == Focus::Diff && self.selecting() {
-            hints.push("Esc clear lines".to_owned());
+            hints.push(hint(ctx.keys, Action::SelectCancel, "clear lines"));
         } else {
             hints.push(hint(ctx.keys, Action::SelectCancel, "close"));
         }

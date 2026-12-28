@@ -50,6 +50,9 @@ test(`${name}: approval keys respect focus, worker changes and outstanding decis
   await page.keyboard.up('Backspace');
   await page.keyboard.up('Control');
   assert.deepEqual(await decisions(), [['a', 'allow'], ['b', 'deny']]);
+  await page.locator('.approval .waiting summary').press('Enter');
+  await page.locator('.approval .waiting details[open]').waitFor();
+  assert.deepEqual(await decisions(), [['a', 'allow'], ['b', 'deny']]);
   await page.getByRole('button', { name: 'Allow all 2 once' }).click();
   await show(['d'], 12);
   assert.ok(await allow.isDisabled());
@@ -80,7 +83,7 @@ test(`${name}: reviewing distinct grant scopes at narrow widths is not a decisio
   await toggle.press('Enter');
   const nextButton = name === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
   await page.keyboard.press(nextButton);
-  const session = card.getByRole('button', { name: /For this session.*Monitor site.log/ });
+  const session = card.getByRole('button', { name: /For this chat.*Monitor site.log/ });
   assert.ok(await session.evaluate(el => document.activeElement === el));
   const project = card.getByRole('button', { name: /For this project.*Monitor all logs/ });
   await page.keyboard.press(nextButton);
@@ -90,6 +93,25 @@ test(`${name}: reviewing distinct grant scopes at narrow widths is not a decisio
   await page.keyboard.press('Escape');
   assert.ok(await toggle.evaluate(el => document.activeElement === el));
   assert.deepEqual(await page.evaluate(() => window.decisions), []);
+});
+
+test(`${name}: an approval says once whether undo covers it, apart from the request`, async t => {
+  const page = await preview(t, { viewport: { width: 360, height: 640 }, ready: 'textarea[data-prompt]' });
+  const card = page.getByRole('region', { name: 'Permission request' });
+  const undo = 'Checkpointed: /undo restores the previous file contents.';
+  const show = (approvalId, summary, preview) => page.evaluate(request => window.__preview.patch({ turnRunning: true, approvals: [request] }),
+    { approvalId, tool: 'edit', summary, preview });
+  // The engine's text form repeats every structured field, in this order.
+  await show('new', `Update config.json\nOnce: this call\nUndo: ${undo}\nSession: Edits\nProject: Edits`,
+    { session: 'Edits', project: 'Edits', unavailableReason: null, undo });
+  await card.getByText(undo, { exact: true }).waitFor();
+  assert.equal(await card.locator('.summary').innerText(), 'Update config.json\nOnce: this call');
+  assert.equal((await card.innerText()).split(undo).length, 2);
+  assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth));
+  // Engines before `undo` was structured send no note.
+  await show('old', 'Update other.json\nSession: Edits', { session: 'Edits', project: null, unavailableReason: null });
+  await card.getByText('Update other.json', { exact: true }).waitFor();
+  assert.equal(await card.locator('.undo-note').count(), 0);
 });
 
 test(`${name}: competing permission scopes and a question leave Stop reachable`, async t => {
@@ -191,7 +213,7 @@ test(`${name}: a request waiting when the engine ends or fails cannot be answere
       // The request stays visible, and every way to decide it is unavailable with the reason stated.
       await card.getByText(/not connected, so this request can’t be answered/).waitFor();
       const controls = [allow, card.getByRole('button', { name: /^Deny/ }),
-        ...(scopeOpen ? [card.getByRole('button', { name: /^For this session/ }), card.getByRole('button', { name: /^For this project/ })]
+        ...(scopeOpen ? [card.getByRole('button', { name: /^For this chat/ }), card.getByRole('button', { name: /^For this project/ })]
           : [card.getByRole('button', { name: 'Allow all 2 once' }), card.getByRole('button', { name: 'Always allow…' })])];
       for (const button of controls) assert.ok(await button.isDisabled(), `${where}: ${await button.innerText()}`);
       // The deny shortcut is answered from an unfocused page; try both platform forms.

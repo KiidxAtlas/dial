@@ -274,7 +274,8 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
 ];
 
 /// Enum values added after release. History recorded before them stays valid because the old
-/// schema is the current one with exactly these values removed.
+/// schema is the current one with exactly these values removed. Oldest first for each tool:
+/// intermediate releases are matched by removing entries from the end.
 const ADDITIVE_ENUM_VALUES: &[(&str, &str, &[&str])] = &[
     ("archive", "action", &["failures"]),
     ("git", "action", &["reflog"]),
@@ -302,6 +303,7 @@ const ADDITIVE_ENUM_VALUES: &[(&str, &str, &[&str])] = &[
             "list_guardrails",
         ],
     ),
+    ("codebase_memory", "action", &["unused"]),
     ("task", "action", &["verify"]),
     ("lsp", "action", &["request"]),
     (

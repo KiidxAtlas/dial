@@ -22,6 +22,7 @@ use tauri::{
 };
 
 mod local;
+mod servers;
 
 /// The prefix of every tab's webview label; tab `n` is `browser-n` (see [`tab_label`]).
 pub const LABEL: &str = "browser";
@@ -905,3 +906,11 @@ pub fn browser_stop_local(browser: State<'_, Browser>) {
 
 #[cfg(test)]
 mod tests;
+
+/// Web servers answering on this computer's usual development ports, for the empty page.
+#[tauri::command]
+pub async fn browser_local_servers() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(|| servers::running(&servers::DEV_PORTS))
+        .await
+        .unwrap_or_default()
+}

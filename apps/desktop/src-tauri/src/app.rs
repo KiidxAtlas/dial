@@ -17,6 +17,8 @@ mod pump;
 mod session_host;
 #[cfg(test)]
 mod session_tests;
+#[cfg(any(target_os = "macos", windows))]
+mod tray;
 mod type_generation;
 mod watch;
 mod window;
@@ -640,7 +642,8 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let support = Arc::clone(&self.answer_support);
-        let launch = Launch::new(program.clone())
+        // First, so the variables Desktop sets itself win.
+        let launch = launcher::engine_launch(Launch::new(program.clone()))
             .args(args.iter().cloned())
             .current_dir(path)
             .diagnostics(Diagnostics::Inherit)
@@ -655,15 +658,23 @@ impl Shared {
         };
         Some(move || {
             // Older engines refuse the flag; don't pass it unless the probe succeeds.
-            if support.accepts(&program) {
-                let action = crate::answer_style::CHAT_MOVE;
-                let text = style
-                    .guidance()
-                    .map_or_else(|| action.to_owned(), |style| format!("{style}\n\n{action}"));
-                launch.arg(crate::answer_style::FLAG).arg(text)
-            } else {
-                launch
+            use crate::answer_style::{CHAT_MOVE, FLAG, LOCAL_FLAG};
+            let with_move = |style: Option<&str>| {
+                style.map_or_else(
+                    || CHAT_MOVE.to_owned(),
+                    |style| format!("{style}\n\n{CHAT_MOVE}"),
+                )
+            };
+            let mut launch = launch;
+            if support.accepts(&program, FLAG) {
+                launch = launch.arg(FLAG).arg(with_move(style.guidance().as_deref()));
             }
+            if support.accepts(&program, LOCAL_FLAG) {
+                launch = launch
+                    .arg(LOCAL_FLAG)
+                    .arg(with_move(style.local_guidance()));
+            }
+            launch
         })
     }
 
@@ -680,11 +691,12 @@ impl Shared {
                     launch()
                         .env("DIAL_COMPANION_SESSION", "worker")
                         .args(["--approval", "readonly"])
-                } else if kind == "resume-conversation" || kind == "cleanup" {
-                    let role = if kind == "cleanup" {
-                        kind
-                    } else {
-                        "conversation"
+                } else if matches!(kind, "resume-conversation" | "cleanup" | "replacement") {
+                    // Each of these opens another session as soon as it connects.
+                    let role = match kind {
+                        "resume-conversation" => "conversation",
+                        "replacement" => "worker",
+                        _ => kind,
                     };
                     launch()
                         .env("DIAL_COMPANION_SESSION", role)
@@ -829,8 +841,9 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
     let opening_id = tab
         .opening_id()
         .or_else(|| shown.map(|shown| shown.id.as_str()));
+    let tab_opening = opening_id.is_some();
     let now = time::now();
-    let mut snapshot = if opening_id.is_some() {
+    let mut snapshot = if tab_opening {
         Snapshot::without_transcript(&tab.model, workspace, now)
     } else {
         Snapshot::reusing(&tab.model, workspace, now, &mut inner.entry_views)
@@ -866,6 +879,9 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
         snapshot.can_send = false;
     }
     snapshot.loading_local_model = inner.sessions.tabs().active().loading_local_model();
+    if !tab_opening {
+        snapshot.pending_changes = inner.sessions.tabs().active().pending_changes();
+    }
     snapshot.voice.wake_enabled = inner.wake_enabled;
     snapshot.local_load_failure = inner.sessions.tabs().active().local_load_failure().cloned();
     snapshot.can_send &= !inner.sessions.tabs().active().transitioning();
@@ -1022,6 +1038,7 @@ fn drain_project(
                 }
                 // Handling a host call doesn't consume its place in the engine event stream.
                 crate::identities::agent::handle(app, tab, root, &update);
+                crate::overlay::observe_engine_update(app, &update);
             }
             if let Some(chats) = chats.as_deref_mut() {
                 for chat in chats.iter_mut() {
@@ -1079,9 +1096,11 @@ fn drain_project(
             for command in follow {
                 if matches!(
                     command,
-                    Command::SetModel { .. } | Command::SetThinking { .. }
+                    Command::SetModel { .. }
+                        | Command::SetThinking { .. }
+                        | Command::ChangeSession { .. }
                 ) {
-                    if let Err(error) = tab.dispatch_model_edit(command) {
+                    if let Err(error) = tab.dispatch_edit(command) {
                         messages.push(error);
                     }
                 } else if let Some(engine) = &tab.engine {
@@ -1140,9 +1159,11 @@ fn drain_project(
     // A project can be parked before its resume reply arrives. Retry against its own active
     // tab, not whichever project is visible when the response is reduced. The Companion observer
     // above has already handled refusals for its own queued prompts.
-    if let Some(error) =
-        tabs.retry_busy_refusal(&|| (host.spawn)("worker"), host.allow_work, PREVIEW_NOTICE)
-    {
+    if let Some(error) = tabs.retry_busy_refusal(
+        &|| (host.spawn)("replacement"),
+        host.allow_work,
+        PREVIEW_NOTICE,
+    ) {
         messages.push(error);
     }
     (wake, messages, closed, notices, reply)
@@ -1581,15 +1602,16 @@ fn apply_saved_settings(
     Ok(true)
 }
 
-/// Apply the preset on the selected tab's worker and wait for the engine's result.
+/// Apply the preset on the selected tab's worker, after any running turn, and wait for the engine's result.
 #[tauri::command]
 async fn apply_model_preset(
     shared: State<'_, Shared>,
     workspace_root: String,
     expect_session: SessionScope,
+    name: Option<String>,
     roles: serde_json::Value,
     main: Option<engine::PresetModel>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let reply = {
         let mut inner = shared.lock();
         check_settings_destination(&inner, &workspace_root, &expect_session)
@@ -1601,10 +1623,13 @@ async fn apply_model_preset(
             .sessions
             .tabs_mut()
             .active_mut()
-            .apply_preset(session_id, roles, main)?
+            .apply_preset(session_id, name, roles, main)?
     };
     shared.poke();
-    rpc_reply(reply, None).await.map(|_| ())
+    // `false`: another preset replaced this one before the turn ended.
+    rpc_reply(reply, None)
+        .await
+        .map(|applied| applied.as_bool() != Some(false))
 }
 
 #[tauri::command]
@@ -1786,7 +1811,7 @@ async fn engine_choice_set(
         if outranked().is_some() {
             return Ok(None);
         }
-        let path = std::env::var_os("PATH");
+        let path = launcher::search_path();
         let (program, origin) = launcher::locate_dial(
             None,
             None,
@@ -1921,7 +1946,34 @@ async fn doctor_fix(
     };
     let program = engine_program(&shared)?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::engine_cli::doctor_fix(&program, cwd.as_deref(), &id, apply, progress)
+        let running = apply.then(|| crate::setups::begin(&id)).transpose()?;
+        let cancel = running.as_ref().map(|setup| &*setup.cancel);
+        crate::engine_cli::doctor_fix(&program, cwd.as_deref(), &id, apply, progress, cancel)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Ask the running setup `id` (a capability or a local runtime) to stop; `false` when it is not
+/// running. The setup's own call reports the outcome.
+#[tauri::command]
+fn setup_cancel(webview: tauri::Webview, id: String) -> Result<bool, String> {
+    main_only(&webview, "cancel a setup")?;
+    Ok(crate::setups::cancel(&id))
+}
+
+/// `dial doctor --fix <id> --use <path>`: use an existing local model server, or (`None`) stop.
+#[tauri::command]
+async fn use_executable(
+    webview: tauri::Webview,
+    shared: State<'_, Shared>,
+    id: String,
+    path: Option<PathBuf>,
+) -> Result<String, String> {
+    main_only(&webview, "choose an executable")?;
+    let (program, cwd) = (engine_program(&shared)?, cli_cwd(&shared));
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::engine_cli::use_executable(&program, cwd.as_deref(), &id, path.as_deref())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -2075,7 +2127,7 @@ fn cli_link_now(shared: &Shared) -> Result<crate::engine_cli::CliLink, String> {
         local.as_deref(),
     )
     .ok_or("Could not locate your home folder")?;
-    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
+    let dirs: Vec<PathBuf> = launcher::search_path()
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
     let mut status = crate::engine_cli::link_status(&engine, &link, &dirs);
@@ -2128,6 +2180,16 @@ fn cli_path_add(
     let setup = now.shell.as_ref().ok_or("Dial does not know this shell's profile, so it changed nothing. Add the folder to PATH in your shell's own settings.")?;
     crate::engine_cli::shell_path_add(setup)?;
     cli_link_now(&shared)
+}
+
+/// Read the login shell's PATH and API keys again. Engines started afterwards get them; the UI
+/// restarts the current chat's engine. Returns variable names, never values.
+#[tauri::command]
+async fn shell_env_reload(webview: tauri::Webview) -> Result<launcher::ShellEnvReload, String> {
+    main_only(&webview, "reload the shell environment")?;
+    tauri::async_runtime::spawn_blocking(launcher::reload_shell_env)
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 /// One fixed maintenance report from the engine's CLI (`gc`, `images`, `ps`, `rules`), as JSON.
@@ -2194,6 +2256,23 @@ async fn settings_file_read(webview: tauri::Webview, path: String) -> Result<Str
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// The program paths from an imported settings file that name no file here. App UI only.
+#[tauri::command]
+async fn settings_missing_programs(
+    webview: tauri::Webview,
+    paths: Vec<String>,
+) -> Result<Vec<String>, String> {
+    main_only(&webview, "check imported settings")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        paths
+            .into_iter()
+            .filter(|path| !std::path::Path::new(path).is_file())
+            .collect()
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// Ask the engine whether a newer Dial release exists (`dial update --check --json`).
@@ -2443,6 +2522,7 @@ fn workspace_rpc_scoped(
 /// Read-only views and small, explicit changes the user starts from a control; anything that
 /// starts a turn, contacts a relay or needs an interactive sign-in stays out.
 const ENGINE_CALLS: &[(&str, u64)] = &[
+    ("auth_providers", 20),
     ("get_available_commands", 20),
     ("platform_capabilities", 15),
     ("get_session_stats", 20),
@@ -2456,9 +2536,16 @@ const ENGINE_CALLS: &[(&str, u64)] = &[
     ("remove_dir", 20),
     ("list_jobs", 20),
     ("stop_job", 30),
+    ("send_job_input", 20),
     ("list_checks", 30),
     ("add_check", 30),
+    ("edit_check", 30),
     ("remove_check", 30),
+    // Tests one project check: waits for the owner's approval, then runs for up to ten minutes.
+    ("run_shell", 3600),
+    // Both wait for the owner's approval, then run in the originating chat.
+    ("loop_condition", 3600),
+    ("generate_image", 3600),
     ("list_skills", 60),
     ("skill_action", 120),
     ("list_extensions", 30),
@@ -2479,6 +2566,7 @@ const ENGINE_CALLS: &[(&str, u64)] = &[
     ("restart_model", 60),
     ("warm_local_model", 180),
     ("wrap_up_thinking", 10),
+    ("background_command", 10),
     ("set_session_review_threshold", 10),
     ("get_settings", 20),
     ("get_default_thinking", 20),
@@ -2499,7 +2587,10 @@ const ENGINE_CALLS: &[(&str, u64)] = &[
     ("search_sessions", 60),
     ("export", 60),
     ("session_diagnostic", 120),
+    ("learning_status", 30),
     ("changelog", 20),
+    ("diagnostic_report", 60),
+    ("undo_preview", 20),
     ("undo", 120),
     ("goal", 600),
     ("contract", 600),
@@ -2518,6 +2609,10 @@ const ENGINE_CALLS: &[(&str, u64)] = &[
     ("policy", 20),
     ("reliability", 20),
     ("code_history", 60),
+    ("security_report", 30),
+    ("security_disposition", 30),
+    // Several reviewer tasks; the sheet offers Stop.
+    ("security_scan", 3600),
     ("benchmark", 60),
     ("collaboration_start", 60),
     ("collaboration_status", 20),
@@ -2541,13 +2636,19 @@ const ENGINE_CALLS: &[(&str, u64)] = &[
     ("list_hooks", 20),
     ("ssh_hosts", 20),
     ("list_worktrees", 20),
+    ("create_worktree", 180),
+    ("remove_worktree", 120),
     ("fork_worktree", 120),
     ("project_understanding", 60),
     ("project_experience", 30),
+    ("suggest_prompt", 20),
     ("import_candidates", 30),
     ("import_session", 120),
     ("session_tree", 20),
     ("tree_navigate", 60),
+    ("reset_provider_stream", 20),
+    // Waits for the owner's answer to the plan's approval card.
+    ("review_plan", 3600),
     ("computer_status", 30),
     ("mic_test", 20),
     ("replay_status", 20),
@@ -2564,10 +2665,17 @@ fn engine_call_policy(method: &str, scoped: bool) -> Result<(&'static str, u64),
     if matches!(
         method,
         "side_thread"
+            | "learning_status"
+            | "memory"
+            | "task_start"
+            | "task_status"
+            | "task_message"
+            | "task_cancel"
             | "runtime_update"
             | "set_role_model"
             | "verify_model_role"
             | "move_saved_session"
+            | "undo_preview"
             | "undo"
             | "export"
             | "pack_session"
@@ -2576,10 +2684,17 @@ fn engine_call_policy(method: &str, scoped: bool) -> Result<(&'static str, u64),
             | "branch_session"
             | "session_tree"
             | "tree_navigate"
+            | "reset_provider_stream"
+            | "review_plan"
+            | "security_scan"
             | "fork_worktree"
             | "list_jobs"
             | "stop_job"
+            | "send_job_input"
             | "contract"
+            | "run_shell"
+            | "loop_condition"
+            | "generate_image"
             | "set_session_review_threshold"
     ) && !scoped
     {
@@ -2610,6 +2725,13 @@ mod engine_call_tests {
     #[test]
     fn typed_session_actions_require_scope() {
         for method in [
+            "learning_status",
+            "memory",
+            "task_start",
+            "task_status",
+            "task_message",
+            "task_cancel",
+            "undo_preview",
             "undo",
             "export",
             "pack_session",
@@ -2618,10 +2740,17 @@ mod engine_call_tests {
             "branch_session",
             "session_tree",
             "tree_navigate",
+            "reset_provider_stream",
+            "review_plan",
+            "security_scan",
             "fork_worktree",
             "list_jobs",
             "stop_job",
+            "send_job_input",
             "contract",
+            "run_shell",
+            "loop_condition",
+            "generate_image",
             "set_session_review_threshold",
         ] {
             assert!(engine_call_policy(method, false).is_err());
@@ -2643,7 +2772,13 @@ async fn engine_call(
     let (method, secs) = engine_call_policy(&method, expect_session.is_some())?;
     if matches!(
         method,
-        "list_jobs" | "stop_job" | "set_session_review_threshold" | "fork_worktree"
+        "list_jobs"
+            | "stop_job"
+            | "send_job_input"
+            | "loop_condition"
+            | "generate_image"
+            | "set_session_review_threshold"
+            | "fork_worktree"
     ) && !expect_session.as_ref().is_some_and(|scope| {
         scope.engine_id.is_some() && scope.session_id.as_deref().is_some_and(|id| !id.is_empty())
     }) {
@@ -2651,6 +2786,8 @@ async fn engine_call(
             "Nudge thresholds must name their exact engine and session"
         } else if method == "fork_worktree" {
             "Worktree forks must name their exact engine and session"
+        } else if matches!(method, "loop_condition" | "generate_image") {
+            "This command must name its exact engine and session"
         } else {
             "Background jobs must name their exact engine and session"
         }
@@ -2681,6 +2818,8 @@ async fn engine_call(
             | "set_role_model"
             | "move_saved_session"
             | "fork_worktree"
+            | "send_job_input"
+            | "generate_image"
             | "set_setting"
             | "reset_setting"
             | "apply_settings"
@@ -2709,6 +2848,37 @@ async fn engine_call(
         }
     }
     Ok(result)
+}
+
+/// The chats `chat_prompts` reads at most, each a bounded recent preview.
+const PROMPT_CHATS: usize = 12;
+
+/// Recent prompts of other saved chats in this project, newest chat and prompt first, without
+/// repeats. A chat that cannot be read is left out.
+#[tauri::command]
+async fn chat_prompts(
+    shared: State<'_, Shared>,
+    workspace_root: String,
+    session_ids: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let mut prompts = Vec::new();
+    for id in session_ids.iter().take(PROMPT_CHATS) {
+        let reply = workspace_rpc(
+            &shared,
+            &workspace_root,
+            "session_messages",
+            serde_json::json!({ "session_id": id, "recent": true }),
+        )?;
+        let Ok(saved) = rpc_reply(reply, Some(Duration::from_secs(10))).await else {
+            continue;
+        };
+        for prompt in crate::session_preview::typed_prompts(saved["messages"].as_array()) {
+            if !prompts.contains(&prompt) {
+                prompts.push(prompt);
+            }
+        }
+    }
+    Ok(prompts)
 }
 
 #[tauri::command]
@@ -3306,6 +3476,74 @@ async fn read_transcript_image(
     .map_err(|e| e.to_string())?
 }
 
+fn check_video_project(
+    webview: &tauri::Webview,
+    shared: &Shared,
+    root: &str,
+) -> Result<(), String> {
+    if webview.label() != "main" || shared.lock().sessions.root() != Some(root) {
+        return Err("Video is unavailable for this project".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_transcript_video(
+    webview: tauri::Webview,
+    shared: State<'_, Shared>,
+    workspace_root: String,
+    path: String,
+) -> Result<(), String> {
+    check_video_project(&webview, &shared, &workspace_root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved = files::resolve(Path::new(&workspace_root), &path)?;
+        attachments::transcript_video_type(&resolved)?;
+        tauri_plugin_opener::open_path(&resolved, None::<&str>)
+            .map_err(|e| format!("Could not open {path}: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn save_transcript_video(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shared: State<'_, Shared>,
+    workspace_root: String,
+    path: String,
+) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    check_video_project(&webview, &shared, &workspace_root)?;
+    let destination = tauri::async_runtime::spawn_blocking(move || {
+        let file = Path::new(&path);
+        let name = file.file_name()?.to_str()?;
+        let ext = file.extension()?.to_str()?;
+        app.dialog()
+            .file()
+            .set_title("Save video")
+            .set_file_name(name)
+            .add_filter("Video", &[ext])
+            .blocking_save_file()
+            .map(|dest| (path, dest))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some((path, dest)) = destination else {
+        return Ok(false);
+    };
+    check_video_project(&webview, &shared, &workspace_root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved = files::resolve(Path::new(&workspace_root), &path)?;
+        let dest = dest.into_path().map_err(|e| e.to_string())?;
+        attachments::save_transcript_video(&resolved, &dest)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Bounded video preview from the current project, loaded only when the reader requests it.
 #[tauri::command]
 async fn read_transcript_video(
@@ -3314,9 +3552,7 @@ async fn read_transcript_video(
     workspace_root: String,
     path: String,
 ) -> Result<String, String> {
-    if webview.label() != "main" || shared.lock().sessions.root() != Some(workspace_root.as_str()) {
-        return Err("Video preview is unavailable for this project".into());
-    }
+    check_video_project(&webview, &shared, &workspace_root)?;
     tauri::async_runtime::spawn_blocking(move || {
         let resolved = files::resolve(Path::new(&workspace_root), &path)?;
         attachments::read_transcript_video(&resolved)
@@ -3410,7 +3646,8 @@ async fn abort(
     .await
 }
 
-/// A fresh session; while the one on screen works, in a new engine beside it.
+/// A fresh session; while the one on screen works, in a new engine beside it. It keeps that
+/// session's model; with `same_work` (`/clear`) also its folders, approval mode and `plan_mode`.
 #[tauri::command]
 async fn new_session(
     shared: State<'_, Shared>,
@@ -3418,6 +3655,8 @@ async fn new_session(
     session_id: Option<String>,
     only_if_idle: Option<bool>,
     confirm_created: Option<bool>,
+    same_work: Option<bool>,
+    plan_mode: Option<bool>,
 ) -> Result<Option<String>, String> {
     let (reply, receipt) = if confirm_created.unwrap_or(false) {
         let (tx, rx) = mpsc::channel();
@@ -3430,6 +3669,8 @@ async fn new_session(
         &workspace_root,
         session_id.as_deref(),
         only_if_idle.unwrap_or(false),
+        same_work.unwrap_or(false),
+        plan_mode.unwrap_or(false),
         reply,
     )?;
     let Some(receipt) = receipt else {
@@ -3450,6 +3691,8 @@ fn start_session(
     workspace_root: &str,
     session_id: Option<&str>,
     only_if_idle: bool,
+    same_work: bool,
+    plan_mode: bool,
     reply: Option<crate::tabs::NewSessionReply>,
 ) -> Result<(), String> {
     let mut inner = shared.lock();
@@ -3460,9 +3703,12 @@ fn start_session(
         .workspace()
         .map(|w| PathBuf::from(&w.root))
         .ok_or("Open a folder first")?;
-    inner.sessions.tabs_mut().start_new_session(
+    let tabs = inner.sessions.tabs_mut();
+    let setup = tabs.active().new_session_setup(same_work, plan_mode);
+    tabs.start_new_session(
         only_if_idle,
-        &|| shared.spawn(&root),
+        setup,
+        &|| shared.spawn_after(&root, None, true),
         PREVIEW_NOTICE,
         reply,
     )?;
@@ -4501,18 +4747,23 @@ async fn set_model(
     provider: String,
     model_id: String,
     inventory: bool,
+    thinking: Option<String>,
 ) -> Result<bool, String> {
-    select_model_setting(&shared, &workspace_root, &expect_session, |session_id| {
+    let mut receipt = queue_edit(&shared, &workspace_root, &expect_session, |session_id| {
         Command::SetModel {
             session_id,
             provider,
             model_id,
             inventory,
         }
-    })?
-    .recv()
-    .await
-    .unwrap_or_else(model_edit_unconfirmed)
+    })?;
+    if let Some(level) = thinking {
+        // Follows the model edit, which resets effort; a failed model edit drops it.
+        queue_edit(&shared, &workspace_root, &expect_session, |session_id| {
+            Command::SetThinking { session_id, level }
+        })?;
+    }
+    receipt.recv().await.unwrap_or_else(model_edit_unconfirmed)
 }
 
 #[tauri::command]
@@ -4522,7 +4773,7 @@ async fn set_thinking(
     expect_session: SessionScope,
     level: String,
 ) -> Result<bool, String> {
-    select_model_setting(&shared, &workspace_root, &expect_session, |session_id| {
+    queue_edit(&shared, &workspace_root, &expect_session, |session_id| {
         Command::SetThinking { session_id, level }
     })?
     .recv()
@@ -4530,11 +4781,63 @@ async fn set_thinking(
     .unwrap_or_else(model_edit_unconfirmed)
 }
 
-fn model_edit_unconfirmed() -> Result<bool, String> {
-    Err("Dial disconnected before confirming the model setting".into())
+/// Session changes that wait for the running turn instead of being refused as busy.
+const SESSION_CHANGES: &[&str] = &[
+    "set_mode",
+    "plan",
+    "add_dir",
+    "remove_dir",
+    "add_permission_rule",
+    "remove_permission_rule",
+    "set_session_review_threshold",
+    "restart_model",
+];
+
+/// Change the session now, or as soon as its running turn ends; the snapshot shows it meanwhile.
+/// Resolves once the engine applied it, or `false` if a later change replaced or withdrew it.
+/// `cancel` withdraws an identical change that is still waiting.
+#[tauri::command]
+async fn change_session(
+    shared: State<'_, Shared>,
+    workspace_root: String,
+    expect_session: SessionScope,
+    method: String,
+    params: serde_json::Value,
+    cancel: Option<bool>,
+) -> Result<bool, String> {
+    let method = SESSION_CHANGES
+        .iter()
+        .copied()
+        .find(|name| *name == method)
+        .ok_or_else(|| format!("`{method}` is not a session change"))?;
+    let build = |session_id| Command::ChangeSession {
+        session_id,
+        method,
+        params,
+    };
+    if cancel == Some(true) {
+        let mut inner = shared.lock();
+        check_scope(&inner, &workspace_root, &expect_session).map_err(|e| e.to_string())?;
+        let session = expect_session
+            .session_id
+            .ok_or("Wait for the conversation to open")?;
+        let tab = inner.sessions.tabs_mut().active_mut();
+        let cancelled = tab.cancel_edit(&build(session));
+        drop(inner);
+        shared.poke();
+        return Ok(cancelled);
+    }
+    queue_edit(&shared, &workspace_root, &expect_session, build)?
+        .recv()
+        .await
+        .unwrap_or_else(model_edit_unconfirmed)
 }
 
-fn select_model_setting(
+fn model_edit_unconfirmed() -> Result<bool, String> {
+    Err("Dial disconnected before confirming the change".into())
+}
+
+fn queue_edit(
     shared: &Shared,
     root: &str,
     scope: &SessionScope,
@@ -4553,9 +4856,9 @@ fn select_model_setting(
     if tab.engine.is_none() {
         return Err("Dial is not connected".into());
     }
-    let (next, receipt) = tab.select_model_setting(command)?;
+    let (next, receipt) = tab.queue_edit(command)?;
     if let Some(command) = next {
-        let _ = tab.dispatch_model_edit(command); // Failure is sent to the waiting caller.
+        let _ = tab.dispatch_edit(command); // Failure is sent to the waiting caller.
     }
     drop(inner);
     shared.poke();
@@ -4725,6 +5028,34 @@ async fn relay(
     }
 }
 
+/// Whether the Dial Chrome extension is connected to the browser relay on `port`. App UI only.
+#[tauri::command]
+async fn browser_extension_status(
+    webview: tauri::Webview,
+    shared: State<'_, Shared>,
+    port: u16,
+) -> Result<crate::browser_extension::ExtensionStatus, String> {
+    main_only(&webview, "check the Chrome extension")?;
+    let program = engine_program(&shared)?;
+    tauri::async_runtime::spawn_blocking(move || crate::browser_extension::status(&program, port))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Write the Dial Chrome extension and return the folder to load in Chrome. App UI only.
+#[tauri::command]
+async fn browser_extension_install(
+    webview: tauri::Webview,
+    shared: State<'_, Shared>,
+    port: u16,
+) -> Result<PathBuf, String> {
+    main_only(&webview, "set up the Chrome extension")?;
+    let program = engine_program(&shared)?;
+    tauri::async_runtime::spawn_blocking(move || crate::browser_extension::install(&program, port))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Reload the open conversation from the engine after a change made outside a turn.
 #[tauri::command]
 async fn reload_session(
@@ -4854,6 +5185,11 @@ async fn provider_setup_call(
         "auth_cancel",
         "logout",
         "remove_api_key",
+        // Custom endpoints without a project; the engine limits these to the user's `providers`.
+        "get_settings",
+        "set_setting",
+        "reset_setting",
+        "list_models",
     ]
     .into_iter()
     .find(|m| *m == method)
@@ -5069,8 +5405,13 @@ async fn scheduler_stop(
 }
 
 /// Open the window and run until it closes. With no `workspace` the UI asks for a folder.
-pub fn run(source: Source, workspace: Option<PathBuf>, recents: Recents) -> tauri::Result<()> {
-    run_app(source, workspace, recents, None).map(|_| ())
+pub fn run(
+    source: Source,
+    workspace: Option<PathBuf>,
+    recents: Recents,
+    links: crate::links::Links,
+) -> tauri::Result<()> {
+    run_app(source, workspace, recents, links, None).map(|_| ())
 }
 
 type ConfigureWindow = Box<
@@ -5093,6 +5434,7 @@ pub fn run_review_smoke(
         source,
         Some(workspace),
         Recents::load(None),
+        crate::links::Links::default(),
         Some((app_data, configure)),
     )
 }
@@ -5101,6 +5443,7 @@ fn run_app(
     source: Source,
     workspace: Option<PathBuf>,
     recents: Recents,
+    links: crate::links::Links,
     smoke: Option<ReviewSmoke>,
 ) -> tauri::Result<i32> {
     let is_review_smoke = smoke.is_some();
@@ -5126,19 +5469,22 @@ fn run_app(
     let home_path = launcher::home_dir();
     let endpoint = crate::agent_browser::endpoint_file(home_path.as_deref());
     let placement_file = launcher::app_dir(home_path.as_deref()).map(|dir| dir.join("window.json"));
+    #[cfg(any(target_os = "macos", windows))]
+    let tray_lock = launcher::app_dir(home_path.as_deref())
+        .filter(|_| !is_review_smoke)
+        .map(|dir| dir.join("menu-bar.lock"));
     let mut placement = window::Placement::load(placement_file.as_deref());
     let initial_placement = placement.clone();
     let quit = window::Quit::default();
     let home = home_path.and_then(|p| p.into_os_string().into_string().ok());
     let endpoint_on_exit = endpoint.clone();
 
-    let builder = tauri::Builder::default();
+    // Managed before setup: macOS can deliver the link that launched Dial that early.
+    let builder = tauri::Builder::default().manage(links);
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(window::menu).on_menu_event(|app, event| {
-        if event.id().as_ref() == "dial-quit" {
-            app.exit(0);
-        }
-    });
+    let builder = builder.menu(window::menu);
+    #[cfg(any(target_os = "macos", windows))]
+    let builder = builder.on_menu_event(|app, event| window::menu_event(app, event.id().as_ref()));
     #[cfg(not(target_os = "windows"))]
     let builder =
         builder.register_uri_scheme_protocol(demo::SCHEME, |_, request| demo::page(&request));
@@ -5170,6 +5516,7 @@ fn run_app(
             collab::board_actions::collab_manage,
             collab::island::voice_island_subscribe,
             collab::island::voice_island_action,
+            crate::overlay::desktop_overlay_subscribe,
             collab::web::collab_widget_subscribe,
             collab::web::collab_widget_chat_change,
             collab::web::collab_widget_image,
@@ -5194,6 +5541,7 @@ fn run_app(
             collab::web::collab_widget_screen_change,
             collab::web::collab_widget_point,
             collab::web::collab_widget_cancel_capture,
+            crate::power::on_battery,
             crate::boards::board_ports,
             crate::boards::usb::board_usb_devices,
             crate::boards::android::board_android_battery,
@@ -5206,6 +5554,7 @@ fn run_app(
             crate::boards::board_break,
             crate::boards::board_live,
             crate::boards::board_run,
+            crate::boards::board_crash,
             crate::boards::board_put,
             crate::boards::project::board_project,
             crate::boards::project::board_project_set,
@@ -5275,6 +5624,8 @@ fn run_app(
             recent_workspaces,
             forget_workspace,
             open_workspace,
+            crate::sample_project::create_sample_project,
+            crate::links::take_links,
             reconnect,
             engine_update_check,
             engine_update,
@@ -5285,15 +5636,19 @@ fn run_app(
             engine_validate,
             doctor_report,
             doctor_fix,
+            setup_cancel,
+            use_executable,
             voice_setup,
             list_microphones,
             auth_accounts,
             cli_link_status,
             cli_link_set,
             cli_path_add,
+            shell_env_reload,
             engine_report,
             settings_file_write,
             settings_file_read,
+            settings_missing_programs,
             app_updates_enabled,
             app_try_reserve_restart,
             app_release_restart,
@@ -5309,6 +5664,8 @@ fn run_app(
             save_image,
             read_transcript_image,
             read_transcript_video,
+            open_transcript_video,
+            save_transcript_video,
             open_transcript_image,
             approve,
             abort,
@@ -5335,6 +5692,7 @@ fn run_app(
             read_aloud,
             refresh_sessions,
             search_transcripts,
+            chat_prompts,
             engine_call,
             watch::watch_workers,
             watch::watch_message,
@@ -5356,6 +5714,7 @@ fn run_app(
             discover_models,
             set_model,
             set_thinking,
+            change_session,
             set_approval,
             question_presented,
             answer_question,
@@ -5385,6 +5744,8 @@ fn run_app(
             commands_workspace::review_changes,
             share_session,
             relay,
+            browser_extension_status,
+            browser_extension_install,
             reload_session,
             commands_workspace::file_git_identity,
             commands_workspace::file_git_identity_set,
@@ -5414,6 +5775,7 @@ fn run_app(
             browser::browser_devtools,
             browser::browser_open_file,
             browser::browser_stop_local,
+            browser::browser_local_servers,
             crate::app_disk::app_runner_import,
             crate::app_disk::app_runner_import_cancel,
             crate::app_runner::app_runner_preferred_target,
@@ -5580,6 +5942,15 @@ fn run_app(
             if let Err(error) = collab::island::install(app) {
                 eprintln!("Could not initialize the voice island: {error}");
             }
+            if let Err(error) = crate::overlay::install(app) {
+                eprintln!("Could not initialize the desktop overlay: {error}");
+            }
+            #[cfg(any(target_os = "macos", windows))]
+            if let Some(lock) = tray_lock
+                && let Err(error) = tray::install(app.handle(), lock)
+            {
+                eprintln!("dial-desktop: no menu bar icon: {error}");
+            }
             Ok(())
         })
         .build(context)?;
@@ -5590,6 +5961,7 @@ fn run_app(
                 if matches!(event, WindowEvent::Destroyed) {
                     collab::stop(app);
                     collab::web::destroy(app);
+                    crate::overlay::destroy(app);
                 }
                 if let Some(w) = app.get_window(label) {
                     match event {
@@ -5611,6 +5983,18 @@ fn run_app(
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => {
                 let _ = window::focus_desktop(app);
+            }
+            #[cfg(target_os = "macos")]
+            RunEvent::Opened { urls } => {
+                let links = app.state::<crate::links::Links>();
+                for url in urls
+                    .iter()
+                    .filter(|url| crate::links::is_link(url.as_str()))
+                {
+                    links.push(crate::links::parse(url.as_str()));
+                }
+                let _ = window::focus_desktop(app);
+                let _ = app.emit_to("main", crate::links::EVENT, ());
             }
             RunEvent::ExitRequested { code, api, .. } => {
                 if let Some(w) = app.get_window("main") {

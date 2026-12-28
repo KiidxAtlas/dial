@@ -306,7 +306,16 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
         tab.model.can_send() && answer(tab, "Answer belonging to first chat")
     });
     let (created, receipt) = mpsc::channel();
-    start_session(&shared, root, Some(&first), false, Some(created)).unwrap();
+    start_session(
+        &shared,
+        root,
+        Some(&first),
+        false,
+        false,
+        false,
+        Some(created),
+    )
+    .unwrap();
     until(&mut |inner| {
         let tab = inner.sessions.tabs().active();
         ready(inner) && tab.session().is_some_and(|id| id != first)
@@ -376,7 +385,16 @@ fn private_chats_send_and_reopen_the_exact_saved_journal() {
     assert_eq!(shared.lock().sessions.tabs().active().id, original_worker);
 
     let (created, receipt) = mpsc::channel();
-    start_session(&shared, root, Some(&second), false, Some(created)).unwrap();
+    start_session(
+        &shared,
+        root,
+        Some(&second),
+        false,
+        true,
+        false,
+        Some(created),
+    )
+    .unwrap();
     until(&mut ready.clone());
     let third = receipt.try_recv().unwrap().unwrap();
     let titles = [

@@ -2981,3 +2981,47 @@ fn check_calls_suppress_advisory_bash_hints_but_preserve_blocks() {
     .unwrap();
     assert!(blocked.is_error, "{}", blocked.text);
 }
+
+#[cfg(not(windows))]
+#[test]
+fn lookup_commands_end_with_working_replacement_calls() {
+    use crate::config::tools::bash_interceptor::BashInterceptorConfig;
+    let (dir, base) = workspace();
+    fs::create_dir_all(dir.path().join("src/deep")).unwrap();
+    fs::write(dir.path().join("src/a.rs"), "one\nfn two() {}\nthree\n").unwrap();
+    let ws = base.without_sandbox().with_bash_interceptor(
+        BashInterceptorConfig::default(),
+        vec!["grep".into(), "read".into()],
+    );
+    let command = "sed -n 2,3p ../a.rs | cut -c1-80; grep -n 'fn two()' ../a.rs | head -20";
+    let args = json!({"command": command, "cwd": "src/deep"});
+    let out = bash_tool(&ws, &args, 15).unwrap();
+    assert!(!out.is_error, "{}", out.text);
+    let line = out.text.lines().last().unwrap();
+    // Paths are resolved from `cwd`, so the calls work from the workspace root.
+    assert!(line.contains(r#""paths":["src/a.rs:2-3"]"#), "{line}");
+    assert!(line.contains(r#""path":"src/a.rs""#), "{line}");
+    assert!(!out.text.contains("only hides lines"), "{}", out.text);
+    let read = run(&ws, "read", json!({"paths": ["src/a.rs:2-3"]}));
+    assert!(read.text.contains("fn two() {}"), "{}", read.text);
+    let found = run(
+        &ws,
+        "grep",
+        json!({"pattern": r"fn two\(\)", "path": "src/a.rs", "limit": 20}),
+    );
+    assert!(found.text.contains("fn two() {}"), "{}", found.text);
+
+    // A shell session may be in another directory, and a check stays free of advice.
+    for (key, value) in [("session", json!("s")), ("check", json!(true))] {
+        let mut args = json!({"command": "cat src/a.rs | cut -c1-80"});
+        args[key] = value;
+        let out = bash_tool(&ws, &args, 15).unwrap();
+        assert!(!out.text.contains("[hint]"), "{key}: {}", out.text);
+    }
+
+    let command = "cat src/a.rs | head -20";
+    let mut out = bash_tool(&ws, &json!({ "command": command }), 15).unwrap();
+    assert!(out.text.contains("[hint] This lookup"), "{}", out.text);
+    strip_advisory_hint(&ws, command, &mut out);
+    assert!(!out.text.contains("[hint]"), "{}", out.text);
+}

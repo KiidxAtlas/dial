@@ -347,3 +347,90 @@ fn tab_records_the_next_key_into_the_chord_field_and_esc_leaves_recording() {
     assert!(shown.contains("config.toml [keys]"), "{shown}");
     assert!(!shown.contains("keybindings.toml"), "{shown}");
 }
+
+#[test]
+fn typed_chords_show_conflicts_and_terminal_limits_before_saving() {
+    let rig = Rig::new();
+    let mut overlay = ShortcutOverlay::new();
+    select(&mut overlay, Action::Settings);
+    overlay.handle(&key(KeyCode::Enter), &rig.keys);
+    let taken = rig.keys.chords(Action::HistorySearch)[0];
+    for (typed, enhanced, conflict, limited) in [
+        ("F23".to_owned(), false, false, false),
+        (taken.display(), false, true, false),
+        ("Ctrl+,".to_owned(), false, false, true),
+        ("Ctrl+,".to_owned(), true, false, false),
+        // An unfinished chord is not judged until it parses.
+        ("Ctrl+".to_owned(), false, false, false),
+    ] {
+        overlay.keyboard_enhanced = Some(enhanced);
+        overlay.edit.as_mut().unwrap().1.set(&typed);
+        for width in [34, 110] {
+            let shown = screen(&draw(&mut overlay, &rig, width, 20));
+            let words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+            let used = format!("is used by \"{}\"", Action::HistorySearch.describe());
+            assert_eq!(words.contains(&used), conflict, "{typed}: {shown}");
+            assert_eq!(
+                words.contains("Edit that action first."),
+                conflict,
+                "{typed}: {shown}"
+            );
+            assert_eq!(
+                words.contains("may not reach Dial in this terminal"),
+                limited,
+                "{typed}, enhanced {enhanced}: {shown}"
+            );
+        }
+    }
+    // The warning agrees with what saving does.
+    let home = tempfile::tempdir().unwrap();
+    let mut keys = Keymap::defaults();
+    let error = keys
+        .edit_and_save(home.path(), Action::Settings, &[&taken.display()])
+        .unwrap_err();
+    assert!(error.to_string().contains("Edit that action first"));
+}
+
+#[test]
+fn narrow_shortcuts_keep_guidance_and_the_way_back() {
+    let mut rig = Rig::new();
+    rig.keys.rebind(Action::SelectCancel, &["F5"]).unwrap();
+    let mut overlay = ShortcutOverlay::new();
+    overlay.keyboard_enhanced = Some(false);
+    select(&mut overlay, Action::Settings);
+    overlay.handle(&key(KeyCode::Enter), &rig.keys);
+    let shown = screen(&draw(&mut overlay, &rig, 34, 20));
+    let words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    for label in [
+        "empty disables",
+        "config.toml [keys]",
+        "cannot be disabled",
+        "Enter save",
+        "F1",
+        "F5 cancel",
+    ] {
+        assert!(words.contains(label), "{label}: {shown}");
+    }
+    overlay.handle(&key(KeyCode::Tab), &rig.keys);
+    overlay.handle(&key(KeyCode::F(1)), &rig.keys);
+    let help = screen(&draw(&mut overlay, &rig, 34, 10));
+    assert!(
+        help.contains("Esc back") && help.contains("scroll"),
+        "{help}"
+    );
+    overlay.handle(&key(KeyCode::Esc), &rig.keys);
+    assert!(overlay.recording);
+    overlay.handle(&key(KeyCode::Esc), &rig.keys);
+    assert!(!overlay.recording);
+    assert!(overlay.edit.is_some());
+    overlay.handle(&key(KeyCode::Esc), &rig.keys);
+    let shown = screen(&draw(&mut overlay, &rig, 34, 20));
+    let words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("may not reach Dial in this terminal"),
+        "{shown}"
+    );
+    overlay.search.set("not-a-shortcut");
+    let empty = screen(&draw(&mut overlay, &rig, 34, 10));
+    assert!(empty.contains("all actions."), "{empty}");
+}

@@ -1,5 +1,7 @@
 //! Read-only full-text history hits. Opening a conversation is a controller action, never rewind.
-use super::widgets::{Axis, arrows, hint_line, list_row, panel, pressed, scroll_cell, typed_char};
+use super::widgets::{
+    Axis, arrows, hint, hint_line, list_row, panel, pressed, scroll_cell, typed_char,
+};
 use super::{DrawCtx, OverlayEvent};
 use crate::storage::session::SearchHit;
 use crate::ui::{
@@ -95,6 +97,7 @@ impl HistorySearchOverlay {
     }
 
     fn refilter(&mut self) {
+        let selected = self.shown.get(self.cursor).copied();
         let terms: Vec<String> = self
             .filter
             .split_whitespace()
@@ -115,12 +118,14 @@ impl HistorySearchOverlay {
                 terms.iter().all(|term| hay.contains(term))
             })
             .collect();
-        self.cursor = self.cursor.min(self.shown.len().saturating_sub(1));
+        self.cursor = selected
+            .and_then(|index| self.shown.binary_search(&index).ok())
+            .unwrap_or_else(|| self.cursor.min(self.shown.len().saturating_sub(1)));
         self.preview_scroll = 0;
     }
 
     pub fn handle(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
-        if self.panel_keys.handle_key(event, self.filtering) {
+        if self.panel_keys.handle_key(event, keys, self.filtering) {
             return OverlayEvent::None;
         }
         if let Event::Paste(value) = event {
@@ -156,7 +161,7 @@ impl HistorySearchOverlay {
             self.preview_scroll = self.preview_scroll.saturating_sub(self.preview_height);
         } else if keys.matches(Action::SelectPageDown, key) {
             self.preview_scroll = self.preview_scroll.saturating_add(self.preview_height);
-        } else if keys.matches(Action::SelectConfirm, key) {
+        } else if super::panel_keys::matches(keys, Action::SelectConfirm, key) {
             if self.filtering {
                 // Enter keeps the filter and returns to the list.
                 self.filtering = false;
@@ -217,14 +222,15 @@ impl HistorySearchOverlay {
                 hints.push("m more".into());
             }
         }
-        hints.push(
+        hints.push(hint(
+            ctx.keys,
+            Action::SelectCancel,
             if self.filtering || !self.filter.is_empty() {
-                "Esc clear filter"
+                "clear filter"
             } else {
-                "Esc close"
-            }
-            .into(),
-        );
+                "close"
+            },
+        ));
         let cells = |set: &[String]| {
             let pairs: Vec<(&str, &str)> = set
                 .iter()
@@ -351,11 +357,15 @@ impl HistorySearchOverlay {
                     }),
             );
         } else if self.hits.is_empty() {
-            rows.push(muted(
-                " No matching messages. Esc returns to your draft.".into(),
-            ));
+            rows.push(muted(format!(
+                " No matching messages. {}.",
+                super::widgets::hint(ctx.keys, Action::SelectCancel, "returns to your draft")
+            )));
         } else {
-            rows.push(muted(" No matches for the filter. Esc clears it.".into()));
+            rows.push(muted(format!(
+                " No matches for the filter. {}.",
+                super::widgets::hint(ctx.keys, Action::SelectCancel, "clears it")
+            )));
         }
         let body_h = h.saturating_sub(footer.len());
         rows.truncate(body_h);

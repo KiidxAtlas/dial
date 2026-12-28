@@ -6,8 +6,8 @@
 //! This file also holds the small drawing helpers shared by the model and provider panels.
 use super::path_browser::PathBrowser;
 use super::widgets::{
-    Axis, arrows, fit, hint_line, is_ctrl, local_function_key, local_function_label, other_scope,
-    panel, pressed, scope_name,
+    Axis, arrows, fit, hint_line, is_ctrl, other_scope, panel, panel_function_key, pressed,
+    scope_name,
 };
 use super::{DrawCtx, OverlayEvent};
 use crate::config::schema::{
@@ -25,7 +25,7 @@ use crossterm::event::{Event, KeyCode};
 use crossterm::event::{KeyEvent, KeyModifiers};
 #[cfg(test)]
 use format::{adjust, blank_meaning, edit_text};
-use format::{choice_value, parse_input, setting_edit_text, value_text};
+use format::{choice_value, default_text, parse_input, setting_edit_text, value_text};
 use memory::{label_for_choice, memory_section};
 use ratatui::{
     Frame,
@@ -879,33 +879,44 @@ impl SettingsOverlay {
                 def.path
             )
         } else if owned {
-            let fallback_source =
-                if crate::config::schema::get(self.layer_ref(other_scope(self.scope)), def.path)
-                    .is_some()
-                {
-                    scope_name(other_scope(self.scope))
-                } else {
-                    "default"
-                };
+            let inherits =
+                crate::config::schema::get(self.layer_ref(other_scope(self.scope)), def.path)
+                    .is_some();
             let fallback = self
                 .after_unset(def, self.scope)
                 .map_or_else(|| "(not set)".to_owned(), |value| value_text(def, &value));
-            format!(
-                "{} · {source} · Delete: {fallback_source} ({fallback}){restart}",
-                def.path
-            )
+            if inherits {
+                format!(
+                    "{} · {source} · Delete resets to {} ({fallback}) · default {}{restart}",
+                    def.path,
+                    scope_name(other_scope(self.scope)),
+                    default_text(def)
+                )
+            } else {
+                format!(
+                    "{} · {source} · Delete resets to default ({fallback}){restart}",
+                    def.path
+                )
+            }
         } else if source == "default" {
             format!("{} · default{restart}", def.path)
         } else {
             format!(
-                "{} · from {source}; editing saves a {} override{restart}",
+                "{} · from {source}; editing saves a {} override · default {}{restart}",
                 def.path,
-                scope_name(self.scope)
+                scope_name(self.scope),
+                default_text(def)
             )
         };
-        match self.application_detail(def) {
+        let detail = match self.application_detail(def) {
             Some(timing) => format!("{timing} · {detail}"),
             None => detail,
+        };
+        // By key, not tab: the Experimental tab also holds settings that are not experiments.
+        if def.path.starts_with("experimental.") {
+            format!("Experiment, benefit not measured · {detail}")
+        } else {
+            detail
         }
     }
 
@@ -1150,7 +1161,7 @@ impl SettingsOverlay {
             if let Event::Key(key) = event
                 && pressed(key)
             {
-                if keys.matches(Action::SelectCancel, key) {
+                if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
                     self.setup_armed = None;
                     self.setup_scroll = 0;
                     self.setup_usable = false;
@@ -1181,6 +1192,7 @@ impl SettingsOverlay {
         }
         if self.panel_keys.handle_key(
             event,
+            keys,
             !matches!(self.mode, Mode::Browse) || !self.search.is_empty(),
         ) {
             return OverlayEvent::None;
@@ -1590,7 +1602,7 @@ impl SettingsOverlay {
                 if self.download_armed.as_deref() != Some(offer.value.as_str()) =>
             {
                 self.feedback = Some(format!(
-                    "Install {}? Enter again: yes; Esc: cancel. Selection saves only after setup succeeds.",
+                    "Install {}? Press Enter again to install, or go back to cancel. Selection saves only after setup succeeds.",
                     offer.label
                 ));
                 self.download_armed = Some(offer.value);
@@ -1610,7 +1622,7 @@ impl SettingsOverlay {
                 if self.download_armed.as_deref() != Some(offer.value.as_str()) =>
             {
                 self.feedback = Some(format!(
-                    "{} is not downloaded yet. Press Enter again to download it and save {}; Esc cancels.",
+                    "{} is not downloaded yet. Press Enter again to download it and save {}, or go back to cancel.",
                     offer.label, def.label
                 ));
                 self.download_armed = Some(offer.value);

@@ -207,16 +207,21 @@ md.renderer.rules.fence = (tokens, idx, _options, env: RenderEnv | undefined) =>
     }
     return codeBlock(code, language, undefined, growing);
   };
-  if (lang.toLowerCase() === 'dial-app' && env?.cards && !growing && token.content.length <= 24000) {
+  if (lang.toLowerCase() === 'dial-app' && env?.cards && token.content.length <= 24000) {
+    if (growing) return '<div class="reply-app" role="status" aria-busy="true">Preparing interactive example…</div>';
     return `<div class="reply-app"><details open><summary>Interactive example source</summary>${source(token.content.trimEnd(), 'json')}</details></div>`;
   }
   if (lang.toLowerCase() === 'mermaid' && env?.diagrams && token.content.length <= 12000) {
     const name = diagramName(token.content);
     const details = growing ? '' : `<details><summary>${name} source</summary>${source(token.content.trimEnd(), 'mermaid')}</details>`;
-    return `<figure class="reply-diagram" aria-busy="true"><figcaption>Drawing diagram…</figcaption>${details}</figure>`;
+    return `<figure class="reply-diagram" aria-busy="true"><figcaption role="status">Drawing diagram…</figcaption>${details}</figure>`;
   }
   return source(token.content.replace(/\n$/, ""), lang);
 };
+
+// Tables share the code block's header, so every copyable block looks and works the same.
+md.renderer.rules.table_open = () => '<div class="table-block"><div class="code-head"><span>Table</span><button type="button" class="copy" data-copy>Copy</button></div><table>\n';
+md.renderer.rules.table_close = () => '</table></div>\n';
 
 // Image files the answer names (`out.png`, `images/a sunset.png` in code, `./b.jpg` in prose)
 // become links that open the image viewer; the click handler in `main.ts` takes `data-image-path`.

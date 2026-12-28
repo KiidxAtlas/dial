@@ -1,5 +1,5 @@
 //! `/handoff [focus]`: summarize the session into a handoff document and compact in place.
-//! Runs the `Handoff` compaction method through the same engine as `/compact`.
+//! Previews and runs the `Handoff` compaction method as `/compact handoff` does.
 
 use crate::agent::Agent;
 use crate::app::{App, Shell, Step};
@@ -14,5 +14,5 @@ pub(super) fn run(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, args: &st
         require_method: true,
         ..CompactionOptions::default()
     };
-    shell.run_manual_compaction(app, agent, options)
+    shell.compact_with_review(app, agent, options)
 }

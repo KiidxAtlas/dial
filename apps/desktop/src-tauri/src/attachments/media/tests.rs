@@ -263,3 +263,15 @@ fn the_cut_is_among_the_changes_found() {
         "{changes:?}"
     );
 }
+
+#[test]
+fn media_programs_fall_back_to_the_copy_setup_downloaded() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("tools").join("ffmpeg");
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(managed_program("ffprobe", home.path()), None);
+    let program = dir.join(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&program, "").unwrap();
+    assert_eq!(managed_program("ffprobe", home.path()), Some(program));
+    assert_eq!(managed_program("sox", home.path()), None);
+}

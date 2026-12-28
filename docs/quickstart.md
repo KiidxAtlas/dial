@@ -45,8 +45,8 @@ the test in tests/test_parser.py fails, fix it without changing the public API
 ```
 
 Shell commands run unconfined by default. Set `sandbox.mode = "dev"` to confine them to the OS
-sandbox on macOS and Linux/WSL2 ([shell](shell.md)). While Dial works you can type a correction and
-choose whether it steers the current task or is queued. **Esc** dismisses a chooser. To interrupt
+sandbox on macOS and Linux/WSL2 ([shell](shell.md)). While Dial works, type a correction and
+press **Enter** to steer the current task, or **Alt+Enter** to queue it for the next turn. To interrupt
 the turn, press **Ctrl+C** at the empty composer; with a draft or panel open, the first press
 clears the draft or closes the panel instead.
 

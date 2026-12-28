@@ -81,8 +81,11 @@ impl RecoveryCheckpoint {
         repeats: &mut crate::agent::safety::guard::RepeatGuard,
     ) -> (Option<String>, Option<String>, Option<String>) {
         // A withheld retry is not another execution. A second checkpoint here
-        // would outlive the actual barrier's file or environment dependency.
-        if crate::agent::behavior::failure_guidance::is_retry_barrier(output) {
+        // would outlive the actual barrier's file or environment dependency. A review hold
+        // asks for the same call again, so a checkpoint would contradict it.
+        if crate::agent::behavior::failure_guidance::is_retry_barrier(output)
+            || output.execution.review_hold
+        {
             return (None, None, None);
         }
         let result = self.observe(call, output, investigation, repeats);

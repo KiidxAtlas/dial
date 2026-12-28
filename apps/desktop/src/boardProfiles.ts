@@ -406,7 +406,7 @@ export function pinCommand(template: string, pin: Pin) {
 }
 
 /** The pins a recipe uses, each with the part lead it connects to. */
-export function recipeRoles(recipe: Recipe | null | undefined) {
+export function recipeRoles(recipe: Pick<Recipe, 'wires'> | null | undefined) {
   const roles = new Map<string, string>();
   for (const w of recipe?.wires ?? []) roles.set(w.pin, roles.has(w.pin) ? `${roles.get(w.pin)}, ${w.part}` : w.part);
   return roles;

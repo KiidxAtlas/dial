@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // The App panel when the chosen guest cannot run yet: what is missing, and how to get it.
+import { openExternal } from "../../bridge";
 import type { AppMissing, AppRunTarget, AppRunnerState } from "../../appRunner";
 
 defineProps<{
@@ -52,6 +53,7 @@ const emit = defineEmits<{ import: []; refresh: [] }>();
         <code>.qcow2</code>, <code>.vmdk</code> and <code>.vdi</code> disks are converted with <code>qemu-img</code>
         when it is installed (bundled, or QEMU from Homebrew, your package manager or Program Files); otherwise
         convert first: <code>qemu-img convert -p -O raw input.qcow2 guest.raw</code>.
+        <button type="button" class="btn btn-secondary" @click="openExternal('https://www.qemu.org/download/')">Get QEMU for disk conversion</button>
       </p>
       <p v-else class="hint">
         No usable guest runtime (<code>{{ state?.runtime ?? 'unknown' }}</code>). Use a build packaged with QEMU and

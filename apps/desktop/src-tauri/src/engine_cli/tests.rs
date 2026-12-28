@@ -130,7 +130,22 @@ fn ids_cannot_smuggle_flags_or_shell_text() {
     for bad in ["", "--yes", "a b", "a;b", "$(x)", "a/b"] {
         assert!(!valid_id(bad), "{bad}");
     }
-    assert!(doctor_fix(Path::new("/nonexistent/dial"), None, "--yes", true, None).is_err());
+    assert!(
+        doctor_fix(
+            Path::new("/nonexistent/dial"),
+            None,
+            "--yes",
+            true,
+            None,
+            None
+        )
+        .is_err()
+    );
+    let missing = Path::new("/nonexistent/dial");
+    let refused = use_executable(missing, None, "--yes", None).unwrap_err();
+    assert!(refused.contains("not a capability id"), "{refused}");
+    let refused = use_executable(missing, None, "vllm", Some(Path::new("--yes"))).unwrap_err();
+    assert!(refused.contains("full path"), "{refused}");
 }
 
 #[test]
@@ -176,13 +191,20 @@ fn structured_doctor_json_preserves_ids_paths_and_notes() {
         r#"{
             "capabilities": [
                 {"id": "bun", "name": "Bun", "installed": true, "path": "/opt/homebrew/bin/bun"},
-                {"id": "gopls", "name": "Go language server", "installed": false, "path": null, "setupBlocker": "Install Go first"}
+                {"id": "gopls", "name": "Go language server", "installed": false, "status": "Manual step needed", "supported": false, "path": null, "setupBlocker": "Install Go first"},
+                {"id": "vllm", "name": "vLLM", "installed": true, "path": "/v/vllm", "takesExecutable": true, "chosenExecutable": "/v/vllm"}
             ],
             "notes": ["Memory: local"]
         }"#,
     )
     .unwrap();
-    assert_eq!(report.capabilities.len(), 2);
+    assert_eq!(report.capabilities.len(), 3);
+    assert!(!report.capabilities[0].takes_executable);
+    assert!(report.capabilities[2].takes_executable);
+    assert_eq!(
+        report.capabilities[2].chosen_executable.as_deref(),
+        Some("/v/vllm")
+    );
     assert_eq!(report.capabilities[0].id, "bun");
     assert!(report.capabilities[0].installed);
     assert_eq!(
@@ -197,6 +219,13 @@ fn structured_doctor_json_preserves_ids_paths_and_notes() {
         Some("Install Go first")
     );
     assert_eq!(report.capabilities[0].setup_blocker, None);
+    assert_eq!(report.capabilities[0].supported, None);
+    assert_eq!(report.capabilities[0].status, None);
+    assert_eq!(
+        report.capabilities[1].status.as_deref(),
+        Some("Manual step needed")
+    );
+    assert_eq!(report.capabilities[1].supported, Some(false));
     assert_eq!(report.notes, ["Memory: local"]);
 }
 

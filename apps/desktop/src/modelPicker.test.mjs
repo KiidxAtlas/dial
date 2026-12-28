@@ -225,8 +225,8 @@ test("chat role pickers offer exactly the composer picker's models and keep each
   assert.equal(byRoute.get("claude/claude-opus-5-5").row, listed[1]);
 
   // Two routes with the same display name read differently in the closed picker.
-  assert.equal(chatRoleLabel(byRoute.get("chatgpt/gpt-6.2-astra").option), "GPT-6.2 Astra · chatgpt");
-  assert.equal(chatRoleLabel(byRoute.get("openrouter/openai/gpt-6.2-astra").option), "GPT-6.2 Astra · openrouter");
+  assert.equal(chatRoleLabel(byRoute.get("chatgpt/gpt-6.2-astra").option), "GPT-6.2 Astra · ChatGPT");
+  assert.equal(chatRoleLabel(byRoute.get("openrouter/openai/gpt-6.2-astra").option), "GPT-6.2 Astra · OpenRouter");
 });
 
 test("favorites and recent models sort to the top and bypass provider collapse", () => {
@@ -325,7 +325,25 @@ test('reasoning distinguishes inherited, adaptive and explicit levels even when 
   assert.deepEqual(sessionReasoning(model), { label: 'medium', source: 'Model default' });
   assert.deepEqual(sessionReasoning({ ...model, local: true }), { label: 'Auto', source: 'Adaptive local effort' });
   for (const local of [true, false]) {
-    assert.deepEqual(sessionReasoning({ ...model, local, thinking: 'medium' }), { label: 'medium', source: 'Conversation override' });
+    assert.deepEqual(sessionReasoning({ ...model, local, thinking: 'medium' }), { label: 'medium', source: 'Chat override' });
   }
   assert.equal(sessionReasoning({ ...model, thinkingSettable: false }), null);
+});
+
+test("models that need setup come last, except the current one and favorites", () => {
+  const blocked = { roleReadiness: { chat: { state: "needs_setup" } } };
+  const models = [
+    row({ modelId: "current", configured: true, ...blocked }),
+    row({ modelId: "pinned", favorite: true, ...blocked }),
+    row({ modelId: "unset", configured: true, ...blocked }),
+    row({ modelId: "works", listed: true }),
+    row({ modelId: "unsupported", local: true, roleReadiness: { chat: { state: 'needs_setup', reason_code: 'chat_loader_unavailable' } } }),
+    row({ modelId: "route", row: { role_readiness: { chat: { state: 'needs_setup', reason_code: 'chat_role_not_supported' } } } }),
+    row({ modelId: "unverified", listed: true, roleReadiness: { chat: { state: 'unverified', reason_code: 'chat_probe_failed' } } }),
+  ];
+  const groups = buildPickerGroups(models, { query: "", filter: "all", isCurrent: (m) => m.modelId === "current" });
+  assert.deepEqual(groups.map((g) => [g.title, g.rows.map((m) => m.modelId)]), [
+    ["Favorites", ["pinned"]], ["Your models", ["current"]], ["anthropic", ["works", "unverified"]], ["Needs setup", ["unset"]],
+    ["Unavailable for chat", ["unsupported", "route"]],
+  ]);
 });

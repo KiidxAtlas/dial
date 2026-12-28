@@ -1,4 +1,5 @@
-//! A turn's net local file changes, independent of Git and of undo's pre-image storage.
+//! A turn's net local file changes, independent of Git and of undo's pre-image storage. The scans
+//! see what everyone changed; the caller names the paths that are not this session's.
 use crate::storage::checkpoint::TurnVersion;
 use crate::tools::Workspace;
 use dial_core::workspace_copy::{
@@ -141,16 +142,28 @@ impl IgnoredDirs {
     }
 }
 
-impl Snapshot {
-    /// Scan the workspace, taking from `known` the fingerprints of files unchanged since.
-    pub(super) fn capture(workspace: &Workspace, known: Option<&Self>) -> Self {
+/// What a scan covers, taken from the workspace up front so a scan can run on another thread.
+struct Scope {
+    roots: BTreeSet<PathBuf>,
+    exclusions: Vec<PathBuf>,
+}
+
+impl Scope {
+    fn of(workspace: &Workspace) -> Self {
+        Self {
+            roots: workspace.roots().map(Path::to_owned).collect(),
+            exclusions: workspace
+                .file_tracking_exclusions()
+                .map(Path::to_owned)
+                .collect(),
+        }
+    }
+
+    /// Scan the files in scope, taking from `known` the fingerprints of files unchanged since.
+    fn scan(self, known: Option<&Snapshot>) -> Snapshot {
         let scan_started = SystemTime::now();
-        let roots: BTreeSet<_> = workspace.roots().map(Path::to_owned).collect();
-        let exclusions: Vec<_> = workspace
-            .file_tracking_exclusions()
-            .map(Path::to_owned)
-            .collect();
-        let mut snapshot = Self {
+        let Self { roots, exclusions } = self;
+        let mut snapshot = Snapshot {
             roots,
             files: Files::new(),
             complete: true,
@@ -235,6 +248,60 @@ impl Snapshot {
         }
         snapshot
     }
+}
+
+/// The files a turn starts from. The scan runs beside the first model request, because nothing
+/// in the turn can write files before the first hook, check or tool call that is not read-only.
+/// Each of those must settle the baseline first, or its own writes could be scanned as the
+/// starting state and go unreported.
+pub(in crate::agent) enum Baseline {
+    Scanning(std::thread::JoinHandle<Snapshot>),
+    Ready(Snapshot),
+}
+
+impl Baseline {
+    /// Start scanning, reusing what the previous turn's snapshot already knows.
+    pub(super) fn start(workspace: &Workspace, last_turn: Option<Self>) -> Self {
+        let scope = Scope::of(workspace);
+        let known = last_turn.map(Self::settle);
+        let spawned = std::thread::Builder::new()
+            .name("dial-file-baseline".into())
+            .spawn(move || scope.scan(known.as_ref()));
+        match spawned {
+            Ok(scan) => Self::Scanning(scan),
+            // No thread to spare: scan here, before the turn does anything.
+            Err(_) => Self::Ready(Snapshot::capture(workspace, None)),
+        }
+    }
+
+    /// The finished snapshot, waiting for the scan if it is still running.
+    pub(super) fn settle(self) -> Snapshot {
+        match self {
+            Self::Ready(snapshot) => snapshot,
+            // A failed scan is reported as incomplete, never as an empty project.
+            Self::Scanning(scan) => scan.join().unwrap_or_else(|_| Snapshot {
+                roots: BTreeSet::new(),
+                files: Files::new(),
+                complete: false,
+            }),
+        }
+    }
+}
+
+impl crate::agent::Agent<'_> {
+    /// Wait for the turn's starting scan. Call before anything that may write workspace files.
+    pub(in crate::agent) fn settle_file_baseline(&mut self) {
+        if let Some(baseline) = self.file_snapshot.take() {
+            self.file_snapshot = Some(Baseline::Ready(baseline.settle()));
+        }
+    }
+}
+
+impl Snapshot {
+    /// Scan the workspace now, taking from `known` the fingerprints of files unchanged since.
+    pub(super) fn capture(workspace: &Workspace, known: Option<&Self>) -> Self {
+        Scope::of(workspace).scan(known)
+    }
 
     pub(super) fn changes(
         &self,
@@ -242,6 +309,7 @@ impl Snapshot {
         root: &Path,
         checkpoint_paths: &[String],
         versions: &[TurnVersion],
+        not_own: &dyn Fn(&[String]) -> BTreeSet<String>,
     ) -> FileChanges {
         let complete = self.complete && next.complete && self.roots == next.roots;
         let mut paths = BTreeSet::new();
@@ -262,6 +330,11 @@ impl Snapshot {
         } else {
             // Absence in an incomplete scan is not evidence of creation/deletion.
             paths.extend(checkpoint_paths.iter().cloned());
+        }
+        if !paths.is_empty() {
+            let candidates: Vec<_> = std::mem::take(&mut paths).into_iter().collect();
+            let others = not_own(&candidates);
+            paths.extend(candidates.into_iter().filter(|path| !others.contains(path)));
         }
         if paths.len() > MAX_REPORTED_PATHS {
             incomplete = Some("The recorded file list reached its reporting limit.");

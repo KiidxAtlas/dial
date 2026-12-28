@@ -6,6 +6,7 @@
 
 mod activity;
 mod idle;
+mod novelty;
 pub(in crate::tools::exec) use idle::Idle;
 mod queued;
 mod redirect;
@@ -51,6 +52,9 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// How long a reader keeps draining after its owner asks it to stop. A group that has just died
 /// closes its output within this; an escaped descendant holding the pipe cannot extend it.
 const DRAIN_GRACE: Duration = Duration::from_millis(300);
+/// How long a wait without a timeout blocks before it first returns to report on the job.
+const CHECK_IN: Duration = Duration::from_secs(600);
+const MAX_CHECK_IN: Duration = Duration::from_secs(3600);
 /// How long [`finish_reader`] waits for a stopped reader to report completion before detaching it.
 const JOIN_WAIT: Duration = Duration::from_millis(500);
 
@@ -137,6 +141,11 @@ pub(super) struct Ring {
     /// Explicit user stop request, independent of observed completion.
     pub(super) stop_requested: bool,
     last_output: Instant,
+    /// When the job last printed something other than a line it keeps repeating.
+    last_news: Instant,
+    novelty: novelty::Novelty,
+    /// Blocking time after which a wait without a timeout reports back; it doubles each time.
+    pub(super) check_in: Duration,
     pub(super) pending: bool,
 }
 
@@ -260,6 +269,9 @@ impl Ring {
             tool_log_tail: None,
             stop_requested: false,
             last_output: Instant::now(),
+            last_news: Instant::now(),
+            novelty: novelty::Novelty::default(),
+            check_in: CHECK_IN,
             pending: false,
         }
     }
@@ -275,6 +287,10 @@ impl Ring {
     pub(super) fn push(&mut self, chunk: &[u8]) {
         if !chunk.is_empty() {
             self.last_output = Instant::now();
+            // A redrawn screen has no lines to compare.
+            if self.screen.is_some() || self.novelty.push(chunk) {
+                self.last_news = self.last_output;
+            }
         }
         if self.screen.is_none() && !self.tool_job {
             self.index
@@ -307,6 +323,26 @@ impl Ring {
         }
         let (tail, lost) = self.recent_since(0, super::SPOOL_OVERLAP);
         self.activity.describe(&tail, lost != 0)
+    }
+
+    /// [`activity`](Self::activity), except that a finished step followed by silence also says the
+    /// job goes on, so that its last printed line does not read as the end of the whole job.
+    fn current_activity(&self, programs: &[&str]) -> Option<String> {
+        const QUIET: Duration = Duration::from_secs(15);
+        let phase = self.activity()?;
+        let quiet = self.last_output.elapsed();
+        if !activity::finished(&phase) || quiet < QUIET {
+            return Some(phase);
+        }
+        let programs = if programs.is_empty() {
+            "a later step".to_owned()
+        } else {
+            programs.join(", ")
+        };
+        Some(format!(
+            "{phase}; still running {programs}, no output for {}",
+            idle::duration(quiet)
+        ))
     }
 
     pub(super) fn diagnostics(&self) -> Option<String> {
@@ -983,7 +1019,7 @@ impl Proc {
             adopted: false,
             requested: false,
             session: None,
-            idle: idle::Idle::default(),
+            idle: idle::Idle::for_command(command),
             kernel_pid: 0,
             stall_told: false,
             redirects: redirect::Redirects::new(command, cwd, &ws.root, Duration::ZERO),
@@ -1000,12 +1036,18 @@ impl Proc {
             return None;
         }
         if ring.pending {
-            return Some("queued for shared build resource".into());
+            return Some(
+                self.ticket
+                    .as_ref()
+                    .and_then(|ticket| ticket.machine_queue())
+                    .unwrap_or_else(|| "queued for shared build resource".into()),
+            );
         }
-        if let Some(stall) = self.idle.current() {
+        if let Some(mut stall) = self.idle.current() {
+            stall.repeating = ring.last_output.elapsed() < stall.idle;
             return Some(format!("{}; possible stall", stall.describe()));
         }
-        let phase = ring.activity();
+        let phase = ring.current_activity(&self.idle.programs());
         if let Some(typical) = self.typical()
             && self.uptime() > typical.saturating_mul(3)
             && ring.last_output.elapsed().as_secs() >= typical.max(60)
@@ -1036,7 +1078,7 @@ impl Proc {
         if !self.is_running() || pid == 0 {
             return;
         }
-        let quiet = lock(&self.ring).last_output.elapsed();
+        let quiet = lock(&self.ring).last_news.elapsed();
         self.idle.observe(Instant::now(), quiet, || {
             crate::platform::tree_usage::tree_usage(pid)
         });
@@ -1054,6 +1096,7 @@ impl Proc {
         let mut stall = self.idle.take(slack)?;
         self.stall_told = true;
         stall.accepts_input = self.input.is_some();
+        stall.repeating = lock(&self.ring).last_output.elapsed() < stall.idle;
         Some(stall)
     }
 
@@ -1453,6 +1496,25 @@ impl Table {
             .flatten()
     }
 
+    /// Whether a wait on `name` that has blocked for `waited` should report back now, and if so
+    /// how long the next one may block. A job known to take long is left alone for twice its
+    /// typical duration.
+    pub(super) fn take_check_in(&mut self, name: &str, waited: Duration) -> Option<Duration> {
+        let proc = &self.procs[self.position(name)?];
+        let expected = Duration::from_secs(proc.typical().unwrap_or(0).saturating_mul(2));
+        let mut ring = lock(&proc.ring);
+        if !proc.is_running() || waited < ring.check_in.max(expected) {
+            return None;
+        }
+        ring.check_in = (ring.check_in * 2).min(MAX_CHECK_IN);
+        Some(ring.check_in.max(expected))
+    }
+
+    /// Files the job writes its output to instead of printing it.
+    pub(super) fn redirected_to(&self, name: &str) -> Option<String> {
+        self.procs[self.position(name)?].redirects.describe()
+    }
+
     /// Idle reports due for jobs nobody is waiting on explicitly, with the processes of those
     /// that may be servers.
     pub(super) fn take_announced_stalls(&mut self) -> Vec<(String, String, Vec<u32>)> {
@@ -1632,6 +1694,32 @@ impl Table {
         });
         Ok((name, pid, instance, capture_error))
     }
+
+    /// Queue a foreground command whose build has no machine slot yet. It starts by itself.
+    pub(super) fn adopt_queued(
+        &mut self,
+        job: crate::tools::exec::background::QueuedShell,
+    ) -> Result<String, String> {
+        let attachment = Attachment {
+            terminal: false,
+            stdin: false,
+            rows: 24,
+            cols: 80,
+        };
+        let (name, ..) = self.start(&job.workspace, None, &job.command, &job.cwd, attachment)?;
+        if let Some(index) = self.position(&name) {
+            self.procs[index].adopted = true;
+            self.procs[index].requested = job.requested;
+        }
+        Ok(name)
+    }
+
+    /// Why the job `name` has not started, when it waits for a machine-wide build slot.
+    pub(super) fn machine_queue(&self, name: &str) -> Option<String> {
+        let proc = &self.procs[self.position(name)?];
+        proc.ticket.as_ref()?.machine_queue()
+    }
+
     /// Take ownership of a foreground process and its already-open output reader.
     pub(super) fn adopt(
         &mut self,
@@ -1691,6 +1779,7 @@ impl Table {
         if let Some(claim) = session.as_mut() {
             claim.mark(&name);
         }
+        let idle = idle::Idle::for_command(&command);
         let proc = Proc {
             name: name.clone(),
             command,
@@ -1718,7 +1807,7 @@ impl Table {
             adopted: true,
             requested,
             session,
-            idle: idle::Idle::default(),
+            idle,
             kernel_pid: 0,
             stall_told: false,
             redirects,

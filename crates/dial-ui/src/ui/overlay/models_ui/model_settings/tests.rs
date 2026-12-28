@@ -1137,3 +1137,47 @@ fn lists_and_template_arguments_take_plain_text() {
             .is_err()
     );
 }
+
+#[test]
+fn added_instructions_keep_their_lines_and_blank_resets_them() {
+    let overlay = ModelSettingsOverlay::new("local".into(), mlx());
+    let text = "Answer briefly.\n\n- Use \"quotes\" & {{ braces }}\n";
+    let saved = overlay.edit("system_instructions", text).unwrap();
+    assert_eq!(saved.system_instructions.as_deref(), Some(text));
+    let reopened = ModelSettingsOverlay::new("local".into(), saved);
+    let row = |overlay: &ModelSettingsOverlay, path: &str| {
+        overlay.rows().into_iter().find(|row| row.path == path)
+    };
+    let shown = row(&reopened, "system_instructions").unwrap();
+    assert_eq!((shown.kind, shown.value.as_deref()), ("block", Some(text)));
+    let reset = reopened.edit("system_instructions", " \n").unwrap();
+    assert!(reset.system_instructions.is_none());
+}
+
+#[test]
+fn stop_strings_are_a_list_for_every_local_sampler_and_say_when_they_are_ignored() {
+    for provider in ["mlx", "lm-studio", "ollama"] {
+        let overlay =
+            ModelSettingsOverlay::new("local".into(), ModelProfile::minimal(provider, "m"));
+        let saved = overlay.edit("local_sampling.stop", "END, ###").unwrap();
+        assert_eq!(
+            saved.local_sampling.unwrap().stop.unwrap(),
+            ["END", "###"],
+            "{provider}"
+        );
+    }
+    let hosted = ModelSettingsOverlay::new("c".into(), ModelProfile::minimal("anthropic", "m"));
+    let has = |path: &str| hosted.fields.iter().any(|f| f.path == path);
+    assert!(!has("local_sampling.stop"));
+    assert!(has("system_instructions"));
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.json"), r#"{"vision_config":{}}"#).unwrap();
+    let vision = ModelProfile::minimal("mlx", dir.path().to_str().unwrap());
+    let rows = ModelSettingsOverlay::new("v".into(), vision).rows();
+    let stop = rows
+        .iter()
+        .find(|r| r.path == "local_sampling.stop")
+        .unwrap();
+    assert!(stop.unsupported.unwrap().contains("MLX-VLM"));
+}

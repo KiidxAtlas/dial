@@ -1,4 +1,7 @@
-use crate::args::{Cli, Command, DevCommand, WeightsCommand};
+use crate::args::{
+    AuthCommand, Cli, Command, DevCommand, ReliabilityCommand, ScheduleCommand, SessionCommand,
+    SkillCommand, WeightsCommand,
+};
 use crate::chat::chat;
 use crate::cmd;
 use crate::exit_with;
@@ -165,6 +168,7 @@ fn validate_subcommand_invocation(cli: &Cli, matches: &clap::ArgMatches) -> Resu
                 ("system_prompt", "--system-prompt"),
                 ("system_prompt_template", "--system-prompt-template"),
                 ("append_system_prompt", "--append-system-prompt"),
+                ("append_system_prompt_local", "--append-system-prompt-local"),
                 ("no_skills", "--no-skills"),
                 ("skills", "--skills"),
             ],
@@ -218,17 +222,10 @@ pub(crate) fn real_main(
         );
     }
     if let Some(Command::Completions { shell }) = &cli.command {
-        // Rendered first, then written once, so a closed reader (`| head`) is a quiet exit
-        // rather than a panic inside the generator.
-        let mut script = Vec::new();
-        clap_complete::generate(*shell, &mut crate::args::command(), "dial", &mut script);
-        if let Err(error) = std::io::Write::write_all(&mut std::io::stdout(), &script) {
-            if error.kind() == std::io::ErrorKind::BrokenPipe {
-                std::process::exit(dial::CLOSED_STDOUT_STATUS);
-            }
-            return Err(error.into());
-        }
-        return Ok(());
+        return crate::complete::run(*shell, cli.yes);
+    }
+    if let Some(Command::Man { dir }) = &cli.command {
+        return crate::complete::man(dir.as_deref());
     }
     if let Some(Command::Update {
         version,
@@ -277,6 +274,20 @@ pub(crate) fn real_main(
         return dial::rpc::run_provider_admin(&cwd, cli.dir.is_some());
     }
     let layout = Layout::discover(&cwd)?;
+    if let Some(Command::Sessions {
+        action: Some(SessionCommand::Resume { id }),
+        json,
+        ..
+    }) = &cli.command
+    {
+        anyhow::ensure!(
+            cli.interactive_chat() && !json,
+            "`dial sessions resume` opens the interactive UI; for one answer use `dial -r <id> -p <prompt>`"
+        );
+        cli.resume =
+            Some(dial::cli::session_ref::resolve_or_pick(&layout, false, id.as_deref())?.id);
+        cli.command = None;
+    }
     let improving = weights_improve_prompt(&cli);
     if let Some(prompt) = &improving {
         cli.prompt = vec![prompt.clone()];
@@ -293,15 +304,19 @@ pub(crate) fn real_main(
             serve,
             port,
             range,
+            by,
         }) => {
             let config = Config::load(&layout, Some(overlay(&cli)?))?;
-            return dial::stats::cli(
+            return dial::cli::stats::run(
                 &layout.user_dir,
                 &config.stats,
-                *json,
-                *serve,
-                *port,
-                Some(range),
+                &dial::cli::stats::Request {
+                    json: *json,
+                    serve: *serve,
+                    port: *port,
+                    range,
+                    by: *by,
+                },
             );
         }
         Some(Command::Relay { bind }) => return dial::collab::server::serve(*bind),
@@ -314,8 +329,13 @@ pub(crate) fn real_main(
         }) => {
             return cmd::sessions::share(&cli, &layout, id, endpoint, *gist, *whole_journal, *json);
         }
-        Some(Command::Developer(DevCommand::Reliability { action })) => {
-            return cmd::inspection::reliability(&cli, &layout, action);
+        Some(Command::Developer(DevCommand::Reliability { json, action })) => {
+            return or_default(
+                action.as_ref(),
+                *json,
+                |json| ReliabilityCommand::Status { json },
+                |action| cmd::inspection::reliability(&cli, &layout, action),
+            );
         }
         Some(Command::Developer(DevCommand::Policy { prompt, json })) => {
             return cmd::inspection::policy(&cli, &layout, prompt, *json);
@@ -331,35 +351,37 @@ pub(crate) fn real_main(
         Some(Command::Experience { json }) => {
             let report = dial::storage::experience::Experience::open(&layout)?.inspect()?;
             if *json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
+                dial::cli::out::json(&report)?;
             } else {
-                println!(
-                    "{}",
-                    with_session_note(&dial::storage::experience::render(&report))
-                );
+                dial::cli::out::prose(&with_session_note(&dial::storage::experience::render(
+                    &report,
+                )));
             }
             return Ok(());
         }
-        Some(Command::Understanding { query, json }) => {
+        Some(Command::Understanding { query, json, full }) => {
             let report = dial::tools::codebase::Codebase::open(&layout)?.understanding(
                 query.as_deref().unwrap_or(""),
                 &std::sync::atomic::AtomicBool::new(false),
             )?;
             if *json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
+                dial::cli::out::json(&report)?;
             } else {
-                println!(
-                    "{}",
-                    with_session_note(&dial::tools::codebase::render_understanding(
-                        &report,
-                        usize::MAX
-                    ))
-                );
+                let limit = if *full { usize::MAX } else { 5 };
+                let text =
+                    with_session_note(&dial::tools::codebase::render_understanding(&report, limit));
+                let width = dial::cli::out::Style::stdout().width;
+                dial::cli::out::page(&format!("{}\n", dial::cli::out::wrap(&text, width)));
             }
             return Ok(());
         }
-        Some(Command::Skills { action }) => {
-            return cmd::skills::run(&cli, &layout, action);
+        Some(Command::Skills { json, action }) => {
+            return or_default(
+                action.as_ref(),
+                *json,
+                |json| SkillCommand::List { json },
+                |action| cmd::skills::run(&cli, &layout, action),
+            );
         }
         Some(Command::Developer(DevCommand::Omni { action })) => {
             return cmd::omni::run(&cli, &layout, action);
@@ -369,8 +391,13 @@ pub(crate) fn real_main(
                 "Laya is retired. Checkpoints cannot be imported. Run `dial omni install`, then `dial omni start` and verify with `dial omni check` in another terminal."
             );
         }
-        Some(Command::Schedule { action }) => {
-            return cmd::schedule::run(&cli, &layout, action);
+        Some(Command::Schedule { json, action }) => {
+            return or_default(
+                action.as_ref(),
+                *json,
+                |json| ScheduleCommand::List { json },
+                |action| cmd::schedule::run(&cli, &layout, action),
+            );
         }
         Some(Command::Setup) => {
             return setup::run(
@@ -382,19 +409,40 @@ pub(crate) fn real_main(
         Some(Command::Doctor {
             fix,
             yes,
+            use_path,
+            use_default,
             all,
             json,
+            report,
         }) => {
+            if *report {
+                return cmd::doctor::bug_report(&cli, &layout, *json);
+            }
+            if let Some(id) = fix
+                .as_deref()
+                .filter(|_| *use_default || use_path.is_some())
+            {
+                return cmd::doctor::choose_executable(&layout, id, use_path.as_deref());
+            }
             return cmd::doctor::run(&cli, &layout, fix, *yes, *all, *json);
         }
         Some(Command::Login { provider, json }) => {
             return cmd::login::run(&layout, provider.as_deref(), *json);
         }
-        Some(Command::Auth { action }) => {
-            return cmd::auth::run(&layout, action);
+        Some(Command::Auth { json, action }) => {
+            return or_default(
+                action.as_ref(),
+                *json,
+                |json| AuthCommand::Accounts {
+                    provider: None,
+                    json,
+                    action: None,
+                },
+                |action| cmd::auth::run(&layout, action, cli.yes),
+            );
         }
-        Some(Command::Sessions { all, action }) => {
-            return cmd::sessions::run(&layout, &cwd, *all, action);
+        Some(Command::Sessions { all, json, action }) => {
+            return cmd::sessions::run(&layout, &cwd, *all, *json, cli.yes, action);
         }
         Some(Command::Annotate(args)) => {
             return dial::cli::annotate::run(&layout, args);
@@ -406,7 +454,7 @@ pub(crate) fn real_main(
                 Some(overlay(&cli)?),
             )?);
         }
-        Some(Command::Commit { args }) => {
+        Some(Command::Commit(args)) => {
             let config = Config::load(&layout, Some(overlay(&cli)?))?;
             return exit_with(dial::cli::commit::run(
                 &config,
@@ -451,7 +499,7 @@ pub(crate) fn real_main(
             return exit_with(dial::cli::anonymize::run(&layout, args.clone())?);
         }
         Some(Command::Ps(args)) => {
-            return exit_with(dial::cli::ps::run(&layout.user_dir, args.clone())?);
+            return exit_with(dial::cli::ps::run(&layout.user_dir, args)?);
         }
         Some(Command::Review(args)) => {
             let run = args.run(&layout)?;
@@ -466,7 +514,7 @@ pub(crate) fn real_main(
         }
         Some(Command::Search(args)) => {
             let config = Config::load(&layout, Some(overlay(&cli)?))?;
-            return exit_with(dial::cli::search::run(&layout, &config, args)?);
+            return dial::cli::search::run(&layout, &config, args);
         }
         Some(Command::Lsp(args)) => {
             let config = Config::load(&layout, Some(overlay(&cli)?))?;
@@ -699,6 +747,21 @@ fn run_external_plugin(
         return exit_with(status.code().unwrap_or(1));
     }
     Ok(())
+}
+
+/// Runs a command group: its action, or its listing when only the group was named. `--json` before
+/// an action would be dropped silently, so it is refused.
+fn or_default<T>(
+    action: Option<&T>,
+    json: bool,
+    listing: impl FnOnce(bool) -> T,
+    run: impl FnOnce(&T) -> Result<()>,
+) -> Result<()> {
+    match action {
+        Some(_) if json => bail!("put --json after the subcommand, for example `list --json`"),
+        Some(action) => run(action),
+        None => run(&listing(json)),
+    }
 }
 
 /// Reports shared with the interactive UI name slash commands; from the shell, say where they run.

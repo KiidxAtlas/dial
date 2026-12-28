@@ -9,7 +9,7 @@ const started = computed(() => Object.keys(props.steps).length > 0);
 const rows = computed(() => {
   const { fields, saved, app, checked } = props.steps;
   return [
-    { label: 'Read what you saved', detail: started.value ? 'Ready' : props.running ? 'Reading…' : 'Starting the conversation…', done: started.value },
+    { label: 'Read what you saved', detail: started.value ? 'Ready' : props.running ? 'Reading…' : 'Starting the chat…', done: started.value },
     { label: 'Fields', detail: fields ? (fields.length ? fields.join(', ') : 'Free-form') : 'Choose what to keep', done: !!fields },
     { label: 'Saved', detail: saved ? `${saved} ${saved === 1 ? 'item' : 'items'}` : 'Save what you gave it', done: !!saved },
     { label: 'App', detail: app ? `Written (${app} KB)` : 'Build an app around it', done: !!app },
@@ -35,7 +35,7 @@ const rows = computed(() => {
 .build { flex: 1; min-height: 0; overflow: auto; align-content: safe center; padding: var(--space-lg-xl); }
 header, ol, p { width: min(100%, 380px); margin: 0 auto; }
 header { display: flex; align-items: center; gap: var(--space-sm-md); }
-h2 { font-size: 21px; line-height: 1.3; margin: 0; overflow-wrap: anywhere; }
+h2 { font-size: var(--text-title); line-height: 1.3; margin: 0; overflow-wrap: anywhere; }
 p { color: var(--text-muted); font-size: var(--text-sm); padding-block: var(--space-sm); }
 ol { display: grid; gap: var(--space-xs-sm); padding: var(--space-xs-sm) 0; list-style: none; }
 li { display: flex; align-items: center; gap: var(--space-md); border: 1px dashed var(--border-strong); border-radius: var(--radius-md); padding: 9px 12px; color: var(--text-muted); }

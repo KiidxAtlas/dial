@@ -594,9 +594,10 @@ impl Catalog {
                     continue;
                 }
                 if chosen.len() >= RULE_LIMIT {
-                    out.warnings.push(
-                        "portable rules: 128-rule limit reached; remaining rules refused".into(),
-                    );
+                    out.warnings.push(format!(
+                        "{}: portable rules: {RULE_LIMIT}-rule limit reached; this and remaining rules refused",
+                        root.join(&path).display()
+                    ));
                     break;
                 }
                 let text = match read_safe(&root, &path) {

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { localComparison } from "./settings/rowComparison";
+import { vRadioGroup } from './settings/radioGroup';
+import { DEFAULTS } from "../appearancePrefs";
 import { computed } from "vue";
 // How the app looks on this computer: light, dark or the system's theme, zoom, and the
 // background behind sessions.
@@ -37,7 +40,9 @@ const current = computed(() => PALETTES.find((p) => p.id === appearance.palette)
 
 <template>
   <SGroup title="Theme">
-    <div class="s-tiles" role="radiogroup" aria-label="Theme">
+    <SRow v-if="appearance.theme !== DEFAULTS.theme" label="App theme"
+        v-bind="localComparison(appearance.theme, DEFAULTS.theme, v => appearance.theme = v, 'Match system')" />
+    <div v-radio-group class="s-tiles" role="radiogroup" aria-label="Theme">
       <button
         v-for="t in THEMES"
         :key="t.id"
@@ -54,7 +59,9 @@ const current = computed(() => PALETTES.find((p) => p.id === appearance.palette)
         <span>{{ t.name }}</span>
       </button>
     </div>
-    <SRow label="Zoom" description="Text and controls everywhere. ⌘+ and ⌘− work anywhere; ⌘0 resets.">
+    <SRow label="Zoom"
+      v-bind="localComparison(appearance.zoom, DEFAULTS.zoom, () => zoomBy(0), '100%')"
+      description="Text and controls everywhere. ⌘+ and ⌘− work anywhere; ⌘0 resets.">
       <div class="zoom">
         <button title="Zoom out (⌘−)" aria-label="Zoom out" :disabled="appearance.zoom === ZOOM_STEPS[0]" @click="zoomBy(-1)">
           <Icon name="minus" :size="12" />
@@ -70,15 +77,21 @@ const current = computed(() => PALETTES.find((p) => p.id === appearance.palette)
         </button>
       </div>
     </SRow>
-    <SRow label="Transcript text size" :description="`Messages only. Default: ${TRANSCRIPT_SIZE.default} px.`">
+    <SRow label="Transcript text size"
+      v-bind="localComparison(appearance.transcriptSize, TRANSCRIPT_SIZE.default, v => appearance.transcriptSize = v, `${TRANSCRIPT_SIZE.default} px`)"
+      description="Messages only.">
       <SNumber v-model="appearance.transcriptSize" label="Transcript text size" unit="px" integer :min="TRANSCRIPT_SIZE.min" :max="TRANSCRIPT_SIZE.max" />
     </SRow>
-    <SRow label="Performance profile" :description="profileDescription">
+    <SRow label="Performance profile"
+      v-bind="localComparison(appearance.performanceProfile, DEFAULTS.performanceProfile, setProfile, 'Balanced')"
+      :description="profileDescription">
       <SSegmented :model-value="appearance.performanceProfile" :options="PROFILES" label="Performance profile" @update:model-value="setProfile($event as PerformanceProfile)" />
     </SRow>
   </SGroup>
   <SGroup title="Color theme">
-    <div class="s-tiles palettes" role="radiogroup" aria-label="Color theme">
+    <SRow v-if="appearance.palette !== DEFAULTS.palette" label="Color theme"
+        v-bind="localComparison(appearance.palette, DEFAULTS.palette, v => appearance.palette = v, PALETTES.find(p => p.id === DEFAULTS.palette)?.name)" />
+    <div v-radio-group class="s-tiles palettes" role="radiogroup" aria-label="Color theme">
       <button
         v-for="p in PALETTES"
         :key="p.id"
@@ -102,23 +115,33 @@ const current = computed(() => PALETTES.find((p) => p.id === appearance.palette)
     </div>
   </SGroup>
   <SGroup title="In answers">
-    <SRow label="Interactive cards" description="Calculators, guides, comparisons and more, added when they help. Off stops asking for them and shows their JSON.">
+    <SRow label="Interactive cards"
+      v-bind="localComparison(appearance.cards, DEFAULTS.cards, v => appearance.cards = v)"
+      description="Calculators, guides, comparisons and more, added when they help. Off stops asking for them and shows their JSON.">
       <SSwitch v-model="appearance.cards" label="Interactive cards" />
     </SRow>
-    <SRow label="Diagrams and charts" description="Mermaid diagrams and charts, added when they help. Off stops asking for them and shows their source.">
+    <SRow label="Diagrams and charts"
+      v-bind="localComparison(appearance.diagrams, DEFAULTS.diagrams, v => appearance.diagrams = v)"
+      description="Mermaid diagrams and charts, added when they help. Off stops asking for them and shows their source.">
       <SSwitch v-model="appearance.diagrams" label="Diagrams and charts" />
     </SRow>
   </SGroup>
   <SGroup title="Terminal">
-    <SRow label="Font size" description="Your own shells in the Terminal panel. Open terminals change at once.">
+    <SRow label="Font size"
+      v-bind="localComparison(terminalPrefs.fontSize, TERMINAL_FONT_SIZE.default, v => terminalPrefs.fontSize = v, `${TERMINAL_FONT_SIZE.default} px`)"
+      description="Your own shells in the Terminal panel. Open terminals change at once.">
       <SNumber v-model="terminalPrefs.fontSize" label="Terminal font size" unit="px" :min="TERMINAL_FONT_SIZE.min" :max="TERMINAL_FONT_SIZE.max" :step="TERMINAL_FONT_SIZE.step" />
     </SRow>
-    <SRow label="Scrollback" description="Lines each terminal keeps above the screen. More uses more memory.">
+    <SRow label="Scrollback"
+      v-bind="localComparison(terminalPrefs.scrollback, TERMINAL_SCROLLBACK.default, v => terminalPrefs.scrollback = v, `${TERMINAL_SCROLLBACK.default} lines`)"
+      description="Lines each terminal keeps above the screen. More uses more memory.">
       <SNumber v-model="terminalPrefs.scrollback" label="Terminal scrollback" unit="lines" integer :min="TERMINAL_SCROLLBACK.min" :max="TERMINAL_SCROLLBACK.max" :step="TERMINAL_SCROLLBACK.step" />
     </SRow>
   </SGroup>
   <SGroup title="Companion background">
-    <SRow label="Rainy Day Café" description="For Companion chats and the floating widget. Reduce Motion keeps the artwork still.">
+    <SRow label="Rainy Day Café"
+      v-bind="localComparison(appearance.companionCafe, DEFAULTS.companionCafe, v => appearance.companionCafe = v, 'Off')"
+      description="For Companion chats and the floating widget. Reduce Motion keeps the artwork still.">
       <SSegmented v-model="appearance.companionCafe" label="Rainy Day Café" :options="[
         { value: 'off', label: 'Off' }, { value: 'still', label: 'Still' }, { value: 'animated', label: 'Animated' },
       ]" />
@@ -192,7 +215,7 @@ const current = computed(() => PALETTES.find((p) => p.id === appearance.palette)
   color: var(--text);
 }
 .zoom button:disabled {
-  opacity: 0.35;
+  opacity: var(--disabled);
 }
 .zoom .value {
   width: 56px;

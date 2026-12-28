@@ -2,6 +2,35 @@ import { isProjectRelativePath, relativeTo } from './paths.ts';
 import { toolTarget } from './toolFolds.ts';
 import type { ToolEntry } from './types';
 
+/** Summarize explicit engine footers, not source lines or the outcome of the call. */
+export function coverageHint(tool: ToolEntry): string | null {
+  if (tool.state !== 'succeeded' || !tool.output || (tool.activity !== 'read' && tool.activity !== 'search')) return null;
+  const text = tool.output.text;
+  const tail = text.slice(-8192);
+  const footer = text.length > tail.length ? tail.slice(tail.indexOf('\n') < 0 ? tail.length : tail.indexOf('\n') + 1) : tail;
+  if (tool.activity === 'read') {
+    const ranges = footer.matchAll(/^\[lines (\d+)(?:-(\d+))? of (\d+)(?:; continue with `[^\n]+`)?\]$/gm);
+    const partial = Array.from(ranges).filter(([, first, last = first, total]) => first !== '1' || last !== total);
+    if (!partial.length) return null;
+    if (partial.length > 1) return `Partial read · ${partial.length} ranges`;
+    const [, first, last = first, total] = partial[0];
+    return `Partial read · ${first === last ? `line ${first}` : `lines ${first}–${last}`} of ${total}`;
+  }
+  const coverage = /^\[coverage: (?:results|files)=\d+; [^\n]*\]$/m.exec(footer)?.[0];
+  if (!coverage) return null;
+  const reasons = coverage.endsWith('; coverage incomplete]') || coverage.includes('; truncated=true;') ? ['Partial search'] : [];
+  const unreadable = /; unreadable_files=([1-9]\d*);/.exec(coverage);
+  const partial = /; partial_files=([1-9]\d*);/.exec(coverage);
+  if (unreadable) reasons.push(`${unreadable[1]} unreadable`);
+  if (partial) reasons.push(`${partial[1]} shortened`);
+  const excluded = /; excluded_by_ignore_or_policy=([1-9]\d*)[;\]]/.exec(coverage);
+  const binary = /; binary_files=([1-9]\d*)[;\]]/.exec(coverage);
+  if (excluded) reasons.push(`${excluded[1]} excluded by ignore rules or policy`);
+  if (binary) reasons.push(`${binary[1]} binary skipped`);
+  if (/^\[page: \{[^\n]*"next_cursor":\s*"/m.test(footer)) reasons.push('More results available');
+  return reasons.join(' · ') || null;
+}
+
 export interface Highlight {
   kind: 'Errors' | 'Warnings' | 'Failed tests' | 'Tests' | 'Matches';
   text: string;

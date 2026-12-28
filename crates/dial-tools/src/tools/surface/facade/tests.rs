@@ -546,7 +546,12 @@ fn consolidated_memory_codebase_store_routes_navigate_and_resumes_prior_identity
         out.text
     );
     // Prior releases (before guardrails, and before navigate) must both still resume.
-    let mut pre_guardrails = current.clone();
+    let mut pre_unused = current.clone();
+    pre_unused["function"]["parameters"]["properties"]["action"]["enum"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|value| value != "unused");
+    let mut pre_guardrails = pre_unused.clone();
     for prop in ["guardrail_id", "signature"] {
         pre_guardrails["function"]["parameters"]["properties"]
             .as_object_mut()
@@ -577,7 +582,7 @@ fn consolidated_memory_codebase_store_routes_navigate_and_resumes_prior_identity
     assert_eq!(enum_values.len() + 1, count);
     let mut registry = Registry::new();
     registry.register(Arc::new(facade));
-    for historical in [pre_guardrails, before] {
+    for historical in [pre_unused, pre_guardrails, before] {
         let identity = identities(&[historical], &registry)["memory"].clone();
         let history = vec![json!({"role":"assistant","dial_tool_contracts":{"call":identity}})];
         assert!(

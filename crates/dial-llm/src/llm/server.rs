@@ -280,6 +280,7 @@ pub struct ModelServer {
     steering: Option<crate::llm::steering::Specification>,
     runtime: llm::local_runtime::LocalRuntime,
     tool_grammar: bool,
+    horizon_kv: bool,
     /// The context window a GGUF server's `--ctx-size` was sized from; `None` for MLX.
     gguf_context: Option<Option<u64>>,
     tracking: Option<crate::platform::process_record::Record>,
@@ -450,6 +451,7 @@ impl ModelServer {
             && self.steering.as_ref() == steering
             && self.runtime == *runtime
             && self.tool_grammar == tool_grammar_enabled(context)
+            && self.horizon_kv == horizon_kv_enabled(context)
             && self
                 .gguf_context
                 .is_none_or(|launched| launched == requested_context(context))
@@ -623,6 +625,16 @@ pub fn tool_grammar_enabled(context: Option<&crate::config::types::Config>) -> b
     context.is_none_or(|config| config.assistance.tool_grammar)
 }
 
+/// Whether the MLX-LM server attaches HorizonKV (`experimental.horizon_kv`). Off by default.
+pub fn horizon_kv_enabled(context: Option<&crate::config::types::Config>) -> bool {
+    context.is_some_and(|config| config.experimental.horizon_kv)
+}
+
+/// Private per-user NVMe spill directory for HorizonKV when `context` is available.
+fn horizon_kv_dir(context: Option<&crate::config::types::Config>) -> Option<PathBuf> {
+    context.map(|config| config.user_dir.join("cache").join("horizonkv"))
+}
+
 /// The context window a GGUF launch sizes `--ctx-size` from. MLX servers size their cache
 /// dynamically, so only GGUF servers relaunch when it changes.
 fn requested_context(context: Option<&crate::config::types::Config>) -> Option<u64> {
@@ -658,20 +670,20 @@ pub const SERVER_SOURCES: [(&str, &str); 3] = [
     ),
 ];
 
-/// Register the embedded helper modules, then run `dial_server.py` as `__main__`.
-fn launch_script() -> String {
-    let (modules, [(_, main)]) = SERVER_SOURCES.split_at(2) else {
-        unreachable!("dial_server is the last embedded source")
-    };
+/// Keep each embedded source in its own argument: Linux limits a single argument
+/// to 32 pages, and the combined server exceeds that on 4 KiB systems. Consume
+/// the sources before the server parses its flags, including on managed restarts.
+fn embedded_server_args() -> Vec<String> {
     let mut script = String::from("import sys, types\n");
-    for (name, source) in modules {
+    for (name, _) in &SERVER_SOURCES[..SERVER_SOURCES.len() - 1] {
         script.push_str(&format!(
-            "_m = types.ModuleType({name:?})\nexec({}, _m.__dict__)\nsys.modules[{name:?}] = _m\n",
-            serde_json::to_string(source).unwrap()
+            "_m = types.ModuleType({name:?})\nexec(sys.argv.pop(1), _m.__dict__)\nsys.modules[{name:?}] = _m\n"
         ));
     }
-    script.push_str(main);
-    script
+    script.push_str("exec(sys.argv.pop(1))\n");
+    let mut args = vec!["-c".to_owned(), script];
+    args.extend(SERVER_SOURCES.map(|(_, source)| source.to_owned()));
+    args
 }
 
 /// Restartable spawn spec for a managed process: program, args, cwd, and the variables set
@@ -1422,8 +1434,7 @@ fn launch(
         let mut command = Command::new(python);
         // `--opt=value` keeps a value that starts with `-` from being read as a flag.
         command
-            .arg("-c")
-            .arg(launch_script())
+            .args(embedded_server_args())
             .arg(if embedding {
                 format!("--embedding-model={model}")
             } else {
@@ -1457,6 +1468,12 @@ fn launch(
         }
         if !tool_grammar_enabled(context) {
             command.env("DIAL_TOOL_GRAMMAR", "0");
+        }
+        if !embedding && !vlm && horizon_kv_enabled(context) {
+            command.env("DIAL_HORIZON_KV", "1");
+            if let Some(dir) = horizon_kv_dir(context) {
+                command.env("DIAL_HORIZON_KV_DIR", dir);
+            }
         }
         let steering_spec = steering
             .map(serde_json::to_string)
@@ -1563,6 +1580,7 @@ fn launch(
                 steering: steering.cloned(),
                 runtime: runtime.clone(),
                 tool_grammar: tool_grammar_enabled(context),
+                horizon_kv: horizon_kv_enabled(context),
                 gguf_context: gguf.is_some().then(|| requested_context(context)),
                 tracking,
                 stderr: tail,
@@ -1675,6 +1693,7 @@ fn wait_ready(
                     llm::Control {
                         interrupt: Some(request_interrupt),
                         profile: None,
+                        framing: None,
                         on_event: &mut |_| true,
                     },
                 )

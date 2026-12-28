@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import LoadingRows from "../LoadingRows.vue";
 import { confirmation } from "../../confirmation";
 import { showToast, snapshot } from "../../bridge";
 import { ui } from "../../ui";
@@ -117,7 +118,7 @@ async function toggleActive() {
   const clear = isActive.value;
   try {
     await setActiveIdentity(clear ? null : identity.def.id);
-    showToast(clear ? "Switched to default Dial" : `Switched this session to ${identity.def.name}`);
+    showToast(clear ? "Switched to default Dial" : `Switched this chat to ${identity.def.name}`);
   } catch (error) {
     showToast(String(error));
   }
@@ -187,7 +188,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
       </div>
     </div>
 
-    <div v-else-if="!full" class="state">Loading Identity…</div>
+    <LoadingRows v-else-if="!full" label="Loading Identity" :rows="4" />
 
     <template v-else>
       <header class="head">
@@ -270,11 +271,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
             type="button"
             class="btn"
             :class="isActive ? 'btn-active-id' : 'btn-primary'"
-            :title="isActive ? 'Active in this session — click to switch back to default Dial' : 'Activate this Identity in the current session'"
+            :title="isActive ? 'Active in this chat — click to switch back to default Dial' : 'Activate this Identity in the current chat'"
             @click="toggleActive"
           >
             <Icon :name="isActive ? 'check' : 'identity'" :size="13" />
-            {{ isActive ? "Active in session" : "Use in session" }}
+            {{ isActive ? "Active in chat" : "Use in chat" }}
           </button>
           <button type="button" class="icon-btn" title="Stack docs" aria-label="Stack docs" @click="focus = 'docs'">
             <Icon name="book" :size="15" />
@@ -328,7 +329,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   align-items: center;
   gap: var(--space-md);
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--text-base);
 }
 .state-actions { display: flex; gap: var(--space-sm); }
 
@@ -347,7 +348,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   display: grid;
   place-items: center;
   border-radius: var(--radius-sm);
-  font-size: 22px;
+  font-size: var(--text-title);
   color: color-mix(in srgb, var(--id-accent), var(--ink) var(--glyph-shade));
   background: color-mix(in srgb, var(--id-accent) 18%, var(--raised));
   box-shadow: inset 0 0 0 var(--edge) var(--ink);
@@ -370,7 +371,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   gap: var(--space-sm);
 }
 .style-label {
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--text-faint);
 }
@@ -384,8 +385,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 7px;
-  font-size: 14px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-md);
   color: var(--text);
   background: var(--hover);
 }
@@ -421,11 +422,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   border: var(--edge) solid var(--ink);
   background: var(--surface);
   color: var(--text);
-  font-size: 22px;
+  font-size: var(--text-title);
   font-weight: 600;
   letter-spacing: -0.01em;
   padding: var(--space-xxs) var(--space-xs);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .name-input:focus { background: var(--hover); }
 .address-name-input {
@@ -441,7 +442,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   color: var(--text-muted);
   font-size: var(--text-md);
   padding: var(--space-xxs) var(--space-xs);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .desc-input:focus { background: var(--hover); color: var(--text); }
 
@@ -508,12 +509,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   gap: var(--space-xs-sm);
   height: 28px;
   padding: 0 var(--space-sm);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   color: var(--text-muted);
 }
 .back:hover { background: var(--hover); color: var(--text); }
 .icon-btn.danger:hover {
-  color: #ef4444;
+  color: var(--danger);
 }
 </style>

@@ -6,13 +6,21 @@
 //! changed, created or deleted becomes an ordinary entry of the turn's manifest, attributed to
 //! [`SHELL_WRITER`], so `/undo`, `/undo files` and `/review files` handle it like a tool edit.
 //!
+//! Other sessions, editors and people change the same project. Only a difference that appears while
+//! this session's own command or background work runs counts as its change, unless another session
+//! claims it (see [`claims`]). Any other difference moves into the pre-image instead: it is not
+//! listed, `/undo` leaves it alone, and a later command is compared with the file as it then was.
+//!
 //! Only the project root is covered. Ignored files, dependency and build directories,
 //! credential-like files and symlinks are left out, as are effects outside the project.
+use super::claims::OtherWrites;
+use super::revisions::state_of;
 use super::*;
 use dial_core::workspace_copy::{
     DEPENDENCY_DIRS, ROOT_GENERATED_DIRS, SECRET_DIRS, is_secret_file,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::SystemTime;
 
 /// Writer recorded for entries a shell command produced.
 pub const SHELL_WRITER: &str = "shell";
@@ -20,7 +28,8 @@ pub const SHELL_WRITER: &str = "shell";
 pub const SHELL_SNAPSHOT_MAX_FILES: usize = 20_000;
 /// A project whose copied source files exceed this is not snapshotted.
 pub const SHELL_SNAPSHOT_MAX_BYTES: u64 = 512 * 1024 * 1024;
-const STORE: &str = "shell-snapshot";
+/// Directory, inside a session's checkpoints, holding the copies. Each turn replaces it.
+pub const SHELL_SNAPSHOT_DIR: &str = "shell-snapshot";
 
 /// Whether this turn's shell commands are compared against a pre-image.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +81,10 @@ pub(super) struct ShellSnapshot {
     files: Result<BTreeMap<String, Saved>, String>,
     /// Every covered file just before the running command, to tell its changes from earlier ones.
     before: Option<BTreeMap<String, Stamp>>,
+    /// When the project was last compared: differences found next appeared after this.
+    compared: SystemTime,
+    /// Store name for the next copy added to the pre-image.
+    next_blob: usize,
 }
 
 impl ShellSnapshot {
@@ -95,55 +108,85 @@ impl Checkpoints {
         if let Some(snapshot) = inner.shell.as_ref().filter(|shell| shell.turn == turn) {
             return snapshot.coverage();
         }
+        let compared = SystemTime::now();
         let files = self.copy_sources().map_err(|error| format!("{error:#}"));
         if files.is_err() {
             self.remove_shell_store();
         }
         let snapshot = ShellSnapshot {
             turn,
+            next_blob: files.as_ref().map_or(0, BTreeMap::len),
             files,
             before: None,
+            compared,
         };
         let coverage = snapshot.coverage();
         inner.shell = Some(snapshot);
         coverage
     }
 
-    /// Record every file that differs from this turn's pre-image and is not yet part of the turn
-    /// as a checkpoint entry holding its earlier content. Returns the recorded paths. Without a
-    /// pre-image for the active turn this records nothing.
+    /// Record what this session's background work changed since the last comparison as checkpoint
+    /// entries holding the earlier content, leaving out what other sessions claim. Returns the
+    /// recorded paths. Call only when such work ran: without any, a difference is someone else's.
+    /// Without a pre-image for the active turn this records nothing.
     pub fn record_shell_changes(&self) -> Result<Vec<String>> {
-        Ok(self.record_differences(&mut self.lock())?.0)
-    }
-
-    /// Note the project's state right before one shell command runs. Does nothing without a
-    /// pre-image for the active turn.
-    pub fn begin_shell_command(&self) -> Result<()> {
         let mut inner = self.lock();
-        let turn = inner.current.as_ref().map(|manifest| manifest.turn);
-        let Some(shell) = inner
-            .shell
-            .as_mut()
-            .filter(|shell| Some(shell.turn) == turn && shell.files.is_ok())
-        else {
-            return Ok(());
-        };
-        shell.before = None;
-        shell.before = Some(stamps(self.source_files()?));
-        Ok(())
-    }
-
-    /// [`Self::record_shell_changes`], returning the files that changed since
-    /// [`Self::begin_shell_command`], including ones an earlier call of the turn already changed.
-    pub fn finish_shell_command(&self) -> Result<Vec<String>> {
-        let mut guard = self.lock();
-        let inner = &mut *guard;
-        let before = inner.shell.as_mut().and_then(|shell| shell.before.take());
-        let (_, after) = self.record_differences(inner)?;
-        let (Some(before), Some(after), Some(manifest)) = (before, after, &inner.current) else {
+        let Some((recorded, _, sources)) = self.record_differences(&mut inner)? else {
             return Ok(Vec::new());
         };
-        let after = stamps(after);
+        self.adopt_differences(&mut inner, &sources);
+        Ok(recorded)
+    }
+
+    /// Note the project's state right before one command runs. What changed since the last
+    /// comparison is this session's only if its `background_work` ran meanwhile. Returns whether a
+    /// pre-image for the active turn exists to compare the command's changes with.
+    pub fn begin_shell_command(&self, background_work: bool) -> Result<bool> {
+        let mut inner = self.lock();
+        if let Some(shell) = &mut inner.shell {
+            shell.before = None;
+        }
+        let sources = if background_work {
+            let Some((_, _, sources)) = self.record_differences(&mut inner)? else {
+                return Ok(false);
+            };
+            sources
+        } else {
+            let turn = inner.current.as_ref().map(|manifest| manifest.turn);
+            let Some(shell) = inner
+                .shell
+                .as_mut()
+                .filter(|shell| Some(shell.turn) == turn && shell.files.is_ok())
+            else {
+                return Ok(false);
+            };
+            shell.compared = SystemTime::now();
+            self.source_files()?
+        };
+        self.adopt_differences(&mut inner, &sources);
+        if let Some(shell) = &mut inner.shell {
+            shell.before = Some(stamps(sources));
+        }
+        Ok(true)
+    }
+
+    /// Record what changed since [`Self::begin_shell_command`], leaving out what other sessions
+    /// claim. Returns the changed files, including ones an earlier call of the turn already
+    /// changed.
+    pub fn finish_shell_command(&self) -> Result<Vec<String>> {
+        let mut inner = self.lock();
+        let before = inner.shell.as_mut().and_then(|shell| shell.before.take());
+        let Some(before) = before else {
+            return Ok(Vec::new());
+        };
+        let Some((_, others, sources)) = self.record_differences(&mut inner)? else {
+            return Ok(Vec::new());
+        };
+        self.adopt_differences(&mut inner, &sources);
+        let Some(manifest) = &inner.current else {
+            return Ok(Vec::new());
+        };
+        let after = stamps(sources);
         let moved: BTreeSet<&String> = before
             .iter()
             .filter(|(rel, stamp)| match after.get(*rel) {
@@ -155,42 +198,97 @@ impl Checkpoints {
             .map(|(rel, _)| rel)
             .chain(after.keys().filter(|rel| !before.contains_key(*rel)))
             .collect();
-        // A file outside the turn's manifest still equals its pre-image: it was only touched.
-        let known: BTreeSet<&String> = manifest
-            .entries
-            .iter()
-            .filter(|entry| entry.root.is_none())
-            .map(|entry| &entry.rel)
-            .chain(&manifest.skipped)
+        // A file outside the turn's manifest was only touched, or is another session's.
+        let known = known_paths(manifest);
+        let changed: Vec<String> = moved
+            .into_iter()
+            .filter(|rel| known.contains(*rel) && !others.explain(&self.root.join(rel)))
+            .cloned()
             .collect();
-        Ok(moved
-            .intersection(&known)
-            .map(|rel| (*rel).clone())
-            .collect())
+        for rel in &changed {
+            let path = self.root.join(rel);
+            inner.claims.wrote(&path, state_of(&path).0);
+        }
+        if !changed.is_empty() {
+            inner.claims.publish(&self.dir);
+        }
+        Ok(changed)
     }
 
-    /// The newly recorded paths, and the project's files as walked when a pre-image exists.
-    fn record_differences(&self, inner: &mut Inner) -> Result<(Vec<String>, Option<SourceFiles>)> {
-        let Some(mut manifest) = inner.current.clone() else {
-            return Ok((Vec::new(), None));
-        };
-        let Some(files) = inner
+    /// Of `paths`, changed in the project since `since`, those that are not `turn`'s doing:
+    /// another session claims them, or, when `all_compared` says every command of the turn was
+    /// compared with a pre-image, that pre-image covers them and no command was credited with
+    /// them. Paths are project-relative, or absolute elsewhere.
+    pub fn changed_by_others(
+        &self,
+        turn: u64,
+        since: SystemTime,
+        all_compared: bool,
+        paths: &[String],
+    ) -> BTreeSet<String> {
+        let own: BTreeSet<PathBuf> = self
+            .changed_files(turn)
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        let others = OtherWrites::since(&self.dir, since);
+        let inner = self.lock();
+        let covered = inner
             .shell
             .as_ref()
-            .filter(|shell| shell.turn == manifest.turn)
-            .and_then(|shell| shell.files.as_ref().ok())
-        else {
-            return Ok((Vec::new(), None));
-        };
-        let known: BTreeSet<String> = manifest
-            .entries
-            .iter()
-            .filter(|entry| entry.root.is_none())
-            .map(|entry| entry.rel.clone())
-            .chain(manifest.skipped.iter().cloned())
+            .filter(|shell| all_compared && shell.turn == turn)
+            .and_then(|shell| shell.files.as_ref().ok());
+        // Files created since the last comparison are not in the pre-image yet.
+        let listed: BTreeSet<String> = covered
+            .and_then(|_| self.source_files().ok())
+            .into_iter()
+            .flatten()
+            .map(|(rel, _)| rel)
             .collect();
-        let store = self.dir.join(STORE);
-        let mut recorded = Vec::new();
+        paths
+            .iter()
+            .filter(|path| !own.contains(Path::new(path)))
+            .filter(|path| {
+                let path = path.as_str();
+                let absolute = self.root.join(path);
+                // A file that is gone and not in the pre-image was gone before it was taken, or
+                // left it when another's deletion was found.
+                covered.is_some_and(|files| {
+                    files.contains_key(path)
+                        || listed.contains(path)
+                        || (Path::new(path).is_relative()
+                            && fs::symlink_metadata(&absolute).is_err())
+                }) || others.explain(&absolute)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Add the differences from the pre-image that no other session claims to the turn's manifest.
+    /// Returns the newly recorded paths, the other sessions' claims and the project's files as
+    /// walked, or `None` without a pre-image.
+    fn record_differences(
+        &self,
+        inner: &mut Inner,
+    ) -> Result<Option<(Vec<String>, OtherWrites, SourceFiles)>> {
+        let Some(mut manifest) = inner.current.clone() else {
+            return Ok(None);
+        };
+        let Some(shell) = inner
+            .shell
+            .as_mut()
+            .filter(|shell| shell.turn == manifest.turn)
+        else {
+            return Ok(None);
+        };
+        let Ok(files) = &shell.files else {
+            return Ok(None);
+        };
+        let since = std::mem::replace(&mut shell.compared, SystemTime::now());
+        let known = known_paths(&manifest);
+        let store = self.dir.join(SHELL_SNAPSHOT_DIR);
+        // Each difference with its earlier content, `None` when that was too large to copy.
+        let mut changed = Vec::new();
         for (rel, saved) in files {
             if known.contains(rel) {
                 continue;
@@ -207,8 +305,7 @@ impl Checkpoints {
                 continue;
             }
             let Some(blob) = saved.blob else {
-                manifest.skipped.push(rel.clone());
-                recorded.push(rel.clone());
+                changed.push((rel, None));
                 continue;
             };
             let before = fs::read(store.join(blob.to_string()))
@@ -222,6 +319,24 @@ impl Checkpoints {
             }) {
                 continue;
             }
+            changed.push((rel, Some((before, saved.stamp.mode))));
+        }
+        let sources = self.source_files()?;
+        let created: Vec<&String> = sources
+            .iter()
+            .map(|(rel, _)| rel)
+            .filter(|rel| !files.contains_key(*rel) && !known.contains(*rel))
+            .collect();
+        // Read after the comparison, so a write it saw has had the time to be claimed.
+        let others = OtherWrites::since(&self.dir, since);
+        let own = |rel: &String| !others.explain(&self.root.join(rel));
+        let mut recorded = Vec::new();
+        for (rel, before) in changed.into_iter().filter(|(rel, _)| own(rel)) {
+            recorded.push(rel.clone());
+            let Some((before, mode)) = before else {
+                manifest.skipped.push(rel.clone());
+                continue;
+            };
             let target = turn_dir(&self.dir, manifest.turn)
                 .join("files")
                 .join(manifest.entries.len().to_string());
@@ -230,18 +345,13 @@ impl Checkpoints {
                 rel: rel.clone(),
                 root: None,
                 existed: true,
-                mode: saved.stamp.mode,
+                mode,
                 writers: vec![SHELL_WRITER.to_owned()],
                 len: Some(before.len() as u64),
                 new_dirs: None,
             });
-            recorded.push(rel.clone());
         }
-        let sources = self.source_files()?;
-        for (rel, _) in &sources {
-            if files.contains_key(rel) || known.contains(rel) {
-                continue;
-            }
+        for rel in created.into_iter().filter(|rel| own(rel)) {
             manifest.entries.push(Entry {
                 rel: rel.clone(),
                 root: None,
@@ -256,8 +366,63 @@ impl Checkpoints {
         if !recorded.is_empty() {
             self.write_manifest_deferred(&manifest)?;
             inner.current = Some(manifest);
+            for rel in &recorded {
+                let path = self.root.join(rel);
+                inner.claims.wrote(&path, state_of(&path).0);
+            }
+            inner.claims.publish(&self.dir);
         }
-        Ok((recorded, Some(sources)))
+        Ok(Some((recorded, others, sources)))
+    }
+
+    /// Bring the pre-image up to the project as walked in `sources`, for every file the turn's
+    /// manifest does not hold. Those differences are not this session's.
+    fn adopt_differences(&self, inner: &mut Inner, sources: &SourceFiles) {
+        let Inner { shell, current, .. } = inner;
+        let (Some(shell), Some(manifest)) = (shell, current) else {
+            return;
+        };
+        let Ok(files) = &mut shell.files else { return };
+        let known = known_paths(manifest);
+        let store = self.dir.join(SHELL_SNAPSHOT_DIR);
+        let listed: BTreeSet<&String> = sources.iter().map(|(rel, _)| rel).collect();
+        // A file the walk no longer lists may only have become ignored.
+        files.retain(|rel, _| {
+            known.contains(rel)
+                || listed.contains(rel)
+                || fs::symlink_metadata(self.root.join(rel)).is_ok()
+        });
+        for (rel, meta) in sources {
+            if known.contains(rel)
+                || files
+                    .get(rel)
+                    .is_some_and(|saved| saved.stamp == Stamp::of(meta))
+            {
+                continue;
+            }
+            let path = self.root.join(rel);
+            // A fresh name keeps the previous copy intact should this one fail.
+            let blob = shell.next_blob;
+            shell.next_blob += 1;
+            let copied = meta.len() <= MAX_FILE_BYTES
+                && platform_fs::copy_on_write(&path, &store.join(blob.to_string())).is_ok();
+            // Stamp after the copy, so cloning cannot make the source look changed.
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                files.remove(rel);
+                continue;
+            };
+            let previous = files.insert(
+                rel.clone(),
+                Saved {
+                    stamp: Stamp::of(&meta),
+                    // Without a copy the file is still known to exist, so undo never deletes it.
+                    blob: copied.then_some(blob),
+                },
+            );
+            if let Some(old) = previous.and_then(|saved| saved.blob) {
+                let _ = fs::remove_file(store.join(old.to_string()));
+            }
+        }
     }
 
     /// Forget the pre-image; the next shell command of a turn takes a fresh one.
@@ -269,11 +434,11 @@ impl Checkpoints {
 
     /// Best effort: a leftover store is replaced by the next snapshot and never read otherwise.
     pub(super) fn remove_shell_store(&self) {
-        let _ = fs::remove_dir_all(self.dir.join(STORE));
+        let _ = fs::remove_dir_all(self.dir.join(SHELL_SNAPSHOT_DIR));
     }
 
     fn copy_sources(&self) -> Result<BTreeMap<String, Saved>> {
-        let store = self.dir.join(STORE);
+        let store = self.dir.join(SHELL_SNAPSHOT_DIR);
         match fs::remove_dir_all(&store) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -365,6 +530,17 @@ impl Checkpoints {
 
 /// Regular files by project-relative path.
 type SourceFiles = Vec<(String, fs::Metadata)>;
+
+/// Project-relative paths the turn already recorded.
+fn known_paths(manifest: &Manifest) -> BTreeSet<String> {
+    manifest
+        .entries
+        .iter()
+        .filter(|entry| entry.root.is_none())
+        .map(|entry| entry.rel.clone())
+        .chain(manifest.skipped.iter().cloned())
+        .collect()
+}
 
 fn stamps(files: SourceFiles) -> BTreeMap<String, Stamp> {
     files

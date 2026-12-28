@@ -224,13 +224,13 @@ fn printed_source_is_an_editable_read_only_while_it_matches_the_output() {
         .collect();
     std::fs::write(&path, &text).unwrap();
     let workspace = Workspace::new(root.path()).unwrap();
-    let candidate = path.to_str().unwrap();
     let printed = "let line_3 = 3;\nlet line_4 = 4;\n";
-    let show = |ws: &Workspace, range, printed: &str, budget| {
-        printed_source(ws, candidate, range, printed, budget, |_| true)
+    let lines = "sed -n 3,4p a.rs";
+    let show = |ws: &Workspace, command: &str, printed: &str, budget| {
+        printed_sources(ws, root.path(), command, printed, budget, |_| true)
     };
 
-    let view = show(&workspace, (3, Some(4)), printed, 48_000).unwrap();
+    let view = show(&workspace, lines, printed, 48_000).unwrap();
     assert!(view.starts_with("[a.rs#"), "{view}");
     assert!(
         view.contains("\n3:let line_3 = 3;\n4:let line_4 = 4;\n"),
@@ -239,28 +239,23 @@ fn printed_source_is_an_editable_read_only_while_it_matches_the_output() {
     assert!(!view.contains("\n5:"), "{view}");
 
     // More than the shell's 16 KiB window arrives whole, without its clipped middle.
-    let whole = show(&workspace, (1, None), &text, 64_000).unwrap();
+    let whole = show(&workspace, "cat a.rs", &text, 64_000).unwrap();
     assert!(whole.contains("\n1000:let line_1000 = 1000;\n"));
     assert!(whole.contains("\n2000:let line_2000 = 2000;\n"));
 
-    assert!(show(&workspace, (3, Some(4)), "something else\n", 48_000).is_none());
-    assert!(show(&workspace, (5000, None), "", 48_000).is_none());
-    assert!(
-        printed_source(&workspace, candidate, (3, Some(4)), printed, 48_000, |_| {
-            false
-        })
-        .is_none()
-    );
+    assert!(show(&workspace, lines, "something else\n", 48_000).is_none());
+    assert!(show(&workspace, "sed -n '5000,$p' a.rs", "", 48_000).is_none());
+    assert!(printed_sources(&workspace, root.path(), lines, printed, 48_000, |_| false).is_none());
     let hidden = workspace.clone().with_policy(Policy::Strict {
         deny_read: vec![path.clone()],
         extra_write: vec![],
         allow_network: false,
         serial_ports: false,
     });
-    assert!(show(&hidden, (3, Some(4)), printed, 48_000).is_none());
+    assert!(show(&hidden, lines, printed, 48_000).is_none());
 
     std::fs::write(&path, text.replace("line_3 ", "changed ")).unwrap();
-    assert!(show(&workspace, (3, Some(4)), printed, 48_000).is_none());
+    assert!(show(&workspace, lines, printed, 48_000).is_none());
 }
 
 #[test]
@@ -314,4 +309,79 @@ fn failure_source_shows_the_functions_the_failing_test_names() {
     assert!(!refused.contains("n * 3"), "{refused}");
     let unchanged = failure_source(&workspace, &output, |_| true).unwrap();
     assert!(!unchanged.contains("changed this turn"), "{unchanged}");
+}
+
+#[test]
+fn a_batch_of_printed_files_is_shown_as_reads_only_when_all_of_it_matches() {
+    use crate::tools::Workspace;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    let long = format!("let long = \"{}\";", "é".repeat(60));
+    for (name, text) in [
+        ("a.rs", format!("one\n{long}\nthree\nfour\n")),
+        ("b.rs", "five\nsix".to_owned()),
+        ("[id].rs", "seven\n".to_owned()),
+        ("empty.rs", String::new()),
+    ] {
+        std::fs::write(root.path().join("src").join(name), text).unwrap();
+    }
+    let workspace = Workspace::new(root.path()).unwrap();
+    let show = |command: &str, printed: &str, budget| {
+        printed_sources(&workspace, root.path(), command, printed, budget, |_| true)
+    };
+    let cut: String = long.chars().take(20).collect();
+
+    let command = "cd src && sed -n 1,2p a.rs | cut -c1-20; echo; echo == b; cat b.rs";
+    let printed = format!("one\n{cut}\n\n== b\nfive\nsix");
+    let view = show(command, &printed, 48_000).unwrap();
+    assert!(view.starts_with("[src/a.rs#"), "{view}");
+    assert!(view.contains(&format!("\n1:one\n2:{long}\n")), "{view}");
+    assert!(view.contains("\n\n== b\n[src/b.rs#"), "{view}");
+    assert!(view.contains("\n1:five\n2:six"), "{view}");
+    // A batch that does not fit is left to the shell result instead of losing its end.
+    assert!(show(command, &printed, 600).is_none());
+
+    for (command, printed, row) in [
+        ("tail -2 src/a.rs", "three\nfour\n", "\n4:four\n"),
+        ("cat -n src/b.rs", "     1\tfive\n     2\tsix", "\n2:six"),
+        ("cat src/b.rs src/a.rs | wc", "", ""),
+        ("cat 'src/[id].rs'", "seven\n", "\n1:seven\n"),
+        (
+            "sed -n '1p;3,4p' src/a.rs",
+            "one\nthree\nfour\n",
+            "\n3:three\n",
+        ),
+        ("sed -n '3,4p' src/a.rs | head -1", "three\n", "\n3:three\n"),
+        // `sed` prints in file order, so the second range came out first.
+        ("sed -n '3p;1p' src/a.rs", "one\nthree\n", ""),
+        ("cat src/a.rs || cat src/b.rs", "one\n", ""),
+        ("cat src/b.rs; cat src/empty.rs", "five\nsix", ""),
+        ("cat src/b.rs; cat missing.rs", "five\nsix", ""),
+        ("cat src/b.rs; ls", "five\nsixsrc\n", ""),
+        ("cat src/b.rs > out", "", ""),
+        ("echo five", "five\n", ""),
+    ] {
+        let view = show(command, printed, 48_000);
+        match (row, view) {
+            ("", None) => {}
+            (row, Some(view)) if !row.is_empty() => {
+                assert!(view.contains(row), "{command}: {view}")
+            }
+            (_, view) => panic!("{command}: {view:?}"),
+        }
+    }
+
+    // One refused file keeps the whole shell result and leaves no other file marked as read.
+    let refused = Workspace::new(root.path()).unwrap();
+    let batch = "cat src/a.rs; cat src/b.rs";
+    let printed = format!("one\n{long}\nthree\nfour\nfive\nsix");
+    let view = printed_sources(&refused, root.path(), batch, &printed, 48_000, |path| {
+        !path.ends_with("b.rs")
+    });
+    assert_eq!(view, None);
+    let selection = refused
+        .native_read_selection(&serde_json::json!({"path":"src/a.rs:1-4"}))
+        .unwrap();
+    assert!(selection.witnessed_ranges.is_empty(), "{selection:?}");
+    assert!(show(batch, &printed, 48_000).is_some());
 }

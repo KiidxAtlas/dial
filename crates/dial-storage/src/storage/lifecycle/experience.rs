@@ -528,6 +528,10 @@ pub fn render(report: &Value) -> String {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[]);
+    if entries.is_empty() {
+        return "No lessons or recipes saved for this project yet. Dial records them as it works here.\n"
+            .to_owned();
+    }
     let mut out = format!(
         "Project experience: {} records. No model loaded.\nObserved reuse counts are not causal accuracy scores.\n\n",
         entries.len()

@@ -1287,38 +1287,23 @@ fn saved_contrast_settles_in_one_cell_without_generic_reminders() {
 }
 
 fn agent_hint_count(text: &str) -> usize {
-    use crate::agent::verify::checks::{STANDALONE_WRITE_HINT, UNATTENDED_CHECK_HINT};
-    text.matches(UNATTENDED_CHECK_HINT).count() + text.matches(STANDALONE_WRITE_HINT).count()
+    text.matches(crate::agent::verify::checks::UNATTENDED_CHECK_HINT)
+        .count()
 }
 
 #[test]
-fn standalone_write_advice_preserves_one_corrective_request() {
-    for (unattended, attached, recover, requests_expected) in [
-        (true, false, false, 3),
-        (true, false, true, 4),
-        (true, true, false, 2),
-        (false, false, false, 2),
-    ] {
+fn a_saved_result_finishes_without_a_verification_round() {
+    for (unattended, attached) in [(true, false), (true, true), (false, false)] {
         let mut args = json!({"path":"price.tsv","content":"net\t6\n"});
-        let command = "test \"$(cat price.tsv)\" = \"$(printf 'net\\t6')\"";
         if attached {
-            args["acceptance"] = json!({"name":"price","command":command});
+            args["acceptance"] = json!({"name":"price",
+                "command":"test \"$(cat price.tsv)\" = \"$(printf 'net\\t6')\""});
         }
-        let mut replies = vec![
+        let server = llm::fake::serve(vec![
             response("", Some(("write", args))),
             llm::fake::json(200, &json!({"total_slots":1})),
-            response("Saved price.tsv. Final state verified.", None),
-        ];
-        if unattended && !attached {
-            if recover {
-                replies.push(response(
-                    "",
-                    Some(("bash", json!({"command":command,"check":true}))),
-                ));
-            }
-            replies.push(response("Saved price.tsv. Final state verified.", None));
-        }
-        let server = llm::fake::serve(replies);
+            response("Saved price.tsv. I compared it and it matches.", None),
+        ]);
         with_agent("[compaction]\nenabled=false", |agent| {
             agent.modes.launch.unattended = unattended;
             agent.set_approval(crate::config::types::Approval::Auto);
@@ -1327,50 +1312,18 @@ fn standalone_write_advice_preserves_one_corrective_request() {
                 .turn("Write net price 8 minus 2 to price.tsv", &mut NullUi)
                 .unwrap();
             assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
-            assert!(report.text.contains("Saved price.tsv."), "{}", report.text);
             assert_eq!(
-                report
-                    .text
-                    .contains(crate::agent::outcome::completion::NO_FINAL_CHECK),
-                unattended && !attached && !recover,
-                "{}",
-                report.text
+                report.text,
+                "Saved price.tsv. I compared it and it matches."
             );
-            if recover {
-                assert_eq!(
-                    agent.completion_evidence(report.outcome)["checks"]["current_shell_pass"],
-                    true
-                );
-            }
             assert_eq!(
                 std::fs::read_to_string(agent.workspace.root().join("price.tsv")).unwrap(),
                 "net\t6\n"
             );
         });
         let requests = completion_requests(&server);
-        assert_eq!(requests.len(), requests_expected);
-        let first = requests[0]["messages"].to_string();
-        assert!(!first.contains("Save and check the output at request line"));
-        if unattended {
-            assert!(!first.contains("mode acknowledgment"));
-            for request in &requests[1..] {
-                let messages = request["messages"].to_string();
-                assert!(!messages.contains("Check pending"));
-                assert!(!messages.contains("Current check passed"));
-            }
-        }
-        if unattended && !attached {
-            assert!(
-                requests[2]["messages"]
-                    .to_string()
-                    .contains("Verify the saved result at request line 1")
-            );
-        }
-        let messages = requests.last().unwrap()["messages"].to_string();
-        assert_eq!(
-            agent_hint_count(&messages),
-            usize::from(unattended && !attached)
-        );
+        assert_eq!(requests.len(), 2, "unattended={unattended} {attached}");
+        assert_eq!(agent_hint_count(&requests[1]["messages"].to_string()), 0);
     }
 }
 

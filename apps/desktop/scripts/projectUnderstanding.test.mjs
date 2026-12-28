@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
+import { preview } from './transcript-preview.mjs';
 
 const browserName = process.env.DIAL_UI_BROWSER ?? 'chromium';
 
@@ -30,6 +31,7 @@ test(`${browserName}: review project evidence and return to the same filtered or
   assert.match(await suggestion.locator('..').innerText(), /2 to review/);
   await suggestion.press('Enter');
   await report.getByText('1 citing record', { exact: false }).waitFor();
+  assert.equal(await report.getByText(/file is unused/).count(), 0);
   await report.getByText('src/server/limiter.rs', { exact: true }).filter({ visible: true }).waitFor();
   assert.equal(await report.getByText('Request rate limiter', { exact: true }).count(), 0);
   await report.getByText('Recorded declarations (1)').click();
@@ -60,9 +62,29 @@ test(`${browserName}: review project evidence and return to the same filtered or
   const uncited = button('Find citations for Cargo.toml');
   await uncited.press('Enter');
   await report.getByText('0 citing records', { exact: false }).waitFor();
+  await report.getByText(/does not mean the file is unused/).waitFor();
+  if (process.env.DIAL_IMPACT_SHOT) await report.screenshot({ path: process.env.DIAL_IMPACT_SHOT });
   assert.equal(await report.getByText('Recorded declarations').count(), 0);
   assert.equal(await report.getByText('No citations in this group.').count(), 2);
   await back.press('Enter');
   assert.ok(await uncited.evaluate(el => el === document.activeElement));
   assert.ok(await report.evaluate(el => el.scrollWidth <= el.clientWidth));
+});
+
+test(`${browserName}: the Project index command opens the loaded index, also while Memory is already open`, async t => {
+  const page = await preview(t, { viewport: { width: 400, height: 720 } });
+  const open = () => page.evaluate(async () => {
+    const { commands } = await import('/src/commands.ts');
+    commands(window.__preview.snap).find(c => c.id === 'project-index').run();
+  });
+  await open();
+  const settings = page.locator('section.settings');
+  await settings.getByText('Source map: 8 of 1,240 files', { exact: false }).waitFor();
+  await settings.getByText('Symbol index: 18,342 declarations in 1,105 code files.', { exact: false }).waitFor();
+  assert.ok(await settings.locator('.body').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  if (process.env.DIAL_SHOT) await page.screenshot({ path: process.env.DIAL_SHOT });
+  await settings.getByText('Facts', { exact: true }).click();
+  await settings.getByText('Source map:', { exact: false }).waitFor({ state: 'hidden' });
+  await open();
+  await settings.getByText('Source map:', { exact: false }).waitFor();
 });

@@ -17,6 +17,7 @@ mod fresh;
 mod goal;
 mod handoff;
 mod loop_cmd;
+pub(in crate::app) use loop_cmd::control as loop_control;
 mod plan_review;
 mod rule;
 pub(crate) use cleanse::{cleanse as cleanse_run, parse_args as cleanse_args};

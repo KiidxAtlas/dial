@@ -20,11 +20,14 @@ pub const MARK: &str = "dial_tool_offer";
 /// Engine-private grouped action metadata. Never part of the provider or callback contract.
 pub const PUBLIC_ROUTES: &str = "dial_public_routes";
 pub const PUBLIC_LEGACY: &str = "dial_public_legacy";
+/// Complete parameters of a tool whose offered parameters were shortened. Calls are validated
+/// against these, so an argument the model was not shown still works.
+pub const FULL_PARAMETERS: &str = "dial_full_parameters";
 
 /// Remove tool-offer bookkeeping from a serialized function wrapper.
 pub fn strip_bookkeeping(tool: &mut Value) {
     if let Some(tool) = tool.as_object_mut() {
-        for key in [MARK, PUBLIC_ROUTES, PUBLIC_LEGACY] {
+        for key in [MARK, PUBLIC_ROUTES, PUBLIC_LEGACY, FULL_PARAMETERS] {
             tool.remove(key);
         }
     }
@@ -33,20 +36,67 @@ pub fn strip_bookkeeping(tool: &mut Value) {
 /// that defers tools ([`Exposure::Deferred`]) reads it; every other wire sends the result text.
 pub const REFERENCES: &str = "dial_tool_references";
 
-/// State `type: object` on each root union branch of an object schema. The root already requires
-/// it, so the accepted arguments are the same, but xAI refuses the whole request when a branch
-/// leaves it out, on its own API and behind gateways.
-pub(in crate::llm) fn type_root_branches(parameters: &mut Value) {
+/// Rewrite one tool's `parameters` into the JSON Schema subset hosted providers accept. Only the
+/// request copy changes: dispatch still validates calls against the authored schema.
+pub(in crate::llm) fn project_remote_parameters(model: &str, parameters: &mut Value) {
+    // Grok can reject a root union even with explicit object branches, and forbids a retry.
+    // Use the existing schema fallback up front, including for gateway-qualified model IDs.
+    if (parameters["oneOf"].is_array() || parameters["anyOf"].is_array())
+        && model
+            .rsplit('/')
+            .next()
+            .is_some_and(|id| id.starts_with("grok-"))
+    {
+        *parameters = crate::llm::schema_fit::basic(parameters);
+        return;
+    }
+    type_root_branches(parameters);
+    drop_forbidden_properties(parameters);
+}
+
+/// Remove `"name": false` entries from `properties` at every depth. They forbid a field, but xAI
+/// refuses the whole request when a property schema is a boolean. Removal only relaxes the
+/// schema that holds the entry, so `not` and `if`, where relaxing would forbid more, are left
+/// alone.
+fn drop_forbidden_properties(schema: &mut Value) {
+    let Some(schema) = schema.as_object_mut() else {
+        return;
+    };
+    for (keyword, value) in schema {
+        match (keyword.as_str(), value) {
+            ("properties", Value::Object(properties)) => {
+                properties.retain(|_, property| *property != Value::Bool(false));
+                properties.values_mut().for_each(drop_forbidden_properties);
+            }
+            ("patternProperties" | "$defs" | "definitions", Value::Object(schemas)) => {
+                schemas.values_mut().for_each(drop_forbidden_properties);
+            }
+            ("anyOf" | "oneOf" | "allOf" | "prefixItems" | "items", Value::Array(schemas)) => {
+                schemas.iter_mut().for_each(drop_forbidden_properties);
+            }
+            ("items" | "additionalProperties" | "then" | "else", schema) => {
+                drop_forbidden_properties(schema);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// State `type: object` on each root union branch of an object schema, including unions nested in
+/// those branches. The root already requires it, so the accepted arguments are the same, but xAI
+/// refuses the whole request when a branch leaves it out, on its own API and behind gateways.
+fn type_root_branches(parameters: &mut Value) {
     if parameters["type"] != "object" {
         return;
     }
     for key in ["anyOf", "oneOf"] {
         let branches = parameters.get_mut(key).and_then(Value::as_array_mut);
         for branch in branches.into_iter().flatten() {
-            if let Some(branch) = branch.as_object_mut()
-                && !branch.contains_key("$ref")
+            if let Some(object) = branch.as_object_mut()
+                && !object.contains_key("$ref")
             {
-                branch.entry("type").or_insert_with(|| json!("object"));
+                object.entry("type").or_insert_with(|| json!("object"));
+                type_root_branches(branch);
             }
         }
     }

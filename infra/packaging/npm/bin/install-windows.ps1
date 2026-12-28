@@ -35,14 +35,22 @@ $cliVersion = if ($env:DIAL_VERSION -and ($env:DIAL_VERSION -ne 'latest')) {
 if (-not $desktopOnly) {
   $cliScript = Join-Path $PSScriptRoot 'install-cli.ps1'
   Write-Host '==> Installing dial CLI...'
-  if ($cliVersion) {
-    & $cliScript -Version $cliVersion
-  } else {
-    & $cliScript
+  # Desktop is handled below, so the CLI script leaves its own hint out.
+  $previousHint = $env:DIAL_DESKTOP_HINT
+  $env:DIAL_DESKTOP_HINT = '0'
+  try {
+    if ($cliVersion) {
+      & $cliScript -Version $cliVersion
+    } else {
+      & $cliScript
+    }
+  } finally {
+    $env:DIAL_DESKTOP_HINT = $previousHint
   }
 }
 
 if ($cliOnly) {
+  Write-Host 'Skipped Dial Desktop: only the CLI was requested. To add it, set $env:DIAL_DESKTOP_ONLY = ''1'' and run the installer again.'
   return
 }
 
@@ -98,7 +106,7 @@ if (-not $entry) {
   if ($desktopOnly -or $env:DIAL_INSTALL_DESKTOP -eq '1') {
     throw "No Windows desktop installer is published for $archLabel in this release. Dial Desktop was not installed."
   }
-  Write-Host "    No Windows desktop installer published for $archLabel in this release; skipped desktop app."
+  Write-Host "Skipped Dial Desktop: this release has no Windows app for $archLabel."
   return
 }
 
@@ -143,6 +151,10 @@ try {
     throw "Dial Desktop installer exited with code $($proc.ExitCode)."
   }
   Write-Host '    Installed Dial Desktop (open Dial from the Start menu).'
+  if ($desktopOnly) {
+    Write-Host 'Skipped the dial CLI: only Desktop was requested. To add it, set $env:DIAL_DESKTOP_ONLY = ''0'' and $env:DIAL_CLI_ONLY = ''1'', then run the installer again.'
+  }
+  Write-Host 'Next: choose a local model or a hosted provider when Dial first opens.'
 } finally {
   Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }

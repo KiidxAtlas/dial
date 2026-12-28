@@ -41,6 +41,8 @@ pub(in crate::llm) struct Exchange<'a, 'b> {
     pub req: &'a Chat,
     pub limits: super::Limits,
     pub profile: Option<&'a ModelProfile>,
+    /// Reasoning markers of the local model's own chat template (`template_framing`).
+    pub framing: Option<&'a crate::llm::markup::ReasoningFraming>,
     pub on_text: OnText<'a, 'b>,
     pub on_event: &'a mut dyn FnMut(&StreamEvent) -> bool,
 }
@@ -60,6 +62,7 @@ impl<'a, 'b> Exchange<'a, 'b> {
                 interrupt: Arc::new(AtomicBool::new(false)),
             },
             profile: None,
+            framing: None,
             on_text,
             on_event,
         }
@@ -74,6 +77,7 @@ impl<'a, 'b> Exchange<'a, 'b> {
             req,
             limits: self.limits,
             profile: self.profile,
+            framing: self.framing,
             on_text: self.on_text,
             on_event: self.on_event,
         }
@@ -88,6 +92,7 @@ impl<'a, 'b> Exchange<'a, 'b> {
                 interrupt: self.limits.interrupt.clone(),
             },
             profile: self.profile,
+            framing: self.framing,
             on_text: self.on_text,
             on_event: self.on_event,
         }

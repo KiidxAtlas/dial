@@ -352,17 +352,9 @@ const KEYWORDS: &[&str] = &[
     "if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time",
 ];
 
-/// One simple command: applies `cd`, follows wrappers and `sh -c`, judges `git`.
-fn command(
-    words: &[Word],
-    dir: &mut Dir,
-    piped: bool,
-    roots: &[&Path],
-    depth: usize,
-) -> Option<Danger> {
-    let mut words = words;
-    loop {
-        let first = words.first()?;
+/// `words` without leading keywords, assignments and wrappers such as `env`, `sudo` or `timeout`.
+fn strip_wrappers(mut words: &[Word]) -> &[Word] {
+    while let Some(first) = words.first() {
         let name = first.text.as_str();
         if KEYWORDS.contains(&name)
             || matches!(name, "command" | "exec" | "nohup" | "builtin")
@@ -389,6 +381,60 @@ fn command(
             break;
         }
     }
+    words
+}
+
+/// The script of `sh -c SCRIPT`, given the words of that invocation.
+fn inline_script(words: &[Word]) -> Option<&Word> {
+    words.iter().enumerate().skip(1).find_map(|(index, word)| {
+        let flags = word.text.strip_prefix('-')?;
+        (!flags.starts_with('-') && flags.contains('c'))
+            .then(|| words.get(index + 1))
+            .flatten()
+    })
+}
+
+/// Every simple command in `script` as its words, without wrappers and including those inside
+/// `sh -c`. Programs named by an expansion are left out; a malformed script yields nothing.
+pub(super) fn invocations(script: &str) -> Vec<Vec<String>> {
+    fn collect(script: &str, depth: usize, found: &mut Vec<Vec<String>>) {
+        let mut words = Vec::new();
+        for token in lex(script).into_iter().flatten().chain([Token::Sep(false)]) {
+            if let Token::Word(word) = token {
+                words.push(word);
+                continue;
+            }
+            let simple = std::mem::take(&mut words);
+            let simple = strip_wrappers(&simple);
+            let Some(first) = simple.first().filter(|word| !word.dynamic) else {
+                continue;
+            };
+            let program = first.text.rsplit('/').next().unwrap_or(&first.text);
+            if matches!(program, "sh" | "bash" | "zsh" | "dash" | "ksh")
+                && let Some(script) = inline_script(simple)
+            {
+                if !script.dynamic && depth < MAX_SCRIPT_DEPTH {
+                    collect(&script.text, depth + 1, found);
+                }
+                continue;
+            }
+            found.push(simple.iter().map(|word| word.text.clone()).collect());
+        }
+    }
+    let mut found = Vec::new();
+    collect(script, 0, &mut found);
+    found
+}
+
+/// One simple command: applies `cd`, follows wrappers and `sh -c`, judges `git`.
+fn command(
+    words: &[Word],
+    dir: &mut Dir,
+    piped: bool,
+    roots: &[&Path],
+    depth: usize,
+) -> Option<Danger> {
+    let words = strip_wrappers(words);
     let first = words.first()?;
     if first.dynamic {
         return None;
@@ -414,12 +460,7 @@ fn command(
             None
         }
         "sh" | "bash" | "zsh" | "dash" | "ksh" if depth < MAX_SCRIPT_DEPTH => {
-            let script = words.iter().enumerate().skip(1).find_map(|(index, word)| {
-                let flags = word.text.strip_prefix('-')?;
-                (!flags.starts_with('-') && flags.contains('c'))
-                    .then(|| words.get(index + 1))
-                    .flatten()
-            })?;
+            let script = inline_script(words)?;
             if script.dynamic {
                 return None;
             }

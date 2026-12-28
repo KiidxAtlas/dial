@@ -45,6 +45,8 @@ pub struct Inputs<'a> {
     /// One tool call per response (small local tier without passing batch evidence).
     /// Implies lean sections; request-scoped reliability restrictions still take precedence.
     pub one_call: bool,
+    /// Short policy and loadable-tool summary (`assistance.local.simple`). Safety and trust rules stay.
+    pub simple: bool,
     /// Append a compact worked loop in `edit_mode` (selected by local one-call mode).
     pub worked_example: bool,
     /// Unloaded eligible tools run on their first call (`Agent::advertise_direct_calls`), so
@@ -201,7 +203,7 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
     .map(|(_, rule)| rule)
     .collect();
     if has("eval") && !eval_deferred {
-        optional.push("Eval checks: only `dial.check` counts.");
+        optional.push("In Eval, `dial.check` records a check.");
     }
     if EVIDENCE_DATA_TOOLS.iter().any(|tool| has(tool)) {
         optional.push(EVIDENCE_DATA_RULE);
@@ -248,7 +250,7 @@ fn full_guidance(presentation: Presentation, has: &dyn Fn(&str) -> bool) -> Stri
         rules.push_str("\n- For greetings and questions about this chat, reply in plain text without tools. Before saying which tools you have, check the supplied schemas and loadable names; never guess.");
     }
     rules.push_str(if compact {
-        "\n- Ordinary edits need no plan. Update callers and docs.\n- Test settled changes, not after each edit: narrowest useful check first, then broader."
+        "\n- Ordinary edits need no plan. Update callers and docs.\n- Test settled changes, not after each edit: related tests only; broader for risks or gates."
     } else {
         CHANGE_RULES
     });
@@ -309,6 +311,60 @@ fn scoped_guidance_for(
         if prefer_subagents {
             out.push_str(TESTER_DELEGATION_RULES);
         }
+    }
+    out
+}
+
+fn simple_guidance(unattended: bool, one_call: bool) -> String {
+    let header = if unattended {
+        HEADER_UNATTENDED
+    } else {
+        HEADER
+    };
+    let calls = if one_call { LEAN_ONE_CALL } else { "" };
+    format!("{header}{SIMPLE_POLICY}{calls}")
+}
+
+/// Loadable tools for the short local prompt: what exists by purpose, not every name.
+fn simple_loadable(i: &Inputs<'_>) -> String {
+    const PURPOSES: &[(&str, &str)] = &[
+        ("web_search", "web search"),
+        ("browser", "browser"),
+        ("jobs", "background jobs"),
+        ("ask", "asking the user"),
+        ("verify", "project checks"),
+        ("plan", "plans"),
+        ("memory", "saved memory"),
+        ("agent", "subagents"),
+        ("skill", "skills"),
+    ];
+    let listed = |public: &str| {
+        i.discoverable.iter().any(|(name, _)| {
+            name.strip_prefix(public)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        })
+    };
+    let purposes: Vec<String> = PURPOSES
+        .iter()
+        .filter(|(public, _)| listed(public))
+        .map(|(public, purpose)| format!("{purpose} (`{public}`)"))
+        .collect();
+    let examples = if purposes.is_empty() {
+        String::new()
+    } else {
+        format!(", including {}", purposes.join(", "))
+    };
+    let mut out = format!(
+        "- More tools are available{examples}. Find them with `tools` action=discover and a query, then add them with action=load and the exact names. Loading grants no permission.\n"
+    );
+    let mut servers = std::collections::BTreeMap::<&str, (usize, &str)>::new();
+    for (name, description) in i.discoverable {
+        if let Some((server, _)) = name.strip_prefix("mcp__").and_then(|n| n.split_once("__")) {
+            servers.entry(server).or_insert((0, description.as_str())).0 += 1;
+        }
+    }
+    if !servers.is_empty() {
+        out.push_str(&lean_mcp_catalog_summary(&servers));
     }
     out
 }
@@ -391,13 +447,17 @@ fn policy_prompt(
                     lean: i.lean,
                     one_call: i.one_call,
                 };
-                let mut guidance = scoped_guidance_for(
-                    &offer,
-                    i.discoverable,
-                    i.concise_guidance,
-                    i.prefer_subagents,
-                    i.unattended,
-                );
+                let mut guidance = if i.simple {
+                    simple_guidance(i.unattended, i.one_call)
+                } else {
+                    scoped_guidance_for(
+                        &offer,
+                        i.discoverable,
+                        i.concise_guidance,
+                        i.prefer_subagents,
+                        i.unattended,
+                    )
+                };
                 if i.worked_example
                     && let Some(example) = worked_example(&offer, i.edit_mode)
                 {
@@ -484,8 +544,10 @@ fn environment_prompt(
     if i.unattended {
         out.push_str(UNATTENDED_DELIVERY);
     }
-    out.push_str("- Tools: supplied schemas define the callable set.\n");
-    out.push_str("- When a tool groups operations, call the group name with its `action` argument, not the dotted label.\n");
+    if !i.simple {
+        out.push_str("- Tools: supplied schemas define the callable set.\n");
+        out.push_str("- When a tool groups operations, call the group name with its `action` argument, not the dotted label.\n");
+    }
     out.push_str(&i.runtimes);
     if !i.lean {
         out.push_str(crate::agent::window::file_handles::GUIDANCE);
@@ -511,7 +573,7 @@ fn environment_prompt(
         out.push_str(&format!("- Use Dial Desktop's Browser panel by default for web pages and local previews: {route}. Keep follow-up actions in that panel. Use standalone Chromium only if the user requests it or the task needs a capability the panel lacks. Never switch tools to bypass a refusal.\n"));
     }
     // One statement of discovery, naming only the discovery tools actually offered.
-    if offered("tool_search") {
+    if offered("tool_search") && !i.simple {
         out.push_str("- Specialist/MCP tools: use `tools` action=discover before substituting or calling unavailable (follow next_query on miss).\n");
     }
     let computer_route = if offered("computer") {
@@ -528,7 +590,9 @@ fn environment_prompt(
     if let Some(route) = computer_route {
         out.push_str(&format!("- Before reporting a GUI task blocked because a direct integration is missing or insufficient, {route} to inspect the intended window and continue if the authorized action is available there. Verify the result before retrying any action that may already have taken effect. Never switch routes to bypass a denial, sandbox, or user constraint; if still blocked, name the missing prerequisite.\n"));
     }
-    if !i.discoverable.is_empty() {
+    if i.simple && !i.discoverable.is_empty() {
+        out.push_str(&simple_loadable(i));
+    } else if !i.discoverable.is_empty() {
         if offered("tool_search") {
             out.push_str(if i.direct_calls {
                 DIRECT_LOADABLE

@@ -853,10 +853,22 @@ impl Store {
     }
 }
 
-pub fn describe(entry: &Entry, last_run: Option<u64>) -> String {
+/// Seconds in the largest unit that states them exactly, as [`parse_duration`] reads them.
+fn duration_text(secs: u64) -> String {
+    [(86_400, 'd'), (3_600, 'h'), (60, 'm')]
+        .into_iter()
+        .find(|(unit, _)| secs >= *unit && secs.is_multiple_of(*unit))
+        .map_or_else(
+            || format!("{secs}s"),
+            |(unit, name)| format!("{}{name}", secs / unit),
+        )
+}
+
+/// When `entry` runs, in words.
+pub fn trigger_text(entry: &Entry) -> String {
     let mut triggers = Vec::new();
     if let Some(every) = entry.every_secs {
-        triggers.push(format!("every {every}s"));
+        triggers.push(format!("every {}", duration_text(every)));
     }
     if !entry.watch.is_empty() {
         triggers.push(format!("on change of {}", entry.watch.join(", ")));
@@ -864,6 +876,10 @@ pub fn describe(entry: &Entry, last_run: Option<u64>) -> String {
     if !entry.at.is_empty() {
         triggers.push(clock::describe(&entry.at, &entry.days));
     }
+    triggers.join(" and ")
+}
+
+pub fn describe(entry: &Entry, last_run: Option<u64>) -> String {
     let access = entry.access_description();
     let last = last_run.map_or("never run".to_owned(), |t| {
         format!("last run {}s ago", now().saturating_sub(t))
@@ -872,7 +888,7 @@ pub fn describe(entry: &Entry, last_run: Option<u64>) -> String {
     format!(
         "{}  {}  [{paused}{access}; {last}]\n    {}",
         entry.id,
-        triggers.join(" and "),
+        trigger_text(entry),
         entry.prompt.lines().next().unwrap_or("")
     )
 }

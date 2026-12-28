@@ -193,10 +193,10 @@ fn teaching_a_local_model_opens_its_learning_store_for_coding() {
 
 #[test]
 fn consistent_ux_work_aliases_have_one_navigation_contract() {
-    for alias in ["workers", "agents", "jobs", "hub"] {
+    for alias in ["workers", "agents", "hub"] {
         assert!(matches!(work_panel(alias, ""), Some(Which::Subagents)));
     }
-    for alias in ["processes", "bg"] {
+    for alias in ["processes", "jobs", "bg"] {
         assert!(matches!(work_panel(alias, ""), Some(Which::Jobs)));
     }
     assert!(

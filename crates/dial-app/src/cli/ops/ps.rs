@@ -1,126 +1,187 @@
-//! `dial ps`: list and control the compute processes Dial manages (model servers, services,
-//! tool kernels). Backed by `learn::processes`. Every action re-reads the inventory and binds
-//! to the selected process's identity before signalling or reading its output.
+//! `dial ps`: the processes Dial runs (model servers, services) and the tools its sessions
+//! started. Backed by `learn::processes`. Every action re-reads the inventory and binds to the
+//! selected process's identity before signalling or reading its output.
 
+use std::io::{IsTerminal as _, Write as _};
 use std::path::Path;
+use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
-use clap::ValueEnum;
+use anyhow::{Context, Result, ensure};
+use clap::Subcommand;
 use serde_json::Value;
 
+use crate::cli::out::{self, Column, Fit, Role, Style};
 use crate::learn::processes;
 use crate::units::human_bytes;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum PsAction {
-    List,
-    Info,
-    Logs,
-    Stop,
-    Kill,
-    Restart,
-}
+const REFRESH: Duration = Duration::from_secs(2);
+const FOLLOW_POLL: Duration = Duration::from_millis(500);
 
-/// Arguments for `dial ps [action] [pid]`.
 #[derive(Debug, Clone, clap::Args)]
 pub struct PsArgs {
-    /// list (default), info, stop, kill, restart, or logs
+    #[command(subcommand)]
     pub action: Option<PsAction>,
-    /// Process id (required for every action except list)
-    pub target: Option<String>,
-    /// Emit machine-readable JSON
-    #[arg(short = 'j', long)]
+    /// Print JSON.
+    #[arg(short = 'j', long, global = true)]
     pub json: bool,
+    /// Refresh the list every two seconds until Ctrl+C.
+    #[arg(long, conflicts_with = "json")]
+    pub watch: bool,
 }
 
-/// Runs a `ps` action against the compute-process inventory under `user_dir`. Returns the exit code.
-pub fn run(user_dir: &Path, args: PsArgs) -> Result<i32> {
-    match args.action.unwrap_or(PsAction::List) {
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum PsAction {
+    /// List processes (default).
+    #[command(alias = "ls")]
+    List,
+    /// Show one process in detail.
+    #[command(alias = "info")]
+    Show {
+        /// Process id, as shown by `dial ps`.
+        #[arg(value_parser = parse_pid)]
+        pid: i32,
+    },
+    /// Print a process's recent output.
+    Logs {
+        /// Process id, as shown by `dial ps`.
+        #[arg(value_parser = parse_pid)]
+        pid: i32,
+        /// Keep printing new output until the process exits.
+        #[arg(short, long)]
+        follow: bool,
+    },
+    /// Ask a process to exit. Models reload on their next use.
+    Stop {
+        /// Process id, as shown by `dial ps`.
+        #[arg(value_parser = parse_pid)]
+        pid: i32,
+    },
+    /// End a process that ignores `stop`.
+    Kill {
+        /// Process id, as shown by `dial ps`.
+        #[arg(value_parser = parse_pid)]
+        pid: i32,
+    },
+    /// Stop a process and start it again with the same command.
+    Restart {
+        /// Process id, as shown by `dial ps`.
+        #[arg(value_parser = parse_pid)]
+        pid: i32,
+    },
+}
+
+/// Runs a `ps` action against the process inventory under `user_dir`. Returns the exit code.
+pub fn run(user_dir: &Path, args: &PsArgs) -> Result<i32> {
+    let action = args.action.as_ref().unwrap_or(&PsAction::List);
+    ensure!(
+        !args.watch || *action == PsAction::List,
+        "--watch works with the list only; use `dial ps logs <pid> --follow` for output"
+    );
+    match action {
+        PsAction::List if args.watch => watch(user_dir)?,
         PsAction::List => {
-            if args.target.is_some() {
-                bail!("ps list takes no process id");
-            }
             let rows = processes::snapshot(user_dir)?;
             if args.json {
-                println!("{}", serde_json::to_string_pretty(&rows)?);
+                out::json(&rows)?;
             } else if rows.is_empty() {
-                println!("No compute processes.");
+                println!("Dial is not running any processes.");
             } else {
-                print!("{}", format_table(&rows));
+                print!("{}", format_table(&Style::stdout(), &rows));
+                out::hint("\nOutput: `dial ps logs <pid>` · end one: `dial ps stop <pid>`");
             }
-            Ok(0)
         }
-        PsAction::Info => {
-            let pid = parse_pid(args.target.as_deref(), "info")?;
+        PsAction::Show { pid } => {
             let rows = processes::snapshot(user_dir)?;
-            let row = find_row(&rows, pid)?;
+            let row = find_row(&rows, *pid)?;
             if args.json {
-                println!("{}", serde_json::to_string_pretty(row)?);
+                out::json(row)?;
             } else {
                 print!("{}", format_detail(row));
             }
-            Ok(0)
         }
-        PsAction::Stop => {
-            let pid = parse_pid(args.target.as_deref(), "stop")?;
-            // Identity is re-read from a fresh snapshot so `stop` only signals the process we just listed.
-            let rows = processes::snapshot(user_dir)?;
-            let row = find_row(&rows, pid)?;
-            let identity = row["identity"]
-                .as_str()
-                .context("compute process row has no identity")?;
-            println!("{}", processes::stop(user_dir, pid, identity)?);
-            Ok(0)
+        PsAction::Logs { pid, follow } => {
+            let identity = identity(user_dir, *pid)?;
+            let mut shown = processes::logs(user_dir, *pid, &identity)?;
+            print!("{shown}");
+            if *follow {
+                loop {
+                    std::io::stdout().flush()?;
+                    std::thread::sleep(FOLLOW_POLL);
+                    // The identity check fails once the process exits, which ends the stream.
+                    let Ok(latest) = processes::logs(user_dir, *pid, &identity) else {
+                        out::hint(&format!("process {pid} exited"));
+                        break;
+                    };
+                    print!("{}", appended(&shown, &latest));
+                    shown = latest;
+                }
+            }
         }
-        PsAction::Kill => {
-            let pid = parse_pid(args.target.as_deref(), "kill")?;
-            let rows = processes::snapshot(user_dir)?;
-            let row = find_row(&rows, pid)?;
-            let identity = row["identity"]
-                .as_str()
-                .context("compute process row has no identity")?;
-            println!("{}", processes::kill(user_dir, pid, identity)?);
-            Ok(0)
-        }
-        PsAction::Restart => {
-            let pid = parse_pid(args.target.as_deref(), "restart")?;
-            let rows = processes::snapshot(user_dir)?;
-            let row = find_row(&rows, pid)?;
-            let identity = row["identity"]
-                .as_str()
-                .context("compute process row has no identity")?;
-            println!("{}", processes::restart(user_dir, pid, identity)?);
-            Ok(0)
-        }
-        PsAction::Logs => {
-            let pid = parse_pid(args.target.as_deref(), "logs")?;
-            let rows = processes::snapshot(user_dir)?;
-            let row = find_row(&rows, pid)?;
-            let identity = row["identity"]
-                .as_str()
-                .context("compute process row has no identity")?;
-            print!("{}", processes::logs(user_dir, pid, identity)?);
-            Ok(0)
-        }
+        PsAction::Stop { pid } => control(user_dir, *pid, processes::stop)?,
+        PsAction::Kill { pid } => control(user_dir, *pid, processes::kill)?,
+        PsAction::Restart { pid } => control(user_dir, *pid, processes::restart)?,
+    }
+    Ok(0)
+}
+
+fn control(
+    user_dir: &Path,
+    pid: i32,
+    act: impl Fn(&Path, i32, &str) -> Result<String>,
+) -> Result<()> {
+    println!("{}", act(user_dir, pid, &identity(user_dir, pid)?)?);
+    Ok(())
+}
+
+/// Read from a fresh snapshot, so an action only reaches a process that is listed now.
+fn identity(user_dir: &Path, pid: i32) -> Result<String> {
+    let rows = processes::snapshot(user_dir)?;
+    find_row(&rows, pid)?["identity"]
+        .as_str()
+        .map(str::to_owned)
+        .context("this process has no identity to act on")
+}
+
+fn watch(user_dir: &Path) -> Result<()> {
+    ensure!(
+        std::io::stdout().is_terminal(),
+        "--watch needs a terminal; run `dial ps --json` from scripts"
+    );
+    loop {
+        let rows = processes::snapshot(user_dir)?;
+        print!("\x1b[2J\x1b[H{}", format_table(&Style::stdout(), &rows));
+        println!(
+            "\n{} · Ctrl+C to stop",
+            crate::ui::text::count_with(rows.len(), "process", "processes")
+        );
+        std::io::stdout().flush()?;
+        std::thread::sleep(REFRESH);
     }
 }
 
-/// Parses a pid argument. Pids 0 and 1 are never valid targets.
-fn parse_pid(target: Option<&str>, action: &str) -> Result<i32> {
-    let raw = target.with_context(|| format!("ps {action} requires a process id"))?;
-    let Ok(pid) = raw.parse::<i32>() else {
-        bail!("process id must be a number, got {raw:?}; `dial ps` lists running processes");
-    };
-    if pid <= 1 {
-        bail!("process id must be greater than 1, got {pid}");
+/// What `latest` adds to `shown`. Both are bounded tails of one growing log, so `latest` may have
+/// lost its start.
+fn appended<'a>(shown: &str, latest: &'a str) -> &'a str {
+    let overlap = shown
+        .char_indices()
+        .map(|(start, _)| &shown[start..])
+        .find(|tail| latest.starts_with(tail))
+        .map_or(0, str::len);
+    &latest[overlap..]
+}
+
+/// Pids 0 and 1 are never valid targets.
+fn parse_pid(raw: &str) -> Result<i32, String> {
+    match raw.parse::<i32>() {
+        Ok(pid) if pid > 1 => Ok(pid),
+        _ => Err("expected a process id from `dial ps`".to_owned()),
     }
-    Ok(pid)
 }
 
 fn find_row(rows: &[Value], pid: i32) -> Result<&Value> {
     rows.iter()
         .find(|row| row["pid"].as_i64() == Some(i64::from(pid)))
-        .with_context(|| format!("no compute process with pid {pid}"))
+        .with_context(|| format!("Dial runs no process with id {pid}; `dial ps` lists them"))
 }
 
 fn text(value: &Value) -> &str {
@@ -149,16 +210,33 @@ fn label(row: &Value) -> String {
     }
 }
 
-/// Aligned plain-text table with one row per process. The last column is left unpadded.
-fn format_table(rows: &[Value]) -> String {
-    let header = ["PID", "KIND", "PHASE", "MEMORY", "CPU", "LABEL"];
-    let body: Vec<[String; 6]> = rows
+/// Models and services belong to Dial itself; everything else was started inside a session.
+fn owner(row: &Value) -> &'static str {
+    match text(&row["kind"]) {
+        "models" | "services" => "Dial",
+        _ => "a session",
+    }
+}
+
+/// One row per process.
+fn format_table(style: &Style, rows: &[Value]) -> String {
+    const COLUMNS: [Column; 7] = [
+        Column::new("PID").role(Role::Accent).right(),
+        Column::new("OWNER"),
+        Column::new("KIND").drop_at(1),
+        Column::new("PHASE"),
+        Column::new("MEMORY").right().drop_at(2),
+        Column::new("CPU").right().drop_at(3),
+        Column::new("LABEL").fit(Fit::Middle(12)),
+    ];
+    let body: Vec<[String; 7]> = rows
         .iter()
         .map(|row| {
             [
                 row["pid"]
                     .as_i64()
                     .map_or_else(|| "-".to_owned(), |pid| pid.to_string()),
+                owner(row).to_owned(),
                 or_dash(text(&row["kind"])),
                 or_dash(text(&row["phase"])),
                 format_bytes(row["memory_bytes"].as_u64()),
@@ -169,8 +247,7 @@ fn format_table(rows: &[Value]) -> String {
             ]
         })
         .collect();
-
-    super::table::render(header, &body)
+    out::table(style, &COLUMNS, &body)
 }
 
 /// Key/value detail block for `ps info`.

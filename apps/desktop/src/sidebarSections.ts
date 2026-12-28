@@ -1,7 +1,7 @@
 import { reactive, watch } from "vue";
 import { devicePreference } from "./devicePreference";
 
-const preference = devicePreference("dial.sidebar-sections", (raw) => {
+function parsePreference(raw: string | null) {
   try {
     const saved = JSON.parse(raw ?? "null");
     return {
@@ -13,7 +13,9 @@ const preference = devicePreference("dial.sidebar-sections", (raw) => {
   } catch {
     return { companion: true, types: true, identities: true, routines: true };
   }
-});
+}
+export const SIDEBAR_DEFAULTS = parsePreference(null);
+const preference = devicePreference("dial.sidebar-sections", parsePreference);
 
 export const sidebarSections = reactive(preference.read());
 export type SidebarSection = keyof typeof sidebarSections;

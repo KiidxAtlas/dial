@@ -159,8 +159,9 @@ When principles pull in different directions, decide in this order:
 6. Breadth of features.
 
 For example, parallel background checks are opt-in (`experimental.background_check_slots`)
-because faster verification (5) must not risk interleaved workspace state (1). Busy-time messages
-open a chooser by default because user control (3) outranks saving a keypress (5).
+because faster verification (5) must not risk interleaved workspace state (1). Enter during
+a turn steers at the next safe point, as in Desktop, but stopping a turn to send queued work always
+asks, because user control (3) outranks saving a keypress (5).
 
 ## Checklist for a new feature
 

@@ -833,6 +833,12 @@ impl Tool for Facade {
             .ok_or("no native PTY owner")?
             .job_pty_input(name, instance, bytes)
     }
+    fn job_pipe_input(&self, name: &str, instance: u64, bytes: &[u8]) -> Result<usize, String> {
+        self.native
+            .as_ref()
+            .ok_or("no native job owner")?
+            .job_pipe_input(name, instance, bytes)
+    }
     /// Every owner's jobs (background processes and watches) in one panel.
     fn jobs_view(&self, attached: Option<&str>) -> Option<JobsView> {
         let mut merged: Option<JobsView> = None;
@@ -982,7 +988,7 @@ pub const GROUPS: &[Group] = &[
     Group {
         successor: "memory",
         intro: None,
-        selector_note: "codebase: saved project understanding and guardrails (architecture, impact, navigate, refresh, remember, forget, invalidate, recall, remember_invariant, forget_invariant, remember_dead_end, forget_dead_end, list_guardrails); omit for facts",
+        selector_note: "codebase: saved project understanding and guardrails (architecture, impact, unused (possibly dead code), navigate, refresh, remember, forget, invalidate, recall, remember_invariant, forget_invariant, remember_dead_end, forget_dead_end, list_guardrails); omit for facts",
         native_required: true,
         members: &[("codebase_memory", Spec::Select("store", "codebase"))],
     },

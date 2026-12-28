@@ -43,6 +43,7 @@ impl Agent<'_> {
                 base_profile: backend.model_profile(),
                 recovering_output: turn.recovering_output || turn.reasoning_budget.is_some(),
                 hermetic: self.hermetic,
+                model_sampling: self.follows_model_sampling(),
             },
         );
         if let Some(source) = self.apply_local_sampling(&mut selection.profile) {
@@ -86,10 +87,16 @@ impl Agent<'_> {
         if self.hermetic {
             return (Vec::new(), false);
         }
+        // Without guards, only measured evidence limits batching, not failures in this turn.
+        let unguarded = crate::reliability::Stats::default();
         let mut call_reasons = crate::reliability::single_call_reasons(
             self.config,
             turn.measured.as_ref(),
-            &turn.reliability,
+            if self.guards_active() {
+                &turn.reliability
+            } else {
+                &unguarded
+            },
         );
         let measured_single = !call_reasons.is_empty();
         // Local and measured constraints compose; record every applicable cause.

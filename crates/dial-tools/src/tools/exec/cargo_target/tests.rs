@@ -297,3 +297,25 @@ fn low_disk_refuses_managed_builds_but_not_recovery_or_overrides() {
         assert!(check_build_space(command, || panic!("unnecessary probe for {command}")).is_none());
     }
 }
+
+#[test]
+fn session_lease_leaves_a_clean_repository_clean() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(root)
+            // The developer's own ignore file must not hide the directory.
+            .args(["-c", "core.excludesFile="])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "--quiet"]);
+    let _lease = session_lease(root, "one").unwrap();
+    assert_eq!(git(&["status", "--porcelain", "-uall"]), "");
+    std::fs::write(root.join("mine.txt"), "x").unwrap();
+    assert_eq!(git(&["status", "--porcelain", "-uall"]), "?? mine.txt\n");
+}

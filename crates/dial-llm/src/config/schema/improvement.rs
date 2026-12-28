@@ -270,7 +270,7 @@ pub(super) static LEARNING: &[SettingDef] = &[
         IM,
         "Local model assistance",
         "Local sampling",
-        "Model uses the model's shipped sampling defaults (generation config or GGUF metadata, or the server's per-model defaults). Harness sends Dial's harness temperature. A pinned temperature always wins.",
+        "Model uses the model's shipped sampling defaults (generation config or GGUF metadata, or the server's per-model defaults). It outranks the global temperature and phase sampling; a temperature in the model's own settings still wins. Harness sends Dial's harness temperature.",
         Kind::Enum(&[
             ("model", "Model defaults"),
             ("harness", "Harness temperature")
@@ -329,7 +329,7 @@ pub(super) static LEARNING: &[SettingDef] = &[
         IM,
         "Local model assistance",
         "Loop recovery penalty",
-        "Off by default. When the repetition detector stops a local generation, retry once with a presence and repetition penalty instead of failing the round.",
+        "Off by default. When the repetition detector stops a local generation, Dial discards it and retries. Turn this on to add a presence and repetition penalty to that retry. Penalties can make a model misspell file paths and code it has to copy exactly.",
         Kind::Bool,
     ),
     field!(
@@ -338,6 +338,22 @@ pub(super) static LEARNING: &[SettingDef] = &[
         "Local model assistance",
         "Model suggestions",
         "Record per-model evidence in local-profile.json and list evidence-backed setting suggestions, including a speculative draft model, in /model settings. Suggestions are never applied without a key press.",
+        Kind::Bool,
+    ),
+    field!(
+        assistance.local.guards,
+        IM,
+        "Local model assistance",
+        "Guards and reminders",
+        "Off by default. Turn on to let Dial stop repeated text or thinking, refuse repeated failing calls, stop stalled turns, add recovery advice and send unfinished answers back when the main model is local. Off, a stuck model runs until you stop it or a step, time or cost limit is reached. Approvals and edit safety always apply.",
+        Kind::Bool,
+    ),
+    field!(
+        assistance.local.simple,
+        IM,
+        "Local model assistance",
+        "Short prompt and simple tools",
+        "On by default. Local models get a short system prompt and six tools (read, edit, write, search, shell, tools) with only their common arguments. Other tools stay available through `tools`. Turn off to send the longer instructions and full tool definitions. Applies with the lean local profile and the default tool list.",
         Kind::Bool,
     ),
     field!(

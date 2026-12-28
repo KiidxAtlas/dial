@@ -842,3 +842,34 @@ fn idle_and_busy_attention_viewer_back_restores_retained_browser() {
         }
     }
 }
+
+#[test]
+fn chat_readiness_separates_missing_setup_from_models_that_cannot_chat_here() {
+    use crate::llm::{
+        catalog::{ModelEntry, ModelKind, ModelMetadata},
+        local_format::LocalFormat,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let check = chat_readiness(&Config::default());
+    let gap = |provider: &str, format| {
+        let model = temp.path().join("model").to_string_lossy().into_owned();
+        check(&ModelEntry {
+            selection: crate::llm::model_config::ModelSelection::new(provider, &model),
+            label: "fixture".into(),
+            source: "fixture".into(),
+            available: true,
+            metadata: ModelMetadata {
+                kind: ModelKind::Chat,
+                format: Some(format),
+                ..Default::default()
+            },
+        })
+    };
+    // Only LM Studio runs Splash bundles; a checkpoint without weights can still be repaired.
+    for (format, unavailable) in [(LocalFormat::Splash, true), (LocalFormat::Gguf, false)] {
+        let gap = gap("mlx", format).unwrap();
+        assert_eq!(gap.unavailable, unavailable, "{}", gap.detail);
+        assert!(!gap.detail.is_empty());
+    }
+    assert!(gap("custom", LocalFormat::Splash).is_none());
+}

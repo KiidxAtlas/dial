@@ -67,9 +67,14 @@ fn list_and_render_providers_cover_subscriptions_and_oauth_flows() {
     assert!(rows.iter().any(|r| r.provider == "openai" && !r.signed_in));
     assert!(rows.len() >= 2 + oauth::flows().count());
 
-    let text = render_providers(&rows);
+    let plain = Style {
+        color: false,
+        width: None,
+        ascii: false,
+    };
+    let text = render_providers(&plain, &rows);
     assert!(text.contains("anthropic"), "{text}");
-    assert!(text.contains("Run `dial login <provider>`"), "{text}");
+    assert_eq!(text.matches("not signed in").count(), rows.len(), "{text}");
 
     let json = json_providers(&rows);
     assert_eq!(json["providers"].as_array().unwrap().len(), rows.len());

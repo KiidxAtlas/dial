@@ -92,13 +92,14 @@ export function dueLabel(dueSecs: number, nowMs = Date.now()): string {
  * (`schedule_status.running`), which also sees schedulers this app does not own. */
 export function schedulerHeadline(status: SchedulerStatus | null, engineRunning?: boolean): { title: string; detail: string; ours: boolean } {
   const phase = status?.phase ?? "stopped";
-  if (phase === "running") return { title: "Running in the background", detail: "Saved schedules run while this project is open, without a terminal.", ours: true };
+  if (phase === "running") return { title: "Running in the background", detail: "Closing this project or quitting Dial stops this scheduler.", ours: true };
   if (phase === "restarting") {
     const secs = status?.retryAtMs ? Math.max(0, Math.round((status.retryAtMs - Date.now()) / 1000)) : 0;
     return { title: "Restarting", detail: `The scheduler exited${status?.lastExit?.code != null ? ` (code ${status.lastExit.code})` : ""}; trying again${secs ? ` in ${secs}s` : ""}.`, ours: true };
   }
-  if (engineRunning) return { title: "Running elsewhere", detail: "Another scheduler (a Terminal tab, another window or a shell) is running this project's schedules.", ours: false };
+  if (engineRunning) return { title: "Running elsewhere", detail: "Another Dial window, terminal or background service runs these routines. Stop them there or pause individual routines here.", ours: false };
+  if (engineRunning == null) return { title: "Routine status unavailable", detail: "Dial could not check whether saved routines are running.", ours: false };
   if (phase === "elsewhere") return { title: "Scheduler stopped", detail: status?.message ?? "Another scheduler was running this project's schedules.", ours: false };
   if (phase === "failed") return { title: "Scheduler stopped after errors", detail: status?.message ?? "See the log.", ours: false };
-  return { title: "Scheduler stopped", detail: "Saved schedules run only while a scheduler is running.", ours: false };
+  return { title: "Scheduler stopped", detail: "Turn on routines and keep this project open in Dial, or use a separate Dial scheduler.", ours: false };
 }

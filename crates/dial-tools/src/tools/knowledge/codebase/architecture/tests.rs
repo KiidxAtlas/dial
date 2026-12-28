@@ -36,6 +36,36 @@ fn answer() -> Value {
     {"id":"router","kind":"component","title":"Routing owner","summary":"Routing is implemented by run in routing.rs.","sources":["routing.rs"]}
 ],"unknowns":["Storage behavior is not shown."]})
 }
+fn outdated(cache: &Codebase, path: &str) -> bool {
+    !cache
+        .outdated_claims_citing(&[path.to_owned()])
+        .unwrap()
+        .is_empty()
+}
+#[test]
+fn files_no_claim_cites_are_answered_without_scanning_sources() {
+    let (_home, project, cache, _ws) = fixture();
+    let packet = cache.architecture_synthesis(16000, true).unwrap().unwrap();
+    let mut draft = answer();
+    draft["sections"].as_array_mut().unwrap().truncate(1);
+    cache
+        .save_architecture(&packet, &draft.to_string(), "model")
+        .unwrap();
+    fs::write(project.path().join("main.rs"), "fn main() {}\n").unwrap();
+    let both = ["main.rs".to_owned(), "routing.rs".to_owned()];
+    let found = cache.outdated_claims_citing(&both).unwrap();
+    assert_eq!(found.keys().collect::<Vec<_>>(), ["main.rs"]);
+    assert!(cache.has_claims_citing(&both).unwrap());
+    assert!(!cache.has_claims_citing(&both[1..]).unwrap());
+    // Every scan reads the file index, so without it only a lookup that skips the scan succeeds.
+    cache
+        .conn
+        .lock()
+        .execute_batch("DROP TABLE codebase_files")
+        .unwrap();
+    assert!(!outdated(&cache, "routing.rs"));
+    assert!(cache.outdated_claims_citing(&both).is_err());
+}
 #[test]
 fn architecture_kind_formatting_is_canonicalized() {
     let (_home, _project, cache, _ws) = fixture();
@@ -326,12 +356,12 @@ fn edit_gate_and_freshness_ignore_unrelated_changes() {
     fs::write(project.path().join("README.md"), "# changed\n").unwrap();
     let report = cache.architecture_report().unwrap();
     assert_eq!(report["sections"][1]["status"], "fresh");
-    assert!(cache.pre_edit_context("other.rs").unwrap().is_none());
-    assert!(cache.pre_edit_context("routing.rs").unwrap().is_none());
-    // A claim citing routing.rs blocks edits to routing.rs only once that file changed.
+    assert!(!outdated(&cache, "other.rs"));
+    assert!(!outdated(&cache, "routing.rs"));
+    // A claim citing routing.rs is reported for routing.rs only once that file changed.
     fs::write(project.path().join("routing.rs"), "pub fn stop() {}\n").unwrap();
-    assert!(cache.pre_edit_context("routing.rs").unwrap().is_some());
-    assert!(cache.pre_edit_context("other.rs").unwrap().is_none());
+    assert!(outdated(&cache, "routing.rs"));
+    assert!(!outdated(&cache, "other.rs"));
 }
 
 #[test]
@@ -435,7 +465,7 @@ fn existing_unrelated_file_becoming_consumer_invalidates_saved_scope() {
             .unwrap()
             .contains("Auth owns authorization")
     );
-    assert!(cache.pre_edit_context("owner/auth.rs").unwrap().is_some());
+    assert!(outdated(&cache, "owner/auth.rs"));
 }
 
 #[test]
@@ -464,8 +494,8 @@ fn contradiction_blocks_reuse_and_cannot_be_overwritten_by_old_synthesis() {
             .unwrap()
             .contains("Routing is implemented")
     );
-    assert!(cache.pre_edit_context("routing.rs").unwrap().is_some());
-    assert!(cache.pre_edit_context("new.rs").unwrap().is_none());
+    assert!(outdated(&cache, "routing.rs"));
+    assert!(!outdated(&cache, "new.rs"));
     let new = cache.architecture_synthesis(8000, false).unwrap().unwrap();
     cache
         .save_architecture(&new, &answer().to_string(), "model")

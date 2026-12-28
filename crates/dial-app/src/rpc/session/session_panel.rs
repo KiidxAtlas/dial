@@ -1,5 +1,5 @@
 //! `session_panel`: the private terminal's `/cost`, `/context`, `/tools`, `/session` and `/status`
-//! reports, rendered by the authority from the active agent so every client shows the same text.
+//! reports, and `/tools schema` (`schemas`), rendered by the authority from the active agent so every client shows the same text.
 //! Read-only; `context` may include the caller's unsent queued and draft input in its estimate.
 use super::{ErrorCode, coded};
 use crate::agent::Agent;
@@ -43,11 +43,26 @@ pub(in crate::rpc) fn pending(params: &Value) -> Result<Vec<Value>> {
         .collect()
 }
 
+/// The one tool a `schemas` request asks for in full.
+pub(in crate::rpc) fn tool(params: &Value) -> Result<Option<&str>> {
+    match params.get("tool") {
+        None => Ok(None),
+        Some(Value::String(name)) if params["view"] == "schemas" && !name.is_empty() => {
+            Ok(Some(name))
+        }
+        Some(_) => Err(coded(
+            ErrorCode::InvalidParams,
+            "tool must be a tool name and applies only to the schemas view",
+        )),
+    }
+}
+
 /// The report text for `view`, plus the state projection the status view was rendered from.
 pub(in crate::rpc) fn render(
     agent: &Agent<'_>,
     view: &str,
     pending: &[Value],
+    tool: Option<&str>,
     state: impl FnOnce() -> Value,
 ) -> Result<(String, Option<Value>)> {
     Ok(match view {
@@ -59,12 +74,18 @@ pub(in crate::rpc) fn render(
             None,
         ),
         "tools" => (crate::app::tools_report(agent), None),
+        "schemas" => (
+            agent
+                .tool_schema_report(tool)
+                .map_err(|error| coded(ErrorCode::NotFound, format!("{error:#}")))?,
+            None,
+        ),
         "session" => (crate::app::session_info_text(agent), None),
         "status" => {
             let state = state();
             (status_text(agent, &state), Some(state))
         }
-        _ => return Err(coded(ErrorCode::InvalidParams, "view must be cost, context, tools, session or status")),
+        _ => return Err(coded(ErrorCode::InvalidParams, "view must be cost, context, tools, schemas, session or status")),
     })
 }
 

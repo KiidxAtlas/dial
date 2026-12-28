@@ -185,7 +185,7 @@ pub(super) fn record_capture(
         level,
         |pieces, cancel| {
             let decision = detector.evaluate(pieces, cancel)?;
-            if decision != Decision::Complete {
+            if matches!(decision, Decision::Hold | Decision::Noise) {
                 return Ok((decision, String::new()));
             }
             ensure!(!cancel.load(Ordering::SeqCst), "speech input was cancelled");
@@ -193,11 +193,15 @@ pub(super) fn record_capture(
                 stt::transcribe(env, backend, piece, cancel)
             })
             .map_err(anyhow::Error::msg)?;
+            // Sound the audio model was unsure of may hold no words at all.
+            if text.trim().is_empty() && decision == Decision::Unsure {
+                return Ok((Decision::Hold, text));
+            }
             ensure!(
                 !text.trim().is_empty(),
                 "transcription backend returned no text"
             );
-            Ok((detector.confirm(&text, cancel)?, text))
+            Ok((detector.confirm(&text, decision, cancel)?, text))
         },
         backend,
     )
@@ -288,6 +292,8 @@ fn capture_until_end(
     std::thread::scope(|scope| -> Result<()> {
         let mut active: Option<Candidate<'_>> = None;
         let mut checked = None;
+        // Revision the models held, and the silence after which it is sent anyway.
+        let mut held = None;
         let check = &check;
         let outcome = loop {
             if finish.load(Ordering::SeqCst) || abort.load(Ordering::SeqCst) {
@@ -324,7 +330,10 @@ fn capture_until_end(
                                     completed = Some((revision, text));
                                     break Ok(());
                                 }
-                                Ok(Ok((Decision::Hold, _))) => {}
+                                Ok(Ok((Decision::Hold | Decision::Unsure, text))) => {
+                                    let finished = turn::finished_sentence(&text);
+                                    held = Some((revision, endpointer.hold_ms(finished)));
+                                }
                                 Ok(Ok((Decision::Noise, _))) => {
                                     pending.clear();
                                     endpointer.finish_at_limit();
@@ -333,6 +342,14 @@ fn capture_until_end(
                                 Err(_) => break Err(anyhow::anyhow!("turn check failed")),
                             }
                         }
+                    }
+                    if active.is_none()
+                        && held
+                            .is_some_and(|(at, ms)| at == revision && endpointer.pause_ms() >= ms)
+                        && !endpointer.pending_voice()
+                    {
+                        // Same ending as a second press: transcribe what was heard.
+                        break Ok(());
                     }
                     if automatic
                         && active.is_none()

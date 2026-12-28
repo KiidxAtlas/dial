@@ -10,6 +10,7 @@
 //! - **Splash**: LM Studio's bundle (`manifest.json` plus `target/` and `tokenizer/`); only LM Studio
 //!   can run it, so Dial recognises it to give an actionable error instead of a failed load.
 use crate::platform::fs as platform_fs;
+use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -450,9 +451,62 @@ pub fn server_variable(id: &str) -> Option<&'static str> {
     })
 }
 
-/// Return even broken overrides for setup diagnostics; never mask them with another install.
-pub fn server_override(id: &str) -> Option<PathBuf> {
+/// The executable the user configured for a recipe: its environment variable, else their saved
+/// choice. Returns even broken ones for setup diagnostics; never mask them with another install.
+pub fn server_override(id: &str, user_dir: &Path) -> Option<PathBuf> {
     program_override(server_variable(id)?, &platform_fs::system_program_dirs())
+        .or_else(|| chosen_server(id, user_dir))
+}
+
+/// Saved executable choices by recipe id. They apply to every project, and are read on each lookup
+/// so a new choice needs no restart.
+fn server_choices_path(user_dir: &Path) -> PathBuf {
+    crate::config::paths::tools_dir(user_dir).join("executables.json")
+}
+
+fn server_choices(user_dir: &Path) -> anyhow::Result<std::collections::BTreeMap<String, PathBuf>> {
+    let path = server_choices_path(user_dir);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(error) => {
+            return Err(anyhow::Error::new(error).context(format!("reading {}", path.display())));
+        }
+    };
+    serde_json::from_slice(&bytes).with_context(|| format!("reading {}", path.display()))
+}
+
+/// The executable the user chose for `id`, whether or not it still runs.
+pub fn chosen_server(id: &str, user_dir: &Path) -> Option<PathBuf> {
+    if user_dir.as_os_str().is_empty() {
+        return None;
+    }
+    server_choices(user_dir)
+        .ok()?
+        .remove(id)
+        .filter(|path| path.is_absolute())
+}
+
+/// Save (`Some`) or forget (`None`) the executable for `id`. Callers check that it runs first.
+pub fn save_chosen_server(id: &str, program: Option<&Path>, user_dir: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        server_variable(id).is_some(),
+        "{id} does not take an existing executable"
+    );
+    anyhow::ensure!(!user_dir.as_os_str().is_empty(), "no Dial user folder");
+    anyhow::ensure!(
+        program.is_none_or(Path::is_absolute),
+        "choose the executable by its full path"
+    );
+    let path = server_choices_path(user_dir);
+    std::fs::create_dir_all(crate::config::paths::tools_dir(user_dir))?;
+    let _lock = crate::config::settings_store::locked(&path)?;
+    let mut choices = server_choices(user_dir)?;
+    match program {
+        Some(program) => choices.insert(id.to_owned(), program.to_path_buf()),
+        None => choices.remove(id),
+    };
+    crate::platform::atomic::write_private(&path, &serde_json::to_vec_pretty(&choices)?)
 }
 
 fn program_override(variable: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
@@ -484,6 +538,11 @@ pub fn server_in(id: &str, program: &str, user_dir: &Path, dirs: &[PathBuf]) -> 
     let program = program
         .strip_suffix(std::env::consts::EXE_SUFFIX)
         .unwrap_or(program);
+    if program_override(variable, dirs).is_none()
+        && let Some(chosen) = chosen_server(id, user_dir)
+    {
+        return platform_fs::is_executable(&chosen).then_some(chosen);
+    }
     let resolved = resolve_server(variable, id, program, user_dir, dirs);
     if id == "exl3" && resolved.is_none() {
         return resolve_server(variable, "tabbyapi", "tabbyapi", user_dir, dirs);
@@ -914,7 +973,8 @@ fn seek_forward<R: Seek>(reader: &mut R, bytes: u64) -> std::io::Result<()> {
     let bytes = i64::try_from(bytes).map_err(|_| {
         std::io::Error::new(std::io::ErrorKind::InvalidData, "GGUF length out of range")
     })?;
-    reader.seek(std::io::SeekFrom::Current(bytes)).map(|_| ())
+    // `BufReader::seek` always drops its buffer; tokenizer tables skip one string at a time.
+    reader.seek_relative(bytes)
 }
 
 fn read_u32<R: Read>(reader: &mut R) -> std::io::Result<u32> {

@@ -10,10 +10,14 @@ assert.ok(browserType, `Unknown UI test browser: ${browserName}`);
 let browser, server, origin;
 const piperModels = Object.entries({ 'jarvis': 'Jarvis', 'hfc-male': 'Hfc Male', 'ryan': 'Ryan', 'cori': 'Cori', 'mei': 'Mei' })
   .map(([id, label]) => ({ id: `piper:${id}`, label }));
-/** Open a Settings page that is a tab of a menu entry (Features → Voice, Companion, Types…). */
+/** Open a Settings page that is a tab of a menu entry (Model settings → Compaction). */
 async function openSettingsTab(settings, entry, tab) {
   await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: entry, exact: true }).click();
   await settings.getByRole('navigation', { name: `${entry} pages` }).getByRole('button', { name: tab, exact: true }).click();
+}
+
+async function openSettingsPage(settings, name) {
+  await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name, exact: true }).click();
 }
 
 before(async () => {
@@ -26,6 +30,24 @@ after(async () => {
   try { await browser?.close(); }
   finally { await server?.close(); }
 });
+
+/** Serve a host page from a real address: some Chromium builds abort on a sandboxed srcdoc frame inside about:blank. */
+async function openHost(page, body) {
+  const url = origin + '/dev/type-host.html';
+  await page.route(url, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html>${body}` }));
+  await page.goto(url);
+}
+
+/** A replaced frame can be laid out before the browser routes the pointer to it; until then clicks reach the host. */
+async function pointerReaches(page, target) {
+  await target.evaluate(el => el.addEventListener('pointermove', () => { el.dataset.reached = ''; }));
+  const { x, y } = await target.boundingBox();
+  for (let i = 0; i < 100 && await target.getAttribute('data-reached') === null; i++) {
+    await page.mouse.move(x + 5 + i % 2, y + 5);
+    await page.waitForTimeout(50);
+  }
+  assert.equal(await target.getAttribute('data-reached'), '', 'The frame never received the pointer');
+}
 
 /** Identities and Types open from the sidebar's foot. */
 const openTray = (page, name) => page.locator('.rail-foot').getByRole('button', { name, exact: true }).click();
@@ -206,7 +228,7 @@ test(`${browserName}: session branches compare historical results without naviga
   try {
     page.setDefaultTimeout(10000);
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
-    await page.getByRole('button', { name: 'Browse conversation paths' }).first().press('Enter');
+    await page.getByRole('button', { name: 'Browse chat paths' }).first().press('Enter');
     const query = page.getByRole('searchbox', { name: 'Search prompts and labels' });
     await query.fill('DIAGNOSIS');
     await page.getByText('1–1 of 1').waitFor();
@@ -217,6 +239,8 @@ test(`${browserName}: session branches compare historical results without naviga
     assert.equal(await page.getByText('Historical checks · not rerun').count(), 2);
     assert.equal(await page.getByText('No check evidence available.').count(), 1);
     await page.getByText('Already stale when this turn ended.').waitFor();
+    await page.getByText('Limiter tests · passed · reused earlier result', { exact: true }).waitFor();
+    await page.getByText('Lint · passed', { exact: true }).waitFor();
     assert.match(await page.locator('.comparison').innerText(), /limiter.test.ts · differs/);
     await page.setViewportSize({ width: 400, height: 720 });
     assert.ok(await page.locator('.sheet .details').evaluate(el => el.scrollWidth <= el.clientWidth));
@@ -251,7 +275,7 @@ test(`${browserName}: session branches navigate to the answer or restore a promp
     });
     const expected = [];
     for (const entry of ['d', 'c']) {
-      await page.getByRole('button', { name: 'Browse conversation paths' }).first().press('Enter');
+      await page.getByRole('button', { name: 'Browse chat paths' }).first().press('Enter');
       const row = page.locator('.sheet li').filter({ hasText: 'Try a fake clock instead' });
       if (entry === 'd') {
         await row.getByRole('button', { name: 'Compare' }).click();
@@ -272,7 +296,7 @@ test(`${browserName}: session branches require separate consent to create and op
   try {
     page.setDefaultTimeout(8000);
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
-    const browse = page.getByRole('button', { name: 'Browse conversation paths' }).first();
+    const browse = page.getByRole('button', { name: 'Browse chat paths' }).first();
     await browse.waitFor();
     const owner = await page.evaluate(() => {
       const p = window.__preview, ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
@@ -314,7 +338,7 @@ test(`${browserName}: session branches page and search 10000 prompts at phone wi
   try {
     page.setDefaultTimeout(8000);
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
-    const browse = page.getByRole('button', { name: 'Browse conversation paths' }).first();
+    const browse = page.getByRole('button', { name: 'Browse chat paths' }).first();
     await browse.waitFor();
     await page.evaluate(() => {
       const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
@@ -381,6 +405,7 @@ async function boards(page, empty = false) {
     (await import('/src/workspace.ts')).showPanel('boards');
   }, empty);
   await page.getByRole('option', { name: /Demo sensor/ }).click();
+  await page.getByRole('button', { name: /^Advanced/ }).click();
   await page.getByRole('tab', { name: 'Code' }).click();
   return page.getByRole('region', { name: 'Firmware project' });
 }
@@ -422,6 +447,149 @@ test(`${browserName}: boards diagnostic selects the failing line and rebuilds`, 
   } finally { await page.close(); }
 });
 
+test(`${browserName}: boards keep the console in view and return to it after an upload`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  try {
+    const project = await boards(page);
+    const who = page.locator('.boards .who'), devices = page.getByRole('listbox', { name: 'Serial devices' });
+    assert.equal(await devices.count(), 0, 'choosing a device folds the list');
+    await who.click();
+    await devices.getByRole('option', { name: /Demo sensor/ }).press('Escape');
+    assert.equal(await devices.count(), 0);
+    assert.equal(await who.evaluate(e => e === document.activeElement), true);
+    await page.getByRole('button', { name: 'Connect', exact: true }).click();
+    const line = page.getByRole('textbox', { name: 'Line to send' });
+    await line.waitFor();
+    const inside = await page.locator('.boards').evaluate(e => {
+      const box = e.getBoundingClientRect(), input = e.querySelector('.line').getBoundingClientRect();
+      return e.scrollHeight <= e.clientHeight && input.bottom <= box.bottom;
+    });
+    assert.equal(inside, true, 'the console and its input fit without scrolling');
+    await page.getByRole('tab', { name: 'Code' }).click();
+    const editor = project.getByLabel('Edit src/main.cpp');
+    await editor.fill((await editor.inputValue()).replace('readTemp()', '21.0'));
+    await project.getByText('Upload to board').click();
+    await project.getByText('Confirm upload').click();
+    await page.getByRole('tabpanel', { name: 'Console' }).waitFor();
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: boards keep Dial's results without opening the panel, and draft a goal`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  page.setDefaultTimeout(6000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.topbar').waitFor();
+    const send = event => page.evaluate(event => window.__preview.emit('agent-board', { root: window.__preview.snap.workspace.root, ...event }), event);
+    const shown = () => page.evaluate(async () => { const { ui } = await import('/src/ui.ts'); return ui.inspectorOpen && ui.inspectorTab; });
+    const go = to => page.evaluate(async to => (await import('/src/workspace.ts')).showPanel(to), to);
+    await go('files');
+    await send({ kind: 'started', id: 1, root: '/another/project', tool: 'board_build', text: 'Building elsewhere' });
+    await send({ kind: 'started', id: 2, tool: 'board_build', text: 'Building the firmware' });
+    await send({ kind: 'finished', id: 2, ok: true, text: null });
+    await send({ kind: 'started', id: 3, tool: 'board_flash', text: 'Uploading, then checking that it works' });
+    assert.equal(await shown(), 'files', 'work on a board never takes over the panel');
+    await go('boards');
+    await page.getByText('Dial: Uploading, then checking that it works').waitFor();
+    await send({ kind: 'finished', id: 3, ok: false, text: 'Uploaded, but the board never printed “ready”' });
+    const work = page.getByRole('region', { name: 'Dial’s work on the board' });
+    await work.getByRole('button', { name: '2 steps' }).click();
+    await work.getByRole('listitem').filter({ hasText: 'never printed “ready”' }).getByText('Failed').waitFor();
+    await work.getByRole('button', { name: 'Clear Dial’s steps' }).click();
+    assert.equal(await work.count(), 0);
+    await page.getByRole('option', { name: /Demo sensor/ }).click();
+    await page.getByLabel('What do you want to make?').fill('A plant monitor');
+    if (process.env.BOARD_SHOTS) await page.screenshot({ path: `${process.env.BOARD_SHOTS}/goal.png` });
+    await page.getByRole('button', { name: 'Plan it with Dial' }).click();
+    const draft = await page.locator('.composer textarea, .composer [contenteditable]').first().evaluate(e => e.value ?? e.textContent);
+    assert.match(draft, /A plant monitor[\s\S]*cu\.usbmodem-demo[\s\S]*wait until I say it is connected/);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: a board crash opens its source line and stays dismissed while it repeats`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+  try {
+    await boards(page);
+    await page.getByRole('button', { name: 'Connect', exact: true }).click();
+    const crash = page.getByRole('article', { name: 'Board crash' });
+    const panic = () => page.evaluate(() => window.__preview.boardSay("Guru Meditation Error: Core  0 panic'ed (Load access fault).\r\nMEPC : 0x42000010\r\n"));
+    await page.waitForFunction(() => window.__preview.boardSay);
+    await panic();
+    await crash.getByText(/Load access fault/).waitFor();
+    if (process.env.BOARD_SHOTS) await page.screenshot({ path: `${process.env.BOARD_SHOTS}/crash.png` });
+    await crash.getByText('Ask Dial to fix it').click();
+    assert.match(await page.locator('.composer textarea, .composer [contenteditable]').first().evaluate(e => e.value ?? e.textContent), /read_sensor at src\/main\.cpp:10/);
+    await crash.getByRole('button', { name: 'Dismiss crash' }).click();
+    const calls = () => page.evaluate(() => window.__preview.calls.filter(c => c === 'board_crash').length);
+    const before = await calls();
+    await panic();
+    await page.waitForFunction(n => window.__preview.calls.filter(c => c === 'board_crash').length > n, before);
+    await page.waitForTimeout(100);
+    assert.equal(await crash.count(), 0);
+    await page.getByRole('tab', { name: 'Console' }).click();
+    await page.getByRole('button', { name: 'Clear', exact: true }).click();
+    await panic();
+    await crash.getByRole('button', { name: /src\/main\.cpp:10/ }).click();
+    assert.deepEqual(await page.evaluate(async () => { const { ui } = await import('/src/ui.ts'); return [ui.inspectorTab, ui.filePath, ui.fileLines.start]; }), ['files', 'src/main.cpp', 10]);
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: a board project runs in the chat, from the first wire to a live reading`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 960 } });
+  page.setDefaultTimeout(6000);
+  const shot = name => process.env.BOARD_SHOTS && page.waitForTimeout(500).then(() => page.screenshot({ path: `${process.env.BOARD_SHOTS}/${name}.png` }));
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.topbar').waitFor();
+    const add = entry => page.evaluate(entry => { const s = window.__preview.snap; window.__preview.patch({ entriesFrom: s.entries.length, entriesTail: [entry] }); }, entry);
+    const tool = (key, board) => ({ kind: 'tool', key, label: key, activity: 'other', target: '', tone: null, check: false, state: 'succeeded', progress: null, input: null, output: null, changedPaths: [], images: [], facts: [], board });
+    const opened = () => page.evaluate(async () => { const { ui } = await import('/src/ui.ts'); return ui.inspectorOpen && ui.inspectorTab === 'boards'; });
+    await add({ kind: 'user', text: 'Show me the room temperature', images: 0 });
+    await add(tool('wire', { kind: 'wiring', plan: { board: 'pico', title: 'BME280 sensor', steps: ['Use the 3.3 V version of the sensor.'], warnings: ['GP4: shared by two parts.'],
+      wires: [{ part: 'BME280 VCC', pin: '3V3', via: null }, { part: 'BME280 GND', pin: 'GND38', via: null }, { part: 'BME280 SDA', pin: 'GP4', via: '1 kΩ resistor' }] } }));
+    const wiring = page.getByRole('article', { name: 'Wiring: BME280 sensor' });
+    await wiring.getByText('Wire 1 of 3').waitFor();
+    assert.equal(await opened(), false, 'the chat has the wiring, so no panel opens');
+    await wiring.getByRole('img', { name: 'BME280 VCC connects to 3V3' }).waitFor();
+    await shot('chat-wire');
+    await wiring.getByRole('button', { name: 'Connected, next wire' }).click();
+    await wiring.getByRole('button', { name: 'Back' }).click();
+    await wiring.getByText('Wire 1 of 3').waitFor();
+    for (let i = 0; i < 2; i++) await wiring.getByRole('button', { name: 'Connected, next wire' }).click();
+    await wiring.getByRole('img', { name: 'BME280 SDA connects to GP4 through 1 kΩ resistor' }).waitFor();
+
+    // The panel shows the same project at the same wire.
+    await page.evaluate(async () => (await import('/src/workspace.ts')).showPanel('boards'));
+    const panel = page.getByRole('region', { name: 'Board project' });
+    await panel.getByText('Wire 3 of 3').waitFor();
+    assert.equal(await panel.locator('[aria-current="step"]').textContent(), 'Wire');
+    await shot('panel-wire');
+    await panel.getByRole('button', { name: 'Connected', exact: true }).click();
+    const sent = () => page.evaluate(() => window.__preview.calls.filter(c => c === 'send_prompt').length);
+    const before = await sent();
+    await wiring.first().getByRole('button', { name: 'It’s plugged in, carry on' }).click();
+    await page.waitForFunction(n => window.__preview.calls.filter(c => c === 'send_prompt').length === n + 1, before);
+    await panel.getByText('Connected', { exact: true }).waitFor();
+    assert.equal(await panel.locator('[aria-current="step"]').textContent(), 'Upload');
+
+    await page.evaluate(() => window.__preview.patch({ turnRunning: false }));
+    await add(tool('flash', { kind: 'firmware', state: 'verified', text: 'Upload verified: the board printed “temp=”' }));
+    const result = page.getByRole('article', { name: 'Board firmware' });
+    await result.first().getByText('It works').waitFor();
+    await page.waitForFunction(() => { const e = document.querySelector('.scroller'); return e.scrollHeight - e.clientHeight - e.scrollTop <= 2; });
+    await page.evaluate(() => window.__dialDevInternals.invoke('board_connect', { path: '/dev/cu.demo', baud: 115200 }));
+    await result.first().getByRole('region', { name: 'Live from the board' }).getByText('temp', { exact: true }).waitFor();
+    assert.equal(await panel.locator('[aria-current="step"]').textContent(), 'Running');
+    assert.equal(await page.getByText('Wiring: BME280 sensor').count() > 0, true, 'finished wiring folds to one line');
+    await shot('live');
+    await page.evaluate(() => window.__preview.boardSay("\r\nGuru Meditation Error: Core 0 panic'ed (LoadProhibited)\r\n"));
+    await result.first().getByRole('button', { name: 'Ask Dial to fix it' }).waitFor();
+    await result.first().getByText('It crashed after the upload').waitFor();
+    assert.equal(await page.getByText('It works').count(), 0, 'a crash replaces the earlier success');
+    await shot('crash');
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: release highlights match the installed version and remember dismissal`, async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -449,7 +617,7 @@ test(`${browserName}: release highlights match the installed version and remembe
     for (const [feature, destination] of [['Wake word', 'Companion'], ['Hearing', 'Roles & presets'], ['Local decisions', 'Local models'], ['Background work', 'Notifications']]) {
       await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Updates', exact: true }).click();
       await notes.getByRole('button', { name: new RegExp(feature) }).click();
-      // The destination is current as a menu entry or as a tab of one (Features → Companion).
+      // The destination is current as a menu entry or as a tab of one.
       await page.locator('.settings .item, .settings .subtab').and(page.getByRole('button', { name: destination, exact: true })).and(page.locator('[aria-current="page"]')).first().waitFor();
       if (feature === 'Local decisions') await page.getByText('Decision models make typed choices', { exact: false }).waitFor();
     }
@@ -482,7 +650,8 @@ test(`${browserName}: sidebar counts only active routines and matches the Compan
   page.setDefaultTimeout(5000);
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=session');
-    const waitCount = n => page.waitForFunction(value => document.querySelector('.routine-count')?.textContent === String(value), n);
+    // No active routines shows no badge at all.
+    const waitCount = n => page.waitForFunction(value => (document.querySelector('.routine-count')?.textContent ?? '') === (value ? String(value) : ''), n);
     await waitCount(1);
     const outline = selector => page.locator(selector).evaluate(el => {
       const style = getComputedStyle(el);
@@ -500,7 +669,7 @@ test(`${browserName}: sidebar counts only active routines and matches the Compan
   } finally { await page.close(); }
 });
 
-test(`${browserName}: compact routine settings keep actions visible and hand keyboard focus to Schedules`, async t => {
+test(`${browserName}: compact routine settings keep actions visible and share a page with timers`, async t => {
   const page = await browser.newPage({ reducedMotion: 'reduce' });
   t.after(() => page.close());
   page.setDefaultTimeout(5000);
@@ -512,10 +681,11 @@ test(`${browserName}: compact routine settings keep actions visible and hand key
   const saved = settings.getByRole('region', { name: 'Saved routines' });
   await saved.getByRole('switch', { name: /^Run Read my email/ }).waitFor();
   assert.ok(await saved.evaluate(el => el.scrollWidth <= el.clientWidth));
-  await settings.getByRole('button', { name: 'Open Schedules', exact: false }).press('Enter');
-  const tab = settings.getByRole('navigation', { name: 'Features pages' }).getByRole('button', { name: 'Schedules', exact: true });
-  assert.equal(await tab.getAttribute('aria-current'), 'page');
-  assert.ok(await tab.evaluate(el => el === document.activeElement));
+  // Timers, file watches and the after-quit switch are on the same page; each task is listed once.
+  await settings.getByRole('combobox', { name: 'Trigger' }).waitFor();
+  await settings.getByRole('heading', { name: 'Running in the background' }).waitFor();
+  assert.equal(await settings.getByRole('heading', { name: 'Saved schedules' }).count(), 0);
+  assert.equal(await settings.getByRole('switch', { name: /^Run Read my email/ }).count(), 1);
 });
 
 test(`${browserName}: routine chats open from View without entering sidebar history`, async () => {
@@ -551,7 +721,7 @@ test(`${browserName}: rename the running chat and a saved chat without switching
 
     await title.click();
     await page.getByText('Rename', { exact: true }).click();
-    const name = page.getByRole('textbox', { name: 'Session name' });
+    const name = page.getByRole('textbox', { name: 'Chat name' });
     const editDuringUpdate = async text => {
       await name.fill(text);
       await page.evaluate(() => {
@@ -684,7 +854,7 @@ test(`${browserName}: the wake word is opt-in, on the Voice page, and the settin
     const open = async () => {
       await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
       const settings = page.getByRole('dialog', { name: 'Settings' });
-      await openSettingsTab(settings, 'Features', 'Voice');
+      await openSettingsPage(settings, 'Voice');
       return settings;
     };
     const wake = (settings, checked) => settings.getByRole('switch', { name: 'Wake word', exact: true, checked });
@@ -728,6 +898,7 @@ test(`${browserName}: Replay microphone is independent and reports capture statu
     const mic = checked => toggle('Replay microphone', checked);
     // Turning capture on asks for consent first; turning it off never does.
     const allow = () => page.getByRole('button', { name: 'Allow recording', exact: true }).click();
+    await openSettingsPage(settings, 'Privacy');
     await toggle('Screen replay', false).click();
     await allow();
     await settings.getByText(/Screen replay is recording/).waitFor();
@@ -771,6 +942,7 @@ test(`${browserName}: Screen replay icon lists what Dial can access`, async () =
     };
 
     await settingsButton.click();
+    await openSettingsPage(settings, 'Privacy');
     await toggle('Screen replay', false).waitFor();
     assert.equal(await replay.count(), 0);
     await toggle('Screen replay', false).click();
@@ -786,6 +958,7 @@ test(`${browserName}: Screen replay icon lists what Dial can access`, async () =
     await hint.waitFor({ state: 'hidden' });
 
     await settingsButton.click();
+    await openSettingsPage(settings, 'Privacy');
     await toggle('Replay sound', false).click();
     await page.getByRole('button', { name: 'Allow recording', exact: true }).click();
     await toggle('Replay microphone', false).click();
@@ -820,6 +993,7 @@ test(`${browserName}: Screen replay icon lists what Dial can access`, async () =
     await privacy.press('Escape');
 
     await settingsButton.click();
+    await openSettingsPage(settings, 'Privacy');
     await toggle('Screen replay', true).click();
     await replay.waitFor({ state: 'detached' });
   } finally { await page.close(); }
@@ -891,7 +1065,7 @@ test(`${browserName}: MCP installation shows progress, blocks competing actions 
     assert.equal(await settings.getByRole('button', { name: 'Remove' }).count(), 2);
     assert.equal(await page.evaluate(() => window.installs), 2);
     await settings.getByText(/Blocked by project rule/).waitFor();
-    assert.equal(await settings.getByRole('button', { name: 'Unblock in session' }).count(), 0);
+    assert.equal(await settings.getByRole('button', { name: 'Unblock in chat' }).count(), 0);
     await settings.getByRole('button', { name: 'Use in chat' }).click();
     const prompt = page.locator('textarea[data-prompt]');
     await prompt.waitFor();
@@ -961,14 +1135,14 @@ test(`${browserName}: connector catalog filters locally, reviews setup and confi
     await settings.getByRole('button', { name: 'Connectors', exact: true }).click();
     const category = settings.getByLabel('Connector category');
     await category.waitFor();
-    await settings.getByRole('button', { name: 'Block in session', exact: true }).click();
+    await settings.getByRole('button', { name: 'Block in chat', exact: true }).click();
     await page.getByRole('dialog', { name: 'Block connector calls' }).getByRole('button', { name: 'Block' }).click();
-    await settings.getByText(/Blocked in this session/).waitFor();
+    await settings.getByText(/Blocked in this chat/).waitFor();
     assert.equal(await settings.getByRole('button', { name: 'Use in chat' }).count(), 0);
     const session = await page.evaluate(() => window.__preview.snap.sessionId);
     assert.ok(session);
     assert.deepEqual(await page.evaluate(() => window.ruleChanges), [[session, { effect: 'deny', tool: 'mcp__work__*', persist: false }]]);
-    await settings.getByRole('button', { name: 'Unblock in session' }).click();
+    await settings.getByRole('button', { name: 'Unblock in chat' }).click();
     await page.getByRole('dialog', { name: 'Unblock connector calls' }).getByRole('button', { name: 'Unblock' }).click();
     await settings.getByRole('button', { name: 'Use in chat' }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.ruleChanges[1]), [session, { index: 0, persist: false, expected: {
@@ -1060,7 +1234,8 @@ test(`${browserName}: Settings browses and installs catalog skills only after co
     await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Skills', exact: true }).click();
     await settings.getByRole('button', { name: 'Browse catalog' }).click();
     await settings.getByText('Catalog unavailable', { exact: true }).waitFor();
-    await settings.getByRole('button', { name: 'Retry', exact: true }).click();
+    assert.equal(await settings.getByText('No matching skills.', { exact: true }).count(), 0, 'a failed load is not an empty result');
+    await settings.getByRole('button', { name: 'Try again', exact: true }).click();
     const pdf = settings.getByRole('button', { name: 'Install pdf', exact: true });
     await pdf.waitFor();
     await settings.getByText('Read and assemble PDFs', { exact: true }).waitFor();
@@ -1068,6 +1243,8 @@ test(`${browserName}: Settings browses and installs catalog skills only after co
     const search = settings.getByRole('textbox', { name: 'Search the skill catalog' });
     await search.fill('no match');
     await settings.getByText('No matching skills.', { exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Clear search' }).click();
+    assert.equal(await search.inputValue(), '');
     await search.fill('ANTHROPIC');
     await pdf.waitFor();
     assert.equal(await settings.getByRole('button', { name: 'Install playwright', exact: true }).count(), 0);
@@ -1316,6 +1493,15 @@ test(`${browserName}: New chat leads the sidebar and chat header icons stay visi
     assert.ok(newChatBox.y + newChatBox.height <= searchBox.y, 'New chat sits above the list');
     const searchGap = folderBox.x - (searchBox.x + searchBox.width);
     assert.ok(searchGap >= 0 && searchGap <= 8, `Search-to-folder gap: ${searchGap}px`);
+    const plus = header.getByRole('button', { name: 'New chat', exact: true });
+    assert.equal(await plus.count(), 1);
+    assert.equal(await plus.evaluate(el => getComputedStyle(el).opacity), '1');
+    const plusBox = await plus.boundingBox();
+    assert.equal(plusBox.y, folderBox.y);
+    assert.ok(plusBox.x >= folderBox.x + folderBox.width);
+    const current = await page.evaluate(() => window.__preview.snap.sessionId);
+    await plus.click();
+    await page.waitForFunction(id => window.__preview.snap.sessionId !== id, current, { timeout: 3000 });
   } finally { await page.close(); }
 });
 
@@ -1353,8 +1539,8 @@ test(`${browserName}: Rainy Day Café persists behind regular conversations`, as
     await cafe.click();
     assert.equal(await cafe.getAttribute('aria-checked'), 'true');
     const art = page.locator('main .backdrop .cafe-art');
-    assert.equal(await art.count(), 0); // New sessions only by default.
-    await settings.getByText('Every session', { exact: true }).click();
+    assert.equal(await art.count(), 0); // New chats only by default.
+    await settings.getByText('Every chat', { exact: true }).click();
     await art.locator('img').waitFor();
     await page.reload();
     await art.locator('img').evaluate(img => img.decode());
@@ -1392,7 +1578,8 @@ test(`${browserName}: Flowline Library animates only the active shelf and honors
         return regions.map(rect => ctx.getImageData(...rect).data);
       };
       const rest = image(0);
-      const frames = [4, 13, 28, 40].map(t => image(t).map((data, i) => data.some((v, j) => v !== rest[i][j])));
+      // GPU rasterization can shift identical drawing by a few levels; real motion changes pixels by about 100.
+      const frames = [4, 13, 28, 40].map(t => image(t).map((data, i) => data.some((v, j) => Math.abs(v - rest[i][j]) > 8)));
       // Two actual animation frames must not change the mounted canvas when reduced.
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const stillLater = el.toDataURL();
@@ -1412,6 +1599,30 @@ test(`${browserName}: Flowline Library animates only the active shelf and honors
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.waitForFunction(expected => document.querySelector('main .backdrop canvas').toDataURL() !== expected,
       staticFrame, { timeout: 8000 });
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: saved Koi Pond keeps moving on battery unless motion is disabled`, async () => {
+  const page = await browser.newPage({ reducedMotion: 'no-preference', viewport: { width: 760, height: 520 } });
+  try {
+    await page.addInitScript(() => localStorage.setItem('dial.background', JSON.stringify({
+      id: 'koi-pond', motion: true, placement: 'always', blur: 3, dim: 0.4,
+    })));
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const canvas = page.locator('main .backdrop canvas');
+    await canvas.waitFor();
+    await page.evaluate(async () => { (await import('/src/power.ts')).onBattery.value = true; });
+    const changes = () => canvas.evaluate(async el => {
+      const before = el.toDataURL();
+      await new Promise(resolve => setTimeout(resolve, 500));
+      return before !== el.toDataURL();
+    });
+    assert.equal(await changes(), true, 'unplugged');
+    await page.evaluate(async () => { (await import('/src/backgrounds.ts')).background.motion = false; });
+    assert.equal(await changes(), false, 'Motion off');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(async () => { (await import('/src/backgrounds.ts')).background.motion = true; });
+    assert.equal(await changes(), false, 'Reduce Motion');
   } finally { await page.close(); }
 });
 
@@ -1470,9 +1681,7 @@ test(`${browserName}: /clear moves only the current chat to Recently Deleted`, a
         if (command !== 'new_session') return invoke(command, args);
         window.sessionStarts.push(args);
         if (window.refuseNewSession) return Promise.reject('Could not open a fresh chat');
-        preview.snap = { ...preview.snap, sessionId: null, entries: [], title: '',
-          sessions: preview.snap.sessions.map(s => ({ ...s, selected: false })) };
-        return Promise.resolve();
+        return invoke(command, args);
       };
       return { id: sessionId, root: workspace.root, title, key };
     });
@@ -1481,7 +1690,7 @@ test(`${browserName}: /clear moves only the current chat to Recently Deleted`, a
       await prompt.fill('/clear');
       await prompt.press('Enter');
     };
-    const oldChat = page.getByRole('navigation', { name: 'Sessions' }).getByRole('button', { name: new RegExp(current.title) });
+    const oldChat = page.getByRole('navigation', { name: 'Chats' }).getByRole('button', { name: new RegExp(current.title) });
     await oldChat.waitFor();
     await page.evaluate(() => { window.refuseNewSession = true; });
     await clear();
@@ -1491,20 +1700,21 @@ test(`${browserName}: /clear moves only the current chat to Recently Deleted`, a
 
     await page.evaluate(() => { window.refuseNewSession = false; });
     await clear();
-    await page.getByText('Moved session to Recently Deleted', { exact: true }).waitFor({ timeout: 3000 });
+    await page.getByText('Moved chat to Recently Deleted', { exact: true }).waitFor({ timeout: 3000 });
     await oldChat.waitFor({ state: 'hidden' });
     assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), current.key), [current.id]);
-    assert.deepEqual(await page.evaluate(() => window.sessionStarts.at(-1)), { workspaceRoot: current.root, sessionId: current.id, onlyIfIdle: true });
-    assert.equal(await page.evaluate(() => window.__preview.snap.sessionId), null);
+    assert.deepEqual(await page.evaluate(() => window.sessionStarts.at(-1)), { workspaceRoot: current.root, sessionId: current.id, confirmCreated: true, onlyIfIdle: true, sameWork: true, planMode: false });
+    const fresh = await page.evaluate(() => window.__preview.snap.sessionId);
+    assert.notEqual(fresh, current.id);
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
     await oldChat.waitFor({ timeout: 3000 });
 
-    await oldChat.click();
     await page.waitForFunction(id => window.__preview.snap.sessionId === id, current.id);
     await page.getByRole('button', { name: 'New chat', exact: true }).first().click();
-    await page.waitForFunction(() => window.__preview.snap.sessionId === null);
+    await page.waitForFunction(id => window.__preview.snap.sessionId !== id, current.id);
     await oldChat.waitFor({ timeout: 3000 });
-    assert.equal(await page.evaluate(key => localStorage.getItem(key), current.key), null);
+    // Undo restores the old chat; the blank chat it leaves behind is tidied away like any other.
+    assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), current.key), [fresh]);
   } finally { await page.close(); }
 });
 
@@ -1575,12 +1785,12 @@ test(`${browserName}: deleting a chat opens a remaining sidebar chat before star
     });
     const remove = async () => {
       await page.locator('.topbar .title').click();
-      const item = page.getByRole('menuitem', { name: 'Delete', exact: true });
+      const item = page.getByRole('menuitem', { name: 'Move to Recently Deleted', exact: true });
       await item.evaluate(el => el.focus({ preventScroll: true }));
       await page.keyboard.press('Enter');
     };
     await remove();
-    await page.getByText('Moved session to Recently Deleted', { exact: true }).waitFor();
+    await page.getByText('Moved chat to Recently Deleted', { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.chatSwitches), [['resume', other]]);
     await page.waitForFunction(id => window.__preview.snap.sessionId === id, other);
     await remove();
@@ -1597,7 +1807,7 @@ test(`${browserName}: a chat folder created by right-click is visible and surviv
     await page.goto(url);
     const sidebar = page.locator('.sidebar');
     await sidebar.getByRole('button', { name: /^Search chats/ }).click();
-    const search = sidebar.getByRole('textbox', { name: 'Search sessions' });
+    const search = sidebar.getByRole('textbox', { name: 'Search chats' });
     await search.fill('unmatched search');
     // With the engine live, the title filter reports no matching titles and offers message search.
     await sidebar.getByText('No matching titles.', { exact: true }).waitFor();
@@ -1631,7 +1841,7 @@ test(`${browserName}: collapsed chat folders show working and attention counts`,
     await folder.getByRole('button', { name: /^Review/ }).click();
     assert.equal(await folder.locator('.session').count(), 0);
     assert.match(await folder.locator('.folder-toggle').innerText(), /Needs you · 1/);
-    assert.match(await folder.locator('.folder-toggle').innerText(), /Working · 1/);
+    assert.match(await folder.locator('.folder-toggle').innerText(), /Running · 1/);
     await page.evaluate(() => {
       const p = window.__preview;
       p.snap = { ...p.snap, sessions: p.snap.sessions.map(s => ['preview-2', 'preview-4'].includes(s.id) ? { ...s, running: false, waiting: false } : s) };
@@ -1666,6 +1876,76 @@ test(`${browserName}: a chat folder toggles even when the click wobbles past the
     await folder.locator('.session').first().waitFor();
     await toggle.click();
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false', 'the next plain click is not swallowed');
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: a chat folder opens on one click after the layout shifts, another window changes it, or it is empty`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(async () => {
+      const { chatFolders, nameChatFolder, toggleChatFolder } = await import('/src/chatFolders.ts');
+      const root = window.__preview.snap.workspace.root;
+      nameChatFolder(root, 'Review', undefined, ['preview-2']);
+      nameChatFolder(root, 'Nothing here');
+      for (const folder of chatFolders(root)) toggleChatFolder(root, folder.id);
+    });
+    const folder = page.locator('.session-group[data-chat-folder]').filter({ hasText: 'Review' });
+    const toggle = folder.locator('.folder-toggle');
+    const press = async () => {
+      const box = await toggle.boundingBox();
+      await page.mouse.move(box.x + 40, box.y + box.height / 2);
+      await page.mouse.down();
+      // Let the list settle under the held pointer, as it does during a real click.
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await page.mouse.up();
+    };
+
+    // Pressing the folder blurs the idle search field, which folds away and moves the list up.
+    await page.locator('.sidebar').getByRole('button', { name: /^Search chats/ }).click();
+    await page.locator('.sidebar .item.search input').waitFor();
+    await press();
+    await page.locator('.sidebar .item.search input').waitFor({ state: 'detached' });
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true', 'layout shift');
+    await press();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false', 'exactly one toggle per click');
+
+    // Another window expanded it and this one has not heard: the click follows what is on screen.
+    await page.evaluate(() => {
+      const key = `dial.chat-folders:${window.__preview.snap.workspace.root}`;
+      localStorage.setItem(key, JSON.stringify(JSON.parse(localStorage.getItem(key)).map(f => ({ ...f, collapsed: false }))));
+    });
+    await press();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true', 'stale window');
+
+    const empty = page.locator('.session-group[data-chat-folder]').filter({ hasText: 'Nothing here' });
+    if (await empty.locator('.folder-toggle').getAttribute('aria-expanded') === 'false') await empty.locator('.folder-toggle').click();
+    await empty.getByText('No chats in this folder.', { exact: true }).waitFor();
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: the open chat can be deleted when every other chat is open elsewhere`, async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    const result = await page.evaluate(async () => {
+      const p = window.__preview, current = p.snap.sessionId;
+      p.snap = { ...p.snap, sessions: p.snap.sessions.map(s => s.id === current ? s : { ...s, openElsewhere: true, running: false, waiting: false }) };
+      await new Promise(done => setTimeout(done, 100));
+      const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc), switches = [];
+      ipc.invoke = (command, args) => {
+        if (command === 'new_session' || command === 'resume') switches.push(command);
+        return command === 'resume' ? Promise.resolve('external') : invoke(command, args);
+      };
+      const { engine, hiddenSessions } = await import('/src/bridge.ts');
+      const deleted = await engine.deleteSessions([{ id: current, title: 'Open chat' }]);
+      return { deleted, hidden: hiddenSessions.has(current), switches };
+    });
+    assert.deepEqual(result, { deleted: true, hidden: true, switches: ['new_session'] });
   } finally { await page.close(); }
 });
 
@@ -1751,7 +2031,7 @@ test(`${browserName}: select and delete chat folders alongside chats`, async () 
     await chat.waitFor({ state: 'hidden' });
     await chatRow('Chat to keep').waitFor();
     await sidebar.getByText('2 selected', { exact: true }).waitFor({ state: 'hidden' });
-    await page.getByText('Moved session to Recently Deleted', { exact: true }).waitFor();
+    await page.getByText('Moved chat to Recently Deleted', { exact: true }).waitFor();
     await empty.click({ modifiers: ['ControlOrMeta'] });
     await sidebar.locator('.picking').getByRole('button', { name: 'Delete' }).click();
     await empty.waitFor({ state: 'hidden' });
@@ -1796,6 +2076,32 @@ test(`${browserName}: mixed outcomes fit beside the run disclosure in narrow cha
         });
         assert.ok(fits, `${scope}: disclosure stays beside the headline, clear of badges`);
       }
+    }
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: partial search and read receipts keep limits visible without changing outcomes`, async () => {
+  const page = await browser.newPage({ viewport: { width: 360, height: 760 } });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    for (const [activity, text, hint] of [
+      ['search', 'no matches\n[coverage: results=0; scanned_files=3; bytes=19; unreadable_files=1; partial_files=0; binary_files=0; context_rows_capped=0; walk complete; coverage incomplete]', 'Partial search · 1 unreadable'],
+      ['search', '[coverage: results=0; walk complete; excluded_by_ignore_or_policy=5]', '5 excluded by ignore rules or policy'],
+      ['read', '3:text\n[lines 3-4 of 10; continue with `f.txt:5-`]\n', 'Partial read · lines 3–4 of 10'],
+    ]) {
+      await page.evaluate(({ activity, text }) => {
+        const p = window.__preview;
+        p.snap = { ...p.snap, entries: [{ kind: 'user', text: 'Check files', images: [] },
+          { kind: 'tool', key: activity, label: activity, toolId: activity, activity, target: 'f.txt', state: 'succeeded', check: false,
+            changedPaths: [], images: [], facts: [], output: { caption: 'result', text } },
+          { kind: 'assistant', text: 'Done.', reasoning: '', streaming: false }], turnFiles: {}, turnRunning: false };
+      }, { activity, text });
+      const row = page.locator(`[data-tool="${activity}"]`);
+      await row.getByText(hint, { exact: true }).waitFor();
+      assert.equal(await row.locator('.head .label').textContent(), activity === 'search' ? 'search the project' : 'read content');
+      assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth && el.classList.contains('succeeded')));
     }
   } finally { await page.close(); }
 });
@@ -1953,8 +2259,8 @@ test(`${browserName}: turn summary opens the turn's work timeline with actions o
     await diff.locator('.filename', { hasText: 'file-1.ts' }).waitFor();
     await lines.locator('.hunk').waitFor();
     assert.equal(await lines.evaluate(el => el.scrollTop), 180);
-    await card.getByRole('button', { name: /Check details: Receipts only/ }).click();
-    await card.getByRole('button', { name: /Show receipt · pnpm test/ }).press('Enter');
+    await card.getByRole('button', { name: /Check details: Tool results only/ }).click();
+    await card.getByRole('button', { name: /Show output · pnpm test/ }).press('Enter');
     await run.getByText('pnpm test output', { exact: true }).waitFor();
     assert.equal(await worked.getAttribute('aria-expanded'), 'true');
   } finally { await page.close(); }
@@ -2257,7 +2563,7 @@ test(`${browserName}: Identity settings list every Identity, including other pro
     });
     await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
     const settings = page.getByRole('dialog', { name: 'Settings' });
-    await openSettingsTab(settings, 'Features', 'Identities');
+    await openSettingsPage(settings, 'Identities');
     const all = settings.locator('section', { has: page.getByRole('heading', { name: 'All Identities' }) });
     await all.getByText('Only in else · /somewhere/else', { exact: true }).waitFor();
     await all.getByText('Shown in all projects', { exact: true }).waitFor();
@@ -2467,7 +2773,8 @@ test(`${browserName}: goal and mode hubs work without standalone shortcuts`, asy
         ] });
         if (command === 'engine_call' && args.method === 'get_modes') return Promise.resolve({
           plan: false, external_thinking: true, advisor: { enabled: true, model: 'preview/coach' },
-          modes: modeState, settings: {},
+          modes: modeState, settings: { fast_mode: true, slow_mode: false },
+          tier_support: { provider: window.__preview.snap.model.provider, fast: false, slow: false, ultra: false },
         });
         if (command === 'engine_call' && args.method === 'set_mode') {
           const { mode, enabled } = args.params;
@@ -2512,8 +2819,10 @@ test(`${browserName}: goal and mode hubs work without standalone shortcuts`, asy
 
     await prompt.fill('/mode');
     await command('mode').click();
-    const modes = page.getByRole('dialog', { name: 'Session modes' });
+    const modes = page.getByRole('dialog', { name: 'Chat modes' });
     await modes.getByRole('switch', { name: /^Plan mode/ }).waitFor();
+    assert.equal(await modes.getByRole('switch', { name: /^Fast mode.*Unavailable on/ }).isEnabled(), true);
+    assert.equal(await modes.getByRole('switch', { name: /^Slow mode.*Unavailable on/ }).isDisabled(), true);
     for (const label of [/^Read-only tools/, /^Offer skills/]) {
       const control = modes.getByRole('switch', { name: label });
       await control.click();
@@ -2627,7 +2936,7 @@ test(`${browserName}: a chat preview stays readable without mounting full histor
     });
     const scroller = page.locator('.scroller');
     await scroller.getByText('Newest saved prompt').waitFor();
-    await page.getByRole('status').filter({ hasText: 'Connecting to conversation…' }).waitFor();
+    await page.getByRole('status').filter({ hasText: 'Connecting to chat…' }).waitFor();
     assert.equal(await scroller.getByText('Loading older messages…').count(), 0);
     await page.evaluate(() => {
       window.__preview.patch({ historyLoading: false, canSend: true, entriesFrom: 0, entriesTail: [
@@ -2671,7 +2980,7 @@ test(`${browserName}: restart resumes a saved reading position without overridin
   } finally { await page.close(); }
 });
 
-test(`${browserName}: clicking a chat reopens it at the newest message`, async () => {
+test(`${browserName}: clicking the open chat goes to its newest message without resuming`, async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
@@ -2692,18 +3001,6 @@ test(`${browserName}: clicking a chat reopens it at the newest message`, async (
       });
       assert.equal(await scroller.evaluate(el => el.classList.contains('following')), false);
     };
-    await scrollUp();
-    await chat('Other chat').click();
-    await page.locator('.topbar .title').getByText('Other chat', { exact: true }).waitFor();
-    await chat('Reading chat').click();
-    await page.locator('.topbar .title').getByText('Reading chat', { exact: true }).waitFor();
-    const reopened = await scroller.evaluate(el => ({
-      following: el.classList.contains('following'),
-      gap: el.scrollHeight - el.scrollTop - el.clientHeight,
-    }));
-    assert.equal(reopened.following, true);
-    assert.ok(reopened.gap <= 2, `reopened ${reopened.gap}px from the bottom`);
-
     await scrollUp();
     const resumeCalls = () => page.evaluate(() => window.__preview.calls.filter(cmd => cmd === 'resume').length);
     const before = await resumeCalls();
@@ -2763,9 +3060,9 @@ test(`${browserName}: reported answers keep the warning, earlier source and only
     await page.locator('.earlier-copy summary').press('Enter');
     await page.locator('.earlier-copy .search-source:visible').waitFor();
     await page.keyboard.press(platform === 'macos' ? 'Meta+f' : 'Control+f');
-    await page.getByRole('textbox', { name: 'Find in conversation' }).fill('Sample answer');
+    await page.getByRole('textbox', { name: 'Find in chat' }).fill('Sample answer');
     await page.locator('.k-assistant .find-current').waitFor();
-    await page.getByRole('button', { name: 'Close conversation search' }).click();
+    await page.getByRole('button', { name: 'Close chat search' }).click();
     await page.evaluate(() => window.__preview.patch({ plan: [{ text: 'New', status: 'in_progress' }] }));
     await page.locator('.plan-chip').waitFor();
   } finally { await page.close(); }
@@ -2784,7 +3081,7 @@ test(`${browserName}: paged history trashes abandoned blanks and searches beyond
       p.snap = { ...p.snap, sessions: Array.from({ length: 64 }, (_, i) => ({ id: `old${i}`, title: `Archive ${i}`,
         running: false, waiting: false, selected: i === 0, empty: i === 63, meta: '3h ago' })) };
     });
-    const list = page.getByRole('navigation', { name: 'Sessions' });
+    const list = page.getByRole('navigation', { name: 'Chats' });
     await list.getByRole('button', { name: /Show older chats/ }).waitFor();
     assert.equal(await list.locator('.session').count(), 30);
     await list.getByRole('button', { name: /Show older chats/ }).press('Enter');
@@ -2795,13 +3092,13 @@ test(`${browserName}: paged history trashes abandoned blanks and searches beyond
     await page.locator('details.trash').getByText('Archive 63').waitFor();
     await page.locator('details.trash summary').click();
     await page.getByRole('button', { name: 'Search chats', exact: true }).click();
-    await page.getByRole('textbox', { name: 'Search sessions' }).fill('Archive 62');
+    await page.getByRole('textbox', { name: 'Search chats' }).fill('Archive 62');
     await list.getByText('Archive 62', { exact: true }).waitFor();
     await list.getByText('Found Archive 62').waitFor();
     await page.getByRole('button', { name: 'Find files', exact: true }).click();
     assert.equal(await page.getByRole('combobox', { name: 'Find a project file' }).inputValue(), 'Archive 62');
     await page.keyboard.press('Escape');
-    await page.getByRole('textbox', { name: 'Search sessions' }).fill('');
+    await page.getByRole('textbox', { name: 'Search chats' }).fill('');
     await page.keyboard.press('Tab');
     const filter = page.getByLabel('Filter chat titles');
     await filter.selectOption('Pinned');
@@ -2826,7 +3123,7 @@ test(`${browserName}: Find reaches messages outside the rendered history`, async
       platform: window.__preview.snap.platform, text: window.__preview.snap.entries[0].text,
     }));
     await page.keyboard.press(platform === 'macos' ? 'Meta+f' : 'Control+f');
-    await page.getByRole('textbox', { name: 'Find in conversation' }).fill(text);
+    await page.getByRole('textbox', { name: 'Find in chat' }).fill(text);
     await oldest.locator('.find-current').waitFor();
     await page.waitForFunction(() => {
       const match = document.querySelector('.scroller [data-entry="0"] .find-current');
@@ -2836,7 +3133,7 @@ test(`${browserName}: Find reaches messages outside the rendered history`, async
     });
     const view = page.locator('.scroller');
     assert.ok(await view.locator('.row').count() <= 80, 'a distant match must not mount the intervening history');
-    await page.getByRole('button', { name: 'Close conversation search' }).click();
+    await page.getByRole('button', { name: 'Close chat search' }).click();
     await view.evaluate(el => { el.scrollTop = el.scrollHeight; });
     await view.locator('[data-entry="81"]').waitFor();
     assert.ok(await view.locator('.row').count() <= 80, 'paging toward newer messages must evict older rows');
@@ -3093,11 +3390,11 @@ test(`${browserName}: voice capture, playback and draft correction are independe
     const panel = page.getByRole('region', { name: 'Voice mode' });
     await update({ phase: 'speaking', listening: true, hearingId: 7, speechPreview: 'find the tab' });
     await panel.getByText('find the tab').waitFor();
-    await panel.getByRole('button', { name: 'Turn the microphone off' }).press('Enter');
+    await panel.getByRole('button', { name: 'Mute microphone' }).press('Enter');
     await panel.getByText('Stop reading aloud').click();
     await update({ phase: 'thinking', hearingId: null, listening: false, heard: 'find the file' });
     assert.doesNotMatch(await panel.innerText(), /find the tab/);
-    await panel.getByRole('button', { name: 'Turn the microphone on' }).click();
+    await panel.getByRole('button', { name: 'Unmute microphone' }).click();
     assert.deepEqual(await page.evaluate(() => window.taps), [[false, undefined], [undefined, true], [true, undefined]]);
     assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
     await panel.getByText('Edit', { exact: true }).click();
@@ -3141,7 +3438,7 @@ test(`${browserName}: spoken replies are an independent chat toggle next to the 
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
     const mic = page.getByRole('button', { name: 'Voice mode', exact: true });
-    const speaker = page.getByRole('button', { name: 'Speak replies in this chat' });
+    const speaker = page.getByRole('button', { name: 'Read replies aloud in this chat' });
     await page.locator('textarea[data-prompt]').waitFor();
     assert.ok(await mic.isVisible() && await speaker.isVisible());
     assert.equal(await speaker.getAttribute('aria-pressed'), 'false');
@@ -3258,7 +3555,7 @@ test(`${browserName}: pasted videos play inline in new and reopened messages`, a
     if (process.env.DIAL_VIDEO_SCREENSHOT) await reopened.screenshot({ path: process.env.DIAL_VIDEO_SCREENSHOT });
     const platform = await page.evaluate(() => window.__preview.snap.platform);
     await page.keyboard.press(platform === 'macos' ? 'Meta+f' : 'Control+f');
-    const find = page.getByRole('textbox', { name: 'Find in conversation' });
+    const find = page.getByRole('textbox', { name: 'Find in chat' });
     await find.fill('Look at the transition');
     await reopened.locator('.user-text mark').getByText('Look at the transition', { exact: true }).waitFor();
     await find.fill('whisper.cpp');
@@ -3348,6 +3645,7 @@ test(`${browserName}: reading above live output stays put until jumping to the l
     await view.evaluate(el => { el.scrollTop -= 400; });
     const jump = view.getByRole('button', { name: 'Jump to the latest message' });
     await jump.waitFor();
+    assert.equal(await jump.innerText(), '');
     // WebKit compensates for row resizes above the reader by changing scrollTop.
     // Measure the line being read, not the scrollbar's absolute offset.
     const line = page.locator(`[data-entry="${row}"] .prose p`).nth(48);
@@ -3355,11 +3653,50 @@ test(`${browserName}: reading above live output stays put until jumping to the l
     const top = await position();
     await append(90);
     await page.waitForFunction(row => document.querySelectorAll(`[data-entry="${row}"] .prose p`).length === 90, row);
+    assert.equal(await jump.innerText(), 'New text');
     // scrollTop is integer-rounded in WebKit, but layout coordinates are fractional.
     assert.ok(Math.abs(await position() - top) < 1, 'the reading line moved by a pixel or more');
     await jump.click();
     await atEnd();
     await jump.waitFor({ state: 'detached' });
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: pausing the display holds one reply, not generation or the reading position`, async () => {
+  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 480, height: 740 } });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const view = page.locator('.transcript .scroller');
+    await view.waitFor();
+    const row = await page.evaluate(() => window.__preview.snap.entries.length);
+    const append = (lines, streaming = true) => page.evaluate(({ row, lines, streaming }) => window.__preview.patch({
+      turnRunning: streaming, entriesFrom: row, entriesTail: [{ kind: 'assistant', text: 'Read here.\n\n'.repeat(lines),
+        reasoning: '', streaming, abandoned: false }],
+    }), { row, lines, streaming });
+    const lines = view.locator(`[data-entry="${row}"] .prose p`);
+    const pause = view.getByRole('button', { name: 'Pause display' });
+    const resume = view.getByRole('button', { name: 'Resume display' });
+    await append(40);
+    await lines.nth(39).waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    await pause.press('Enter');
+    await resume.waitFor();
+    const position = () => lines.nth(36).evaluate(el => el.getBoundingClientRect().top);
+    const before = await position();
+    await append(60);
+    await view.getByText('New text', { exact: true }).waitFor();
+    assert.equal(await lines.count(), 40);
+    assert.ok(await page.evaluate(() => window.__preview.snap.turnRunning));
+    await resume.press('Enter');
+    await lines.nth(59).waitFor();
+    assert.ok(Math.abs(await position() - before) < 1);
+    await pause.click();
+    await resume.waitFor();
+    await append(70, false);
+    await lines.nth(69).waitFor();
+    await resume.waitFor({ state: 'detached' });
+    assert.ok(Math.abs(await position() - before) < 1);
   } finally { await page.close(); }
 });
 
@@ -3553,7 +3890,7 @@ test(`${browserName}: monitor popup offers session and project Always allow`, as
           summary: 'Watch site.log for runtime errors.', preview: { session: matcher, project: matcher } }] });
       }, scope);
       await card.getByRole('button', { name: 'Always allow…' }).click();
-      await card.getByRole('button', { name: `For this ${scope}` }).click();
+      await card.getByRole('button', { name: `For this ${scope === 'session' ? 'chat' : scope}` }).click();
       await card.waitFor({ state: 'hidden' });
       assert.deepEqual(await page.evaluate(() => window.decisions.at(-1)), [scope, decision]);
     }
@@ -3701,7 +4038,7 @@ test(`${browserName}: sidebar context actions and folder Identity defaults`, { t
     const item = name => menu.getByRole('menuitem').filter({ has: page.getByText(name, { exact: true }) });
     const identity = (name, pressed) => page.getByRole('region', { name: 'Identities' }).getByRole('button', { name, pressed }).and(page.locator('[aria-pressed]'));
     const oldTitle = 'Fix flaky websocket reconnect test';
-    const oldChat = page.getByRole('navigation', { name: 'Sessions' }).getByRole('button', { name: oldTitle });
+    const oldChat = page.getByRole('navigation', { name: 'Chats' }).getByRole('button', { name: oldTitle });
 
     async function installFixture(batch) {
       await header.waitFor();
@@ -3867,7 +4204,7 @@ test(`${browserName}: normal resume clears a stale sidebar row on external hando
   } finally { await page.close(); }
 });
 
-test(`${browserName}: Companion mic stays orange when Spoken replies changes`, async () => {
+test(`${browserName}: Companion mic keeps its live colour when Spoken replies changes`, async () => {
   const page = await browser.newPage({ viewport: { width: 396, height: 448 } });
   try {
     await page.goto(origin + '/companion.html');
@@ -3878,7 +4215,13 @@ test(`${browserName}: Companion mic stays orange when Spoken replies changes`, a
       if (await speak.getAttribute('aria-pressed') !== String(enabled)) await speak.click();
       await page.getByRole('button', { name: 'Spoken replies', pressed: enabled }).waitFor();
       assert.equal(await mic.getAttribute('aria-pressed'), 'true');
-      await page.waitForFunction(el => getComputedStyle(el).backgroundColor === 'rgb(245, 154, 70)', await mic.elementHandle(), { timeout: 2000 });
+      await page.waitForFunction(([mic, speak]) => {
+        const probe = document.body.appendChild(document.createElement('i'));
+        probe.style.color = 'var(--accent)';
+        const accent = getComputedStyle(probe).color;
+        probe.remove();
+        return getComputedStyle(mic).backgroundColor === accent && getComputedStyle(speak).backgroundColor !== accent;
+      }, [await mic.elementHandle(), await speak.elementHandle()], { timeout: 2000 });
     }
     await mic.click();
     await page.getByRole('button', { name: 'Microphone', pressed: false }).waitFor();
@@ -4017,7 +4360,7 @@ test(`${browserName}: a folded Companion widget stays folded and the model chip 
     const picker = page.getByRole('dialog', { name: 'Choose a model' });
     const search = picker.getByRole('textbox', { name: 'Search models' });
     await trigger.click();
-    await picker.getByRole('button', { name: /^openai 1$/ }).click();
+    await picker.getByRole('button', { name: /^OpenAI 1$/ }).click();
     assert.equal(await picker.getByRole('button', { name: /Claude Sonnet/ }).count(), 0);
     await search.fill('not-a-model');
     await picker.getByText('No model matches “not-a-model”.').waitFor();
@@ -4396,7 +4739,7 @@ for (const [platform, backend, prerequisite, permission, manual] of [
       assert.equal(await importDisk.count(), manual ? 1 : 0);
       await next.getByRole('button', { name: permission }).click();
       await next.getByRole('button', { name: 'Working…' }).waitFor();
-      assert.equal(await next.getByRole('button', { name: 'Cancel', exact: true }).count(), manual ? 0 : 1);
+      assert.equal(await next.getByRole('button', { name: 'Stop', exact: true }).count(), manual ? 0 : 1);
       const meter = next.getByRole('progressbar');
       assert.equal(await meter.evaluate(el => el.position), -1);
       if (platform === 'macos') {
@@ -4628,6 +4971,8 @@ test(`${browserName}: Changes previews and edits the current file without a base
     assert.equal(saved.path, 'local-notes.txt');
     assert.equal(saved.expectedSha256, 'baseline');
     assert.equal(saved.content, 'Updated local notes\n');
+    // The preview has no draft recovery; its one-time warning floats over the panel's header.
+    for (const close of await page.locator('.toasts').getByRole('button', { name: 'Dismiss', exact: true }).all()) await close.click();
     await inspector.getByRole('button', { name: 'Back', exact: true }).click();
     await inspector.getByText('Updated local notes', { exact: true }).waitFor();
     if (process.env.DIAL_FILE_FALLBACK_SCREENSHOT) await page.screenshot({ path: process.env.DIAL_FILE_FALLBACK_SCREENSHOT, animations: 'disabled' });
@@ -4738,7 +5083,7 @@ test(`${browserName}: checkpoint shortcuts only preview unambiguous retained tur
     await summary.locator('.what').click();
     const open = async file => {
       await summary.getByRole('button', { name: `Evidence for ${file}` }).click();
-      await summary.getByRole('button', { name: /Review retained/ }).last().click();
+      await summary.getByRole('button', { name: 'Review saved checkpoint…', exact: true }).last().click();
     };
     await open('one.ts');
     await panel.getByText(/preview 7/).waitFor();
@@ -4815,7 +5160,7 @@ test(`${browserName}: an untracked file pill opens its turn diff in the Changes 
     await inspector.getByRole('button', { name: 'Ask Dial about this change' }).click();
     assert.match(await page.locator('textarea[data-prompt]').inputValue(), /Before this turn → now.*local\.json/);
     await inspector.getByRole('button', { name: 'Compare current Git diff' }).press('Enter');
-    await inspector.getByText('Untracked file vs. empty file', { exact: true }).waitFor();
+    await inspector.getByText('Git · Untracked file vs. empty file', { exact: true }).waitFor();
     await inspector.getByText('+whole model', { exact: true }).waitFor();
     assert.equal(await inspector.getByText('-old model', { exact: true }).count(), 0);
     const next = inspector.getByRole('button', { name: 'Next hunk' });
@@ -4884,7 +5229,7 @@ test(`${browserName}: Type runtime builds searchable forms and views from fields
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
   try {
-    await page.setContent('<iframe width="360" height="600" sandbox="allow-scripts allow-forms"></iframe>');
+    await openHost(page, '<iframe width="360" height="600" sandbox="allow-scripts allow-forms"></iframe>');
     await page.evaluate(html => {
       const frame = document.querySelector('iframe');
       const type = { name: 'Lunch', icon: '✦', fields: [
@@ -4944,7 +5289,7 @@ test(`${browserName}: Type runtime limits layout and bound images to raster data
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
   try {
-    await page.setContent('<iframe sandbox="allow-scripts"></iframe>');
+    await openHost(page, '<iframe sandbox="allow-scripts"></iframe>');
     const valid = ['png', 'jpeg', 'gif', 'webp'].map(mime => `data:image/${mime};base64,AQIDBA==`);
     const invalid = ['javascript:void(0)', 'https://example.invalid/image', 'data:image/svg+xml;base64,AAAA',
       'data:text/html;base64,AAAA', 'data:image/png;base64,AAAA#bad', 'data:image/png;base64,A', [valid[0]]];
@@ -5010,7 +5355,9 @@ test(`${browserName}: Type buttons save a row and send only a reviewed request t
     await frame.evaluate((el, html) => { el.srcdoc = html; }, `<script>${runtime}</script>
       <template dial-items><button dial-set="status" value="Ready">Mark ready</button></template>${example}`);
     const app = frame.contentFrame();
-    await app.getByRole('button', { name: 'Mark ready', pressed: false }).click();
+    const mark = app.getByRole('button', { name: 'Mark ready', pressed: false });
+    await pointerReaches(page, mark);
+    await mark.click();
     await app.getByRole('button', { name: 'Mark ready', pressed: true }).waitFor();
     const request = app.locator('#research');
     const log = () => page.evaluate(() => window.actionLog);
@@ -5091,6 +5438,7 @@ test(`${browserName}: Type runtime supports generation, cancellation and reviewe
         field('schedule').onclick = () => dial.schedule('Review the notes');
       </script>`);
     const app = frame.contentFrame();
+    await pointerReaches(page, app.locator('#generate'));
     await app.locator('#title').fill('Release notes');
     await app.locator('#generate').click();
     const prompt = await review.textContent();
@@ -5131,7 +5479,7 @@ test(`${browserName}: Type runtime binds plain HTML to host data and writes`, as
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
   try {
-    await page.setContent('<iframe sandbox="allow-scripts allow-forms"></iframe>');
+    await openHost(page, '<iframe sandbox="allow-scripts allow-forms"></iframe>');
     await page.evaluate(runtime => {
       const frame = document.querySelector('iframe');
       window.calls = [];
@@ -5199,7 +5547,7 @@ test(`${browserName}: Type runtime measures narrow frames without activating cus
   const layout = (await asset('layout.html')).replace('__DIAL_LAYOUT__', 'collection');
   const page = await browser.newPage();
   try {
-    await page.setContent('<iframe width="360" height="600" inert sandbox="allow-scripts"></iframe>');
+    await openHost(page, '<iframe width="360" height="600" inert sandbox="allow-scripts"></iframe>');
     await page.evaluate(runtime => {
       const frame = document.querySelector('iframe');
       const send = data => frame.contentWindow.postMessage({ dial: 1, ...data }, '*');
@@ -5250,7 +5598,7 @@ test(`${browserName}: Type runtime accepts DOM actions, not scripts`, async () =
   const runtime = await readFile(new URL('../src-tauri/src/types/runtime.js', import.meta.url), 'utf8');
   const page = await browser.newPage();
   try {
-    await page.setContent('<iframe sandbox="allow-scripts"></iframe>');
+    await openHost(page, '<iframe sandbox="allow-scripts"></iframe>');
     const receipts = await page.evaluate(async runtime => {
       const frame = document.querySelector('iframe');
       const next = kind => new Promise(resolve => {
@@ -5373,12 +5721,17 @@ test(`${browserName}: health setup reviews a batch, skips manual steps, and veri
           { id: 'ffmpeg', name: 'FFmpeg', installed: installed.has('ffmpeg'), setupBlocker: '' },
           { id: 'whisper-cpp', name: 'Whisper', installed: installed.has('whisper-cpp'), setupBlocker: '' },
           { id: 'hindsight', name: 'Hindsight', installed: false, setupBlocker: 'Start Docker first.' },
+          { id: 'gleam', name: 'Gleam', installed: false, setupBlocker: 'install Gleam from https://gleam.run/getting-started/installing/ and put gleam on PATH' },
+          { id: 'texlab', name: 'TexLab', installed: false, setupBlocker: 'texlab publishes no build for this system: run `cargo install --locked --git https://github.com/latex-lsp/texlab --tag v5.26.0 texlab` (needs Rust), then check again' },
+          { id: 'vllm', name: 'vLLM', installed: false, supported: false, setupBlocker: 'Not available on this computer: it runs on Linux only.' },
         ] };
         if (cmd === 'doctor_fix') {
           window.setupCalls.push([args.id, args.apply]);
           if (args.apply && (args.id === 'ffmpeg' || window.verifyWhisper)) installed.add(args.id);
           return `${args.apply ? 'Finished' : 'Review'} ${args.id}`;
         }
+        if (cmd === 'shell_env_reload') { window.reloads = (window.reloads ?? 0) + 1; return { changed: ['EXAMPLE_API_KEY', 'PATH'], stale: ['OLD_KEY'] }; }
+        if (cmd === 'reconnect') { window.reconnects = (window.reconnects ?? 0) + 1; return; }
         if (cmd === 'cli_link_status') return { engine: '/preview/dial', link: '/preview/bin/dial', linked: true, onPath: true };
         if (cmd === 'engine_call' && args.method === 'apply_settings') return { applied: 'live' };
         return invoke(cmd, args);
@@ -5388,6 +5741,19 @@ test(`${browserName}: health setup reviews a batch, skips manual steps, and veri
       ui.settingsOpen = true;
     });
     await page.getByText('Start Docker first.').waitFor();
+    // Every manual step offers something to do: its page, its command, or its text.
+    assert.equal(await page.getByRole('button', { name: 'Open instructions for Gleam' }).getAttribute('title'), 'https://gleam.run/getting-started/installing/');
+    assert.equal(await page.getByRole('button', { name: 'Copy setup command for TexLab' }).getAttribute('title'), 'cargo install --locked --git https://github.com/latex-lsp/texlab --tag v5.26.0 texlab');
+    await page.getByRole('button', { name: 'Copy instructions for Hindsight' }).waitFor();
+    await page.getByRole('button', { name: 'Reload', exact: true }).click();
+    await page.getByText('Updated EXAMPLE_API_KEY, PATH. This chat now uses it.', { exact: false }).waitFor();
+    await page.getByText('Reopen Desktop to drop OLD_KEY.', { exact: false }).waitFor();
+    assert.deepEqual(await page.evaluate(() => [window.reloads, window.reconnects]), [1, 1]);
+    await page.getByText('3 more need a manual step and are not included.').waitFor();
+    await page.getByText('0 of 5 optional capabilities are set up', { exact: false }).waitFor();
+    await page.getByText('Not available on this computer (1)').click();
+    await page.getByText('it runs on Linux only.', { exact: true }).waitFor();
+    assert.equal(await page.locator('.unavailable button').count(), 0);
     await page.getByRole('button', { name: 'Review 2 available setups' }).click();
     const confirm = page.getByRole('button', { name: 'Install 2 capabilities' });
     await confirm.waitFor();
@@ -5596,9 +5962,16 @@ test(`${browserName}: inference engines browse by format and install independent
         ] };
         if (cmd === 'runtime_setup') {
           window.runtimeCalls.push(args.runtime);
-          if (window.runtimeCalls.length === 1) return false;
+          if (window.runtimeCalls.length === 1) return new Promise(resolve => { window.stopSetup = resolve; });
           if (window.runtimeCalls.length === 2) throw new Error('Setup interrupted');
           installed = true;
+          return true;
+        }
+        // The first request finds nothing to stop; the second ends the setup.
+        if (cmd === 'setup_cancel') {
+          window.cancelled = [...(window.cancelled ?? []), args.id];
+          if (window.cancelled.length === 1) return false;
+          setTimeout(() => window.stopSetup(false), 300);
           return true;
         }
         return invoke(cmd, args);
@@ -5623,7 +5996,15 @@ test(`${browserName}: inference engines browse by format and install independent
     await search.press(browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab');
     assert.ok(await download.evaluate(el => el === document.activeElement));
     await download.press('Enter');
-    await library.getByText(/setup cancelled/).waitFor();
+    const cancel = library.getByRole('button', { name: 'Stop Muse Inference setup' });
+    await cancel.click();
+    await page.getByText("This step can't be stopped right now.").waitFor();
+    await cancel.click();
+    await library.getByRole('status').filter({ hasText: 'Stopping Muse Inference…' }).waitFor();
+    assert.ok(await cancel.isDisabled());
+    await library.getByText(/setup stopped/).waitFor();
+    assert.equal(await cancel.count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.cancelled), ['muse-inference', 'muse-inference']);
     await download.click();
     await library.getByRole('alert').filter({ hasText: 'Setup interrupted' }).waitFor();
     await download.click();
@@ -5663,8 +6044,8 @@ test(`${browserName}: Model library asks separately for Muse Inference and Glimm
     assert.equal(await download.count(), 0);
     await search.fill('glimmer');
     for (const [decline, notice, calls] of [
-      ['muse-inference', /setup cancelled/, ['muse-inference']],
-      ['muse-glimmer', /download cancelled/, ['muse-inference', 'muse-glimmer']],
+      ['muse-inference', /setup stopped/, ['muse-inference']],
+      ['muse-glimmer', /download stopped/, ['muse-inference', 'muse-glimmer']],
       [null, /Glimmer is installed/, ['muse-inference', 'muse-glimmer', 'discover_models']],
     ]) {
       await page.evaluate(id => { window.declineSetup = id; window.museCalls = []; }, decline);
@@ -5739,19 +6120,19 @@ test(`${browserName}: Model library downloads and assigns only a usable local im
     await confirmation.getByRole('button', { name: 'Cancel' }).click();
     assert.deepEqual(await page.evaluate(() => window.imageCalls), []);
     await download.click();
-    await confirmation.getByRole('button', { name: 'Continue' }).click();
-    await library.getByRole('button', { name: 'Cancel download' }).click();
+    await confirmation.getByRole('button', { name: 'Download' }).click();
+    await library.getByRole('button', { name: 'Stop download' }).click();
     await library.getByText('Cancelled.', { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.imageCalls), [repo]);
     await page.evaluate(() => { window.completeImmediately = true; window.__preview.patch({ turnRunning: false }); });
     await download.click();
-    await confirmation.getByRole('button', { name: 'Continue' }).click();
+    await confirmation.getByRole('button', { name: 'Download' }).click();
     await library.getByRole('alert').filter({ hasText: 'checkpoint is not usable' }).waitFor({ timeout: 5000 });
     assert.deepEqual(await page.evaluate(() => window.imageCalls), [repo, repo, 'sd-cpp']);
 
     await page.evaluate(() => { window.completeImmediately = false; });
     await download.click();
-    await confirmation.getByRole('button', { name: 'Continue' }).click();
+    await confirmation.getByRole('button', { name: 'Download' }).click();
     await library.getByText('Downloading checkpoint', { exact: true }).waitFor();
     await library.getByRole('button', { name: 'Embedding models', exact: true }).click();
     await library.getByRole('button', { name: 'Image models', exact: true }).click();
@@ -5762,7 +6143,7 @@ test(`${browserName}: Model library downloads and assigns only a usable local im
 
     await page.evaluate(() => window.__preview.patch({ turnRunning: true }));
     await download.click();
-    await confirmation.getByRole('button', { name: 'Continue' }).click();
+    await confirmation.getByRole('button', { name: 'Download' }).click();
     await library.getByText('Downloading checkpoint', { exact: true }).waitFor();
     await page.evaluate(() => window.completeImageDownload());
     await library.getByText(/Downloaded\. Waiting for this turn to finish/).waitFor();
@@ -5771,6 +6152,121 @@ test(`${browserName}: Model library downloads and assigns only a usable local im
     await library.getByText(`${repo} is now assigned to the image role.`).waitFor({ timeout: 5000 });
     assert.deepEqual(await page.evaluate(() => window.imageCalls), [repo, repo, 'sd-cpp', repo, repo, 'sd-cpp', ['image', '/fixture/checkpoint']]);
   } finally { await page.close(); }
+});
+
+test(`${browserName}: Health uses an existing model server only after the engine accepts it`, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+  await page.evaluate(async () => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    window.useCalls = [];
+    let chosen = null;
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === 'doctor_report') return { notes: [], capabilities: [
+        { id: 'gopls', name: 'Go language server', installed: false, setupBlocker: '' },
+        { id: 'llama-cpp', name: 'llama.cpp', installed: !!chosen, path: chosen, setupBlocker: '', takesExecutable: true, chosenExecutable: chosen },
+      ] };
+      if (cmd === 'plugin:dialog|open') return window.pick;
+      if (cmd === 'use_executable') {
+        window.useCalls.push([args.id, args.path]);
+        if (args.path === '/bad') throw '/bad did not answer as llama.cpp';
+        chosen = args.path;
+        return chosen ? `llama.cpp now uses ${chosen}.` : 'llama.cpp is no longer set to an executable.';
+      }
+      if (cmd === 'cli_link_status') return { engine: '/preview/dial', link: '/preview/bin/dial', linked: true, onPath: true };
+      return invoke(cmd, args);
+    };
+    const { ui } = await import('/src/ui.ts');
+    ui.settingsTab = 'health';
+    ui.settingsOpen = true;
+  });
+  const choose = page.getByRole('button', { name: 'Choose an existing llama.cpp executable' });
+  await choose.waitFor();
+  assert.equal(await page.getByRole('button', { name: /existing Go language server/ }).count(), 0);
+  await page.evaluate(() => { window.pick = null; });
+  await choose.click();
+  await page.waitForFunction(() => !document.body.innerText.includes('Checking…'));
+  assert.deepEqual(await page.evaluate(() => window.useCalls), []);
+  await page.evaluate(() => { window.pick = '/bad'; });
+  await choose.click();
+  await page.getByRole('alert').filter({ hasText: '/bad did not answer as llama.cpp' }).waitFor();
+  await page.evaluate(() => { window.pick = '/my/llama-server'; });
+  await choose.click();
+  await page.getByText('llama.cpp now uses /my/llama-server.').waitFor();
+  await page.getByRole('button', { name: 'Stop using the chosen llama.cpp executable' }).click();
+  await choose.waitFor();
+  assert.deepEqual(await page.evaluate(() => window.useCalls), [['llama-cpp', '/bad'], ['llama-cpp', '/my/llama-server'], ['llama-cpp', null]]);
+});
+
+test(`${browserName}: Health shows one next step for each project debugger`, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+  await page.evaluate(async () => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    window.fixCalls = [];
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === 'doctor_report') return { notes: [], capabilities: [
+        { id: 'dlv', name: 'Delve (dlv)', installed: false, setupBlocker: '' },
+      ], debuggers: [
+        { adapter: 'dlv', fileTypes: ['.go'], installed: false, setupId: 'dlv', fix: 'Set up dlv in a terminal' },
+        { adapter: 'php-debug-adapter', fileTypes: ['.php'], installed: false, setupId: null, fix: 'Install `php-debug-adapter` and put it on PATH' },
+        { adapter: 'debugpy', fileTypes: ['.py'], installed: true, setupId: null, fix: '' },
+      ] };
+      if (cmd === 'doctor_fix') { window.fixCalls.push([args.id, args.apply]); return 'Would install dlv'; }
+      return invoke(cmd, args);
+    };
+    const { ui } = await import('/src/ui.ts');
+    ui.settingsTab = 'health';
+    ui.settingsOpen = true;
+  });
+  await page.getByText('Debuggers for this project', { exact: true }).waitFor();
+  await page.getByText('Install `php-debug-adapter` and put it on PATH').waitFor();
+  assert.equal(await page.getByText('Set up dlv in a terminal').count(), 0, 'the review button replaces the command');
+  assert.equal(await page.getByRole('button', { name: /Review setup for the/ }).count(), 1);
+  await page.getByRole('button', { name: 'Review setup for the dlv debugger' }).click();
+  await page.getByText('Would install dlv').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.fixCalls), [['dlv', false]], 'nothing installs before confirmation');
+});
+
+test(`${browserName}: installing the Desktop engine offers the terminal command once`, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+  await page.evaluate(() => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    window.linkCalls = [];
+    const shell = { profile: '~/.zshrc', line: 'export PATH="$HOME/.local/bin:$PATH"', present: false };
+    window.link = { engine: '/preview/dial', link: '/preview/bin/dial', linked: false, managed: false, onPath: false, other: null, blocked: false, shell };
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === 'cli_link_status') return window.link;
+      if (cmd === 'cli_link_set') { window.linkCalls.push(cmd); return window.link = { ...window.link, linked: true, managed: true }; }
+      if (cmd === 'cli_path_add') { window.linkCalls.push(cmd); return window.link = { ...window.link, shell: { ...shell, present: true } }; }
+      return invoke(cmd, args);
+    };
+    window.offer = () => import('/src/terminalCommand.ts').then(m => m.offerTerminalCommand());
+  });
+  const dialog = page.getByRole('dialog', { name: 'Use dial in your terminal too?' });
+  await page.evaluate(() => { void window.offer(); });
+  await dialog.getByText('export PATH=', { exact: false }).waitFor();
+  await dialog.getByRole('button', { name: 'Not now' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => window.linkCalls), []);
+  await page.evaluate(() => { void window.offer(); });
+  await dialog.getByRole('button', { name: 'Add command' }).click();
+  await page.getByText('Added. Open a new terminal to use dial.').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.linkCalls), ['cli_link_set', 'cli_path_add']);
+  // Already added, or another dial owns the name: nothing to ask.
+  await page.evaluate(() => window.offer());
+  await page.evaluate(() => { window.link = { ...window.link, linked: false, managed: false, other: '/usr/local/bin/dial' }; return window.offer(); });
+  assert.equal(await dialog.count(), 0);
 });
 
 test(`${browserName}: Kokoro setup downloads and selects in one click, only reporting verified success`, async () => {
@@ -5902,7 +6398,7 @@ test(`${browserName}: model picker exposes session overrides and route setup by 
   await trigger.press('Enter');
   const dialog = page.locator('dialog.menu');
   await dialog.locator('summary').press('Enter');
-  assert.match(await dialog.locator('details').innerText(), /medium · Conversation override/);
+  assert.match(await dialog.locator('details').innerText(), /medium · Chat override/);
   assert.match(await dialog.locator('details').innerText(), /loaded.*requested/s);
   assert.equal(await dialog.getByRole('button', { name: 'medium', exact: true, pressed: true }).count(), 1);
   await dialog.getByRole('button', { name: /Shared.*Unverified/ }).focus();
@@ -5942,7 +6438,7 @@ test(`${browserName}: model picker sorts newest across providers and keeps filte
     assert.deepEqual(await page.evaluate(() => window.modelDiscoveries), [true], 'only explicit refresh requests discovery when the list is populated');
     await sort.selectOption('newest');
     assert.deepEqual(await names(), ['Newer model', 'Older model', 'Undated model']);
-    await dialog.getByRole('button', { name: /^openai / }).click();
+    await dialog.getByRole('button', { name: /^OpenAI / }).click();
     assert.deepEqual(await names(), ['Newer model', 'Undated model']);
     await dialog.getByRole('textbox', { name: 'Search models' }).fill('undated');
     assert.deepEqual(await names(), ['Undated model']);
@@ -6079,7 +6575,7 @@ test(`${browserName}: Voice settings has microphone sliders and a test that neve
     const dialog = page.getByRole('dialog', { name: 'Settings' });
     const open = async () => {
       await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
-      await openSettingsTab(dialog, 'Features', 'Voice');
+      await openSettingsPage(dialog, 'Voice');
     };
     await open();
     const sensitivity = dialog.getByRole('slider', { name: /Input sensitivity/ });
@@ -6167,16 +6663,16 @@ test(`${browserName}: Piper speech failure opens Voice settings for models and k
 
 for (const [name, path, expected] of [
   ['providerScenarios', '/dev/ui-preview.html?state=idle', 7],
-  ['sessionScenarios', '/dev/ui-preview.html?state=idle', 8],
+  ['sessionScenarios', '/dev/ui-preview.html?state=idle', 9],
   ['questionScenarios', '/dev/ui-preview.html?state=question', 3],
   ['companionScenarios', '/companion.html', 5],
   ['checkpointScenarios', '/dev/ui-preview.html?state=idle', 7],
-  ['permissionScenarios', '/dev/ui-preview.html?state=idle', 1],
+  ['permissionScenarios', '/dev/ui-preview.html?state=idle', 2],
   ['toolProgressScenarios', '/dev/ui-preview.html?state=session', 1],
   ['toolOutcomeScenarios', '/dev/ui-preview.html?state=session', 1],
 ]) {
   test(`${browserName}: ${name}`, { timeout: 60_000 }, async t => {
-    // Session actions are not a scroll test; the preview's initial animated scroll closes menus.
+    // Chat actions are not a scroll test; the preview's initial animated scroll closes menus.
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 },
       ...(name === 'sessionScenarios' ? { reducedMotion: 'reduce' } : {}) });
     const errors = [];
@@ -6197,6 +6693,51 @@ for (const [name, path, expected] of [
   });
 }
 
+test(`${browserName}: saved roles and presets show before a slow model list, and saving one doesn't wait for it`, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+  await page.evaluate(async () => {
+    const ipc = window.__dialDevInternals;
+    const invoke = ipc.invoke.bind(ipc);
+    const save = (key, value) => invoke('engine_call', { method: 'set_setting', params: { key, value, scope: 'global' } });
+    const saved = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
+    await save('model_roles.small', saved);
+    await save('model_roles.embedding', { provider: 'fixture', model: 'saved-embedder' });
+    window.pendingLists = [];
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === 'engine_call' && args.method === 'list_models' && args.params?.inventory && !args.params.purpose)
+        await new Promise(resolve => window.pendingLists.push(resolve));
+      const reply = await invoke(cmd, args);
+      if (cmd === 'engine_call' && args.method === 'get_settings' && !args.params?.key)
+        reply.settings.push(...Object.entries(saved).map(([field, value]) => ({ key: `model_presets.everyday.main.${field}`, value, redacted: false })));
+      return reply;
+    };
+    const { ui } = await import('/src/ui.ts');
+    ui.settingsTab = 'roles';
+    ui.settingsOpen = true;
+  });
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  const small = settings.getByRole('button', { name: 'Quick jobs model', exact: true });
+  await small.getByText('Claude Sonnet 4.5').waitFor();
+  await settings.getByText('everyday', { exact: true }).waitFor();
+  await settings.getByRole('button', { name: 'Loading models…' }).waitFor();
+  assert.ok(await small.isDisabled(), 'choices wait for the model list');
+  assert.doesNotMatch(await settings.innerText(), /not listed|No compatible/, 'an unfinished list is not evidence of a missing model');
+
+  await page.evaluate(() => window.pendingLists.splice(0).forEach(resolve => resolve()));
+  await settings.getByRole('button', { name: 'Refresh', exact: true }).waitFor();
+  await small.click();
+  await settings.getByRole('option', { name: 'Unassigned', exact: true }).click();
+  await small.getByText('Unassigned').waitFor();
+  await page.waitForFunction(() => window.pendingLists.length > 0);
+  await page.waitForFunction(() => !document.querySelector('[aria-label="Quick jobs model"]').disabled);
+  await page.evaluate(() => window.pendingLists.splice(0).forEach(resolve => resolve()));
+  await settings.getByRole('button', { name: 'Refresh', exact: true }).waitFor();
+});
+
 test(`${browserName}: Companion settings reuse role settings, link to voice settings and open project memory`, async () => {
   const page = await browser.newPage();
   try {
@@ -6204,16 +6745,16 @@ test(`${browserName}: Companion settings reuse role settings, link to voice sett
     const settings = page.getByRole('dialog', { name: 'Settings' });
     const open = async () => {
       await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
-      await openSettingsTab(settings, 'Features', 'Companion');
+      await openSettingsPage(settings, 'Companion');
     };
     await open();
-    for (const [name, role] of [['Conversation model', 'companion'], ['Work model', 'task']]) {
+    for (const [name, role] of [['Chat model', 'companion'], ['Work model', 'task']]) {
       const picker = settings.getByRole('button', { name, exact: true });
       await picker.getByText('Main model (fallback)').waitFor();
       await picker.click();
       const menu = page.getByRole('dialog', { name: 'Choose a model' });
       await menu.getByRole('textbox', { name: 'Search models' }).fill('Claude Sonnet');
-      await menu.getByRole('button', { name: /Claude Sonnet 4.5.*anthropic/ }).click();
+      await menu.getByRole('button', { name: /Claude Sonnet 4.5.*Anthropic/ }).click();
       await picker.getByText('Claude Sonnet 4.5').waitFor();
       const assignment = await page.evaluate(key => window.__dialDevInternals.invoke('engine_call', { method: 'get_settings', params: { key } }), `model_roles.${role}`);
       assert.deepEqual(assignment.value, { provider: 'anthropic', model: 'claude-sonnet-4-5' });
@@ -6242,7 +6783,7 @@ test(`${browserName}: Companion settings reuse role settings, link to voice sett
       // Back from Voice to Companion first; later rounds reopen Settings, which also works when
       // Companion Memory is already active.
       if (i) await open();
-      else await openSettingsTab(settings, 'Features', 'Companion');
+      else await openSettingsPage(settings, 'Companion');
       await settings.getByRole('button', { name: 'Open Companion Memory' }).press('Enter');
       await page.getByRole('heading', { name: 'Project memory' }).waitFor();
       const memory = page.getByRole('group', { name: 'Companion panels' }).getByRole('button', { name: /^Memory/ });
@@ -6253,7 +6794,7 @@ test(`${browserName}: Companion settings reuse role settings, link to voice sett
   } finally { await page.close(); }
 });
 
-test(`${browserName}: Workers animate Working… only while actively running`, async () => {
+test(`${browserName}: Workers animate Running only while actively running`, async () => {
   const page = await browser.newPage();
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
@@ -6272,28 +6813,29 @@ test(`${browserName}: Workers animate Working… only while actively running`, a
     const panels = page.getByRole('button', { name: 'Plan and changes', exact: true });
     if (await panels.getAttribute('aria-pressed') !== 'true') await panels.click();
     await page.getByRole('button', { name: 'More panels', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Workers', exact: true }).press('Enter');
-    const roster = page.getByRole('region', { name: 'Session workers' });
+    await page.getByRole('menuitem', { name: 'Work', exact: true }).press('Enter');
+    await page.getByRole('button', { name: 'Workers', exact: true }).press('Enter');
+    const roster = page.getByRole('region', { name: 'Chat workers' });
     const row = roster.getByRole('button', { name: /Test writer/ });
-    const working = roster.getByText('Working…', { exact: true });
-    await row.getByText('Working…', { exact: true }).waitFor({ timeout: 3000 });
+    const working = roster.getByText('Running', { exact: true });
+    await row.getByText('Running', { exact: true }).waitFor({ timeout: 3000 });
     assert.equal(await working.filter({ visible: true }).count(), 1);
-    assert.equal(await roster.getByRole('button', { name: /Docs pass/ }).getByText('done', { exact: true }).isVisible(), true);
-    assert.equal(await roster.getByRole('button', { name: /Follow-up/ }).getByText('queued', { exact: true }).isVisible(), true);
+    assert.equal(await roster.getByRole('button', { name: /Docs pass/ }).getByText('Done', { exact: true }).isVisible(), true);
+    assert.equal(await roster.getByRole('button', { name: /Follow-up/ }).getByText('Queued', { exact: true }).isVisible(), true);
     assert.notEqual(await working.evaluate(el => getComputedStyle(el).animationName), 'none');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     assert.equal(await working.evaluate(el => getComputedStyle(el).animationName), 'none');
     await row.click();
-    await roster.locator('.detail').getByText('Working…', { exact: true }).waitFor({ timeout: 3000 });
+    await roster.locator('.detail').getByText('Running', { exact: true }).waitFor({ timeout: 3000 });
     await page.evaluate(() => { window.workerStatusFixture = 'done'; });
     await roster.getByRole('button', { name: 'Refresh workers' }).click();
-    await roster.locator('.detail').getByText('done', { exact: true }).waitFor();
+    await roster.locator('.detail').getByText('Done', { exact: true }).waitFor();
     await roster.getByRole('button', { name: 'All workers' }).click();
-    await row.getByText('done', { exact: true }).waitFor();
+    await row.getByText('Done', { exact: true }).waitFor();
     assert.equal(await working.count(), 0);
     await roster.getByRole('button', { name: 'Attention 1' }).press('Enter');
     assert.equal(await row.count(), 0);
-    const review = roster.getByRole('button', { name: /Review.*stalled/ });
+    const review = roster.getByRole('button', { name: /Review.*Stalled/ });
     await review.press('Enter');
     await roster.getByText('2 steps · 1 tool call', { exact: true }).filter({ visible: true }).waitFor();
     await roster.getByRole('button', { name: 'Draft a check-in' }).press('Enter');
@@ -6463,7 +7005,7 @@ test(`${browserName}: Companion chat shows how many of its sessions are working`
     const sidebar = page.locator('.sidebar');
     const companion = sidebar.locator('.collab-session');
     await companion.waitFor();
-    assert.equal(await companion.getByText(/Working/).count(), 0);
+    assert.equal(await companion.getByText(/Running/).count(), 0);
     await page.evaluate(() => {
       const preview = window.__preview;
       const collab = preview.snap.collabSessionId ?? 'preview-collab';
@@ -6481,13 +7023,13 @@ test(`${browserName}: Companion chat shows how many of its sessions are working`
         sessions: [...preview.snap.sessions.filter(s => s.id !== collab), ...extra],
       });
     });
-    await companion.getByText('Working · 3', { exact: true }).waitFor();
-    assert.equal(await companion.getAttribute('aria-label'), 'Companion chat, Working · 3');
+    await companion.getByText('Running · 3', { exact: true }).waitFor();
+    assert.equal(await companion.getAttribute('aria-label'), 'Companion chat, Running · 3');
     await page.evaluate(() => {
       const preview = window.__preview;
       preview.patch({ sessions: preview.snap.sessions.map(s => ({ ...s, running: false })) });
     });
-    await companion.getByText(/Working/).waitFor({ state: 'detached' });
+    await companion.getByText(/Running/).waitFor({ state: 'detached' });
   } finally { await page.close(); }
 });
 
@@ -6526,19 +7068,20 @@ test(`${browserName}: Settings sidebar sections stay hidden on reload and can be
     ['Identities', 'Identities', sidebar.getByRole('button', { name: 'Identities', exact: true })],
   ];
   const choose = async (tab, name, checked) => {
-    await openSettingsTab(settings, 'Features', tab);
+    await openSettingsPage(settings, tab);
     return settings.getByRole('switch', { name: `Show ${name} in sidebar`, checked });
   };
   try {
     await page.goto(url);
     for (const [, , row] of targets) await row.waitFor();
     await open();
-    // Four groups by purpose, every group titled and open; related pages are tabs of one entry.
+    // Engine purposes, without a second stop for a single page of the same name.
     const labels = nav.locator('.nav-label');
     await labels.first().waitFor();
-    const titles = (await labels.allTextContents()).map(t => t.trim());
-    assert.deepEqual(titles, ['General', 'Models', 'Agent', 'System']);
-    for (let i = 0; i < titles.length; i++) assert.equal(await labels.nth(i).getAttribute('aria-expanded'), 'true');
+    await nav.getByRole('button', { name: 'Experimental', exact: true }).waitFor();
+    const titles = (await nav.locator('.nav-label, .standalone > span').allTextContents()).map(t => t.trim());
+    assert.deepEqual(titles, ['Common', 'Appearance', 'Keys', 'Model', 'Connections', 'Safety', 'Tools', 'Memory', 'Learning', 'Experimental', 'Advanced']);
+    for (const label of await labels.all()) assert.equal(await label.getAttribute('aria-expanded'), 'true');
     await labels.first().press('Enter');
     assert.equal(await labels.first().getAttribute('aria-expanded'), 'false');
     await labels.first().press('Enter');
@@ -6582,6 +7125,7 @@ test(`${browserName}: Providers explains Antigravity CLI setup even with no subs
         return invoke(command, args);
       };
     });
+    await settings.getByRole('group', { name: 'How to connect' }).getByRole('button', { name: 'CLI', exact: true }).click();
     const cli = settings.getByRole('region', { name: 'CLI providers' });
     await cli.getByText('Antigravity CLI', { exact: true }).waitFor();
     assert.equal(await cli.getByRole('button', { name: 'Sign in', exact: true }).count(), 0);
@@ -6593,6 +7137,322 @@ test(`${browserName}: Providers explains Antigravity CLI setup even with no subs
   } finally { await page.close(); }
 });
 
+test(`${browserName}: Copy diagnostics adds the engine report and still copies when the engine cannot answer`, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.waitForFunction(() => !!window.__dialDevInternals && !!window.__preview?.snap?.workspace);
+  await page.evaluate(async () => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    window.copied = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      write: async ([item]) => { window.copied.push(await (await item.getType('text/plain')).text()); },
+    } });
+    ipc.invoke = async (command, args) => {
+      if (command === 'engine_call' && args.method === 'diagnostic_report') {
+        if (window.reportFails) throw new Error('unknown RPC method');
+        await new Promise(resolve => { window.finishReport = resolve; });
+        return { text: 'Provider: fixture' };
+      }
+      return invoke(command, args);
+    };
+    const { ui } = await import('/src/ui.ts');
+    ui.settingsTab = 'updates';
+    ui.settingsOpen = true;
+  });
+  const settings = page.locator('section.settings');
+  const copy = settings.getByRole('button', { name: 'Copy diagnostics', exact: true });
+  await copy.click();
+  assert.equal(await settings.getByRole('button', { name: 'Copying…', exact: true }).isDisabled(), true);
+  await page.waitForFunction(() => !!window.finishReport);
+  await page.evaluate(() => window.finishReport());
+  await copy.waitFor();
+  await page.evaluate(() => { window.reportFails = true; });
+  await copy.click();
+  await page.waitForFunction(() => window.copied.length === 2);
+  const [full, fallback] = await page.evaluate(() => window.copied);
+  assert.match(full, /^Dial Desktop [\s\S]*\n\nProvider: fixture$/);
+  assert.match(fallback, /^Dial Desktop [\s\S]*Engine report unavailable: update the Dial engine/);
+});
+
+test(`${browserName}: settings import lists accounts to connect and programs missing here`, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.waitForFunction(() => !!window.__dialDevInternals && !!window.__preview?.snap?.workspace);
+  await page.evaluate(async () => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    window.__preview.settingsFile = { input: JSON.stringify({
+      format: 'dial-settings', version: 1,
+      settings: { 'lsp.gopls.program': '/gone/gopls', 'lsp.zls.program': '/here/zls' },
+      accounts: [{ id: 'fixture', name: 'Fixture' }, { id: 'api-key:other', name: 'Other' }],
+    }) };
+    ipc.invoke = async (command, args) => {
+      if (command === 'provider_setup_open') return 7;
+      if (command === 'provider_setup_call') return { providers: [{ provider: 'fixture', name: 'Fixture', signed_in: true }], key_providers: [], endpoint_keys: [] };
+      if (command === 'settings_missing_programs') return args.paths.filter(path => path.startsWith('/gone/'));
+      return invoke(command, args);
+    };
+    const { ui } = await import('/src/ui.ts');
+    ui.settingsTab = 'transfer';
+    ui.settingsOpen = true;
+  });
+  const settings = page.locator('section.settings');
+  const button = name => settings.getByRole('button', { name, exact: true });
+  await button('Export…').click();
+  await settings.getByText(/^Exported /).waitFor();
+  const exported = await page.evaluate(() => JSON.parse(window.__preview.settingsFile.output));
+  assert.deepEqual(exported.accounts, [{ id: 'fixture', name: 'Fixture' }]);
+
+  await button('Import…').click();
+  await settings.getByText('Program not found on this computer: /gone/gopls', { exact: true }).waitFor();
+  assert.equal(await settings.getByText(/not found on this computer/).count(), 1);
+  // Only the account that is not connected here is listed.
+  await settings.getByText(/^Other\. Credentials are never/).waitFor();
+  await button('Open Providers').click();
+  await settings.getByRole('heading', { name: 'Providers & accounts' }).first().waitFor();
+});
+
+test(`${browserName}: Providers offers the next step after sign-in and after switching accounts`, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.waitForFunction(() => !!window.__dialDevInternals && !!window.__preview?.snap?.workspace);
+  await page.evaluate(() => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    let signedIn = false, active = 'a';
+    window.nextCalls = [];
+    const row = (modelId, label) => ({ provider: 'fixture', modelId, label, listed: true, contextWindow: null, reasoning: false });
+    window.setModels = rows => window.__preview.patch({ models: rows.map(([id, label]) => row(id, label)) });
+    ipc.invoke = async (command, args) => {
+      if (command === 'provider_setup_open') return 7;
+      if (command === 'provider_setup_call') {
+        if (args.method === 'login') { signedIn = true; return {}; }
+        if (args.method === 'logout') { window.nextCalls.push(['logout']); signedIn = false; return {}; }
+        return { providers: [{ provider: 'fixture', name: 'Fixture', signed_in: signedIn }], key_providers: [], endpoint_keys: [] };
+      }
+      if (command === 'auth_accounts') {
+        if (args.action === 'select') active = args.key;
+        return ['a', 'b'].map(key => ({ key, detail: `${key}@example.com`, active: key === active }));
+      }
+      if (command === 'set_model') { window.nextCalls.push([command, args.provider, args.modelId]); return true; }
+      if (command === 'reconnect') { window.nextCalls.push([command]); return true; }
+      return invoke(command, args);
+    };
+    window.setModels([['one', 'Fixture One']]);
+  });
+  const settings = page.locator('section.settings');
+  const open = () => page.evaluate(async () => {
+    const { ui } = await import('/src/ui.ts');
+    ui.settingsTab = 'providers';
+    ui.settingsOpen = true;
+  });
+  const button = name => settings.getByRole('button', { name, exact: true });
+  await open();
+  await button('Sign in').click();
+  await button('Use Fixture One').click();
+  await settings.waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => window.nextCalls), [['set_model', 'fixture', 'one']]);
+
+  // With several models, none is singled out.
+  await page.evaluate(() => window.setModels([['one', 'Fixture One'], ['two', 'Fixture Two']]));
+  await open();
+  assert.equal(await button('Sign out').count(), 0, 'a connected provider keeps its controls under Manage');
+  await button('Manage Fixture account').click();
+  await button('Sign out').click();
+  const signOut = page.getByRole('dialog', { name: 'Sign out of Dial?' });
+  await signOut.getByRole('button', { name: 'Cancel' }).click();
+  assert.deepEqual(await page.evaluate(() => window.nextCalls), [['set_model', 'fixture', 'one']]);
+  await button('Sign out').click();
+  await signOut.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await settings.getByText('Signed out.').waitFor();
+  assert.equal(await button('Choose a model').count(), 0);
+  await button('Sign in').click();
+  await button('Choose a model').waitFor();
+  assert.equal(await settings.getByRole('button', { name: /^Use Fixture/ }).count(), 0);
+
+  await button('Use this account').click();
+  await button('Reconnect now').click();
+  await settings.getByText('This chat reconnected with the account you chose.').waitFor();
+  assert.equal(await button('Reconnect now').count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.nextCalls.at(-1)), ['reconnect']);
+});
+
+test(`${browserName}: Providers adds, tests and removes a custom endpoint without a project`, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.waitForFunction(() => !!window.__dialDevInternals && !!window.__preview?.snap?.workspace);
+  await page.evaluate(() => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    const tables = {}, saved = new Set();
+    let output, finishLogin;
+    window.setup = { calls: [], old: false };
+    ipc.invoke = async (command, args) => {
+      if (command === 'provider_setup_open') { output = args.output; return 7; }
+      if (command !== 'provider_setup_call') return invoke(command, args);
+      const { method, params } = args;
+      if (method === 'auth_providers') return { providers: [], key_providers: [],
+        endpoint_keys: Object.keys(tables).map(id => ({ provider: `api-key:${id}`, name: id, key_saved: saved.has(id), can_remove: true })) };
+      window.setup.calls.push([method, params]);
+      if (method === 'login') {
+        output.onmessage({ event: 'auth_prompt', provider: params.provider, prompt_id: 'p1', message: 'Paste the key', allow_empty: false, secret: true });
+        return new Promise(resolve => { finishLogin = () => { saved.add(params.provider.slice('api-key:'.length)); resolve({}); }; });
+      }
+      if (method === 'auth_code') { finishLogin(); return {}; }
+      if (window.setup.old) throw 'unknown RPC method: the engine does not serve this';
+      if (method === 'get_settings') return { key: 'providers', value: { ...tables } };
+      const id = params.key?.slice('providers.'.length);
+      if (method === 'set_setting') { tables[id] = params.value; return { saved: true }; }
+      if (method === 'reset_setting') { delete tables[id]; return { removed: true }; }
+      if (method === 'list_models') return { models: [], checked: { provider_status: [{ id: params.provider, state: 'reachable', models: 3 }] } };
+      throw `unexpected ${method}`;
+    };
+    window.__preview.patch({ workspace: null, sessionId: null, settingsPage: null });
+  });
+  const settings = page.locator('section.settings');
+  const open = () => page.evaluate(async () => {
+    const { ui } = await import('/src/ui.ts');
+    ui.settingsTab = 'providers';
+    ui.settingsOpen = true;
+  });
+  const add = async (id, url) => {
+    const start = settings.getByRole('button', { name: 'Add provider', exact: true });
+    if (await start.count()) await start.click();
+    await settings.getByRole('button', { name: 'Custom endpoint', exact: true }).click();
+    assert.equal(await settings.getByLabel('API key variable (optional)').isVisible(), false, 'the variable stays under Advanced');
+    await settings.getByPlaceholder('my-proxy', { exact: true }).fill(id);
+    await settings.getByLabel('Base URL').fill(url);
+    await settings.getByRole('button', { name: 'Save endpoint' }).click();
+  };
+  const count = method => page.evaluate(method => window.setup.calls.filter(([m]) => m === method).length, method);
+  await open();
+
+  // A remote server asks for its key, then is tested.
+  await add('lab', 'https://lab.example.com/v1');
+  const key = settings.getByLabel('Paste the key');
+  await key.waitFor();
+  assert.equal(await key.getAttribute('type'), 'password');
+  assert.equal(await count('list_models'), 0, 'the test waits for the key');
+  await key.fill('fixture');
+  await settings.getByRole('button', { name: 'Save key' }).click();
+  await settings.getByText(/lab\.example\.com.*Key saved.*Connected · 3 models/).waitFor();
+
+  // A local one is tested straight away.
+  await add('local', 'http://localhost:11434/v1');
+  await settings.getByText(/localhost:11434.*Connected · 3 models/).waitFor();
+  assert.equal(await count('login'), 1);
+  const writes = await page.evaluate(() => window.setup.calls.filter(([m]) => m === 'set_setting').map(([, p]) => [p.key, p.scope]));
+  assert.deepEqual(writes, [['providers.lab', 'global'], ['providers.local', 'global']]);
+
+  await settings.getByRole('button', { name: 'Remove', exact: true }).last().click();
+  await page.getByRole('dialog', { name: 'Remove endpoint?' }).getByRole('button', { name: 'Remove', exact: true }).click();
+  await settings.getByText('Removed “local”.').waitFor();
+  assert.equal(await settings.getByText(/localhost:11434/).count(), 0);
+
+  // An engine without these methods says what to do instead of offering a form that fails.
+  await page.evaluate(async () => {
+    const { ui } = await import('/src/ui.ts');
+    window.setup.old = true;
+    ui.settingsOpen = false;
+  });
+  await settings.waitFor({ state: 'detached' });
+  await open();
+  await settings.getByText(/open a project, or update the engine/).waitFor();
+  assert.equal(await settings.getByRole('button', { name: 'Custom endpoint', exact: true }).count(), 0);
+});
+
+test(`${browserName}: Providers finds a running local server and offers its models`, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.waitForFunction(() => !!window.__dialDevInternals && !!window.__preview?.snap?.workspace);
+  await page.evaluate(async () => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    window.serverUp = false;
+    ipc.invoke = async (command, args) => {
+      if (command === 'provider_setup_open') return 7;
+      if (command === 'provider_setup_call') return { providers: [{ provider: 'fixture', name: 'Fixture', signed_in: true }], key_providers: [], endpoint_keys: [] };
+      if (command === 'auth_accounts') return [];
+      if (command === 'engine_call' && args.method === 'list_models' && args.params?.refresh) {
+        return { models: [], checked: { provider_status: window.serverUp ? [{ id: 'ollama', state: 'reachable', models: 2, base_url: 'http://127.0.0.1:11434' }] : [] } };
+      }
+      return invoke(command, args);
+    };
+    const { ui } = await import('/src/ui.ts');
+    ui.settingsTab = 'providers';
+    ui.settingsOpen = true;
+  });
+  const settings = page.locator('section.settings');
+  await settings.getByText('Signed in', { exact: true }).waitFor();
+  assert.equal(await settings.getByRole('group', { name: 'How to connect' }).count(), 0, 'nothing else is open once a provider is connected');
+  await settings.getByRole('button', { name: 'Add provider', exact: true }).click();
+  await settings.getByRole('button', { name: 'Local server', exact: true }).click();
+  await settings.getByText('Start Ollama, then check again.').waitFor();
+  // A chat reload clears the old results and looks again without closing the section.
+  await page.evaluate(() => window.__preview.patch({ historyLoading: true }));
+  await settings.getByText('Start Ollama, then check again.').waitFor({ state: 'detached' });
+  await page.evaluate(() => window.__preview.patch({ historyLoading: false }));
+  await settings.getByText('Start Ollama, then check again.').waitFor();
+  await page.evaluate(() => { window.serverUp = true; });
+  await settings.getByRole('button', { name: 'Check again' }).click();
+  await settings.getByText('http://127.0.0.1:11434 · 2 models').waitFor();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/providers.png` });
+  await settings.getByRole('button', { name: 'Choose a model from Ollama' }).click();
+  await settings.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(async () => (await import('/src/ui.ts')).ui.modelPickerOpen), true);
+});
+
+test(`${browserName}: the recommended model downloads and becomes the chat model, even after Settings closes`, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(8000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.waitForFunction(() => !!window.__dialDevInternals && !!window.__preview?.snap?.workspace);
+  await page.evaluate(async () => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    const repo = 'Qwen/Qwen2.5-Coder-7B-Instruct-GGUF';
+    const modelId = `/h/hub/models--${repo.replace('/', '--')}/snapshots/a/qwen2.5-coder-7b-instruct-q4_k_m.gguf`;
+    window.setupCalls = [];
+    window.modelId = modelId;
+    let started = false;
+    window.downloaded = false;
+    const status = () => ({ repo: started ? repo : '', file: null, running: started && !window.downloaded, completed: window.downloaded, message: 'Downloading', expectedBytes: 1, elapsedSecs: 1, retryable: false });
+    ipc.invoke = async (command, args) => {
+      if (command === 'model_host_memory') return 48 * 1024 ** 3;
+      if (command === 'model_cache_list' || command === 'model_hub_search') return [];
+      if (command === 'model_download_status') return status();
+      if (command === 'model_download_start') { started = true; window.setupCalls.push(['download', args.repo]); return status(); }
+      if (command === 'discover_models') {
+        if (window.downloaded) window.__preview.patch({ models: [{ provider: 'mlx', modelId, label: 'Qwen 7B', local: true, listed: true, contextWindow: null, reasoning: false, vision: false, configured: false }] });
+        return true;
+      }
+      if (command === 'set_model') { window.setupCalls.push(['use', args.modelId]); return true; }
+      return invoke(command, args);
+    };
+    const { ui } = await import('/src/ui.ts');
+    ui.settingsTab = 'library';
+    ui.settingsOpen = true;
+  });
+  const card = page.getByRole('region', { name: 'Recommended model' });
+  await card.getByText('Qwen2.5 Coder 7B').waitFor();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/recommended.png` });
+  await card.getByRole('button', { name: 'Download & use Qwen2.5 Coder 7B' }).click();
+  const consent = page.getByRole('dialog', { name: 'Download model?' });
+  await consent.getByText(/uses it in this chat/).waitFor();
+  await consent.getByRole('button').last().click();
+  await card.getByRole('button', { name: /^Downloading/ }).waitFor();
+  await page.evaluate(async () => { (await import('/src/ui.ts')).ui.settingsOpen = false; window.downloaded = true; });
+  await page.getByText('This chat now uses Qwen2.5 Coder 7B.').waitFor();
+  const [calls, id] = await page.evaluate(() => [window.setupCalls, window.modelId]);
+  assert.deepEqual(calls, [['download', 'Qwen/Qwen2.5-Coder-7B-Instruct-GGUF'], ['use', id]]);
+});
+
 test(`${browserName}: Types model preference is saved and used before sending in a new Type chat`, async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -6601,14 +7461,14 @@ test(`${browserName}: Types model preference is saved and used before sending in
   const menu = page.getByRole('dialog', { name: 'Choose a model' });
   const openTypes = async () => {
     await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
-    await openSettingsTab(settings, 'Features', 'Types');
+    await openSettingsPage(settings, 'Types');
   };
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
     await openTypes();
     await picker.getByText('Main model (fallback)').waitFor();
     await picker.click();
-    await menu.getByRole('button', { name: /Claude Opus 4.1.*anthropic/ }).click();
+    await menu.getByRole('button', { name: /Claude Opus 4.1.*Anthropic/ }).click();
     await picker.getByText(/Claude Opus 4.1/).waitFor();
     assert.equal(await page.evaluate(() => window.__preview.calls.includes('set_model')), false);
     await page.reload();
@@ -6701,7 +7561,7 @@ test(`${browserName}: Companion repairs bare model IDs and saves the selected pr
     });
     await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
     const settings = page.getByRole('dialog', { name: 'Settings' });
-    await openSettingsTab(settings, 'Features', 'Companion');
+    await openSettingsPage(settings, 'Companion');
     const menu = page.getByRole('dialog', { name: 'Choose a model' });
     const search = menu.getByRole('textbox', { name: 'Search models' });
     const repair = settings.getByRole('button', { name: 'Choose exact route' });
@@ -6710,7 +7570,7 @@ test(`${browserName}: Companion repairs bare model IDs and saves the selected pr
     assert.equal(await search.inputValue(), 'shared-chat');
     assert.equal(await menu.getByRole('button', { name: /Shared Chat/ }).count(), 3);
     await menu.getByRole('button', { name: /Shared Chat.*chatgpt.*test-workspace/ }).click();
-    const conversation = settings.getByRole('button', { name: 'Conversation model', exact: true });
+    const conversation = settings.getByRole('button', { name: 'Chat model', exact: true });
     await conversation.getByText(/Shared Chat.*chatgpt.*test-workspace/).waitFor();
     assert.equal(await repair.count(), 0);
     assert.deepEqual(await read('companion'), { provider: 'chatgpt', model: 'shared-chat', base_url: 'https://chatgpt.example/v1', account_id: 'test-workspace' });
@@ -6928,8 +7788,8 @@ test(`${browserName}: Companion Working on counts active rows, puts attention fi
     assert.equal(await count(), await activeRows.count());
     assert.match(await work.ariaSnapshot(), /Working on\s+2\s*,\s*1 waiting for you/);
     assert.match(await rows.first().innerText(), /Needs approval/);
-    await rows.first().getByRole('button', { name: 'Open session' }).click();
-    await rows.first().getByRole('button', { name: 'Stop session' }).click();
+    await rows.first().getByRole('button', { name: 'Open chat' }).click();
+    await rows.first().getByRole('button', { name: 'Stop chat' }).click();
     await page.getByRole('heading', { name: 'Needs you', exact: true }).waitFor({ state: 'hidden' });
     assert.equal(await count(), 1);
     await rows.filter({ hasText: 'Finished draft' }).getByRole('button', { name: 'Remove from list' }).click();
@@ -6952,14 +7812,14 @@ test(`${browserName}: Activity updates Outcome and Behavior without reopening th
     const panels = page.getByRole('button', { name: 'Plan and changes', exact: true });
     if (await panels.getAttribute('aria-pressed') !== 'true') await panels.click();
     await page.getByRole('button', { name: 'More panels', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Activity', exact: true }).press('Enter');
-    const chart = page.getByRole('region', { name: 'Session behavior' });
+    await page.getByRole('menuitem', { name: 'Work', exact: true }).press('Enter');
+    const chart = page.getByRole('region', { name: 'Chat behavior' });
     const outcome = page.getByRole('region', { name: 'Outcome', exact: true });
     const recordOutcome = (status, passed, failed, running) => page.evaluate(({ status, passed, failed, running }) => {
       window.__preview.patch({ turnRunning: running, turnFiles: {
         2: { paths: [], incomplete: null, changeset: { outcome: 'completed' } },
         7: { paths: [], incomplete: null, changeset: { outcome: status, summary: {
-          checks_passed: passed, checks_failed: failed, checks_stale: 0, checks_not_run: 0,
+          checks_passed: passed, checks_failed: failed, checks_stale: 0, checks_not_run: 0, regressions: 0, pre_existing_failures: 0,
         } } },
       } });
     }, { status, passed, failed, running });
@@ -6968,7 +7828,7 @@ test(`${browserName}: Activity updates Outcome and Behavior without reopening th
     await outcome.getByText('Incomplete', { exact: true }).waitFor();
     await outcome.getByText('1 failed', { exact: true }).waitFor();
     await recordOutcome('incomplete', 0, 1, true);
-    await outcome.getByText('Turn in progress').waitFor();
+    await outcome.getByText('Turn running').waitFor();
     await outcome.getByText('Incomplete', { exact: true }).waitFor();
     const update = (score, live = null) => page.evaluate(({ score, live }) => window.__preview.patch({ sessionReview: {
       critical: score === 100 || live === 30000,
@@ -6983,7 +7843,7 @@ test(`${browserName}: Activity updates Outcome and Behavior without reopening th
     const bar = chart.locator('.metric').filter({ hasText: 'Repeats' });
     const reasoning = chart.locator('.metric').filter({ hasText: 'Reasoning time' });
     await update(30, 9000);
-    await chart.getByText(/^Across this session:/).waitFor();
+    await chart.getByText(/^Across this chat:/).waitFor();
     await chart.getByText('Reasoning now · 9.0s', { exact: true }).waitFor();
     const reasoningBefore = await reasoning.locator('.fill').boundingBox();
     await update(30, 30000);
@@ -7009,12 +7869,63 @@ test(`${browserName}: Activity updates Outcome and Behavior without reopening th
     await chart.getByText('Observed details', { exact: true }).click();
     await chart.getByText('read ×3', { exact: true }).waitFor();
     await recordOutcome('completed', 0, 0, false);
-    await outcome.getByText('Completed', { exact: true }).waitFor();
+    await outcome.getByText('Done', { exact: true }).waitFor();
     await outcome.getByText('No checks recorded', { exact: true }).waitFor();
-    await outcome.getByText('Turn in progress').waitFor({ state: 'hidden' });
+    await outcome.getByText('Turn running').waitFor({ state: 'hidden' });
     await page.evaluate(() => window.__preview.patch({ sessionId: 'different-session', sessionReview: null, turnFiles: {} }));
     await outcome.getByText('No recorded outcome yet.').waitFor();
     await chart.getByText('Waiting for the first model or tool observation.').waitFor();
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: choices made during a turn show at once and apply when it ends`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+  page.setDefaultTimeout(5000);
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+      window.engineModes = { plan: false, external_thinking: false, advisor: { enabled: false, completion_only: false, model: null },
+        modes: { vibe: false, skillful: false, goal: { goal: null } }, settings: {} };
+      ipc.invoke = (command, args) => {
+        if (command === 'engine_call' && args.method === 'get_modes') return Promise.resolve(structuredClone(window.engineModes));
+        if (command === 'engine_call' && args.method === 'plan') { window.engineModes.plan = args.params.enabled; return Promise.resolve({}); }
+        return invoke(command, args);
+      };
+      const { snap, patch } = window.__preview;
+      const next = { ...snap.models[0], provider: 'preview', modelId: 'next', label: 'Next model', local: false, thinkingLevels: ['low', 'max'], defaultThinking: 'low' };
+      patch({ model: { ...snap.model, thinking: 'low', levels: ['low', 'high'], thinkingSettable: true }, models: [...snap.models, next], turnRunning: true });
+    });
+    const trigger = page.locator('.picker .trigger').first();
+    await trigger.click();
+    const picker = page.getByRole('dialog', { name: 'Choose a model' });
+    const level = name => picker.locator('.thinking').getByRole('button', { name, exact: true });
+    await level('high').click();
+    await level('high').and(page.locator('[aria-pressed=true]')).waitFor();
+    assert.match(await trigger.innerText(), /high/);
+    assert.equal(await page.evaluate(() => window.__preview.snap.model.thinking), 'low');
+    if (process.env.DIAL_QUEUE_SCREENSHOT) await page.screenshot({ path: process.env.DIAL_QUEUE_SCREENSHOT, animations: 'disabled' });
+
+    // A queued model offers its own levels, and the effort picked for it stays with it.
+    await picker.getByRole('textbox', { name: 'Search models' }).fill('Next model');
+    await picker.getByRole('textbox', { name: 'Search models' }).press('Enter');
+    await page.waitForFunction(() => window.__preview.snap.pendingChanges?.model?.modelId === 'next');
+    if (!await picker.isVisible()) await trigger.click();
+    await level('max').click();
+    await level('max').and(page.locator('[aria-pressed=true]')).waitFor();
+    assert.match(await trigger.innerText(), /Next model[\s\S]*max/);
+
+    await picker.getByRole('button', { name: 'Chat modes', exact: true }).click();
+    const plan = page.getByRole('dialog', { name: 'Chat modes' }).getByRole('switch', { name: /^Plan mode/ });
+    await plan.click();
+    await plan.and(page.getByRole('switch', { checked: true })).waitFor();
+    assert.equal(await page.evaluate(() => window.engineModes.plan), false);
+
+    await page.evaluate(() => window.__preview.patch({ turnRunning: false }));
+    await page.waitForFunction(() => window.engineModes.plan && !window.__preview.snap.pendingChanges);
+    assert.deepEqual(await page.evaluate(() => { const { modelId, thinking } = window.__preview.snap.model; return { modelId, thinking }; }), { modelId: 'next', thinking: 'max' });
+    await plan.and(page.getByRole('switch', { checked: true })).waitFor();
   } finally { await page.close(); }
 });
 
@@ -7025,13 +7936,17 @@ test(`${browserName}: Activity saves chat thresholds and sends a scoped manual n
     const panels = page.getByRole('button', { name: 'Plan and changes', exact: true });
     if (await panels.getAttribute('aria-pressed') !== 'true') await panels.click();
     await page.getByRole('button', { name: 'More panels', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Activity', exact: true }).press('Enter');
-    const chart = page.getByRole('region', { name: 'Session behavior' });
-    const slider = chart.getByRole('slider', { name: 'Repeats nudge threshold' });
+    await page.getByRole('menuitem', { name: 'Work', exact: true }).press('Enter');
+    const chart = page.getByRole('region', { name: 'Chat behavior' });
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    const slider = settings.getByRole('slider', { name: 'Repeats nudge threshold' });
     const nudge = chart.getByRole('button', { name: 'Nudge: Repeats', exact: true });
-    assert.equal(await chart.getByRole('slider').count(), 4);
+    assert.equal(await chart.getByRole('slider').count(), 0);
     assert.equal(await chart.getByRole('button', { name: /^Nudge:/ }).count(), 4);
     assert.equal(await nudge.isDisabled(), true);
+    await chart.getByRole('button', { name: 'Automatic nudge settings', exact: true }).click();
+    await slider.waitFor();
+    assert.equal(await settings.getByRole('slider', { name: /nudge threshold$/ }).count(), 4);
     assert.equal(await slider.inputValue(), '3');
     await slider.press('Home');
     await page.waitForFunction(() => window.__preview.snap.sessionReview?.thresholds?.repeats === 0);
@@ -7041,12 +7956,17 @@ test(`${browserName}: Activity saves chat thresholds and sends a scoped manual n
       window.__preview.patch({ sessionId: 'another-chat', sessionReview: null });
       return { sessionId, sessionReview };
     });
-    await chart.getByText('Waiting for the first model or tool observation.').waitFor();
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Repeats nudge threshold"]')?.value === '3');
     assert.equal(await slider.inputValue(), '3');
     await page.evaluate(first => window.__preview.patch({ ...first, turnRunning: true }), first);
-    await chart.getByText('Manual nudges are available during a turn.', { exact: false }).waitFor();
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Repeats nudge threshold"]')?.value === '0');
     assert.equal(await slider.inputValue(), '0');
-    assert.equal(await slider.isDisabled(), true);
+    await slider.press('End');
+    await page.waitForFunction(() => window.__preview.snap.pendingChanges?.changes[0]?.params.value === 9);
+    assert.equal(await slider.inputValue(), '9');
+    assert.equal(await page.evaluate(() => window.__preview.snap.sessionReview.thresholds.repeats), 0);
+    await page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'hidden' });
     await nudge.click();
     await page.getByText('Repeats nudge queued for the next turn step.', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => window.__preview.snap.entries.at(-1).message),
@@ -7119,7 +8039,7 @@ test(`${browserName}: microphone readiness and recovery are visible and stoppabl
     assert.ok(await panel.getByRole('button', { name: 'End voice mode' }).isEnabled());
     await update({ phase: 'waiting', micPending: 'recovering', micAttempt: 2 });
     await panel.getByText(/Reconnecting microphone · Attempt 2/).waitFor();
-    assert.ok(await panel.getByRole('button', { name: 'Turn the microphone off' }).isEnabled());
+    assert.ok(await panel.getByRole('button', { name: 'Mute microphone' }).isEnabled());
     await panel.getByRole('button', { name: 'Open voice settings' }).press('Enter');
     const settings = page.getByRole('dialog', { name: 'Settings' });
     await settings.getByText(/Reconnecting microphone · Attempt 2/).waitFor();
@@ -7180,7 +8100,7 @@ test(`${browserName}: reading layouts, replay chips, bookmarks and nested answer
     const outline = page.getByLabel('Jump to a request');
     await outline.selectOption('1');
     await button('Bookmark selected request').press('Space');
-    await button('Close conversation search').click();
+    await button('Close chat search').click();
     await page.keyboard.press(find);
     assert.equal(await outline.locator('option').last().textContent(), '★ 2. Review this.');
   } finally { await page.close(); }
@@ -7257,8 +8177,10 @@ test(`${browserName}: saved browser tabs require consent after restart and resto
   await button('Load pages').click();
   await button(urls[1]).waitFor();
   await page.locator('.tab-name[aria-current=page]').filter({ hasText: urls[0] }).waitFor();
-  await more('Forget saved tabs…');
-  await button('Forget tabs').click();
+  await more('Forget saved tabs');
+  await button('Undo').click();
+  // The menu offers this only while tabs are saved, so finding it again shows Undo restored them.
+  await more('Forget saved tabs');
   await page.reload();
   await address.waitFor();
   assert.equal(await reopen.count(), 0);

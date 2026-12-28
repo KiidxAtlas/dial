@@ -4,8 +4,9 @@
 import { computed, ref, watch } from 'vue';
 import { dualRows, pinCommand, recipeRoles, type Pin, type Profile, type Recipe } from '../../boardProfiles';
 import { addToPrompt } from '../../workspace';
+import type { BoardWiring } from '../../types';
 
-const props = defineProps<{ profile: Profile; device: string; live: boolean; reply: string }>();
+const props = defineProps<{ profile: Profile; device: string; live: boolean; reply: string; wiring?: BoardWiring | null }>();
 const emit = defineEmits<{ send: [lines: string[]] }>();
 const picked = ref<Pin | null>(null), recipe = ref<Recipe | null>(null);
 /** What was last sent from here; the board's answer shows under it. */
@@ -15,7 +16,9 @@ watch(() => props.live, on => { if (!on) sent.value = ''; });
 const answer = computed(() => sent.value ? props.reply.split('\n').map(l => l.trimEnd()).filter(Boolean).slice(-5).join('\n') : '');
 function transmit(lines: string[]) { sent.value = lines.join(' · '); emit('send', lines); }
 
-const roles = computed(() => recipeRoles(recipe.value));
+/** Dial's wiring lights up its pins; choosing a project from the list lights that one up instead. */
+watch(() => props.wiring, () => { picked.value = null; recipe.value = null; });
+const roles = computed(() => recipeRoles(recipe.value ?? (props.wiring && { wires: props.wiring.wires.map(w => ({ part: w.part, pin: w.pin })) })));
 const supply = computed(() => props.profile.pins.filter(p => p.number === undefined));
 const numbered = computed(() => props.profile.pins.filter(p => p.number !== undefined));
 const rows = computed(() => dualRows(props.profile.pins));
@@ -123,17 +126,17 @@ function askRecipe(r: Recipe) {
 .pins { display: grid; gap: var(--space-sm-md); min-width: 0; }
 h4, p { margin: 0; } h4 { font-size: var(--text-base); margin-top: var(--space-xs); }
 p, small { color: var(--text-muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
-button { background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text); padding: 5px 9px; font: inherit; font-size: 12px; cursor: pointer; }
+button { background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); padding: 5px 9px; font: inherit; font-size: 12px; cursor: pointer; }
 button:disabled { opacity: .55; cursor: default; } .primary { background: var(--active); }
 .legend { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-sm-md); font-size: var(--text-xs); color: var(--text-muted); }
 .legend span { display: inline-flex; align-items: center; gap: var(--space-xs); } .legend i { width: 8px; height: 8px; border-radius: 2px; background: var(--k); }
 .power { --k: var(--danger); } .ground { --k: var(--text-faint); } .io { --k: var(--teal); } .caution { --k: var(--warning); } .reserved { --k: var(--border-strong); }
 .pin { display: grid; justify-items: center; gap: 0; padding: var(--space-xs) var(--space-xxs); min-width: 0; border-color: var(--border); border-bottom: 3px solid var(--k); font-family: var(--font-mono, monospace); }
-.pin strong { font-size: 11.5px; font-weight: 600; } .pin small { font-size: 10px; line-height: 1.1; color: var(--text-faint); }
+.pin strong { font-size: var(--text-xs); font-weight: 600; } .pin small { font-size: 10px; line-height: 1.1; color: var(--text-faint); }
 .pin.reserved strong { color: var(--text-faint); }
 .pin.on { outline: 2px solid var(--accent); outline-offset: 1px; }
 .pin.used { background: color-mix(in srgb, var(--k) 22%, var(--surface)); border-color: var(--k); }
-.header-row { list-style: none; margin: 0; padding: var(--space-xs-sm); display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: var(--space-xs); background: var(--bubble); border-radius: 8px; }
+.header-row { list-style: none; margin: 0; padding: var(--space-xs-sm); display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: var(--space-xs); background: var(--bubble); border-radius: var(--radius-sm); }
 .header-row .pin { width: 100%; }
 .group { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: var(--space-xs); }
 .dual { display: grid; grid-template-columns: 20px minmax(0, 1fr) 26px minmax(0, 1fr) 20px; gap: 3px 4px; align-items: center; }
@@ -142,7 +145,7 @@ button:disabled { opacity: .55; cursor: default; } .primary { background: var(--
 .dual .num { font-size: 10px; text-align: center; color: var(--text-faint); }
 .pin.wide { display: flex; justify-content: space-between; gap: var(--space-xs-sm); padding: 3px 7px; min-height: 24px; align-items: center; }
 .pin.wide em { font: 10px/1.2 var(--font-ui); font-style: normal; color: var(--text); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.detail { display: grid; gap: 7px; padding: var(--space-sm-md); border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); }
+.detail { display: grid; gap: 7px; padding: var(--space-sm-md); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); }
 .detail header { display: flex; justify-content: space-between; align-items: center; gap: var(--space-sm); } .detail strong { font-size: var(--text-base); }
 .tag { font-size: var(--text-xs); color: var(--text-muted); display: inline-flex; align-items: center; gap: 5px; } .tag::before { content: ''; width: 8px; height: 8px; border-radius: 2px; background: var(--k); }
 .chips { display: flex; flex-wrap: wrap; gap: var(--space-xs); list-style: none; margin: 0; padding: 0; }
@@ -150,7 +153,7 @@ button:disabled { opacity: .55; cursor: default; } .primary { background: var(--
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); }
 .hint { font-style: italic; }
 .recipes { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-xs-sm); }
-.recipes > li { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; } .recipes > li.open { border-color: var(--border-strong); }
+.recipes > li { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; } .recipes > li.open { border-color: var(--border-strong); }
 .recipe { display: grid; gap: 1px; width: 100%; text-align: left; border: 0; border-radius: 0; padding: var(--space-sm) var(--space-sm-md); background: transparent; }
 .recipe strong { font-size: var(--text-sm); } .recipe:hover { background: var(--hover); }
 .steps { display: grid; gap: var(--space-sm); padding: 0 var(--space-sm-md) var(--space-sm-md); }
@@ -160,5 +163,5 @@ td { padding: 3px 6px 3px 0; border-top: 1px solid var(--border); vertical-align
 .pin.inline { display: inline-block; padding: 1px 6px; font-size: var(--text-xs); }
 ol { margin: 0; padding-left: 18px; font-size: 12px; color: var(--text-muted); display: grid; gap: 3px; line-height: 1.45; }
 .reply { display: grid; gap: var(--space-xs); } .reply code { font-family: var(--font-mono, monospace); }
-.reply pre { margin: 0; padding: var(--space-sm); border-radius: 6px; background: var(--bubble); font: 11.5px/1.45 var(--font-mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow: auto; }
+.reply pre { margin: 0; padding: var(--space-sm); border-radius: var(--radius-sm); background: var(--bubble); font: var(--text-xs)/1.45 var(--font-mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow: auto; }
 </style>

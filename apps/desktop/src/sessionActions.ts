@@ -1,6 +1,6 @@
 // What can be done to a session, shared by its sidebar menu, the title bar menu and the palette.
 
-import { engine, files, folders, hiddenSessions, lastSubmission, showToast, snapshot, trashEmptySessions, wasRestored } from './bridge';
+import { engine, type RetryModel, files, folders, hiddenSessions, lastSubmission, restoreSessions, showToast, snapshot, trashEmptySessions, wasRestored } from './bridge';
 import { engineCall, engineTooOld, goal, goalAction, readable } from './engineTools';
 import { beginSend, draftFor, draftIndexReady, hasDraft } from './drafts';
 import { draftReady, lastPrompt, readyForFollowUp, restoreInput, sameSessionWorker } from './draftInput';
@@ -11,7 +11,7 @@ import { dismissType, isTypeSession, typeIdFor, typeState } from "./savedTypes";
 import { ref, watch } from "vue";
 import { undoFollowUp } from "./undoReport";
 import { ask } from "./confirmation";
-import { chatFolders, fileChats, nameChatFolder, type ChatFolder } from './chatFolders';
+import { chatFolders, deleteChatFolders, fileChats, nameChatFolder, restoreChatFolders, type ChatFolder } from './chatFolders';
 import { hasQueuedFollowUp, queueIndexReady } from './queue';
 import { selectIdentityForNewSession } from './identities';
 import { historyPage } from './sidebarView';
@@ -63,10 +63,10 @@ export async function listRoutines(root: string) {
     engineCall<{ running: boolean }>('schedule_status', {}, root).catch(() => null),
     invoke<SchedulerStatus>('scheduler_status', { workspaceRoot: root }).catch(() => null),
   ]);
-  const engineRunning = !!status?.running;
+  const engineRunning = status?.running;
   if (request === routineRequest) {
     const running = schedulerHeadline(runner, engineRunning).ours || engineRunning;
-    const active = running ? schedules.filter(r => !r.entry.paused).length : status ? 0 : null;
+    const active = running ? schedules.filter(r => !r.entry.paused).length : engineRunning === false ? 0 : null;
     routineChats.value = { root, ids: new Set(schedules.flatMap(r => r.session_ids ?? [])), active };
   }
   return { schedules, runner, engineRunning };
@@ -133,14 +133,15 @@ function ageGroup(meta: string): string {
 
 /** The live tab's state, not a conclusion drawn from the last visible plan or transcript. */
 export function sessionStatus(s: Session, snap: Pick<OpenSnapshot, 'approvals' | 'question' | 'plan'>): string {
+  if (s.openElsewhere) return 'Open elsewhere · Attach in terminal';
   switch (s.activity) {
     case 'needsApproval': return s.selected && snap.approvals[0] ? `Approve: ${snap.approvals[0].summary}` : 'Needs approval';
     case 'needsAnswer': return 'Has a question for you';
     case 'queued': return 'Queued';
     case 'waitingForBackground': return 'Waiting for background work';
     case 'unknown': return 'Status unknown';
-    case 'done': return 'Turn completed';
-    case 'cancelled': return 'Turn cancelled';
+    case 'done': return 'Turn done';
+    case 'cancelled': return 'Turn stopped';
     case 'failed': return 'Turn failed';
     case 'idle': return '';
   }
@@ -150,7 +151,13 @@ export function sessionStatus(s: Session, snap: Pick<OpenSnapshot, 'approvals' |
     return snap.approvals[0] ? `Approve: ${snap.approvals[0].summary}` : "Waiting for you";
   }
   if (!s.running) return "";
-  return (s.selected && snap.plan.find((t) => t.status === "in_progress")?.text) || "Working";
+  return (s.selected && snap.plan.find((t) => t.status === "in_progress")?.text) || "Running";
+}
+
+/** What a chat row says under its name. Plain work is already shown by its dot and group heading. */
+export function sessionNote(s: Session, snap: Pick<OpenSnapshot, 'approvals' | 'question' | 'plan'>): string {
+  const working = s.running && !s.waiting && (!s.activity || s.activity === 'running');
+  return working ? '' : sessionStatus(s, snap);
 }
 
 /**
@@ -175,11 +182,27 @@ function activityGroups(active: Session[], filter: string, query: string): Sessi
   const groups = [{ name: 'Needs you', sessions: matching.filter(s => s.waiting) }];
   if (filter === 'Active') {
     groups.push(
-      { name: 'Working', sessions: matching.filter(s => !s.waiting && s.activity !== 'queued') },
+      { name: 'Running', sessions: matching.filter(s => !s.waiting && s.activity !== 'queued') },
       { name: 'Queued', sessions: matching.filter(s => !s.waiting && s.activity === 'queued') },
     );
   }
   return groups.filter(group => group.sessions.length);
+}
+
+/** One live status per chat, independent of pins, folders and transcript notices. */
+function inboxGroups(snap: SidebarSnapshot, query: string): SessionGroup[] {
+  const title = query.trim().toLowerCase();
+  const waiting: Session[] = [], failed: Session[] = [], done: Session[] = [];
+  const seen = new Set<string>();
+  for (const row of snap.sessions) {
+    const target = row.waiting || row.activity === 'needsApproval' || row.activity === 'needsAnswer' ? waiting
+      : row.running ? null : row.activity === 'failed' ? failed : row.activity === 'done' ? done : null;
+    if (!target || seen.has(row.id) || !ordinarySession(row, snap) || (title && !row.title.toLowerCase().includes(title))) continue;
+    seen.add(row.id);
+    target.push(row);
+  }
+  return [{ name: 'Needs you', sessions: waiting }, { name: 'Failed', sessions: failed }, { name: 'Done', sessions: done }]
+    .filter(group => group.sessions.length);
 }
 
 /** Keep the sidebar, number shortcuts and next/previous on the same visible rows. */
@@ -187,11 +210,16 @@ export function visibleHistory(snap: SidebarSnapshot) {
   const root = snap.workspace.root, filter = historyFilter.value;
   const active = snap.sessions.filter(s => (s.running || s.waiting || s.activity === 'queued') && ordinarySession(s, snap));
   const matches = (s: Session) => filter === 'Pinned' ? s.pinned : ageGroup(s.meta ?? '') === filter;
-  const groups = activityFilter(filter) ? activityGroups(active, filter, ui.sessionFilter)
-    : sessionGroups(filter ? { ...snap, sessions: snap.sessions.filter(matches) } : snap, ui.sessionFilter);
+  const groups = filter === 'Inbox' ? inboxGroups(snap, ui.sessionFilter)
+    : activityFilter(filter) ? activityGroups(active, filter, ui.sessionFilter)
+    // Like a search, a filter shows its matches in collapsed folders too.
+    : sessionGroups(filter ? { ...snap, sessions: snap.sessions.filter(matches) } : snap, ui.sessionFilter, !!filter);
   const page = historyPage(groups, historyLimit.value, s => hasDraft(root, s.id) || hasQueuedFollowUp(root, s.id) ||
     (ui.opening?.root === root && s.id === ui.opening.id) || s.id === ui.renaming?.id);
-  return { ...page, active: active.length, waiting: active.filter(s => s.waiting).length };
+  // Headings already show unfiled work; the filters add something only for work inside folders,
+  // under Pinned, or still queued.
+  const headed = new Set(groups.filter(g => !g.folder && (g.name === 'Needs you' || g.name === 'Running')).flatMap(g => g.sessions));
+  return { ...page, active: active.length, waiting: active.filter(s => s.waiting).length, scattered: active.some(s => !headed.has(s)) };
 }
 
 export function sessionGroups(snap: SidebarSnapshot, filter = "", includeCollapsed = false): SessionGroup[] {
@@ -236,10 +264,26 @@ export function sessionGroups(snap: SidebarSnapshot, filter = "", includeCollaps
     { name: "Pinned", sessions: matching.filter(s => s.pinned && !filed.has(s.id)) },
     ...folderGroups,
     { name: "Needs you", sessions: unfiledBusy.filter((s) => s.waiting) },
-    { name: "Working", sessions: unfiledBusy.filter((s) => !s.waiting) },
+    { name: "Running", sessions: unfiledBusy.filter((s) => !s.waiting) },
     ...aged,
     { name: "New chat", sessions: blank ? [blank] : [] },
   ].filter((g) => 'folder' in g || g.sessions.length);
+}
+
+/**
+ * Short chats that share a name with a newer chat: the newest of each name is never offered.
+ * Open, busy, pinned, filed and longer chats, and those with a draft, are left out.
+ */
+export function likelyDuplicates(snap: SidebarSnapshot): Session[] {
+  const root = snap.workspace.root, filed = new Set(chatFolders(root).flatMap(folder => folder.sessions));
+  const seen = new Set<string>();
+  return snap.sessions.filter(s => ordinarySession(s, snap) && !s.empty).filter(s => {
+    const name = s.title.trim().toLowerCase(), first = !seen.has(name);
+    seen.add(name);
+    const messages = Number(/(\d+) messages?/.exec(s.meta ?? '')?.[1] ?? NaN);
+    return !first && messages <= 4 && !s.selected && !s.pinned && !s.running && !s.waiting && !s.openElsewhere &&
+      !filed.has(s.id) && !hasDraft(root, s.id) && !hasQueuedFollowUp(root, s.id);
+  });
 }
 
 /** When each busy session started working, by id: the busy groups keep that order. */
@@ -279,9 +323,14 @@ export async function goToSession(session: Pick<Session, 'id'>) {
   if (current?.id === session.id && current.root === root) return;
   ui.opening = { id: session.id, root };
   const request = ui.opening;
+  ui.transcriptEndRequest = null; // Asked of the chat being left, not of its next opening.
   try {
     // Only a local resume publishes the requested conversation in this window.
-    if (await engine.resume(session.id, root) === "local" && ui.opening === request) {
+    const placement = await engine.resume(session.id, root);
+    if (ui.opening !== request || snapshot.value?.workspace?.root !== root) return;
+    if (placement === 'external') {
+      showToast('This chat is open elsewhere. Use the terminal to attach, or close the other session and reopen it here.');
+    } else if (placement === 'local') {
       await snapshotSettles(s => s?.workspace?.root !== root || s.sessionId === session.id ||
         s.connection.state === 'failed' || s.connection.state === 'ended', 5000);
     }
@@ -320,6 +369,14 @@ export function promptHistory(snap: OpenSnapshot): string[] {
   return out;
 }
 
+/** Recent prompts of this project's other listed chats, for ↑ in a chat that has none yet. */
+export async function otherChatPrompts(snap: OpenSnapshot): Promise<string[]> {
+  const sessionIds = snap.sessions.filter(s => s.id !== snap.sessionId && !s.empty && ordinarySession(s, snap)).slice(0, 12).map(s => s.id);
+  if (!sessionIds.length || snap.connection.state !== 'live') return [];
+  // A convenience: without an answer ↑ simply has nothing to recall.
+  return await invoke<string[] | null>('chat_prompts', { workspaceRoot: snap.workspace.root, sessionIds }).catch(() => null) ?? [];
+}
+
 /** Whether the last turn failed, so its prompt can be sent again: the conversation ends in an error. */
 export function canRetry(snap: OpenSnapshot) {
   if (snap.turnRunning || snap.connection.state !== "live") return false;
@@ -348,7 +405,7 @@ function waitUntil(ready: () => boolean, ms: number): Promise<boolean> {
   });
 }
 
-function snapshotSettles(test: (snap: typeof snapshot.value) => boolean, ms = 3000): Promise<boolean> {
+export function snapshotSettles(test: (snap: typeof snapshot.value) => boolean, ms = 3000): Promise<boolean> {
   return waitUntil(() => test(snapshot.value), ms);
 }
 
@@ -405,7 +462,7 @@ export async function editLastPrompt(snap: OpenSnapshot) {
 
 /** Why the last answer cannot be regenerated, or `""` when it can (see {@link regenerateLast}). */
 export function regenerateBlocker(snap: OpenSnapshot): string {
-  if (!readyForFollowUp(snap, snap) || !canUndo(snap)) return "Regenerate needs Dial ready to send in this session";
+  if (!readyForFollowUp(snap, snap) || !canUndo(snap)) return "Regenerate needs Dial ready to send in this chat";
   const entry = lastPrompt(snap);
   if (!entry) return "There is no prompt to send again";
   if (lastAnswerIndex(snap) < 0) return 'There is no completed answer to regenerate';
@@ -418,9 +475,9 @@ export function regenerateBlocker(snap: OpenSnapshot): string {
  * same prompt, with its files, again. Built from undo + send because the engine's retry only
  * resends a prompt whose turn failed.
  */
-export async function regenerateLast(snap: OpenSnapshot) {
+export async function regenerateLast(snap: OpenSnapshot, model?: RetryModel) {
   const blocker = regenerateBlocker(snap);
-  if (blocker) return showToast(blocker);
+  if (blocker) return void showToast(blocker);
   const entry = lastPrompt(snap)!;
   const original = lastSubmission.forRow(entry);
   const draft = await draftForLastPrompt(snap, entry);
@@ -439,7 +496,7 @@ export async function regenerateLast(snap: OpenSnapshot) {
   if (!stillCurrent()) return;
   // Resending needs a complete undo: a partial one may leave files or the turn behind. The prompt goes
   // back to the draft only when the turn left the conversation, and nothing is sent after a partial one.
-  const undone = await engine.undoTurn(snap, { missingImages: 0, stillCurrent, regenerate: true });
+  const undone = await engine.undoTurn(snap, { missingImages: 0, stillCurrent, regenerate: true, model });
   const follow = undone ? undoFollowUp(undone) : null;
   if (!follow?.restore) return;
   if (!follow.resend || !draftReady(draft)) {
@@ -496,6 +553,26 @@ export function changeChatFolders(action: () => void) {
   try { action(); } catch (error) { showToast(readable(error)); }
 }
 
+/** Remove folders but keep their chats. Returns the undo, or nothing if they could not be removed. */
+export function removeChatFolders(root: string, ids: string[]): (() => void) | undefined {
+  const trashed = new Set(hiddenSessions);
+  let undo: (() => void) | undefined;
+  changeChatFolders(() => {
+    const removed = deleteChatFolders(root, ids);
+    if (!removed.length) return;
+    undo = () => changeChatFolders(() => {
+      restoreChatFolders(root, removed);
+      const snap = snapshot.value;
+      if (snap?.workspace?.root !== root) return;
+      // Out of a folder, a blank chat is tidied into Recently Deleted; bring those back with it.
+      const filed = new Set(removed.flatMap(({ folder }) => folder.sessions));
+      const blanks = snap.sessions.filter(s => s.empty && filed.has(s.id) && hiddenSessions.has(s.id) && !trashed.has(s.id));
+      if (blanks.length) restoreSessions(root, blanks.map(s => s.id));
+    });
+  });
+  return undo;
+}
+
 export function nameChatFolderItem(root: string, folder?: ChatFolder, ids: string[] = [], onSaved?: () => void): MenuItem {
   return {
     label: folder ? 'Rename folder…' : 'New chat folder…', icon: 'folder',
@@ -510,7 +587,8 @@ export function nameChatFolderItem(root: string, folder?: ChatFolder, ids: strin
   };
 }
 
-export async function newChatInFolder(root: string, folderId: string) {
+/** Resolves to the new chat's ID once it is on screen, so its folder's model can be applied. */
+export async function newChatInFolder(root: string, folderId: string): Promise<string | undefined> {
   const folder = chatFolders(root).find(f => f.id === folderId);
   if (!folder) { showToast('That folder no longer exists.'); return; }
   try {
@@ -518,7 +596,9 @@ export async function newChatInFolder(root: string, folderId: string) {
     const id = folder.defaultIdentityId;
     const session = await (id ? selectIdentityForNewSession(root, created, id) : created);
     changeChatFolders(() => fileChats(root, [session], folderId));
-    if (await snapshotSettles(s => s?.workspace?.root === root && s.sessionId === session)) focusComposer();
+    if (!await snapshotSettles(s => s?.workspace?.root === root && s.sessionId === session)) return;
+    focusComposer();
+    return session;
   } catch (error) { showToast(readable(error)); }
 }
 
@@ -585,28 +665,40 @@ export async function moveChatToProject(root: string, session: Session, destinat
   }
 }
 
+/** Shared by the chat menus and command palette. Moving to trash is local and reversible. */
+export function chatAvailability(snap: OpenSnapshot, session: Session) {
+  const busy = session.waiting ? 'Respond to the pending request or stop the turn first'
+    : session.running || (session.selected && snap.turnRunning) ? 'Wait for this turn to finish, or stop it first' : '';
+  const forkBlocker = busy || (snap.connection.state !== 'live' ? "Dial isn't connected. Reconnect first"
+    : session.empty ? 'Send a message before duplicating this chat' : '');
+  return { duplicate: !forkBlocker, move: !forkBlocker && !session.openElsewhere, trash: !busy, busy, forkBlocker };
+}
+
+type SessionItem = MenuItem & { id?: string };
+
 /** Menu items for `session`; the open session also gets the conversation actions. */
-export function sessionItems(snap: OpenSnapshot, session: Session, place: "sidebar" | "title"): MenuItem[] {
+export function sessionItems(snap: OpenSnapshot, session: Session, place: "sidebar" | "title"): SessionItem[] {
   const live = snap.connection.state === "live";
+  const available = chatAvailability(snap, session);
   const scope = { sessionId: snap.sessionId, engineId: snap.engineId };
   let bookmarkTarget: Promise<string | null> | undefined;
-  const items: MenuItem[] = [
-    { label: "Rename", icon: "pencil", run: () => startRename(session.id, place) },
+  const items: SessionItem[] = [
+    { id: "rename", label: "Rename", icon: "pencil", run: () => startRename(session.id, place) },
     {
-      label: session.pinned ? "Unpin" : "Pin to top",
+      id: "pin", label: session.pinned ? "Unpin" : "Pin to top",
       icon: session.pinned ? "unpin" : "pin",
       run: () => engine.pinSession(session.id, !session.pinned),
     },
     {
-      label: "Duplicate",
+      id: "fork", label: "Duplicate",
       icon: "duplicate",
-      disabled: !live || !!session.empty || session.running || session.waiting || session.openElsewhere || (session.selected && snap.turnRunning),
+      disabled: !available.duplicate,
       run: () => engine.forkSession(session.id, snap.workspace.root),
     },
-    fileChatsItem(snap.workspace.root, [session]),
+    { ...fileChatsItem(snap.workspace.root, [session]), id: "move-folder" },
     {
-      label: 'Move to another project…', icon: 'external',
-      disabled: !live || !!session.empty || session.running || session.waiting || session.openElsewhere || (session.selected && snap.turnRunning),
+      id: "move-project", label: 'Move to another project…', icon: 'external',
+      disabled: !available.move,
       run: () => void moveChatToProject(snap.workspace.root, session),
     },
   ];
@@ -614,33 +706,35 @@ export function sessionItems(snap: OpenSnapshot, session: Session, place: "sideb
     items.push(
       { divider: true },
       {
-        label: "Copy as Markdown",
+        id: "copy", label: "Copy as Markdown",
         icon: "copy",
         disabled: !snap.entries.length,
         run: () => copyConversation(snap),
       },
       {
-        label: "Export as Markdown…",
+        id: "export", label: "Export as Markdown…",
         icon: "download",
         disabled: !live || !snap.entries.length,
         run: () => engine.exportSession(snap, session.title),
       },
       {
-        label: "Export as HTML…",
+        id: "export-html", label: "Export as HTML…",
         icon: "download",
         disabled: !live || !snap.entries.length,
         run: () => engine.exportSession(snap, session.title, "html"),
       },
-      { label: "Undo last turn", icon: "undo", disabled: !live || !canUndo(snap), run: () => engine.undoTurn(snap) },
-      { label: "Compact conversation", icon: "refresh", disabled: !canCompact(snap), run: () => engine.compact(snap) },
+      { id: "edit", label: "Edit last prompt", icon: "pencil", disabled: !live || !canUndo(snap), run: () => editLastPrompt(snap) },
+      { id: "retry", label: "Retry last prompt", icon: "refresh", disabled: !canRetry(snap), run: () => engine.retryTurn(snap) },
+      { id: "undo", label: "Undo last turn", icon: "undo", disabled: !live || !canUndo(snap), run: () => engine.undoTurn(snap) },
+      { id: "compact", label: "Compact chat", icon: "refresh", disabled: !canCompact(snap), run: () => engine.compact(snap) },
       {
-        label: "Pack to a file",
+        id: "pack", label: "Pack to a file",
         icon: "download",
         disabled: !live || !snap.entries.length,
-        run: () => engineCall<{ path?: string }>("pack_session", { session_id: session.id }, snap.workspace.root, scope).then((r) => showToast(r.path ? `Packed to ${r.path}` : "Session packed"), (e) => showToast(`Could not pack the session: ${readable(e)}`)),
+        run: () => engineCall<{ path?: string }>("pack_session", { session_id: session.id }, snap.workspace.root, scope).then((r) => showToast(r.path ? `Packed to ${r.path}` : "Chat packed"), (e) => showToast(`Could not pack the chat: ${readable(e)}`)),
       },
       {
-        label: "Label the latest message…",
+        id: "label", label: "Label the latest message…",
         icon: "pin",
         disabled: !live || !snap.entries.length || !snap.sessionId || snap.engineId == null,
         prompt: {
@@ -668,7 +762,7 @@ export function sessionItems(snap: OpenSnapshot, session: Session, place: "sideb
         },
       },
       {
-        label: goal.value && goal.value.status !== "dropped" && goal.value.status !== "complete" ? "Replace the goal…" : "Set a goal…",
+        id: "goal", label: goal.value && goal.value.status !== "dropped" && goal.value.status !== "complete" ? "Replace the goal…" : "Set a goal…",
         icon: "check",
         disabled: !live || snap.turnRunning,
         prompt: {
@@ -684,7 +778,7 @@ export function sessionItems(snap: OpenSnapshot, session: Session, place: "sideb
         },
       },
       {
-        label: "Archived sessions",
+        id: "archive", label: "Archived chats",
         icon: "list",
         disabled: !live,
         run: async () => (await import("./commandRunner")).runTyped(snap, "archive", "", []),
@@ -694,10 +788,10 @@ export function sessionItems(snap: OpenSnapshot, session: Session, place: "sideb
   items.push(
     { divider: true },
     {
-      label: "Delete",
+      id: "trash-chat", label: "Move to Recently Deleted",
       icon: "trash",
       danger: true,
-      disabled: session.running && !session.selected,
+      disabled: !available.trash,
       run: () => engine.deleteSessions([session]),
     },
   );
@@ -730,15 +824,18 @@ export function conversationMarkdown(snap: OpenSnapshot): string {
   return parts.join("\n\n") + "\n";
 }
 
-export async function copyText(text: string, what = "Copied") {
+/** Copy, confirming with a toast unless `what` is null because the caller confirms in place. */
+export async function copyText(text: string, what: string | null = "Copied"): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
-    showToast(what);
+    if (what) showToast(what);
+    return true;
   } catch {
     showToast("Could not copy to the clipboard");
+    return false;
   }
 }
 
 function copyConversation(snap: OpenSnapshot) {
-  copyText(conversationMarkdown(snap), "Conversation copied as Markdown");
+  copyText(conversationMarkdown(snap), "Chat copied as Markdown");
 }

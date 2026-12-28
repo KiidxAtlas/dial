@@ -16,7 +16,6 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    path::Path,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
@@ -129,9 +128,9 @@ pub(in crate::tools::fs) fn snapshot(
     Ok(snapshot)
 }
 pub(in crate::tools::fs) fn ffmpeg() -> Result<std::path::PathBuf> {
-    process::which(Path::new("ffmpeg")).context(
-        "ffmpeg is not installed; configure an installed converter (no automatic installation)",
-    )
+    let user_dir = crate::config::types::default_user_dir();
+    crate::setup::deps::media_program("ffmpeg", &user_dir)
+        .context("ffmpeg is not installed; set it up with /setup ffmpeg")
 }
 fn run(ctx: &ToolContext, mut args: Args, cancel: &AtomicBool) -> Result<ToolOutput> {
     ensure!(

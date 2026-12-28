@@ -1,7 +1,9 @@
-//! Event-driven XI2 Escape observation. Wayland has no portable physical-key
-//! monitor and uses the host interrupt/native cancellation path instead.
+//! Event-driven XI2 Escape and physical user-input observation. Wayland has no
+//! portable physical-input monitor and uses the host interrupt/native cancellation
+//! path instead.
 use std::{
     os::{fd::AsRawFd, unix::net::UnixStream},
+    sync::Arc,
     thread::{self, JoinHandle},
 };
 
@@ -15,27 +17,47 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-use super::EmergencyStop;
+use super::{EmergencyStop, OperationToken, PhysicalInputState};
 use crate::computer::desktop::error::{CoreResult, DesktopError};
 
 pub(super) struct EscapeMonitor {
+    context: Arc<PhysicalInputState>,
     stop: Option<UnixStream>,
     thread: Option<JoinHandle<()>>,
 }
 
+/// Disarms foreground physical-input interruption when the foreground operation completes.
+pub(in super::super) struct Foreground<'a> {
+    monitor: &'a EscapeMonitor,
+}
+
+impl Drop for Foreground<'_> {
+    fn drop(&mut self) {
+        self.monitor.context.disarm_foreground();
+    }
+}
+
 impl EscapeMonitor {
+    pub(super) fn foreground(&self, token: &OperationToken) -> CoreResult<Foreground<'_>> {
+        token.check()?;
+        self.context.arm_foreground(token.generation);
+        Ok(Foreground { monitor: self })
+    }
+
     pub(super) fn start(emergency: EmergencyStop) -> CoreResult<Option<Self>> {
         if crate::computer::linux_display::DisplayServer::in_wayland_session() {
             return Ok(None);
         }
         let (stop, stopped) = UnixStream::pair().map_err(failed)?;
         let (ready, receive) = crossbeam_channel::bounded(1);
+        let shared = Arc::new(PhysicalInputState::new(emergency));
+        let worker_context = shared.clone();
         let worker = thread::Builder::new()
             .name("desktop-escape".into())
             .spawn(move || {
                 let result = X11::new().map(|monitor| {
                     let _ = ready.send(Ok(()));
-                    monitor.run(&stopped, &emergency);
+                    monitor.run(&stopped, &worker_context);
                 });
                 if let Err(error) = result {
                     let _ = ready.send(Err(error));
@@ -43,6 +65,7 @@ impl EscapeMonitor {
             })
             .map_err(failed)?;
         let monitor = Self {
+            context: shared,
             stop: Some(stop),
             thread: Some(worker),
         };
@@ -125,7 +148,11 @@ impl X11 {
             setup.roots[screen].root,
             &[x11rb::protocol::xinput::EventMask {
                 deviceid: Device::ALL_MASTER.into(),
-                mask: vec![XIEventMask::RAW_KEY_PRESS],
+                mask: vec![
+                    XIEventMask::RAW_KEY_PRESS
+                        | XIEventMask::RAW_BUTTON_PRESS
+                        | XIEventMask::RAW_MOTION,
+                ],
             }],
         )
         .map_err(failed)?
@@ -135,7 +162,19 @@ impl X11 {
         Ok(Self { conn, escape })
     }
 
-    fn run(self, stopped: &UnixStream, emergency: &EmergencyStop) {
+    fn is_physical_device(&self, source_id: u16, expected: DeviceType) -> Option<bool> {
+        let devices = self
+            .conn
+            .xinput_xi_query_device(source_id)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())?;
+        Some(devices.infos.iter().any(|device| {
+            let name = String::from_utf8_lossy(&device.name);
+            device.type_ == expected && !name.contains("XTEST") && !name.starts_with("DIAL MPX ")
+        }))
+    }
+
+    fn run(self, stopped: &UnixStream, context: &PhysicalInputState) {
         let mut descriptors = [
             libc::pollfd {
                 fd: stopped.as_raw_fd(),
@@ -151,48 +190,59 @@ impl X11 {
         loop {
             loop {
                 match self.conn.poll_for_event() {
-                    Ok(Some(Event::XinputRawKeyPress(event)))
-                        if event.detail == u32::from(self.escape) =>
-                    {
-                        let devices = self
-                            .conn
-                            .xinput_xi_query_device(event.sourceid)
-                            .ok()
-                            .and_then(|cookie| cookie.reply().ok());
-                        let Some(devices) = devices else {
-                            emergency.cancel();
-                            return;
-                        };
-                        if devices.infos.iter().any(|device| {
-                            let name = String::from_utf8_lossy(&device.name);
-                            device.type_ == DeviceType::SLAVE_KEYBOARD
-                                && !name.contains("XTEST")
-                                && !name.starts_with("DIAL MPX ")
-                        }) {
-                            emergency.cancel();
+                    Ok(Some(Event::XinputRawKeyPress(event))) => {
+                        match self.is_physical_device(event.sourceid, DeviceType::SLAVE_KEYBOARD) {
+                            Some(true) => {
+                                context.record_physical(event.detail == u32::from(self.escape));
+                            }
+                            Some(false) => {}
+                            None => {
+                                context.emergency_cancel();
+                                return;
+                            }
+                        }
+                    }
+                    Ok(Some(Event::XinputRawButtonPress(event))) => {
+                        match self.is_physical_device(event.sourceid, DeviceType::SLAVE_POINTER) {
+                            Some(true) => context.record_physical(false),
+                            Some(false) => {}
+                            None => {
+                                context.emergency_cancel();
+                                return;
+                            }
+                        }
+                    }
+                    Ok(Some(Event::XinputRawMotion(event))) => {
+                        match self.is_physical_device(event.sourceid, DeviceType::SLAVE_POINTER) {
+                            Some(true) => context.record_physical(false),
+                            Some(false) => {}
+                            None => {
+                                context.emergency_cancel();
+                                return;
+                            }
                         }
                     }
                     Ok(Some(Event::MappingNotify(_))) => {
-                        emergency.cancel();
+                        context.emergency_cancel();
                         return;
                     }
                     Ok(Some(_)) => {}
                     Ok(None) => break,
                     Err(_) => {
-                        emergency.cancel();
+                        context.emergency_cancel();
                         return;
                     }
                 }
             }
             if poll(&mut descriptors).is_err() {
-                emergency.cancel();
+                context.emergency_cancel();
                 return;
             }
             if descriptors[0].revents != 0 {
                 return;
             }
             if descriptors[1].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-                emergency.cancel();
+                context.emergency_cancel();
                 return;
             }
         }

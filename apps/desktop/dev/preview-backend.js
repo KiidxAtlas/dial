@@ -148,6 +148,49 @@ export async function startPreview() {
   const terminals = new Map();
   let nextTerminal = 1;
   const publish = () => emit('snapshot', { seq: ++seq, base: seq - 1, full: JSON.parse(JSON.stringify(snap)) });
+  /** Changes made during a turn wait for it, and show in `pendingChanges`, as in the app. */
+  let waiting = [];
+  const showWaiting = () => {
+    const pendingChanges = { model: null, thinking: null, preset: null, changes: [] };
+    for (const { cmd, args } of waiting) {
+      if (cmd === 'set_model') Object.assign(pendingChanges, { model: { provider: args.provider, modelId: args.modelId }, thinking: args.thinking ?? null });
+      else if (cmd === 'set_thinking') pendingChanges.thinking = args.level;
+      else if (cmd === 'apply_model_preset') pendingChanges.preset = args.name;
+      else pendingChanges.changes.push({ method: args.method, params: args.params });
+    }
+    patch({ pendingChanges: waiting.length ? pendingChanges : null });
+  };
+  const sameChange = (a, b) => a.cmd === b.cmd && (a.cmd !== 'change_session' || (a.args.method === b.args.method &&
+    (['plan', 'restart_model'].includes(a.args.method) || ['mode', 'signal', 'path', 'index'].some(k => a.args.params[k] !== undefined && a.args.params[k] === b.args.params[k]))));
+  const applyChange = ({ cmd, args }) => {
+    if (cmd === 'set_thinking' && snap.model) patch({ model: { ...snap.model, thinking: args.level === 'default' ? null : args.level } });
+    if (cmd === 'set_model') {
+      const option = snap.models.find(m => m.provider === args.provider && m.modelId === args.modelId);
+      patch({ model: { ...snap.model, ...option, provider: args.provider, modelId: args.modelId, label: option?.label ?? args.modelId, thinking: args.thinking ?? null,
+        levels: option?.thinkingLevels ?? [], thinkingSettable: !!option?.thinkingLevels?.length, defaultThinking: option?.defaultThinking ?? null } });
+    }
+    if (cmd !== 'change_session') return true;
+    const { cancel: _, ...call } = args;
+    return Promise.resolve(window.__dialDevInternals.invoke('engine_call', call)).then(() => true);
+  };
+  const changeAfterTurn = (cmd, args) => {
+    const next = { cmd, args };
+    if (!snap.turnRunning) return applyChange(next);
+    const replaced = waiting.filter(w => sameChange(next, w) || (cmd === 'set_model' && w.cmd === 'set_thinking'));
+    waiting = waiting.filter(w => !replaced.includes(w));
+    for (const w of replaced) w.resolve(false);
+    const done = new Promise((resolve, reject) => Object.assign(next, { resolve, reject }));
+    waiting.push(next);
+    showWaiting();
+    return done;
+  };
+  const applyWaiting = () => {
+    const ready = waiting;
+    waiting = [];
+    if (!ready.length) return;
+    for (const w of ready) Promise.resolve().then(() => applyChange(w)).then(w.resolve, w.reject);
+    showWaiting();
+  };
   /** Send only what changed, as the app does while text streams. */
   const patch = (change) => {
     const { entriesFrom, entriesTail, entriesUpdates, ...fields } = change;
@@ -159,6 +202,7 @@ export async function startPreview() {
     }
     if ('turnRunning' in change || 'connection' in change) change.canSend = snap.canSend = canSend();
     emit('snapshot', { seq: ++seq, base: seq - 1, patch: JSON.parse(JSON.stringify(change)) });
+    if (change.turnRunning === false) applyWaiting();
   };
   /** Stream a Markdown answer for `ms`, `chars` per frame; resolves to the frame times seen. */
   const stream = (ms = 3000, chars = 24) => new Promise((done) => {
@@ -310,9 +354,9 @@ export async function startPreview() {
     for (const [scope, layer] of [['global', globalSettings], ['project', project]]) {
       for (const [key, value] of layer) {
         if (!key.startsWith('providers.')) continue;
-        const id = key.slice('providers.'.length);
+        const [id, ...fields] = key.slice('providers.'.length).split('.');
         if (!Object.hasOwn(providers, id)) Object.defineProperty(providers, id, { value: {}, enumerable: true });
-        merge(providers[id], value, id, scope);
+        merge(providers[id], fields.reduceRight((child, field) => ({ [field]: child }), value), id, scope);
         Object.defineProperty(memberSources, id, { value: scope, enumerable: true, configurable: true });
       }
     }
@@ -419,7 +463,7 @@ export async function startPreview() {
       if (cmd === 'plugin:app|version') return version;
       if (cmd === 'plugin:dialog|open') return window.__preview.settingsFile?.input ? '/preview/import-settings.json' : null;
       if (cmd === 'plugin:dialog|save') {
-        if (args.options?.title?.startsWith('Export session as ')) return args.options.defaultPath;
+        if (args.options?.title?.startsWith('Export chat as ')) return args.options.defaultPath;
         return window.__preview.settingsFile ? '/preview/export-settings.json' : null;
       }
       if (cmd === 'settings_file_read' && args.path === '/preview/import-settings.json') return window.__preview.settingsFile.input;
@@ -478,6 +522,7 @@ export async function startPreview() {
         saveCollab();
         return null;
       }
+      if (cmd === 'browser_local_servers') return window.__localServers ?? [];
       if (cmd === 'browser_state') return browserState();
       if (cmd === 'browser_tab' || cmd === 'browser_show') {
         if (args.action === 'new') tabs.push(blankTab(activeTab = ++lastTab));
@@ -521,6 +566,7 @@ export async function startPreview() {
         { product: 'Travel drive', kind: 'Mass storage', usb_id: '1234:5678', location: '1:3', functions: ['Mass storage'], speed: '5 Gb/s', interfaces: ['#0: 08/06/50'] },
         { product: 'iPad', kind: 'iPad', usb_id: '05ac:12a8', location: '1:4', functions: [], speed: null, interfaces: [] },
       ];
+      if (cmd === 'on_battery') return window.__preview?.onBattery ?? false;
       if (cmd === 'board_android_battery') return { percent: 76, usb_powered: true, temperature_c: 24.8, voltage_mv: 4050 };
       if (cmd === 'board_apple_info') return { model: 'iPad13,4', os_version: '18.1' };
       if (cmd === 'board_ports') return [
@@ -541,6 +587,13 @@ export async function startPreview() {
         return id;
       }
       if (cmd === 'board_live' || cmd === 'board_job') return null;
+      if (cmd === 'board_crash') return !/Guru Meditation/.test(args.text) ? null : {
+        reason: 'Load access fault', meaning: 'The program used an address it may not, often through a null or freed pointer.', count: 1, note: null,
+        places: [
+          { address: '0x42000010', function: 'read_sensor', file: 'src/main.cpp', line: 10, in_project: true },
+          { address: '0x42000028', function: 'main_task', file: '/idf/components/freertos/app_startup.c', line: 208, in_project: false },
+        ],
+      };
       if (cmd === 'board_write') { window.__preview.boardSay?.(String.fromCharCode(...args.data).replace(/\r/g, '\r\n')); return null; }
       if (cmd === 'board_disconnect') { clearInterval(window.__preview.board); emit('board-serial', { kind: 'closed', id: args.id, reason: null }); return null; }
       if (cmd === 'board_project' || cmd === 'board_project_set') {
@@ -695,6 +748,10 @@ export async function startPreview() {
             ...(thinking && { thinking }) });
           return {};
         }
+        if (args.method === 'get_settings' && args.params?.key?.startsWith('browser.')) {
+          const { key } = args.params;
+          return { key, value: globalSettings.get(key) ?? (key === 'browser.relay_url' ? '' : false), scope: 'global' };
+        }
         if (args.method === 'get_settings') {
           const roles = new Map([
             ['model_roles.embedding', { provider: 'ollama', model: 'embeddinggemma:latest' }],
@@ -767,12 +824,12 @@ export async function startPreview() {
           const id = args.params.compare_entry_id;
           const active = { entry_id: 'b', answer: { entry_id: 'b', text: 'The clock is read twice per request.' }, turn: 1, outcome: 'answered', files: [], checks: null };
           const alternative = { entry_id: 'c', answer: { entry_id: 'd', text: 'Injected a fake clock into the limiter tests.' }, turn: 2, outcome: 'completed',
-            files: [{ path: 'src/limiter.test.ts', workspace: 'differs' }], checks: [{ name: 'Limiter tests', status: 'passed' }], checks_current: false };
+            files: [{ path: 'src/limiter.test.ts', workspace: 'differs' }], checks: [{ name: 'Limiter tests', status: 'passed', reused: true }, { name: 'Lint', status: 'passed', reused: false }], checks_current: false };
           return { session_id: snap.sessionId, comparison: { ...(id === 'c' ? alternative : active), entry_id: id, active, common_ancestor_id: 'a' } };
         }
         const fixtures = {
           project_understanding: {
-            coverage_partial: true, indexed_files: 8, saved_findings: 1,
+            coverage_partial: true, indexed_files: 8, source_files: 1240, symbol_index: { files: 1105, declarations: 18342, complete: true }, saved_findings: 1,
             architecture: { summary: 'API server', components: [], gaps: [], relationships: [{ path: 'src/server/router.rs', line: 3, declaration: 'use crate::server::limiter;', status: 'stale' }] },
             synthesis: { status: 'model observations; source and dependency freshness checked, semantics unverified', partial: true, indexed_files: 8, supplied_files: 3,
               sections: [
@@ -799,10 +856,13 @@ export async function startPreview() {
               { event: 'stop', command: ['osascript', '-e', 'display notification "Dial finished"'], timeout_secs: 0, fails_closed: false },
             ],
           },
+          diagnostic_report: { text: 'Dial: 0.0.0-preview\nPlatform: preview\nProvider: preview\nModel: preview' },
           ssh_hosts: { hosts: [
             { name: 'build-box', host: '10.0.0.9', user: 'ops', port: 2222, key: null, origin: 'dial', source: null },
             { name: 'pi', host: 'raspberrypi.local', user: 'pi', port: null, key: '~/.ssh/id_ed25519', origin: 'ssh_config', source: '/Users/demo/.ssh/config' },
           ] },
+          create_worktree: { path: '/Users/demo/code/site-wt-1', branch: 'wt-1', carried_changes: false },
+          remove_worktree: { path: '/Users/demo/code/site-wt/rate-limit', branch: 'fix/rate-limit', removed: true },
           list_worktrees: { repository: true, worktrees: [
             { path: '/Users/demo/code/site', branch: 'main', head: '7af2f53ab798', primary: true, current: true, bare: false, detached: false, locked: false },
             { path: '/Users/demo/code/site-wt/rate-limit', branch: 'fix/rate-limit', head: 'ffe0adcffce8', primary: false, current: false, bare: false, detached: false, locked: false },
@@ -843,10 +903,28 @@ export async function startPreview() {
           previewSchedules.splice(previewSchedules.findIndex(entry => entry.id === args.params.id), 1);
           return { removed: true };
         }
+        // Project checks: tests replace this list and read the recorded calls.
+        if (['list_checks', 'add_check', 'edit_check', 'remove_check', 'run_shell'].includes(args.method)) {
+          const checks = window.__projectChecks ??= { calls: [], configured: [{ name: 'tests', command: 'npm test', file_extensions: ['ts'], timeout_secs: 0 }],
+            suggested: [{ name: 'lint', command: 'npm run lint', file_extensions: [], timeout_secs: 0 }] };
+          if (args.method === 'list_checks') return { enabled: true, changed_files: 0, automatic: [], configured: checks.configured, suggested: checks.suggested };
+          checks.calls.push({ method: args.method, params: args.params });
+          if (args.method === 'run_shell') return { approved: true, text: 'All tests passed', is_error: false, interrupted: false };
+          const { confirm: _confirm, ...check } = args.params;
+          if (args.method === 'add_check') checks.configured = [...checks.configured, check];
+          if (args.method === 'edit_check') checks.configured = checks.configured.map(saved => saved.name === check.name ? { ...saved, ...check } : saved);
+          if (args.method === 'remove_check') checks.configured = checks.configured.filter(saved => saved.name !== check.name);
+          checks.suggested = checks.suggested.filter(row => !checks.configured.some(saved => saved.name === row.name));
+          return { name: check.name, scope: 'project', saved: true, apply_settings: true };
+        }
+        // Tests set `__undoPreview` to show files or a refusal; without it no file changes.
+        if (args.method === 'undo_preview') return { turns: args.params.turns, files: null, messages: 2, prompt: null, blocked: null, ...window.__undoPreview };
         if (args.method in fixtures) return fixtures[args.method];
         if (args.method === 'get_settings' && args.params?.key in settings) return { key: args.params.key, value: settings[args.params.key], scope: 'global' };
       }
       if (cmd === 'engine_choice_get') return { choice: null, overriddenBy: null };
+      if (cmd === 'browser_extension_status') return window.__chromeExtension ?? { connected: false, message: `no relay is listening on 127.0.0.1:${args.port}.` };
+      if (cmd === 'browser_extension_install') return '/Users/demo/.dial/browser-extension';
       if (cmd === 'relay') return { bind: args.action === 'start' ? args.bind : null };
       if (cmd === 'file_git_log') return [
         { sha: '7af2f53ab7981c2d', subject: 'Keep the limiter clock monotonic', author: 'Ada', date: '2026-11-25T08:00:00Z', refs: 'HEAD -> main' },
@@ -883,9 +961,14 @@ export async function startPreview() {
         patch({ voice: { ...snap.voice, muted: args.muted, spokenReplies: !args.muted } });
         return;
       }
-      if (cmd === 'set_model' || cmd === 'set_thinking') {
+      if (cmd === 'set_model' || cmd === 'set_thinking' || cmd === 'change_session' || (cmd === 'apply_model_preset' && snap.turnRunning)) {
         checkDestination(args);
-        return true;
+        if (!args.cancel) return changeAfterTurn(cmd, args);
+        const withdrawn = waiting.find(w => w.args.method === args.method && JSON.stringify(w.args.params) === JSON.stringify(args.params));
+        waiting = waiting.filter(w => w !== withdrawn);
+        withdrawn?.resolve(false);
+        showWaiting();
+        return !!withdrawn;
       }
       if (cmd === 'write_setting') {
         checkDestination(args);

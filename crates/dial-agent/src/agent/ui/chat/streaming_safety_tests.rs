@@ -95,6 +95,7 @@ fn run(rule: &str, arguments: &str, prefix: Option<&str>, external_cancel: bool)
             stream: Some(&mut observed),
             wrap_up: None,
             review: None,
+            loops: None,
         },
     );
     server.requests();

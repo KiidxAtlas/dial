@@ -310,7 +310,8 @@ file copy, not `git worktree`, so it works with dirty trees and non-git projects
 `dial schedule add "prompt" --at 08:00 [--days weekdays]`,
 `list`, `remove <id>`, `log <id>` and `run [--once]` (a foreground scheduler, one per project; keep it in
 tmux or launchd). Runs are ordinary `dial -p` children, read-only unless `--allow`/`-y` was given at add
-time, one at a time.
+time, one at a time. Schedules run only while a scheduler does: `dial schedule run`, or Routines turned on in
+Desktop. `/schedule` in the terminal says whether one is running.
 
 Clock times (`--at`, repeatable or comma-separated: `08:00`, `8am`, `6:30pm`) run in the computer's
 local time zone and follow daylight-saving changes; `--days` limits them to `weekdays`, `weekends`,
@@ -508,8 +509,10 @@ entry needs a `program` or `url`, check the server named in the error, not just 
 installed. Complete that entry in the scope where it should run, or remove it if it is obsolete.
 
 Configured servers start connecting while Dial opens, in parallel with the session and the first
-agent, each within its own startup budget. The first model request does not wait for servers still
-connecting. Each ready server joins at a turn's first request independently of slower servers;
+agent, each within its own startup budget. Normally the first model request does not wait for
+servers still connecting. If `--tools` explicitly names an MCP tool that has not registered yet,
+Dial waits for the startup pass before rejecting unknown names. Each ready server otherwise
+joins at a turn's first request independently of slower servers;
 servers whose sanitized or shortened tool-name prefixes can collide join together so names stay
 stable across runs. Passive arrivals never change the system prompt or cached prefix mid-turn.
 Meanwhile each request carries a transient notice naming them as still connecting, outside the cached system prompt. `tool_search`, `mcp_servers` and loading a tool not yet
@@ -543,7 +546,11 @@ presentation. The entry count is not a count of all pages on the server.
 
 MCP lists refresh while the session runs. A server that sends `notifications/tools/list_changed`, `resources/list_changed`, or `prompts/list_changed` is re-listed once: tool announcements are debounced for 100 ms and a refresh that is already running is not repeated, so a burst of announcements costs one `tools/list`. Tools change only at the next model request, never mid-request. A tool the server removed refuses calls with "removed by its server", and a tool whose definition changed gets a new identity and is offered from the next request. A failed re-list keeps the previous list and shows a notice. Each session keeps at most 16 notices, dropping the oldest first. Resource and prompt listings are cached until the server announces a change.
 
-`/mcp prompt <server> <name> [key=value…]` fetches a prompt and puts its rendered messages in the composer for review; it is not sent. Arguments are split like shell words, so a value with spaces can be quoted (`topic="release notes"`); an unclosed quote or an argument without `=` is rejected with the usage line. Non-text content is shown as `[<type> content omitted]`. Output is sanitized before it reaches the composer. The fetch runs as a background job, so the UI stays responsive; when it finishes, the prompt is appended below any draft already in the composer. Cancel it with the usual job cancel, and only one background operation runs at a time.
+In Desktop, `/marketplace` and `/extensions` open the connector catalog; add `skills` to open Skills. `/mcp` opens server settings. Use `/mcp test`, `enable`, `disable`, `remove`, `login` or `logout` with a server name; `/mcp reload` reconnects. `/mcp resources`, `/mcp prompts` and `/mcp notifications` ask before connecting to all enabled servers. Notifications lists supported capabilities, not past events. `/mcp prompt` connects only to the named server (even if disabled) and shows the response for review without sending it to the model.
+
+RPC discovery names the default operation, `list_mcp_servers`. It reads redacted definitions without connecting. Use `list_extensions` for catalog rows, `extension_action` for tests and configuration changes, `mcp_login` or `mcp_logout` for credentials, and `apply_settings` with `reconnect: true` to reload.
+
+In the terminal, `/mcp prompt <server> <name> [key=value…]` appends the response below your draft for review. Cancel with the usual job cancel. Both clients accept shell quoting (`topic="release notes"`), reject malformed arguments, sanitize text and replace non-text content with `[<type> content omitted]`.
 
 ## Structural guidance
 

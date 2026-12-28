@@ -134,7 +134,9 @@ arbitrary input records or every acceptance condition are correct.
 
 ### Reuse cases across cells
 
-Use Eval for calculations and data processing, and Shell for external programs.
+Use Eval for calculations and data processing, and Shell for external programs. Eval cells cannot
+start processes, so `subprocess`, `os.system` and `child_process` fail; Dial tells the model this
+in Eval's description.
 Eval keeps variables between cells of the same language (Python or JavaScript).
 Keep the examples and checker in one cell, then change only the candidate in later cells:
 
@@ -493,7 +495,7 @@ If no package manager is available, Dial can download a checksum-verified Bun ar
 
 The browser tool can drive the Chrome tabs you already use, with your existing logins, through the Dial Chrome extension and a relay on this computer. The relay listens on `127.0.0.1` only and requires a token; no remote-debugging flag is needed.
 
-Setup is one time:
+In Dial Desktop, **Settings → Hooks & SSH → Chrome extension** writes the extension, shows the Chrome steps, turns on both settings and checks the connection. From the terminal, setup is one time:
 
 1. Run `dial browser-relay install`. It writes the extension to `~/.dial/browser-extension` (or `$DIAL_HOME/browser-extension`) and prints that folder.
 2. In Chrome, open `chrome://extensions`, turn on Developer mode, choose "Load unpacked", and select the folder.
@@ -682,6 +684,6 @@ as skipped.
 
 `screenshot` accepts `format` (`png` or `jpeg`), `quality` (1–100, JPEG only), `annotate` (numbered boxes with CSS selectors) and `if_changed` (no image when the same tab/options are unchanged). Snapshot, annotation and accessibility text clipping preserves Unicode character boundaries. `pdf` writes to session artifacts.
 
-`record_start` begins a screencast; `record_stop` encodes it to MP4 using `ffmpeg` on `PATH` (absence is an error). Starting while recording requires `record_restart`. Recording is bounded to five minutes, 128 MiB, 9,000 frames, 5 MiB per frame and four pending write/ack operations. Receipts report `bytes` and `capped`; a capped recording is not a complete recording of the requested interval.
+`record_start` begins a screencast; `record_stop` encodes it to MP4 using `ffmpeg` from `PATH` or `/setup ffmpeg` (absence is an error). Starting while recording requires `record_restart`. Recording is bounded to five minutes, 128 MiB, 9,000 frames, 5 MiB per frame and four pending write/ack operations. Receipts report `bytes` and `capped`; a capped recording is not a complete recording of the requested interval.
 
 `profile_start`/`profile_stop` write a CPU profile (`.cpuprofile`); `metrics` returns Performance counters. `vitals` uses bounded observers installed at document start where possible, with availability and capping metadata. Unsupported/unobserved metrics are `null`, not fabricated zero measurements; INP is provisional. Existing attached documents have late/partial-history coverage and installation timing metadata: nonzero cumulative values are lower bounds, and unknown cumulative zero values are `null`. These snapshots are not guaranteed document-lifetime or final Core Web Vitals measurements.

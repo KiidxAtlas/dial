@@ -469,7 +469,7 @@ fn unknown_sources_render_as_unknown_not_as_numbers() {
         line.contains("[MLX]") && line.contains("e2e unknown") && line.contains("fit unknown"),
         "{shown}"
     );
-    let (_, about) = group.detail(&theme);
+    let (_, about) = group.detail(&theme, &Keymap::defaults());
     let about = text_of(&[Line::from(about)]);
     assert!(about.contains("unknown (stats unavailable)"), "{about}");
     assert!(

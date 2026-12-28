@@ -72,7 +72,7 @@ async function restore(key: string, queue: SessionQueue) {
     queuedKeys.add(key);
     queue.items = saved.map(({ text, attachments }) => ({ id: ++nextId, text, attachments }));
   } catch {
-    showToast("Could not restore saved follow-ups for this session.");
+    showToast("Could not restore saved follow-ups for this chat.");
   } finally {
     queue.loading = false;
   }
@@ -161,6 +161,19 @@ export async function removeQueued(snap: Pick<OpenSnapshot, "workspace" | "sessi
   await changeItems(key, queue, queue.items.filter((item) => item.id !== id));
 }
 
+/** Swap a queued prompt with its neighbour: -1 sends it earlier, 1 later. */
+export async function moveQueued(snap: Pick<OpenSnapshot, "workspace" | "sessionId">, id: number, step: -1 | 1) {
+  const key = keyOf(snap);
+  const queue = queues.get(key);
+  if (!queue || queue.loading || queue.saving || queue.sending) return;
+  const from = queue.items.findIndex((item) => item.id === id);
+  const to = from + step;
+  if (from < 0 || to < 0 || to >= queue.items.length) return;
+  const items = [...queue.items];
+  [items[from], items[to]] = [items[to], items[from]];
+  await changeItems(key, queue, items);
+}
+
 /** Move a queued prompt back into the session's composer draft so the user can edit it. */
 export async function editQueued(snap: OpenSnapshot, id: number): Promise<boolean> {
   const key = keyOf(snap);
@@ -184,6 +197,34 @@ export async function editQueued(snap: OpenSnapshot, id: number): Promise<boolea
     return true;
   } finally {
     draft.sending = false;
+  }
+}
+
+/** Give one queued prompt to the running turn as guidance; the rest stay queued. Files cannot be sent this way. */
+export async function steerQueued(snap: OpenSnapshot, id: number): Promise<boolean> {
+  const key = keyOf(snap);
+  const queue = queues.get(key);
+  const item = queue?.items.find((entry) => entry.id === id);
+  const current = snapshot.value;
+  if (!queue || !item || !item.text || item.attachments.length || queue.loading || queue.saving || queue.sending || queue.stopping) return false;
+  if (!snap.sessionId || !sameSessionWorker(current, snap) || !current.turnRunning || current.connection.state !== "live") return false;
+  // Also holds the automatic send if the turn ends while the engine is answering.
+  queue.sending = true;
+  try {
+    const scope = { workspaceRoot: snap.workspace.root, sessionId: snap.sessionId, engineId: snap.engineId, typeId: typeIdFor(snap.sessionId) };
+    if (!(await engine.steer(item.text, scope))) return false;
+    const remaining = queue.items.filter((entry) => entry.id !== id);
+    queue.items = remaining;
+    if (!remaining.length) queue.recovered = false;
+    if (!(await save(key, remaining))) {
+      queue.paused = true;
+      queue.pausedBySwitch = false;
+      showToast("Check the transcript if a sent follow-up reappears after restarting.");
+    }
+    return true;
+  } finally {
+    queue.sending = false;
+    dispatchPending(queue);
   }
 }
 
@@ -319,7 +360,7 @@ export function syncQueue(snap: OpenSnapshot) {
     if (previous && (previous.items.length || previous.saving) && !previous.paused) {
       previous.paused = true;
       previous.pausedBySwitch = true;
-      showToast('Follow-ups stay with their conversation. Reopen it to resume the queue.');
+      showToast('Follow-ups stay with their chat. Reopen it to resume the queue.');
     }
   }
   observedKey = key;

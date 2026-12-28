@@ -8,6 +8,7 @@ Keep model selection, roles, favorites, downloads and per-model tuning together 
   The **Favorites** view lists saved favorites; `*` marks favorites that are not the current main model.
   Favorites use the picker's global/project scope (`Ctrl-B`) and persist across restarts.
   In All models, favorites are pinned below the current main model and above other models.
+  The five most recently used models that are ready to chat come next, marked **recent** in the details.
   Press `F8`, `Option+]` on macOS or `Alt+]` elsewhere (remappable as `app.model.favoriteNext`), or use `/model next` to cycle through
   available chat favorites without opening the picker. Unavailable/embedding models are skipped;
   a switch requested during a turn saves immediately and is adopted when the turn finishes rather than interrupting it.
@@ -59,6 +60,9 @@ setting suggestions, then wraps to the first section. Shift+Tab moves back throu
 value), `Enter` types an exact value, `r` resets a row to its default, `s` switches between project and
 global storage, `d` opens shared context defaults, and `g` opens all shared settings. Changes validate against the model's declared
 capabilities and save immediately, applying on the next request; a dot marks values you changed.
+**Added instructions** (`system_instructions`) are extra system text for that model, placed after Dial's
+prompt and the project's instructions. **Stop strings** (`local_sampling.stop`, up to 16) end a local
+model's reply when it writes one of them; models served by MLX-VLM ignore them, and the row says so.
 Profiles match an exact provider/model pair, so switching models never reuses another model's overrides.
 The **Context size** row sets a per-profile token cap (2,048–2,097,152), taking precedence over shared
 context settings while still respecting model/server capacity. Reset it with `r` to follow shared

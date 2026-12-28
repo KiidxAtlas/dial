@@ -532,7 +532,7 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         LE,
         "Semantic memory",
         "Embeddings",
-        "Off keeps recall keyword-only. Automatic uses embeddings when a route is configured: the URL and model override below when both are set (the override wins), otherwise the embedding role (Alt+M). On requires one of them. A half-filled override is rejected.",
+        "Off keeps recall keyword-only. Automatic uses embeddings when a route is configured: the URL and model override below when both are set (the override wins), otherwise the embedding role (/roles). On requires one of them. A half-filled override is rejected.",
         Kind::Enum(&[("off", "Off"), ("auto", "Automatic"), ("on", "On")]),
     ),
     field!(
@@ -548,7 +548,7 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         LE,
         "Semantic memory",
         "Embedding model",
-        "Enter picks the embedding role (Alt+M): discovered embedding models, or a curated Ollama model to set up (Ctrl+L). A typed name here is an advanced OpenAI-compatible override that needs the Embedding service URL too.",
+        "Enter picks the embedding role (/roles): discovered embedding models, or a curated Ollama model to set up (Ctrl+L). A typed name here is an advanced OpenAI-compatible override that needs the Embedding service URL too.",
         Kind::Choice(crate::config::embeddings::CHOICES),
     ),
     field!(
@@ -596,7 +596,7 @@ pub(super) static DECLARATIONS: &[SettingDef] = &[
         LE,
         "Semantic memory",
         "Retain facts automatically",
-        "After substantive turns, extract durable facts with the memory role (Alt+M), or the small role when the memory role is unassigned, and store them in the background. Pauses while neither role is assigned; it never falls back to the main model. Each turn is extracted once. Turn text is redacted and treated as untrusted.",
+        "After substantive turns, extract durable facts with the memory role (/roles), or the small role when the memory role is unassigned, and store them in the background. Pauses while neither role is assigned; it never falls back to the main model. Each turn is extracted once. Turn text is redacted and treated as untrusted.",
         Kind::Bool,
     ),
     field!(

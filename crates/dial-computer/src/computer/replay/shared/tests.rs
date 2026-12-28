@@ -60,19 +60,24 @@ fn sibling_engines_share_live_sources_and_take_over() {
                 });
             }
             while Instant::now() < deadline {
-                if owner && root.join("release").exists() {
+                let released = root.join("release").exists();
+                if released && (owner || ready(&root, "next")) {
                     break;
                 }
                 let status = buffer.status();
+                // After the release this engine takes over and stores frames itself.
                 if !owner
+                    && !released
                     && status.frames > 0
                     && status.audio_secs > 0
                     && status.microphone_secs > 0
                 {
+                    // Frames are read from the recording engine, never copied here.
+                    let own = || buffer.answer(FrameQuery::Status).held;
+                    assert_eq!(own(), 0, "follower stored frames");
+                    assert!(screen::sheet(30).unwrap().retained > 0);
+                    assert_eq!(own(), 0, "reading stored frames");
                     File::create(root.join("release")).unwrap();
-                    if ready(&root, "next") {
-                        break;
-                    }
                 }
                 thread::sleep(TICK);
             }

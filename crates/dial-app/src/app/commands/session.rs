@@ -1,4 +1,5 @@
 use crate::agent::Agent;
+use crate::app::overlay::UsageTab;
 use crate::app::{App, AuthJob, Shell, Step};
 use crate::config::paths::Layout;
 use crate::llm::{chatgpt, oauth};
@@ -463,6 +464,10 @@ pub(crate) fn relocation_target(current: &Layout, args: &str) -> Result<Result<L
         }
     };
     let target = Layout::with_user_dir(&target_dir, current.user_dir.clone())?;
+    // The engine refuses to run there, so a moved session could not be opened again.
+    if let Err(error) = target.ensure_project_outside_storage() {
+        return Ok(Err(error.to_string()));
+    }
     if target.sessions_dir() == current.sessions_dir() {
         return Ok(Err(format!(
             "The session already belongs to {}.",
@@ -865,15 +870,26 @@ fn stats_command(shell: &mut Shell, app: &App, args: &str) -> Result<Step> {
     Ok(Step::Done)
 }
 
-/// The same persisted report as `/stats <range>`; no provider requests or runtime counters.
-pub(in crate::app) fn stats_overlay(
+/// The one place for spending: this session's live count (`session`, absent during a turn), the
+/// plan limits of signed-in providers, and the saved history. Providers are only asked once the
+/// limits tab is shown.
+pub(in crate::app) fn usage_overlay(
     app: &App,
-    range: &str,
+    session: Option<String>,
+    tab: UsageTab,
 ) -> Result<crate::ui::overlay::stats::StatsOverlay> {
-    let report = stats::ReportRange::parse(range)?.report(&app.layout.user_dir)?;
-    Ok(crate::ui::overlay::stats::StatsOverlay::new(stats_tabs(
-        &report,
-    )))
+    let user_dir = app.layout.user_dir.clone();
+    let report = stats::ReportRange::parse("")?.report(&user_dir)?;
+    let live = session
+        .map(|text| (UsageTab::Session.title(), text))
+        .into_iter()
+        .collect();
+    Ok(crate::ui::overlay::stats::StatsOverlay::new(live)
+        .with_loaded_tab(UsageTab::Limits.title(), move |cancel| {
+            super::admin::config_cmds::plan_limits_text(&user_dir, &cancel)
+        })
+        .with_tabs(stats_tabs(&report))
+        .select(tab.title()))
 }
 
 fn stats_tabs(report: &stats::Report) -> Vec<(&'static str, String)> {
@@ -902,7 +918,7 @@ fn stats_tabs(report: &stats::Report) -> Vec<(&'static str, String)> {
         tools.push_str(&format!("{}: {}\n", tool.name, tool.count));
     }
     vec![
-        ("Usage / cost", stats::render_text(report)),
+        (UsageTab::History.title(), stats::render_text(report)),
         ("Tokens", tokens),
         ("Sessions", sessions),
         ("Tools", tools),

@@ -201,7 +201,7 @@ pub fn runtime_guidance(workspace: &std::path::Path, config: &Config) -> String 
         facts.push(js);
     }
     format!(
-        "- Eval launchers: {}. Default: {}. Use the target runtime for checks (not a simulation). Prefer installed utilities, stdlib or installed project packages; reuse imports. No auto-install; ask before installing dependencies.\n",
+        "- Eval launchers: {}. Default: {}. Use the target runtime for checks (not a simulation). Prefer stdlib or installed project packages; reuse imports. No auto-install; ask before installing dependencies.\n",
         facts.join("; "),
         mode.tag()
     )
@@ -308,6 +308,10 @@ impl JsRuntime {
     }
 }
 
+/// The process-fork fence, stated before the first cell so the model need not discover it by failing.
+/// Shared by full and compact native offers.
+pub const NO_SUBPROCESS_GUIDANCE: &str = "Cells cannot start processes (subprocess, os.system, child_process all fail); run or time programs with the shell tool.";
+
 /// Shared by full and compact native offers.
 pub const DATA_GUIDANCE: &str = "Inspect real records before computing; match fields, not mentions. Test a known case and a near miss. Check saved results independently from source, not via the same parser.";
 
@@ -322,10 +326,10 @@ impl Tool for EvalTool {
                 "Default: Python 3.8+ (language=py). Calls are synchronous; never await tool.* or dial.*."
             }
             EvalLanguage::JavaScript => {
-                "Default: JavaScript (language=js). Use var; await tool calls and dial I/O. Embedded JS: require fs/path only; no subprocesses or native addons."
+                "Default: JavaScript (language=js). Use var; await tool calls and dial I/O. Embedded JS: require fs/path only; no native addons."
             }
             EvalLanguage::Both => {
-                "Default: Python 3.8+ (language=py; synchronous tool.* and dial.*, no await). JavaScript (language=js): use var; await tool calls and dial I/O. Embedded JS: require fs/path only; no subprocesses or native addons. Separate state."
+                "Default: Python 3.8+ (language=py; synchronous tool.* and dial.*, no await). JavaScript (language=js): use var; await tool calls and dial I/O. Embedded JS: require fs/path only; no native addons. Separate state."
             }
         };
         let helpers = if self.js.config.portable_helpers {
@@ -341,7 +345,7 @@ impl Tool for EvalTool {
             "Portable helpers are disabled.".into()
         };
         let description = format!(
-            "Cells require code; language optional. {preference} Reuse variables and results across cells. Prefer installed utilities and stdlib. \
+            "Cells require code; language optional. {preference} {NO_SUBPROCESS_GUIDANCE} Reuse variables and results across cells. Prefer stdlib and installed packages. \
              Call only tools in tool.schemas: tool.<name>({{...}}) or tool.batch([{{name,args}},...]); denial raises ToolError. {helpers} \
              {DATA_GUIDANCE} Never retype results. Check sizes before large scans. Print summaries; output is not check evidence. Failed cells can leave changes."
         );

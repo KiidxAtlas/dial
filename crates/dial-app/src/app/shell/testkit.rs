@@ -29,6 +29,32 @@ pub(super) fn agent(app: &App, session: Session) -> Agent<'_> {
     .unwrap()
 }
 
+/// A model `app` has a reasoning profile for, with the level to choose. Needs no credentials, and
+/// nothing contacts it.
+pub(crate) fn reasoning_model(
+    app: &mut App,
+) -> (
+    crate::llm::model_config::ModelSelection,
+    crate::llm::profiles::ReasoningEffort,
+) {
+    let profile = serde_json::from_value(serde_json::json!({
+        "provider": "kept", "model": "kept-model", "reasoning_effort": "low",
+        "capabilities": {"reasoning": "openai-effort", "reasoning_efforts": ["low", "high"]}
+    }))
+    .unwrap();
+    app.config.model_profiles.insert("kept".into(), profile);
+    (
+        crate::llm::model_config::ModelSelection {
+            provider: "kept".into(),
+            model: "kept-model".into(),
+            base_url: Some("http://127.0.0.1:9/v1".into()),
+            protocol: Some(crate::llm::model_config::ApiProtocol::ChatCompletions),
+            ..Default::default()
+        },
+        crate::llm::profiles::ReasoningEffort::High,
+    )
+}
+
 pub(in crate::app) fn shell() -> (tempfile::TempDir, tempfile::TempDir, App, Shell) {
     let (home, project, layout, _) = crate::app::tests::config();
     crate::config::settings_store::save_config(

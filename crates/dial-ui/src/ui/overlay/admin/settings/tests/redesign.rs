@@ -56,12 +56,24 @@ fn source_details_explain_inheritance_fallback_and_runtime_precedence() {
         .unwrap();
     assert!(
         o.source_detail(def)
-            .contains("from global; editing saves a project override")
+            .contains("from global; editing saves a project override · default on")
     );
     crate::config::schema::set(&mut o.project, def.path, Value::Boolean(true));
-    assert!(o.source_detail(def).contains("Delete: global (off)"));
+    assert!(
+        o.source_detail(def)
+            .contains("Delete resets to global (off) · default on")
+    );
     o.scope = Scope::Global;
-    assert!(o.source_detail(def).contains("Delete: project (on)"));
+    assert!(
+        o.source_detail(def)
+            .contains("Delete resets to project (on) · default on")
+    );
+    crate::config::schema::unset(&mut o.project, def.path);
+    assert!(
+        o.source_detail(def)
+            .ends_with("global · Delete resets to default (on)")
+    );
+    crate::config::schema::set(&mut o.project, def.path, Value::Boolean(true));
     o.sources.insert(def.path.into(), "CLI flag");
     assert!(
         o.source_detail(def)
@@ -76,6 +88,20 @@ fn source_details_explain_inheritance_fallback_and_runtime_precedence() {
         shown.contains("CLI flag wins over saved settings"),
         "{shown}"
     );
+}
+
+#[test]
+fn experiments_state_their_support_level_and_other_settings_do_not() {
+    let o = overlay();
+    for def in crate::config::schema::registry() {
+        assert_eq!(
+            o.source_detail(def)
+                .contains("Experiment, benefit not measured"),
+            def.path.starts_with("experimental."),
+            "{}",
+            def.path
+        );
+    }
 }
 
 #[test]

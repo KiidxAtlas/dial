@@ -1,7 +1,41 @@
-body { font: 15px system-ui; max-width: 900px; margin: 2rem auto; padding: 0 1rem; background: #101318; color: #e5e7eb; }
-header { position: sticky; top: 0; background: inherit; padding-bottom: 1rem; border-bottom: 1px solid #394150; }
-h1 { margin: 0 0 .5rem; }
-[role="status"] { color: #9ca3af; }
-[role="status"].error { color: #fca5a5; }
-article, pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #1b2029; padding: 1rem; margin: .5rem 0; border-radius: 6px; }
-article { border-left: 3px solid #5376b8; }
+:root {
+  color-scheme: light dark;
+  --bg: #f6f6f4; --surface: #fcfcfb; --sunken: #efefec; --border: rgb(22 22 22 / 12%);
+  --text: #161616; --muted: #4a4a4a; --faint: #5a5a5a; --accent: #7b5400; --success: #226740; --danger: #a3352c;
+  --mono: "SF Mono", ui-monospace, Menlo, "Cascadia Code", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141618; --surface: #1b1e21; --sunken: #101214; --border: rgb(255 255 255 / 11%);
+    --text: #ececec; --muted: #bdbdbd; --faint: #a3a3a3; --accent: #e3b341; --success: #6cbf86; --danger: #ea8a7e;
+  }
+}
+* { box-sizing: border-box; }
+body { font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif; max-width: 820px; margin: 0 auto; padding: 0 20px 64px; background: var(--bg); color: var(--text); }
+header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-bottom: 24px; padding: 16px 0 12px; background: var(--bg); border-bottom: 1px solid var(--border); }
+h1 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+body > h1 { margin-top: 32px; font-size: 22px; }
+.mark { flex: none; width: 24px; height: 24px; }
+[role="status"] { flex-basis: 100%; color: var(--muted); font-size: 13px; }
+[role="status"].error { color: var(--danger); }
+.raw-toggle { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); font-size: 13px; }
+input { accent-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+article { margin: 0 0 20px; overflow-wrap: anywhere; }
+article.user { margin-left: auto; width: fit-content; max-width: 85%; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
+article.notice { color: var(--muted); font-size: 13px; }
+article.failed { color: var(--danger); }
+article.internal { display: none; }
+body.show-internal article.internal { display: block; }
+.who { margin: 0 0 4px; color: var(--faint); font-size: 12px; font-weight: 600; }
+.text { white-space: pre-wrap; }
+.text + .text, .text + pre, pre + .text { margin-top: 10px; }
+code, pre { font-family: var(--mono); font-size: 12.5px; }
+.text code { padding: 1px 5px; background: var(--sunken); border-radius: 5px; }
+pre { margin: 0; padding: 12px 14px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--sunken); border: 1px solid var(--border); border-radius: 10px; }
+details { margin-top: 6px; color: var(--muted); font-size: 13px; }
+summary { width: fit-content; max-width: 100%; padding: 2px 0; cursor: pointer; }
+summary:hover { color: var(--text); }
+details > pre, details > .text { max-height: 420px; margin-top: 6px; overflow: auto; }
+.empty { padding: 48px 0; color: var(--muted); text-align: center; }
+@media print { header { position: static; } details > pre, details > .text { max-height: none; } }

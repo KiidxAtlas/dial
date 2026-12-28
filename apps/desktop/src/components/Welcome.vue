@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // Shown when no folder is open: pick a project, like starting a terminal agent in one.
-import { computed, onMounted } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { folders } from "../bridge";
-import { installEngine, needsEngineInstall, updates } from "../updates";
+import { checkEngine, installEngine, needsEngineInstall, updates } from "../updates";
 import { openMenu, ui } from "../ui";
 import { clearRecentProjects, forgetProject, loadRecentProjects, projectItems, recentProjects as recent } from "../projects";
 import { welcomeSteps } from "../setupState";
@@ -10,9 +10,22 @@ import Icon from "./Icon.vue";
 import MiddleTruncate from "./MiddleTruncate.vue";
 import Logo from "./Logo.vue";
 
-onMounted(loadRecentProjects);
+onMounted(() => {
+  void loadRecentProjects();
+  if (!updates.engine) void checkEngine();
+});
+const sampling = ref(false);
+async function trySample() {
+  if (sampling.value) return;
+  sampling.value = true;
+  try { await folders.sample(); } finally { sampling.value = false; }
+}
+function openSettings(tab: "providers" | "health" | "updates") {
+  ui.settingsTab = tab;
+  ui.settingsOpen = true;
+}
 /** First run only: once there are recent projects the user has been through it. */
-const steps = computed(() => welcomeSteps(updates.engine, updates.engineChecking));
+const steps = computed(() => welcomeSteps(updates.engine));
 const showSteps = computed(() => !recent.value.length || steps.value[0].state !== "done");
 </script>
 
@@ -24,46 +37,46 @@ const showSteps = computed(() => !recent.value.length || steps.value[0].state !=
         <h1>Welcome to Dial</h1>
         <p>Choose a project folder. Dial starts its engine there and works on that code.</p>
       </div>
-      <button class="btn btn-primary open" @click="folders.choose()">
-        <Icon name="folder" :size="16" /> Open folder…
-      </button>
-      <div class="quick">
-        <button class="btn btn-secondary" title="Sign in to a provider or add an API key; no project needed" @click="ui.settingsTab = 'providers'; ui.settingsOpen = true">
-          <Icon name="globe" :size="14" /> Connect a model
-        </button>
-        <button class="btn btn-secondary" title="What Dial can use on this computer, and the dial command for your terminal" @click="ui.settingsTab = 'health'; ui.settingsOpen = true">
-          <Icon name="shield" :size="14" /> Check setup
-        </button>
-        <button class="btn btn-secondary" title="Appearance, notifications and updates (⌘,)" @click="ui.settingsOpen = true">
-          <Icon name="gear" :size="14" /> Settings
-        </button>
-      </div>
       <ol v-if="showSteps" class="steps" aria-label="Getting started">
         <li v-for="(s, i) in steps" :key="s.id" :class="s.state">
           <span class="num" aria-hidden="true">
             <Icon v-if="s.state === 'done'" name="check" :size="12" />
             <template v-else>{{ i + 1 }}</template>
           </span>
-          <span class="step-text">
+          <div class="step-text">
             <span class="step-title">{{ s.title }}</span>
-            <span class="step-detail">{{ s.detail }}</span>
-          </span>
+            <span class="step-detail" :role="s.id === 'engine' ? 'status' : undefined">{{ s.detail }}</span>
+            <template v-if="s.id === 'engine'">
+              <template v-if="needsEngineInstall(updates.engine?.state)">
+                <span class="step-detail">On macOS and Linux, this copy stays private to Desktop. Dial then offers to add a <code>dial</code> command to your terminal.</span>
+                <div class="step-actions">
+                  <button class="btn btn-primary" :disabled="!!updates.engineBusy || updates.appPhase !== 'idle'" @click="installEngine()">
+                    <Icon name="download" :size="14" /> {{ updates.engineBusy ? "Installing…" : "Install Desktop copy" }}
+                  </button>
+                  <button class="btn btn-secondary" title="Settings › Updates › Use a different engine…" @click="openSettings('updates')">
+                    Already installed? Choose it…
+                  </button>
+                </div>
+                <span v-if="updates.engineProgress" class="step-detail" role="status">{{ updates.engineProgress }}</span>
+                <span v-if="updates.engineError" class="error" role="alert">{{ updates.engineError }}</span>
+              </template>
+              <div v-else-if="s.state === 'problem'" class="step-actions">
+                <button class="btn btn-secondary" :disabled="updates.engineChecking" @click="checkEngine()">{{ updates.engineChecking ? "Checking…" : "Check again" }}</button>
+              </div>
+            </template>
+            <div v-else-if="s.id === 'folder'" class="step-actions">
+              <button class="btn" :class="s.state === 'next' ? 'btn-primary' : 'btn-secondary'" @click="folders.choose()"><Icon name="folder" :size="14" /> Open folder…</button>
+              <button class="btn btn-secondary" :disabled="sampling" title="Creates a small project named dial-sample in your home folder and opens it" @click="trySample">{{ sampling ? "Creating…" : "Try a sample project" }}</button>
+            </div>
+            <div v-else class="step-actions">
+              <button class="btn btn-secondary" title="Sign in to a provider or add an API key; no project needed" @click="openSettings('providers')"><Icon name="globe" :size="14" /> Connect a model</button>
+            </div>
+          </div>
         </li>
       </ol>
-      <div v-if="needsEngineInstall(updates.engine?.state)" class="engine-missing">
-        <p>
-          Install a signed engine for Desktop to use, or choose an existing one.
-          On macOS and Linux, this copy stays private to Desktop; Settings › Health &amp; setup can add it to your terminal’s PATH afterwards.
-        </p>
-        <button class="btn btn-secondary" :disabled="!!updates.engineBusy || updates.appPhase !== 'idle'" @click="installEngine()">
-          <Icon name="download" :size="14" /> {{ updates.engineBusy ? "Installing…" : "Install Desktop copy" }}
-        </button>
-        <button class="btn btn-secondary" title="Settings › Updates › Use a different engine…" @click="ui.settingsTab = 'updates'; ui.settingsOpen = true">
-          Already installed? Choose it…
-        </button>
-        <p v-if="updates.engineProgress" role="status">{{ updates.engineProgress }}</p>
-        <p v-if="updates.engineError" class="error">{{ updates.engineError }}</p>
-      </div>
+      <button v-else class="btn btn-primary open" @click="folders.choose()">
+        <Icon name="folder" :size="16" /> Open folder…
+      </button>
       <div v-if="recent.length" class="recent">
         <div class="section-label head">
           <span>Recent</span>
@@ -79,6 +92,11 @@ const showSteps = computed(() => !recent.value.length || steps.value[0].state !=
             <Icon name="cross" :size="13" />
           </button>
         </div>
+      </div>
+      <div class="quick">
+        <button v-if="!showSteps" title="Sign in to a provider or add an API key; no project needed" @click="openSettings('providers')">Connect a model</button>
+        <button title="What Dial can use on this computer, and the dial command for your terminal" @click="openSettings('health')">Check setup</button>
+        <button title="Appearance, notifications and updates" @click="ui.settingsOpen = true">Settings</button>
       </div>
     </div>
   </div>
@@ -125,7 +143,17 @@ h1 {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: var(--space-sm);
+  gap: var(--space-xs);
+}
+.quick button {
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.quick button:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 .recent {
   display: flex;
@@ -203,7 +231,7 @@ h1 {
 .steps {
   display: flex;
   flex-direction: column;
-  gap: var(--space-sm-md);
+  gap: var(--space-lg);
   margin: 0;
   padding: var(--space-md) var(--space-md-lg);
   border: 1px solid var(--border);
@@ -256,25 +284,16 @@ h1 {
   color: var(--text-faint);
   line-height: 1.45;
 }
-.engine-missing {
+.step-actions {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-sm-md);
-  padding: var(--space-md-lg);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  font-size: var(--text-sm);
-  color: var(--text-muted);
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin-top: var(--space-sm);
 }
-.engine-missing p {
-  margin: 0;
-  line-height: 1.5;
-}
-.engine-missing code {
+.step-text code {
   font-family: var(--font-mono);
 }
-.engine-missing .error {
+.error {
   color: var(--danger);
   white-space: pre-wrap;
 }

@@ -157,6 +157,11 @@ Before your scripts run, the page has `window.dial`:
 - `dial.image(name)`: a data URL for an image field's value (asset name), or null while it loads.
   `await dial.saveImage(fileOrDataUrl)` stores a picture the user drops or picks and returns the
   name to put in an image field.
+- `dial.theme`: `"light"` or `"dark"`, as Dial is shown now. The page also gets Dial's colours and
+  fonts as CSS variables that follow the theme: `--dial-bg`, `--dial-surface`, `--dial-raised`,
+  `--dial-hover`, `--dial-border`, `--dial-border-strong`, `--dial-text`, `--dial-text-muted`,
+  `--dial-accent`, `--dial-on-accent`, `--dial-success`, `--dial-warning`, `--dial-danger`,
+  `--dial-font-ui`, `--dial-font-mono`. Give each a fallback: `var(--dial-bg, Canvas)`.
 - `dial.notify(title, body)`: a system notification. `dial.open(url)`: opens a link in the user's
   browser (plain `<a href="https://...">` links do this by themselves).
 
@@ -165,6 +170,9 @@ Let the user add, edit and remove items in the app itself, not only through the 
 
 ## Quality bar
 
+- Start from Dial's look: build the page, cards, buttons and inputs on the `--dial-*` variables so
+  the app matches the window in light and dark. Leave them only where the content calls for its
+  own look, as below.
 - Design for the content: a distinctive look that fits it (a cookbook's warm serif and paper, a
   weather app's sky gradients that follow the conditions, a game's own art). Pick a type scale, a
   palette with good contrast and consistent spacing; use the Type's `accent`.

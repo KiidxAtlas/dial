@@ -69,6 +69,16 @@ fn projected_eval_defaults_language_but_still_requires_code_for_cells() {
                             || prompt.contains("JavaScript not found"),
                         js
                     );
+                    // The compact unattended text replaces the full one; both state the fence.
+                    for unattended in [false, true] {
+                        agent.modes.launch.unattended = unattended;
+                        let tools = agent.schemas(&["eval".into()]).unwrap();
+                        let help = tools[0]["function"]["description"].as_str().unwrap();
+                        assert!(
+                            help.contains(crate::tools::exec::eval::NO_SUBPROCESS_GUIDANCE),
+                            "unattended={unattended}: {help}"
+                        );
+                    }
                 },
             );
         }
@@ -316,6 +326,23 @@ fn missing_eval_interpreters_are_disclosed_before_loading_or_generating_code() {
             );
         },
     );
+}
+
+#[test]
+fn contributor_docs_state_the_enforced_hosted_budget() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let budget = format!("{} KiB", Agent::HOSTED_CORE_SCHEMA_BYTES / 1024);
+    for (file, sentence) in [
+        ("CONTRIBUTING.md", format!("schema budget ({budget})")),
+        (
+            "ARCHITECTURE.md",
+            format!("serialized byte budget ({budget} on hosted"),
+        ),
+    ] {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains(&sentence), "{file} must say {sentence:?}");
+    }
 }
 
 #[test]

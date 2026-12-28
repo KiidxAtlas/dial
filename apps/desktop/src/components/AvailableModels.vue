@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import LoadingRows from "./LoadingRows.vue";
 import { engine, models, runtimeProgress, runtimeSetup, snapshot } from "../bridge";
 import { isCurrentConversationModel, useConversationModelChoice } from "../conversationModelChoice";
 import { readable } from "../engineTools";
@@ -7,7 +8,7 @@ import { discoverImageModels } from "../imageModelDiscovery";
 import { imageModelLabel, type ImageRoute, type RoleModel } from "../imageModels";
 import { legacyInventoryNotice, libraryRoleOffered, pickerReadinessLabel, readInventory, roleSelectable } from "../roleInventory";
 import ModelReadiness from "./ModelReadiness.vue";
-import { modelRowName } from "../modelName";
+import { modelRowName, providerName } from "../modelName";
 import { buildPickerGroups, usableModels } from "../modelPicker";
 import { assignListedRole } from "../roles";
 import { typeSessionOnScreen } from "../savedTypes";
@@ -127,7 +128,7 @@ const groups = computed(() => image.value
   : chatGroups.value.map(({ title, rows }) => ({ title, choices: rows.map(row => {
     const id = key(row.provider, row.modelId);
     const wire = chatWire(id);
-    const label = `${row.label} · ${row.provider}`;
+    const label = `${row.label} · ${providerName(row.provider)}`;
     const state = pickerReadinessLabel(row.roleReadiness?.chat);
     return { key: id, label: state ? `${label} · ${state}` : label, disabled: wire ? !roleSelectable(wire, 'chat') : false };
   }) })));
@@ -182,12 +183,12 @@ async function useSelected() {
     <p v-if="!live">Open a project with a connected Dial engine to discover and select {{ name }} models.</p>
     <template v-else>
       <p v-if="image">{{ currentImage ? `Image role: ${currentImage}` : 'No image role assigned. Choose a model to use it for image generation.' }}</p>
-      <p v-else-if="!chatSession">Open a conversation to select its chat model.</p>
-      <p v-else>{{ chatSession.model?.label ? `Current chat model: ${chatSession.model.label} · ${chatSession.model.provider || "unknown provider"}. ` : '' }}{{ chatSession.turnRunning ? 'Your choice applies to the next turn.' : 'Your choice applies to this conversation only.' }}</p>
+      <p v-else-if="!chatSession">Open a chat to select its chat model.</p>
+      <p v-else>{{ chatSession.model?.label ? `Current chat model: ${chatSession.model.label} · ${chatSession.model.provider ? providerName(chatSession.model.provider) : "unknown provider"}. ` : '' }}{{ chatSession.turnRunning ? 'Your choice applies to the next turn.' : 'Your choice applies to this chat only.' }}</p>
       <p v-if="notice">{{ notice }}</p>
       <p v-if="!image && runtimeSetup" role="status">Setting up {{ settingUpEngineLabel || runtimeSetup }}… {{ runtimeProgress }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
-      <p v-if="loading" role="status">{{ image ? 'Loading image models…' : 'Loading chat models…' }}</p>
+      <LoadingRows v-if="loading" :label="image ? 'Loading image models' : 'Loading chat models'" />
       <p v-else-if="!hasModels && !error">{{ image ? 'No usable image generators found. Refresh to check your connected providers and local models.' : 'No chat models listed yet. Start a configured provider or download a model below, then click Refresh.' }}</p>
       <template v-if="hasModels">
         <div class="controls">
@@ -206,7 +207,7 @@ async function useSelected() {
           <summary>{{ image ? 'Image' : 'Chat' }} model status</summary>
           <ul>
             <li v-for="row in statusRows" :key="key(row.provider, row.model_id)">
-              <strong :title="row.model_id">{{ modelRowName(row) }}</strong> · {{ row.provider_label ?? row.provider }}
+              <strong :title="row.model_id">{{ modelRowName(row) }}</strong> · {{ providerName(row.provider_label ?? row.provider) }}
               <span v-if="row.role_readiness?.chat?.state === 'unverified'"> · Unverified<template v-if="row.role_readiness.chat.detail"> · {{ row.role_readiness.chat.detail }}</template></span>
               <ModelReadiness :model="row" :role="name" />
             </li>
@@ -224,15 +225,6 @@ h3, p { margin: 0; }
 h3 { font-size: var(--text-md); font-weight: 600; }
 p { color: var(--text-muted); overflow-wrap: anywhere; }
 p[role='alert'] { color: var(--danger); }
-select {
-  min-width: 0;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 6px 9px;
-  font: inherit;
-}
 select { flex: 2 1 210px; }
 .status-list { min-width: 0; overflow-wrap: anywhere; }
 .status-list summary { color: var(--text-muted); cursor: pointer; }

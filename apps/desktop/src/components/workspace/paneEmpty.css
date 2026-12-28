@@ -1,0 +1,11 @@
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-xxs);
+  margin-top: var(--space-xl);
+  text-align: center;
+}
+.empty strong { font-weight: 500; color: var(--text-muted); }
+.empty span { font-size: var(--text-sm); color: var(--text-faint); }
+.empty .detail { max-width: 100%; overflow-wrap: anywhere; font-size: var(--text-xs); }

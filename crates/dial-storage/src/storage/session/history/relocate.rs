@@ -278,7 +278,7 @@ impl Session {
     pub(in crate::storage::session) fn relocate_with(
         &self,
         target: &Layout,
-        reopen: impl FnOnce(&Path, File) -> Result<Session>,
+        reopen: impl FnOnce(&Path, Arc<JournalLock>) -> Result<Session>,
     ) -> Result<Session> {
         self.relocate_with_record(target, reopen, transfers::record)
     }
@@ -287,7 +287,7 @@ impl Session {
     pub(in crate::storage::session) fn relocate_with_record(
         &self,
         target: &Layout,
-        reopen: impl FnOnce(&Path, File) -> Result<Session>,
+        reopen: impl FnOnce(&Path, Arc<JournalLock>) -> Result<Session>,
         record: impl FnOnce(&Layout, &str, &Path, &Path) -> Result<()>,
     ) -> Result<Session> {
         // A live title must be ordered before the byte-for-byte copy or refused after transfer.
@@ -425,16 +425,14 @@ impl Session {
             return Err(error).with_context(|| format!("creating {}", dst.display()));
         }
         // The caller deletes the old session next, so the new directory entry must be durable.
-        // The clone keeps the writer lock until a copy whose reopen failed has been removed.
-        let lock = match sync_dir(&dir).and_then(|()| out.try_clone()) {
-            Ok(lock) => lock,
-            Err(err) => {
-                discard_moved_copy(&dst, created);
-                return Err(err).context("writing moved session");
-            }
-        };
-        let moved =
-            reopen(dst.as_path(), out).inspect_err(|_| discard_moved_copy(&dst, created))?;
+        // This share keeps the writer lock until a copy whose reopen failed has been removed.
+        let lock = Arc::new(JournalLock::held(out));
+        if let Err(err) = sync_dir(&dir) {
+            discard_moved_copy(&dst, created);
+            return Err(err).context("writing moved session");
+        }
+        let moved = reopen(dst.as_path(), Arc::clone(&lock))
+            .inspect_err(|_| discard_moved_copy(&dst, created))?;
         drop(lock);
         if let Err(error) = record(target, self.id(), src, &dst) {
             // Private-state publication may fail after rename. Only a failure known to precede

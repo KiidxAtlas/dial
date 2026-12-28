@@ -12,5 +12,6 @@ pub mod errors;
 pub mod reasoning_memory;
 pub mod reliability;
 pub(in crate::llm) mod retry;
+pub(in crate::llm) mod schema_fit;
 pub mod steering;
 pub mod thinking_loop;

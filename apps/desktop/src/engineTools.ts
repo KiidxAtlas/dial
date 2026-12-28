@@ -2,7 +2,8 @@
 // folders, jobs, checks, skills, extensions, memory, schedules, usage, stats and checkpoints.
 
 import { invoke } from "@tauri-apps/api/core";
-import { ref } from "vue";
+import { computed, ref, shallowRef } from "vue";
+import type { OpenSnapshot, PendingChange } from "./types";
 import { showToast, snapshot } from "./bridge";
 
 /** Desktop label for the engine's `vibe` session mode. */
@@ -28,13 +29,41 @@ export async function tryEngine<T = Record<string, unknown>>(method: string, par
   }
 }
 
+/** Change a session now, or as soon as its running turn ends. Until then the change is listed in
+ *  `snapshot.pendingChanges`. Resolves to whether it was applied: `false` means that it failed
+ *  (already reported) or that a later change replaced it. */
+export async function changeSession(snap: OpenSnapshot, method: string, params: Record<string, unknown>, what: string): Promise<boolean> {
+  try {
+    return await invoke<boolean>("change_session", { ...changeScope(snap), method, params });
+  } catch (error) {
+    showToast(`${what}: ${readable(error)}`);
+    return false;
+  }
+}
+
+/** Withdraw a change that is still waiting for the turn. */
+export async function cancelSessionChange(snap: OpenSnapshot, change: PendingChange) {
+  try {
+    if (!await invoke<boolean>("change_session", { ...changeScope(snap), method: change.method, params: change.params, cancel: true }))
+      showToast("That change was already applied");
+  } catch (error) { showToast(readable(error)); }
+}
+
+const changeScope = (snap: OpenSnapshot) => ({ workspaceRoot: snap.workspace.root, expectSession: { sessionId: snap.sessionId, engineId: snap.engineId } });
+
 /** An engine error as one sentence. The app forwards the engine's message; where a reply still
  *  arrives as `code: message`, the code is dropped. */
 export function readable(error: unknown): string {
   const message = error && typeof error === "object" && "message" in error ? error.message : error;
   const text = String(message).replace(/^(busy|invalid_params|failed|not_found|not_pending)\s*:\s*/i, "");
   // The engine's refusal during a turn names RPC verbs ("use steer, abort or approve") the page does not offer.
-  return /^agent busy\b/i.test(text) ? "Dial is busy; try again when the turn ends." : text;
+  if (/^agent busy\b/i.test(text)) return "Dial is busy; try again when the turn ends.";
+  // A script fault describes our code, not the user's problem. Keep it for diagnosis only.
+  if (error instanceof TypeError || error instanceof ReferenceError || /^(?:TypeError|ReferenceError):|^Cannot read propert(?:y|ies) of /.test(text)) {
+    console.error(error);
+    return "Dial got a reply it could not read. Try again; if it keeps happening, restart the engine.";
+  }
+  return text;
 }
 
 /** Whether an error means the running engine is too old to serve the method called. */
@@ -116,32 +145,77 @@ export interface ModesState {
   external_thinking: boolean;
   advisor: { enabled: boolean; completion_only: boolean; model: string | null };
   modes: { vibe: boolean; skillful: unknown; goal: { goal: unknown } };
+  tier_support?: { provider: string; fast: boolean; ultra: boolean; slow: boolean };
   settings: { extended_context: boolean; fast_mode: boolean; slow_mode: boolean; turn_optimizer: boolean; service_tier: string };
 }
 
-export const modes = ref<ModesState | null>(null);
+export function fastStatus({ settings }: ModesState) {
+  if (settings.service_tier === 'ultrafast') return 'ultra';
+  return settings.fast_mode || settings.service_tier === 'priority' ? 'on' : 'off';
+}
+
+const appliedModes = ref<ModesState | null>(null);
+/** Mode changes made here, from the click until the modes are read again. */
+const landing = shallowRef<{ session: string | null; change: PendingChange }[]>([]);
+
+function withChange(state: ModesState, { method, params }: PendingChange): ModesState {
+  if (method === "plan") return { ...state, plan: !!params.enabled };
+  if (method !== "set_mode") return state;
+  const on = params.enabled ?? !["off", "completion"].includes(params.state);
+  switch (params.mode) {
+    case "external_thinking": return { ...state, external_thinking: on };
+    case "advisor": return { ...state, advisor: { ...state.advisor, enabled: params.state !== "off", completion_only: params.state === "completion" } };
+    case "vibe": case "skillful": return { ...state, modes: { ...state.modes, [params.mode]: on } };
+    case "fast": return { ...state, settings: { ...state.settings, fast_mode: on,
+      service_tier: params.state === 'ultra' ? 'ultrafast' : 'none' } };
+    case "slow": return { ...state, settings: { ...state.settings, slow_mode: on } };
+    case "extended_context": return { ...state, settings: { ...state.settings, extended_context: on } };
+    case "drafter": return { ...state, settings: { ...state.settings, turn_optimizer: on } };
+    default: return state;
+  }
+}
+
+/** The session's modes as the user last set them, including changes waiting for the turn to end. */
+export const modes = computed<ModesState | null>(() => {
+  const state = appliedModes.value;
+  if (!state) return null;
+  const session = snapshot.value?.sessionId;
+  return [...(snapshot.value?.pendingChanges?.changes ?? []), ...landing.value.filter(l => l.session === session).map(l => l.change)]
+    .reduce(withChange, state);
+});
 
 export async function loadModes() {
   try {
-    modes.value = await engineCall<ModesState>("get_modes");
+    appliedModes.value = await engineCall<ModesState>("get_modes");
   } catch {
-    modes.value = null;
+    appliedModes.value = null;
   }
   return modes.value;
 }
 
-/** Switch one mode, then re-read every mode (one change can turn another off). */
-export async function setMode(params: Record<string, unknown>) {
-  const done = await tryEngine("set_mode", params, "Could not change the mode");
-  await loadModes();
-  return done !== null;
+/** Make a mode change, then re-read every mode (one change can turn another off). `done` is
+ *  announced when it applies, and at once when it has to wait for a turn. */
+async function changeMode(change: PendingChange, what: string, done?: string) {
+  const snap = snapshot.value as OpenSnapshot | null;
+  if (!snap?.workspace) return false;
+  const entry = { session: snap.sessionId, change };
+  landing.value = [...landing.value, entry];
+  if (done && snap.turnRunning) showToast(`${done} after this turn`);
+  try {
+    const applied = await changeSession(snap, change.method, change.params, what);
+    if (applied && done && !snap.turnRunning) showToast(done);
+    await loadModes();
+    return applied;
+  } finally {
+    landing.value = landing.value.filter(l => l !== entry);
+  }
 }
 
-export async function setPlanMode(enabled: boolean) {
-  const done = await tryEngine("plan", { enabled }, "Could not change plan mode");
-  await loadModes();
-  return done !== null;
-}
+export const setMode = (params: Record<string, unknown>, done?: string) =>
+  changeMode({ method: "set_mode", params }, "Could not change the mode", done);
+
+export const setPlanMode = (enabled: boolean, done?: string) =>
+  changeMode({ method: "plan", params: { enabled } }, "Could not change plan mode", done);
 
 // ── Goal ──────────────────────────────────────────────────────────────────────
 
@@ -176,7 +250,7 @@ export async function goalAction(params: Record<string, unknown>) {
 
 export interface Job {
   name: string; instance?: string; command: string; status: string;
-  running: boolean; stop_requested: boolean; terminal: boolean;
+  running: boolean; stop_requested: boolean; terminal: boolean; stdin?: boolean;
   elapsed_secs?: number; activity?: string; typical_secs?: number; output?: string[];
 }
 
@@ -228,4 +302,23 @@ export function count(n: number | null | undefined) {
 export function usd(n: number | null | undefined) {
   if (n == null) return "—";
   return n < 0.01 && n > 0 ? "<$0.01" : `$${n.toFixed(2)}`;
+}
+
+/** Observed spend for one set of usage counters: live `usage::Counts` or recorded `stats::Totals`.
+ * Recorded totals say `cost_usd: 0` when nothing was priced, so that zero is unknown, not free. */
+export function costLabel(c: any): { value: string; note: string } {
+  const n = (key: string) => (Number.isFinite(c?.[key]) ? (c[key] as number) : 0);
+  const cost = c?.observed_cost_usd ?? (n("priced_requests") ? c.cost_usd : null);
+  const billable = n("requests") - Math.min(n("errors"), n("requests"));
+  const unbilled = n("local_requests") + n("subscription_requests");
+  if (cost != null) {
+    const partial = c.cost_coverage === "partial" || n("unpriced_requests") + unbilled > 0
+      || (c.cost_usd != null && n("priced_requests") < billable);
+    return partial
+      ? { value: `${usd(cost)} (partial)`, note: "Observed for priced requests only. Other requests had no price, ran locally or used a subscription." }
+      : { value: usd(cost), note: "Observed from priced requests. Not an invoice total." };
+  }
+  if (!n("requests")) return { value: "—", note: "No requests yet." };
+  if (billable > 0 && unbilled >= billable) return { value: "Not billed per request", note: "These requests ran locally or used a subscription." };
+  return { value: "Unknown", note: "No price was recorded for these requests." };
 }

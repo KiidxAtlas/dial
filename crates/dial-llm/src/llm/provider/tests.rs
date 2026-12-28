@@ -42,6 +42,24 @@ fn anthropic_endpoint(base_url: &str) -> ProviderKind {
     }
 }
 
+#[test]
+fn sonnet_recovery_uses_the_exact_model_limit_unless_overridden() {
+    for (model, limit) in [
+        ("claude-sonnet-5-6", Some(128_000)),
+        ("claude-sonnet-5-6-custom", None),
+    ] {
+        let mut remote = backend(ProviderKind::AnthropicEndpoint {
+            base_url: "https://api.anthropic.com/v1".into(),
+            model: model.into(),
+            api_key: None,
+        });
+        assert_eq!(remote.output_budget(8192), 8192);
+        assert_eq!(remote.stated_output_limit(), limit, "{model}");
+        remote.metadata.max_output_tokens = Some(16_384);
+        assert_eq!(remote.stated_output_limit(), Some(16_384));
+    }
+}
+
 fn request() -> Chat {
     Chat {
         messages: vec![json!({"role": "user", "content": "SECRET-PROMPT"})],

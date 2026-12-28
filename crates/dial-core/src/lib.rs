@@ -4,6 +4,7 @@ pub mod output;
 pub mod platform;
 pub mod prose;
 pub mod runtime;
+pub mod suggest;
 pub mod text;
 pub mod units;
 pub mod workspace_copy;

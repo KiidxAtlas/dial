@@ -23,6 +23,8 @@ use dial_tools::voice::{capture::Capture, wav};
 /// Wait after a failed capture before trying again, so a missing permission is not hammered.
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(100);
+/// How often a still screen is recorded.
+const STILL_INTERVAL: Duration = Duration::from_secs(1);
 
 mod audio;
 mod shared;
@@ -233,10 +235,13 @@ fn record(stop: &AtomicBool) {
     shared::run(shared::Source::Screen, stop, record_frames);
 }
 
+/// What a recorder reports. Frames stay in the recording process; see [`shared`].
 enum Event {
     Frame(Frame),
     Error(String),
     Audio(Vec<i16>),
+    /// Still recording. Sent to siblings, which get no frames.
+    Alive,
 }
 
 fn record_audio(stop: &AtomicBool) {
@@ -290,24 +295,51 @@ fn record_frames(stop: &AtomicBool, emit: &mut dyn FnMut(Event)) {
         max_width: Some(MAX_EDGE),
         max_height: Some(MAX_EDGE),
     };
-    let mut previous = None;
+    let mut previous: Option<ReplaySample> = None;
+    // Set once the backend reports "nothing drawn": polling it is then nearly free, so a still
+    // screen needs no slower rate and the next change is seen at full speed.
+    let mut streaming = false;
+    let mut emitted = Instant::now();
     while !stop.load(Ordering::Acquire) {
         let started = Instant::now();
         let at = SystemTime::now();
-        let wait = match session.replay_pixels(caps.clone()).and_then(|pixels| {
-            if stop.load(Ordering::Acquire) {
-                return Ok(None);
+        let active = buffer.frame_interval();
+        let sampled = session.replay_pixels(caps.clone(), active);
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        let sampled = match sampled {
+            Ok(None) => {
+                streaming = true;
+                // Keep the history current without storing the same moment many times.
+                if let Some(sample) = &mut previous
+                    && started.duration_since(emitted) >= STILL_INTERVAL
+                {
+                    sample.observe_again(focused_context(&session), at, started);
+                    emitted = started;
+                    emit(Event::Frame(sample.frame.clone()));
+                }
+                wait_until(stop, started + active);
+                continue;
             }
-            let focus = focused_context(&session);
-            capture(previous.as_ref(), pixels, focus, at, started).map(Some)
-        }) {
-            Ok(None) => return,
-            Ok(Some(sample)) => {
+            Ok(Some(pixels)) => {
+                let focus = focused_context(&session);
+                capture(previous.as_ref(), pixels, focus, at, started)
+            }
+            Err(error) => Err(error),
+        };
+        let wait = match sampled {
+            Ok(sample) => {
                 if stop.load(Ordering::Acquire) {
                     return;
                 }
+                emitted = started;
                 emit(Event::Frame(sample.frame.clone()));
-                let interval = sample.interval(started, buffer.frame_interval());
+                let interval = if streaming {
+                    active
+                } else {
+                    sample.interval(started, active)
+                };
                 previous = Some(sample);
                 interval
             }
@@ -336,10 +368,19 @@ struct ReplaySample {
 impl ReplaySample {
     fn interval(&self, started: Instant, active: Duration) -> Duration {
         if started.duration_since(self.last_change) >= Duration::from_secs(3) {
-            active.max(Duration::from_secs(1))
+            active.max(STILL_INTERVAL)
         } else {
             active
         }
+    }
+
+    /// Record that the same picture is still on screen.
+    fn observe_again(&mut self, focus: FocusContext, at: SystemTime, started: Instant) {
+        if self.frame.focus != focus {
+            self.last_change = started;
+        }
+        self.frame.focus = focus;
+        self.frame.at = at;
     }
 }
 

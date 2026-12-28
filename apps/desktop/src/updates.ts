@@ -4,8 +4,9 @@
 import { reactive } from "vue";
 import { ask } from "./confirmation";
 import type { Update } from "@tauri-apps/plugin-updater";
-import { engine, showToast, snapshot, updatesApi } from "./bridge";
-import type { EngineProblem, EngineUpdateView } from "./types";
+import { engine, restartWhenIdle, showToast, snapshot, updatesApi } from "./bridge";
+import type { EngineProblem, EngineUpdateView, OpenSnapshot } from "./types";
+import { offerTerminalCommand } from "./terminalCommand";
 import { createAppInstaller, restartBlocked } from "./appInstaller";
 
 const RECHECK_MS = 6 * 60 * 60 * 1000;
@@ -109,9 +110,14 @@ async function finishEngineChange(message: string) {
   // Supersede any check of the previous engine that was still in flight.
   await refreshEngineStatus();
   if (snapshot.value?.workspace) {
-    updates.engineProgress = "Reconnecting this session…";
-    if (snapshot.value.turnRunning || !(await engine.reconnect())) {
-      showToast(`${message} Use Reconnect this session in Settings › Updates when idle.`);
+    if (snapshot.value.turnRunning) {
+      void restartWhenIdle(snapshot.value as OpenSnapshot, 'join');
+      showToast(`${message} This chat reconnects when its turn ends.`);
+      return;
+    }
+    updates.engineProgress = "Reconnecting this chat…";
+    if (!(await engine.reconnect())) {
+      showToast(`${message} Use Reconnect this chat in Settings › Updates.`);
       return;
     }
   }
@@ -163,6 +169,7 @@ export async function installEngine() {
     updates.engineProgress = "Installing the signed Dial engine…";
     updates.engineLog = await updatesApi.installEngine(line => { updates.engineProgress = line; });
     await finishEngineChange("Dial engine installed for Desktop.");
+    void offerTerminalCommand();
   } catch (error) {
     updates.engineError = String(error);
     showToast(snapshot.value?.workspace ? "Could not install the Dial engine; see Settings › Updates." : "Could not install the Dial engine. You can retry here.");

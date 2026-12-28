@@ -103,9 +103,9 @@ pub(in crate::agent) struct Presentation {
 impl Presentation {
     /// `duplicate` stands for the result and is never replaced by a compacted copy of it.
     /// `preview_limit` receives whether the result failed or is incomplete, and whether the
-    /// complete text was retained. `source` runs only for an original shell result, with the
-    /// visible limit: after a failure its excerpt follows the output, and after a success it is
-    /// the native read of the lines the command printed and takes the output's place.
+    /// complete text was retained. `source` runs only for an original shell result: after a
+    /// failure its excerpt follows the output, and after a success it is the native read of the
+    /// lines the command printed, bounded as a read, and takes the output's place.
     pub(in crate::agent) fn new(
         workspace: &Workspace,
         call: &ToolCall,
@@ -113,7 +113,7 @@ impl Presentation {
         duplicate: Option<String>,
         (budget, pending): (&ResultBudget, &[usize]),
         preview_limit: impl FnOnce(bool, bool) -> usize,
-        source: impl FnOnce(&ToolOutput, usize) -> Option<String>,
+        source: impl FnOnce(&ToolOutput) -> Option<String>,
     ) -> Self {
         let original = duplicate.is_none();
         let (artifact, retain_notice) = match workspace.artifacts().map(|s| s.retain(&output.text))
@@ -145,7 +145,7 @@ impl Presentation {
         let compact = original
             .then(|| efficiency::compact_command(call, output, artifact.as_deref()))
             .flatten();
-        let (mut body, dropped) = efficiency::visible_result(
+        let (mut body, clipped) = efficiency::visible_result(
             compact
                 .as_deref()
                 .or(edit.as_deref())
@@ -153,16 +153,18 @@ impl Presentation {
             limit,
             duplicate,
         );
-        let dropped = dropped || edit.is_some() || compact.is_some();
+        let mut dropped = clipped || edit.is_some() || compact.is_some();
         if original
             && call.name == "bash"
-            && let Some(source) = source(output, limit)
+            && let Some(source) = source(output)
         {
             if failed_or_incomplete {
                 body.push_str("\n\n");
                 body.push_str(&source);
             } else {
+                // The view holds the same lines, or says how to continue them.
                 body = source;
+                dropped = false;
             }
         }
         let changed = body != output.text;
@@ -247,13 +249,12 @@ impl Presentation {
     }
 }
 
-/// The one file and line range a plain `cat FILE`, `head FILE` or `sed -n 'A,Bp' FILE` prints:
-/// path, first line and last line (`None` for the end of the file). Any other command, option or
-/// call argument that could change what is printed returns `None`.
-pub(in crate::agent) fn printed_range(
+/// The command and directory of a shell call whose result may be shown as native reads. A call
+/// argument that could change what is printed, or where the command ran, returns `None`.
+pub(in crate::agent) fn printing_command<'a>(
     workspace: &Workspace,
-    call: &ToolCall,
-) -> Option<(PathBuf, usize, Option<usize>)> {
+    call: &'a ToolCall,
+) -> Option<(&'a str, PathBuf)> {
     let arguments = call.arguments.as_object()?;
     if call.name != "bash"
         || arguments.iter().any(|(name, value)| {
@@ -266,34 +267,11 @@ pub(in crate::agent) fn printed_range(
     {
         return None;
     }
-    let words = crate::agent::safety::approval::shell_words(arguments.get("command")?.as_str()?)?;
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let count = |text: &str| text.parse::<usize>().ok().filter(|n| *n > 0);
-    let (file, start, end) = match words.as_slice() {
-        ["cat", file] => (file, 1, None),
-        ["head", file] => (file, 1, Some(10)),
-        ["head", "-n", lines, file] => (file, 1, Some(count(lines)?)),
-        ["head", lines, file] => (file, 1, Some(count(lines.strip_prefix('-')?)?)),
-        ["sed", "-n", script, file] => {
-            let range = script.strip_suffix('p')?;
-            let (start, end) = range.split_once(',').unwrap_or((range, range));
-            let start = count(start)?;
-            let end = match end {
-                "$" => None,
-                end => Some(count(end).filter(|end| *end >= start)?),
-            };
-            (file, start, end)
-        }
-        _ => return None,
-    };
-    if file.is_empty() || file.starts_with('-') {
-        return None;
-    }
     let base = match arguments.get("cwd").filter(|cwd| !cwd.is_null()) {
         Some(cwd) => workspace.root().join(cwd.as_str()?),
         None => workspace.root().to_path_buf(),
     };
-    Some((base.join(file), start, end))
+    Some((arguments.get("command")?.as_str()?, base))
 }
 
 /// Exactly what a successful command printed, without Dial's own notes. `None` when the complete

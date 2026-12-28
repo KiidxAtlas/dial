@@ -10,8 +10,7 @@ use crate::config::schema::{Kind, Source};
 use crate::ui::chrome::{self, Status, status_chip};
 use crate::ui::keys::{Action, Keymap};
 use crate::ui::overlay::widgets::{
-    editor_spans, filled, fit, hint, local_function_label, match_style, pair_label, scope_name,
-    scroll_cell, tab_strip,
+    editor_spans, filled, fit, hint, match_style, pair_label, scope_name, scroll_cell, tab_strip,
 };
 use crate::ui::text;
 use crate::ui::theme::{Sym, Theme, Tok};
@@ -66,7 +65,10 @@ impl SettingsOverlay {
                         ];
                         super::super::widgets::hint_line(ctx.theme, &segments, w)
                     } else {
-                        Line::from("Enlarge to confirm; Esc cancels")
+                        Line::from(format!(
+                            "Enlarge to confirm; {}",
+                            hint(ctx.keys, Action::SelectCancel, "cancels")
+                        ))
                     });
                 }
                 return lines;
@@ -200,9 +202,11 @@ impl SettingsOverlay {
                     });
                     if let Some(plan) = install_plan {
                         cursor_item = items.len();
-                        items.push(Item::Hint(
-                            "Install this backend? Enter: yes; Esc: cancel.".into(),
-                        ));
+                        items.push(Item::Hint(format!(
+                            "Install this backend? {}; {}.",
+                            hint(ctx.keys, Action::SelectConfirm, "installs"),
+                            hint(ctx.keys, Action::SelectCancel, "cancels")
+                        )));
                         for line in plan.lines() {
                             for wrapped in
                                 text::wrap_words(line, list_w_total.saturating_sub(8).max(1))
@@ -227,9 +231,15 @@ impl SettingsOverlay {
                             "No option matches \"{}\". {}",
                             text::one_line(&filter.text),
                             if super::appearance::is_appearance(def) {
-                                "Backspace edits the filter; Esc discards."
+                                format!(
+                                    "Backspace edits the filter; {}.",
+                                    hint(ctx.keys, Action::SelectCancel, "discards")
+                                )
                             } else {
-                                "Esc clears the filter."
+                                format!(
+                                    "{}.",
+                                    hint(ctx.keys, Action::SelectCancel, "clears the filter")
+                                )
                             }
                         )));
                     }
@@ -393,8 +403,9 @@ impl SettingsOverlay {
                         )
                     } else if searching {
                         format!(
-                            " No settings match \"{}\". Esc clears the search.",
-                            text::one_line(&self.search)
+                            " No settings match \"{}\". {}.",
+                            text::one_line(&self.search),
+                            hint(ctx.keys, Action::SelectCancel, "clears the search")
                         )
                     } else {
                         " Nothing here".to_owned()
@@ -603,8 +614,7 @@ impl SettingsOverlay {
         }
         let mut hints = self.footer(keys);
         if self.appearance_selected() {
-            let preview = local_function_label(keys, 4, Action::ProviderSetup);
-            hints.insert(1.min(hints.len()), format!("{preview} preview"));
+            hints.insert(1.min(hints.len()), "Shift+F4 preview".to_owned());
         }
         hints
     }

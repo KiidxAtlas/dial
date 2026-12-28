@@ -4,6 +4,22 @@ import { browserName, preview } from './transcript-preview.mjs';
 
 const focused = locator => locator.evaluate(el => el === document.activeElement);
 
+test(`${browserName}: skipping does not claim a draft was sent`, async t => {
+  const page = await preview(t, { state: 'question', ready: '.card.question' });
+  const card = page.locator('.card.question');
+  await page.evaluate(() => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    ipc.invoke = (cmd, args) => cmd !== 'answer_question' ? invoke(cmd, args) : new Promise(resolve => {
+      window.finishSkip = () => { resolve(); return [args.reply, args.answers]; };
+    });
+  });
+  await card.getByRole('textbox').fill('Private draft');
+  await card.getByRole('button', { name: /^Skip/ }).click();
+  await card.getByText('Skipping…').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.finishSkip()), ['cancel', []]);
+  await card.getByText('Skipped · no answers sent').waitFor();
+});
+
 test(`${browserName}: questions preserve explicit picks, not implicit suggestions, with custom answers`, async t => {
   const page = await preview(t, { viewport: { width: 960, height: 760 }, ready: '.sidebar', reducedMotion: 'no-preference' });
   await page.evaluate(() => {

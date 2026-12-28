@@ -247,7 +247,7 @@ async function runApproved(s: RuntimeState, host: RuntimeHost, queue: RuntimePla
       } catch (e) {
         if (scopeChanged(e) || (batch && errorCode(e) === 'busy')) {
           s.notice = scopeChanged(e)
-            ? (batch ? 'Paused before the next update was sent.' : 'Stopped before the update was sent. Review it again in this session.')
+            ? (batch ? 'Paused before the next update was sent.' : 'Stopped before the update was sent. Review it again in this chat.')
             : 'The engine is busy. Resume when it is idle.';
           break;
         }

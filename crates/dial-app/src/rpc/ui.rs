@@ -142,6 +142,7 @@ impl RpcUi {
                 "session": preview.session,
                 "project": preview.project,
                 "unavailableReason": preview.unavailable_reason,
+                "undo": preview.undo,
             });
         }
         let delivered = self.out.emit(event);
@@ -269,6 +270,9 @@ impl Ui for RpcUi {
     fn run_started(&mut self, run_id: &str) {
         self.out
             .emit(json!({"event":"run_started", "run_id":run_id}));
+    }
+    fn prompt_recorded(&mut self) {
+        self.out.emit(json!({"event":"prompt_recorded"}));
     }
     fn completion(&mut self, summary: &Value) {
         if summary["file_changes"].is_object()
@@ -550,6 +554,11 @@ impl Ui for RpcUi {
     fn pending_input(&mut self) -> bool {
         self.steering.lock().is_ok_and(|q| !q.pending.is_empty())
     }
+    fn take_background_request(&mut self) -> bool {
+        self.steering
+            .lock()
+            .is_ok_and(|mut q| std::mem::take(&mut q.background))
+    }
     fn policy_explanation(
         &mut self,
         call_id: &str,
@@ -687,10 +696,10 @@ impl RpcUi {
         );
         let mut event = json!({"event":"question","request":request,"presentation_ack_required":true,
             "operation":operation,
-            "capabilities":{"protocol":1,"multiple":true,"custom_input":true,"notes":true,"chat":true,"images":"explicit_user_paths","preview":"text"}});
+            "capabilities":{"protocol":1,"multiple":true,"custom_input":true,"notes":true,"chat":true,"skip":true,"images":"explicit_user_paths","preview":"text"}});
         if draft_review {
             event["request"]["purpose"] = json!("draft_review");
-            event["capabilities"] = json!({"protocol":1,"multiple":false,"custom_input":false,"notes":false,"chat":false,"images":false,"preview":"text"});
+            event["capabilities"] = json!({"protocol":1,"multiple":false,"custom_input":false,"notes":false,"chat":false,"skip":false,"images":false,"preview":"text"});
         }
         self.out.emit(event);
         let remote_question = (!draft_review && request.questions.len() == 1)
@@ -770,7 +779,7 @@ impl RpcUi {
             *pending = None;
         }
         let closed = json!({"event":"question_closed","question_id":request.question_id,"generation":request.generation,"session_id":request.session_id,
-            "outcome":match &outcome { QuestionOutcome::Answered(_) => "answered", QuestionOutcome::Chat => "chat", QuestionOutcome::Cancelled => "cancelled", QuestionOutcome::Disconnected => "disconnected", QuestionOutcome::Unsupported(_) => "unsupported" }});
+            "outcome":match &outcome { QuestionOutcome::Answered(_) => "answered", QuestionOutcome::Chat => "chat", QuestionOutcome::Skipped => "skipped", QuestionOutcome::Cancelled => "cancelled", QuestionOutcome::Disconnected => "disconnected", QuestionOutcome::Unsupported(_) => "unsupported" }});
         self.out.emit(closed);
         outcome
     }

@@ -437,14 +437,22 @@ public static class DialDesktopMinisignV1
     Write-Host '==> Installing dial CLI...'
     Assert-DialDownloadUrl $cliUrl
     $cliScript = Invoke-RestMethod -UseBasicParsing -Uri $cliUrl -Headers @{ 'User-Agent' = 'dial-installer' }
-    if ($cliVersion) {
-      & ([scriptblock]::Create($cliScript)) -Version $cliVersion
-    } else {
-      Invoke-Expression $cliScript
+    # Desktop is handled below, so the CLI script leaves its own hint out.
+    $previousHint = $env:DIAL_DESKTOP_HINT
+    $env:DIAL_DESKTOP_HINT = '0'
+    try {
+      if ($cliVersion) {
+        & ([scriptblock]::Create($cliScript)) -Version $cliVersion
+      } else {
+        Invoke-Expression $cliScript
+      }
+    } finally {
+      $env:DIAL_DESKTOP_HINT = $previousHint
     }
   }
 
   if ($cliOnly) {
+    Write-Host 'Skipped Dial Desktop: only the CLI was requested. To add it, set $env:DIAL_DESKTOP_ONLY = ''1'' and run the installer again.'
     return
   }
 
@@ -513,7 +521,7 @@ public static class DialDesktopMinisignV1
     if ($desktopRequested) {
       throw "No Windows desktop installer is published for $archLabel in this release. Dial Desktop was not installed."
     }
-    Write-Host "    No Windows desktop installer published for $archLabel in this release; skipped desktop app."
+    Write-Host "Skipped Dial Desktop: this release has no Windows app for $archLabel."
     return
   }
 
@@ -562,6 +570,10 @@ public static class DialDesktopMinisignV1
       throw "Dial Desktop installer exited with code $($proc.ExitCode)."
     }
     Write-Host '    Installed Dial Desktop (open Dial from the Start menu).'
+    if ($desktopOnly) {
+      Write-Host 'Skipped the dial CLI: only Desktop was requested. To add it, set $env:DIAL_DESKTOP_ONLY = ''0'' and $env:DIAL_CLI_ONLY = ''1'', then run the installer again.'
+    }
+    Write-Host 'Next: choose a local model or a hosted provider when Dial first opens.'
   } finally {
     Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
   }

@@ -12,7 +12,7 @@ fn private_help_keeps_expert_workflows_explicit() -> Result<()> {
     })?;
     terminal.write(b"/help\r", deadline())?;
     wait_for_pty_screen(&mut terminal, "primary help", |s| {
-        s.contains("Find an action:") && !s.contains("/loop [count|duration]")
+        s.contains("Find an action:") && !s.contains("/loop [status|stop|count|duration]")
     })?;
     terminal.write(b"\x1b", deadline())?;
     wait_for_pty_screen(&mut terminal, "closed actions", |s| {
@@ -20,7 +20,7 @@ fn private_help_keeps_expert_workflows_explicit() -> Result<()> {
     })?;
     terminal.write(b"/help loop\r", deadline())?;
     wait_for_pty_screen(&mut terminal, "explicit expert help", |s| {
-        s.contains("/loop [count|duration]")
+        s.contains("/loop [status|stop|count|duration]")
     })?;
     terminal.write(b"/help goal\r", deadline())?;
     wait_for_pty_screen(&mut terminal, "consolidated goal help", |s| {

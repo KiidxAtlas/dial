@@ -96,6 +96,55 @@ fn installable_offers_a_missing_adapter_with_a_recipe_only() {
 }
 
 #[test]
+fn project_debuggers_give_one_row_and_one_fix_per_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut configured = defaults();
+    for (name, config) in &mut configured {
+        config.program = PathBuf::from(format!("dial-test-absent-{name}"));
+    }
+    // A Git repository alone names no language.
+    std::fs::create_dir(root.join(".git")).unwrap();
+    assert_eq!(project_debuggers(&configured, root), vec![]);
+
+    std::fs::write(root.join("Cargo.toml"), "").unwrap();
+    std::fs::write(root.join("composer.json"), "").unwrap();
+    let rows = project_debuggers(&configured, root);
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.adapter.as_str())
+            .collect::<Vec<_>>(),
+        ["gdb", "php-debug-adapter"],
+        "native adapters are alternatives for one language"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| !row.installed && row.setup_id.is_none())
+    );
+    assert_eq!(
+        rows[0].fix,
+        "Install `dial-test-absent-gdb` or `dial-test-absent-lldb-dap` or `dial-test-absent-codelldb` and put it on PATH"
+    );
+
+    // Any installed alternative makes the language ready and is the one named.
+    configured.get_mut("codelldb").unwrap().address = "127.0.0.1:1".into();
+    let rows = project_debuggers(&configured, root);
+    assert_eq!(rows[0].adapter, "codelldb");
+    assert!(rows[0].installed && rows[0].fix.is_empty());
+    assert!(!rows[1].installed);
+
+    // The bundled Go adapter offers Dial's own setup exactly when `dlv` is missing.
+    std::fs::remove_file(root.join("Cargo.toml")).unwrap();
+    std::fs::remove_file(root.join("composer.json")).unwrap();
+    std::fs::write(root.join("go.mod"), "").unwrap();
+    let rows = project_debuggers(&BTreeMap::new(), root);
+    assert_eq!(rows.len(), 1);
+    let missing = which(Path::new("dlv"), root).is_none();
+    assert_eq!(rows[0].installed, !missing);
+    assert_eq!(rows[0].setup_id.as_deref(), missing.then_some("dlv"));
+}
+
+#[test]
 fn standalone_debugpy_uses_its_recipe_launcher() {
     let tmp = tempfile::tempdir().unwrap();
     let env = crate::setup::deps::Env {

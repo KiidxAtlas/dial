@@ -436,7 +436,7 @@ fn run_with_cancel(ws: &Workspace, value: &Value, cancel: &AtomicBool) -> Result
     let representation = serde_json::to_vec(&result)?;
     let item = Evidence { source:args.path, location:Location::Whole, method:Method::Calculation,
         producer:"dial/sqlite-v1".into(), kind:EvidenceKind::Observation,
-        summary:"Bounded offline SQLite schema/query/plan observation".into(),
+        summary:"SQLite schema, query or plan read from an offline copy".into(),
         representation:Representation::of_bytes("application/json", &representation),
         limitations:vec!["Only isolated main-file bytes; not a consistent live backup or latest-commit guarantee. No original database bytes retained.".into(),"Declared links and query plans are not cardinality, causality, enforcement or runtime performance measurements. Row/cell/output caps may omit data.".into()],
         context:EvidenceContext { snapshot:Some(snapshot), coverage:Some(Coverage { extent:CoverageExtent::Partial, inspected:vec![Location::Whole], omitted:vec![], truncated, failures:vec![] }), ..Default::default() } };

@@ -174,7 +174,7 @@ watch(() => props.id, () => (expandedDocId.value = null));
           >
             {{ expandedDocId === doc.id ? "Hide" : "Edit" }}
           </button>
-          <button type="button" class="icon-btn danger" title="Remove doc" aria-label="Remove doc" @click="removeDoc(doc)">
+          <button type="button" class="icon-btn danger" title="Delete doc" aria-label="Delete doc" @click="removeDoc(doc)">
             <Icon name="trash" :size="14" />
           </button>
         </div>
@@ -198,7 +198,7 @@ watch(() => props.id, () => (expandedDocId.value = null));
 .item-card.disabled { opacity: 0.62; }
 .topic-pill {
   flex: none;
-  font: 11px / 1.3 var(--font-label);
+  font: var(--text-xs) / 1.3 var(--font-label);
   padding: 1px 8px;
   border-radius: 999px;
   color: var(--text);

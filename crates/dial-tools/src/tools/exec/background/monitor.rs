@@ -608,7 +608,7 @@ impl Watch {
         let item = Evidence {
             source: self.source.label(), location: Location::Whole, method: Method::Read,
             producer: "dial/monitor-diagnostic-window".into(), kind: EvidenceKind::Observation,
-            summary: "Captured terminal-sanitized diagnostic window after an approved monitor match".into(),
+            summary: "Log lines captured when an approved watch matched".into(),
             representation: Representation::of_bytes("text/plain; charset=utf-8", context.as_bytes()),
             limitations: vec!["Bounded terminal-sanitized, possibly lossy/clipped window, not raw log bytes or complete source coverage. No original-file line numbers, timestamps or revision identity are established. A regex match does not prove an application defect or root cause.".into()],
             context: EvidenceContext {

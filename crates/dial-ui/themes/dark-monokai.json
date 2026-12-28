@@ -37,7 +37,7 @@
       "fg": "monokaiComment",
       "italic": true
     },
-    "selectedBg": "monokaiDarkGray",
+    "selectedBg": "#3b3a32",
     "userBg": "userMsgBg",
     "userText": "",
     "toolPendingBg": "toolPendingBg",
@@ -99,6 +99,6 @@
     "statusApproval": "monokaiYellow",
     "statusSandbox": "monokaiGreen",
     "statusLearning": "monokaiPink",
-    "statusTime": "monokaiComment"
+    "statusTime": "#797562"
   }
 }

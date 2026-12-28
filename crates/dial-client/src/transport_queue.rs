@@ -98,6 +98,11 @@ impl<T> Sender<T> {
         Ok(())
     }
 
+    /// Whether another value fits by count. Only this queue's sole producer can rely on the answer.
+    pub(super) fn has_slot(&self) -> bool {
+        self.0.lock().queue.len() < self.0.count
+    }
+
     pub(super) fn send(&self, value: T) -> Result<(), SendError<T>> {
         let mut state = self.0.lock();
         let bytes = (self.0.weight)(&value).min(self.0.bytes);

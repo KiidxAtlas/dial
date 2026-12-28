@@ -676,6 +676,9 @@ pub fn migrate_model_role_table(table: &mut toml::Table) -> bool {
     *table != before
 }
 
+/// How [`Config::require_model`]'s error starts. The CLI recognises it to offer setup.
+pub const NO_MODEL: &str = "no model is set up";
+
 impl Config {
     /// Values for the settings UI and queries, including process-only edit-mode pins.
     pub fn settings_values(&self) -> Result<toml::Table> {
@@ -748,7 +751,7 @@ impl Config {
             && let Some(key) = half_override
         {
             eprintln!(
-                "memory.semantic.{key} was set without its partner ({}), so it was never used; removed it. Assign the embedding role (Alt+M) or run /setup embeddings.",
+                "memory.semantic.{key} was set without its partner ({}), so it was never used; removed it. Assign the embedding role (/roles) or run /setup embeddings.",
                 if key == "embedding_model" {
                     "embedding_base_url"
                 } else {
@@ -1227,7 +1230,7 @@ impl Config {
     pub fn require_model(&self) -> Result<()> {
         ensure!(
             !self.model.trim().is_empty(),
-            "no model configured: run `dial setup --model <mlx-model>` or pass --model (add [endpoint] for an OpenAI-compatible server)"
+            "{NO_MODEL}. Run `dial` to choose one, `dial login` to sign in to a provider, or `dial setup -m <model>` to download a local one"
         );
         Ok(())
     }
@@ -1647,7 +1650,7 @@ impl Config {
         self.model_roles.get(role)
     }
 
-    /// Alt+M Roles rows in `ROLES` order: the model each role uses now and where that model comes from.
+    /// `/roles` rows in `ROLES` order: the model each role uses now and where that model comes from.
     /// `turn_drafter` is listed only while `experimental.turn_optimizer` is on.
     pub fn role_statuses(&self) -> Vec<crate::llm::model_config::RoleStatus> {
         use crate::llm::model_config::{RoleSource, RoleStatus, TURN_DRAFTER};
@@ -1709,7 +1712,7 @@ impl Config {
             .find(|role| self.role_selection(role).is_none())
             .map(|role| {
                 format!(
-                    "the {} backend needs a model, so assign the {role} role in /roles (Alt+M)",
+                    "the {} backend needs a model, so assign the {role} role in /roles",
                     self.memory.backend.as_str()
                 )
             })
@@ -1962,6 +1965,25 @@ impl Config {
     /// The `[assistance.local]` profile is on and the selected main model is served locally.
     pub fn local_profile_applies(&self) -> bool {
         self.assistance.local.enabled && !self.model.is_empty() && self.local_main_model()
+    }
+
+    /// Whether the main model is local and `assistance.local.guards` leaves it unguarded.
+    pub fn local_guards_off(&self) -> bool {
+        !self.assistance.local.guards && !self.model.is_empty() && self.local_main_model()
+    }
+
+    /// Whether a local model keeps its own sampling. `assistance.local.sampling = "model"` is the
+    /// specific setting for local models, so it outranks the global `[harness]` temperature and the
+    /// phase presets, which are usually chosen for a hosted model. `adaptive.pin_sampling` wins.
+    pub fn follows_local_model_sampling(&self) -> bool {
+        self.local_profile_applies() && self.keeps_model_sampling()
+    }
+
+    /// The sampling half of [`Self::follows_local_model_sampling`], for callers whose route comes
+    /// from another configuration.
+    pub fn keeps_model_sampling(&self) -> bool {
+        self.assistance.local.sampling == types::LocalSamplingSource::Model
+            && !(self.adaptive.enabled && self.adaptive.pin_sampling)
     }
 
     /// Resolve coding controls without changing the learned harness on disk.

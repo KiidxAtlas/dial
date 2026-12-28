@@ -56,6 +56,13 @@ compacts instead of resending the same prompt.
 Gemini keeps partial answer text on an output-limit stop but drops unfinished calls from both
 the reply and its replay history. Proxied Gemini streams surface provider errors inside the
 response envelope just as direct streams do.
+Anthropic and Bedrock can stop at the output limit with a content block still open. That reply is
+complete but truncated, not a dropped stream, so it is not resent unchanged. On Anthropic this holds
+even if the connection closes before `message_stop`. An open block with any normal stop reason is
+still an incomplete stream.
+Sonnet 5.6 has a documented [128K output limit](https://platform.claude.com/docs/en/models/sonnet-5-6/overview).
+Recovery respects profile and live limits and remaining context. When no further increase fits,
+Dial asks for a smaller complete call rather than running the fragment.
 On Responses, an unfinished function item is discarded on a token-limit stop even if its `output_item.done` arrived without arguments. A normal completion still rejects an unfinished call. An explicit refusal in a completed Responses message ends the turn without executing or replaying its tool calls. On local Chat Completions routes, text that looks like a tool call cannot override truncation or filtering. An explicit Chat Completions refusal or `content_filter` stop ends the turn instead of prompting for a missing answer or tool.
 
 While a turn is running, `/retry` skips the remaining provider retry wait and requests the next
@@ -68,6 +75,13 @@ failed, unanswered turn.
 Streaming reads have bounded raw and line sizes. Reasoning markup leaked into visible text is routed to reasoning events where recognized, and tool-call markup is kept out of user-visible output. If neither the configuration nor model metadata gives a context window, Dial budgets 131,072 tokens for remote requests. This does not change the provider's capacity. Image inputs are resized to model limits before transmission. Provider-specific OAuth credentials are refreshed per request/retry, without exposing secrets in errors.
 
 When a local Inkling reply starts with a model message frame, Dial routes its thinking frame to reasoning and its text frame to the answer. The channel markers are not shown or replayed as answer text.
+
+For other local Chat Completions models, Dial learns the reasoning markers from the model's own chat template. It renders the template with a short made-up conversation and reads the text around the reasoning, which neither runs the model nor loads weights. The template comes from the model's files (Dial's runtime, or a model LM Studio downloaded on this machine) or from llama.cpp's `/props`. File-based markers are read again when the file changes; `/props` is remembered for the life of the process. Only the very start of a reply is checked:
+
+- A block between the model's own markers (`<|channel>thought` … `<channel|>`) goes to reasoning.
+- When the server dropped the special tokens and left the line between them (`thought` and a line break), exactly that line is removed.
+
+`<think>`, `<thinking>` and Inkling frames keep their built-in handling. That is also all that applies when no template can be read (Ollama, vLLM, an LM Studio server on another machine), when it does not render, or when its markers also appear around answers. If several downloaded variants of one LM Studio model disagree, none is used.
 Dial's managed MLX-LM server recognizes an Inkling tool call from the checkpoint's generated control-token IDs, matching the recipient and JSON `name` against an offered tool. A complete native call uses the selected approval policy. If a server returns the call as ordinary answer text instead, the text-recovery rules below apply. System-prompt instructions cannot grant tool permissions.
 A complete thinking or text frame may precede a native tool call. Text in that frame stays in its original channel; quoted examples and incomplete frames do not qualify as native calls.
 
@@ -322,7 +336,7 @@ reconstructed, Dial reports its position before sending the request and leaves t
 - The agent's `request_recovery` silence watchdog is local-generation-only and applies to parent and worker requests. It does not interrupt model loading or prompt processing before generation begins. Once generation stalls, `silence_secs` cancels only that inference and `retry_once` permits one same-context retry without replaying completed tools. Remote requests use the transport's `remote_model_idle_timeout_secs` and `[retry]` policy instead, avoiding competing cancellation and retry deadlines. Loading/prefill may remain silent when an engine cannot report measured progress; user cancellation and configured transport/startup limits remain active.
 - OpenAI-compatible usage reports with `completion_tokens: 0` are processing telemetry, not evidence that generation has begun. They cannot arm the local generation-silence watchdog before output; positive output counts still report generation. Token accounting is unchanged.
 - The silence watchdog requires advancing telemetry (phase or token-count high-water marks), nonempty text/reasoning, or tool argument progress. Repeated status/rate reports and notices do not renew its deadline. Once generation starts, stale loading/prefill reports cannot disarm it; a provider retry resets the attempt's watchdog state.
-- Some local servers (LM Studio, for example) send a tool call's name and then hold every argument byte until the call is complete, so a large `write` is silent by design. While a tool call is open and none of its arguments have streamed, the watchdog's limit is raised to at least 600 seconds (a larger `silence_secs` is kept; `0` stays disabled). The first streamed argument bytes restore the normal limit.
+- Some local servers (LM Studio, for example) hold a tool call's arguments until the call is complete, and for some models its name too, so a large `write` is silent by design. The watchdog's limit is raised to at least 600 seconds (a larger `silence_secs` is kept; `0` stays disabled) while a tool call is open with no arguments streamed, and after reasoning or text when the request offers tools and no call has appeared yet. The second case does not apply to servers that report output token counts, since those would keep advancing. The first streamed argument bytes restore the normal limit. A server that really hangs in one of these gaps is therefore noticed after 10 minutes; you can stop the turn sooner.
 - A failed or cancelled request to a Dial-managed server stops that server and its descendants before reuse. The next request starts a fresh process rather than queueing behind abandoned inference. External servers are never killed. Non-cancellation failures include a bounded stderr tail from the failed request, preserving the original error classification.
 - Local startup health checks and embedding warm-up observe cancellation, including when the startup timeout is unlimited. The supervised server's one-shot generation/embedding warm-up is distinct from optional `preparation.local_prefix` and paid hosted prompt-cache refresh.
 - ChatGPT/Codex Responses requests (HTTP and websocket) send `prompt_cache_key` whenever the session has one, unless the profile sets `prompt_cache = false`. The key is derived from the session identity, account, and history generation, so it is stable within a session. API-key Responses requests to `api.openai.com` also send it unless `prompt_cache = false`, since it is only a cache-routing hint there. Other API-key Responses hosts keep the declared `capabilities.prompt_cache` gate, and all API-key routes keep the `prompt_cache` breakpoint policy.
@@ -332,6 +346,10 @@ reconstructed, Dial reports its position before sending the request and leaves t
 - Codex requests (HTTP SSE, the websocket handshake and V2 compaction) share one identity: account, beta, originator, version, `x-codex-routing-hint` (`model=<slug>`, plus `;tier=<tier>` when a service tier is sent), and `x-openai-internal-codex-residency` when the access token names a data residency, so region-pinned enterprise workspaces are not refused. The backend's `x-codex-turn-state` (an SSE response header, or the websocket `response.metadata` event) is echoed on later requests of the same turn: as a header over SSE and in `client_metadata` over the websocket. A new user turn drops it.
 - Responses requests with a reasoning effort other than `none` ask for `reasoning.summary: "auto"` on `api.openai.com`, Azure OpenAI hosts, and Codex models from gpt-5.4 on, so reasoning summaries stream. api.x.ai and other hosts are left unchanged, since some reject the field.
 - Host-specific Responses wire: `api.abliteration.ai` and `api.sakana.ai` never return encrypted reasoning and stream long reasoning without keepalives, so Dial omits `include: ["reasoning.encrypted_content"]` and applies no idle limit there (cancellation still works). `api.meta.ai` rejects `tool_choice`, so a forced text-only handoff sends an empty tool list instead. `api.x.ai` requests carry the session's prompt-cache key as `x-grok-conv-id`.
+- Grok on Responses and hosted Chat Completions receives a single object for tool parameters with
+  root `oneOf` or `anyOf` alternatives. Dial flattens only the outgoing schema before the first
+  request, since xAI can reject these tools without permitting a retry. Calls are still checked
+  against the original action-specific rules.
 
 ### Anthropic cache-control refusal and cache warming
 
@@ -382,7 +400,25 @@ includes `seconds` and optional diagnostics:
   prompt processing and retries. **End-to-end** (`e2e`) speeds in aggregate usage reports likewise
   divide total output by total model request time. Neither measures decode speed alone.
 
-### Codex transport diagnostics
+### Responses WebSocket
+
+`codex_websocket` (on by default) covers ChatGPT Codex and OpenAI API keys on `api.openai.com`.
+A session keeps one connection open and sends only what is new. For API keys:
+
+- Other Responses hosts, and requests outside a session, use HTTP.
+- A socket is used only with the key and headers it was opened with. Dial keeps a hash of them, not
+  the key. A rotated or replaced key opens a new socket.
+- If the server lost the previous response or the socket reached its age limit, Dial opens a new
+  socket and sends the full request.
+- If the server refuses a request before producing anything, Dial sends it over HTTP
+  (`http_fallback_rejected`), where the usual recovery applies. After a request or key refusal the
+  session stays on HTTP for that model; after a rate or quota limit it does not.
+- A redirect during an answer starts a new request instead of steering the running one.
+
+Typing a message reopens a hosted connection that has expired. This opens a socket or an HTTPS
+connection only; it sends no prompt and no model request.
+
+### Responses transport diagnostics
 
 Request stats distinguish `websocket_new`, `websocket_reused` and `websocket_new_replay`.
 The `_chained` suffix means Dial sent only a delta referencing the previous response;
@@ -453,6 +489,14 @@ Devin also requires its successful completion trailer and complete framing befor
 
 **Rejected reasoning parameter.** If a request fails with HTTP 400 and the body names `reasoning_effort`, `reasoning.effort`, or an unsupported parameter involving `reasoning`, Dial retries once without the reasoning parameter (including an explicit thinking-off). A retry that succeeds is remembered for that endpoint URL and model for the life of the process, so later requests omit the parameter up front. Nothing is written to configuration. An unrelated 400, or a request that sent no reasoning parameter, is not retried.
 
+**Rejected tool schemas.** Providers accept different subsets of JSON Schema and refuse the whole request (HTTP 400/422) when a tool uses something else. When a hosted or configured endpoint's error is about a tool schema, Dial changes only the copy it sends and retries, at most four times and within `[retry].max_attempts`:
+
+1. Remove the keywords the error names (`const` becomes a one-value `enum`).
+2. Send every tool with basic types, descriptions, required fields and string choices only. Strict tool calling is off in this form.
+3. Leave out the one tool the error identifies by name or index. If it identifies none, the provider's error is shown.
+
+Each step shows a notice. The form that succeeds is saved for that endpoint URL and model in `cache/tool-schema-fits.json` under the Dial home for 30 days, without the URL or credentials; delete the file to start over. A tool left out is offered again when its schema changes. Calls are always validated against the original schema, so simpler schemas can cause a corrected call but never admit invalid arguments. Dial's own local runtime, and errors delivered inside an already started stream, do not use this retry. `/tools schema` lists the tools last sent and any adjustment; `/tools schema <name>` prints one definition exactly as sent. Clients use `session_panel` with `view: "schemas"` and an optional `tool`.
+
 **API-key pools.** A provider can name several keys: `api_key_env` plus `api_key_envs = ["KEY_B", "KEY_C"]` on `[providers.<id>]`. When the active key is rate limited or out of quota, that key is blocked until the Retry-After or quota reset time (60 seconds when the provider gives none, at most one hour) and the same request is retried at once with the next key whose variable is set. This consumes one attempt. The key that works keeps serving later requests, and blocks are shared by every session in the process. If no other key is available the ordinary backoff applies. Pool state is process-local and never persisted; only variable names are tracked, so key values are never logged. Each variable must belong to the provider's origin, as for `api_key_env`. A pool needs a key-authenticated endpoint; OAuth and subscription routes do not use one.
 
 Transient provider errors use fixed retry waits with server retry hints and visible notices (up to `[retry].max_attempts`
@@ -516,6 +560,9 @@ reasoning = "openai-effort"
 reasoning_efforts = ["low"]
 output_limit = "max-completion-tokens"
 ```
+
+For Baseten Chat Completions models that support Max (such as `deepseek-ai/DeepSeek-V4.1-Flash-1017`),
+use `provider = "baseten"` and include `"max"` in the exact model profile's `reasoning_efforts`.
 
 #### Local tool formats
 

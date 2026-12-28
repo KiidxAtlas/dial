@@ -716,13 +716,22 @@ impl Accumulator {
         }
         ensure!(self.started, "Bedrock content before messageStart");
         if event == "messageStop" {
-            ensure!(
-                self.blocks.values().all(|b| b.closed),
-                "Bedrock messageStop before content blocks closed"
-            );
             let reason = value["stopReason"]
                 .as_str()
                 .context("Bedrock messageStop missing stop reason")?;
+            // Generation that was stopped early can leave its last block open. That reply is
+            // final; resending the same request would hit the same stop.
+            let cut_off = matches!(
+                reason,
+                "max_tokens"
+                    | "model_context_window_exceeded"
+                    | "guardrail_intervened"
+                    | "content_filtered"
+            );
+            ensure!(
+                cut_off || self.blocks.values().all(|b| b.closed),
+                "Bedrock messageStop before content blocks closed"
+            );
             self.reply.finish_reason = match reason {
                 "end_turn" | "stop_sequence" => "stop",
                 "tool_use" if self.no_tools => "stop",
@@ -905,6 +914,7 @@ impl Accumulator {
         }
         // A declined turn has no calls to run, as for Chat Completions `content_filter`.
         let drop_tools = self.reply.finish_reason == "content_filter";
+        let unfinished = self.blocks.values().any(|block| !block.closed);
         let mut native = Vec::with_capacity(self.blocks.len());
         for block in self.blocks.into_values() {
             match block.content {
@@ -929,7 +939,10 @@ impl Accumulator {
                 }
                 Content::Tool { id, name, input } => {
                     // Bedrock sends no input delta for zero-argument tools; that is `{}`, not malformed.
-                    let arguments: Value = if input.trim().is_empty() {
+                    // An unclosed call is unfinished even when its input so far parses.
+                    let arguments: Value = if !block.closed {
+                        Value::Null
+                    } else if input.trim().is_empty() {
                         json!({})
                     } else {
                         serde_json::from_str(&input).unwrap_or(Value::Null)
@@ -952,8 +965,12 @@ impl Accumulator {
                 }
             }
         }
-        self.reply.provider_content =
-            vec![json!({"type":"dial_bedrock_content","scope":replay_scope,"blocks":native})];
+        // An unsigned reasoning block or partial call is not valid native history; the portable
+        // text is replayed instead.
+        if !unfinished {
+            self.reply.provider_content =
+                vec![json!({"type":"dial_bedrock_content","scope":replay_scope,"blocks":native})];
+        }
         Ok(self.reply)
     }
 }
@@ -965,6 +982,7 @@ pub(in crate::llm) fn exchange(route: &Route<'_>, call: Exchange<'_, '_>) -> Res
             interrupt,
         },
         profile,
+        framing: _,
         on_text,
         on_event,
     } = call;

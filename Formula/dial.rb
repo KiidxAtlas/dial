@@ -28,6 +28,12 @@ class Dial < Formula
     share.install "LICENSE", "README.md", "THIRD_PARTY_NOTICES", "Silver.LICENSE", "Unscii.LICENSE"
     # Older release archives do not carry both bundled interpreters.
     share.install Dir["LICENSE.node", "LICENSE.python"]
+    generate_completions_from_executable(bin/"dial", "completions")
+    # `dial man` first shipped in 0.4.14.
+    if version >= "0.4.14"
+      system bin/"dial", "man", "--dir", buildpath/"man"
+      man1.install Dir[buildpath/"man/*.1"]
+    end
   end
 
   test do

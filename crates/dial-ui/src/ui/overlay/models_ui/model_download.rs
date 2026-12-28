@@ -584,8 +584,7 @@ impl ModelDownloads {
     pub fn plan_delete(&self, path: &str) -> Result<LocalRemoval, String> {
         if self.is_downloading() {
             return Err(
-                "wait for the download to finish (or cancel it with Esc) before deleting a model"
-                    .into(),
+                "wait for the download to finish (or cancel it) before deleting a model".into(),
             );
         }
         let removal = crate::llm::catalog::plan_local_model_removal(path)
@@ -693,7 +692,7 @@ impl ModelDownloads {
         if self.has_offer() && self.offer_key(key) {
             return Step::Handled;
         }
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             if self.offer.take().is_some() {
                 self.message = "Nothing was downloaded.".into();
                 return Step::Handled;
@@ -891,7 +890,7 @@ impl ModelDownloads {
 
     /// The status line (download progress, the last result or the search status) and the line about the
     /// highlighted row.
-    pub fn detail(&self, theme: &Theme) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
+    pub fn detail(&self, theme: &Theme, keys: &Keymap) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
         let first = vec![Span::styled(
             format!(" {}", text::one_line(&self.status_text())),
             theme.fg(Tok::Warning),
@@ -901,7 +900,11 @@ impl ModelDownloads {
                 Task::Download(download) => &download.repo,
                 Task::Inspect { repo, .. } => repo,
             };
-            format!("{} · Esc cancels", text::one_line(repo))
+            format!(
+                "{} · {}",
+                text::one_line(repo),
+                super::super::widgets::hint(keys, Action::SelectCancel, "cancels")
+            )
         } else if self.focus == Focus::Query {
             match self.shelf {
                 Shelf::Hub(_) => {
@@ -1433,7 +1436,7 @@ impl ModelDownloads {
     /// Enter on a result: list its files (sizes, and quantizations for GGUF). Nothing is downloaded yet.
     fn activate(&mut self, index: usize) {
         if self.task.is_some() {
-            self.message = "A download is already running; Esc cancels it.".into();
+            self.message = "A download is already running. Wait for it, or cancel it first.".into();
             return;
         }
         if self.source.is_none() {
@@ -1479,7 +1482,7 @@ impl ModelDownloads {
     /// Starts a download unless one is already running.
     fn begin_download(&mut self, repo: String, plan: Plan, expected: u64, family: Family) {
         if self.task.is_some() {
-            self.message = "A download is already running; Esc cancels it.".into();
+            self.message = "A download is already running. Wait for it, or cancel it first.".into();
             return;
         }
         self.start_download(repo, plan, expected, family);
@@ -1807,7 +1810,7 @@ impl ModelDownloads {
                 }
                 status
             }
-            Some(Task::Inspect { repo, .. }) => format!("Listing files · Esc cancels · {repo}"),
+            Some(Task::Inspect { repo, .. }) => format!("Listing files · {repo}"),
             _ if !self.message.is_empty() => self.message.clone(),
             _ if self.shelf.family().is_some() => self.status.clone(),
             _ => String::new(),

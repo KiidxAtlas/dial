@@ -18,7 +18,7 @@
   },
   "colors": {
     "text": "",
-    "muted": "gray",
+    "muted": "#7e8495",
     "dim": "dimgray",
     "accent": "amber",
     "border": "dimgray",

@@ -19,11 +19,11 @@ import { openScene, scenes } from './ui-audit-scenes.mjs';
 const EXPECTED_STATIC = new Map([
   // Pressed mirrors the engine's voice phase; the fixture records `voice_start` but does not echo a
   // listening phase, and real listening needs a microphone.
-  ['components/Composer.vue|pressed|Voice mode', 'engine round trip (voice phase), microphone'],
+  ['components/ComposerToolbar.vue|pressed|Voice mode', 'engine round trip (voice phase), microphone'],
   // With no image yet, choosing it opens the native file chooser; the state follows the pick.
   ['components/BackgroundSettings.vue|checked|Your image', 'native file chooser'],
   // The palette shows its results under the field for as long as it is open.
-  ['components/Palette.vue|expanded|Search actions and sessions', 'results list always shown'],
+  ['components/Palette.vue|expanded|Search actions and chats', 'results list always shown'],
 ]);
 
 /** Marks stateful controls in DOM order and describes them; same order on every fresh page. */

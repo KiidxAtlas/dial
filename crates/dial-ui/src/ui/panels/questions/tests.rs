@@ -434,6 +434,62 @@ fn a_timeout_that_picks_an_answer_says_what_it_chose() {
 }
 
 #[test]
+fn suggested_chosen_and_typed_answers_read_differently() {
+    let mut request = request(2, None);
+    request.questions[0].recommended = Some(0);
+    let mut dialog = Dialog::new(&request, Path::new("/tmp"));
+    let keys = Keymap::defaults();
+    let view = |dialog: &Dialog<'_>| dialog.rows(80, 30).join("\n");
+
+    let suggested = view(&dialog);
+    assert!(suggested.contains("[ ] yes (Suggested)"), "{suggested}");
+    assert!(suggested.contains("Other (type your own)"), "{suggested}");
+
+    dialog.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &keys);
+    let chosen = view(&dialog);
+    assert!(chosen.contains("[x] yes (Suggested)"), "{chosen}");
+
+    dialog.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE), &keys);
+    dialog.paste("mine");
+    dialog.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &keys);
+    dialog.change_page(0);
+    let typed = view(&dialog);
+    assert!(typed.contains("[ ] yes (Suggested)"), "{typed}");
+    assert!(typed.contains("[x] Other (your answer)"), "{typed}");
+    assert!(typed.contains("Your answer: mine"), "{typed}");
+}
+
+#[test]
+fn s_skips_from_the_choices_but_types_in_an_answer() {
+    let request = request(1, None);
+    let mut dialog = Dialog::new(&request, Path::new("/tmp"));
+    let keys = Keymap::defaults();
+    let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    assert!(dialog.rows(100, 30).join("\n").contains("s skip"));
+
+    dialog.key(press(KeyCode::Char('o')), &keys);
+    assert!(dialog.key(press(KeyCode::Char('s')), &keys).is_none());
+
+    let mut dialog = Dialog::new(&request, Path::new("/tmp"));
+    assert!(matches!(
+        dialog.key(press(KeyCode::Char('s')), &keys),
+        Some(QuestionOutcome::Skipped)
+    ));
+}
+
+#[test]
+fn the_countdown_names_the_choice_a_timeout_would_make() {
+    for (recommended, expected) in [(Some(0), "suggested choice"), (None, "first choice")] {
+        let mut request = request(1, None);
+        request.questions[0].recommended = recommended;
+        let mut dialog = Dialog::new(&request, Path::new("/tmp"));
+        dialog.deadline = Some(Instant::now() + Duration::from_secs(60));
+        let view = dialog.rows(100, 30).join("\n");
+        assert!(view.contains(expected), "{view}");
+    }
+}
+
+#[test]
 fn a_timeout_after_the_user_chose_reports_nothing_extra() {
     let request = request(1, None);
     let mut dialog = Dialog::new(&request, Path::new("/tmp"));

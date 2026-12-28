@@ -328,10 +328,11 @@ impl Agent<'_> {
         });
         if let Some(hint) = hint {
             // Hold the streak one round without charging a coach attempt.
-            turn.notices.push_advisory(
+            // Part of the opt-in coach escalation, so it is sent even without local guards.
+            turn.notices.push_raw(crate::agent::run::guidance::note(
                 crate::agent::run::guidance::Priority::Failure,
                 hint.to_owned(),
-            );
+            ));
         } else if continuing
             && !self.interrupt.load(Ordering::SeqCst)
             && self.stop_boundary().is_none()

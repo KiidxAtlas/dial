@@ -367,6 +367,10 @@ pub struct Scan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<CloudRef>,
     pub findings: Vec<Finding>,
+    /// In-scope material the scan did not review, as `path: reason`. A scan with entries here is
+    /// not evidence that those files are free of problems.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_reviewed: Vec<String>,
 }
 
 /// Link from a scan to its Codex Security cloud origin.

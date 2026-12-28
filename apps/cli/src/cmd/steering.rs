@@ -10,7 +10,7 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &SteeringCommand) -> Resul
         SteeringCommand::Status { json } => {
             let value = dial::steering::status(&config);
             if *json {
-                println!("{}", serde_json::to_string_pretty(&value)?);
+                dial::cli::out::json(&value)?;
             } else {
                 println!("{}", dial::steering::render(&value));
             }
@@ -44,18 +44,15 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &SteeringCommand) -> Resul
                 )?
             )
         }
-        SteeringCommand::Export { out } => println!(
-            "{}",
-            serde_json::to_string_pretty(&dial::pack::export_steering(&config, out)?)?
-        ),
-        SteeringCommand::Import { pack, replace } => println!(
-            "{}",
-            serde_json::to_string_pretty(&dial::pack::import_steering(&config, pack, *replace)?)?
-        ),
-        SteeringCommand::Promote { name, replace } => println!(
-            "{}",
-            serde_json::to_string_pretty(&dial::steering::promote(&config, name, *replace)?)?
-        ),
+        SteeringCommand::Export { out } => {
+            dial::cli::out::json(&dial::pack::export_steering(&config, out)?)?
+        }
+        SteeringCommand::Import { pack, replace } => {
+            dial::cli::out::json(&dial::pack::import_steering(&config, pack, *replace)?)?
+        }
+        SteeringCommand::Promote { name, replace } => {
+            dial::cli::out::json(&dial::steering::promote(&config, name, *replace)?)?
+        }
     }
     Ok(())
 }

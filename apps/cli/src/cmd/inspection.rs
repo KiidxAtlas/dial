@@ -19,9 +19,9 @@ pub(crate) fn reliability(cli: &Cli, layout: &Layout, action: &ReliabilityComman
         }
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&value)?);
+        dial::cli::out::json(&value)?;
     } else {
-        println!("{}", dial::reliability::render(&value));
+        dial::cli::out::prose(&dial::reliability::render(&value));
     }
     Ok(())
 }
@@ -47,6 +47,7 @@ pub(crate) fn policy(
                 base_profile: config.active_model_profile(),
                 recovering_output: false,
                 hermetic: false,
+                model_sampling: config.follows_local_model_sampling(),
             },
         );
         let mut control = serde_json::json!({"adaptive_policy":{"selection":selection,"result":{"state":"preview only; configured baseline, no model request"}}});
@@ -56,9 +57,9 @@ pub(crate) fn policy(
         dial::adaptive::report(&config, &serde_json::json!({}))
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&value)?);
+        dial::cli::out::json(&value)?;
     } else {
-        println!("{}", dial::adaptive::render(&value));
+        dial::cli::out::prose(&dial::adaptive::render(&value));
     }
     Ok(())
 }

@@ -5,7 +5,7 @@ import { parseChatApp } from "../chatApp";
 import { diagramName, renderDiagram, shownTheme } from "../diagram";
 import ChatApp from "./ChatApp.vue";
 import TranscriptMedia from './TranscriptMedia.vue';
-import { viewAttachment } from "../imageViewer";
+import { viewAttachment, viewImage } from "../imageViewer";
 import { trackOverflow, trackReadableOverflow } from "../scrollFade";
 const props = defineProps<{ html: string; workspaceRoot: string; cardScope?: string; nested?: boolean }>();
 const appContext = getCurrentInstance()?.appContext ?? null;
@@ -44,7 +44,7 @@ function extendSurface(el: HTMLElement, html: string) {
   const current = el.firstElementChild;
   if (!current || el.childElementCount !== 1) return false;
   const code = current.matches('.code-block') && html.startsWith('<div class="code-block">');
-  const table = current.matches('table') && html.startsWith('<table>');
+  const table = current.matches('.table-block') && html.startsWith('<div class="table-block">');
   if (!code && !table) return false;
   const template = document.createElement('template');
   template.innerHTML = html;
@@ -68,7 +68,7 @@ function extendSurface(el: HTMLElement, html: string) {
   const updated = next.querySelector('tbody');
   if (!updated) return false;
   if (!body) {
-    current.append(updated, '\n');
+    current.querySelector('table')?.append(updated, '\n');
     return true;
   }
   if (updated.rows.length < body.rows.length) return false;
@@ -158,23 +158,48 @@ watch([displayed, prose, () => props.workspaceRoot], ([html, el, root], [, oldEl
   }
   for (const img of el.querySelectorAll<HTMLImageElement>("img[data-workspace-image]")) {
     const src = img.dataset.workspaceImage!;
-    const load = previews.get(src) ?? previous.get(src) ?? Promise.resolve().then(() =>
-      files.readTranscriptImage(root, decodeURIComponent(src)),
-    );
-    previews.set(src, load);
-    function unavailable() {
-      if (!current) return;
-      const note = document.createElement('span');
-      note.setAttribute('role', 'status');
-      note.textContent = `Preview unavailable: ${img.alt || src}`;
-      img.replaceWith(note);
+    // Preserve authored links. Only standalone images can be their own viewer button.
+    const link = img.closest('a');
+    const button = document.createElement('button');
+    button.type = 'button';
+    const label = img.alt || src;
+    function preview(load: Promise<ImageFile>) {
+      previews.set(src, load);
+      function unavailable() {
+        if (!current) return;
+        if (previews.get(src) === load) previews.delete(src);
+        const note = document.createElement('span');
+        note.setAttribute('role', 'status');
+        note.textContent = `Preview unavailable: ${label}`;
+        img.replaceWith(note);
+        button.className = 'btn btn-secondary retry-image';
+        button.textContent = 'Retry';
+        button.setAttribute('aria-label', `Retry preview of ${label}`);
+        button.onclick = () => {
+          button.remove();
+          img.removeAttribute('src');
+          note.replaceWith(img);
+          preview(previews.get(src) ?? read());
+        };
+        (link ?? note).after(button);
+      }
+      void load.then(({ url }) => {
+        if (!current) return;
+        if (!url) return unavailable();
+        img.addEventListener('error', unavailable, { once: true });
+        img.onload = () => {
+          if (!current || link) return;
+          button.className = 'image-preview';
+          button.setAttribute('aria-label', `View ${label}`);
+          button.onclick = () => viewImage(decodeURIComponent(src));
+          img.replaceWith(button);
+          button.replaceChildren(img);
+        };
+        img.src = url;
+      }, unavailable);
     }
-    void load.then(({ url }) => {
-      if (!current) return;
-      if (!url) return unavailable();
-      img.addEventListener('error', unavailable, { once: true });
-      img.src = url;
-    }, unavailable);
+    const read = () => Promise.resolve().then(() => files.readTranscriptImage(root, decodeURIComponent(src)));
+    preview(previews.get(src) ?? previous.get(src) ?? read());
   }
 }, { flush: "post" });
 
@@ -240,3 +265,13 @@ async function displayDiagram(figure: HTMLElement, current: () => boolean, stops
 <template>
   <div :key="cardScope" ref="prose" class="markdown-part" />
 </template>
+
+<style scoped>
+.markdown-part :deep(.image-preview) { max-width: 100%; cursor: zoom-in; }
+.markdown-part :deep(.retry-image) { margin-inline-start: var(--space-sm); }
+.markdown-part :deep(.reply-app[aria-busy]), .markdown-part :deep(.reply-diagram[aria-busy] figcaption) {
+  padding: var(--space-sm-md) var(--space-lg);
+  font: 500 var(--text-sm) / 1.4 var(--font-ui);
+  color: var(--text-muted);
+}
+</style>

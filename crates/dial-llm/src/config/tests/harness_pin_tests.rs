@@ -162,3 +162,38 @@ fn local_edit_mode_default_yields_to_explicit_edit_mode() {
             .contains_key("edit_mode_explicit")
     );
 }
+
+#[test]
+fn the_simple_local_prompt_is_on_by_default_and_can_be_turned_off() {
+    assert!(Config::default().assistance.local.simple);
+    let config: Config = toml::from_str("[assistance.local]\nsimple=false").unwrap();
+    assert!(!config.assistance.local.simple);
+    // Turning it off changes nothing else in the section.
+    assert_eq!(
+        config.assistance.local.guards,
+        Config::default().assistance.local.guards
+    );
+}
+
+/// Guards ship off for local main models only, and independently of the local profile switch.
+#[test]
+fn local_guards_are_off_by_default_only_on_local_routes() {
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(home.path(), home.path().join(".dial")).unwrap();
+    let local = "http://127.0.0.1:9/v1";
+    for (url, extra, off) in [
+        (local, "", true),
+        (local, "enabled = false", true),
+        (local, "guards = true", false),
+        ("https://models.example.com/v1", "", false),
+    ] {
+        let project: toml::Table = toml::from_str(&format!(
+            "model = 'test'\n[endpoint]\nbase_url = '{url}'\n[assistance.local]\n{extra}\n"
+        ))
+        .unwrap();
+        let config =
+            Config::from_layers(&layout, &toml::Table::new(), &project, &toml::Table::new())
+                .unwrap();
+        assert_eq!(config.local_guards_off(), off, "{url} {extra:?}");
+    }
+}

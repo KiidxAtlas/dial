@@ -171,7 +171,7 @@ impl SpeechGate {
     }
 }
 
-/// Changes only the earliest semantic check, never the model's verdict.
+/// Sets how long to wait around the semantic check, never the model's verdict.
 #[derive(Clone, Copy, Default)]
 enum PauseStyle {
     Fast,
@@ -207,6 +207,8 @@ pub struct Endpointer {
     noise_floor: f32,
     /// Low, stationary energy rejected by the native speech detector.
     room_run: Option<(f32, u32)>,
+    /// Loud sound the native speech detector has rejected since it last heard speech.
+    noise_ms: u32,
     silence_ms: u32,
     /// Longest pause the speaker has already continued through in this turn.
     internal_pause_ms: u32,
@@ -253,6 +255,7 @@ impl Endpointer {
             calibration: (cfg.calibrate_ms > 0).then(Vec::new),
             noise_floor: cfg.min_threshold,
             room_run: None,
+            noise_ms: 0,
             silence_ms: 0,
             internal_pause_ms: 0,
             defer: false,
@@ -311,6 +314,18 @@ impl Endpointer {
         configured_ms.max(sentence_break).max(cadence)
     }
 
+    /// Captured silence after which a turn the models held is sent anyway. They
+    /// misjudge finished sentences often enough that a hold must not wait for
+    /// more speech. `finished` means the words read as a complete sentence.
+    pub(super) fn hold_ms(&self, finished: bool) -> u32 {
+        let (complete, unfinished) = match self.style {
+            PauseStyle::Fast => (1500, 3500),
+            PauseStyle::Natural => (2000, 5000),
+            PauseStyle::Patient => (3500, 7000),
+        };
+        if finished { complete } else { unfinished }
+    }
+
     /// In automatic mode a pause proposes a snapshot, never a commit. Keep
     /// the live floor and all audio until the matching inference returns.
     pub(super) fn defer_endpoint(&mut self) {
@@ -337,6 +352,7 @@ impl Endpointer {
         !self.leftover.is_empty()
             && energy > minimum.max(self.noise_floor * self.cfg.energy_ratio)
             && !self.stationary_room(energy)
+            && !self.loud_noise(energy)
             && (self.leftover.len() < self.frame_samples / 4 || speech_like(&self.leftover))
     }
 
@@ -472,6 +488,12 @@ impl Endpointer {
             .is_some_and(|(base, ms)| ms >= 450 && (energy - base).abs() <= base * 0.1)
     }
 
+    /// Sustained sound that is not speech (music, clatter) must not hold a turn
+    /// open. Quiet restarts stay exempt, ahead of the neural votes.
+    fn loud_noise(&self, energy: f32) -> bool {
+        self.noise_ms >= LOUD_NOISE_MS && energy > self.cfg.min_threshold * 2.0
+    }
+
     fn process_frame(&mut self, frame: &[f32], events: &mut Vec<EndpointerEvent>) {
         if let Some(held) = &mut self.calibration {
             held.push(frame.to_vec());
@@ -519,7 +541,17 @@ impl Endpointer {
         } else {
             None
         };
-        let stationary = self.stationary_room(energy);
+        match speech_evidence {
+            Some(true) => self.noise_ms = 0,
+            Some(false)
+                if self.confirmed && self.defer && energy > self.cfg.min_threshold * 2.0 =>
+            {
+                self.noise_ms = self.noise_ms.saturating_add(self.cfg.frame_ms);
+            }
+            _ => {}
+        }
+        // Neither kind of rejected sound is speech or part of the room estimate.
+        let stationary = self.stationary_room(energy) || self.loud_noise(energy);
         let voiced = speech_like
             && energy > threshold
             && !stationary
@@ -717,6 +749,8 @@ impl Endpointer {
 
 /// Voiced speech needed to confirm talk-over during playback.
 const PLAYBACK_ONSET_MS: u32 = 300;
+/// Well past the longest run the speech detector rejects inside real speech.
+const LOUD_NOISE_MS: u32 = 450;
 /// Sign changes per sample above which a frame reads as broadband noise. White noise sits near
 /// 0.5; voiced speech, whose energy is below a few kHz, sits well under 0.2 at 16 kHz.
 const MAX_SPEECH_ZCR: f32 = 0.3;

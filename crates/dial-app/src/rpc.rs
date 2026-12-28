@@ -1,6 +1,7 @@
 //! Versioned newline-delimited JSON control protocol. Stdin is control, stdout is JSON only.
 use crate::agent::workflow::todo::TodoList;
 use crate::agent::{Agent, Decision, Ui, make_backend};
+use crate::app::suggestion::{GitFacts, Situation};
 use crate::config::paths::Layout;
 use crate::config::types::Config;
 use crate::runtime::tool_output::ToolOutput;
@@ -28,6 +29,7 @@ mod features;
 pub(crate) use features::rule_author;
 use features::{checks, collaboration, knowledge, peers, research, skills, training, workflows};
 mod framing;
+pub use session::sessions::delete_saved as delete_saved_session;
 mod host;
 use host::{
     client_fs, extensions, git_panel, host_tools, host_uris, images, integrations, jobs, read_jobs,
@@ -93,16 +95,20 @@ struct Steering {
     /// Speech heard by the live session microphone during the turn. Unlike typed steering it
     /// interrupts nothing: the turn reads it at its next model-request boundary.
     spoken: Vec<String>,
+    /// The client asked for the running command to continue in the background.
+    background: bool,
 }
 impl Steering {
     fn begin(&mut self, session: &str, request: Value) {
         self.pending.clear();
         self.spoken.clear();
+        self.background = false;
         self.turn = Some((session.to_owned(), request));
     }
 
     fn end(&mut self) -> usize {
         self.turn = None;
+        self.background = false;
         let discarded = self.pending.len() + self.spoken.len();
         self.pending.clear();
         self.spoken.clear();
@@ -128,12 +134,39 @@ impl Steering {
     fn enqueue(&mut self, text: &str, session: Option<&str>) -> Result<()> {
         self.admit(session)?;
         self.pending.push(text.to_owned());
+        let _ = dial_computer::computer::steering::try_steer_active(
+            dial_computer::computer::steering::SteeringDirective::Redirect {
+                instruction: text.to_owned(),
+                source: dial_computer::computer::steering::SteeringSource::Text,
+            },
+        );
         Ok(())
     }
 
     fn enqueue_spoken(&mut self, text: &str) -> Result<()> {
         self.admit(None)?;
         self.spoken.push(text.to_owned());
+        let _ = dial_computer::computer::steering::try_steer_active(
+            dial_computer::computer::steering::SteeringDirective::Redirect {
+                instruction: text.to_owned(),
+                source: dial_computer::computer::steering::SteeringSource::Voice,
+            },
+        );
+        Ok(())
+    }
+
+    /// Unlike a message this needs no queue slot, so a full queue does not refuse it.
+    fn request_background(&mut self, session: Option<&str>) -> Result<()> {
+        let Some((active, _)) = &self.turn else {
+            return Err(coded(ErrorCode::NotPending, "no active turn"));
+        };
+        if session.is_some_and(|session| session != active) {
+            return Err(coded(
+                ErrorCode::NotPending,
+                "that session has no active turn",
+            ));
+        }
+        self.background = true;
         Ok(())
     }
 
@@ -390,11 +423,15 @@ struct QueryProjection {
     state: Value,
     messages: Value,
     evidence: diagnostics::EvidenceProjection,
+    /// What `suggest_prompt` may offer, as of the last settled snapshot.
+    situation: Situation,
     cursor: crate::storage::session::MessageCursor,
     todo: Value,
     tasks: Option<crate::agent::LiveTaskControl>,
     approval: Option<crate::config::types::LiveApproval>,
     title: Option<crate::storage::session::LiveTitle>,
+    rules: Vec<crate::agent::safety::approval::PermissionRule>,
+    goal: crate::agent::modes::goal::State,
     turn_running: bool,
 }
 
@@ -404,11 +441,14 @@ impl Default for QueryProjection {
             state: Value::Null,
             messages: json!([]),
             evidence: Default::default(),
+            situation: Default::default(),
             cursor: Default::default(),
             todo: json!([]),
             tasks: None,
             approval: None,
             title: None,
+            rules: Vec::new(),
+            goal: Default::default(),
             turn_running: false,
         }
     }
@@ -470,7 +510,7 @@ fn state_projection(agent: &Agent<'_>) -> Value {
         "observed_cost":usage_total.all.observed_cost_usd,"usage":{"total":usage_total,"turn":usage_turn},
         "metrics":agent.metrics(),"efficiency":agent.efficiency_report(),"speculation":agent.speculation_stats(),"tree":agent.session().execution_tree(),
         "session_review":agent.session_review_report(),
-        "workspace":{"root":workspace.root(),"dirs":workspace.additional_roots()},
+        "workspace":{"root":workspace.root(),"dirs":workspace.additional_roots(),"read_only_dirs":workspace.read_only_roots()},
         "current_model":current_model})
 }
 
@@ -605,12 +645,15 @@ impl Admin {
             | "list_mcp_servers"
             | "list_skills"
             | "code_history"
+            | "security_report"
             | "stats"
             | "knowledge_report"
             | "project_understanding"
             | "project_experience"
             | "doctor"
+            | "diagnostic_report"
             | "list_worktrees"
+            | "create_worktree"
             | "list_changes"
             | "commit_preview"
             | "import_candidates"
@@ -802,18 +845,27 @@ impl Admin {
             "get_schema" => schema_document(),
             "list_checks" => Ok(checks::list(&config)),
             "add_check" => checks::add(&layout, params),
+            "edit_check" => checks::edit(&layout, params),
             "remove_check" => checks::remove(&layout, params),
+            "add_schedule" => maintenance::schedule_add(&layout, params),
+            "remove_schedule" => maintenance::schedule_remove(&layout, params),
             "list_skills" => skills::list(&layout, &config.skills.registries, params),
             "code_history" => reports::code_history(&layout, &config, params),
             "stats" => reports::stats(&layout, params),
+            "security_report" => features::security::report(&config, params),
+            "security_disposition" => features::security::disposition(&config, params),
             "knowledge_report" => knowledge::report(&layout, &config, params),
             "project_understanding" => reports::understanding(&layout, params),
             "project_experience" => reports::experience(&layout, params),
             "doctor" => integrations::doctor(&layout, self.saved_config().ok().as_ref(), params),
+            "diagnostic_report" => {
+                integrations::diagnostic_report(&layout, &self.saved_config(), params)
+            }
             // Saved, not running, configuration: an edit made with `set_setting` shows at once.
             "list_hooks" => integrations::hooks(&self.saved_config()?),
             "ssh_hosts" => integrations::ssh_hosts(&self.saved_config()?),
             "list_worktrees" => integrations::worktrees(&layout.project_root),
+            "create_worktree" => integrations::create_worktree(&layout, params),
             "list_changes" => integrations::changes(&layout.project_root, params),
             "commit_preview" => {
                 integrations::commit_preview(&layout, &self.saved_config()?, params)
@@ -838,9 +890,16 @@ fn query_snapshot(agent: &Agent<'_>, projection: &mut QueryProjection) {
     projection.tasks = Some(agent.live_task_control());
     projection.approval = Some(agent.live_approval());
     projection.title = agent.session().live_title();
+    projection.rules = agent.permission_rules().to_vec();
+    projection.goal = agent.modes().goal.clone();
     projection.evidence = diagnostics::snapshot(agent);
     projection.todo = agent.todo().snapshot();
     refresh_messages(agent.session(), projection);
+    projection.situation = Situation::of(
+        &agent.session().control_state()["turn_summary"],
+        &projection.todo,
+        projection.messages.as_array().is_some_and(Vec::is_empty),
+    );
 }
 
 /// History for clients is the active branch's conversation as it happened, not the model's
@@ -887,7 +946,27 @@ fn modes_reply(projection: &QueryProjection) -> Result<Value> {
 fn goal_get_reply(projection: &QueryProjection) -> Result<Value> {
     let goal = &projection.state["working_modes"]["modes"]["goal"];
     anyhow::ensure!(goal.is_object(), "RPC state snapshot is unavailable");
+    if projection.turn_running {
+        return Ok(json!({ "goal": projection.goal.with_queued() }));
+    }
     Ok(json!({ "goal": goal.clone() }))
+}
+
+/// Queue a goal edit behind the running turn. `None` leaves it to the agent's own request path.
+/// The caller holds the projection lock, which the agent also takes to end a turn, so an edit
+/// accepted here is always applied by that turn.
+fn goal_edit_during_turn(projection: &QueryProjection, params: &Value) -> Option<Result<Value>> {
+    if !projection.turn_running || crate::collab::room::is_guest() {
+        return None;
+    }
+    let edit = workflows::queueable_goal_edit(params)?;
+    Some(edit.and_then(|edit| {
+        let goal = projection
+            .goal
+            .queue(edit)
+            .map_err(|error| coded(ErrorCode::Refused, error))?;
+        Ok(json!({ "goal": goal, "queued": true }))
+    }))
 }
 
 /// Page the cached history without copying unrelated messages. Invalid cursors must not silently
@@ -1421,6 +1500,23 @@ fn run_control(
         acp.then(|| crate::acp::Adapter::new(layout.clone())),
         Envelope::default(),
     );
+    struct RpcOverlaySink(Sender);
+    impl dial_computer::computer::system1::OverlaySink for RpcOverlaySink {
+        fn update(&self, state: dial_computer::computer::system1::DesktopOverlayState) {
+            self.0
+                .emit(json!({"event": "desktop_overlay", "state": state}));
+        }
+    }
+    struct OverlaySinkGuard;
+    impl Drop for OverlaySinkGuard {
+        fn drop(&mut self) {
+            dial_computer::computer::system1::set_global_overlay_sink(None);
+        }
+    }
+    dial_computer::computer::system1::set_global_overlay_sink(Some(Arc::new(RpcOverlaySink(
+        out.clone(),
+    ))));
+    let _overlay_sink_guard = OverlaySinkGuard;
     let busy = Arc::new(AtomicBool::new(false));
     let prompt_queued = Arc::new(AtomicBool::new(false));
     let closing = Arc::new(AtomicBool::new(false));
@@ -1772,11 +1868,61 @@ fn run_control(
                     };
                     out.result(&id, result);
                 }
+                "suggest_prompt" if !acp => {
+                    let (situation, session_id) = {
+                        let projection = query_cache.lock().unwrap_or_else(|p| p.into_inner());
+                        // A running turn decides the next step itself.
+                        let situation = if projection.turn_running {
+                            Situation::Nothing
+                        } else {
+                            projection.situation.clone()
+                        };
+                        (situation, projection.state["session_id"].clone())
+                    };
+                    let (admin, params) = (admin.clone(), params.clone());
+                    read_jobs.dispatch(ReadLane::General, &out, &id, move |_| {
+                        if !params.is_null() {
+                            check_keys(&params, &[], "suggest_prompt")?;
+                        }
+                        let prompt = if admin.saved_config()?.ui.prompt_suggestions {
+                            let git = situation
+                                .needs_git()
+                                .then(|| GitFacts::probe(&admin.layout().project_root))
+                                .flatten();
+                            situation.prompt(git)
+                        } else {
+                            None
+                        };
+                        Ok(json!({"session_id": session_id, "prompt": prompt}))
+                    });
+                }
                 "goal" if !acp && workflows::is_goal_get(params) => {
                     let result = {
                         let projection = query_cache.lock().unwrap_or_else(|p| p.into_inner());
                         goal_get_reply(&projection)
                     };
+                    out.result(&id, result);
+                }
+                "goal"
+                    if !acp
+                        && let Some(result) = goal_edit_during_turn(
+                            &query_cache.lock().unwrap_or_else(|p| p.into_inner()),
+                            params,
+                        ) =>
+                {
+                    out.result(&id, result);
+                }
+                "list_permission_rules" if !acp => {
+                    let result = stable_projection(&query_cache, &busy, &prompt_queued).and_then(
+                        |projection| {
+                            permissions::list_rules(
+                                projection.state["session_id"].as_str().unwrap_or(""),
+                                &projection.rules,
+                                &admin.layout(),
+                                params,
+                            )
+                        },
+                    );
                     out.result(&id, result);
                 }
                 "evidence" if !acp && diagnostics::is_cached_action(params) => {
@@ -1828,6 +1974,16 @@ fn run_control(
                         wrap_up.store(true, Ordering::SeqCst);
                     }
                     out.result(&id, Ok(json!({"accepted": active})));
+                }
+                "background_command" => {
+                    let result = (|| -> Result<Value> {
+                        steering
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("steering unavailable"))?
+                            .request_background(params["session_id"].as_str())?;
+                        Ok(json!({"requested":true}))
+                    })();
+                    out.result(&id, result);
                 }
                 "steer" => {
                     if !acp && let Some(result) = collaboration::prompt("send", params) {
@@ -2549,6 +2705,12 @@ fn run_control(
                         admin.verify_model_role(&params, current, cancel)
                     });
                 }
+                "use_executable" if !acp => {
+                    let (layout, params) = (admin.layout(), params.clone());
+                    read_jobs.dispatch(ReadLane::General, &out, &id, move |_| {
+                        integrations::use_executable(&layout, &params)
+                    });
+                }
                 "persistent_job_log" if !acp => {
                     let (layout, params) = (admin.layout(), params.clone());
                     read_jobs.dispatch(ReadLane::General, &out, &id, move |_| {
@@ -2558,7 +2720,7 @@ fn run_control(
                 "stop_persistent_job" if !acp => {
                     out.result(&id, jobs::persistent(method, params, &admin.layout()));
                 }
-                "list_jobs" | "stop_job" if !acp => {
+                "list_jobs" | "stop_job" | "send_job_input" if !acp => {
                     out.result(
                         &id,
                         jobs::handle(background.as_ref(), method, params, &admin.layout()),
@@ -2574,7 +2736,11 @@ fn run_control(
                 | "set_settings"
                 | "reset_setting"
                 | "add_check"
+                | "edit_check"
                 | "remove_check"
+                | "add_schedule"
+                | "remove_schedule"
+                | "security_disposition"
                 | "import_session"
                     if !acp =>
                 {

@@ -15,7 +15,7 @@ watchShared(() => snapshot.value?.workspace?.root, (root) => { projectRoot.value
 import { computed, ref, watch } from "vue";
 import { motionReduced, useAnimationPlaceholder, useOnScreen } from '../autoplay';
 import { files } from "../bridge";
-import { openImageMenu } from "../imageActions";
+import { copyImage, openImageMenu } from "../imageActions";
 import { viewAttachment, viewImage } from "../imageViewer";
 import Icon from "./Icon.vue";
 
@@ -35,6 +35,7 @@ const figure = ref<HTMLElement | null>(null);
 const visible = useOnScreen(figure, '0px');
 // Defer the read until first displayed, without clearing a loaded preview every time it scrolls out.
 const requested = ref(false);
+const retries = ref(0);
 watch(visible, on => { if (on) requested.value = true; });
 const { height, rememberSize } = useAnimationPlaceholder();
 const animated = computed(() => /^data:image\/gif[;,]/i.test(image.value?.url ?? ''));
@@ -46,7 +47,7 @@ function decodeFailed() {
 }
 
 watch(
-  [() => props.path, projectRoot, requested],
+  [() => props.path, projectRoot, requested, retries],
   async ([path, root, loadNow], _, onCleanup) => {
     let current = true;
     onCleanup(() => { current = false; });
@@ -103,15 +104,17 @@ function menu(event: MouseEvent) {
     </button>
     <div v-else-if="error" class="missing" :title="`${path}: ${error}`" role="status">
       {{ compact ? 'No preview' : `Preview unavailable for ${path}: ${error}` }}
+      <button v-if="projectRoot" class="btn btn-secondary" type="button" :aria-label="`Retry preview of ${path}`" @click.stop="retries++">Retry</button>
     </div>
     <div v-else class="loading" :class="{ pending: visible && !motionReduced }" />
     <figcaption v-if="image && !compact">
       <button class="name mono truncate" :title="path" @click.stop="openInViewer">{{ image.name }}</button>
+      <button class="act" title="Copy image" aria-label="Copy image" @click.stop="copyImage(image.url)"><Icon name="copy" :size="13" /></button>
       <button v-if="!path.startsWith('artifact://')" class="act" title="Show in Finder" aria-label="Show in Finder" @click.stop="files.reveal(path)">
         <Icon name="folder" :size="13" />
       </button>
     </figcaption>
-    <figcaption v-if="image && compact" class="chip-name mono" :title="path">{{ shortName(image.name) }}</figcaption>
+    <figcaption v-if="image && compact" class="chip-name mono" :title="path">{{ shortName(image.name, 20) }}</figcaption>
   </figure>
 </template>
 
@@ -157,10 +160,10 @@ img {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  width: 68px;
+  width: 96px;
 }
 .compact .frame {
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   box-shadow: inset 0 0 0 1px var(--border-strong), 0 2px 8px rgb(0 0 0 / 18%);
   transition: transform var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }
@@ -169,18 +172,20 @@ img {
   box-shadow: inset 0 0 0 1px var(--focus-border), 0 6px 18px rgb(0 0 0 / 26%);
 }
 .compact img {
-  width: 68px;
-  height: 50px;
+  width: 96px;
+  height: 64px;
   object-fit: cover;
 }
 .compact .loading,
 .compact .missing {
-  width: 68px;
-  height: 50px;
+  width: 96px;
+  height: 64px;
 }
 .chip-name {
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
   text-align: center;
 }
 .compact .missing {

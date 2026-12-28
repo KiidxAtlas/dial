@@ -27,7 +27,7 @@ export interface AppearancePrefs {
   companionCafe: 'off' | 'still' | 'animated';
 }
 
-const DEFAULTS: AppearancePrefs = {
+export const DEFAULTS: Readonly<AppearancePrefs> = {
   theme: 'system', palette: 'graphite', zoom: 1, transcriptSize: TRANSCRIPT_SIZE.default,
   cards: true, diagrams: true, companionCafe: 'off', economy: false, performanceProfile: 'balanced',
 };
@@ -50,7 +50,7 @@ function parseAppearance(raw: string | null): AppearancePrefs {
       diagrams: typeof value?.diagrams === 'boolean' ? value.diagrams : DEFAULTS.diagrams,
       economy: profile === 'economy',
       performanceProfile: profile,
-      companionCafe: value?.companionCafe === 'animated' || value?.companionCafe === 'still' ? value.companionCafe : 'off',
+      companionCafe: value?.companionCafe === 'animated' || value?.companionCafe === 'still' ? value.companionCafe : DEFAULTS.companionCafe,
     };
   } catch {
     return { ...DEFAULTS };

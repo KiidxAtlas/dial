@@ -36,6 +36,7 @@ pub(in crate::agent) struct StateUi<'a> {
     request_clock: Option<super::request_timing::RequestClock>,
     first_content_observed: bool,
     request_timing: super::request_timing::Timing,
+    turn_marks: super::request_timing::TurnMarks,
     tools: Vec<PendingTool>,
     registry: crate::tools::integrations::ext::Registry,
 }
@@ -83,6 +84,7 @@ impl<'a> StateUi<'a> {
             request_clock: None,
             first_content_observed: false,
             request_timing: Default::default(),
+            turn_marks: super::request_timing::TurnMarks::new(Instant::now()),
             prose: None,
             reasoning: None,
             attempt_bodies: Vec::new(),
@@ -102,8 +104,10 @@ impl<'a> StateUi<'a> {
         }
     }
     fn note_delta(&mut self) {
+        let now = Instant::now();
+        self.turn_marks.output(now);
         if let Some(clock) = &mut self.request_clock {
-            clock.delta(Instant::now());
+            clock.delta(now);
         }
     }
     fn start_tool(&mut self, name: &str, call_id: Option<&str>) {
@@ -341,6 +345,7 @@ impl Ui for StateUi<'_> {
     }
     fn text_delta(&mut self, text: &str) {
         self.note_delta();
+        self.turn_marks.text(text, Instant::now());
         if self.reasoning.is_some() {
             self.close_prose();
         }
@@ -378,6 +383,9 @@ impl Ui for StateUi<'_> {
             ui.result_node(&body);
             ui.reasoning_delta(text);
         });
+    }
+    fn prompt_recorded(&mut self) {
+        self.inner.prompt_recorded();
     }
     fn completion(&mut self, summary: &Value) {
         let phase = Phase::from_status(summary["outcome"].as_str().unwrap_or("failed"));
@@ -601,6 +609,13 @@ impl Ui for StateUi<'_> {
         self.discard_inference();
         self.inner.inference_discarded(reason);
     }
+    fn inference_discarded_event(&mut self, event: &crate::agent::ui::ui_event::UiEvent) {
+        if let Some(body) = self.inference.as_ref().or(self.timing_body.as_ref()) {
+            body.milestone(Milestone::Discarded);
+        }
+        self.discard_inference();
+        self.inner.inference_discarded_event(event);
+    }
     fn interactive_input(&self) -> bool {
         self.inner.interactive_input()
     }
@@ -625,7 +640,9 @@ impl Ui for StateUi<'_> {
         self.inner.request_finished(succeeded);
     }
     fn request_latency(&self) -> Value {
-        self.request_timing.snapshot()
+        let mut report = self.request_timing.snapshot();
+        report["turn"] = self.turn_marks.snapshot();
+        report
     }
     fn request_content(&mut self) {
         if !self.first_content_observed
@@ -642,7 +659,9 @@ impl Ui for StateUi<'_> {
     }
     fn request_started(&mut self) {
         self.request_finished(false);
-        self.request_clock = Some(super::request_timing::RequestClock::new(Instant::now()));
+        let now = Instant::now();
+        self.turn_marks.request_started(now);
+        self.request_clock = Some(super::request_timing::RequestClock::new(now));
         self.first_content_observed = false;
         // Each model request answers on its own: the previous reply is a finished message,
         // so the next one must not continue it mid-sentence.
@@ -671,6 +690,9 @@ impl Ui for StateUi<'_> {
     }
     fn pending_input(&mut self) -> bool {
         self.inner.pending_input()
+    }
+    fn take_background_request(&mut self) -> bool {
+        self.inner.take_background_request()
     }
     fn take_pending_messages(&mut self) -> Vec<String> {
         self.inner.take_pending_messages()

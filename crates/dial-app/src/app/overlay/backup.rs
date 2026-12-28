@@ -4,7 +4,7 @@ use crate::config::types::{Config, FallbackOn, FallbackRevert};
 use crate::llm::{fallback, model_config::ModelSelection};
 use crate::ui::{
     editor::Editor,
-    keys::Keymap,
+    keys::{Action, Keymap},
     overlay::{DrawCtx, OverlayEvent},
     theme::Tok,
 };
@@ -237,17 +237,18 @@ impl BackupOverlay {
         if key.kind == KeyEventKind::Release {
             return OverlayEvent::None;
         }
+        // The configured cancel key steps back like in every other panel; Esc always works.
+        let cancel = key.code == KeyCode::Esc || keys.matches(Action::SelectCancel, key);
         if self.reviewing {
-            return match key.code {
-                KeyCode::Esc => {
-                    self.reviewing = false;
-                    OverlayEvent::None
-                }
-                KeyCode::Char('y') if key.modifiers.is_empty() => {
-                    OverlayEvent::Action("backup-models:save".into())
-                }
-                _ => OverlayEvent::None,
-            };
+            if cancel {
+                self.reviewing = false;
+            } else if key.code == KeyCode::Char('y') && key.modifiers.is_empty() {
+                return OverlayEvent::Action("backup-models:save".into());
+            }
+            return OverlayEvent::None;
+        }
+        if cancel {
+            return OverlayEvent::Close;
         }
         let reorder = matches!(key.code, KeyCode::Left | KeyCode::Right)
             && matches!(key.modifiers, KeyModifiers::SHIFT | KeyModifiers::ALT);
@@ -294,7 +295,6 @@ impl BackupOverlay {
                 );
                 self.row = 1;
             }
-            KeyCode::Esc => return OverlayEvent::Close,
             KeyCode::Tab | KeyCode::Down => self.row = (self.row + 1) % 7,
             KeyCode::BackTab | KeyCode::Up => self.row = (self.row + 6) % 7,
             KeyCode::Enter if self.row == 6 => match self.candidate() {
@@ -361,6 +361,10 @@ impl BackupOverlay {
     }
 
     pub(super) fn draw(&mut self, frame: &mut Frame, ctx: &DrawCtx) {
+        let cancel = match ctx.keys.label(Action::SelectCancel) {
+            label if label.is_empty() => "Esc".to_owned(),
+            label => label,
+        };
         let mut lines = vec![
             Line::from("Configure explicit backups; nothing runs while browsing or saving."),
             Line::default(),
@@ -396,7 +400,9 @@ impl BackupOverlay {
         }
         lines.extend([
             Line::default(),
-            Line::from("Tab/↑/↓ rows · ←/→ choices · Enter adds/reviews · Esc cancels"),
+            Line::from(format!(
+                "Tab/↑/↓ rows · ←/→ choices · Enter adds/reviews · {cancel} cancels"
+            )),
             Line::from(
                 "Edit the ordered list to reorder/remove; empty list explicitly disables this key.",
             ),
@@ -449,7 +455,7 @@ impl BackupOverlay {
         if self.reviewing {
             let mut review = vec![
                 Line::styled(
-                    "REVIEW — y accepts data/cost policy and saves; Esc edits",
+                    format!("REVIEW — y accepts data/cost policy and saves; {cancel} edits"),
                     ctx.theme.fg(Tok::Warning),
                 ),
                 Line::from(

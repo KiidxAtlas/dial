@@ -108,7 +108,12 @@ pub(in crate::app) fn refresh_overlay(env: &mut OverlayEnv<'_>, overlay: &mut Ac
         if panel.take_refresh()
             && let Ok(config) = env.app.reload()
         {
-            crate::app::commands::extensions_browser::refresh(panel, env.app.layout(), &config);
+            crate::app::commands::extensions_browser::refresh(
+                panel,
+                env.app.layout(),
+                &config,
+                &env.app.overlay,
+            );
         } else if let Some(query) = panel.catalog_search_due(Instant::now()) {
             match env.app.reload() {
                 Ok(config) => crate::app::commands::extensions_browser::fetch_catalog(

@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { onScopeDispose, ref } from 'vue';
+import { onScopeDispose, ref, watch } from 'vue';
 import { useDocumentVisible } from '../../documentVisible';
 import still from './rainy-day-kissa.png';
 import loop from './rainy-day-kissa.mp4';
 
-defineProps<{ animated: boolean }>();
+const props = defineProps<{ animated: boolean; paused?: boolean }>();
+const video = ref<HTMLVideoElement | null>(null);
+watch([video, () => props.paused], ([el, paused]) => {
+  if (paused) el?.pause();
+  // A refused resume leaves the current frame up, which is what a pause shows anyway.
+  else if (el?.paused) void el.play().catch(() => {});
+}, { flush: 'post' });
 const visible = useDocumentVisible();
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const allowMotion = ref(!reduced.matches);
@@ -16,7 +22,7 @@ onScopeDispose(() => reduced.removeEventListener('change', updateMotion));
 
 <template>
   <div class="cafe-art" aria-hidden="true">
-    <video v-if="visible && animated && allowMotion && !failed" :src="loop" :poster="still" autoplay muted loop playsinline @error="failed = true" />
+    <video ref="video" v-if="visible && animated && allowMotion && !failed" :src="loop" :poster="still" autoplay muted loop playsinline @error="failed = true" />
     <img v-else :src="still" alt="" />
   </div>
 </template>

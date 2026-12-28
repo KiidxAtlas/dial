@@ -125,7 +125,8 @@ impl ShowFilter {
     }
 }
 
-/// List order (F3). `Default` leads with the main model, then favorites, loaded and available models.
+/// List order (F3). `Default` leads with the main model, then favorites, recent, loaded and
+/// available models.
 /// The others put models with an unknown value last and keep the default order among ties.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SortOrder {
@@ -312,7 +313,21 @@ pub struct ModelOverlay {
     usage_dir: Option<PathBuf>,
     /// The memory backend's name (`off` when memory is disabled); `None` when the controller did not say.
     memory_backend: Option<&'static str>,
+    /// Checks an entry's chat readiness (see `with_chat_readiness`).
+    chat_readiness: Option<ChatReadiness>,
+    /// Discovered models that cannot chat until something is set up, with what is missing.
+    needs_setup: Vec<(ModelSelection, ChatGap)>,
 }
+
+/// Why a discovered model cannot chat yet.
+pub struct ChatGap {
+    pub detail: String,
+    /// No setup step would help: nothing here can serve it for chat.
+    pub unavailable: bool,
+}
+
+/// Reports what keeps a model from chatting; `None` when nothing is known to be missing.
+pub type ChatReadiness = Box<dyn Fn(&ModelEntry) -> Option<ChatGap>>;
 
 fn is_embedding(entry: &ModelEntry) -> bool {
     entry.is_embedding()
@@ -960,6 +975,8 @@ impl ModelOverlay {
             usage: BTreeMap::new(),
             usage_dir: None,
             memory_backend: None,
+            chat_readiness: None,
+            needs_setup: Vec::new(),
         }
         .with_discovered_embeddings()
     }
@@ -1153,6 +1170,45 @@ impl ModelOverlay {
         }
     }
 
+    /// Label models that need setup and list them after usable ones, as Desktop's picker does.
+    /// The check reads local files, so it runs once per discovery rather than on every draw.
+    pub fn with_chat_readiness(mut self, check: ChatReadiness) -> Self {
+        self.chat_readiness = Some(check);
+        self.check_chat_readiness();
+        self
+    }
+
+    fn check_chat_readiness(&mut self) {
+        self.needs_setup = match (&self.chat_readiness, &self.discovery) {
+            (Some(check), Some(discovery)) => discovery
+                .models
+                .iter()
+                .filter(|entry| entry.available && entry.supports_chat())
+                .filter_map(|entry| Some((entry.selection.clone(), check(entry)?)))
+                .collect(),
+            _ => Vec::new(),
+        };
+    }
+
+    /// What `entry` still needs before it can chat. Image and embedding roles are not chat.
+    fn setup_needed(&self, entry: &ModelEntry) -> Option<&ChatGap> {
+        if matches!(self.target_role.as_deref(), Some("image" | "embedding")) {
+            return None;
+        }
+        self.needs_setup
+            .iter()
+            .find(|(selection, _)| same_model(selection, &entry.selection))
+            .map(|(_, gap)| gap)
+    }
+
+    fn state(&self, entry: &ModelEntry) -> &'static str {
+        match self.setup_needed(entry) {
+            Some(gap) if gap.unavailable => "unavailable",
+            Some(_) => "needs setup",
+            None => state_of(entry),
+        }
+    }
+
     pub fn with_learning(mut self, enabled: bool) -> Self {
         self.learning = enabled;
         self
@@ -1186,6 +1242,31 @@ impl ModelOverlay {
             .into_iter()
             .find_map(|key| self.usage.get(key))
             .filter(|usage| usage.totals.requests > 0)
+    }
+
+    /// The latest used chat models that can still chat, newest first, at most as many as Desktop's
+    /// picker lists. The main model and favorites already lead the list. Stats record no provider,
+    /// so routes that share a model id count as used together.
+    fn recent(&self) -> Vec<&ModelSelection> {
+        const LIMIT: usize = 5;
+        if matches!(self.target_role.as_deref(), Some("image" | "embedding")) {
+            return Vec::new();
+        }
+        let lead = self.role_selection(self.lead_role());
+        let mut recent: Vec<(i64, &ModelSelection)> = self
+            .all_entries()
+            .filter(|entry| {
+                entry.available
+                    && entry.supports_chat()
+                    && !self.is_favorite(&entry.selection)
+                    && !lead.is_some_and(|m| same_model(m, &entry.selection))
+                    && self.setup_needed(entry).is_none()
+            })
+            .filter_map(|entry| Some((self.usage_of(entry)?.last_used_ms?, &entry.selection)))
+            .collect();
+        recent.sort_by_key(|(used, _)| std::cmp::Reverse(*used));
+        recent.truncate(LIMIT);
+        recent.into_iter().map(|(_, selection)| selection).collect()
     }
 
     fn speed_of(&self, entry: &ModelEntry) -> Option<f64> {
@@ -1326,6 +1407,7 @@ impl ModelOverlay {
         let anchor = self.highlighted().map(|e| e.selection.clone());
         self.downloads.borrow_mut().set_embedding_models(&d.models);
         self.discovery = Some(d);
+        self.check_chat_readiness();
         self.rebuild_favorite_entries();
         if let Group::Provider(id) = &self.group
             && !self.providers().any(|p| &p.id == id)
@@ -1550,7 +1632,7 @@ impl ModelOverlay {
             return OverlayEvent::None;
         };
         let last = pick.levels.len() - 1;
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             let assigning = pick.assign.is_some();
             self.thinking = None;
             if assigning {
@@ -1645,7 +1727,7 @@ impl ModelOverlay {
         let Some(prompt) = self.preset_prompt.take() else {
             return OverlayEvent::None;
         };
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             return OverlayEvent::None;
         }
         match prompt {
@@ -1745,7 +1827,7 @@ impl ModelOverlay {
 
     /// Entries of the right pane in display order, with the positions matched by the search (char
     /// indexes into the displayed name). The lead model (main, or memory in the Memory group) first,
-    /// then favorites, loaded, available, the rest; a chosen sort order then reorders them.
+    /// then favorites, recent, loaded, available, needing setup, the rest; a chosen sort order then reorders them.
     fn rows(&self) -> Vec<(&ModelEntry, Vec<usize>)> {
         if self.discovery.is_none() {
             return Vec::new();
@@ -1754,8 +1836,9 @@ impl ModelOverlay {
             return Vec::new();
         }
         let lead = self.role_selection(self.lead_role());
+        let recent = self.recent();
         let mut rows: Vec<(u8, i32, usize, &ModelEntry, Vec<usize>)> = Vec::new();
-        for (index, entry) in self.all_entries().enumerate() {
+        for (mut index, entry) in self.all_entries().enumerate() {
             if let Group::Provider(id) = &self.group
                 && &entry.selection.provider != id
             {
@@ -1804,9 +1887,17 @@ impl ModelOverlay {
                 0
             } else if self.is_favorite(&entry.selection) {
                 1
-            } else if entry.available && state_of(entry) == "loaded" {
+            } else if let Some(position) =
+                recent.iter().position(|m| same_model(m, &entry.selection))
+            {
+                // Within this rank the newest leads instead of the discovery order.
+                index = position;
                 2
-            } else if entry.available {
+            } else if !entry.available {
+                7
+            } else if let Some(gap) = self.setup_needed(entry) {
+                5 + u8::from(gap.unavailable)
+            } else if state_of(entry) == "loaded" {
                 3
             } else {
                 4
@@ -1900,7 +1991,7 @@ impl ModelOverlay {
     // ---- input ----------------------------------------------------------------------------
 
     pub fn handle(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
-        if self.panel_keys.handle_key(event, true) {
+        if self.panel_keys.handle_key(event, keys, true) {
             return OverlayEvent::None;
         }
         match event {
@@ -2004,7 +2095,9 @@ impl ModelOverlay {
                 }
             };
         }
-        if keys.matches(Action::SelectCancel, key) || answer == Some('n') {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key)
+            || answer == Some('n')
+        {
             self.report(
                 format!("Kept {}; nothing was deleted.", removal.label),
                 false,
@@ -2047,7 +2140,7 @@ impl ModelOverlay {
     fn key(&mut self, key: &KeyEvent, keys: &Keymap) -> OverlayEvent {
         self.message = None;
         if let Some(review) = &mut self.review {
-            if keys.matches(Action::SelectCancel, key) {
+            if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
                 self.review = None;
                 self.set_status("Cancelled; no settings saved.".into(), false);
             } else if keys.matches(Action::SelectConfirm, key) {
@@ -2206,7 +2299,7 @@ impl ModelOverlay {
                 Step::Delete(path) => return self.ask_delete(&path),
             }
         }
-        if local_function_key(key, keys, 8, Action::ModelFavoriteNext) {
+        if panel_function_key(key, 8) {
             // Headers belong to a role's assignment; outside Roles only a role being picked for has one.
             if self.group != Group::Roles && self.target_role.is_none() {
                 self.set_status(
@@ -2252,7 +2345,7 @@ impl ModelOverlay {
             }
             return OverlayEvent::None;
         }
-        if local_function_key(key, keys, 7, Action::SubagentsRecent) {
+        if panel_function_key(key, 7) {
             let selection = if self.focus != Focus::List {
                 None
             } else if self.group == Group::Roles {
@@ -2291,14 +2384,14 @@ impl ModelOverlay {
             return OverlayEvent::None;
         }
         let list_view = !matches!(self.group, Group::Roles | Group::Download);
-        if local_function_key(key, keys, 2, Action::ModelSelect) && list_view {
+        if panel_function_key(key, 2) && list_view {
             self.show = cycle(ShowFilter::ALL, self.show);
             self.focus = Focus::List;
             self.cursor = 0;
             self.scroll = 0;
             return OverlayEvent::None;
         }
-        if local_function_key(key, keys, 3, Action::ModelRoles) && list_view {
+        if panel_function_key(key, 3) && list_view {
             let anchor = self.highlighted().map(|entry| entry.selection.clone());
             self.sort = cycle(SortOrder::ALL, self.sort);
             self.focus = Focus::List;
@@ -2362,7 +2455,7 @@ impl ModelOverlay {
         {
             return event;
         }
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             return self.cancel();
         }
         if keys.matches(Action::SelectUp, key) {
@@ -2636,7 +2729,7 @@ impl ModelOverlay {
             return OverlayEvent::None;
         };
         let last = chooser.roles.len() - 1;
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             self.chooser = None;
         } else if keys.matches(Action::SelectUp, key) {
             chooser.cursor = if chooser.cursor == 0 {
@@ -2721,7 +2814,7 @@ impl ModelOverlay {
         self.hits.begin(frame.area());
         self.group_hits.begin(frame.area());
         self.panel_keys.set_footer(self.footer(ctx.keys));
-        let tune = local_function_label(ctx.keys, 7, Action::SubagentsRecent);
+        let tune = "Shift+F7";
         let details = detail_binding(ctx.keys).map_or_else(String::new, |(label, _)| {
             format!(" {label} focuses details directly.")
         });
@@ -2803,9 +2896,16 @@ impl ModelOverlay {
                 hint(ctx.keys, Action::SelectConfirm, "delete"),
                 hint(ctx.keys, Action::SelectCancel, "keep")
             ));
-            return self
-                .deletion_review
-                .rows(rows, w, h, footer, "Enlarge to confirm; Esc keeps");
+            return self.deletion_review.rows(
+                rows,
+                w,
+                h,
+                footer,
+                &format!(
+                    "Enlarge to confirm; {}",
+                    hint(ctx.keys, Action::SelectCancel, "keeps")
+                ),
+            );
         }
         self.downloads.borrow_mut().poll();
         if self.group == Group::Download {
@@ -2813,7 +2913,7 @@ impl ModelOverlay {
         }
         let theme = ctx.theme;
         if let Some((_, _, editor)) = &self.headers_editor {
-            return editor.lines(theme, w, h);
+            return editor.lines(theme, ctx.keys, w, h);
         }
         let body_min = h.min(3);
         let mut spare = h - body_min;
@@ -2830,7 +2930,7 @@ impl ModelOverlay {
         let detail_lines = if download_view {
             Vec::new()
         } else {
-            let (first, second) = self.detail_lines(theme, detail_entry);
+            let (first, second) = self.detail_lines(theme, ctx.keys, detail_entry);
             let mut spans = vec![Span::styled(self.assignment_effect(), theme.fg(Tok::Muted))];
             if compact_roles && !self.detail_focus {
                 let summary = match self.current_role_row() {
@@ -2942,11 +3042,11 @@ impl ModelOverlay {
         let mut columns = Columns::new(list_w, self.learning, lora);
         // A uniform availability column adds no comparison information. Keep the complete state
         // in the selected facts; reserve list space for names instead.
-        let first_state = rows.first().map(|(entry, _)| state_of(entry));
+        let first_state = rows.first().map(|(entry, _)| self.state(entry));
         if self.target_role.as_deref() != Some("embedding")
             && rows
                 .iter()
-                .all(|(entry, _)| Some(state_of(entry)) == first_state)
+                .all(|(entry, _)| Some(self.state(entry)) == first_state)
         {
             columns.state_w = 0;
         }
@@ -2991,15 +3091,15 @@ impl ModelOverlay {
                 let text = match prompt {
                     PresetPrompt::Name { rename: None, text } => {
                         format!(
-                            " New preset name (current roles): {text}▏  Enter save · Esc cancel"
+                            " New preset name (current roles): {text}▏  Enter save · {}", hint(ctx.keys, Action::SelectCancel, "cancel")
                         )
                     }
                     PresetPrompt::Name {
                         rename: Some(from),
                         text,
-                    } => format!(" Rename preset {from} to: {text}▏  Enter rename · Esc cancel"),
+                    } => format!(" Rename preset {from} to: {text}▏  Enter rename · {}", hint(ctx.keys, Action::SelectCancel, "cancel")),
                     PresetPrompt::Delete(name) => {
-                        format!(" Delete preset {name}? y/Enter delete · n/Esc keep")
+                        format!(" Delete preset {name}? y/Enter delete · n/{}", hint(ctx.keys, Action::SelectCancel, "keep"))
                     }
                 };
                 Line::from(fit(
@@ -3027,7 +3127,7 @@ impl ModelOverlay {
             && self.chooser.is_none()
             && self.thinking.is_none()
         {
-            super::widgets::empty_rows(theme, &self.empty_text(), list_w, list_rows)
+            super::widgets::empty_rows(theme, &self.empty_text(ctx.keys), list_w, list_rows)
         } else {
             Vec::new()
         }
@@ -3104,7 +3204,8 @@ impl ModelOverlay {
         }
 
         if show_detail {
-            let (first, second) = self.detail_lines(theme, rows.get(self.cursor).map(|(e, _)| *e));
+            let (first, second) =
+                self.detail_lines(theme, ctx.keys, rows.get(self.cursor).map(|(e, _)| *e));
             out.push(Line::from(fit(first, w)));
             if show_used {
                 out.push(Line::from(fit(second, w)));
@@ -3122,7 +3223,7 @@ impl ModelOverlay {
                     format!(
                         "{} · {}",
                         if self.detail_focus {
-                            "Details · Esc list".to_owned()
+                            format!("Details · {}", hint(ctx.keys, Action::SelectCancel, "list"))
                         } else {
                             format!(
                                 "{} details · {}",
@@ -3158,7 +3259,7 @@ impl ModelOverlay {
         self.discovery.as_ref().is_some_and(|d| d.models.is_empty())
     }
 
-    fn empty_text(&self) -> String {
+    fn empty_text(&self, keys: &Keymap) -> String {
         match &self.discovery {
             None => " Scanning providers and models…".to_owned(),
             Some(d) if d.models.is_empty() => {
@@ -3170,8 +3271,9 @@ impl ModelOverlay {
                     .to_owned()
             }
             Some(_) if self.show != ShowFilter::Any && self.search.is_empty() => format!(
-                " No models match the \"{}\" filter. Shift+F2 shows another set; Esc clears it.",
-                self.show.label()
+                " No models match the \"{}\" filter. Shift+F2 shows another set; {}.",
+                self.show.label(),
+                hint(keys, Action::SelectCancel, "clears it")
             ),
             Some(_) if self.kind == KindFilter::Embedding && self.search.is_empty() => {
                 " No embedding models here. Open Get models and choose the Embedding shelf to set one up."
@@ -3542,7 +3644,7 @@ impl ModelOverlay {
         let state = if self.target_role.as_deref() == Some("embedding") && is_unclassified(entry) {
             "unclassified"
         } else {
-            state_of(entry)
+            self.state(entry)
         };
         let Columns {
             state_w,
@@ -3807,6 +3909,7 @@ impl ModelOverlay {
     fn detail_lines(
         &self,
         theme: &Theme,
+        keys: &Keymap,
         entry: Option<&ModelEntry>,
     ) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
         if let Some((message, ok)) = &self.message {
@@ -3824,7 +3927,7 @@ impl ModelOverlay {
             );
         }
         if self.group == Group::Download {
-            return self.downloads.borrow().detail(theme);
+            return self.downloads.borrow().detail(theme, keys);
         }
         if self.group == Group::Roles {
             let row = self.current_role_row();
@@ -3931,9 +4034,15 @@ impl ModelOverlay {
                     .map(|format| format.serving().to_owned()),
             )
             .chain([
-                state_of(entry).to_owned(),
+                self.state(entry).to_owned(),
                 if is_local(entry) { "local" } else { "cloud" }.to_owned(),
             ])
+            .chain(
+                self.recent()
+                    .iter()
+                    .any(|m| same_model(m, &entry.selection))
+                    .then(|| "recent".to_owned()),
+            )
             .chain(
                 (!unreported.is_empty())
                     .then(|| format!("not reported: {}", unreported.join(", "))),
@@ -3947,6 +4056,16 @@ impl ModelOverlay {
         if !entry.available {
             first.push(Span::styled(
                 format!("  {}", refusal(entry)),
+                theme.fg(Tok::Warning),
+            ));
+        } else if let Some(gap) = self.setup_needed(entry) {
+            let label = if gap.unavailable {
+                "Unavailable for chat"
+            } else {
+                "Needs setup"
+            };
+            first.push(Span::styled(
+                format!("  {label}: {}", text::one_line(&gap.detail)),
                 theme.fg(Tok::Warning),
             ));
         } else if let Some(warning) = tool_warning(entry) {
@@ -4102,7 +4221,10 @@ impl ModelOverlay {
                     "page",
                 ),
                 "Home/End first/last detail".into(),
-                "Esc/Tab back to list (no assignment)".into(),
+                super::panel_keys::segment(
+                    &format!("{}/Tab", keys.label(Action::SelectCancel)),
+                    "back to list (no assignment)",
+                ),
             ];
         }
         if let Some(pick) = &self.thinking {
@@ -4192,10 +4314,7 @@ impl ModelOverlay {
                 } else {
                     String::new()
                 },
-                format!(
-                    "{} tune selected",
-                    local_function_label(keys, 7, Action::SubagentsRecent)
-                ),
+                "Shift+F7 tune selected".to_owned(),
                 "Shift+F8 Connection overrides (HTTP headers)".to_owned(),
                 self.groups_hint(keys),
                 hint(keys, Action::SelectCancel, "close"),
@@ -4260,10 +4379,7 @@ impl ModelOverlay {
             } else {
                 String::new()
             },
-            format!(
-                "{} tune selected",
-                local_function_label(keys, 7, Action::SubagentsRecent)
-            ),
+            "Shift+F7 tune selected".to_owned(),
             "Ctrl+F favorite".to_owned(),
             if self.highlighted().is_some_and(is_downloaded_file) {
                 "Ctrl+D delete".to_owned()
@@ -4322,7 +4438,7 @@ impl ModelOverlay {
     }
 }
 
-use super::widgets::{local_function_key, local_function_label};
+use super::widgets::panel_function_key;
 
 /// One row of the thinking-level picker: a header naming the model, then one radio row per level.
 fn thinking_line(theme: &Theme, pick: &ThinkingPick, row: usize, w: usize) -> Line<'static> {

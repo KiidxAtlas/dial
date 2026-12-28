@@ -345,6 +345,7 @@ fn non_default_tier_without_declared_profile_reaches_the_request_body() {
         Control {
             interrupt: None,
             profile: profile.as_ref(),
+            framing: None,
             on_event: &mut |_| true,
         },
     )

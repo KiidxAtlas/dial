@@ -30,14 +30,14 @@
     "success": "nord14",
     "error": "nord11",
     "warning": "nord13",
-    "muted": "nord3",
+    "muted": "#aaafb8",
     "dim": "nord3",
     "text": "",
     "thinkingText": {
       "fg": "nord3",
       "italic": true
     },
-    "selectedBg": "nord1",
+    "selectedBg": "#282d38",
     "userBg": "nord1",
     "userText": "",
     "toolPendingBg": "nord1",
@@ -69,7 +69,7 @@
     "mdBullet": "nord9",
     "diffAdded": "nord14",
     "diffRemoved": "nord11",
-    "diffContext": "nord3",
+    "diffContext": "#6e7686",
     "syntax.comment": "nord3",
     "syntax.keyword": "nord9",
     "syntax.function": "nord8",
@@ -99,6 +99,6 @@
     "statusApproval": "nord13",
     "statusSandbox": "nord14",
     "statusLearning": "nord15",
-    "statusTime": "nord3"
+    "statusTime": "#6d7585"
   }
 }

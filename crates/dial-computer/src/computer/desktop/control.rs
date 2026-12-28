@@ -54,7 +54,8 @@ pub(crate) enum CancelReason {
     /// The user's emergency stop key was pressed.
     #[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
     EmergencyStop,
-    #[cfg(dial_desktop_macos)]
+    /// Physical keyboard or pointer input interrupted a foreground operation.
+    #[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
     UserInput,
     /// The caller gave up waiting for the native worker.
     OperationTimeout,
@@ -75,7 +76,7 @@ impl CancelReason {
             Self::ControlReleased => "desktop control was released",
             #[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
             Self::EmergencyStop => "the emergency stop key was pressed",
-            #[cfg(dial_desktop_macos)]
+            #[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
             Self::UserInput => "physical input interrupted foreground control",
             Self::OperationTimeout => "a native desktop operation timed out",
             Self::Unknown => "the cancellation source was not recorded",
@@ -256,7 +257,7 @@ impl OperationToken {
             "native mutation not started for this operation"
         };
         let guidance = match cause {
-            #[cfg(dial_desktop_macos)]
+            #[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
             CancelReason::UserInput => {
                 ". Stop and wait for the user to resume. Do not retry, switch routes or reacquire control automatically; inspect the target before continuing."
             }
@@ -420,12 +421,63 @@ pub(crate) fn with_token_for_test<T>(token: &OperationToken, action: impl FnOnce
     action()
 }
 
-#[cfg(dial_desktop_macos)]
+#[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
 static USER_ACTIVITY: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(dial_desktop_macos)]
+#[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
+#[allow(dead_code)]
 pub(crate) fn user_activity() -> u64 {
     USER_ACTIVITY.load(Ordering::Acquire)
+}
+
+/// Shared physical-input interrupt state used by the OS monitors across macOS,
+/// Windows, and Linux so touching the mouse or keyboard yields foreground control.
+#[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
+#[allow(dead_code)]
+pub(super) struct PhysicalInputState {
+    stop: EmergencyStop,
+    foreground: Mutex<Option<u64>>,
+}
+
+#[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
+#[allow(dead_code)]
+impl PhysicalInputState {
+    pub(super) fn new(stop: EmergencyStop) -> Self {
+        Self {
+            stop,
+            foreground: Mutex::new(None),
+        }
+    }
+
+    pub(super) fn record_physical(&self, is_escape: bool) {
+        USER_ACTIVITY.fetch_add(1, Ordering::AcqRel);
+        if is_escape {
+            self.stop.cancel();
+        } else {
+            self.interrupt_foreground();
+        }
+    }
+
+    pub(super) fn interrupt_foreground(&self) {
+        let active = self.foreground.lock();
+        if let Some(generation) = *active
+            && let Some(state) = self.stop.0.upgrade()
+        {
+            CancellationSource(state).cancel_generation(Some(generation), CancelReason::UserInput);
+        }
+    }
+
+    pub(super) fn arm_foreground(&self, generation: u64) {
+        *self.foreground.lock() = Some(generation);
+    }
+
+    pub(super) fn disarm_foreground(&self) {
+        *self.foreground.lock() = None;
+    }
+
+    pub(super) fn emergency_cancel(&self) {
+        self.stop.cancel();
+    }
 }
 
 static OWNED: AtomicBool = AtomicBool::new(false);
@@ -554,12 +606,19 @@ pub(crate) struct InputLease {
     _thread: PhantomData<Rc<()>>,
 }
 
+#[cfg(dial_desktop_macos)]
+pub(super) type ForegroundGuard<'a> = macos::Foreground<'a>;
+#[cfg(dial_desktop_windows)]
+pub(super) type ForegroundGuard<'a> = windows::Foreground<'a>;
+#[cfg(dial_desktop_linux)]
+pub(super) type ForegroundGuard<'a> = linux::Foreground<'a>;
+
 impl InputLease {
-    #[cfg(dial_desktop_macos)]
+    #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
     pub(super) fn foreground(
         &self,
         token: &OperationToken,
-    ) -> CoreResult<Option<macos::Foreground<'_>>> {
+    ) -> CoreResult<Option<ForegroundGuard<'_>>> {
         self.owner
             ._escape
             .as_ref()

@@ -34,14 +34,14 @@
     "success": "green",
     "error": "darkRed",
     "warning": "yellow",
-    "muted": "comment",
+    "muted": "#797f9b",
     "dim": "dimGray",
     "text": "",
     "thinkingText": {
       "fg": "dimGray",
       "italic": true
     },
-    "selectedBg": "selectedBg",
+    "selectedBg": "#272c3d",
     "userBg": "bgDark",
     "userText": "",
     "toolPendingBg": "#1a1e2e",
@@ -73,7 +73,7 @@
     "mdBullet": "cyan",
     "diffAdded": "green",
     "diffRemoved": "red",
-    "diffContext": "comment",
+    "diffContext": "#6d7492",
     "syntax.comment": "comment",
     "syntax.keyword": "purple",
     "syntax.function": "blue",
@@ -103,6 +103,6 @@
     "statusApproval": "yellow",
     "statusSandbox": "green",
     "statusLearning": "purple",
-    "statusTime": "dimGray"
+    "statusTime": "#6d7492"
   }
 }

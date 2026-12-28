@@ -18,6 +18,18 @@ path = "src/main.rs"
 name = "integration"
 path = "../../tests/integration/main.rs"
 
+[[example]]
+name = "replay_scheduling"
+path = "../../examples/replay_scheduling.rs"
+
+[[example]]
+name = "runtime_baseline"
+path = "../../examples/runtime_baseline.rs"
+
+[[example]]
+name = "snapcompact_demo"
+path = "../../examples/snapcompact_demo.rs"
+
 [lints]
 workspace = true
 
@@ -70,6 +82,7 @@ dial-client.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
+clap_mangen.workspace = true
 crossterm.workspace = true
 serde.workspace = true
 ureq.workspace = true

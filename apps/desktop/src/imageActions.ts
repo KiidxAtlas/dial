@@ -90,7 +90,7 @@ export function imageMenuItems(image: ShownImage): MenuItem[] {
   if (absolute) {
     items.push(
       { divider: true },
-      { label: "Show in Finder", icon: "folder", run: () => void files.reveal(absolute) },
+      { label: "Show in folder", icon: "folder", run: () => void files.reveal(absolute) },
       { label: "Copy path", icon: "file", run: () => void copyText(absolute, "Path copied") },
     );
   }

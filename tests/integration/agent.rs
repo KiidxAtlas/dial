@@ -274,9 +274,11 @@ fn answer(
         }
         Reply::Think { reasoning, pause } => {
             assert!(streaming);
+            // A stalled token counter distinguishes silence from an unannounced buffered call.
             let first = format!(
-                "data: {}\n\n",
-                json!({"choices":[{"index":0,"delta":{"reasoning_content":reasoning},"finish_reason":null}]})
+                "data: {}\n\ndata: {}\n\n",
+                json!({"choices":[{"index":0,"delta":{"reasoning_content":reasoning},"finish_reason":null}]}),
+                json!({"dial_progress":{"phase":"generating","output_tokens":1}})
             );
             // A fully formed write appears later in the cancelled response; it must never run.
             let tail = format!(
@@ -395,6 +397,11 @@ fn env(url: &str, approval: &str) -> Env {
     // Scripted fixtures deliberately call named tools without discovery. Economy selection
     // gets explicit coverage below; unrelated approval/worker tests keep their original toolbox.
     config.assistance.compact_tools = false;
+    // The scripted server is on loopback, so it counts as a local model. These fixtures exercise
+    // the guarded loop that hosted routes always get.
+    config.assistance.local.guards = true;
+    // These tests cover the full offer; the short local default has its own unit tests.
+    config.assistance.local.simple = false;
     Env {
         _home: home,
         project,

@@ -41,13 +41,7 @@ fn everyday_queue_refuses_trailing_input_without_removing_a_message() {
 
 #[test]
 fn malformed_session_controls_keep_work_running_and_do_not_change_session() {
-    for line in [
-        "/new please",
-        "/clear drafts",
-        "/q later",
-        "/undo files typo",
-        "/undo files 0",
-    ] {
+    for line in ["/q later", "/undo files typo", "/undo files 0"] {
         let (_home, _project, app, mut shell) = shell();
         let mut agent = permission_agent(&app);
         let id = agent.session().id().to_owned();
@@ -68,6 +62,77 @@ fn malformed_session_controls_keep_work_running_and_do_not_change_session() {
         assert_eq!(shell.composer.draft(), "unfinished thought", "{line}");
         assert!(transcript_text(&shell).contains("Usage:"), "{line}");
     }
+}
+
+#[test]
+fn a_new_session_keeps_the_setup_but_not_the_conversation_and_names_the_way_back() {
+    for command in ["/new", "/clear"] {
+        let (_home, _project, mut app, mut shell) = shell();
+        let (model, effort) = crate::app::shell::testkit::reasoning_model(&mut app);
+        let session = Session::create(
+            &app.layout,
+            SessionMeta {
+                model: "fixture".into(),
+            },
+        )
+        .unwrap();
+        let mut agent = crate::app::shell::testkit::agent(&app, session);
+        agent.switch_model(&model, Some(effort)).unwrap();
+        agent.set_approval(Approval::Readonly);
+        agent.set_plan_mode(true);
+        let old = agent.session().id().to_owned();
+
+        // Nothing was said yet, so there is no conversation to offer a way back to.
+        shell.command(&app, &mut agent, command).unwrap();
+        assert!(!transcript_text(&shell).contains("/resume"), "{command}");
+        agent
+            .session_mut()
+            .append(serde_json::json!({"role":"user","content":"earlier work"}))
+            .unwrap();
+        let said = agent.session().id().to_owned();
+        assert_ne!(said, old);
+
+        shell.command(&app, &mut agent, command).unwrap();
+        assert_ne!(agent.session().id(), said);
+        assert!(agent.session().messages().is_empty(), "{command}");
+        assert_eq!(agent.effective_config().selection().model, model.model);
+        assert_eq!(
+            agent
+                .effective_config()
+                .active_model_profile()
+                .unwrap()
+                .reasoning_effort,
+            Some(effort)
+        );
+        assert_eq!(agent.approval(), Approval::Readonly, "{command}");
+        assert!(agent.plan_mode(), "{command}");
+        let text = transcript_text(&shell);
+        assert!(
+            text.contains(&format!("/resume {}", short(&said))),
+            "{command}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_prompt_after_clear_starts_the_fresh_session() {
+    let (_home, _project, app, mut shell) = shell();
+    let mut agent = permission_agent(&app);
+    let old = agent.session().id().to_owned();
+    agent
+        .session_mut()
+        .append(serde_json::json!({"role":"user","content":"earlier work"}))
+        .unwrap();
+    // The endpoint refuses the connection; only which session received the prompt matters here.
+    let _ = shell.command(&app, &mut agent, "/clear explain the parser");
+    assert_ne!(agent.session().id(), old);
+    let sent = serde_json::to_string(&agent.session().messages()).unwrap();
+    assert!(!sent.contains("earlier work"), "{sent}");
+    assert!(
+        sent.contains("explain the parser")
+            || shell.composer.draft().contains("explain the parser"),
+        "{sent}"
+    );
 }
 
 #[test]
@@ -217,13 +282,28 @@ fn permissions_panel_adds_and_numbers_shell_rules_without_leaving_the_panel() {
     assert!(rules.items[2].label.contains("bash cargo test"));
     assert!(rules.items[2].detail.contains("This session only"));
     shell.command(&app, &mut agent, "/permissions 1").unwrap();
-    assert!(shown(&mut shell).contains("Rule 1: Allow bash cargo test"));
+    let text = shown(&mut shell);
+    assert!(text.contains("Rule 1: Allow bash cargo test"), "{text}");
+    assert!(text.contains("this session only"), "{text}");
     shell.command(&app, &mut agent, "/permissions 9").unwrap();
     assert!(shown(&mut shell).contains("No rule 9"));
     shell
         .command(&app, &mut agent, "/permissions remove 1")
         .unwrap();
     assert!(agent.permission_rules().is_empty());
+    // Removing a saved rule from the session alone says the project still holds it.
+    shell
+        .command(
+            &app,
+            &mut agent,
+            "/permissions allow --persist bash cargo test",
+        )
+        .unwrap();
+    shell
+        .command(&app, &mut agent, "/permissions remove 1")
+        .unwrap();
+    assert!(agent.permission_rules().is_empty());
+    assert!(shown(&mut shell).contains("still saved"));
 }
 
 fn permission_agent(app: &App) -> Agent<'_> {
@@ -440,6 +520,27 @@ fn compaction_cancel_precedes_compute_busy_and_history_mutation() {
         })
         .unwrap();
     assert!(reviewed);
+    // `/handoff` and `/shake` go through the same review with a fixed method.
+    use crate::config::compaction::{CompactionMethod, CompactionOptions};
+    for (method, name) in [
+        (CompactionMethod::Handoff, "handoff"),
+        (CompactionMethod::Shake, "shake"),
+    ] {
+        let options = CompactionOptions {
+            method: Some(method),
+            require_method: true,
+            ..CompactionOptions::default()
+        };
+        let mut preview = String::new();
+        shell
+            .review_compaction(&app, &mut agent, options, |_, text| {
+                preview = text.to_owned();
+                false
+            })
+            .unwrap();
+        assert!(preview.contains(name), "{preview}");
+        assert!(preview.contains("Cancel leaves history unchanged"));
+    }
     assert_eq!(agent.session().messages(), before);
     assert_eq!(shell.composer.queued_messages(), queued);
     assert_eq!(shell.composer.draft(), "unsent input");
@@ -697,6 +798,14 @@ fn file_restore_reads_the_same_for_undo_and_undo_files() {
         cp.before_write(&created).unwrap();
         std::fs::write(&created, "new").unwrap();
         agent.session_mut().append(serde_json::json!({"role":"user","content":"change files", "dial_checkpoint":{"session":session,"turn":turn}})).unwrap();
+        let chooser = shell.picker(&app, &agent, "undo", "").unwrap();
+        let detail = |value: &str| {
+            let item = chooser.items.iter().find(|item| item.value == value);
+            item.unwrap().detail.clone()
+        };
+        let files = "Restores kept.txt. Deletes created.txt.";
+        assert_eq!(detail("1"), format!("{files} Removes 1 message."));
+        assert_eq!(detail("files"), format!("{files} Keeps the conversation."));
         // Both undo modes are stop-first and preserve the literal invocation.
         assert!(shell.route_busy_command(&app, command.into()), "{command}");
         assert_eq!(shell.startup.take().as_deref(), Some(command));

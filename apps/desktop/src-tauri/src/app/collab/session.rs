@@ -184,10 +184,10 @@ fn apply(
         model_id,
         inventory: false,
     };
-    let (next, receipt) = tab.select_model_setting(command)?;
+    let (next, receipt) = tab.queue_edit(command)?;
     drop(receipt); // Companion reports failures through the tab, not the awaited bridge.
     if let Some(command) = next {
-        tab.dispatch_model_edit(command)?;
+        tab.dispatch_edit(command)?;
     }
     Ok(())
 }
@@ -424,9 +424,9 @@ impl Voice {
                 Phase::Waiting => Some("Waiting for microphone…"),
                 Phase::Starting => Some("Starting voice mode"),
                 Phase::Listening if voice.wake_word => Some(wake_status(voice)),
-                Phase::Listening => Some("Microphone listening"),
-                Phase::Thinking => Some("Processing voice message"),
-                Phase::Speaking => Some("Speaking reply"),
+                Phase::Listening => Some("Listening"),
+                Phase::Thinking => Some("Thinking"),
+                Phase::Speaking => Some("Speaking"),
                 Phase::Paused => Some("Voice paused"),
             })
         };
@@ -870,7 +870,7 @@ impl Live {
             } else if model.voice.hearing {
                 "Hearing you…".to_owned()
             } else {
-                "Microphone listening".to_owned()
+                "Listening".to_owned()
             })
         } else if let Some(tool) = running_tool {
             let label = tool
@@ -1006,7 +1006,7 @@ mod tests {
         model.voice.listening = true;
         let live = super::Live::of(&model, true);
         assert!(live.working);
-        assert_eq!(live.activity.as_deref(), Some("Microphone listening"));
+        assert_eq!(live.activity.as_deref(), Some("Listening"));
         model.voice.hearing_changed(1, true);
         assert_eq!(
             super::Live::of(&model, true).activity.as_deref(),

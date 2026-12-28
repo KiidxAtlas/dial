@@ -125,21 +125,6 @@ fn verify_target(args: &Value) -> String {
         _ => "selected checks".into(),
     }
 }
-/// The words a client shows for one `verify` result status (`CheckStatus` in snake case).
-fn verify_status(status: &str) -> &str {
-    match status {
-        "passed" => "passed",
-        "code_failed" => "failed",
-        "failed_unknown_cause" => "failed, cause unknown",
-        "environment_unavailable" => "environment unavailable",
-        "permission_denied" => "permission denied",
-        "timed_out" => "timed out",
-        "cancelled" => "cancelled",
-        "unverified" => "unverified",
-        other => other,
-    }
-}
-
 /// Counts on the card and one `status · name` row per check, from the structured result. A
 /// reused pass says so; the full diagnostics stay in the result text.
 fn verify_result(view: &mut Presentation, output: &ToolOutput) {
@@ -155,7 +140,9 @@ fn verify_result(view: &mut Presentation, output: &ToolOutput) {
     let rows: Vec<String> = results
         .iter()
         .map(|result| {
-            let status = verify_status(result["status"].as_str().unwrap_or("unverified"));
+            let status = dial_core::text::check_status_label(
+                result["status"].as_str().unwrap_or("unverified"),
+            );
             let reused = if result["reused"] == true {
                 ", reused"
             } else {

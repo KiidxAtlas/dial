@@ -173,6 +173,9 @@ pub fn chatgpt_model_catalog_file(user_dir: &Path) -> PathBuf {
 pub fn image_capabilities_file(user_dir: &Path) -> PathBuf {
     cache_file(user_dir, "image-capabilities.json")
 }
+pub fn tool_schema_fits_file(user_dir: &Path) -> PathBuf {
+    cache_file(user_dir, "tool-schema-fits.json")
+}
 
 // Large trees, editable resources, databases (including WAL sidecars) and live coordination
 // inodes deliberately stay in place. Only bounded private records use grouped_file above.
@@ -208,7 +211,6 @@ stable_user_paths! {
     stats_db_file => "stats.sqlite3",
     session_pins_file => "session-pins.json",
     desktop_dir => "desktop",
-    worktrees_dir => "wt",
     piper_models_dir => "models/piper",
     config_file => "config.toml",
     history_db_file => "history.db",
@@ -249,8 +251,14 @@ impl Layout {
     }
 
     pub fn with_user_dir(cwd: &Path, user_dir: PathBuf) -> Result<Self> {
-        let project_root = fs::canonicalize(cwd)
-            .with_context(|| format!("project directory {} does not exist", cwd.display()))?;
+        let project_root = fs::canonicalize(cwd).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                anyhow::anyhow!("project directory {} does not exist", cwd.display())
+            } else {
+                anyhow::Error::new(error)
+                    .context(format!("cannot open project directory {}", cwd.display()))
+            }
+        })?;
         ensure!(project_root.is_dir(), "project path must be a directory");
         ensure!(
             project_root.parent().is_some(),

@@ -35,6 +35,9 @@ pub struct Launch {
     pub system_prompt: Option<String>,
     /// `--append-system-prompt`: appended after the guidance.
     pub append_system_prompt: Option<String>,
+    /// `--append-system-prompt-local`: replaces the appended text while the lean local profile
+    /// applies, so it follows a model switch.
+    pub append_system_prompt_local: Option<String>,
     /// `--system-prompt-template`: file whose template replaces the bundled system prompt body.
     pub system_prompt_template: Option<String>,
     /// `--advisor`: evidence-based review and one repair pass with the `coach` role. Never persisted.
@@ -194,6 +197,15 @@ impl Agent<'_> {
     /// before the next model request. Explicit prompt text replaces the discovered
     /// override; an absent value keeps whatever discovery found.
     pub fn set_launch(&mut self, launch: Launch) -> Result<()> {
+        // Prefetch can still be registering servers when launch restrictions arrive.
+        // Only an unresolved explicit MCP selector needs to wait for that pass.
+        if launch.deferred_tools.iter().any(|name| {
+            name.starts_with("mcp__")
+                && !self.ext.contains(name)
+                && !self.config.tools.contains_key(name)
+        }) {
+            self.ext.adopt_mcp(true);
+        }
         let unknown: Vec<&str> = launch
             .deferred_tools
             .iter()

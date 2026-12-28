@@ -8,19 +8,16 @@ fn shifted_function(number: u8) -> Event {
 }
 
 #[test]
-fn local_function_keys_keep_unshadowed_legacy_bindings() {
-    for (number, global) in [
-        (2, Action::ModelSelect),
-        (3, Action::ModelRoles),
-        (8, Action::ModelFavoriteNext),
-    ] {
-        let mut keys = Keymap::defaults();
-        let old = KeyEvent::new(KeyCode::F(number), KeyModifiers::NONE);
-        let new = KeyEvent::new(KeyCode::F(number), KeyModifiers::SHIFT);
-        assert!(!local_function_key(&old, &keys, number, global));
-        assert!(local_function_key(&new, &keys, number, global));
-        keys.rebind(global, &[]).unwrap();
-        assert!(local_function_key(&old, &keys, number, global));
+fn panel_function_keys_need_shift_and_ignore_key_release() {
+    for number in [2, 3, 7, 8] {
+        let plain = KeyEvent::new(KeyCode::F(number), KeyModifiers::NONE);
+        let shifted = KeyEvent::new(KeyCode::F(number), KeyModifiers::SHIFT);
+        let mut released = shifted;
+        released.kind = crossterm::event::KeyEventKind::Release;
+        assert!(panel_function_key(&shifted, number));
+        assert!(!panel_function_key(&plain, number));
+        assert!(!panel_function_key(&released, number));
+        assert!(!panel_function_key(&shifted, number + 1));
     }
 }
 
@@ -3061,4 +3058,100 @@ fn presets_are_listed_under_the_roles_and_managed_in_place() {
     ));
     // Role rows keep their keys: x on a preset never clears a role.
     assert_eq!(o.group, Group::Roles);
+}
+
+#[test]
+fn recently_used_models_follow_favorites_newest_first() {
+    let mut d = discovery();
+    for model in [
+        "recent-0", "recent-1", "recent-2", "recent-3", "recent-4", "recent-5",
+    ] {
+        d.models.push(entry("custom", model, "Custom", true, None));
+    }
+    let mut o = with_catalog(d);
+    o.kind = KindFilter::Chat;
+    let mut used = |model: &str, at| {
+        let mut usage = usage(1, None, 0.0);
+        usage.last_used_ms = Some(at);
+        o.usage.insert(model.into(), usage);
+    };
+    // The main model already leads, and an unavailable model is not offered as recent.
+    used("llama3", 90);
+    used("gpt-cached", 80);
+    for at in 0..6 {
+        used(&format!("recent-{at}"), at);
+    }
+    // Only the five latest are recent; the oldest keeps its usual place after loaded models.
+    assert_eq!(
+        names(&o),
+        [
+            "llama3",
+            "recent-5",
+            "recent-4",
+            "recent-3",
+            "recent-2",
+            "recent-1",
+            "qwen-warm",
+            "qwen-chat",
+            "recent-0",
+            "gpt-cached",
+        ]
+    );
+    o.cursor = 1;
+    let shown = draw(&mut o, &Rig::new(), 160, 30);
+    assert!(
+        shown.contains("cloud · recent") || shown.contains("local · recent"),
+        "{shown}"
+    );
+    o.target_role = Some("embedding".into());
+    assert!(o.recent().is_empty());
+}
+
+#[test]
+fn models_needing_setup_follow_usable_ones_except_the_current_model_and_favorites() {
+    let check = || -> ChatReadiness {
+        Box::new(|entry| {
+            (entry.selection.model != "qwen-warm").then(|| ChatGap {
+                detail: "install the runtime".to_owned(),
+                unavailable: entry.selection.model == "no-loader",
+            })
+        })
+    };
+    let mut d = discovery();
+    d.models
+        .push(entry("custom", "no-loader", "Custom", true, None));
+    d.models
+        .push(entry("custom", "setup-chat", "Custom", true, None));
+    // `llama3` is the current model, so it keeps its place although it needs setup too.
+    let mut o = with_catalog(d.clone()).with_chat_readiness(check());
+    let expected = [
+        "llama3",
+        "qwen-warm",
+        "qwen-chat",
+        "setup-chat",
+        "no-loader",
+        // Not available at all, for chat or anything else.
+        "nomic-embed",
+        "gpt-cached",
+    ];
+    assert_eq!(names(&o), expected);
+    let shown = draw(&mut o, &Rig::new(), 160, 30);
+    let row = |model: &str| {
+        shown
+            .lines()
+            .find(|l| l.contains(model))
+            .unwrap()
+            .to_owned()
+    };
+    assert!(row("setup-chat").contains("needs setup"), "{shown}");
+    assert!(row("no-loader").contains("unavailable"), "{shown}");
+    assert!(row("qwen-warm").contains("loaded"), "{shown}");
+    assert!(shown.contains("install the runtime"), "{shown}");
+    // A rescan checks the new list again.
+    d.models.retain(|model| model.label != "qwen-chat");
+    o.set_discovery(d.clone());
+    assert_eq!(names(&o)[..3], ["llama3", "qwen-warm", "setup-chat"]);
+    // Image and embedding choices are not judged by chat readiness.
+    o.target_role = Some("embedding".into());
+    assert!(d.models.iter().all(|model| o.setup_needed(model).is_none()));
 }

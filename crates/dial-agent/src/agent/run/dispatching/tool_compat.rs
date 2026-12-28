@@ -288,6 +288,96 @@ fn apply_aliases(effective_schema: &Value, args: &mut Value, aliases: &[(&str, &
     }
 }
 
+/// `verify` takes test names, but models also send it one `{name, command}` shell check, which is
+/// what `acceptance` declares. Move that check there, so it gets the approval of any other shell
+/// check. Anything ambiguous (two checks, other fields, an `acceptance` already set) is left for
+/// validation to refuse.
+fn lift_verify_command(schema: &Value, args: &mut Value) {
+    if schema["properties"]["acceptance"]["type"] != "object" {
+        return;
+    }
+    let Some(object) = args.as_object_mut() else {
+        return;
+    };
+    if has_non_null(object, "acceptance") {
+        return;
+    }
+    let (check, targets) = match object.get("verify") {
+        Some(Value::Array(entries)) => {
+            let (checks, targets): (Vec<_>, Vec<_>) =
+                entries.iter().cloned().partition(Value::is_object);
+            let Ok([check]) = <[Value; 1]>::try_from(checks) else {
+                return;
+            };
+            (check, targets)
+        }
+        Some(check @ Value::Object(_)) => (check.clone(), Vec::new()),
+        _ => return,
+    };
+    // `allow_syntax_errors` belongs to the edit; only its default is safe to discard.
+    let known = check.as_object().is_some_and(|fields| {
+        fields.iter().all(|(key, value)| match key.as_str() {
+            "command" => value.as_str().is_some_and(|text| !text.trim().is_empty()),
+            "name" => value.is_string(),
+            "allow_syntax_errors" => *value == false,
+            _ => false,
+        })
+    });
+    if !known || !check["command"].is_string() {
+        return;
+    }
+    let name = check["name"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("check");
+    object.insert(
+        "acceptance".into(),
+        serde_json::json!({"name": name, "command": check["command"]}),
+    );
+    if targets.is_empty() {
+        object.remove("verify");
+    } else {
+        object.insert("verify".into(), Value::Array(targets));
+    }
+}
+
+/// Patch text in `input` already names its files, so a separate path is redundant when it names the
+/// only file the patch touches. Any disagreement is left for validation to refuse, never guessed.
+fn drop_redundant_edit_path(args: &mut Value) {
+    let Some(object) = args.as_object() else {
+        return;
+    };
+    if !has_non_null(object, "input")
+        || ["edits", "old_string", "new_string"]
+            .iter()
+            .any(|key| has_non_null(object, key))
+    {
+        return;
+    }
+    let mut paths = ["path", "file_path", "filePath", "filepath", "filename"]
+        .into_iter()
+        .filter(|key| has_non_null(object, key));
+    let (Some(key), None) = (paths.next(), paths.next()) else {
+        return;
+    };
+    let Some(path) = object[key].as_str().map(str::to_owned) else {
+        return;
+    };
+    let mut without_path = args.clone();
+    without_path
+        .as_object_mut()
+        .expect("edit arguments object")
+        .remove(key);
+    // Judge the patch alone: a mistake in a sibling field must keep its own error.
+    let patch = serde_json::json!({"input": without_path["input"]});
+    let bare = |path: &str| path.strip_prefix("./").unwrap_or(path).to_owned();
+    if crate::tools::edit::editing::declared_targets(&patch).is_ok_and(|targets| {
+        !targets.is_empty() && targets.iter().all(|target| bare(target) == bare(&path))
+    }) {
+        *args = without_path;
+    }
+}
+
 fn normalize_in_place(name: &str, schema: &Value, args: &mut Value, public_route: bool) {
     // Recorded or habitual pre-rename parameter names map onto the current ones.
     crate::tools::surface::contracts::legacy_arguments(name, schema, args);
@@ -348,6 +438,12 @@ fn normalize_in_place(name: &str, schema: &Value, args: &mut Value, public_route
         normalize_container(effective_schema, args);
     }
     apply_aliases(effective_schema, args, aliases);
+    if name == "edit" {
+        drop_redundant_edit_path(args);
+    }
+    if matches!(name, "edit" | "write") {
+        lift_verify_command(effective_schema, args);
+    }
     // Language-keyed cells are unambiguous only without another code or language field.
     if name == "eval"
         && let Some(object) = args.as_object_mut()

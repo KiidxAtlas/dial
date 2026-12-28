@@ -436,6 +436,50 @@ fn worktree_add_list_remove_round_trip() {
 }
 
 #[test]
+fn new_worktrees_go_beside_the_checkout_even_for_a_submodule() {
+    let (source, _ws) = repo();
+    let holder = tempfile::tempdir().unwrap();
+    let outer = holder.path().canonicalize().unwrap().join("outer");
+    std::fs::create_dir(&outer).unwrap();
+    let source = source.path().to_string_lossy().into_owned();
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "--quiet",
+            "add",
+            source.as_str(),
+            "part",
+        ],
+    ] {
+        let status = Command::new("git")
+            .args(&args)
+            .current_dir(&outer)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    let part = outer.join("part");
+    let first = outer.join("part-pr-1");
+    assert_eq!(worktree_beside(&part, "pr-1").unwrap(), first);
+    assert_eq!(free_worktree_beside(&part, "pr-1").unwrap(), first);
+
+    worktree_add(&part, &first, "pr-1", "HEAD").unwrap();
+    assert_eq!(
+        free_worktree_beside(&part, "pr-1").unwrap(),
+        outer.join("part-pr-1-2")
+    );
+    // A deleted folder that Git still has registered cannot be reused.
+    std::fs::remove_dir_all(&first).unwrap();
+    assert_eq!(
+        free_worktree_beside(&part, "pr-1").unwrap(),
+        outer.join("part-pr-1-2")
+    );
+}
+
+#[test]
 fn worktree_remove_refuses_dirty_without_force() {
     let (_dir, ws) = repo();
     let holder = tempfile::tempdir().unwrap();

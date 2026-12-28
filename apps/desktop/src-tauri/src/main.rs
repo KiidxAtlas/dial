@@ -4,6 +4,7 @@
 use dial_desktop::app::{self, Source};
 use dial_desktop::cli::{self, USAGE};
 use dial_desktop::launcher::{self, Recents};
+use dial_desktop::links::{self, Links};
 use dial_desktop::{agent_browser, browser_mcp};
 
 fn main() {
@@ -58,6 +59,7 @@ fn main() {
         std::process::exit(2);
     }
 
+    let links = Links::new(cli.link.as_deref().map(links::parse));
     let source = match cli.preview {
         Some(kind) => Source::Preview(kind),
         None => {
@@ -81,7 +83,7 @@ fn main() {
         }
     };
 
-    if let Err(error) = app::run(source, workspace, recents) {
+    if let Err(error) = app::run(source, workspace, recents, links) {
         eprintln!("dial-desktop: {error}");
         std::process::exit(1);
     }

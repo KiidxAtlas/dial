@@ -146,7 +146,7 @@ def checked_success(case):
 STALL_TIMES = ("first_tool_call_ms", "first_file_change_ms", "post_first_pass_ms")
 STALL_COUNTS = ("text_only_unfinished", "silent_unfinished", "announced_not_taken", "duplicate_tool_calls")
 STALL_SHARES = ("reasoning_token_share", "reasoning_byte_share", "reasoning_time_share", "repeated_shingle_share", "reasoning_recoveries_per_turn")
-LOOP_KINDS = ("exact_cycle", "novelty_collapse", "paragraph_replay", "other")
+LOOP_KINDS = ("exact_cycle", "novelty_collapse", "paragraph_replay", "code_block", "statements", "header_run", "phrase", "other")
 
 
 def stall_summary(cases):

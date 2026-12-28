@@ -500,6 +500,9 @@ impl Client {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if let Some(path) = crate::setup::deps::private_node_path(program) {
+            command.env("PATH", path);
+        }
         let mut child = crate::platform::process::spawn_group(&mut command)
             .map_err(|e| anyhow!("starting {} ({}): {e}", name, program.display()))?;
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());

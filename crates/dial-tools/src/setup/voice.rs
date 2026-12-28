@@ -17,12 +17,14 @@ type Install = fn(&str, &deps::Env, &AtomicBool, &mut dyn FnMut(&str)) -> Result
 type Download = fn(&PiperVoice, &Path, &AtomicBool, &mut dyn FnMut(&str)) -> Result<()>;
 
 struct PiperSetup {
+    blocker: fn(&deps::Recipe, &deps::Env) -> Option<String>,
     locate: fn(&VoiceEnv) -> Option<PathBuf>,
     install: Install,
     download: Download,
 }
 
 const PIPER_SETUP: PiperSetup = PiperSetup {
+    blocker: deps::plan::setup_blocker,
     locate: tts::piper_program,
     install: run::install_with_requirements,
     download: download_piper_voice,
@@ -127,7 +129,7 @@ fn desktop_setup_with(
             Some(problem.to_owned())
         }
         _ if piper_program_found => None,
-        _ => deps::plan::setup_blocker(
+        _ => (piper_setup.blocker)(
             deps::recipe("piper").expect("registered Piper"),
             &deps::Env::for_layout(layout),
         ),
@@ -168,8 +170,10 @@ fn desktop_setup_with(
             // Preparing the model with the installed runtime doesn't require uv.
             return true;
         }
-        ready(&config, path, backend).is_ok() || deps::plan::setup_blocker(recipe, &env).is_none()
+        ready(&config, path, backend).is_ok() || (piper_setup.blocker)(recipe, &env).is_none()
     };
+    // Recheck on apply: a repaired or newly selected backend must not be replaced.
+    let blocked_kokoro = !mic && current == "kokoro" && !working && !available("kokoro");
     if let Some(choice) = choice {
         let voice = (!mic)
             .then(|| PIPER_VOICES.iter().find(|voice| voice.id == choice))
@@ -177,7 +181,10 @@ fn desktop_setup_with(
         let piper_choice = !mic && (voice.is_some() || choice == "piper");
         let backend_choice = if piper_choice { "piper" } else { choice };
         ensure!(
-            choice == "enable" || current == "auto" || current == backend_choice,
+            choice == "enable"
+                || current == "auto"
+                || current == backend_choice
+                || (blocked_kokoro && piper_choice),
             "Voice selection changed; check setup again"
         );
         let cancel = AtomicBool::new(false);
@@ -245,6 +252,13 @@ fn desktop_setup_with(
             json!({"ready": working, "options": piper_options(), "problem": piper_problem,
             "setupBlocker": blocker.filter(|blocker| Some(blocker.as_str()) != piper_problem)}),
         );
+    }
+    if blocked_kokoro {
+        return Ok(json!({"ready": false, "options": piper_options(),
+            "problem": "Kokoro is unavailable on this computer.", "setupBlocker": piper_blocker()}));
+    }
+    if !mic && current == "auto" && working && !available("kokoro") {
+        return Ok(json!({"ready": true, "options": piper_options()}));
     }
     let mut options = Vec::new();
     if enable_only {

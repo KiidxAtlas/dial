@@ -145,13 +145,34 @@ fn vcs_orientation_reports_single_and_multi_repo_layouts() {
         .unwrap();
     assert!(init.success());
     let (roster, dirty) = vcs_orientation(dir.path()).unwrap();
-    assert!(roster.contains("child-repo") && roster.contains("main"));
+    assert_eq!(
+        roster,
+        "Workspace VCS: child-repo: No commits yet on main, no changes"
+    );
     assert!(dirty.is_none());
     std::fs::write(sub.join("hello.txt"), "hi\n").unwrap();
-    let (_, dirty) = vcs_orientation(dir.path()).unwrap();
+    let (roster, dirty) = vcs_orientation(dir.path()).unwrap();
+    assert!(roster.ends_with("on main, 1 untracked"), "{roster}");
     let dirty = dirty.unwrap();
     assert!(dirty.contains("child-repo"));
     assert!(!dirty.contains("main"));
+}
+
+#[test]
+fn repositories_are_described_in_words() {
+    for (entry, expected) in [
+        (
+            json!({"repo": ".", "vcs": "git", "branch": "main", "tracked_dirty": 2, "untracked": 1}),
+            "main, 2 changed, 1 untracked",
+        ),
+        (
+            json!({"repo": "ui", "vcs": "jj", "changed_files": 0, "working_copy": "kxyz"}),
+            "ui: kxyz, no changes",
+        ),
+        (json!({"repo": "ui", "vcs": "jj"}), "ui: status unavailable"),
+    ] {
+        assert_eq!(describe_repo(&entry), expected);
+    }
 }
 
 #[test]
@@ -178,4 +199,39 @@ fn only_relevant_background_handles_go_to_the_model() {
     let note = relevant_jobs_notice(&running, true, "Check the armed watch").unwrap();
     assert!(note.contains("\"watches_armed\":true"));
     assert!(!note.contains("preview"));
+}
+
+#[test]
+fn only_the_sessions_first_request_waits_for_version_control_state() {
+    crate::agent::run::tool_exposure::default_offer_tests::with_agent(
+        "",
+        |agent: &mut crate::agent::Agent<'_>| {
+            let slow = |agent: &mut crate::agent::Agent<'_>| {
+                let (release, gate) = std::sync::mpsc::channel::<()>();
+                agent.vcs_probe = Some(std::thread::spawn(move || {
+                    let _ = gate.recv();
+                    Some(("roster".into(), None))
+                }));
+                release
+            };
+            agent.last_vcs_notice = None;
+            let release = slow(agent);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                drop(release);
+            });
+            assert!(agent.turn_vcs_state(0).is_some(), "the first request waits");
+
+            agent.last_vcs_notice = Some("known".into());
+            let release = slow(agent);
+            assert!(agent.turn_vcs_state(0).is_none(), "a later turn does not");
+            assert!(agent.vcs_probe.is_some(), "the probe is kept");
+            drop(release);
+            while !agent.vcs_probe.as_ref().unwrap().is_finished() {
+                std::thread::yield_now();
+            }
+            assert!(agent.turn_vcs_state(1).is_some(), "the next request has it");
+            assert!(agent.turn_vcs_state(2).is_none(), "delivered once");
+        },
+    );
 }

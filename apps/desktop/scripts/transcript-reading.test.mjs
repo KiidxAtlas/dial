@@ -80,6 +80,52 @@ test(`${browserName}: a unique transcript jump is consumed, saves reading positi
   await page.locator('[data-entry="0"]').waitFor();
 });
 
+test(`${browserName}: reading depth reveals original paragraphs and resets on replacement`, async t => {
+  const page = await preview(t);
+  const paragraphs = ['Opening.', 'Context. '.repeat(45), 'Evidence. '.repeat(35), 'Warning: check first.', 'Closing.'];
+  const replace = text => page.evaluate(text => window.__preview.patch({ turnRunning: false, entries: [
+    { kind: 'user', text: 'Explain' }, { kind: 'assistant', text, reasoning: '', streaming: false },
+  ] }), text);
+  await replace(paragraphs.join('\n\n'));
+  const depth = page.getByRole('group', { name: 'Reading depth' });
+  const visible = () => page.locator('.k-assistant .prose p:visible').allInnerTexts();
+  await depth.waitFor();
+  assert.deepEqual(await visible(), paragraphs.map(p => p.trim()));
+  await depth.getByText('Essential').press('Enter');
+  assert.deepEqual(await visible(), ['Opening.', 'Warning: check first.', 'Closing.']);
+  await page.getByText('Show 2 paragraphs').press('Enter');
+  assert.deepEqual(await visible(), paragraphs.map(p => p.trim()));
+  await depth.getByText('Conversational').press('Enter');
+  assert.equal((await visible()).length, 4);
+  await replace('Updated ' + paragraphs.join('\n\n'));
+  await page.getByText('Updated Opening.').waitFor();
+  assert.equal((await visible()).length, 5);
+  await replace('Brief answer.');
+  await page.getByText('Brief answer.').waitFor();
+  assert.equal(await depth.count(), 0);
+});
+
+test(`${browserName}: related topics jump beyond the outline page and keep keyboard focus`, async t => {
+  const page = await preview(t);
+  const find = await page.evaluate(() => {
+    window.__preview.patch({ entriesFrom: 0, entriesTail: [
+      '## Parser diagnostics\nReproduce errors', ...Array(80).fill('Next'), 'Fix parser recovery',
+    ].map(text => ({ kind: 'user', text, images: 0 })) });
+    return window.__preview.snap.platform === 'macos' ? 'Meta+f' : 'Control+f';
+  });
+  await page.locator('[data-entry="81"]').waitFor();
+  await page.keyboard.press(find);
+  const outline = page.getByLabel('Jump to a request');
+  await outline.selectOption('81');
+  const related = page.getByRole('navigation', { name: 'Related requests' });
+  await related.getByRole('button', { name: /Parser diagnostics/ }).press('Enter');
+  await page.locator('[data-entry="0"]').waitFor();
+  assert.equal(await outline.inputValue(), '0');
+  assert.ok(await outline.evaluate(el => el === document.activeElement));
+  await page.getByLabel('Find in chat', { exact: true }).fill('parser');
+  assert.equal(await related.count(), 0);
+});
+
 test(`${browserName}: older summaries reveal the recorded results panel outside the history window`, async t => {
   const page = await preview(t);
   await page.evaluate(() => {
@@ -162,7 +208,17 @@ test(`${browserName}: completing a code fence preserves horizontal position, foc
   await update(code, true);
   await pre.getByText(/log\(message\)/).waitFor();
   assert.ok(await pre.evaluate(el => el.scrollLeft === 170 && el === document.activeElement));
+  const bounds = await pre.boundingBox();
+  await page.mouse.move(bounds.x + 25, bounds.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 120, bounds.y + 20, { steps: 8 });
+  await page.mouse.up();
+  const selected = await page.evaluate(() => getSelection().toString());
+  assert.ok(selected.length > 0);
   await update(code, false);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(() => getSelection().toString()), selected);
+  await page.evaluate(() => getSelection().removeAllRanges());
   await page.locator('.prose pre.shiki').waitFor();
   assert.equal(await pre.evaluate(el => el.scrollLeft), 170);
   assert.ok(await pre.evaluate(el => el === document.activeElement));
@@ -249,7 +305,7 @@ test(`${browserName}: finding coordination rows reveals full senders and disting
     return p.snap.platform === 'macos' ? 'Meta+f' : 'Control+f';
   }, sources);
   await page.keyboard.press(find);
-  const search = page.getByRole('textbox', { name: 'Find in conversation' });
+  const search = page.getByRole('textbox', { name: 'Find in chat' });
   const count = text => page.locator('.match-count').filter({ hasText: text }).waitFor();
   await search.fill('absent');
   await count('No matches');

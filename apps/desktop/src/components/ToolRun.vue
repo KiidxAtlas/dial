@@ -1,5 +1,11 @@
+<script lang="ts">
+/** When each running step was first seen, kept across remounts so its time does not restart. */
+const stepSeen = new Map<string, number>();
+</script>
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { showToast } from "../bridge";
+import { engineCall } from "../engineTools";
 import { liveHeadline, progressCounts, progressCountsLabel, progressFraction, routineGroups, runActivity, runFiles, runHeadline, runImages, runOutcomes, runSummary, structuredSummary, toolTarget, turnSummary, type RunItem, type ToolRun } from "../toolFolds";
 import FileChips from "./FileChips.vue";
 import { reviewGroups, type Review } from '../turnReview';
@@ -9,6 +15,7 @@ import { runItemKey, toggle, ui } from "../ui";
 import ReceivedRow from "./ReceivedRow.vue";
 import WorkNotice from './WorkNotice.vue';
 import { linkedPath } from '../linkedPath';
+import { formatElapsed } from '../turnProgress';
 import Icon from "./Icon.vue";
 import Reveal from './Reveal.vue';
 import ToolRow from "./ToolRow.vue";
@@ -41,6 +48,52 @@ const raw = computed(() => runActivity(props.run));
 /** The engine went away mid-call: the call will never report back, so stop the spinner. */
 const interrupted = computed(() => !!props.stalled && raw.value.running);
 const activity = computed(() => (interrupted.value ? { ...raw.value, running: false } : raw.value));
+/** Offered once a command has run for a while, so quick commands do not flash a control. */
+const BACKGROUND_OFFER_MS = 5000;
+const runningCommand = computed(() => {
+  const { running, current } = activity.value;
+  return running && current.activity === 'run' ? current.key : null;
+});
+const offerBackground = ref(false);
+const movingToBackground = ref(false);
+let offerTimer: ReturnType<typeof setTimeout> | undefined;
+watch(runningCommand, (key) => {
+  clearTimeout(offerTimer);
+  offerBackground.value = false;
+  movingToBackground.value = false;
+  if (key) offerTimer = setTimeout(() => { offerBackground.value = true; }, BACKGROUND_OFFER_MS);
+}, { immediate: true });
+onBeforeUnmount(() => clearTimeout(offerTimer));
+/** The engine confirms the request, not the move: the row settles when the call returns. */
+async function moveToBackground() {
+  const key = runningCommand.value;
+  if (!key || movingToBackground.value) return;
+  movingToBackground.value = true;
+  try {
+    await engineCall("background_command", props.session ? { session_id: props.session } : {}, props.root);
+  } catch (error) {
+    if (runningCommand.value !== key) return;
+    movingToBackground.value = false;
+    showToast(String(error));
+  }
+}
+/** Shown once a step is long enough to wonder about. Counted from when this window first saw the
+ *  step running, since the engine does not report a start time for each call. */
+const LONG_STEP_SECS = 10;
+const stepSecs = ref(0);
+watch(() => (activity.value.running ? `${props.session ?? ''}\0${activity.value.current.key}` : null), (key, _, onCleanup) => {
+  stepSecs.value = 0;
+  if (!key) return;
+  if (!stepSeen.has(key)) {
+    if (stepSeen.size >= 64) stepSeen.delete(stepSeen.keys().next().value!);
+    stepSeen.set(key, Date.now());
+  }
+  const started = stepSeen.get(key)!;
+  const tick = () => { stepSecs.value = (Date.now() - started) / 1000; };
+  tick();
+  const timer = setInterval(tick, 1000);
+  onCleanup(() => clearInterval(timer));
+}, { immediate: true });
 const drafts = computed(() => activity.value.running
   ? props.run.tools.filter(tool => tool.state === 'running' && tool.editPreview)
   : []);
@@ -84,6 +137,11 @@ const headline = computed(() => {
   if (interrupted.value) return `Interrupted · ${runHeadline(props.run)}`;
   if (!activity.value.running) return runHeadline(props.run);
   return liveHeadline(props.run, activity.value.current);
+});
+/** The live line stays on one row: a long target gives way, the count of its peers does not. */
+const live = computed(() => {
+  const [, what, others] = /^(.*?)( · \d+ more running)?$/s.exec(headline.value) ?? [];
+  return { what: what ?? headline.value, others: others ?? '' };
 });
 const progress = computed(() => {
   const line = activity.value.running && activity.value.current.progress;
@@ -179,7 +237,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
         <span v-else class="dot" />
       </span>
       <span class="details">
-        <span class="summary" aria-live="polite" :title="summary">{{ headline }}</span>
+        <span class="summary" aria-live="polite" :title="activity.running ? headline : summary"><template v-if="activity.running"><span class="what">{{ live.what }}</span><span class="others">{{ live.others }}</span></template><template v-else>{{ headline }}</template></span>
         <span v-if="activity.running && counts" class="meter results" aria-hidden="true">
           <span class="passed" :style="{ width: pct(counts.passed, counts.total) }" />
           <span v-if="counts.skipped" :style="{ width: pct(counts.skipped, counts.total) }" />
@@ -188,12 +246,17 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
         <span v-else-if="activity.running && fraction !== null" class="meter" aria-hidden="true"><span :style="{ width: `${Math.round(fraction * 100)}%` }" /></span>
         <span v-if="activity.running && counts" class="current truncate" :class="{ failing: counts.failed > 0 }" :title="activity.current.progress ?? undefined">{{ progressCountsLabel(counts) }}</span>
         <span v-else-if="progress" class="current truncate" :title="progress">{{ progress }}</span>
+        <span v-if="activity.running && stepSecs >= LONG_STEP_SECS" class="step-time" title="Time on this step">{{ formatElapsed(stepSecs) }}</span>
         <span v-if="activity.unknown || outcomes.length" class="outcomes">
           <span v-for="outcome in outcomes" :key="outcome.kind" class="badge" :class="outcome.tone">{{ outcome.label }}</span>
           <span v-if="activity.unknown" class="badge">{{ activity.unknown }} unknown</span>
         </span>
       </span>
       <Icon class="chevron" name="chevronRight" :size="12" />
+    </button>
+    <button v-if="offerBackground" class="btn btn-secondary to-background" :disabled="movingToBackground"
+      title="Keep this command running as a background job and let Dial continue" @click="moveToBackground">
+      {{ movingToBackground ? 'Moving to background…' : 'Run in background' }}
     </button>
     <CommandFailure v-if="!open && outcomes.some(outcome => outcome.tone === 'failed')" :tools="run.tools" :recovered="run.recovered" />
 
@@ -242,7 +305,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
                   :class="{ 'current-match': match === item.index, batched: inBatch(group.start + i), 'batch-link': i + 1 < group.items.length && batched.has(group.start + i) }"
                   :data-entry="item.index"
                 >
-                  <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :turn="turn" @inspect="inspect" @toggle="toggle(rowKey(item))" :open-key="rowKey(item)" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :occurrence="hit(item)" />
+                  <ToolRow v-if="item.entry.kind === 'tool'" :tool="item.entry" :turn="turn" @inspect="inspect" @toggle="toggle(rowKey(item))" :open-key="rowKey(item)" :stalled="interrupted" :rerun="run.reruns.has(item.entry.key)" :recovered="run.recovered.has(item.entry.key)" :occurrence="hit(item)" />
                   <ReceivedRow
                     v-else-if="item.entry.kind === 'received'"
                     :entry="item.entry"
@@ -267,12 +330,16 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 </template>
 
 <style scoped>
+.to-background {
+  margin: var(--space-xs) 0 var(--space-xs) calc(14px + var(--space-sm));
+  font-size: var(--text-xs);
+}
 .run {
   --tone: var(--text-muted);
 }
 .run.mixed { --tone: var(--danger); }
 .run.unknown { --tone: var(--text-faint); }
-.run.running { --tone: var(--accent); }
+.run.running { --tone: var(--success); }
 .line {
   position: relative;
   display: grid;
@@ -281,6 +348,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   gap: var(--space-sm);
   max-width: 100%;
   margin-left: -8px;
+  min-height: 28px;
   padding: var(--space-xs) var(--space-sm-md) var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
@@ -326,6 +394,10 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   color: var(--text);
   font-weight: 500;
 }
+.run.running .summary { display: flex; max-width: 100%; white-space: pre; }
+.what { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.others { flex: none; color: var(--text-muted); font-weight: 450; }
+.run.running .details:not(:has(.outcomes)) { flex-wrap: nowrap; }
 /* Work that went through is the quiet line between answers; work still running, failed or
    interrupted keeps the weight. */
 .run.succeeded .summary {
@@ -357,7 +429,9 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 }
 /* A changing progress string must not move the disclosure or reflow the command. */
 .command { width: 100%; }
-.command .summary, .command .outcomes { flex-basis: 100%; }
+.command .summary { flex: 0 1 auto; max-width: 70%; }
+.command .outcomes { flex-basis: 100%; }
+.step-time { flex: none; font-size: var(--text-xs); color: var(--text-faint); font-variant-numeric: tabular-nums; }
 .command .current { flex: 1 1 0; color: var(--text-muted); }
 .current.failing { color: var(--danger); }
 /* Show a bar only when the call reports measurable progress. */
@@ -379,11 +453,10 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 .meter.results span { flex: none; }
 .meter .passed { background: var(--success); }
 .meter .failed { background: var(--danger); }
-.meter:not(.results) span { background: var(--accent); }
 .chevron {
   margin-top: max(0px, (1lh - 12px) / 2);
   color: var(--text-faint);
-  opacity: 0.45;
+  opacity: 0.8;
   transition: opacity var(--dur-base) var(--ease), transform var(--dur-slow) var(--ease);
 }
 .line:hover .chevron, .line:focus-visible .chevron, .run.open > .line .chevron { opacity: 1; }
@@ -421,10 +494,9 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--accent);
-  animation: draft-pulse 1.4s var(--ease-in-out, ease-in-out) infinite;
+  background: var(--success);
+  animation: pulse 1.4s var(--ease-in-out, ease-in-out) infinite;
 }
-@keyframes draft-pulse { 50% { opacity: 0.35; } }
 .draft-path { display: flex; min-width: 0; gap: 0; }
 .draft-path .name { flex: none; color: var(--text); font-weight: 500; }
 .draft-path .dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); margin-left: var(--space-xs-sm); }
@@ -432,7 +504,7 @@ const inBatch = (i: number) => batched.value.has(i) || batched.value.has(i - 1);
 .drafts pre {
   margin: 0;
   padding: 2px 0 var(--space-sm);
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

@@ -170,7 +170,7 @@ fn failed_reopen_after_stream_copy_removes_destination_and_keeps_source() {
     // A second hard link makes the copied stream journal invalid, so the reopen fails only
     // after `stream_journal::copy` has already written it.
     let extra_link = e._home.path().join("extra-link.streams");
-    let reopen = |moved: &Path, writer: File| {
+    let reopen = |moved: &Path, writer: Arc<JournalLock>| {
         fs::hard_link(crate::runtime::stream_journal::path(moved), &extra_link).unwrap();
         Session::adopt_claimed(moved, writer)
     };
@@ -491,7 +491,7 @@ fn failed_reopen_after_side_copy_removes_only_the_side_copy_it_created() {
     let target_project = tempfile::tempdir().unwrap();
     let target = Layout::with_user_dir(target_project.path(), e._home.path().join("dial")).unwrap();
     let dst = target.sessions_dir().join(src.file_name().unwrap());
-    let refuse = |_: &Path, _: File| -> Result<Session> { bail!("reopen refused") };
+    let refuse = |_: &Path, _: Arc<JournalLock>| -> Result<Session> { bail!("reopen refused") };
     assert!(session.relocate_with(&target, refuse).is_err());
     assert!(!dst.exists());
     assert!(
@@ -868,6 +868,28 @@ fn rename_persists_without_changing_messages_and_export_escapes_tools() {
             reopened.export(&e.layout, &path, html).is_err(),
             "exports must not overwrite existing files"
         );
+    }
+}
+
+#[test]
+fn a_greeting_does_not_name_a_session() {
+    for (messages, title) in [
+        (&["hello", "fix the login bug"][..], "fix the login bug"),
+        (&["Hey there!", "👋", "add tests"], "add tests"),
+        // Nothing better to use, and near misses that already say something.
+        (&["hello"], "hello"),
+        (
+            &["hello world program in C", "next"],
+            "hello world program in C",
+        ),
+        (&["test the parser", "next"], "test the parser"),
+    ] {
+        let e = env();
+        let mut s = new_session(&e);
+        for message in messages {
+            s.append(user(message)).unwrap();
+        }
+        assert_eq!(s.title(), title);
     }
 }
 

@@ -641,3 +641,65 @@ fn configured_key_then_ambient_bedrock_token_then_sigv4() {
         assert_eq!(bearer_token(configured, ambient), expected);
     }
 }
+
+#[test]
+fn a_reply_cut_off_inside_a_block_is_a_finished_truncation() {
+    let tool = json!({"contentBlockIndex":0,"start":{"toolUse":{"toolUseId":"c","name":"read"}}});
+    let input = json!({"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\"path\":"}}});
+    let text = json!({"contentBlockIndex":0,"delta":{"text":"part"}});
+    let thinking = json!({"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"plan"}}});
+    for (reason, finish) in [
+        ("max_tokens", "length"),
+        ("model_context_window_exceeded", "length"),
+        ("guardrail_intervened", "content_filter"),
+        ("content_filtered", "content_filter"),
+        ("end_turn", ""),
+        ("tool_use", ""),
+    ] {
+        for (label, events, calls) in [
+            ("no input yet", vec![("contentBlockStart", &tool)], 1),
+            (
+                "partial input",
+                vec![("contentBlockStart", &tool), ("contentBlockDelta", &input)],
+                1,
+            ),
+            ("text", vec![("contentBlockDelta", &text)], 0),
+            ("thinking", vec![("contentBlockDelta", &thinking)], 0),
+        ] {
+            let mut state = Accumulator::default();
+            let mut sink = None;
+            state
+                .feed(
+                    "messageStart",
+                    json!({"role":"assistant"}),
+                    &mut sink,
+                    &mut |_| true,
+                )
+                .unwrap();
+            for (event, value) in events {
+                state
+                    .feed(event, value.clone(), &mut sink, &mut |_| true)
+                    .unwrap();
+            }
+            let stop = state.feed(
+                "messageStop",
+                json!({"stopReason":reason}),
+                &mut sink,
+                &mut |_| true,
+            );
+            if finish.is_empty() {
+                assert!(stop.is_err(), "{reason}, {label}");
+                continue;
+            }
+            stop.unwrap_or_else(|error| panic!("{reason}, {label}: {error:#}"));
+            let reply = state.finish("s").unwrap();
+            assert_eq!(reply.finish_reason, finish, "{reason}, {label}");
+            let expected = if finish == "length" { calls } else { 0 };
+            assert_eq!(reply.tool_calls.len(), expected, "{reason}, {label}");
+            assert!(
+                reply.tool_calls.iter().all(|call| call.malformed_arguments),
+                "{reason}, {label}: an unfinished call must never look executable"
+            );
+        }
+    }
+}

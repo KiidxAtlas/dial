@@ -192,7 +192,12 @@ Start a new session after changing it.
 For work that should not share mutable files, use the existing opt-in separation mechanisms rather
 than relying on claims: task isolation for delegated workers, or `/wt` for an interactive session.
 Bare `/wt` lists worktrees; `/wt switch <path|branch>` moves the session to an existing worktree.
-`/wt create [branch]` creates a new branch/worktree, carries uncommitted changes and moves the session.
+`/wt create [branch]` creates a new branch and a folder beside the repository (`<repository>-<branch>`),
+carries uncommitted changes and moves the session. Earlier versions used `~/.dial/wt`, where Dial
+cannot open a project; `git worktree move` brings such a folder out. `/wt remove <path|branch>` deletes
+the folder and keeps its branch; without `--force` it refuses while another registered session runs there.
+In Desktop, **Changes → Worktrees** lists, creates, opens and removes worktrees, and the chat stays where
+it is.
 Inspect `worktree.clean_source` before creating a worktree while another session uses the source
 checkout: when enabled, creation cleans the source afterward.
 Coordination does not implement a second worktree pipeline or silently move sessions.

@@ -50,14 +50,14 @@
     "success": "poimandresStrongTurquoise",
     "error": "poimandresHotRed",
     "warning": "poimandresBrightYellow",
-    "muted": "poimandresDarkerGray",
+    "muted": "#969bb4",
     "dim": "poimandresBluishGray",
     "text": "poimandresGray",
     "thinkingText": {
       "fg": "poimandresDarkerGray",
       "italic": true
     },
-    "selectedBg": "poimandresSelection",
+    "selectedBg": "#2e334a",
     "userBg": "poimandresFocus",
     "userText": "poimandresWhite",
     "toolPendingBg": "poimandresFocus",
@@ -119,6 +119,6 @@
     "statusApproval": "poimandresBrightYellow",
     "statusSandbox": "poimandresStrongTurquoise",
     "statusLearning": "poimandresPink",
-    "statusTime": "poimandresBluishGray"
+    "statusTime": "#657788"
   }
 }

@@ -1,9 +1,10 @@
 //! URL-scoped key edits through the saved credential owner. Saving never contacts a provider
 //! unless the user separately opts in to verifying a key for a provider Dial can check.
 
-use super::{choose_index, clean, confirm, login, require_interactive};
+use super::{choose_index, clean, login, require_interactive};
 use crate::args::KeyCommand;
 use anyhow::{Result, ensure};
+use dial::cli::out;
 use dial::config::{paths::Layout, settings_store};
 use dial::llm::{
     auth::SecretToken,
@@ -32,13 +33,20 @@ fn endpoints(layout: &Layout) -> Result<Vec<KeyEndpoint>> {
     Ok(rows)
 }
 
-pub(super) fn run(layout: &Layout, action: &KeyCommand) -> Result<()> {
+/// `endpoint` narrows the list to one URL. It comes from Dial's own errors, never from an argument:
+/// a key pasted there would reach the shell history.
+pub(super) fn run(layout: &Layout, action: &KeyCommand, endpoint: Option<&str>) -> Result<()> {
     require_interactive()?;
     let saved = catalog::stored_credential_urls(&layout.user_dir);
     let mut endpoints = endpoints(layout)?;
     let remove = matches!(action, KeyCommand::Remove);
     if remove {
         endpoints.retain(|row| saved.contains(&row.base_url));
+    }
+    if let Some(wanted) = endpoint
+        && endpoints.iter().any(|row| same_url(&row.base_url, wanted))
+    {
+        endpoints.retain(|row| same_url(&row.base_url, wanted));
     }
     if endpoints.is_empty() {
         println!("No matching API-key endpoints.");
@@ -48,7 +56,8 @@ pub(super) fn run(layout: &Layout, action: &KeyCommand) -> Result<()> {
     let target = {
         let mut input = io::stdin().lock();
         let mut output = io::stdout().lock();
-        for (i, row) in endpoints.iter().enumerate() {
+        let only = endpoints.len() == 1 && !remove;
+        for (i, row) in endpoints.iter().enumerate().filter(|_| !only) {
             let status = if saved.contains(&row.base_url) {
                 "saved"
             } else {
@@ -62,13 +71,17 @@ pub(super) fn run(layout: &Layout, action: &KeyCommand) -> Result<()> {
                 clean(&row.id)
             )?;
         }
-        let Some(index) = choose_index(
-            "API-key endpoint number",
-            endpoints.len(),
-            &mut input,
-            &mut output,
-        )?
-        else {
+        let choice = if only {
+            Some(0)
+        } else {
+            choose_index(
+                "API-key endpoint number",
+                endpoints.len(),
+                &mut input,
+                &mut output,
+            )?
+        };
+        let Some(index) = choice else {
             writeln!(output, "No API key changed.")?;
             return Ok(());
         };
@@ -80,7 +93,7 @@ pub(super) fn run(layout: &Layout, action: &KeyCommand) -> Result<()> {
             clean(&target.base_url),
             clean(&layout.user_dir.display().to_string())
         );
-        if !confirm(&prompt, &mut input, &mut output)? {
+        if !out::confirm_on(&prompt, &mut input, &mut output)? {
             writeln!(output, "No API key changed.")?;
             return Ok(());
         }
@@ -106,11 +119,11 @@ pub(super) fn run(layout: &Layout, action: &KeyCommand) -> Result<()> {
     let verify = match token.as_mut() {
         Some(_) if verifiable(target) => {
             let prompt = format!(
-                "Verify this key with {} at {} before saving? One authenticated request is sent; if it fails, nothing is saved. Anything else saves without verification.",
+                "Verify this key with {} at {} before saving? One authenticated request is sent; if it fails, nothing is saved. Answering no saves it without verification.",
                 clean(&target.id),
                 clean(&target.base_url)
             );
-            confirm(&prompt, &mut io::stdin().lock(), &mut io::stdout().lock())?
+            out::confirm_on(&prompt, &mut io::stdin().lock(), &mut io::stdout().lock())?
         }
         _ => false,
     };
@@ -132,6 +145,10 @@ pub(super) fn run(layout: &Layout, action: &KeyCommand) -> Result<()> {
         }
     );
     Ok(())
+}
+
+fn same_url(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
 /// Providers whose key the saved-credential owner can check with one authenticated request.

@@ -70,7 +70,7 @@ Existing verified trajectories remain available to the explicit learning pipelin
 
 ### Training from Dial Desktop
 
-Open a project and choose **Settings → Models → LoRA training**. Choose the local checkpoint to adapt; this does not switch the chat model. The page shows the detected format (`MLX / Safetensors`, `GGUF`, or `EXL3`), active backend (`mlx` on Apple Silicon or `peft` via PyTorch/CUDA/CPU elsewhere), inline hyperparameter controls (fine-tune type LoRA/DoRA, target modules, rank, iterations, gradient accumulation, learning rate, cosine/constant schedule, optimizer, gradient checkpointing, training window, and gate mode), live training progress, and export/deploy workflows. Review the data requirements, optionally approve the current session, then start training. Approval and starting a job are separate confirmations. The worker keeps running when Settings closes. Reopen the page and select the same base to inspect the outcome or request a stop. Stopping also pauses scheduling for that base until resumed.
+Open a project and choose **Settings → Models → LoRA training**. Choose the local checkpoint to adapt; this does not switch the chat model. The page shows the detected format (`MLX / Safetensors`, `GGUF`, or `EXL3`), active backend (`mlx` on Apple Silicon or `peft` via PyTorch/CUDA/CPU elsewhere), inline hyperparameter controls (fine-tune type LoRA/DoRA, target modules, rank, iterations, gradient accumulation, learning rate, cosine/constant schedule, optimizer, gradient checkpointing, training window, and gate mode), live training progress, and export/deploy workflows. Review the data requirements, optionally approve the current session, then start training. Approval and starting a job are separate confirmations. The worker keeps running when Settings closes. Reopen the page and select the same base to inspect the outcome or request a stop. Stopping also pauses scheduling for that base until resumed. The page also shows the latest evaluation scores and offers **Roll back** when the live version has a previous one. Rolling back asks first and is refused while a job runs or if the live version changed since you reviewed it.
 
 - **MLX / Safetensors**: Trains directly via MLX on Apple Silicon or PyTorch/PEFT (`training.backend = "auto" | "peft"`) on Linux/Windows/CUDA. Admitted MLX adapters serve natively; exported PEFT adapters also serve with ExLlamaV3/TabbyAPI or vLLM.
 - **GGUF**: GGUF weights cannot be trained in place. Choose **Prepare training weights** (available in Desktop and via `dial improve prepare-gguf`) to dequantize a `.gguf` file into a new FP16 safetensors checkpoint without modifying the original. Train on that checkpoint, then export either a **GGUF LoRA** (`llama-server --lora`, built-in GGUF v3 writer) or a **Fused GGUF** (fuse + `convert_hf_to_gguf.py` + optional `llama-quantize`).
@@ -558,6 +558,10 @@ prints them, and `/weights map|stats|activations|trace …` runs the same comman
 sensitivity plus a grid of attention heads, and refreshes while a job runs. `/improve` has a Weights
 tab with the same per-layer bars. The agent can run the operations through the `model_weights` tool
 once it is listed in `integrations`; each call that reads the model needs approval.
+
+In Dial Desktop, `/weights` opens in the Terminal panel and uses the project's model, which can differ
+from the chat's. `/weights promote` and `/weights revert` are refused there because they switch the
+model of the terminal session that runs them; use a Dial terminal session for those.
 
 The browser dashboard's **Adjust weights** tab has a linked slider and number box for each
 listed tensor (run `map` or `stats` first), plus a tensor-name filter. These set whole-tensor

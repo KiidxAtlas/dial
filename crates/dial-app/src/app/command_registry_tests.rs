@@ -4,6 +4,7 @@ use crate::app::command_registry::{
     command_panel, command_spec, during_turn, during_turn_note, resolve_invocation, turn_help,
 };
 use crate::app::core::App;
+use crate::app::overlay::UsageTab;
 use crate::app::overlay::auth::{AuthJob, PreparedModel};
 use crate::app::overlay::env::settings_tables;
 use crate::app::shell::Shell;
@@ -419,6 +420,7 @@ fn one_table_preserves_the_legacy_command_contract() {
         "modelpreset",
         "autoresearch",
         "approval",
+        "loop",
     ];
     // The worker vocabulary rewords these descriptions; asserted exactly below.
     const WORKER_WORDING_CHANGES: &[&str] = &["message", "cancel", "cleanse"];
@@ -426,10 +428,72 @@ fn one_table_preserves_the_legacy_command_contract() {
     const CLARITY_REWORDINGS: &[(&str, &str)] = &[
         (
             "seance",
-            "ask a read-only consultant about a recorded session or worker",
+            "ask read-only questions about a past session or worker",
         ),
-        ("laya", "migrate retired Laya decisions to local Omni"),
-        ("shake", "elide archived tool results from context"),
+        (
+            "laya",
+            "retired: explains moving Laya decisions to local Omni",
+        ),
+        (
+            "btw",
+            "ask a side question, or browse earlier ones, without adding to the main chat",
+        ),
+        // Ways to free context name what each one keeps.
+        (
+            "compact",
+            "free context: summarize the conversation and carry on here",
+        ),
+        (
+            "handoff",
+            "free context: write a handoff document, then continue from it in this session",
+        ),
+        (
+            "shake",
+            "free context: remove archived tool results, without summarizing the conversation",
+        ),
+        (
+            "fresh",
+            "reset provider stream state; the conversation and its context stay the same",
+        ),
+        // Copying, saving and rewinding a session.
+        (
+            "fork",
+            "copy this conversation into a new session; this one is kept",
+        ),
+        (
+            "branch",
+            "go back to an earlier message in this session, after confirming; the old path stays as a branch",
+        ),
+        (
+            "export",
+            "save the conversation to read or share, as Markdown or HTML",
+        ),
+        (
+            "pack",
+            "save the whole session as one portable archive: history, workers and artifacts",
+        ),
+        // Entry points and the commands behind them.
+        (
+            "workers",
+            "open the worker panel: results, message and stop",
+        ),
+        (
+            "agents",
+            "worker panel: follow, message or stop; or list definitions",
+        ),
+        (
+            "learn",
+            "start here for learning: status, jobs, training and versions",
+        ),
+        (
+            "improve",
+            "self-improvement status and job controls; part of /learn",
+        ),
+        // Gained `send`, `up` and `down`.
+        (
+            "queue",
+            "review queued follow-ups; edit, reorder, remove or send one",
+        ),
         (
             "goal",
             "set or manage an ongoing objective for this session",
@@ -437,6 +501,29 @@ fn one_table_preserves_the_legacy_command_contract() {
         (
             "switch",
             "switch the model for this session only (default unchanged)",
+        ),
+        // Commands that sound alike say how they differ.
+        ("cost", "usage panel: what this session has cost"),
+        (
+            "usage",
+            "usage panel: plan limits left at signed-in providers",
+        ),
+        (
+            "stats",
+            "usage panel: history across sessions; --port opens a dashboard",
+        ),
+        (
+            "doctor",
+            "check that the model, sign-in and tools work; part of /setup",
+        ),
+        (
+            "setup",
+            "set up Dial: check that it works, add capabilities, sign in",
+        ),
+        // Gained `schema [name]`.
+        (
+            "tools",
+            "list the tools offered to the agent and those available, or show schemas as sent",
         ),
     ];
     let excluded = |name: &str| {
@@ -545,6 +632,19 @@ fn one_table_preserves_the_legacy_command_contract() {
         Some("[ask|write|auto|readonly|yolo]")
     );
     assert_eq!(approval.description, "choose when tool calls need approval");
+    // `/loop` gained `status` and `stop`; its description is unchanged.
+    let repeat = command_entries(&[], &[])
+        .into_iter()
+        .find(|entry| entry.name == "loop")
+        .unwrap();
+    assert_eq!(
+        repeat.args_hint.as_deref(),
+        Some("[status|stop|count|duration] [--while|--until '<command>'] [prompt]")
+    );
+    assert_eq!(
+        repeat.description,
+        "repeat a prompt after each turn, bounded by a count or duration"
+    );
     let rpc = json!(super::command_registry::builtin_commands());
     let unchanged_rpc = |rows: &Value| {
         rows.as_array()
@@ -573,15 +673,25 @@ fn one_table_preserves_the_legacy_command_contract() {
         .iter()
         .filter(|name| {
             let name = name.as_str().unwrap();
-            !matches!(name, "leave" | "hooks") && !GIT_ACTIVITY_MENU_CHANGES.contains(&name)
+            // `/laya` is retired and hidden, so its live forms leave help too.
+            !matches!(name, "leave" | "hooks")
+                && !name.starts_with("laya")
+                && !GIT_ACTIVITY_MENU_CHANGES.contains(&name)
         })
-        .cloned()
+        // `/improve` is hidden behind `/learn`, which help names instead.
+        .map(
+            |name| match name.as_str().unwrap().strip_prefix("improve ") {
+                Some(form) => json!(format!("learn {form}")),
+                None => name.clone(),
+            },
+        )
         .collect();
     let abort = expected_now
         .iter()
         .position(|name| name == "collab abort")
         .unwrap();
     expected_now.insert(abort + 1, json!("collab answer"));
+    expected_now.extend([json!("loop status"), json!("loop stop")]);
     assert_eq!(json!(turn_help(false)), json!(expected_now));
     let args = baseline["args"].as_array().unwrap();
     for row in baseline["policies"].as_array().unwrap() {
@@ -590,10 +700,26 @@ fn one_table_preserves_the_legacy_command_contract() {
         if name == "doctor" {
             continue;
         }
+        // /jobs moved from the worker panel to background processes, so it follows /processes.
+        if name == "jobs" {
+            assert_eq!(canonical_command(name), "processes");
+            assert_eq!(during_turn_note(name), during_turn_note("processes"));
+            for arg in args.iter().map(|arg| arg.as_str().unwrap()) {
+                assert_eq!(during_turn(name, arg), during_turn("processes", arg));
+            }
+            continue;
+        }
         assert_eq!(canonical_command(name), row[1].as_str().unwrap(), "{name}");
-        // /seance consults a recorded session, so it moved from Settings to Session.
+        // Commands refiled by what they do; every other category is frozen.
         let category = match (name, row[2].as_str().unwrap()) {
-            ("seance", "Settings") => "Session",
+            ("seance" | "label" | "pack", "Settings") | ("anonymize", "Maintenance") => "Session",
+            ("fresh" | "handoff" | "shake", "Modes") => "Context",
+            ("skills", "Context") | ("marketplace", "Settings") => "Integrations",
+            ("worker", "Settings") | ("hub", "Integrations") => "Work",
+            ("models" | "provider", "Settings") => "Model",
+            ("evidence", "Settings") => "Review",
+            ("peers", "Settings") => "Integrations",
+            ("changelog", "Review") => "Maintenance",
             (_, other) => other,
         };
         assert_eq!(
@@ -606,11 +732,20 @@ fn one_table_preserves_the_legacy_command_contract() {
             "Opens now; m messages or resumes a worker, x x cancels a running one." => {
                 "Opens now; m messages or continues a worker, x x stops a running one."
             }
+            // `status` and `stop` run at once; starting a loop still waits.
+            _ if name == "loop" => {
+                "Some forms run now; the rest run after the current turn finishes."
+            }
             other => other,
         };
         assert_eq!(during_turn_note(name), note, "{name}");
         for (arg, expected) in args.iter().zip(row[4].as_array().unwrap()) {
             let arg = arg.as_str().unwrap();
+            // A repeating prompt must be inspectable and stoppable while its turn runs.
+            if name == "loop" && matches!(arg, "status" | "stop") {
+                assert_eq!(during_turn(name, arg), DuringTurn::Now);
+                continue;
+            }
             assert_eq!(
                 format!("{:?}", during_turn(name, arg)),
                 expected.as_str().unwrap(),
@@ -670,7 +805,20 @@ fn extension_tabs_and_statistics_have_shared_idle_and_busy_destinations() {
         command_panel("hooks", ""),
         Some(Which::ExtensionsTab(Tab::Hooks))
     ));
-    assert!(matches!(command_panel("stats", ""), Some(Which::Stats(_))));
+    // One panel, opened on the tab each command is about.
+    for (name, args, expected) in [
+        ("stats", "", UsageTab::History),
+        ("usage", "", UsageTab::Limits),
+        ("usage", "show", UsageTab::Limits),
+    ] {
+        assert!(
+            matches!(command_panel(name, args), Some(Which::Stats(tab)) if tab == expected),
+            "/{name} {args}"
+        );
+    }
+    // The session's own count needs the agent, so a turn finishes before `/cost` opens.
+    assert!(command_panel("cost", "").is_none());
+    assert!(command_panel("usage", "reset").is_none());
     assert!(command_panel("stats", "--port 9000").is_none());
     assert!(command_panel("stats", "7d").is_none());
     assert!(!command_spec("hooks").unwrap().visible);
@@ -740,7 +888,7 @@ fn next_ux_commands_have_explicit_replacement_contracts_and_safe_busy_routes() {
         (
             "model",
             "[settings|defaults|local|backups]",
-            "choose the main and new-session model; assign roles",
+            "choose the default model for this and new sessions; assign roles",
         ),
         (
             "search",

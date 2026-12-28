@@ -1,4 +1,4 @@
-// Embed the dashboard's stylesheet in the two independently deployable, single-file viewers.
+// Embed the shared stylesheet and record renderer in the two independently deployable, single-file viewers.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -12,7 +12,10 @@ function chrome(html) {
 }
 function syncedViewer(file) {
   const html = read(file);
-  return html.replace(chrome(html), () => `<style id="viewer-chrome">\n${read('viewer-chrome.css')}</style>`);
+  const script = /<script id="viewer-render">[\s\S]*?<\/script>/g;
+  if (html.match(script)?.length !== 1) throw new Error('expected exactly one viewer-render script block');
+  return html.replace(chrome(html), () => `<style id="viewer-chrome">\n${read('viewer-chrome.css')}</style>`)
+    .replace(script, () => `<script id="viewer-render">\n${read('viewer-render.js')}</script>`);
 }
 if (require.main === module) {
   for (const file of ['collab-web/index.html', 'share-viewer/index.html']) {

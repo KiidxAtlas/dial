@@ -118,6 +118,15 @@ impl LivePane {
         job.status = status;
     }
 
+    /// A stopped job is dropped without a result, so nothing calls `finish` for it. Call this only
+    /// when no command job is running.
+    pub(in crate::app) fn settle_stopped(&mut self) {
+        for job in self.commands.iter_mut().filter(|job| job.running) {
+            job.running = false;
+            job.status = "stopped".into();
+        }
+    }
+
     fn outcome(&mut self, text: String) {
         if self.outcomes.len() == OUTCOMES {
             self.outcomes.pop_front();
@@ -155,7 +164,7 @@ impl Shell {
     /// Records how the slash-command job ended, for the pane's Jobs tab.
     pub(in crate::app) fn job_ended(&mut self, label: &str, result: &anyhow::Result<String>) {
         let status = match result {
-            Ok(_) => "finished".to_owned(),
+            Ok(_) => "done".to_owned(),
             Err(error) => format!(
                 "failed: {}",
                 crate::ui::text::one_line(&format!("{error:#}"))
@@ -259,7 +268,7 @@ impl Shell {
             Request::StopProcess { name } => match &self.background_control {
                 Some(background) => background
                     .kill_job(&name)
-                    .map(|done| format!("Side-pane stop receipt: {done}"))
+                    .map(|done| format!("Side pane: {done}"))
                     .unwrap_or_else(|error| format!("Could not stop {name}: {error}")),
                 None => "Background job control is unavailable".into(),
             },
@@ -267,16 +276,16 @@ impl Shell {
                 if self.auth_job.as_ref().is_some_and(|job| job.label == label) {
                     // Dropping the job raises its cancel flag; the main loop settles its notice.
                     self.auth_job.take();
-                    self.live_pane.finish(&label, "cancelled".into());
-                    format!("Cancelled {label} from the side pane")
+                    self.live_pane.finish(&label, "stopped".into());
+                    format!("Stopped {label} from the side pane")
                 } else {
                     format!("{label} is no longer running")
                 }
             }
             Request::CancelWorker { id } => match &self.live_tasks {
                 Some(live) => match live.cancel(&id) {
-                    Ok(_) => format!("Cancellation requested for worker {id}"),
-                    Err(error) => format!("Could not cancel worker {id}: {error:#}"),
+                    Ok(_) => format!("Stopping worker {id}"),
+                    Err(error) => format!("Could not stop worker {id}: {error:#}"),
                 },
                 None => "Worker control is unavailable".into(),
             },
@@ -511,7 +520,7 @@ fn tail(lines: &[String]) -> Vec<String> {
 fn outcome_label(outcome: Outcome) -> &'static str {
     match outcome {
         Outcome::Answered => "answered",
-        Outcome::Cancelled => "cancelled",
+        Outcome::Cancelled => "stopped",
         Outcome::Failed => "failed",
         Outcome::Interrupted => "interrupted",
     }

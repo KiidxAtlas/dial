@@ -30,14 +30,14 @@
     "success": "green",
     "error": "red",
     "warning": "yellow",
-    "muted": "comment",
+    "muted": "#7a87b2",
     "dim": "currentLine",
     "text": "",
     "thinkingText": {
       "fg": "comment",
       "italic": true
     },
-    "selectedBg": "selectedBg",
+    "selectedBg": "#292b37",
     "userBg": "userMsgBg",
     "userText": "",
     "toolPendingBg": "toolPendingBg",
@@ -69,7 +69,7 @@
     "mdBullet": "pink",
     "diffAdded": "green",
     "diffRemoved": "red",
-    "diffContext": "comment",
+    "diffContext": "#6473a5",
     "syntax.comment": "comment",
     "syntax.keyword": "pink",
     "syntax.function": "green",
@@ -99,6 +99,6 @@
     "statusApproval": "yellow",
     "statusSandbox": "green",
     "statusLearning": "pink",
-    "statusTime": "currentLine"
+    "statusTime": "#717482"
   }
 }

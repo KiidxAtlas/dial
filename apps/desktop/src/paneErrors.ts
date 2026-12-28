@@ -19,6 +19,11 @@ export function needsGitIdentity(error: unknown): boolean {
 
 const RULES: { test: RegExp; title: string; hint?: string }[] = [
   {
+    test: /address already in use|EADDRINUSE|only one usage of each socket address|os error (48|98|10048)\b/i,
+    title: "That port is already in use",
+    hint: "Another program is using it. Choose a different port, or quit the other program and try again.",
+  },
+  {
     test: /could not run git|git: (command )?not found|'git' is not recognized|xcrun: error/i,
     title: "Git is not installed",
     hint: "Install Git (on a Mac run xcode-select --install; elsewhere see git-scm.com), then refresh.",

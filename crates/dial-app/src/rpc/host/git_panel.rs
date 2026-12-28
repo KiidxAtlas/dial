@@ -424,7 +424,7 @@ pub(in crate::rpc) fn handle(
             format!("{} {path:?}.", if reverse { "Unstaged" } else { "Staged" })
         }
         "stage_hunk" | "unstage_hunk" | "stage_lines" | "unstage_lines" => {
-            let path = path.ok_or_else(|| invalid("{action} requires one file path"))?;
+            let path = path.ok_or_else(|| invalid(format!("{action} requires one file path")))?;
             let hunk = params
                 .get("hunk")
                 .and_then(Value::as_u64)

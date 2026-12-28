@@ -63,6 +63,25 @@ struct Args {
     observation: Option<String>,
     assessment: Option<String>,
 }
+/// A `compare` result for a person: the changed lines and citations instead of the JSON record the
+/// model receives in `output.text`. Callers redact it like any other retained text.
+pub fn comparison_text(output: &ToolOutput) -> String {
+    let data = output.data.as_ref().unwrap_or(&Value::Null);
+    let field = |key: &str| data[key].as_str().unwrap_or("not recorded");
+    let changes = match data["text_diff"].as_str() {
+        Some("") => "The two saved texts are identical.",
+        Some(diff) => diff.trim_end(),
+        None => return output.text.clone(),
+    };
+    let saved = data["evidence_references"][0]
+        .as_str()
+        .unwrap_or("not recorded");
+    format!(
+        "Left (-): {}\nRight (+): {}\n\n{changes}\n\nThis shows changed text only, not what the change means.\nSaved comparison: {saved}",
+        field("left"),
+        field("right"),
+    )
+}
 fn text<'a>(text: &'a Option<String>, name: &str, limit: usize) -> Result<&'a str> {
     let value = text
         .as_deref()
@@ -148,7 +167,7 @@ pub fn run(ws: &Workspace, value: &Value) -> Result<ToolOutput> {
                 retain(
                     ws,
                     parents,
-                    "Retained inputs and textual change highlights for semantic investigation",
+                    "Text changes between two saved inputs",
                     json!({
                         "type":"comparison_inputs","left":left,"right":right,"left_text":a,"right_text":b,"text_diff":diff,
                         "next":"Interpret functional/content changes using these inputs, then call interpret with claims and exact left/right quotes. Diff alone does not establish meaning. For image comparison inspect both image citations, then use evidence derive with both parents."
@@ -179,7 +198,7 @@ pub fn run(ws: &Workspace, value: &Value) -> Result<ToolOutput> {
                 retain(
                     ws,
                     parents,
-                    "Caller-interpreted semantic comparison with retained input highlights",
+                    "Interpreted comparison of two saved inputs, with quotes",
                     json!({"type":"semantic_comparison","left":left,"right":right,"findings":findings,"attribution":"caller/agent; not independently verified"}),
                     Method::ModelInterpretation,
                 )
@@ -208,7 +227,7 @@ pub fn run(ws: &Workspace, value: &Value) -> Result<ToolOutput> {
             retain(
                 ws,
                 parents,
-                "Competing hypotheses and proposed discriminating tests; no tests executed",
+                "Competing explanations and proposed tests; no tests were run",
                 json!({"type":"experiment_plan","question":question,"hypotheses":hypotheses,"execution":"not executed; use the normal separately authorized tool, then attach its evidence with result"}),
                 Method::ModelInterpretation,
             )

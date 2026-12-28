@@ -839,8 +839,8 @@ def busy_preference_case(server, binary, captures):
             terminal.wait("mock-main")
             terminal.command("PTY-BUSY-MAIN")
             terminal.wait("BUSY-MAIN-PREFIX")
-            terminal.command("/new please")
-            terminal.wait("Usage: /new")
+            terminal.command("/exit please")
+            terminal.wait("Usage: /exit")
             terminal.command("PTY-BUSY-REMOVED")  # Plain Enter must honor the preference.
             terminal.wait("1 queued", history=False)
             terminal.command("/queue remove 1")
@@ -995,8 +995,9 @@ def os_job_case(server, binary, captures):
 
 
 def assert_no_project_edits(project):
-    # Startup owns a Cargo target lease even for a scripted model. That runtime lease is
-    # not a model/tool edit; no other file, directory or symlink is allowed in this fixture.
+    # Startup owns a Cargo target lease even for a scripted model, and an ignore file that keeps
+    # it out of Git status. Those are not model/tool edits; no other file, directory or symlink
+    # is allowed in this fixture.
     allowed_dirs = {".tmp", ".tmp/cargo-target", ".tmp/cargo-target/.leases"}
     for path in project.rglob("*"):
         relative = path.relative_to(project)
@@ -1004,6 +1005,9 @@ def assert_no_project_edits(project):
             continue
         assert not path.is_symlink(), f"unexpected project symlink: {relative}"
         if relative.as_posix() in allowed_dirs and path.is_dir():
+            continue
+        if relative.as_posix() == ".tmp/cargo-target/.gitignore":
+            assert path.read_text() == "*\n", "unexpected ignore rules"
             continue
         assert (relative.parent.as_posix() == ".tmp/cargo-target/.leases"
                 and path.is_file()), f"unexpected project edit: {relative}"

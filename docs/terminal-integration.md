@@ -76,7 +76,7 @@ to the new pane; click Dial's pane or press `Alt+←` to return to the composer.
 
 In the dashboard, switch tabs with
 `←`/`→`, `Tab`/`Shift-Tab` or `1`–`6`; `↑`/`↓` select, `PgUp`/`PgDn` scroll the details, `Home`/`End`
-jump, and `q` or `Ctrl-C` closes the pane. The header shows counts and whether a turn is running;
+jump, and `q` or `Ctrl-C` closes the pane, which does not stop the session. The header shows counts and whether a turn is running;
 it warns when the session has not published for five seconds (closed, or busy in a step that does
 not repaint).
 
@@ -86,7 +86,7 @@ not repaint).
 | **Plan** | The agent's task list with blocked/dropped reasons, findings and evidence | — |
 | **Jobs** | Background (`bg`) processes and slash-command jobs such as `/update`, `/gc` or `/benchmark`, with their recent output | `x` stops the selected job |
 | **Workers** | Workers with status, current step, usage and recent activity | `x` stops the selected worker |
-| **Threads** | `/btw` side threads, including the answer streaming now | `x` stops the streaming answer |
+| **Threads** | `/btw` side questions, including the answer streaming now | `x` stops the streaming answer |
 | **Chats** | This session's own conversation, then one per other Dial session in this checkout, with its model, phase, newest message, unread count and overlapping claims | `Enter` opens the conversation |
 
 An open conversation reads like a text-message thread: the other side's bubbles on the left, yours

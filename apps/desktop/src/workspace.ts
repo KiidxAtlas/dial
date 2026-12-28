@@ -175,6 +175,23 @@ export function setInspectorWidth(width: number) {
   if (clamped === inspectorWidth()) return;
   if (isWide()) workspace.wideWidth = clamped;
   else workspace.narrowWidth = clamped;
+  const root = snapshot.value?.workspace?.root;
+  if (root) setProjectPref("widths", root, { narrow: workspace.narrowWidth, wide: workspace.wideWidth });
+}
+// Each project keeps its own panel widths; one without any starts from the last used.
+watch(() => snapshot.value?.workspace?.root, (root) => {
+  const saved = root ? projectPref<{ narrow?: unknown; wide?: unknown }>("widths", root) : undefined;
+  if (Number.isFinite(saved?.narrow)) workspace.narrowWidth = saved!.narrow as number;
+  if (Number.isFinite(saved?.wide)) workspace.wideWidth = saved!.wide as number;
+}, { flush: "sync", immediate: true });
+
+/** Text to place at the terminal's prompt, never run: a file's path or a command Dial ran. */
+export const terminalInsert = shallowRef<{ root: string; text: string } | null>(null);
+export function insertInTerminal(text: string) {
+  const root = snapshot.value?.workspace?.root;
+  if (!root) return;
+  terminalInsert.value = { root, text };
+  showPanel("terminal");
 }
 
 /** Show panel `tab` in the inspector. */
@@ -214,7 +231,7 @@ watch([() => snapshot.value?.workspace?.root, () => snapshot.value?.sessionId, (
 }, { flush: "sync" });
 
 // List navigation selects paths without a turn baseline.
-watch(() => ui.diffPath, () => { ui.diffTurn = null; activeReview.value = null; }, { flush: "sync" });
+watch(() => ui.diffPath, () => { ui.diffTurn = null; activeReview.value = null; restoredDiff.value = null; }, { flush: "sync" });
 
 /** Open a file review in the sidebar, optionally against a specific turn's checkpoint. */
 export function showDiff(path: string, turn: number | null = null, selection: ReviewSelection | null = null) {
@@ -234,15 +251,32 @@ interface FileOrigin {
 const fileTrail = shallowRef<FileOrigin[]>([]);
 export const canGoBackFromFile = () => fileTrail.value.length > 0;
 
-// Persist only display choices. Never replay commands, navigation, editor text or a diff
-// without its original comparison source. Use the same bounded store as the Files panel.
-type SessionView = { layout: Layout; path: string | null; lines: LineRange | null };
+// Persist only display choices. Never replay commands, navigation or editor text. An open diff keeps
+// its comparison: a turn of this chat, or null for its current changes. Same bounded store as Files.
+type SessionDiff = { path: string; turn: number | null; paths?: string[] };
+type SessionView = { layout: Layout; path: string | null; lines: LineRange | null; diff?: SessionDiff | null };
 function sessionView(): SessionView {
   const path = ui.filePath;
   const relative = path && isProjectRelativePath(path);
-  return { layout: currentLayout(), path: relative ? path : null, lines: relative ? ui.fileLines : null };
+  const diff = ui.diffPath ? { path: ui.diffPath, turn: ui.diffTurn, paths: activeReview.value?.paths } : null;
+  return { layout: currentLayout(), path: relative ? path : null, lines: relative ? ui.fileLines : null, diff };
 }
 let activeView: string | null = null;
+/** The diff a chat switch brought back. It opens beside the conversation, never expanded over it. */
+export const restoredDiff = shallowRef<string | null>(null);
+function restoreDiff(saved: unknown) {
+  const diff = saved && typeof saved === 'object' ? saved as Partial<SessionDiff> : null;
+  const path = typeof diff?.path === 'string' && diff.path ? diff.path : null;
+  const turn = diff?.turn ?? null;
+  const paths = diff?.paths;
+  ui.diffPath = null;
+  ui.diffExpanded = false;
+  if (!path || (turn !== null && (!Number.isSafeInteger(turn) || turn < 0))) return;
+  ui.diffPath = path;
+  ui.diffTurn = turn;
+  if (Array.isArray(paths) && paths.includes(path) && paths.every(p => typeof p === 'string')) activeReview.value = { paths, selected: path };
+  restoredDiff.value = path;
+}
 /** A terminal first mounted by a restored layout should show history, not start a shell. */
 export let restoredTerminal = false;
 function saveView() {
@@ -261,6 +295,7 @@ watch([() => snapshot.value?.workspace?.root, () => snapshot.value?.sessionId], 
   restoredTerminal = ui.inspectorOpen && (ui.inspectorTab === 'terminal' || ui.dockedPanel === 'terminal');
   // A newly started conversation acquires its id after the first send.
   if (!saved && oldRoot === root && !oldId) return;
+  restoreDiff(saved?.diff);
   ui.filePath = null;
   ui.fileLines = null;
   if (typeof saved?.path !== 'string' || !isProjectRelativePath(saved.path)) return;
@@ -323,10 +358,28 @@ export async function followAgentBrowser(): Promise<() => void> {
   }
 }
 
-/** Show the Boards panel when the agent acts on a device, so the user watches what it does. */
+type AgentBoardEvent = { kind: "started"; id: number; root: string; tool: string; text: string } | { kind: "finished"; id: number; ok: boolean; text: string | null };
+export type AgentBoardStep = { id: number; root: string; tool: string; text: string; state: "running" | "done" | "failed" };
+const STEP_LIMIT = 30;
+/** What the agent did with boards this turn, oldest first. Lives here because the Boards panel loads only once shown. */
+export const agentBoard = reactive({ steps: [] as AgentBoardStep[] });
+
+/** Keep the agent's board steps for the panel. The chat shows wiring and results itself, so nothing opens. */
 export async function followAgentBoards(): Promise<() => void> {
+  let fresh = true;
   try {
-    return await listen("agent-board", () => showPanel("boards"));
+    const stop = await listen<AgentBoardEvent>("agent-board", ({ payload: event }) => {
+      if (event.kind === "finished") {
+        const step = agentBoard.steps.find((s) => s.id === event.id);
+        if (step) { step.state = event.ok ? "done" : "failed"; step.text = event.text ?? step.text; }
+        return;
+      }
+      if (event.root !== snapshot.value?.workspace?.root) return;
+      if (fresh) { agentBoard.steps = agentBoard.steps.filter((s) => s.state === "running"); fresh = false; }
+      agentBoard.steps = [...agentBoard.steps, { id: event.id, root: event.root, tool: event.tool, text: event.text, state: "running" as const }].slice(-STEP_LIMIT);
+    });
+    const unwatch = watch(() => [snapshot.value?.sessionId, snapshot.value?.turnRunning], () => { fresh = true; });
+    return () => { stop(); unwatch(); };
   } catch {
     // Outside Tauri there are no boards.
     return () => {};

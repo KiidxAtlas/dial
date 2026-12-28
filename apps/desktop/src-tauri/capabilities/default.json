@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window's own interface (the `main` webview only, never the integrated browser's pages): core events, window dragging and zoom from the custom title area, opening web links in the browser, the folder and image pickers, the export save dialog, confirmations, and installing the app's own signed updates and relaunching after one.",
+  "description": "The main window's own interface (the `main` webview only, never the integrated browser's pages): core events, window dragging and zoom from the custom title area, opening web links in the browser and the two macOS privacy panes computer use needs, the folder and image pickers, the export save dialog, confirmations, and installing the app's own signed updates and relaunching after one.",
   "webviews": [
     "main"
   ],
@@ -11,6 +11,13 @@
     "core:window:allow-toggle-maximize",
     "core:webview:allow-set-webview-zoom",
     "opener:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture" },
+        { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility" }
+      ]
+    },
     "dialog:allow-open",
     "dialog:allow-save",
     "updater:default",

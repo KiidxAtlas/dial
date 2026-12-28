@@ -3,6 +3,8 @@ import { onMounted, ref } from "vue";
 import { applySaved, engineCall, readable } from "../../engineTools";
 import { snapshot } from "../../bridge";
 import type { SettingScope } from "../../types";
+import { PAGE_SAVES } from "../../settingScope";
+import { displayModelName } from "../../modelName";
 import SRow from "./SRow.vue";
 
 // The parent keys this editor by workspace, saved model/provider and destination layer.
@@ -37,9 +39,11 @@ async function choose(event: Event) {
 </script>
 
 <template>
-  <SRow label="Default thinking level" :description="info?.model_id ? `For new sessions using ${info.model_id}.` : 'For new sessions.'">
+  <SRow label="Default reasoning level" :badge="scope === 'project' ? PAGE_SAVES.project : PAGE_SAVES.everywhere"
+    :description="info?.model_id ? `For new chats using ${displayModelName(info.model_id)}.` : 'For new chats.'">
     <span v-if="error" class="s-note" role="alert">{{ error }}</span>
-    <select v-if="info && (info.levels.length || info.level)" class="s-select" aria-label="Default thinking level" :value="info.level ?? 'default'" :disabled="saving" @change="choose">
+    <button v-if="error && !info" type="button" class="btn btn-secondary" @click="error = ''; load()">Try again</button>
+    <select v-if="info && (info.levels.length || info.level)" class="s-select" aria-label="Default reasoning level" :value="info.level ?? 'default'" :disabled="saving" @change="choose">
       <option value="default">Use inherited default</option>
       <option v-if="info.level && !info.levels.includes(info.level)" :value="info.level" disabled>{{ info.level }}</option>
       <option v-for="level in info.levels" :key="level" :value="level">{{ level }}</option>

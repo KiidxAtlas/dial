@@ -43,7 +43,7 @@ fn no_line_is_wider_than_the_panel_at_any_width() {
         Some("a deliberately long validation message that must be clipped to fit".into());
     for width in [1, 8, 20, 40, 80, 160] {
         for height in [1, 4, 8, 20] {
-            let lines = editor.lines(&theme, width, height);
+            let lines = editor.lines(&theme, &Keymap::defaults(), width, height);
             assert!(lines.len() <= height.max(1), "{width}x{height}");
             for line in &lines {
                 assert!(cells(line) <= width, "{width}x{height}: {line:?}");
@@ -56,7 +56,7 @@ fn no_line_is_wider_than_the_panel_at_any_width() {
 fn rows_show_kind_name_value_and_the_selection_pointer() {
     let theme = Theme::dark();
     let editor = HeaderEditor::new(&headers(2));
-    let rows = text(&editor.lines(&theme, 80, 20));
+    let rows = text(&editor.lines(&theme, &Keymap::defaults(), 80, 20));
     assert!(
         rows[0].contains("HTTP HEADERS") && rows[0].contains("2/32"),
         "{rows:?}"
@@ -82,7 +82,7 @@ fn the_selected_row_is_highlighted_and_stays_visible_when_the_list_scrolls() {
     for _ in 0..10 {
         editor.key(&key(KeyCode::Down, KeyModifiers::NONE), &Keymap::defaults());
     }
-    let lines = editor.lines(&theme, 80, 12);
+    let lines = editor.lines(&theme, &Keymap::defaults(), 80, 12);
     let rows = text(&lines);
     assert!(
         rows.iter().any(|row| row.contains("X-Header-10")),
@@ -104,7 +104,7 @@ fn the_selected_row_is_highlighted_and_stays_visible_when_the_list_scrolls() {
 #[test]
 fn empty_states_explain_what_saving_will_do() {
     let theme = Theme::dark();
-    let inherit = text(&HeaderEditor::new(&None).lines(&theme, 80, 20));
+    let inherit = text(&HeaderEditor::new(&None).lines(&theme, &Keymap::defaults(), 80, 20));
     assert!(
         inherit.iter().any(|row| row.contains("Inheriting"))
             && inherit.iter().any(|row| row.contains("No header rows"))
@@ -115,7 +115,7 @@ fn empty_states_explain_what_saving_will_do() {
         &Keymap::defaults(),
     );
     assert!(
-        text(&cleared.lines(&theme, 80, 20))
+        text(&cleared.lines(&theme, &Keymap::defaults(), 80, 20))
             .iter()
             .any(|row| row.contains("clears every inherited header"))
     );
@@ -126,7 +126,7 @@ fn literal_rows_warn_and_validation_errors_are_shown() {
     let theme = Theme::dark();
     let mut editor = HeaderEditor::new(&headers(2));
     assert!(
-        text(&editor.lines(&theme, 100, 20))
+        text(&editor.lines(&theme, &Keymap::defaults(), 100, 20))
             .iter()
             .any(|row| row.contains("unencrypted"))
     );
@@ -141,7 +141,7 @@ fn literal_rows_warn_and_validation_errors_are_shown() {
         ),
         Outcome::Pending
     ));
-    let rows = text(&editor.lines(&theme, 100, 20));
+    let rows = text(&editor.lines(&theme, &Keymap::defaults(), 100, 20));
     assert!(rows.iter().any(|row| row.starts_with(" ! ")), "{rows:?}");
     assert!(
         rows.iter().any(|row| row.contains("(value)")),
@@ -167,7 +167,7 @@ fn f9_inherits_and_tab_only_switches_fields() {
         Outcome::Save(None)
     ));
     assert!(
-        text(&HeaderEditor::new(&headers(1)).lines(&theme, 100, 20))
+        text(&HeaderEditor::new(&headers(1)).lines(&theme, &Keymap::defaults(), 100, 20))
             .iter()
             .any(|row| row.contains("F9 inherit"))
     );
@@ -182,7 +182,7 @@ fn ctrl_s_saves_where_f10_is_taken_by_the_terminal() {
         Outcome::Save(Some(rows)) if rows.len() == 1
     ));
     assert!(
-        text(&editor.lines(&Theme::dark(), 100, 6))
+        text(&editor.lines(&Theme::dark(), &keymap, 100, 6))
             .iter()
             .any(|row| row.contains("Ctrl+S save")),
         "the compact hint names the portable save key"
@@ -193,7 +193,7 @@ fn ctrl_s_saves_where_f10_is_taken_by_the_terminal() {
 fn title_names_the_model_and_role_being_edited() {
     let theme = Theme::dark();
     let editor = HeaderEditor::new(&None).titled("qwen → role main".into());
-    let rows = text(&editor.lines(&theme, 100, 20));
+    let rows = text(&editor.lines(&theme, &Keymap::defaults(), 100, 20));
     assert!(rows[0].contains("qwen → role main"), "{rows:?}");
 }
 
@@ -209,7 +209,7 @@ fn ctrl_n_and_ctrl_p_move_rows_and_ctrl_o_adds_one() {
     assert_eq!(editor.rows.len(), 3, "Ctrl+N no longer adds a row");
     editor.key(&key(KeyCode::Char('o'), KeyModifiers::CONTROL), &keys);
     assert_eq!(editor.rows.len(), 4);
-    let rows = text(&editor.lines(&Theme::dark(), 100, 20));
+    let rows = text(&editor.lines(&Theme::dark(), &keys, 100, 20));
     assert!(
         rows.iter().any(|row| row.contains("Ctrl+O add")),
         "{rows:?}"

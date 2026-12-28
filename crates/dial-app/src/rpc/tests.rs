@@ -218,6 +218,12 @@ fn approval_changes_follow_turns_but_never_modify_a_switching_session() {
             assert_eq!(result.unwrap()["approval"], "readonly", "{case}");
         }
     }
+    for name in Approval::NAMES {
+        let approval = LiveApproval::new(Approval::Ask);
+        let reply = change_approval(&approval, &json!({"mode":name})).unwrap();
+        assert_eq!(reply["approval"], *name);
+        assert_eq!(reply["description"], approval.get().description(), "{name}");
+    }
 }
 
 #[test]
@@ -809,6 +815,7 @@ fn ready_frame_announces_versions_limits_and_transport_capabilities() {
     for method in [
         "list_checks",
         "add_check",
+        "edit_check",
         "remove_check",
         "evidence",
         "evidence_correct",
@@ -1348,4 +1355,35 @@ fn records_at_the_frame_limit_are_kept_whole_and_larger_ones_are_refused_by_name
             }
         }
     }
+}
+
+#[test]
+fn goal_edits_queue_only_while_a_turn_runs() {
+    let mut projection = QueryProjection {
+        state: json!({"working_modes": {"modes": {"goal": {"goal": null}}}}),
+        ..Default::default()
+    };
+    projection.goal.start("ship it", None);
+    let pause = json!({"action": "pause"});
+    assert!(goal_edit_during_turn(&projection, &pause).is_none());
+
+    projection.turn_running = true;
+    let reply = goal_edit_during_turn(&projection, &pause).unwrap().unwrap();
+    assert_eq!(reply["queued"], true);
+    assert_eq!(reply["goal"]["goal"]["status"], "paused");
+    // A read made before the turn ends agrees with the accepted edit.
+    assert_eq!(
+        goal_get_reply(&projection).unwrap()["goal"]["goal"]["status"],
+        "paused"
+    );
+    assert!(goal_edit_during_turn(&projection, &pause).unwrap().is_err());
+    assert!(
+        goal_edit_during_turn(&projection, &json!({"action": "budget", "token_budget": 0}))
+            .unwrap()
+            .is_err()
+    );
+    // Setting a goal starts its own turn, so it is still refused as busy.
+    assert!(
+        goal_edit_during_turn(&projection, &json!({"action": "set", "objective": "x"})).is_none()
+    );
 }

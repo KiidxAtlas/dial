@@ -109,6 +109,32 @@ class SummaryMergeTests(unittest.TestCase):
         self.assertIn("sha256 `unknown`", markdown)
         self.assertIn("| local | completed | local-loaded | 0/1 (0%) | 0/1 (0%) | 1.0 s | 110 |", markdown)
 
+    def test_the_last_line_totals_every_suite_once(self):
+        def suite(name, cases, status="completed"):
+            return {"name": name, "status": status,
+                    "configurations": [{"name": "local", "metrics": bench_suite.summarize_cases({"cases": cases})}]}
+
+        def last_line(suites, **context):
+            return bench_suite.render_markdown(bench_suite.merge_summary(context, suites)).splitlines()[-1]
+
+        first = suite("local", [case("0:a", True, elapsed=61_000), case("1:a", False, elapsed=59_600)])
+        each = first["configurations"][0]["metrics"]
+        second = suite("efficiency", [case("0:b", True, elapsed=500)])
+        extra = second["configurations"][0]["metrics"]
+        tokens, requests = each["tokens"] + extra["tokens"], each["requests"] + extra["requests"]
+        expected = f"Total: 2 passed, 1 failed · 2m 1s · {tokens:,} tokens · {requests:,} requests"
+        self.assertEqual(last_line([first, second]), expected)
+        self.assertEqual(last_line([first, second, dict(first, name="headline", status="reused")]), expected)
+        self.assertEqual(last_line([first, second, {"name": "harbor", "status": "skipped", "configurations": None}]),
+                         expected + " · not measured: harbor")
+
+        partial = suite("local", [case("0:a", True), case("1:a", True, tokens_known=False)])
+        known = partial["configurations"][0]["metrics"]["tokens_known_total"]
+        self.assertGreater(known, 0)
+        self.assertIn(f"· at least {known:,} tokens (1 of 2 cases incomplete) ·", last_line([partial]))
+        self.assertIn("· unknown tokens ·", last_line([suite("local", [case("0:a", True, tokens_known=False)])]))
+        self.assertEqual(last_line([], dry_run=True), "Total: nothing measured (dry run)")
+
     def test_profile_rendering_substitutes_model_and_repetitions(self):
         text = Path(bench_suite.ROOT / bench_suite.DEFAULT_PROFILE).read_text()
         fields = bench_suite.profile_fields(bench_suite.render_profile(text, "my/model", 2))

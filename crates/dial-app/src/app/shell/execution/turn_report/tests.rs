@@ -97,7 +97,7 @@ fn completed_edit_is_short_and_omits_empty_sections() {
         text,
         "Changed: src/a.rs\n\
          Checks: current · passed — cargo test passed\n\
-         Evidence: no retained log for cargo test\n\
+         Evidence: no saved log for cargo test\n\
          Next: /review files · /undo (checkpointed edits only)"
     );
     let receipt = outcome(&summary, &no_timing()).receipt.unwrap();
@@ -240,6 +240,26 @@ fn recorded_timing_lists_measured_phases() {
 }
 
 #[test]
+fn turn_marks_list_only_what_was_observed() {
+    let summary = json!({"outcome": "completed", "changed_files": ["a.rs"], "open_tasks": 0});
+    let latency = json!({
+        "turn": {"request_started_ms": 0, "first_output_ms": 1200, "first_text_ms": null}
+    });
+    let text = render(&summary, &latency).expect("edits produce a report");
+    assert_eq!(
+        line(&text, "Since turn start:"),
+        "Since turn start: request started 0 ms, first output 1.2 s"
+    );
+    let unmeasured = json!({
+        "turn": {"request_started_ms": null, "first_output_ms": null, "first_text_ms": null}
+    });
+    for latency in [json!({}), unmeasured] {
+        let text = render(&summary, &latency).expect("edits produce a report");
+        assert!(!text.contains("Since turn start:"), "{text}");
+    }
+}
+
+#[test]
 fn loading_retry_and_prompt_phases_appear_only_when_measured() {
     let summary = json!({"outcome": "failed", "error_class": "timeout", "changed_files": [], "open_tasks": 0});
     let latency = json!({
@@ -286,11 +306,11 @@ fn next_steps_follow_turn_outcome_without_suggesting_unavailable_undo() {
         ),
         (
             json!({"outcome":"failed", "changed_files":["a.rs"]}),
-            "Next: send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn · /review files · /undo (checkpointed edits only)",
+            "Next: check the error and what already changed, then send a follow-up message for the unfinished work only, not the whole turn · /review files · /undo (checkpointed edits only)",
         ),
         (
             json!({"outcome":"failed", "changed_files":[]}),
-            "Next: send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn",
+            "Next: check the error and what already changed, then send a follow-up message for the unfinished work only, not the whole turn",
         ),
     ] {
         let report = render(&summary, &no_timing()).unwrap();
@@ -306,6 +326,8 @@ fn check_evidence_and_reuse_are_disclosed() {
         {"name":"test", "status":"passed", "reused":true, "evidence_ref":"artifact://exact"},
         {"name":"lint", "status":"passed"}
     ]});
+    let receipt = outcome(&summary, &no_timing()).receipt.unwrap();
+    assert_eq!(receipt.check_label, "2 checks passed (1 reused)");
     let report = render(&summary, &no_timing()).unwrap();
     assert_eq!(
         line(&report, "Checks:"),
@@ -313,7 +335,7 @@ fn check_evidence_and_reuse_are_disclosed() {
     );
     assert_eq!(
         line(&report, "Evidence:"),
-        "Evidence: /evidence check test · no retained log for lint"
+        "Evidence: /evidence check test · no saved log for lint"
     );
 }
 
@@ -377,7 +399,10 @@ fn completion_without_edits_is_quiet_unless_obligations_remain() {
     assert!(super::outcome(&summary, &Value::Null).handoff.is_empty());
     summary["evidence"] = json!({"deliverable_coverage":"open_obligations"});
     let handoff = super::outcome(&summary, &Value::Null).handoff.join("\n");
-    assert!(handoff.contains("recorded open obligations"), "{handoff}");
+    assert!(
+        handoff.contains("some requirements are still open"),
+        "{handoff}"
+    );
     assert!(!handoff.contains("/undo"), "{handoff}");
 }
 
@@ -443,7 +468,7 @@ fn answered_handoff_retains_open_work_and_effect_warnings() {
         if summary["open_tasks"] == 2 {
             assert!(handoff.contains("Open tasks: 2"));
         } else if summary["evidence"].is_object() {
-            assert!(handoff.contains("recorded open obligations"));
+            assert!(handoff.contains("some requirements are still open"));
         } else if summary["uncheckpointed_shell_commands"] == 1 {
             assert!(handoff.contains("Outside /undo: 1 shell command"));
         } else {
@@ -586,7 +611,10 @@ fn next_action_prioritizes_open_work_and_verification_over_optional_review() {
         };
         assert!(line(&report, "Next:").contains(next), "{report}");
         assert!(
-            line(&report, "Checks:").contains(&format!(" · {expected} — lint {status}")),
+            line(&report, "Checks:").contains(&format!(
+                " · {expected} — lint {}",
+                dial_core::text::check_status_label(status)
+            )),
             "{report}"
         );
         let receipt = observed.receipt.unwrap();
@@ -695,10 +723,16 @@ fn unknown_effects_are_not_hidden_by_completed_outcomes_or_current_check_claims(
         let receipt = super::outcome(&summary, &Value::Null).receipt.unwrap();
         assert_eq!(receipt.check, ReceiptCheck::Unverified);
         assert!(receipt.check_label.contains("freshness unknown"));
-        assert!(line(&report, "Next:").contains("do not replay"), "{report}");
+        assert!(
+            line(&report, "Next:").contains("do not repeat uncertain or completed work"),
+            "{report}"
+        );
         let handoff = super::outcome(&summary, &Value::Null).handoff.join("\n");
         assert!(handoff.contains("Effects: unknown"), "{handoff}");
-        assert!(handoff.contains("do not replay"), "{handoff}");
+        assert!(
+            handoff.contains("do not repeat uncertain or completed work"),
+            "{handoff}"
+        );
     }
 }
 
@@ -723,7 +757,7 @@ fn bounded_handoff_keeps_obligations_effect_warnings_and_timing_together() {
         "Effects: unknown",
         "Outside /undo:",
         "Model time:",
-        "do not replay",
+        "do not repeat uncertain or completed work",
     ] {
         assert!(text.contains(expected), "missing {expected}: {text}");
     }

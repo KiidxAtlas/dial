@@ -97,6 +97,7 @@ fn exchange_in(route: &Route<'_>, call: Exchange<'_, '_>, session: &Session) -> 
             interrupt,
         },
         profile,
+        framing: _,
         on_text,
         on_event,
     } = call;
@@ -1104,10 +1105,11 @@ impl Stream {
                 malformed_arguments,
             });
         }
-        let finish_reason = if !tool_calls.is_empty() {
-            "tool_calls"
-        } else if self.stop_reason == STOP_REASON_MAX_TOKENS {
+        // The limit wins over any calls: the last one may be cut off, so none may run.
+        let finish_reason = if self.stop_reason == STOP_REASON_MAX_TOKENS {
             "length"
+        } else if !tool_calls.is_empty() {
+            "tool_calls"
         } else {
             "stop"
         };

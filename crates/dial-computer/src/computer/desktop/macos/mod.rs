@@ -100,6 +100,14 @@ impl Backend for MacosBackend {
         self.capture.capture(target, selector)
     }
 
+    fn replay_pixels(
+        &mut self,
+        _caps: &CaptureCaps,
+        interval: std::time::Duration,
+    ) -> CoreResult<Option<RgbaImage>> {
+        self.capture.replay(interval)
+    }
+
     fn pointer(
         &mut self,
         target: &Target,

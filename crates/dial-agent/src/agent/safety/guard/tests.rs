@@ -273,7 +273,7 @@ fn a_cut_off_call_is_told_the_limit_and_why_it_cannot_grow() {
     };
     assert_eq!(
         message(128_000, 400_000, Some(128_000)),
-        "Your last tool call was cut off at the 128000-token output limit, the most this model allows; nothing ran."
+        "Your last tool call was cut off at the 128000-token output limit, the most this model allows; nothing ran. Use a smaller complete call now. For large writes, build incrementally and verify each step."
     );
     assert!(
         message(32768, 400_000, None)

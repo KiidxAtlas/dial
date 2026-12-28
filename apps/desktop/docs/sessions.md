@@ -8,7 +8,8 @@ How the sidebar lists sessions and what happens when you open one.
 
 **Active** groups ordinary chats that need you, are working or are queued, including chats
 inside collapsed folders. **Needs you** narrows the list to approvals and questions. Neither
-filter changes folder state. A background update produces at most one enabled alert per chat,
+filter changes folder state. A filter that is on is filled in and shows a cross; click it again for
+all chats. **Active** is hidden while every listed chat is active. A background update produces at most one enabled alert per chat,
 preferring approval requests, then questions, then completion.
 
 After an interrupted or step-limited turn, review recorded progress and add a review request
@@ -23,7 +24,7 @@ label for that turn. A later failure does not erase that success. Interrupted at
 have no recorded outcome. The history follows the chat branch, not the current account or
 endpoint, and does not establish that the model is available now.
 
-In **Project understanding**, use **Needs review** to inspect evidence gaps. Select a source
+To see what Dial has indexed, choose **Project index** in the command palette, or **Settings → Memory → Project understanding**. In that view, use **Needs review** to inspect evidence gaps. Select a source
 to see its citations and indexed outline, then return to the original filtered list. Reading
 the report does not regenerate it.
 
@@ -33,7 +34,7 @@ Changed files appear below tool calls, with **+added −removed** line counts. S
 
 In a mixed run, expand a summary to see individual routine successes. Find reveals matching calls, and Activity keeps the full log. Expand **Plan** to see all steps. Use **Stop** or Escape to request cancellation. While Dial works, the send button shows the primary action; its menu offers other available destinations.
 
-In **Activity → Background jobs**, session jobs refresh while the panel is open and work is running. Engines can report progress, elapsed time and the typical duration of successful runs. Expand a job to inspect its command and recent output without consuming the log. **Stop** asks you to confirm the exact job; engines without job identifiers are read-only here. Refresh manually to update persistent jobs, which are listed separately and read-only.
+In **Activity → Background jobs**, session jobs refresh while the panel is open and work is running. Engines can report progress, elapsed time and the typical duration of successful runs. Expand a job to inspect its command and recent output without consuming the log. Session jobs have no time limit: they run until they exit, you stop them or the chat’s engine closes. **Stop** asks you to confirm the exact job; engines without job identifiers are read-only here. Refresh manually to update persistent jobs, which are listed separately and read-only.
 
 Use **+** to choose attachments directly. On macOS, right-click it or press Shift+F10 for clipboard options. Removing an attachment moves focus to the next removal button or back to the prompt.
 
@@ -59,9 +60,12 @@ The sidebar has three blocks: **Companion chat** at the top, **Chats** in the mi
 In narrow windows, **Needs you** keeps its label but drops the animated dot to leave more of the conversation title visible.
 
 Use **More actions** beside a Type or Identity to open its menu with the keyboard. The command palette lists up to 12 chats before you type; enter a search to match older chats too.
+The palette and chat menu both offer **Duplicate**, **Move to another project…** and **Move to Recently Deleted** for eligible chats. `/fork` duplicates a saved, nonempty chat. `/delete` moves it to Recently Deleted. If the chat is busy, finish or stop the turn first.
+
+Sidebar search lists **Chat titles** separately from **Messages**. The filter above the results applies to titles only.
 In conversation Find, use **Jump to a request** to move to an earlier prompt without scrolling through the intervening messages. When a final status repeats an answer, the warning stays visible and **Earlier copy of this answer** opens the original text. Finished plans stay available in Plan without showing as active work.
 
-Select the check status in a turn summary to review stale, skipped or failed checks. **Show receipt** opens recorded output, never runs the command. Turn-end verification describes that revision only; tool receipts alone do not verify later edits.
+Select the check status in a turn summary to review stale, skipped or failed checks. **Show output** opens recorded output, never runs the command. Turn-end verification describes that revision only; tool receipts alone do not verify later edits.
 
 **Couldn’t load recorded turn results** means Desktop could not read the chat’s history, not that a check failed. Expand it and choose **Reload results** to retry the read without rerunning work.
 
@@ -80,6 +84,8 @@ In the Companion widget, **Add to draft** appends the report without sending it 
 An open routine form stays available when narrowing the window hides the sidebar. Enter a valid time before saving. Changing projects resets the form and cancels any pending removal confirmation.
 
 Desktop keeps up to eight unanswered question forms in memory across chat switches, including attached images. Answering or skipping clears the form. These drafts do not survive quitting Desktop.
+
+An unsent prompt draft does survive quitting. If you quit during a turn, the prompt you sent stays in the chat and only text you had not sent returns to the prompt box. Dial does not restart the interrupted turn.
 
 When a permission and a question appear together, scroll inside each card for more details. **Always allow…** previews the matching session or project scope without granting it. Return to **Fewer options** to review queued requests before a batch decision. If a confirmation is replaced, focus returns to **Cancel**.
 
@@ -110,8 +116,9 @@ active work, drafts and queued follow-ups stay put. Restore a blank to keep it f
 or pin it to keep it across restarts. Cleanup never permanently deletes a transcript.
 
 A folder header shows how many of its chats are **Working** or **Needs you**, even when collapsed.
-A working or waiting row says so under its title; the session on screen names its question, the
-approval it asks for, or its current plan step. Within Recents, the order follows
+A working chat shows a green dot and a waiting one an amber dot. A second line appears only when
+there is more to say: the question or approval the session on screen is waiting for, a queued or
+background state, a draft. Hover a row for its full status, including the current plan step. Within Recents, the order follows
 activity, not attention:
 
 - **Only conversation activity moves a session.** Recents uses the engine's last conversation timestamp, as does `dial -c`. With older engines Desktop preserves the previous position and age group until the message count changes.
@@ -120,13 +127,23 @@ activity, not attention:
 - Titles and pins update in place.
 - Sessions open in another Dial process stay out of Recents and the home screen’s Continue suggestions. Search by title or message to find one intentionally.
 
-Click a chat in the sidebar to go to its newest message, even if it’s already open. Selecting a
-message search result instead takes you to that message.
+Click a chat in the sidebar to return to where you were reading, or to its newest message if you
+left it there. Click the chat that is already open to go to its newest message. Selecting a
+message search result instead takes you to that message. Each chat also reopens the diff you left open.
 
 Use **Show older chats** for more history. Search covers the whole project, not just visible rows. Filter chat titles by pin, activity or age. Titles match immediately; saved message results follow after three characters, or press Enter for a shorter query. **Find files** sends the same query to Quick Open. No chat is deleted or reused automatically.
 
-Use **New chat** in the sidebar (or `/new`) to start fresh and keep the current chat. Use `/clear`
-to start fresh and move the current chat to **Recently Deleted**, where you can restore it.
+Use **New chat** in the sidebar (or `/new`) to start fresh and keep the current chat. The new chat
+uses the current chat's model and reasoning level, even while that chat is working.
+
+Use `/clear` to start fresh on the same work. It moves the current chat to **Recently Deleted** and
+keeps its model, reasoning level, approval mode, Plan mode, Identity, extra folders and sidebar folder.
+The conversation, goals, to-dos and "always allow" choices are not carried over. `/clear <prompt>`
+sends the prompt in the new chat. If a turn is running, Desktop offers **Stop and clear**. **Undo**
+restores the old chat and opens it again, as it does after you delete the open chat.
+
+In a new chat, press **↑** in an empty prompt to recall prompts from this project's other recent chats.
+
 The Companion header's **+** starts another Companion chat. New chats use the lowest available
 numbered name, starting at **Companion chat 2**, without changing any existing names. Use the
 title dropdown in the Companion header or the chevron in the main sidebar to switch between
@@ -158,9 +175,10 @@ chat history. Both actions keep Companion open if you’re already viewing it. S
 Companion turn before clearing; a full reset also requires its background work to be idle.
 New chat does not wait for the current turn to finish; that turn stays in its own chat.
 Deleting the chat on screen opens another chat from the sidebar, including chats in collapsed folders.
-If none remain, Desktop starts a fresh chat. Deleting a background chat leaves the current chat open.
+If none remain, or the rest are open in another Dial process, Desktop starts a fresh chat. Deleting a background chat leaves the current chat open.
 Rename a chat from its title menu or the sidebar (select a row and press **F2**). Renaming does
-not switch chats or interrupt a turn. A chat open in another Dial process must be renamed there.
+not switch chats or interrupt a turn. A chat you have not named shows a short form of its first
+message, without openings such as “can you”; hover it for the full text. A chat open in another Dial process must be renamed there.
 
 From the title menu, **Export as Markdown…** and **Export as HTML…** save a transcript inside the
 project folder without overwriting a file. You can export during a turn: the file contains the
@@ -221,7 +239,8 @@ project is a separate choice. Dial refuses guarded checkouts with executable Git
 filters (including globally configured Git LFS), even if this branch uses no filtered files.
 
 Right-click the sidebar background for **New chat** and **New chat folder…**. The folder icon also
-creates a folder. Creating an empty folder exits an active search so the new folder is visible.
+creates a folder. Creating an empty folder exits an active search and clears the chat filter so the new
+folder is visible; starting a chat clears the filter too. Filters show matches in collapsed folders.
 Drop a chat anywhere on a folder, including over chats already in it, or use
 **Move to chat folder…** in the chat’s menu. To remove a chat from its folder, drag it onto the
 **Drop to remove from folder** target on the Chats heading, onto an unfiled chat, or into the
@@ -230,7 +249,8 @@ Drag a folder by its header and drop it before or after another folder to change
 
 Use **Shift-click** to select a range of chats and folders, or **Ctrl-click** (**⌘-click** on Mac)
 to toggle individual rows. **Delete** removes selected folders and moves selected chats to
-**Recently Deleted**. Chats you didn't select are kept, even if their folder is removed.
+**Recently Deleted**. Chats you didn't select are kept, even if their folder is removed. **Undo**
+puts removed folders back in place with their chats.
 Permanent deletion asks for confirmation once for the selection. If only some deletions succeed,
 the failed sessions stay in Recently Deleted so you can retry them.
 
@@ -239,6 +259,10 @@ files the chat there and starts it with that Identity. Choose **Default Dial** t
 default. Changing a default or moving a chat between folders does not change any existing chat’s
 Identity. You can still switch Identities in each chat.
 
+Set **Default model** in the same menu to start the folder's new chats with that model. **Same as the
+open chat** clears it. If the model is no longer available, Desktop says so and leaves the new chat's
+model unchanged.
+
 ## Choosing a model
 
 Use **Manage models** in the picker to open providers, the model library or roles and presets. Settings search lists matching controls before related pages.
@@ -246,7 +270,9 @@ Use **Manage models** in the picker to open providers, the model library or role
 Expand **Current** to see this conversation’s provider and model ID, the last matching request result,
 reasoning level and any reported context limits. The requested and loaded token counts can differ.
 An explicit reasoning level overrides the default even if both currently match. **Auto** adapts
-local effort. **New sessions** shows the default for future chats and its saved scope when known.
+local effort. **Default model** shows the saved default and its scope when known. **Use for new chats**
+saves the current model as that default: for this project if the project already sets its own model,
+otherwise for all projects.
 
 Model rows show the engine’s readiness for that role when available. **Unverified** is not a
 failed request, and **Ready** does not guarantee the next request succeeds. Focus a row to see
@@ -254,7 +280,12 @@ any setup details. Reload to check the provider list again.
 
 In the model picker, switch **Sort models** from **Grouped** to **Newest** to see models with
 provider-reported creation dates first, most recent first. Models without a date stay selectable
-at the end. Search and provider filters still apply.
+at the end. Search and provider filters still apply. The picker keeps this choice after a restart.
+
+**Regenerate with another model** under the last answer asks for confirmation, then regenerates that answer
+with the model you pick. The chat returns to its own model and reasoning level afterwards. If a turn
+fails and another model answered earlier, **Switch to … and retry** changes the chat to that model
+and retries.
 
 ## Rich answers in the transcript
 
@@ -298,7 +329,8 @@ stdio (see `src-tauri/src/tabs.rs`). No separate service is required:
 - Settings writes, engine restarts, and model/reasoning changes name the workspace, engine worker,
   and conversation they started from. Reopening the same conversation does not make a stale
   request valid. A Settings save confirms persistence separately from applying it or restarting.
-  Model and reasoning changes made during a turn wait on that worker. A superseded queued choice
+  Model, reasoning, preset, mode, folder, permission-rule and review-threshold changes made during
+  a turn show at once and wait on that worker until the turn ends. A superseded queued choice
   is not reported as applied; confirmation comes from the matching engine reply.
 - Stop, approval decisions, approval mode, and question responses also name the worker that
   showed them. Stop, approval decisions, approval mode, and answers wait for that engine's
@@ -328,8 +360,8 @@ saved conversation instead of a blank **Loading conversation…**:
    and Linux); each project keeps up to 200, and permanent deletion removes the copy.
    Desktop keeps only those recent records for the preview. Saving the copy runs in the background.
 2. **If there is no local copy**, a compatible running engine can read recent saved messages
-   without resuming the session. A cache hit skips this request. Chats open at the newest message,
-   both in the preview and when the full conversation arrives. Scroll up to see older messages.
+   without resuming the session. A cache hit skips this request. The full conversation opens where you
+   left it, or at the newest message. Scroll up to see older messages.
    Opening a message search result jumps to its match instead.
    The engine reads the journal once for this preview without taking its writer lock.
 

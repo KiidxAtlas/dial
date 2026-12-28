@@ -415,6 +415,18 @@ pub(super) async fn file_commit_message(
         .map_err(|e| e.to_string())?
 }
 
+/// Whether the project's `git.bypass_hooks` is on. Without an answer from the engine, hooks run,
+/// as they do for `git commit`.
+async fn bypass_hooks(shared: &Shared, workspace_root: &str) -> bool {
+    let params = serde_json::json!({ "key": "git.bypass_hooks" });
+    let Ok(reply) = workspace_rpc(shared, workspace_root, "get_settings", params) else {
+        return false;
+    };
+    rpc_reply(reply, Some(Duration::from_secs(5)))
+        .await
+        .is_ok_and(|setting| setting["value"] == true)
+}
+
 /// Commit the staged changes with `message`; the new commit's short hash. App UI only.
 #[tauri::command]
 pub(super) async fn file_commit(
@@ -428,7 +440,8 @@ pub(super) async fn file_commit(
         return Err("Committing is only available in the app UI".into());
     }
     let root = panel_root(&shared, &workspace_root)?;
-    tauri::async_runtime::spawn_blocking(move || files::commit(&root, &message, &review))
+    let bypass = bypass_hooks(&shared, &workspace_root).await;
+    tauri::async_runtime::spawn_blocking(move || files::commit(&root, &message, &review, bypass))
         .await
         .map_err(|e| e.to_string())?
 }

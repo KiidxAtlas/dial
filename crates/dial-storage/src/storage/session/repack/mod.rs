@@ -196,7 +196,7 @@ impl Session {
 
         writer.pending_newline = false;
         drop(writer);
-        self.file = Some(Arc::new(out));
+        self.file = Some(Arc::new(JournalLock::held(out)));
         self.by_id = new_entries
             .iter()
             .enumerate()

@@ -79,17 +79,6 @@ pub fn list(layout: &Layout) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
-/// The `dial skills list` listing: installed skills only. Slash syntax does not apply in a shell,
-/// and `dial skills --help` documents the subcommands.
-pub fn list_for_cli(layout: &Layout) -> Result<String> {
-    let lines = listed_skills(layout)?;
-    Ok(if lines.is_empty() {
-        "No installed skills. `dial skills sources` shows skills you can import.".into()
-    } else {
-        lines.join("\n")
-    })
-}
-
 fn listed_skills(layout: &Layout) -> Result<Vec<String>> {
     Ok(installed(layout)?
         .into_iter()

@@ -3329,3 +3329,41 @@ fn contract_completion_blocker_tracks_missing_shell_and_evidence_status() {
     );
     assert!(agent.contract_completion_blocker().is_none());
 }
+
+#[test]
+fn a_whole_test_run_after_a_small_change_suggests_the_related_tests_once() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    let checkpoints = Arc::new(
+        Checkpoints::new(state.path().join("session"), agent.workspace.root().into()).unwrap(),
+    );
+    agent.step_checks.turn = Some(checkpoints.begin_turn("edit").unwrap());
+    let source = agent.workspace.root().join("src");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(
+        agent.workspace.root().join("Cargo.toml"),
+        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(source.join("lib.rs"), "mod queue;\n").unwrap();
+    agent.checkpoints = Some(checkpoints.clone());
+    assert!(agent.related_tests_hint("cargo test").is_none());
+
+    let path = source.join("queue.rs");
+    checkpoints.before_write(&path).unwrap();
+    std::fs::write(
+        &path,
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn a() {}\n}\n",
+    )
+    .unwrap();
+    assert!(agent.related_tests_hint("cargo test queue").is_none());
+    // The default configuration leaves `assistance.enabled` off; the advice still applies.
+    assert!(!agent.config.assistance.enabled);
+    let hint = agent.related_tests_hint("cargo test").unwrap();
+    assert!(hint.contains("queue::tests::"), "{hint}");
+    assert!(!hint.contains("gaps"), "{hint}");
+    assert!(agent.related_tests_hint("cargo test").is_none());
+}

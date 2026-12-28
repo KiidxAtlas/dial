@@ -45,6 +45,15 @@ export interface TrainingProgress {
   peak_memory_gb?: number | null;
 }
 
+export interface TrainingEvaluation {
+  candidate: number;
+  baseline: number;
+  activated: boolean;
+  decision: string;
+  reason: string;
+  scores: { name: string; primary: boolean; baseline: number; candidate: number; cases: number }[];
+}
+
 export interface TrainingStatus {
   format: LocalFormatKind | null;
   gguf_file?: string | null;
@@ -58,6 +67,9 @@ export interface TrainingStatus {
   verified_turns: number;
   approved_snapshots: number;
   version: { id: number; kind: string } | null;
+  /** What a rollback restores. Missing from engines that cannot roll back over RPC. */
+  previous_version?: number | null;
+  evaluation?: TrainingEvaluation | null;
   has_adapter?: boolean;
   adapter_path?: string | null;
   config?: TrainingConfigSummary;
@@ -91,6 +103,12 @@ export function trainingBlock(s: TrainingStatus): string {
   if (s.paused) return 'Scheduling is paused for this base.';
   if (s.compute_paused) return 'Background compute is paused. Resume it in Dial before starting a run.';
   return '';
+}
+
+/** The latest evaluation in one line. A rejected or stale candidate never became live. */
+export function evaluationSummary(e: TrainingEvaluation): string {
+  return e.activated ? `v${e.candidate} passed its checks against v${e.baseline} and became live.`
+    : `v${e.candidate} was not used: ${e.decision === 'gate rejected' ? e.reason || 'it did not pass its checks' : e.decision}.`.replace(/\.\.$/, '.');
 }
 
 export function jobTitle(job: NonNullable<TrainingStatus['job']>): string {

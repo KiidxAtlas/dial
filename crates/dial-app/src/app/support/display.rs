@@ -8,26 +8,6 @@ pub(in crate::app) fn short(id: &str) -> String {
     id.chars().take(8).collect()
 }
 
-pub(in crate::app) fn session_age(started: &str) -> String {
-    let Some(stamp) = started.get(..19).and_then(crate::platform::time::parse_utc) else {
-        return started.to_owned();
-    };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
-        .unwrap_or(0);
-    let seconds = now.saturating_sub(stamp).max(0) as u64;
-    if seconds < 60 {
-        "now".into()
-    } else if seconds < 3600 {
-        format!("{}m ago", seconds / 60)
-    } else if seconds < 86400 {
-        format!("{}h ago", seconds / 3600)
-    } else {
-        format!("{}d ago", seconds / 86400)
-    }
-}
-
 /// An effective snapshot includes private policy and resolved limits omitted from persisted TOML.
 pub(crate) fn config_key(config: &Config) -> String {
     let mut table = toml::Table::try_from(config).expect("validated config serializes");

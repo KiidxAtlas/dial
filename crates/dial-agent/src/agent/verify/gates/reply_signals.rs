@@ -117,8 +117,9 @@ pub(in crate::agent) fn awaiting_input(text: &str) -> bool {
 /// Whether an answer says a capability is unavailable to the agent itself ("I cannot provide an
 /// interactive terminal", "a browser is not available to me"): one sentence pairs a first-person
 /// subject or object with a denial and a capability noun, so prose about the project ("this env
-/// var is not available in tests") does not match. Code is ignored. A heuristic for one search
-/// reminder per turn, never a reason to reject an answer outright.
+/// var is not available in tests") does not match. Nouns match at word starts ("probability" is not
+/// an ability), and access to the agent's own inner state is not a missing tool. Code is ignored.
+/// A heuristic for one search reminder per turn, never a reason to reject an answer outright.
 pub(in crate::agent) fn denies_capability(text: &str) -> bool {
     const FIRST_PERSON: &[&str] = &["i", "i'm", "im", "i've", "me", "my", "myself"];
     const DENIALS: &[&str] = &[
@@ -136,34 +137,35 @@ pub(in crate::agent) fn denies_capability(text: &str) -> bool {
         "not supported",
         "lack ",
     ];
-    const CAPABILITIES: &[&str] = &[
+    const CAPABILITY_STEMS: &[&str] = &[
         "tool",
         "environment",
         "terminal",
-        "tty",
-        "access to",
         "capabilit",
-        "ability",
+        "abilit",
         "interactive",
         "browser",
         "internet",
         "network",
         "display",
         "screen",
-        "gui",
     ];
+    const CAPABILITY_WORDS: &[&str] = &["tty", "gui"];
     text.split("```")
         .step_by(2)
         .flat_map(|prose| prose.split(['.', '!', '?', '\n']))
-        .map(normalize_prose)
+        .map(|sentence| normalize_prose(sentence).replace("neural network", ""))
         .any(|sentence| {
-            sentence
-                .split(|c: char| !c.is_alphanumeric() && c != '\'')
-                .any(|word| FIRST_PERSON.contains(&word))
+            let words = || sentence.split(|c: char| !c.is_alphanumeric() && c != '\'');
+            words().any(|word| FIRST_PERSON.contains(&word))
                 && DENIALS.iter().any(|denial| sentence.contains(denial))
-                && CAPABILITIES
-                    .iter()
-                    .any(|capability| sentence.contains(capability))
+                && (words().any(|word| {
+                    CAPABILITY_WORDS.contains(&word)
+                        || CAPABILITY_STEMS.iter().any(|stem| word.starts_with(stem))
+                }) || sentence
+                    .split("access to ")
+                    .skip(1)
+                    .any(|object| !object.starts_with("my ")))
         })
 }
 

@@ -193,7 +193,8 @@ pub struct RunMetrics {
     /// Absent fields in older runtimes remain absent (unknown), not fabricated zeros.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_usage: Option<serde_json::Value>,
-    /// SHA256 of the trimmed final completed response; never stores response text.
+    /// SHA256 of the trimmed final completed response. The metrics never store its text; a failed
+    /// case keeps an excerpt in [`CaseEvidence::failed_response`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_sha256: Option<String>,
     /// Runtime instrumentation only; unavailable counters must be omitted, not estimated from
@@ -209,6 +210,12 @@ pub struct RunMetrics {
     /// legacy reports and when no send was dispatched; its unknown fields are `null`, not zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stall: Option<stall::StallMetrics>,
+    /// Final response text, held only until grading; a failed case keeps an excerpt as evidence.
+    #[serde(skip)]
+    pub final_response: Option<String>,
+    /// Redacted, bounded error texts of the first failed tool calls; moved into the evidence.
+    #[serde(skip)]
+    pub tool_error_details: Vec<ToolErrorDetail>,
     /// Harness-side event recorder behind `stall`; never serialized.
     #[serde(skip)]
     pub stall_recorder: stall::StallRecorder,
@@ -538,7 +545,24 @@ pub struct CaseEvidence {
     /// diagnostics). Absent for successful runs and legacy reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_error_detail: Option<String>,
+    /// Redacted, bounded final response of a case that did not pass. Absent for passing cases,
+    /// runs without a response and legacy reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_response: Option<String>,
+    /// Redacted, bounded error texts of failed tool calls, at most [`MAX_TOOL_ERROR_DETAILS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_error_details: Vec<ToolErrorDetail>,
 }
+
+/// What the model was told when one of its tool calls failed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToolErrorDetail {
+    pub tool: String,
+    pub error: String,
+}
+
+/// Failed tool calls whose error text one case keeps; `tool_errors` still counts them all.
+pub const MAX_TOOL_ERROR_DETAILS: usize = 16;
 
 /// Upper bound on a recorded agent failure reason, in bytes.
 pub const MAX_FAILURE_DETAIL_BYTES: usize = 2 * 1024;
@@ -1005,6 +1029,10 @@ pub struct AssistanceOverrides {
     /// Maps to `assistance.local.enabled`: the local-model profile (tiers, edit default, sampling,
     /// reasoning cap, escalation) for locally served models. Absent in older reports.
     pub local_profile: Option<bool>,
+    /// Maps to `assistance.local.guards`. Absent in older reports.
+    pub local_guards: Option<bool>,
+    /// Maps to `assistance.local.simple`. Absent in older reports.
+    pub local_simple: Option<bool>,
     /// Pins `harness.tools` to the bash-only roster (`config::tools::BASH_ONLY`) when `true`, or to the
     /// shipped default roster when `false`. Absent in older reports.
     pub bash_only: Option<bool>,
@@ -1818,7 +1846,6 @@ impl BenchmarkSuite {
                 passed,
                 checks_passed,
                 checks_total: case.checks.len(),
-                metrics,
                 evidence: Some(CaseEvidence {
                     categories: case.categories.clone(),
                     outcome_checks,
@@ -1827,7 +1854,14 @@ impl BenchmarkSuite {
                     unavailable_check_indices,
                     contract_sha256: dial_core::sha256_hex(serde_json::to_vec(case)?),
                     agent_error_detail,
+                    failed_response: metrics
+                        .final_response
+                        .take()
+                        .filter(|_| !passed)
+                        .map(|text| failure_detail(&text, "")),
+                    tool_error_details: std::mem::take(&mut metrics.tool_error_details),
                 }),
+                metrics,
             });
             if let Some(recorder) = recorder.as_deref_mut() {
                 recorder.record(results.last().expect("just recorded case"))?;

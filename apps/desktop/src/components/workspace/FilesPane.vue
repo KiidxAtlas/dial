@@ -3,12 +3,13 @@
 // be mentioned in the prompt so the agent reads it. Git-ignored entries are hidden unless asked for,
 // and changed files carry their Git status letter.
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import LoadingRows from "../LoadingRows.vue";
 import { ask } from "../../confirmation";
 import { files as fileActions, showToast, workspaceChange, workspaceFiles } from "../../bridge";
 import { useFileTreeSearch } from "../../fileTreeSearch";
 import { openMenu, ui, type MenuItem } from "../../ui";
 import { copyText } from "../../sessionActions";
-import { addToPrompt, canGoBackFromFile, goBackFromFile, mention, projectPref, setProjectPref, showDiff, showFile, showPanel, workspaceDrafts } from "../../workspace";
+import { addToPrompt, canGoBackFromFile, goBackFromFile, insertInTerminal, mention, projectPref, setProjectPref, showDiff, showFile, showPanel, workspaceDrafts } from "../../workspace";
 import { paneError, paneErrorText, type PaneError } from "../../paneErrors";
 import { renamedPath } from "../../workspaceDrafts";
 import { joinPath } from "../../paths";
@@ -16,6 +17,8 @@ import { gitMarkers, type GitFileStatus, type GrepMatch } from "../../workspaceG
 import { workspaceGitApi, type GitDirEntry } from "../../workspaceGitApi";
 import type { DirEntry, FileView, OpenSnapshot } from "../../types";
 import CodeBlock from "../CodeBlock.vue";
+import { shellQuote } from "../../paths";
+import { vKeepScroll } from "../../keepScroll";
 import Icon from "../Icon.vue";
 
 const props = defineProps<{ snap: OpenSnapshot; active: boolean }>();
@@ -35,6 +38,8 @@ const contentMode = ref(false);
 const { filter, query, paths, status, refreshSearch } = useFileTreeSearch(workspaceFiles.search, () => !contentMode.value);
 const file = ref<FileView | null>(null);
 const fileError = ref<PaneError | null>(null);
+/** Why the project folder itself could not be listed. */
+const treeError = ref<PaneError | null>(null);
 const editing = ref(false);
 const conflict = computed(() => {
   const view = file.value;
@@ -146,10 +151,13 @@ async function load(path: string, quiet = false) {
   const current = () => props.snap.workspace.root === root && loading.get(path) === id;
   try {
     const entries = await workspaceGitApi.list(path, root, showIgnored.value);
-    if (current()) children.set(path, entries);
+    if (!current()) return;
+    children.set(path, entries);
+    if (!path) treeError.value = null;
   } catch (error) {
     if (!current()) return;
-    if (!quiet) showToast(paneErrorText(error));
+    if (!path) treeError.value = paneError(error);
+    else if (!quiet) showToast(paneErrorText(error));
     else if (expanded.delete(path)) saveExpanded();
   } finally {
     if (current()) loading.delete(path);
@@ -264,6 +272,7 @@ async function closeFile() {
 async function saveEdit() {
   if (!file.value || !editing.value || conflict.value || saving.value) return;
   const path = file.value.path, root = props.snap.workspace.root;
+  const view = file.value;
   try {
     const updated = await workspaceDrafts.save(root, path, snapshot =>
       workspaceGitApi.write(path, snapshot.text, root, snapshot.baseSha256));
@@ -274,6 +283,15 @@ async function saveEdit() {
     showToast(`Saved ${path}`);
     void loadStatus();
   } catch (error) {
+    // A refused write can mean the disk version changed. Reuse draft recovery,
+    // but never replace a newer editor or promote a new hash onto unsaved text.
+    if (file.value === view && editing.value && props.snap.workspace.root === root && ui.filePath === path
+        && paneError(error).detail.includes("changed on disk since you opened it")) {
+      editing.value = false;
+      file.value = null;
+      await openFile(path);
+      if (conflict.value) return;
+    }
     showToast(paneErrorText(error));
   }
 }
@@ -443,6 +461,7 @@ function menu(event: MouseEvent, entry: GitDirEntry) {
       icon: "copy",
       run: () => copyText(entry.path, "Path copied"),
     },
+    { label: "Insert path in terminal", icon: "terminal", run: () => insertInTerminal(shellQuote(entry.path)) },
     { label: "Show in file manager", icon: "folder", run: () => fileActions.reveal(absolute(entry.path)) },
     { divider: true },
     { label: entry.dir ? "Delete empty folder…" : "Delete file…", icon: "trash", danger: true, run: () => void deleteEntry(entry.path, entry.dir) },
@@ -482,7 +501,7 @@ watch(
     children.clear();
     loading.clear();
     fileRequest++;
-    fileError.value = null;
+    fileError.value = treeError.value = null;
     restoreExpanded();
     file.value = null;
     editing.value = false;
@@ -576,7 +595,7 @@ onMounted(() => {
           <Icon name="refresh" :size="14" />
         </button>
       </div>
-      <div class="rows">
+      <div v-keep-scroll="JSON.stringify([snap.workspace.root, 'files'])" class="rows">
         <template v-if="query && contentMode">
           <div v-if="hitStatus" class="faint pad" role="status">{{ hitStatus }}</div>
           <button
@@ -592,7 +611,18 @@ onMounted(() => {
           </button>
         </template>
         <div v-else-if="query && status" class="faint pad" role="status">{{ status }}</div>
-        <div v-else-if="!query && loading.has('') && !rows.length" class="faint pad">Loading…</div>
+        <LoadingRows v-else-if="!query && loading.has('') && !rows.length" label="Loading files" :rows="5" />
+        <div v-else-if="!query && treeError" class="empty" role="alert">
+          <strong>Cannot list the project files: {{ treeError.title.toLowerCase() }}</strong>
+          <span v-if="treeError.hint">{{ treeError.hint }}</span>
+          <span class="mono detail">{{ treeError.detail }}</span>
+          <button class="btn btn-secondary" @click="load('')">Try again</button>
+        </div>
+        <div v-else-if="!query && children.has('') && !rows.length" class="empty" role="status">
+          <strong>No files to show</strong>
+          <span>{{ showIgnored ? "No files are visible in this folder." : "This folder is empty, or its files are hidden or ignored by Git." }}</span>
+          <button v-if="!showIgnored" class="btn btn-secondary" @click="toggleIgnored">Show ignored files</button>
+        </div>
         <div
           v-for="{ entry, depth, change } in rows"
           :key="entry.path"
@@ -699,12 +729,13 @@ onMounted(() => {
           <div v-if="file.truncated" class="faint pad">Only the first 512 KB are shown.</div>
         </div>
       </template>
-      <div v-else-if="fileError" class="empty">
+      <div v-else-if="fileError" class="empty" role="alert">
         <strong>Cannot show the file: {{ fileError.title.toLowerCase() }}</strong>
         <span v-if="fileError.hint">{{ fileError.hint }}</span>
         <span class="mono detail">{{ fileError.detail }}</span>
+        <button v-if="ui.filePath" class="btn btn-secondary" @click="openFile(ui.filePath)">Try again</button>
       </div>
-      <div v-else class="empty faint" role="status">Opening…</div>
+      <LoadingRows v-else label="Opening file" :rows="5" />
     </div>
   </div>
 </template>
@@ -729,7 +760,7 @@ onMounted(() => {
 .entry {
   display: flex;
   align-items: center;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   color: var(--text-muted);
 }
 .entry .row { flex: 1; min-width: 0; color: inherit; font-weight: inherit; }
@@ -788,11 +819,6 @@ onMounted(() => {
   color: var(--text-faint);
 }
 .hit-text {
-  font-size: 12px;
-}
-.detail {
-  max-width: 100%;
-  overflow-wrap: anywhere;
   font-size: var(--text-xs);
 }
 .viewer.reader { padding: 0; border: 0; }
@@ -849,7 +875,7 @@ onMounted(() => {
   width: 100%;
   height: 28px;
   padding-right: var(--space-xs-sm);
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   font-size: var(--text-sm);
   color: var(--text-muted);
   text-align: left;
@@ -936,7 +962,7 @@ onMounted(() => {
   height: 100%;
   resize: none;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: var(--space-sm-md) var(--space-md);
   background: var(--surface);
   color: var(--text);
@@ -948,19 +974,6 @@ onMounted(() => {
   outline: none;
   border-color: var(--border-strong);
 }
-.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-xxs);
-  margin-top: var(--space-xl);
-  text-align: center;
-}
-.empty strong {
-  font-weight: 500;
-  color: var(--text-muted);
-}
-.empty span,
 .faint {
   font-size: var(--text-sm);
   color: var(--text-faint);
@@ -974,3 +987,4 @@ onMounted(() => {
   padding: var(--space-xs-sm);
 }
 </style>
+<style scoped src="./paneEmpty.css"></style>

@@ -161,19 +161,6 @@ fn enter_submits_when_only_its_release_is_held() {
 }
 
 #[test]
-fn a_windows_editor_path_with_spaces_is_quoted_but_a_command_line_is_not() {
-    assert_eq!(
-        editor_invocation(r"C:\Program Files\Notepad++\notepad++.exe", true),
-        r"& 'C:\Program Files\Notepad++\notepad++.exe'"
-    );
-    assert_eq!(
-        editor_invocation(r"C:\it's\ed.exe", true),
-        r"& 'C:\it''s\ed.exe'"
-    );
-    assert_eq!(editor_invocation("code --wait", false), "& code --wait");
-}
-
-#[test]
 fn home_yields_to_history_search_before_navigation_or_tour_dismissal() {
     let (_home, _project, _app, mut shell) = shell();
     shell.home = Some(welcome::Home::new(
@@ -235,4 +222,25 @@ fn home_tour_dismissal_follows_its_binding_and_yields_to_the_draft() {
         assert_eq!(shell.home_key(&dismiss), bound.then_some(None));
         assert_eq!(shell.home.as_ref().unwrap().info.tour, !bound);
     }
+}
+
+#[test]
+fn a_question_mark_opens_shortcuts_only_in_an_empty_idle_composer() {
+    let (_home, _project, _app, mut shell) = shell();
+    let question = |modifiers| crossterm::event::KeyEvent::new(KeyCode::Char('?'), modifiers);
+    for modifiers in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
+        assert!(shell.opens_shortcuts(&question(modifiers)));
+    }
+    assert!(!shell.opens_shortcuts(&question(KeyModifiers::ALT)));
+
+    shell.composer.set_draft("why");
+    assert!(!shell.opens_shortcuts(&question(KeyModifiers::NONE)));
+    shell.composer.clear();
+
+    shell.composer.set_busy(true);
+    assert!(!shell.opens_shortcuts(&question(KeyModifiers::NONE)));
+    shell.composer.set_busy(false);
+
+    shell.held.push_back(key(KeyCode::Char('a')));
+    assert!(!shell.opens_shortcuts(&question(KeyModifiers::NONE)));
 }

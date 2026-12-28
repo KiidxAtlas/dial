@@ -5,7 +5,7 @@
 use crate::agent::Agent;
 use crate::app::presets::{self, Save, valid_name};
 use crate::app::{App, Shell, Step};
-use crate::checks::{CHECKS_USAGE, parse_check_add};
+use crate::checks::{CHECKS_USAGE, parse_check_add, parse_check_edit};
 use crate::config::settings_store::{self, Change, Scope};
 use crate::config::types::{Config, ModelPreset, SshHostConfig};
 use crate::config::working_modes::{TierPlan, fast_plan, set_value, slow_plan};
@@ -528,12 +528,6 @@ fn usage(shell: &mut Shell, app: &App, args: &str) -> Result<Step> {
     let (sub, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
     let user_dir = app.config.user_dir.clone();
     match sub {
-        "" | "show" if rest.trim().is_empty() => {
-            super::extensions::spawn_job(shell, "Usage", move |cancel: Arc<AtomicBool>| {
-                Ok(usage_text(&usage_report::fetch_all(&user_dir, &cancel)))
-            });
-            Ok(Step::Done)
-        }
         "reset" => {
             let rest = rest.trim().to_owned();
             super::extensions::spawn_job(shell, "Usage reset", move |cancel: Arc<AtomicBool>| {
@@ -545,10 +539,18 @@ fn usage(shell: &mut Shell, app: &App, args: &str) -> Result<Step> {
     }
 }
 
+/// Asks every signed-in provider for its plan limits, for the usage panel.
+pub(in crate::app::commands) fn plan_limits_text(
+    user_dir: &std::path::Path,
+    cancel: &Arc<AtomicBool>,
+) -> String {
+    usage_text(&usage_report::fetch_all(user_dir, cancel))
+}
+
 /// Renders every signed-in provider's limits; failures stay per provider.
 fn usage_text(outcomes: &[Outcome]) -> String {
     if outcomes.is_empty() {
-        return "No usage data: no supported provider is signed in.".to_owned();
+        return "No provider with plan limits is signed in. /login signs you in to one.".to_owned();
     }
     outcomes
         .iter()
@@ -682,8 +684,42 @@ fn checks(shell: &mut Shell, app: &App, agent: Option<&mut Agent<'_>>, args: &st
             let step = shell.save_with(app, agent, |app| {
                 app.save_project_checks(|layout| crate::checks::add_project(layout, &check))
             })?;
-            shell.note(TITLE, format!("Added check {name}."));
+            shell.note(
+                TITLE,
+                format!("Added check {name}. Try it with /checks test {name}."),
+            );
             Ok(step)
+        }
+        "edit" => {
+            let (name, edit) = parse_check_edit(rest)?;
+            let step = shell.save_with(app, agent, |app| {
+                app.save_project_checks(|layout| crate::checks::edit_project(layout, &name, &edit))
+            })?;
+            shell.note(
+                TITLE,
+                format!("Updated check {name}. Try it with /checks test {name}."),
+            );
+            Ok(step)
+        }
+        "test" => {
+            if rest.is_empty() {
+                bail!("Usage: /checks test <name>");
+            }
+            let config = shell.settings_config(app).clone();
+            let Some(check) = crate::checks::find(&config, rest) else {
+                bail!("No check named {rest}. See /checks for the configured and suggested names.");
+            };
+            let Some(agent) = agent else {
+                bail!("A check can be tested once the current turn ends.");
+            };
+            // The user-shell path keeps the approval policy and sandbox, and stays out of context.
+            shell.run_user_shell(
+                app,
+                agent,
+                &check.command,
+                false,
+                crate::checks::test_timeout(&check),
+            )
         }
         "remove" => {
             let name = rest;
@@ -739,6 +775,14 @@ fn checks_list(config: &Config) -> String {
             "  {}: {} (files: {scope}; timeout: {timeout})",
             check.name, check.command
         ));
+    }
+    let suggested = crate::checks::suggestions(config);
+    if !suggested.is_empty() {
+        lines.push("Suggested from this project (not running yet):".to_owned());
+        for check in suggested {
+            lines.push(format!("  /checks add {} -- {}", check.name, check.command));
+        }
+        lines.push("Try one first with /checks test <name>.".to_owned());
     }
     lines.join("\n")
 }

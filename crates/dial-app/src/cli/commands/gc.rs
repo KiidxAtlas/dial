@@ -19,8 +19,10 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::cli::out::{self, Column, Style};
 use crate::config::paths::Layout;
 use crate::config::settings_store;
+use crate::storage::checkpoint::SHELL_SNAPSHOT_DIR;
 use crate::storage::retention::{self, ArchiveRecord, Candidate, RetentionPolicy, Store, Verdict};
 use crate::units::human_bytes;
 
@@ -35,6 +37,7 @@ const ARTIFACTS_DIR: &str = "artifacts";
 const LIFECYCLE_DIR: &str = ".lifecycle";
 const ARCHIVE_DIR: &str = "archive";
 const SPOOL_PREFIX: &str = ".spool-";
+const SCAN_ATTEMPTS: usize = 3;
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Session header lines are read with a cap so a corrupt file cannot exhaust memory.
 const HEADER_LIMIT: u64 = 64 * 1024;
@@ -42,29 +45,29 @@ const HEADER_LIMIT: u64 = 64 * 1024;
 /// Arguments for `dial gc [flags]`.
 #[derive(Debug, Clone, Default, clap::Args)]
 pub struct GcArgs {
-    /// Perform the sweeps. Without this flag gc only reports what it would do.
+    /// Clean up. Without this, only report what would change.
     #[arg(long)]
     pub apply: bool,
-    /// Emit the report as JSON.
+    /// Print JSON.
     #[arg(long)]
     pub json: bool,
-    /// Sweep unreferenced content-addressed artifacts.
+    /// Delete saved output that no session uses.
     #[arg(long)]
     pub blobs: bool,
-    /// Archive cold sessions into `sessions/archive/`.
+    /// Move old sessions to the archive.
     #[arg(long)]
     pub archive: bool,
-    /// Checkpoint SQLite WAL files.
+    /// Compact database logs.
     #[arg(long)]
     pub wal: bool,
-    /// Prune dangling artifact lifecycle records (opt-in).
+    /// Delete records of saved output that is gone (only when asked).
     #[arg(long)]
     pub stale: bool,
-    /// Delete worker transcript directories untouched for `--prune-after-days` (opt-in).
+    /// Delete subagent transcripts untouched for `--prune-after-days` (only when asked).
     #[arg(long)]
     pub subagents: bool,
-    /// Delete other projects' Dial state whose project directory no longer exists and that is
-    /// untouched for `--prune-after-days` (opt-in).
+    /// Delete saved data of projects whose folder is gone and that is untouched for
+    /// `--prune-after-days` (only when asked).
     #[arg(long)]
     pub orphaned_projects: bool,
     /// Age in days after which `--subagents` and `--orphaned-projects` delete.
@@ -294,9 +297,12 @@ pub fn applied_settings(args: &GcArgs) -> AppliedSettings {
 pub fn run(layout: &Layout, args: GcArgs) -> Result<i32> {
     let report = execute(layout, &args, retention::now_ms())?;
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        out::json(&report)?;
     } else {
-        print!("{}", render_text(&report));
+        print!("{}", render_text(&Style::stdout(), &report));
+        if !report.apply {
+            out::hint("\nNothing changed. Clean up with `dial gc --apply`");
+        }
     }
     Ok(if report.errors().is_empty() { 0 } else { 1 })
 }
@@ -473,7 +479,41 @@ pub struct ReferenceScan {
 /// transitively from the bodies of referenced artifacts. Scanning raw bytes is deliberately
 /// conservative: a reference anywhere keeps the blob. Any read failure other than a missing
 /// referenced body fails the whole scan, because a partial reference set is not safe to sweep.
+/// Other sessions keep writing meanwhile, so a scan that lost a file starts over a few times.
 pub fn collect_references(layout: &Layout) -> Result<ReferenceScan> {
+    let mut attempt = 1;
+    loop {
+        match scan_references(layout) {
+            Err(error) if attempt < SCAN_ATTEMPTS && lost_file(&error) => attempt += 1,
+            done => return done,
+        }
+    }
+}
+
+fn lost_file(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// `None` when `path` vanished from a shell snapshot. Those copies of project files are replaced
+/// every turn and never own an artifact, so losing one does not make the scan incomplete.
+fn unless_replaced<T>(path: &Path, result: std::io::Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && path
+                    .components()
+                    .any(|part| part.as_os_str() == SHELL_SNAPSHOT_DIR) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(anyhow::Error::new(e).context(format!("reading {}", path.display()))),
+    }
+}
+
+fn scan_references(layout: &Layout) -> Result<ReferenceScan> {
     let re = artifact_ref_regex();
     let artifacts = layout.state_dir.join(ARTIFACTS_DIR);
     let mut refs: HashSet<String> = HashSet::new();
@@ -488,9 +528,17 @@ pub fn collect_references(layout: &Layout) -> Result<ReferenceScan> {
         if !dir.is_dir() {
             continue;
         }
-        for entry in fs::read_dir(&dir)? {
-            let path = entry?.path();
-            let meta = fs::symlink_metadata(&path)?;
+        let Some(entries) = unless_replaced(&dir, fs::read_dir(&dir))? else {
+            continue;
+        };
+        for entry in entries {
+            let Some(entry) = unless_replaced(&dir, entry)? else {
+                continue;
+            };
+            let path = entry.path();
+            let Some(meta) = unless_replaced(&path, fs::symlink_metadata(&path))? else {
+                continue;
+            };
             if meta.is_dir() {
                 if path != artifacts {
                     dirs.push(path);
@@ -510,8 +558,9 @@ pub fn collect_references(layout: &Layout) -> Result<ReferenceScan> {
     };
     let mut pending: Vec<String> = Vec::new();
     for path in stack {
-        let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        scan(&bytes, &mut refs, &mut pending);
+        if let Some(bytes) = unless_replaced(&path, fs::read(&path))? {
+            scan(&bytes, &mut refs, &mut pending);
+        }
     }
     if artifacts.is_dir() && !refs.is_empty() {
         let store = crate::storage::artifact::ArtifactStore::new(&artifacts)?;
@@ -1129,103 +1178,80 @@ fn sweep_orphaned_projects(
 // Text rendering
 // ---------------------------------------------------------------------------------------------
 
-pub fn render_text(report: &GcReport) -> String {
-    let mode = if report.apply { "apply" } else { "dry-run" };
-    let mut out = format!("dial gc ({mode}) state: {}\n", report.state_dir);
+fn render_text(style: &Style, report: &GcReport) -> String {
+    let (verb, archive_verb) = if report.apply {
+        ("deleted", "archived")
+    } else {
+        ("would delete", "would archive")
+    };
+    let pick = |done: usize, planned: usize| if report.apply { done } else { planned };
+    let mut rows: Vec<[String; 3]> = Vec::new();
     if let Some(s) = &report.stale {
-        out.push_str(&format!(
-            "stale: {} dangling record(s), kept {}, {} {} {}\n",
-            s.dangling_records,
-            s.kept_newest,
-            if report.apply {
-                "deleted"
-            } else {
-                "would delete"
-            },
-            if report.apply {
-                s.deleted
-            } else {
-                s.would_delete
-            },
+        rows.push([
+            "Old output records".to_owned(),
+            format!("{verb} {}", pick(s.deleted, s.would_delete)),
             human_bytes(s.bytes),
-        ));
+        ]);
     }
     if let Some(b) = &report.blobs {
-        out.push_str(&format!(
-            "blobs: {} referenced, {} unreferenced, {} {} ({})\n",
-            b.referenced,
-            b.candidates,
-            if report.apply {
-                "deleted"
-            } else {
-                "would delete"
-            },
-            if report.apply {
-                b.deleted
-            } else {
-                b.would_delete
-            },
+        rows.push([
+            "Unused saved output".to_owned(),
+            format!("{verb} {}", pick(b.deleted, b.would_delete)),
             human_bytes(b.bytes),
-        ));
+        ]);
     }
     if let Some(a) = &report.archive {
-        out.push_str(&format!(
-            "archive: {} scanned, kept {} global / {} per-cwd, {} recent, {} not cold, {} {}\n",
-            a.scanned,
-            a.kept_newest_global,
-            a.kept_newest_per_cwd,
-            a.skipped_recent,
-            a.not_cold,
-            if report.apply {
-                "archived"
-            } else {
-                "would archive"
-            },
-            if report.apply {
-                a.archived
-            } else {
-                a.would_archive
-            },
-        ));
+        rows.push([
+            "Old sessions".to_owned(),
+            format!(
+                "{archive_verb} {} of {}",
+                pick(a.archived, a.would_archive),
+                a.scanned
+            ),
+            "-".to_owned(),
+        ]);
     }
     if let Some(w) = &report.wal {
-        out.push_str(&format!(
-            "wal: {} database(s), {} in WAL{}\n",
-            w.databases.len(),
+        rows.push([
+            "Database logs".to_owned(),
+            format!(
+                "{} {}",
+                if report.apply {
+                    "compacted"
+                } else {
+                    "would compact"
+                },
+                w.databases.len()
+            ),
             human_bytes(w.wal_bytes),
-            if report.apply { ", checkpointed" } else { "" },
-        ));
+        ]);
     }
     for (label, prune) in [
-        ("subagents", &report.subagents),
-        ("orphaned projects", &report.orphaned_projects),
+        ("Subagent transcripts", &report.subagents),
+        ("Data of deleted projects", &report.orphaned_projects),
     ] {
         if let Some(p) = prune {
-            out.push_str(&format!(
-                "{label}: {} scanned, kept {}, {} {} ({})\n",
-                p.scanned,
-                p.kept,
-                if report.apply {
-                    "deleted"
-                } else {
-                    "would delete"
-                },
-                if report.apply {
-                    p.deleted
-                } else {
-                    p.would_delete
-                },
+            rows.push([
+                label.to_owned(),
+                format!(
+                    "{verb} {} of {}",
+                    pick(p.deleted, p.would_delete),
+                    p.scanned
+                ),
                 human_bytes(p.bytes),
-            ));
+            ]);
         }
     }
+    const COLUMNS: [Column; 3] = [
+        Column::new("WHAT"),
+        Column::new("RESULT"),
+        Column::new("SIZE").right(),
+    ];
+    let mut text = out::table(style, &COLUMNS, &rows);
     for error in report.errors() {
-        out.push_str(&format!("error: {error}\n"));
+        text.push_str(&format!("error: {error}\n"));
     }
-    if !report.apply {
-        out.push_str("dry-run: nothing changed; pass --apply to perform these sweeps\n");
-    }
-    out
+    text
 }
 
 #[cfg(test)]

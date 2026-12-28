@@ -68,13 +68,13 @@ fn options(args: &EditBenchArgs) -> Result<Options> {
 /// Run the benchmark; the exit code is non-zero when any result was wrong.
 pub fn run(args: &EditBenchArgs) -> Result<i32> {
     let report = run_benchmark(&options(args)?)?;
-    let json = serde_json::to_string_pretty(&report)?;
     if let Some(path) = &args.report {
+        let json = serde_json::to_string_pretty(&report)?;
         std::fs::write(path, format!("{json}\n"))
             .with_context(|| format!("writing {}", path.display()))?;
     }
     if args.json {
-        println!("{json}");
+        crate::cli::out::json(&report)?;
     } else {
         print!("{}", report.render());
     }

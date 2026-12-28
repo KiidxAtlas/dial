@@ -1,15 +1,19 @@
 //! Bounded detectors for runaway repeated reasoning and output.
 //!
-//! Three signals:
+//! Five signals:
 //! - exact suffix cycle (every model): a byte-identical unit repeated back-to-back at the end of the
 //!   stream. Units are at least two characters; short units (≤ 60) need four repeats covering 180
 //!   characters; long units need three repeats covering 1024 characters; the unit must contain a letter
 //!   or a pictograph, so separators, indentation, table borders and digit runs never count.
+//! - circling (every model): the same code block or statements keep coming back with new filler between
+//!   them, so no exact cycle forms. See [`CirclingDetector`].
+//! - hesitation pivots (every model, reasoning stream): spaced second-guessing pivots ("wait",
+//!   "actually", "hold on", "let me double-check") recurring without committing to an action.
 //! - near-duplicate and progress-stall paragraphs (semantic; gemini, deepseek and xai only).
 //! - reasoning-summary header runaway (gemini only), see [`GeminiHeaderRunDetector`].
 //!
-//! Memory is bounded: the exact tail is capped and the semantic windows hold fixed counts.
-use std::collections::{HashSet, VecDeque};
+//! Memory is bounded: the exact tail is capped, and the circling and semantic windows hold fixed counts.
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -32,10 +36,44 @@ const LEX_NOVELTY_WINDOW: usize = 8;
 const LEX_STALL_NOVELTY_FLOOR: f64 = 0.2;
 const LEX_STALL_MIN_RUN: usize = 8;
 
+/// Statements the circling detector remembers.
+const CIRCLE_WINDOW: usize = 120;
+/// Code blocks it remembers.
+const CIRCLE_BLOCK_WINDOW: usize = 24;
+/// Characters kept of one line, and of one code block; longer ones are compared by their start.
+const CIRCLE_LINE_CAP: usize = 400;
+const CIRCLE_BLOCK_CAP: usize = 4_000;
+/// Quotes of one code block that end the reply.
+const CIRCLE_BLOCK_TIMES: usize = 3;
+/// Occurrences that make a statement recurring.
+const CIRCLE_TIMES: usize = 4;
+/// A quoted block needs two lines and this many characters, so a repeated command is not a loop.
+const CIRCLE_MIN_BLOCK_CHARS: usize = 40;
+const CIRCLE_MIN_STATEMENT_CHARS: usize = 12;
+/// Fewer words is a label such as `Severity: high`, not a statement.
+const CIRCLE_MIN_STATEMENT_WORDS: usize = 4;
+const CIRCLE_MIN_RECURRING_STATEMENTS: usize = 3;
+/// Least share of remembered statements, in percent, that repeats an earlier one.
+const CIRCLE_MIN_REPEAT_PERCENT: usize = 15;
+/// Characters of repeated text kept as evidence of a loop.
+const EVIDENCE_CHAR_CAP: usize = 1_200;
+
+/// Default spaced hesitation pivots within [`HESITATION_WINDOW_CHARS`] before the detector trips.
+pub const DEFAULT_HESITATION_MAX_PIVOTS: usize = 10;
+/// Minimum characters between counted hesitation pivots (~40 tokens).
+const HESITATION_PIVOT_SPACING_CHARS: usize = 160;
+/// Rolling character span over which hesitation pivots accumulate (~1,200 tokens). Older pivots
+/// expire so long, productive reasoning spans do not trip on occasional normal revisions.
+const HESITATION_WINDOW_CHARS: usize = 4_800;
+/// Sliding character window kept to detect hesitation pivots across chunk boundaries.
+const HESITATION_TAIL_CAP: usize = 128;
+/// Maximum pivot phrases kept in loop evidence.
+const HESITATION_EXCERPT_LIMIT: usize = 10;
+
 /// Reasoning-summary headers in one generation before the gemini header runaway trips.
 pub(crate) const GEMINI_HEADER_RUNAWAY_THRESHOLD: usize = 36;
 
-/// Which detectors run for a model. The exact cycle detector runs for every model.
+/// Which detectors run for a model. The exact cycle and circling detectors run for every model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoopPolicy {
     pub semantic: bool,
@@ -51,6 +89,41 @@ impl LoopPolicy {
                 Some(Family::Gemini | Family::DeepSeek | Family::Xai)
             ),
             header: family == Some(Family::Gemini),
+        }
+    }
+}
+
+/// Which signal ended a reply. The names are recorded in loop records and benchmark reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopKind {
+    ExactCycle,
+    CodeBlock,
+    Statements,
+    Paragraphs,
+    HeaderRun,
+    /// The agent's session review saw one phrase return throughout a long reasoning span.
+    Phrase,
+    /// Repeated spaced hesitation pivots ("wait", "actually", "let me double-check") in reasoning.
+    Hesitation,
+}
+
+/// What a detector saw repeating.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LoopEvidence {
+    pub kind: LoopKind,
+    /// The repeated text, at most [`EVIDENCE_CHAR_CAP`] characters. Statements are lowercase words,
+    /// one statement per line. Unredacted: redact it before storing or displaying it.
+    pub repeated: String,
+}
+
+impl LoopEvidence {
+    pub fn new(kind: LoopKind, repeated: &str) -> Self {
+        Self {
+            kind,
+            repeated: split_at_chars(repeated.trim(), EVIDENCE_CHAR_CAP)
+                .0
+                .to_owned(),
         }
     }
 }
@@ -78,7 +151,10 @@ pub struct ThinkingLoopGuard {
     tail: Vec<char>,
     since_check: usize,
     z: Vec<usize>,
+    circling: CirclingDetector,
+    hesitation: Option<HesitationDetector>,
     semantic: Option<SemanticDetector>,
+    evidence: Option<LoopEvidence>,
 }
 
 /// A letter, or a character in the emoji/pictograph blocks (`\p{L}` or `\p{Extended_Pictographic}`).
@@ -92,8 +168,30 @@ impl ThinkingLoopGuard {
             tail: Vec::new(),
             since_check: 0,
             z: Vec::new(),
+            circling: CirclingDetector::default(),
+            hesitation: None,
             semantic: semantic.then(SemanticDetector::default),
+            evidence: None,
         }
+    }
+
+    /// Enables spaced hesitation-pivot detection with the default threshold.
+    #[must_use]
+    pub fn with_hesitation(self) -> Self {
+        self.with_hesitation_limit(DEFAULT_HESITATION_MAX_PIVOTS)
+    }
+
+    /// Enables spaced hesitation-pivot detection with a custom pivot threshold inside the rolling
+    /// window. `0` leaves the detector disabled.
+    #[must_use]
+    pub fn with_hesitation_limit(mut self, max_pivots: usize) -> Self {
+        self.hesitation = (max_pivots > 0).then(|| HesitationDetector::new(max_pivots));
+        self
+    }
+
+    /// What repeated, once `push` or `flush` has returned a reason.
+    pub fn take_evidence(&mut self) -> Option<LoopEvidence> {
+        self.evidence.take()
     }
 
     /// Feed newly streamed reasoning or text. Returns a reason on the first loop verdict.
@@ -114,23 +212,53 @@ impl ThinkingLoopGuard {
                 return Some(hit);
             }
         }
-        self.semantic.as_mut()?.push(delta)
+        if let Some(hit) = self.circling.push(delta) {
+            self.evidence = self.circling.evidence.take();
+            return Some(hit);
+        }
+        if let Some(hesitation) = &mut self.hesitation
+            && let Some(hit) = hesitation.push(delta)
+        {
+            self.evidence = hesitation.evidence.take();
+            return Some(hit);
+        }
+        let semantic = self.semantic.as_mut()?;
+        let hit = semantic.push(delta)?;
+        self.evidence = Some(LoopEvidence::new(LoopKind::Paragraphs, &semantic.last));
+        Some(hit)
     }
 
-    /// Final check when a thinking block or text stream ends: the exact cycle always, then any
-    /// buffered trailing paragraph, which may complete a duplicate cluster.
+    /// Final check when a thinking block or text stream ends: the exact cycle and the
+    /// unterminated last line always, then any buffered trailing paragraph, which may complete a
+    /// duplicate cluster.
     pub fn flush(&mut self) -> Option<String> {
         if let Some(hit) = self.exact_hit() {
             return Some(hit);
         }
-        self.semantic.as_mut()?.flush()
+        if let Some(hit) = self.circling.flush() {
+            self.evidence = self.circling.evidence.take();
+            return Some(hit);
+        }
+        if let Some(hesitation) = &mut self.hesitation
+            && let Some(hit) = hesitation.flush()
+        {
+            self.evidence = hesitation.evidence.take();
+            return Some(hit);
+        }
+        let semantic = self.semantic.as_mut()?;
+        let hit = semantic.flush()?;
+        self.evidence = Some(LoopEvidence::new(LoopKind::Paragraphs, &semantic.last));
+        Some(hit)
     }
 
     fn exact_hit(&mut self) -> Option<String> {
-        let window = &self.tail[self.tail.len().saturating_sub(EXACT_TAIL_WINDOW)..];
-        exact_cycle(window, &mut self.z).map(|(len, times)| {
-            format!("repeated an exact {len}-character cycle {times}× back-to-back")
-        })
+        let start = self.tail.len().saturating_sub(EXACT_TAIL_WINDOW);
+        let (len, times) = exact_cycle(&self.tail[start..], &mut self.z)?;
+        let unit: String = self.tail[self.tail.len() - len..].iter().collect();
+        self.evidence = Some(LoopEvidence::new(LoopKind::ExactCycle, &unit));
+        Some(format!(
+            "repeated an exact {len}-character cycle {times}× back-to-back"
+        ))
     }
 }
 
@@ -178,6 +306,285 @@ fn exact_cycle(text: &[char], z: &mut Vec<usize>) -> Option<(usize, usize)> {
     None
 }
 
+/// Finds a model going round in circles with different filler in between: quoting one code block
+/// over and over, or restating the same few sentences. Lines are compared by their words, without a
+/// leading `12:` line number. Headings, tables, bullets, indented text and short labels are ignored,
+/// and code only counts as a whole block, so generated files and structured reports do not look like
+/// loops. Sentences written without spaces between words are not counted.
+#[derive(Debug, Default)]
+struct CirclingDetector {
+    pending: String,
+    pending_chars: usize,
+    /// The open code block's lines so far.
+    block: Option<String>,
+    /// The same lines as the model wrote them.
+    raw_block: String,
+    evidence: Option<LoopEvidence>,
+    blocks: Recent,
+    statements: Recent,
+}
+
+/// How often each of the most recent items occurs among them.
+#[derive(Debug, Default)]
+struct Recent {
+    order: VecDeque<String>,
+    counts: HashMap<String, usize>,
+}
+
+impl Recent {
+    /// Adds `item` and returns its count among the last `cap` items.
+    fn add(&mut self, item: String, cap: usize) -> usize {
+        *self.counts.entry(item.clone()).or_default() += 1;
+        self.order.push_back(item.clone());
+        if self.order.len() > cap
+            && let Some(oldest) = self.order.pop_front()
+            && let Some(count) = self.counts.get_mut(&oldest)
+        {
+            *count -= 1;
+            if *count == 0 {
+                self.counts.remove(&oldest);
+            }
+        }
+        self.counts.get(&item).copied().unwrap_or(0)
+    }
+}
+
+impl CirclingDetector {
+    fn push(&mut self, delta: &str) -> Option<String> {
+        for ch in delta.chars() {
+            if ch == '\n' {
+                if let Some(hit) = self.flush() {
+                    return Some(hit);
+                }
+            } else if self.pending_chars < CIRCLE_LINE_CAP {
+                self.pending.push(ch);
+                self.pending_chars += 1;
+            }
+        }
+        None
+    }
+
+    /// Ends the current line.
+    fn flush(&mut self) -> Option<String> {
+        self.pending_chars = 0;
+        let line = std::mem::take(&mut self.pending);
+        if line.trim_start().starts_with("```") {
+            return match self.block.take() {
+                Some(block) => self.close_block(block),
+                None => {
+                    self.block = Some(String::new());
+                    self.raw_block.clear();
+                    None
+                }
+            };
+        }
+        let Some(block) = &mut self.block else {
+            return self.state(&line);
+        };
+        if self.raw_block.len() < CIRCLE_BLOCK_CAP {
+            self.raw_block.push_str(&line);
+            self.raw_block.push('\n');
+        }
+        let words = line_words(&line);
+        if !words.is_empty() && block.len() < CIRCLE_BLOCK_CAP {
+            if !block.is_empty() {
+                block.push('\n');
+            }
+            block.push_str(&words);
+        }
+        None
+    }
+
+    fn close_block(&mut self, block: String) -> Option<String> {
+        if !block.contains('\n') || block.chars().count() < CIRCLE_MIN_BLOCK_CHARS {
+            return None;
+        }
+        let count = self.blocks.add(block, CIRCLE_BLOCK_WINDOW);
+        if count < CIRCLE_BLOCK_TIMES {
+            return None;
+        }
+        self.evidence = Some(LoopEvidence::new(LoopKind::CodeBlock, &self.raw_block));
+        Some(format!(
+            "went in circles: quoted the same code block {count} times"
+        ))
+    }
+
+    fn state(&mut self, line: &str) -> Option<String> {
+        if is_layout_line(line) {
+            return None;
+        }
+        let words = line_words(line);
+        if words.chars().count() < CIRCLE_MIN_STATEMENT_CHARS
+            || words.split(' ').count() < CIRCLE_MIN_STATEMENT_WORDS
+            || self.statements.add(words, CIRCLE_WINDOW) < CIRCLE_TIMES
+        {
+            return None;
+        }
+        let Recent { order, counts } = &self.statements;
+        // In the order they were first said, so the evidence is the same on every run.
+        let mut recurring: Vec<&str> = Vec::new();
+        for statement in order {
+            if counts[statement] >= CIRCLE_TIMES && !recurring.contains(&statement.as_str()) {
+                recurring.push(statement);
+            }
+        }
+        let repeats = order.len() - counts.len();
+        if recurring.len() < CIRCLE_MIN_RECURRING_STATEMENTS
+            || repeats * 100 < order.len() * CIRCLE_MIN_REPEAT_PERCENT
+        {
+            return None;
+        }
+        self.evidence = Some(LoopEvidence::new(
+            LoopKind::Statements,
+            &recurring.join("\n"),
+        ));
+        Some(format!(
+            "went in circles: {} statements each came back {CIRCLE_TIMES} or more times",
+            recurring.len()
+        ))
+    }
+}
+
+/// Headings, tables, quotes, bullets, tags, bold titles and indented text: the shape of a document,
+/// which repeats legitimately.
+fn is_layout_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    line.starts_with("  ")
+        || line.starts_with('\t')
+        || trimmed.starts_with(['|', '#', '>', '<'])
+        || ["- ", "* ", "+ "]
+            .iter()
+            .any(|bullet| trimmed.starts_with(bullet))
+        || (trimmed.starts_with("**") && trimmed.ends_with("**"))
+}
+
+/// The lowercase words of a line joined by single spaces, without a leading `12:` line number.
+fn line_words(line: &str) -> String {
+    let trimmed = line.trim_start();
+    let unnumbered = trimmed.trim_start_matches(|c: char| c.is_ascii_digit());
+    let text = match unnumbered.strip_prefix(':') {
+        Some(rest) if unnumbered.len() < trimmed.len() => rest,
+        _ => trimmed,
+    };
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+static HESITATION_PIVOT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:\bwait(?:[,!?.:\-—–]|\s+a\s+(?:sec(?:ond)?|minute|moment)\b)|\b(?:hold on|on second thought|let me (?:reconsider|re-?read|re-?check|check again|think again|double[- ]check))\b|\bactually,\s*(?:wait|no|hold on|never ?mind)\b)",
+    )
+    .expect("static regex")
+});
+
+/// Counts spaced self-interruption pivots ("wait,", "hold on", "let me double-check",
+/// "let me reconsider", "actually, wait") inside a rolling window of a reasoning stream.
+/// Ordinary prose ("that's actually fun", "hmm", "wait for") and sparse revisions over long
+/// productive reasoning spans do not trip it.
+#[derive(Debug)]
+struct HesitationDetector {
+    max_pivots: usize,
+    tail: String,
+    tail_start_char: usize,
+    pivots: VecDeque<(usize, String)>,
+    evidence: Option<LoopEvidence>,
+}
+
+impl Default for HesitationDetector {
+    fn default() -> Self {
+        Self::new(DEFAULT_HESITATION_MAX_PIVOTS)
+    }
+}
+
+impl HesitationDetector {
+    fn new(max_pivots: usize) -> Self {
+        Self {
+            max_pivots: max_pivots.max(1),
+            tail: String::new(),
+            tail_start_char: 0,
+            pivots: VecDeque::new(),
+            evidence: None,
+        }
+    }
+    fn push(&mut self, delta: &str) -> Option<String> {
+        self.tail.push_str(delta);
+        if let Some(hit) = self.scan(false) {
+            return Some(hit);
+        }
+        self.trim_tail();
+        None
+    }
+
+    fn flush(&mut self) -> Option<String> {
+        self.scan(true)
+    }
+
+    fn scan(&mut self, flushing: bool) -> Option<String> {
+        while let Some(m) = HESITATION_PIVOT.find(&self.tail) {
+            if !flushing
+                && m.end() == self.tail.len()
+                && self
+                    .tail
+                    .chars()
+                    .last()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            {
+                // A trailing word may continue in the next chunk (e.g. "re-read" + "ing").
+                break;
+            }
+            let pivot_pos = self.tail_start_char + self.tail[..m.start()].chars().count();
+            let matched = m.as_str().to_lowercase();
+            let consumed_chars = self.tail[..m.end()].chars().count();
+            self.tail_start_char += consumed_chars;
+            self.tail.drain(..m.end());
+
+            let spaced = self.pivots.back().is_none_or(|(prev, _)| {
+                pivot_pos.saturating_sub(*prev) >= HESITATION_PIVOT_SPACING_CHARS
+            });
+            if spaced {
+                self.pivots.push_back((pivot_pos, matched));
+                while self.pivots.front().is_some_and(|(oldest, _)| {
+                    pivot_pos.saturating_sub(*oldest) > HESITATION_WINDOW_CHARS
+                }) {
+                    self.pivots.pop_front();
+                }
+                if self.pivots.len() >= self.max_pivots {
+                    let samples: Vec<&str> = self
+                        .pivots
+                        .iter()
+                        .take(HESITATION_EXCERPT_LIMIT)
+                        .map(|(_, text)| text.as_str())
+                        .collect();
+                    self.evidence =
+                        Some(LoopEvidence::new(LoopKind::Hesitation, &samples.join(", ")));
+                    return Some(format!(
+                        "hesitated in circles: {} spaced second-guessing pivots in reasoning",
+                        self.pivots.len()
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    fn trim_tail(&mut self) {
+        let total = self.tail.chars().count();
+        if total > HESITATION_TAIL_CAP {
+            let drop_chars = total - HESITATION_TAIL_CAP;
+            let byte_idx = self
+                .tail
+                .char_indices()
+                .nth(drop_chars)
+                .map_or(self.tail.len(), |(i, _)| i);
+            self.tail.drain(..byte_idx);
+            self.tail_start_char += drop_chars;
+        }
+    }
+}
+
 static BOUNDARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n\s*\n").expect("static regex"));
 
 /// Concrete-anchor pattern. `\w` and `\b` are ASCII here, as in JavaScript without the `u` flag.
@@ -202,6 +609,8 @@ struct SemanticDetector {
     anchors: VecDeque<HashSet<String>>,
     lex_stall_run: usize,
     count: usize,
+    /// The segment examined last.
+    last: String,
 }
 
 impl SemanticDetector {
@@ -246,6 +655,7 @@ impl SemanticDetector {
     }
 
     fn consume(&mut self, raw: &str) -> Option<String> {
+        self.last = raw.to_owned();
         let segment = strip_code_and_titles(raw);
         let normalized = normalize_segment(&segment);
         if normalized.len() < SEGMENT_MIN_NORM_CHARS {

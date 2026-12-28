@@ -474,6 +474,14 @@ public static class DialInstallerEd25519V1
         Write-Host '     without confinement; "dev" runs them at Windows Low integrity; "strict" uses an AppContainer.'
         Write-Host '     On first use of a sandboxed command, Dial self-tests the sandbox and refuses sandboxed commands'
         Write-Host '     if a check fails. See docs/windows.md#security.'
+        # install-all.ps1 and the npm wrapper install or report Desktop themselves.
+        # Desktop's own engine install sets both variables. Opting out of PATH alone is not Desktop.
+        $desktopEngine = $env:DIAL_INSTALL_DIR -and $env:DIAL_NO_MODIFY_PATH -eq '1'
+        if ($env:DIAL_DESKTOP_HINT -ne '0' -and -not $desktopEngine) {
+            Write-Host 'This installed the CLI only. For Dial Desktop, run:'
+            # Single quotes keep the calling PowerShell from expanding the child process's variable.
+            Write-Host '  powershell -NoProfile -Command ''$env:DIAL_DESKTOP_ONLY = 1; irm https://dial.rootatlas.dev/install | iex'''
+        }
         if (-not $env:HOME -and -not $env:USERPROFILE -and -not $env:DIAL_HOME) {
             Write-Host '  Note: HOME and USERPROFILE are not set, so Dial cannot find its config. Set $env:DIAL_HOME to a directory before running Dial.'
         }

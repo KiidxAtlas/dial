@@ -66,3 +66,32 @@ fn resume_summary_uses_saved_control_state_without_changing_conversation() {
     assert!(summary.contains("unit tests"));
     assert_eq!(session.messages(), before);
 }
+
+#[test]
+fn resume_summary_says_what_continues_and_what_stays_stopped() {
+    let mut session = Session::ephemeral();
+    let id = session.id().to_owned();
+    let state = |owner: &str, status: &str| {
+        json!({
+            "modes": {"goal": {"goal": {"objective": "ship the parser", "status": status}}},
+            "background_work": {"session": owner, "jobs": [{"name": "dev-server", "command": "npm run dev"}], "durable": ["nightly"]}
+        })
+    };
+    session.set_control_state(state(&id, "paused")).unwrap();
+    let summary = session.resume_summary();
+    assert!(
+        summary.contains("Goal (paused; /goal resume continues it): ship the parser"),
+        "{summary}"
+    );
+    assert!(summary.contains("see /jobs: nightly"), "{summary}");
+    assert!(summary.contains("not restarted: dev-server"), "{summary}");
+
+    // A fork carries the source's record but owns none of its jobs; a finished goal is not pending.
+    session
+        .set_control_state(state("source", "complete"))
+        .unwrap();
+    let summary = session.resume_summary();
+    for absent in ["Goal (", "nightly", "dev-server"] {
+        assert!(!summary.contains(absent), "{absent}: {summary}");
+    }
+}

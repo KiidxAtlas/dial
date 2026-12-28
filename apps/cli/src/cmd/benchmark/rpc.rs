@@ -1,8 +1,9 @@
 //! Benchmark child protocol: every turn stays in one process/session, with bounded event capture.
 use anyhow::{Context, Result, ensure};
 use dial::benchmark::{
-    AgentFailure, BenchmarkCase, ChildEvent, InflightProgress, PostCheckEnd, PostCheckTiming,
-    RunMetrics, ToolTrace, WorkerCollaboration, WorkerExecution, failure_detail, response_sha256,
+    AgentFailure, BenchmarkCase, ChildEvent, InflightProgress, MAX_TOOL_ERROR_DETAILS,
+    PostCheckEnd, PostCheckTiming, RunMetrics, ToolErrorDetail, ToolTrace, WorkerCollaboration,
+    WorkerExecution, failure_detail, response_sha256,
 };
 use dial_client::{Client, Message, RequestId};
 use serde_json::{Value, json};
@@ -364,6 +365,14 @@ fn observe(m: &mut RunMetrics, event: &Value) {
             m.tool_calls += 1;
             if event["is_error"] == true {
                 m.tool_errors += 1;
+                if m.tool_error_details.len() < MAX_TOOL_ERROR_DETAILS
+                    && let Some(text) = event["text"].as_str()
+                {
+                    m.tool_error_details.push(ToolErrorDetail {
+                        tool: event["name"].as_str().unwrap_or("unknown").to_owned(),
+                        error: failure_detail(text, ""),
+                    });
+                }
             }
             match event["name"].as_str() {
                 Some("artifact_search") => m.artifacts_retrieved += 1,
@@ -701,6 +710,7 @@ pub fn run_configured(
                 .as_str()
                 .map(|outcome| outcome == "completed");
             metrics.response_sha256 = report["text"].as_str().map(response_sha256);
+            metrics.final_response = report["text"].as_str().map(str::to_owned);
             if let Some(speculation) = report.get("speculation") {
                 for (name, target) in [
                     ("started", &mut metrics.speculative_preparations),
@@ -832,8 +842,8 @@ pub fn run_configured(
 }
 
 /// Opt-in measurement aid: with `DIAL_BENCHMARK_KEEP_SESSIONS=<dir>`, copies this case's session
-/// journals out of the temporary home before it is deleted, into `<dir>/<case>-<unix ms>/`. Off by
-/// default; agent behavior and reports are unchanged. Copy failures are reported, not fatal.
+/// journals, and its loop records under `loops/`, out of the temporary home before it is deleted,
+/// into `<dir>/<case>-<unix ms>/`. Off by default; agent behavior and reports are unchanged. Copy failures are reported, not fatal.
 fn keep_sessions(user_home: &Path, case_id: &str) {
     let Some(root) = std::env::var_os("DIAL_BENCHMARK_KEEP_SESSIONS") else {
         return;
@@ -852,10 +862,19 @@ fn keep_sessions(user_home: &Path, case_id: &str) {
         })
         .collect();
     let target = Path::new(&root).join(format!("{safe}-{stamp}"));
-    let copy = || -> std::io::Result<()> {
-        for project in std::fs::read_dir(user_home.join("projects"))? {
-            let sessions = project?.path().join("sessions");
-            let Ok(entries) = std::fs::read_dir(&sessions) else {
+    if let Err(error) = copy_evidence(user_home, &target) {
+        eprintln!("benchmark case {case_id}: could not keep session evidence: {error}");
+    }
+}
+
+fn copy_evidence(user_home: &Path, target: &Path) -> std::io::Result<()> {
+    for project in std::fs::read_dir(user_home.join("projects"))? {
+        let project = project?.path();
+        for (source, target) in [
+            (project.join("sessions"), target.to_path_buf()),
+            (project.join("loops"), target.join("loops")),
+        ] {
+            let Ok(entries) = std::fs::read_dir(&source) else {
                 continue;
             };
             for entry in entries {
@@ -868,11 +887,8 @@ fn keep_sessions(user_home: &Path, case_id: &str) {
                 }
             }
         }
-        Ok(())
-    };
-    if let Err(error) = copy() {
-        eprintln!("benchmark case {case_id}: could not keep session journals: {error}");
     }
+    Ok(())
 }
 
 #[cfg(test)]

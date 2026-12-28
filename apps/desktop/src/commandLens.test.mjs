@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { commandLens } from './commandLens.ts';
+import { commandLens, coverageHint } from './commandLens.ts';
+
+test('coverage hints distinguish partial receipts from matching source text and complete ranges', () => {
+  const hint = (activity, text, state = 'succeeded') => coverageHint({ activity, state, output: { text } });
+  const page = '[coverage: results=4; unreadable_files=0; partial_files=2; coverage incomplete]\n[page: {"next_cursor":"next"}]';
+  assert.equal(hint('search', page), 'Partial search · 2 shortened · More results available');
+  assert.equal(hint('search', '[coverage: results=1; walk complete]'), null);
+  assert.equal(hint('search', '[coverage: results=0; binary_files=1; walk complete; excluded_by_ignore_or_policy=5]'),
+    '5 excluded by ignore rules or policy · 1 binary skipped');
+  assert.equal(hint('search', '[coverage: files=2; matches=4; truncated=true; walk_entries=5; excluded_by_ignore_or_policy=1; coverage incomplete]'),
+    'Partial search · 1 excluded by ignore rules or policy');
+  assert.equal(hint('search', `file:1:${page}`), null);
+  assert.equal(hint('search', page, 'failed'), null);
+  assert.equal(hint('run', page), null);
+  assert.equal(hint('read', '[lines 1-3 of 3]'), null);
+  assert.equal(hint('read', '1:[lines 2-3 of 3]'), null);
+  assert.equal(hint('read', '[lines 2-3 of 3]'), 'Partial read · lines 2–3 of 3');
+  assert.equal(hint('read', '[lines 1-3 of 3]\n[lines 2-3 of 5]'), 'Partial read · lines 2–3 of 5');
+  assert.equal(hint('read', '[lines 1 of 3]\n[lines 2-3 of 5]'), 'Partial read · 2 ranges');
+});
 
 function lens(text, target = 'cargo test', root = '/project', extra = {}) {
   return commandLens({ target, activity: 'run', state: 'failed', output: { caption: 'result', text }, ...extra }, root);

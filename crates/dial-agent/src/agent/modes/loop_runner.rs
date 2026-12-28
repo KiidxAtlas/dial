@@ -21,7 +21,7 @@ pub const CONDITION_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the shell checks a running `--while` / `--until` condition for its verdict.
 pub const CONDITION_POLL: Duration = Duration::from_millis(20);
 
-pub(crate) const USAGE: &str = "Usage: /loop [count|duration] [--while|--until '<command>'] [prompt]. Examples: /loop 10, /loop 10m, /loop 20 --until 'bun test' fix the failing tests.";
+pub(crate) const USAGE: &str = "Usage: /loop [status|stop|count|duration] [--while|--until '<command>'] [prompt]. Examples: /loop 10, /loop 10m, /loop 20 --until 'bun test' fix the failing tests.";
 
 const LIMIT_REACHED: &str = "Loop limit reached. Loop mode disabled.";
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -522,6 +522,22 @@ impl Budget {
             Budget::Deadline { total, .. } => format!("{} limit", format_budget(total)),
         }
     }
+
+    /// What is left at `now`.
+    fn left(&self, now: Instant) -> String {
+        match *self {
+            Budget::Iterations { .. } => self.describe(),
+            Budget::Deadline { total, started } => {
+                let left = total.saturating_sub(now.saturating_duration_since(started));
+                format!(
+                    "{} of {} left",
+                    // Whole seconds: the exact remainder would read as "4m59s871ms".
+                    format_budget(Duration::from_secs(left.as_secs())),
+                    format_budget(total)
+                )
+            }
+        }
+    }
 }
 
 /// What the run loop should do with the loop at a given instant.
@@ -594,8 +610,34 @@ impl LoopMode {
             "Your next prompt will repeat after each turn."
         };
         format!(
-            "Loop mode enabled.{limit}{remaining}{condition} {tail} Esc suspends the ongoing loop; /loop again to disable."
+            "Loop mode enabled.{limit}{remaining}{condition} {tail} Esc pauses it; /loop stop ends it; /loop status shows what is left."
         )
+    }
+
+    /// One line on what the loop will do next, its remaining limit and how to stop it.
+    pub fn status(&self, now: Instant) -> String {
+        if !self.enabled {
+            return "Loop is off. /loop [count|duration] [prompt] starts one.".into();
+        }
+        let next = if self.paused {
+            "Loop paused; your next prompt resumes it"
+        } else if self.gate.is_some() {
+            "Loop on; checking its condition"
+        } else if self.prompt.is_none() {
+            "Loop on; your next prompt will repeat"
+        } else {
+            "Loop on; repeats after this turn"
+        };
+        let left = self
+            .budget
+            .map_or_else(|| "no limit".to_owned(), |budget| budget.left(now));
+        let condition = self
+            .condition
+            .as_ref()
+            .map_or_else(String::new, |condition| {
+                format!(" · {}", describe_condition(condition))
+            });
+        format!("{next} · {left}{condition} · Esc pauses, /loop stop ends it")
     }
 
     /// Turns the loop off. Returns whether it was on.

@@ -94,7 +94,7 @@ pub(crate) fn ready_frame(
     let question_input = if acp {
         json!({"supported":false,"reason":"ACP custom input capability was not negotiated"})
     } else {
-        json!({"supported":true,"protocol":1,"presentation_ack_required":true,"answer_method":"question_answer","presentation_method":"question_presented","images":"explicit_user_paths","preview":"text"})
+        json!({"supported":true,"protocol":1,"presentation_ack_required":true,"answer_method":"question_answer","presentation_method":"question_presented","skip":true,"images":"explicit_user_paths","preview":"text"})
     };
     json!({
         "event":"ready",
@@ -105,7 +105,7 @@ pub(crate) fn ready_frame(
         "model":model,
         "tools":tools,
         "image_input":image_input,
-        "features":{"type_context":true,"client_context":true,"identity_context":true,"live_identity_address":!acp,"live_wake_word":!acp,"live_wake_chats":!acp,"live_wake_routes":!acp,"prepare_local_model":true,"worker_draft_collaboration":!acp,"draft_review":!acp,"unattended_send":!acp,"require_slash_command":!acp,"keyed_send_options":!acp,"pinned_fork_journal":!acp,"live_screen_change":!acp,"live_listen_images":!acp,"live_utterance_images":!acp,"send_no_tools":!acp,"companion_notice":!acp,"companion_ack":!acp && super::companion_conversation(),"spoken_replies":!acp && super::ReplySurface::desktop() == super::ReplySurface::Chat},
+        "features":{"type_context":true,"client_context":true,"identity_context":true,"live_identity_address":!acp,"live_wake_word":!acp,"live_wake_chats":!acp,"live_wake_routes":!acp,"prepare_local_model":true,"new_session_setup":!acp,"worker_draft_collaboration":!acp,"draft_review":!acp,"unattended_send":!acp,"require_slash_command":!acp,"keyed_send_options":!acp,"pinned_fork_journal":!acp,"live_screen_change":!acp,"live_listen_images":!acp,"live_utterance_images":!acp,"send_no_tools":!acp,"companion_notice":!acp,"companion_ack":!acp && super::companion_conversation(),"spoken_replies":!acp && super::ReplySurface::desktop() == super::ReplySurface::Chat},
         "methods":methods,
         "capabilities":capabilities,
         "limits":{

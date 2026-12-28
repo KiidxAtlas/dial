@@ -48,10 +48,7 @@ fn print_bootstrap_round_trips_non_unicode_paths() {
 fn root_help_groups_every_visible_command_once_and_help_spelling_still_works() {
     let help = help_command().render_help().to_string();
     let everyday = help.find("Everyday commands:").expect("grouped");
-    assert!(
-        everyday < help.find("Inspect and research:").unwrap(),
-        "{help}"
-    );
+    assert!(everyday < help.find("Specialist:").unwrap(), "{help}");
     assert!(!help.contains("\nCommands:"), "{help}");
     let root = command();
     for sub in root.get_subcommands().filter(|sub| !sub.is_hide_set()) {
@@ -68,6 +65,22 @@ fn root_help_groups_every_visible_command_once_and_help_spelling_still_works() {
     assert!(parsed.is_ok());
     let asked = help_spelling(["dial", "help", "sessions"].map(Into::into).to_vec());
     assert_eq!(asked, ["dial", "sessions", "--help"]);
+    for (typed, asks) in [
+        (&["dial", "--no-pager", "help"][..], true),
+        (
+            &["dial", "-C", "/tmp", "--color=never", "help", "sessions"],
+            true,
+        ),
+        (&["dial", "--color", "never", "help"], true),
+        // Here "help" is an option's value or the prompt.
+        (&["dial", "-C", "help"], false),
+        (&["dial", "-p", "help"], false),
+        (&["dial", "--", "help"], false),
+        (&["dial", "explain", "help"], false),
+    ] {
+        let spelled = help_spelling(typed.iter().map(Into::into).collect());
+        assert_eq!(spelled.last().unwrap() == "--help", asks, "{typed:?}");
+    }
     let err = help_command().try_get_matches_from(asked).unwrap_err();
     assert_eq!(err.kind(), clap::error::ErrorKind::DisplayHelp);
     assert!(err.to_string().contains("sessions"), "{err}");
@@ -90,6 +103,34 @@ fn slash_cli_hints_resolve_through_the_real_clap_tree() {
         }
         assert_ne!(command.get_name(), root.get_name());
     }
+}
+
+#[test]
+fn slash_commands_that_share_a_cli_name_say_which_cli_command_matches() {
+    use clap::CommandFactory;
+    let root = Cli::command();
+    // Hidden CLI aliases do not count: `/q` quits, while the unlisted `dial q` searches the web.
+    let listed = |name: &str| {
+        root.get_subcommands()
+            .any(|sub| sub.get_name() == name || sub.get_visible_aliases().any(|a| a == name))
+    };
+    for spec in dial::ui::command_surface::COMMANDS {
+        let mut names = std::iter::once(spec.name).chain(spec.aliases.iter().map(|a| a.name));
+        if let Some(shared) = names.find(|name| listed(name)) {
+            assert!(
+                spec.cli.is_some(),
+                "/{} also exists as dial {shared}",
+                spec.name
+            );
+        }
+    }
+    // The same word means different things here, so help must name the matching command.
+    let cli = |name: &str| {
+        let specs = dial::ui::command_surface::COMMANDS;
+        specs.iter().find(|spec| spec.name == name).unwrap().cli
+    };
+    assert_eq!(cli("search"), Some("sessions search"));
+    assert_eq!(cli("setup"), Some("doctor"));
 }
 
 #[test]
@@ -228,7 +269,7 @@ fn schedule_cli_accepts_comma_and_repeated_allow_lists() {
     .unwrap();
     let Some(Command::Schedule {
         action:
-            ScheduleCommand::Add {
+            Some(ScheduleCommand::Add {
                 prompt,
                 every,
                 watch,
@@ -236,7 +277,8 @@ fn schedule_cli_accepts_comma_and_repeated_allow_lists() {
                 days: _,
                 allow,
                 id,
-            },
+            }),
+        ..
     }) = cli.command
     else {
         panic!("expected schedule add");
@@ -263,7 +305,7 @@ fn schedule_cli_accepts_clock_times_and_days() {
     .unwrap();
     let Some(Command::Schedule {
         action:
-            ScheduleCommand::Add {
+            Some(ScheduleCommand::Add {
                 prompt,
                 every,
                 watch,
@@ -271,7 +313,8 @@ fn schedule_cli_accepts_clock_times_and_days() {
                 days,
                 allow,
                 id,
-            },
+            }),
+        ..
     }) = cli.command
     else {
         panic!("expected schedule add");
@@ -287,7 +330,7 @@ fn schedule_cli_accepts_clock_times_and_days() {
 }
 
 #[test]
-fn watch_cli_requires_a_session_and_accepts_once_and_project_directory() {
+fn watch_cli_defaults_to_the_latest_session_and_accepts_once_and_project_directory() {
     let cli = Cli::try_parse_from([
         "dial",
         "-C",
@@ -300,7 +343,8 @@ fn watch_cli_requires_a_session_and_accepts_once_and_project_directory() {
     assert!(
         matches!(cli.command, Some(Command::Watch(args)) if args.session == "session_123" && args.once)
     );
-    assert!(Cli::try_parse_from(["dial", "watch"]).is_err());
+    let latest = Cli::try_parse_from(["dial", "watch"]).unwrap();
+    assert!(matches!(latest.command, Some(Command::Watch(args)) if args.session == "latest"));
 }
 
 #[test]
@@ -342,7 +386,7 @@ fn subcommand_help_lists_its_own_options_before_grouped_global_flags() {
     let safety = help.find("Permissions and isolation:").unwrap();
     assert!(own < model && model < safety, "{help}");
     let root = Cli::command().render_help().to_string();
-    assert!(root.contains("Examples:") && root.contains("Print mode exit codes:"));
+    assert!(root.contains("Examples:") && root.contains("|exit-codes|"));
     assert!(
         root.find("Running a prompt:").unwrap() < root.find("Protocols and diagnostics:").unwrap()
     );
@@ -437,7 +481,7 @@ fn weights_direction_takes_a_span_instead_of_negatives_and_edit_takes_add() {
     assert!(matches!(
         cli.command,
         Some(Command::Developer(DevCommand::Weights {
-            action: WeightsCommand::Direction { negative: None, span_last: Some(64), span_before: Some(ref before), .. }
+            action: WeightsCommand::Direction(DirectionArgs { negative: None, span_last: Some(64), span_before: Some(ref before), .. })
         })) if before == "think_end"
     ));
     assert!(
@@ -473,7 +517,7 @@ fn weights_direction_takes_a_span_instead_of_negatives_and_edit_takes_add() {
     assert!(matches!(
         cli.command,
         Some(Command::Developer(DevCommand::Weights {
-            action: WeightsCommand::Edit { method: Some(ref method), .. }
+            action: WeightsCommand::Edit(EditArgs { method: Some(ref method), .. })
         })) if method == "add"
     ));
 }
@@ -746,4 +790,70 @@ fn doctor_yes_is_the_global_yes_wherever_it_is_typed() {
     }
     // The assembled command (hidden global copies per subcommand) has no duplicate ids or flags.
     command().debug_assert();
+}
+
+#[test]
+fn json_errors_follow_the_json_flag_of_any_subcommand() {
+    for (line, expected) in [
+        ("dial", false),
+        ("dial ps", false),
+        ("dial ps --json", true),
+        ("dial sessions show aa --json", true),
+        ("dial config get ui.theme --json", true),
+    ] {
+        let matches = command()
+            .try_get_matches_from(line.split_whitespace())
+            .unwrap();
+        assert_eq!(wants_json(&matches), expected, "{line}");
+    }
+}
+
+#[test]
+fn every_command_that_only_reads_accepts_json() {
+    fn walk(command: &clap::Command, path: &str, missing: &mut Vec<String>) {
+        for sub in command.get_subcommands().filter(|sub| !sub.is_hide_set()) {
+            let path = format!("{path} {}", sub.get_name());
+            let reads = matches!(
+                sub.get_name(),
+                "list"
+                    | "status"
+                    | "show"
+                    | "search"
+                    | "find"
+                    | "get"
+                    | "check"
+                    | "history"
+                    | "installed"
+            );
+            // An option declared on the group, such as `dial models --json`, is global to it.
+            let accepts =
+                |command: &clap::Command| command.get_arguments().any(|arg| arg.get_id() == "json");
+            let inherited = command
+                .get_arguments()
+                .any(|arg| arg.get_id() == "json" && arg.is_global_set());
+            if reads && !accepts(sub) && !inherited {
+                missing.push(path.clone());
+            }
+            walk(sub, &path, missing);
+        }
+    }
+    let mut missing = Vec::new();
+    walk(&command(), "dial", &mut missing);
+    assert!(missing.is_empty(), "no --json: {missing:#?}");
+}
+
+#[test]
+fn the_colour_choice_is_known_before_help_prints() {
+    use dial::cli::out::ColorChoice::{Always, Auto, Never};
+    for (line, expected) in [
+        ("dial --help", Auto),
+        ("dial --color never --help", Never),
+        ("dial sessions --help --color=always", Always),
+        ("dial --color purple --help", Auto),
+        ("dial --color", Auto),
+        ("dial -- --color never", Auto),
+    ] {
+        let argv: Vec<std::ffi::OsString> = line.split(' ').map(Into::into).collect();
+        assert_eq!(requested_color(&argv), expected, "{line}");
+    }
 }

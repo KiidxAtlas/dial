@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isProjectRelativePath, joinPath, projectFileLink, relativeTo, separatorOf } from './paths.ts';
+import { isProjectRelativePath, joinPath, projectFileLink, relativeTo, separatorOf, shellQuote } from './paths.ts';
 
 test('only normalized portable selections can be restored or linked from command output', () => {
   for (const path of ['.env.example', 'src/a file.ts', 'a'.repeat(4096)]) assert.ok(isProjectRelativePath(path), path);
@@ -57,4 +57,17 @@ test('file citations accept Windows drive paths without admitting URL schemes', 
     ...['#anchor', 'file:///tmp/a', 'file://server/share/a.ts', 'data:text/plain,x', 'javascript:alert(1)', 'https://site', 'x://host/a', 'C:relative'].map(href => [win, href, null]),
   ]) assert.deepEqual(projectFileLink(root, href), want, href);
   assert.throws(() => projectFileLink(win, 'bad%escape'), URIError);
+});
+
+test('a path placed in the terminal stays one literal word', () => {
+  for (const [path, windows, want] of [
+    ['src/a.ts', false, 'src/a.ts'],
+    ['my notes/a b.md', false, "'my notes/a b.md'"],
+    ["it's.md", false, "'it'\\''s.md'"],
+    ['$(whoami).txt', false, "'$(whoami).txt'"],
+    ['a;b', false, "'a;b'"],
+    ['-rf', false, './-rf'], // never read as an option
+    ['-r f', false, "'./-r f'"],
+    ['my notes/a.md', true, '"my notes/a.md"'],
+  ]) assert.equal(shellQuote(path, windows), want, path);
 });

@@ -10,7 +10,7 @@ use crate::cli::model_flags::ModelFlags;
 use crate::cli::tool_flags::EffectiveSettings;
 
 /// Launch-scoped agent overrides for `--tools`, `--skills`/`--no-skills`,
-/// `--system-prompt`, `--append-system-prompt`, and `--max-time`.
+/// `--system-prompt`, `--append-system-prompt`, `--append-system-prompt-local`, and `--max-time`.
 pub fn agent_launch(settings: &EffectiveSettings, model: &ModelFlags) -> Launch {
     Launch {
         tools: settings
@@ -26,6 +26,7 @@ pub fn agent_launch(settings: &EffectiveSettings, model: &ModelFlags) -> Launch 
         deadline: model.deadline(),
         system_prompt: settings.system_prompt.clone(),
         append_system_prompt: settings.append_system_prompt.clone(),
+        append_system_prompt_local: settings.append_system_prompt_local.clone(),
         system_prompt_template: settings.system_prompt_template.clone(),
         ..Default::default()
     }

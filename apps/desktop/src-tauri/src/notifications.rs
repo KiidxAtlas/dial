@@ -139,9 +139,9 @@ pub fn publish(app: &AppHandle, workspace_root: &str, notices: Vec<SessionNotice
         let enabled = app.state::<Notifications>().0.load(Ordering::Relaxed);
         for notice in session_alerts(notices, enabled) {
             let body = match notice.kind {
-                NoticeKind::Approval => "Open the session to review an approval request.",
-                NoticeKind::Question => "Open the session to answer a question.",
-                NoticeKind::Finished => "A turn finished. Open the session to see the result.",
+                NoticeKind::Approval => "Dial needs your approval. Open the chat to review it.",
+                NoticeKind::Question => "Dial has a question for you. Open the chat to answer it.",
+                NoticeKind::Finished => "Dial finished. Open the chat to see the result.",
             };
             let destination = Target::Session(Destination {
                 workspace_root: root.clone(),

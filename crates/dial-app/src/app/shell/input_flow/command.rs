@@ -10,7 +10,7 @@ use crate::app::core::App;
 use crate::app::display::short;
 use crate::app::drive::Step;
 use crate::app::notices::{memory_status_text, memory_view_text};
-use crate::app::overlay::Which;
+use crate::app::overlay::{UsageTab, Which};
 use crate::app::selection::{PendingFavorite, cycle_set, next_favorite};
 use crate::app::shell::Shell;
 use crate::app::shell::turn_report::plural;
@@ -107,7 +107,7 @@ impl Shell {
     pub(in crate::app) fn reject_syntax(&mut self, name: &str, args: &str) -> bool {
         let registered = |name: &str| crate::app::shell::help::usage_line(name);
         let (title, usage) = match name {
-            "new" | "exit" | "fork" if !args.is_empty() => ("Session", registered(name)),
+            "exit" | "fork" if !args.is_empty() => ("Session", registered(name)),
             "undo" if turn_count(undo_target(args).1).is_none() => (
                 "Session",
                 "Usage: /undo [n] or /undo files [n]; n must be a positive whole number.".into(),
@@ -149,10 +149,10 @@ impl Shell {
     ) {
         match result {
             Ok(value) => self.note(
-                "Jobs",
+                "Workers",
                 crate::app::shell::worker_replies::text(&value, panel),
             ),
-            Err(error) => self.note("Jobs", format!("{error:#}")),
+            Err(error) => self.note("Workers", format!("{error:#}")),
         }
     }
 
@@ -210,6 +210,7 @@ impl Shell {
             self.note(&format!("/{name}"), reason);
             return Ok(Step::Done);
         }
+        self.composer.remember_command(name);
         if name == "worker" {
             if args.is_empty() {
                 self.note("Worker", "Usage: /worker <message>");
@@ -246,7 +247,12 @@ impl Shell {
         {
             return self.open(app, agent, Which::Choice(Box::new(spec)));
         }
-        if let Some(panel) = command_panel(name, args) {
+        let panel = if name == "cost" && args.is_empty() {
+            Some(Which::Stats(UsageTab::Session))
+        } else {
+            command_panel(name, args)
+        };
+        if let Some(panel) = panel {
             if matches!(panel, Which::Stats(_)) {
                 self.stats_session = Some(session_cost_text(agent));
             }
@@ -311,21 +317,28 @@ impl Shell {
             "changes" => self.changes_note(&agent.layout().unwrap_or(&app.layout).project_root),
             "theme" => return self.theme_command(app, Some(agent), args),
             "new" | "clear" => match agent.gate_session_change("session_before_switch", serde_json::json!({"reason":"new"})).map_err(anyhow::Error::msg).and_then(|()| agent.layout().context("agent has no project layout")).and_then(|layout| {
-                Session::create(
+                let mut session = Session::create(
                     layout,
                     SessionMeta {
                         model: agent.model().to_owned(),
                     },
-                )
+                )?;
+                agent.setup_for_new_session(true).install(&mut session)?;
+                Ok(session)
             }) {
                 Ok(session) => {
                     let id = session.id().to_owned();
-                    self.swap_agent_session(app, agent, session)?;
-                    agent.set_plan_mode(false);
+                    // Plan mode is live-only; the model, reasoning and folders travel in the session.
+                    let plan_mode = agent.plan_mode();
+                    let previous = self.swap_agent_session(app, agent, session)?;
+                    agent.set_plan_mode(plan_mode);
                     self.stop_loop_for_session_change();
                     self.show_session(agent.session());
                     self.set_session_id(&id);
-                    self.note("Session", format!("new session {}", short(&id)));
+                    self.note("Session", new_session_note(&id, &previous));
+                    if !args.is_empty() {
+                        return self.run_turn(app, agent, args);
+                    }
                 }
                 Err(error) => self.note("Session", format!("error: {error:#}")),
             },
@@ -404,7 +417,6 @@ impl Shell {
                 );
             }
             "permissions" => return self.permissions_command(agent, args),
-            "cost" => return self.cost_command(agent),
             "workers" => {
                 let mut bridge = Bridge::new(app, self);
                 let result = agent
@@ -593,7 +605,7 @@ impl Shell {
             }
             Err(error) => {
                 self.composer.set_busy(false);
-                self.note("Review", format!("{error:#}"));
+                self.note("AI review", format!("{error:#}"));
                 return Ok(Step::Done);
             }
         }
@@ -619,14 +631,14 @@ impl Shell {
                 Err(error) => format!("{error:#}"),
             };
             if let Err(error) =
-                crate::cli::watch::text_event(&app.layout, &self.session_id, "Review", body)
+                crate::cli::watch::text_event(&app.layout, &self.session_id, "AI review", body)
             {
                 self.note("Live feed", format!("Could not record review: {error:#}"));
             }
         }
         match result {
-            Ok(report) => self.note("Review", report),
-            Err(error) => self.note("Review", format!("{error:#}")),
+            Ok(report) => self.note("AI review", report),
+            Err(error) => self.note("AI review", format!("{error:#}")),
         }
         Ok(Step::Done)
     }
@@ -637,7 +649,7 @@ impl Shell {
             .map_or(("", ""), |(source, question)| (source, question.trim()));
         if source.is_empty() || question.is_empty() {
             self.note(
-                "Seance",
+                "Past session",
                 "Usage: /seance <session id prefix or worker id> <question>",
             );
             return Ok(Step::Done);
@@ -661,7 +673,7 @@ impl Shell {
             }
             Err(error) => {
                 self.composer.set_busy(false);
-                self.note("Seance", format!("{error:#}"));
+                self.note("Past session", format!("{error:#}"));
                 return Ok(Step::Done);
             }
         }
@@ -676,8 +688,8 @@ impl Shell {
         self.status.activity.clear();
         self.refresh_status(app, agent);
         match result {
-            Ok(answer) => self.note("Seance", answer),
-            Err(error) => self.note("Seance", format!("{error:#}")),
+            Ok(answer) => self.note("Past session", answer),
+            Err(error) => self.note("Past session", format!("{error:#}")),
         }
         Ok(Step::Done)
     }
@@ -724,9 +736,10 @@ impl Shell {
     }
 
     fn permissions_command(&mut self, agent: &mut Agent<'_>, args: &str) -> Result<Step> {
+        let saved = crate::app::shell::views::pickers::saved_rules(agent);
         let rule_line = |index: usize, rule: &crate::agent::safety::approval::PermissionRule| {
             format!(
-                "{}: {:?} {} {}{}",
+                "{}: {:?} {} {}{} ({})",
                 index + 1,
                 rule.effect,
                 rule.tool,
@@ -734,7 +747,12 @@ impl Shell {
                 rule.paths
                     .iter()
                     .map(|p| format!(" --path {p}"))
-                    .collect::<String>()
+                    .collect::<String>(),
+                if saved.contains(rule) {
+                    "saved in this project"
+                } else {
+                    "this session only"
+                }
             )
         };
         if args == "why" {
@@ -753,10 +771,21 @@ impl Shell {
                 .and_then(|n| n.checked_sub(1));
             let persist = words.any(|s| s == "--persist");
             match index {
-                Some(index) => match agent.remove_permission_rule(index, persist) {
-                    Ok(()) => self.note("Permissions", "rule removed"),
-                    Err(error) => self.note("Permissions", format!("{error:#}")),
-                },
+                Some(index) => {
+                    let still_saved = !persist
+                        && agent
+                            .permission_rules()
+                            .get(index)
+                            .is_some_and(|rule| saved.contains(rule));
+                    match agent.remove_permission_rule(index, persist) {
+                        Ok(()) if still_saved => self.note(
+                            "Permissions",
+                            "Rule removed from this session. It is still saved in this project, so new sessions will use it; --persist removes the saved copy too.",
+                        ),
+                        Ok(()) => self.note("Permissions", "Rule removed."),
+                        Err(error) => self.note("Permissions", format!("{error:#}")),
+                    }
+                }
                 None => self.note(
                     "Permissions",
                     "Usage: /permissions remove <number> [--persist]",
@@ -803,9 +832,9 @@ impl Shell {
                         Ok(()) => self.note(
                             "Permissions",
                             if persist {
-                                "rule saved"
+                                "Rule saved in this project."
                             } else {
-                                "session rule added"
+                                "Rule added for this session only."
                             },
                         ),
                         Err(error) => self.note("Permissions", format!("{error:#}")),
@@ -831,7 +860,7 @@ impl Shell {
                     "Rule {}. Delete or x twice in /permissions removes it.",
                     rule_line(index, rule)
                 ),
-                None => format!("No rule {number}. /permissions lists the saved rules."),
+                None => format!("No rule {number}. /permissions lists the rules."),
             };
             self.note("Permissions", text);
         } else if args.is_empty() {
@@ -854,15 +883,9 @@ impl Shell {
         }
         Ok(Step::Done)
     }
-
-    fn cost_command(&mut self, agent: &Agent<'_>) -> Result<Step> {
-        let text = session_cost_text(agent);
-        self.note("Cost and usage", text);
-        Ok(Step::Done)
-    }
 }
 
-/// The current session's cost and usage report, shared by `/cost` and the first tab of `/stats`.
+/// The current session's cost and usage report, shown as the usage panel's first tab and by RPC.
 pub(crate) fn session_cost_text(agent: &Agent<'_>) -> String {
     {
         let (total, turn) = agent.usage();
@@ -979,13 +1002,15 @@ pub(crate) fn session_cost_text(agent: &Agent<'_>) -> String {
 
 impl Shell {
     fn compact_command(&mut self, app: &App, agent: &mut Agent<'_>, args: &str) -> Result<Step> {
-        self.compact_command_review(app, agent, args, |shell, preview| {
-            shell.ask(
-                "Compact context?",
-                preview,
-                &[("Cancel", 'c'), ("Compact", 's')],
-            ) == Some(1)
-        })
+        self.compact_command_review(app, agent, args, Self::confirm_compaction)
+    }
+
+    fn confirm_compaction(&mut self, preview: &str) -> bool {
+        self.ask(
+            "Compact context?",
+            preview,
+            &[("Cancel", 'c'), ("Compact", 's')],
+        ) == Some(1)
     }
 
     fn compact_command_review(
@@ -995,13 +1020,32 @@ impl Shell {
         args: &str,
         review: impl FnOnce(&mut Self, &str) -> bool,
     ) -> Result<Step> {
-        let mut options = match crate::config::compaction::CompactionOptions::from_args(args) {
-            Ok(options) => options,
+        match crate::config::compaction::CompactionOptions::from_args(args) {
+            Ok(options) => self.review_compaction(app, agent, options, review),
             Err(error) => {
                 self.note("Context", format!("{error:#}"));
-                return Ok(Step::Done);
+                Ok(Step::Done)
             }
-        };
+        }
+    }
+
+    /// `/handoff` and `/shake`: the preview and confirmation `/compact` shows, for a fixed method.
+    pub(in crate::app) fn compact_with_review(
+        &mut self,
+        app: &App,
+        agent: &mut Agent<'_>,
+        options: crate::config::compaction::CompactionOptions,
+    ) -> Result<Step> {
+        self.review_compaction(app, agent, options, Self::confirm_compaction)
+    }
+
+    fn review_compaction(
+        &mut self,
+        app: &App,
+        agent: &mut Agent<'_>,
+        mut options: crate::config::compaction::CompactionOptions,
+        review: impl FnOnce(&mut Self, &str) -> bool,
+    ) -> Result<Step> {
         options.suppress_continuation = true;
         let preview = match super::context_decision::render_compaction_preflight(agent, &options) {
             Ok(preview) => preview,
@@ -1019,9 +1063,9 @@ impl Shell {
         self.run_manual_compaction(app, agent, options)
     }
 
-    /// The manual compaction run that `/compact` (after its confirmation), `/handoff` and `/shake`
-    /// share: wait for the current compute, show the compacting phase and drive the engine.
-    pub(in crate::app) fn run_manual_compaction(
+    /// The confirmed compaction run: wait for the current compute, show the compacting phase and
+    /// drive the engine.
+    fn run_manual_compaction(
         &mut self,
         app: &App,
         agent: &mut Agent<'_>,
@@ -1268,6 +1312,19 @@ impl Shell {
         self.note("Context", text);
         Ok(Step::Done)
     }
+}
+
+/// Names the way back after `/new`; an empty previous conversation has nothing to return to.
+fn new_session_note(id: &str, previous: &Session) -> String {
+    let created = format!("new session {}", short(id));
+    if previous.messages().is_empty() {
+        return created;
+    }
+    format!(
+        "{created} · /resume {} returns to \"{}\"",
+        short(previous.id()),
+        previous.title()
+    )
 }
 
 /// File-only mode selects file-changing checkpoints instead of conversation turns.

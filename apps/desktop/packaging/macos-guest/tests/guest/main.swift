@@ -2,10 +2,7 @@
 // the key table, coordinate mapping, PPM encoding, and the framed serve loop over a socketpair with a
 // fake backend. Nothing here touches the VM, vsock, Screen Recording or event posting.
 //
-// Run from packaging/macos-guest:
-//   swiftc -swift-version 5 -D DIAL_GUEST_TESTS Guest.swift tests/guest/main.swift -o /tmp/dial-guest-tests
-//   /tmp/dial-guest-tests
-// (tests/run.sh builds the host helper suite in tests/main.swift; it is separate from this file.)
+// Run with tests/run.sh, which also builds the host helper and bridge suites.
 
 import Foundation
 

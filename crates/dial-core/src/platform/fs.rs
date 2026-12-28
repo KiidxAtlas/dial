@@ -232,10 +232,44 @@ pub fn path_owned_by_system(path: &Path) -> io::Result<bool> {
 
 /// Non-blocking advisory lock for an append-only journal that other handles must still read.
 /// Unix takes `flock` (compatible with `fs2`); Windows byte-range locks are mandatory, so it
-/// locks one byte at an offset no journal reaches, leaving the data readable. The lock is
-/// released when the handle closes. Contention is reported as `ErrorKind::WouldBlock`.
+/// locks one byte at an offset no journal reaches, leaving the data readable. The lock ends when
+/// every copy of the handle closes; hold it through [`JournalLock`] to end it at a definite point.
+/// Contention is reported as `ErrorKind::WouldBlock`.
 pub fn try_lock_journal(file: &File, exclusive: bool) -> io::Result<()> {
     super::imp::fs::try_lock_journal(file, exclusive)
+}
+
+/// A handle holding the lock of [`try_lock_journal`], released on drop. Closing the handle alone is
+/// not enough: a child being spawned by any thread shares the lock until it execs, so a closed
+/// journal would still look busy.
+#[derive(Debug)]
+pub struct JournalLock(File);
+
+impl JournalLock {
+    /// Takes over `file`, whose lock the caller already acquired.
+    pub fn held(file: File) -> Self {
+        Self(file)
+    }
+
+    /// Locks `file` without blocking.
+    pub fn try_acquire(file: File, exclusive: bool) -> io::Result<Self> {
+        try_lock_journal(&file, exclusive)?;
+        Ok(Self(file))
+    }
+}
+
+impl std::ops::Deref for JournalLock {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for JournalLock {
+    fn drop(&mut self) {
+        // Closing the handle still releases the lock if this fails.
+        let _ = super::imp::fs::unlock_journal(&self.0);
+    }
 }
 
 /// Hard-link count of the open file.

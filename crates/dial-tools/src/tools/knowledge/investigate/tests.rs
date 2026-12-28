@@ -57,6 +57,13 @@ fn compare_retains_inputs_and_interpret_checks_quotes_and_attribution() {
             .unwrap()
             .contains("+timeout = 10")
     );
+    let shown = comparison_text(&out);
+    assert!(shown.contains("-timeout = 5\n+timeout = 10"), "{shown}");
+    assert!(shown.contains(&a) && shown.contains(&b) && shown.contains(citation(&out)));
+    assert!(!shown.contains("comparison_inputs") && !shown.contains("UNTRUSTED"));
+    let copy = source(&ws, "timeout = 5\n");
+    let same = run(&ws, &json!({"action":"compare","reference":a,"other":copy})).unwrap();
+    assert!(comparison_text(&same).contains("The two saved texts are identical."));
     let args = json!({"action":"interpret","reference":a,"other":b,"findings":[{"claim":"timeout doubled","left_quote":"timeout = 5","right_quote":"timeout = 10"}]});
     let out = run(&ws, &args).unwrap();
     let record = ws

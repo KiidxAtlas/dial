@@ -8,8 +8,11 @@ mod own_process;
 pub mod protocol;
 pub mod replay;
 pub mod rpc;
+pub mod steering;
 pub mod supervisor;
+pub mod system1;
 pub mod task_record;
+pub mod trajectory;
 pub mod verified;
 
 use std::sync::Arc;

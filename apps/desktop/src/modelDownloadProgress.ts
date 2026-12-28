@@ -30,6 +30,7 @@ export function downloadProgress(status: DownloadStatus | null) {
   const countFiles = percent == null && filesKnown;
   return {
     label: countFiles ? 'Model files ready' : 'Model download progress',
+    percent,
     value: percent ?? (countFiles ? completedFiles : undefined),
     max: countFiles ? totalFiles : 100,
     detail: parts.length ? parts.join(' · ') : 'Waiting for the download helper to report progress…',

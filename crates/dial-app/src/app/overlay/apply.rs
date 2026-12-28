@@ -326,14 +326,14 @@ impl OverlayEnv<'_> {
                                 review: Some(review),
                             },
                         )?;
-                        Ok("Preparing model in the background; settings save only on success. Esc closes this panel and cancels preparation.".into())
+                        Ok("Preparing model in the background; settings save only on success. Closing this panel cancels preparation.".into())
                     } else {
                         ensure!(
                             !self
                                 .auth_job
                                 .as_ref()
                                 .is_some_and(|job| job.model.is_some()),
-                            "Cancel the pending model selection first (Esc)."
+                            "Cancel the pending model selection first."
                         );
                         self.app.save_reviewed_model_settings(&review)?;
                         self.reload_saved()?;
@@ -406,7 +406,7 @@ impl OverlayEnv<'_> {
                         },
                     )?;
                     Ok(format!(
-                        "Downloading {value} in the background; {path} saves only on success. Esc closes this panel and cancels the download."
+                        "Downloading {value} in the background; {path} saves only on success. Closing this panel cancels the download."
                     ))
                 })();
                 self.report(overlay, outcome);
@@ -467,7 +467,7 @@ impl OverlayEnv<'_> {
                         settings.set_setup_pending(true);
                     }
                     Ok(format!(
-                        "Setting up {value} in the background; {path} saves only on success. Esc closes this panel and cancels setup."
+                        "Setting up {value} in the background; {path} saves only on success. Closing this panel cancels setup."
                     ))
                 })();
                 self.report(overlay, outcome);

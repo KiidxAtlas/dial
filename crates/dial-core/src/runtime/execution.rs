@@ -28,6 +28,10 @@ pub struct Execution {
     /// JSON, diagnostic prose, or tool payloads; a permission refusal cannot manufacture it.
     #[serde(skip)]
     pub retry_barrier: bool,
+    /// The controller held this call once for review and will admit a retry. Never restored from
+    /// JSON, prose or tool payloads, so a permission refusal cannot claim it.
+    #[serde(skip)]
+    pub review_hold: bool,
     /// File whose state prevented a native preflight from launching a command.
     /// Only for expiring stale feedback, never evidence that a check ran.
     #[serde(skip)]

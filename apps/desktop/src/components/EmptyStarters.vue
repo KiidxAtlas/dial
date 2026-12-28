@@ -60,7 +60,7 @@ const starters = computed(() => [...(resume.value ? [{ resume: resume.value }] :
           </button>
         </template>
     </div>
-    <nav v-if="!ui.sidebarOpen && otherRecent.length" class="recent" aria-label="Recent sessions">
+    <nav v-if="!ui.sidebarOpen && otherRecent.length" class="recent" aria-label="Recent chats">
       <span class="recent-label">Other recent chats</span>
       <button v-for="(s, i) in otherRecent" :key="s.id" class="recent-row" :style="{ animationDelay: `${200 + i * 40}ms` }" :title="s.title" @click="goToSession(s)">
         <Icon name="chat" :size="13" />
@@ -104,6 +104,23 @@ const starters = computed(() => [...(resume.value ? [{ resume: resume.value }] :
   /* Holds its line while the project is read, so nothing below it jumps. */
   min-height: 32px;
 }
+/* Over artwork the list gets its own quiet pane, so no line has to compete with the picture. */
+.has-backdrop .chips {
+  padding: var(--space-xs);
+  border-radius: var(--radius-lg);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.has-backdrop .chips:empty { visibility: hidden; }
+.has-backdrop .tips {
+  padding: var(--space-xs) var(--space-sm-md);
+  border-radius: 999px;
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
 .chip {
   height: 34px;
   padding: 0 var(--space-md);
@@ -127,7 +144,7 @@ const starters = computed(() => [...(resume.value ? [{ resume: resume.value }] :
   color: var(--text);
 }
 .chip:disabled {
-  opacity: 0.45;
+  opacity: var(--disabled);
 }
 .recent {
   display: flex;

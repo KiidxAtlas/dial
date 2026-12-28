@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn live_mcp_queries_do_not_connect_to_disabled_servers_or_guess_prompt_targets() {
+    let mut config = Config::default();
+    config.mcp.clear();
+    config.mcp.insert(
+        "disabled".into(),
+        McpServerConfig {
+            enabled: false,
+            ..Default::default()
+        },
+    );
+    for kind in ["resources", "notifications", "prompts"] {
+        assert_eq!(live_listing(kind, &config), "No MCP servers are connected.");
+    }
+    let error = live_prompt(&config, "missing review topic='release notes'").unwrap_err();
+    assert_eq!(error.to_string(), "No MCP server named missing.");
+    assert!(live_prompt(&config, "disabled review invalid").is_err());
+}
+
+#[test]
 fn splits_subcommand_and_rest() {
     assert_eq!(
         split_subcommand("  add  docs --url x "),

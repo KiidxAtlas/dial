@@ -318,6 +318,19 @@ impl Agent<'_> {
         Ok(())
     }
 
+    /// Rebuilds the session's model if it was unusable at startup, so a key saved since then takes
+    /// effect without a restart. On failure the placeholder stays and reports why requests fail.
+    pub fn retry_unconfigured_model(&mut self) -> Result<()> {
+        if self
+            .backend
+            .as_ref()
+            .is_some_and(|backend| backend.is_unconfigured())
+        {
+            self.install_model_override(self.model_override.clone())?;
+        }
+        Ok(())
+    }
+
     /// Drops the session's reasoning-level choice: the current model keeps running, at the level
     /// its configuration gives it. Refused while a turn holds the backend.
     pub fn reset_thinking(&mut self) -> Result<()> {
@@ -346,11 +359,12 @@ impl Agent<'_> {
     pub(crate) fn reinstall_session_model(&mut self) -> Result<()> {
         self.plan_model_prior = None;
         self.model_override = None;
-        self.install_model_override(None)?;
-        if let Some(saved) = self.modes.switch.clone() {
-            self.switch_model(&saved.selection, saved.effort)?;
+        // An unusable configured model must not cost the session the model it saved.
+        let configured = self.install_model_override(None);
+        match self.modes.switch.clone() {
+            Some(saved) => self.switch_model(&saved.selection, saved.effort),
+            None => configured,
         }
-        Ok(())
     }
 
     /// Runs later turns on `driver` while the `model_weights` tool keeps acting on `target`, the

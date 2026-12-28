@@ -212,6 +212,77 @@ fn ordinary_queued_input_ends_a_shared_wait_without_consuming_the_message() {
     assert_eq!(ui.checks, 1, "the signal is raised once, not every poll");
 }
 
+#[test]
+fn a_background_request_steps_running_work_aside_without_ending_waits_or_adding_a_message() {
+    struct Work;
+    impl crate::tools::integrations::ext::Tool for Work {
+        fn name(&self) -> &str {
+            "work_probe"
+        }
+        fn schema(&self) -> Value {
+            json!({"type":"function","function":{"name":"work_probe","description":"fake","parameters":{"type":"object","properties":{}}}})
+        }
+        fn needs_approval(&self, _: &Value) -> bool {
+            false
+        }
+        fn concurrency(&self, _: &Value) -> crate::tools::integrations::ext::Concurrency {
+            crate::tools::integrations::ext::Concurrency::Shared
+        }
+        fn call(&self, _: &ToolContext, _: &Value) -> ToolOutput {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !crate::tools::exec::signals::steering_requested() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(2));
+            }
+            let moved = crate::tools::exec::signals::steering_requested()
+                && !crate::tools::exec::signals::wait_interrupted();
+            ToolOutput {
+                execution: Default::default(),
+                data: None,
+                text: "stepped aside".into(),
+                is_error: !moved,
+            }
+        }
+    }
+    /// The first poll is the drain before the calls start; the request arrives on the second.
+    struct Background {
+        polls: usize,
+    }
+    impl Ui for Background {
+        fn take_background_request(&mut self) -> bool {
+            self.polls += 1;
+            self.polls == 2
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    let mut registry = Registry::new();
+    registry.register(Arc::new(Work));
+    let call = ToolCall {
+        id: "work".into(),
+        name: "work_probe".into(),
+        arguments: json!({}),
+        malformed_arguments: false,
+    };
+    let mut queued = Vec::new();
+    let mut ui = Background { polls: 0 };
+    let results = parallel_tools(
+        ParallelToolContext {
+            workspace: &workspace,
+            config: &Config::default(),
+            ext: &registry,
+            interrupt: &AtomicBool::new(false),
+            ui: &mut ui,
+            pending_steering: &mut queued,
+            deadline: None,
+        },
+        &[call],
+        None,
+        None,
+    );
+    assert!(!results[0].0.is_error, "{}", results[0].0.text);
+    assert!(queued.is_empty(), "no message is added");
+}
+
 #[cfg(unix)]
 #[test]
 fn parallel_hooks_run_per_call_and_block_before_file_reads() {
@@ -622,19 +693,11 @@ fn local_startup_is_visible_and_does_not_trigger_the_reasoning_gate() {
     }
     let dir = tempfile::tempdir().unwrap();
     let python = llm::server::fixtures::fake_python(dir.path());
-    let script = std::fs::read_to_string(&python).unwrap();
-    let (shebang, rest) = script.split_once('\n').unwrap();
-    std::fs::write(
-        &python,
-        format!("{shebang}\nimport time; time.sleep(1.3)\n{rest}"),
-    )
-    .unwrap();
-    crate::platform::fs::set_mode(&python, 0o755).unwrap();
     let mut backend = Backend::new(
         ProviderKind::Local {
             model_dir: dir
                 .path()
-                .join("model-info.json")
+                .join("slow-startup")
                 .to_string_lossy()
                 .into_owned(),
         },
@@ -1352,11 +1415,13 @@ fn a_stalled_stream_after_partial_text_continues_the_turn() {
     let mut config = Config::default();
     config.request_recovery.silence_secs = 1;
     let partial = json!({"choices":[{"delta":{"content":"partial answer"}}]});
+    // Reported token counts rule out a held-back tool call, so the ordinary limit applies.
+    let counted = json!({"dial_progress":{"phase":"generating","output_tokens":3}});
     let (text, outcome, requests) = scripted_turn(
         &config,
         vec![
             crate::llm::fake::Script::StallAfter {
-                first: format!("data: {partial}\n\n"),
+                first: format!("data: {partial}\n\ndata: {counted}\n\n"),
                 silence: Duration::from_millis(1500),
             },
             sse_reply("resumed"),
@@ -1663,11 +1728,13 @@ fn a_stalled_partial_drops_external_thinking_before_it_is_kept() {
     let mut config = Config::default();
     config.request_recovery.silence_secs = 1;
     let partial = json!({"choices":[{"delta":{"content":"<scratchpad>zebraSecret</scratchpad>visible answer"}}]});
+    // Reported token counts rule out a held-back tool call, so the ordinary limit applies.
+    let counted = json!({"dial_progress":{"phase":"generating","output_tokens":3}});
     let (text, outcome, requests) = scripted_turn_with(
         &config,
         vec![
             crate::llm::fake::Script::StallAfter {
-                first: format!("data: {partial}\n\n"),
+                first: format!("data: {partial}\n\ndata: {counted}\n\n"),
                 silence: Duration::from_millis(1500),
             },
             sse_reply("resumed"),

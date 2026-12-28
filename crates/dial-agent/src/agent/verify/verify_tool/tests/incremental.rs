@@ -119,11 +119,11 @@ fn complete_inputs_reuse_across_unrelated_edits_in_check_and_gate_without_fabric
         &json!({"action":"inspect","references":[new_ref]}),
     )
     .unwrap();
-    assert!(
-        inspected.text.contains("authenticated"),
-        "{}",
-        inspected.text
+    assert_eq!(
+        inspected.data.as_ref().unwrap()["nodes"][0]["representation_status"],
+        "authenticated"
     );
+    assert!(inspected.text.contains("good"), "{}", inspected.text);
 }
 
 #[test]

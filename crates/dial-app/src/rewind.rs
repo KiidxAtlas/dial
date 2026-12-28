@@ -12,7 +12,7 @@ use crate::agent::compact::compaction;
 use crate::config::types::Config;
 use crate::llm::Chat;
 use crate::llm::provider::Backend;
-use crate::storage::checkpoint::RollbackReport;
+use crate::storage::checkpoint::{RollbackPreview, RollbackReport};
 use anyhow::{Context, Result};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -156,6 +156,46 @@ impl UndoStatus {
             Self::Partial => "partial",
             Self::NoChange => "no_change",
         }
+    }
+}
+
+/// What [`undo`] would change right now. Computing it writes nothing and runs no hooks, so a
+/// `session_before_branch` gate can still refuse the undo itself.
+#[derive(Debug, Default)]
+pub(crate) struct UndoPreview {
+    /// File changes; `None` when the undone turns recorded no checkpoint to restore.
+    pub files: Option<RollbackPreview>,
+    /// Messages that would leave the conversation. Zero: there is no turn to undo.
+    pub messages: usize,
+    /// The oldest prompt that would leave the conversation.
+    pub prompt: Option<String>,
+    /// Why the undo would refuse to start, leaving files and conversation alone.
+    pub blocked: Option<String>,
+}
+
+/// Preview of [`undo`] for the same `turns`, from the same range and checkpoint selection.
+pub(crate) fn preview_undo(agent: &Agent<'_>, turns: usize) -> UndoPreview {
+    let session = agent.session();
+    let (messages, prompt) = session.rewind_preview(turns);
+    let files = session.rewind_checkpoint_turns(turns).and_then(|linked| {
+        if linked.is_empty() {
+            return Ok(None);
+        }
+        agent
+            .checkpoints()
+            .context("checkpoints unavailable; conversation kept")?
+            .preview_conversation_rollback(session.id(), &linked)
+            .map(Some)
+    });
+    let (files, blocked) = match files {
+        Ok(files) => (files, None),
+        Err(error) => (None, Some(format!("{error:#}"))),
+    };
+    UndoPreview {
+        files,
+        messages,
+        prompt,
+        blocked,
     }
 }
 

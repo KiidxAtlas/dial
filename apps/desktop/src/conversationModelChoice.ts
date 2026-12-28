@@ -91,7 +91,7 @@ export function useConversationModelChoice(active: () => OpenSnapshot | null) {
       }
       const snap = active();
       if (!sameSession(snap)) return false;
-      const apply = snap.turnRunning || !isCurrentConversationModel(m, snap.model) || m.local || m.provider === 'mlx';
+      const apply = snap.turnRunning || !!snap.pendingChanges?.model || !isCurrentConversationModel(m, snap.model) || m.local || m.provider === 'mlx';
       const pending = apply ? engine.setModel(snap, m.provider, m.modelId, m.roleReadiness !== undefined) : Promise.resolve(true);
       // A busy tab defers confirmation until the turn ends. Allow another pick to
       // replace its queued edit, but never unlock a later runtime setup on reply.

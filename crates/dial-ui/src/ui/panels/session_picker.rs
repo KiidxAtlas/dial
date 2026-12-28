@@ -280,10 +280,11 @@ impl Picker {
                 Some("Use /delete to delete the current session.".into())
             }
             Need::Resume if open => Some(format!(
-                "{name} is open in another dial process, so it cannot be resumed here."
+                "{name} is open in another Dial process. Close it there, Ctrl+F to work on a copy, or run `dial attach {}` to join it.",
+                short(&s.id)
             )),
             Need::Rename | Need::Delete if open => Some(format!(
-                "{name} is open in another dial process; close it there first."
+                "{name} is open in another Dial process; close it there first."
             )),
             _ => None,
         }
@@ -333,7 +334,7 @@ impl Picker {
     }
 
     pub fn handle(&mut self, event: &Event, height: usize) -> Action {
-        if self.help.handle_key(event, true) {
+        if self.help.handle_key(event, &self.keys, true) {
             return Action::None;
         }
         let page = self.page_size(height);
@@ -717,7 +718,7 @@ impl Picker {
             ));
             let state = if self.open_elsewhere.contains(&s.id) {
                 Some((
-                    "Open in another dial process: resume, rename and delete are unavailable here",
+                    "Open in another Dial process: close it there, or Ctrl+F works on a copy",
                     Tok::Warning,
                 ))
             } else if s.id == self.current {

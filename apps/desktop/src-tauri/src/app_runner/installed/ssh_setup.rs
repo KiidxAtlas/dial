@@ -684,7 +684,7 @@ impl AppRunner {
             {
                 return Err(AppRunError::new(
                     "ssh_setup_cancelled",
-                    "SSH setup was cancelled. The command may still finish in the VM; press Set up SSH again to link it.",
+                    "SSH setup was stopped. The command may still finish in the VM; press Set up SSH again to link it.",
                 ));
             }
             if reported.is_none() {

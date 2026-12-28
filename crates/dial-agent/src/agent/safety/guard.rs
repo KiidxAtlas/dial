@@ -432,17 +432,58 @@ impl CallCycle {
     }
 }
 
-/// One identical call returning an identical result, recurring among otherwise varied turns
+/// One call returning one unchanged result, recurring among otherwise varied turns
 /// (A, B, A, C, A, D, ...). [`RepeatedToolCall`] sees only consecutive repeats and [`CallCycle`]
 /// only strict short periods, so an irregular revisit escapes both. The full result is part of
 /// the identity: rerunning a check whose output changed after an edit is progress, not a loop.
+/// A lookup reworded each time while its answer stays the same counts too (`reworded`).
 /// Advisory only: nothing is refused.
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::agent) struct RecurringCall {
     pub tool_name: String,
     pub count: usize,
     pub turns: usize,
+    /// The arguments differed between calls; only the tool and its result were the same.
+    pub reworded: bool,
     result_id: String,
+}
+
+/// One recurrence candidate: a call identity and the result it keeps returning.
+struct Recurrence<'a> {
+    /// Canonical arguments, or `None` for any arguments of a lookup.
+    arguments: Option<String>,
+    result: &'a serde_json::Value,
+    tool_name: String,
+    /// The newest call with this identity.
+    result_id: String,
+    count: usize,
+}
+
+/// `body` without the trailing `[elapsed …]` note `round::publish` appends to a result.
+pub(in crate::agent) fn without_elapsed(body: &str) -> &str {
+    match body.rsplit_once("\n[elapsed ") {
+        Some((rest, time)) if time.ends_with(']') && !time.contains('\n') => rest,
+        _ => body,
+    }
+}
+
+/// Whether two results say the same thing. The wall time Dial appends differs on every run.
+fn same_result(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    match (a.as_str(), b.as_str()) {
+        (Some(a), Some(b)) => without_elapsed(a) == without_elapsed(b),
+        _ => a == b,
+    }
+}
+
+/// Whether a call only looks something up, so an unchanged result means it learned nothing new.
+/// Changes and checks often answer alike ("ok", an exit status) while making progress.
+fn looks_up(name: &str, arguments: &serde_json::Value) -> bool {
+    match name {
+        "bash" => arguments["command"]
+            .as_str()
+            .is_some_and(|command| !crate::agent::safety::approval::opaque_shell_effect(command)),
+        _ => OBSERVING_TOOLS.contains(&name) && !BOOKKEEPING_TOOLS.contains(&name),
+    }
 }
 
 impl RecurringCall {
@@ -452,7 +493,9 @@ impl RecurringCall {
     const MIN_REPEATS: usize = 6;
 
     /// Walks assistant turns from the newest backwards, as [`RepeatedToolCall::detect`] does: a
-    /// turn with no calls, or with only exempt calls, ends the window. A call counts once per turn.
+    /// turn with no calls, or with only exempt calls, ends the window. An identity counts once per
+    /// turn, so a batch of lookups that all find nothing is one occurrence. Failed calls count only
+    /// when identical; varied failures belong to [`RepeatGuard`].
     pub(in crate::agent) fn detect(
         messages: &[serde_json::Value],
         exempt: &[&str],
@@ -460,7 +503,7 @@ impl RecurringCall {
         let mut turns = 0;
         // Borrow result bodies: do not copy large outputs or rescan history for every call.
         let mut results = std::collections::HashMap::new();
-        let mut counts: Vec<(String, &serde_json::Value, String, String, usize)> = Vec::new();
+        let mut found: Vec<Recurrence<'_>> = Vec::new();
         for message in messages.iter().rev() {
             if turns == Self::WINDOW {
                 break;
@@ -474,7 +517,9 @@ impl RecurringCall {
                     && !content.is_null()
                     && !unexecuted_message(message)
                 {
-                    results.entry(id).or_insert(content);
+                    results
+                        .entry(id)
+                        .or_insert((content, message["is_error"] == true));
                 }
                 continue;
             }
@@ -495,44 +540,63 @@ impl RecurringCall {
                 break;
             }
             turns += 1;
-            let mut seen: Vec<String> = Vec::new();
+            let mut seen: Vec<usize> = Vec::new();
             for (id, name, args) in &parsed {
                 if exempt.contains(&name.as_str()) {
                     continue;
                 }
-                let Some(&result) = results.get(id.as_str()) else {
+                let Some(&(result, failed)) = results.get(id.as_str()) else {
                     continue;
                 };
-                let arguments = identity_arguments(name, args);
-                let key = serde_json::json!([name, arguments]).to_string();
-                if seen.contains(&key) {
-                    continue;
+                let exact = Some(identity_arguments(name, args).to_string());
+                let any = (!failed && looks_up(name, args)).then_some(None);
+                for arguments in std::iter::once(exact).chain(any) {
+                    let at = found
+                        .iter()
+                        .position(|entry| {
+                            entry.tool_name == *name
+                                && entry.arguments == arguments
+                                && same_result(entry.result, result)
+                        })
+                        .unwrap_or_else(|| {
+                            found.push(Recurrence {
+                                arguments,
+                                result,
+                                tool_name: name.clone(),
+                                result_id: id.clone(),
+                                count: 0,
+                            });
+                            found.len() - 1
+                        });
+                    if !seen.contains(&at) {
+                        found[at].count += 1;
+                        seen.push(at);
+                    }
                 }
-                match counts
-                    .iter_mut()
-                    .find(|entry| entry.0 == key && entry.1 == result)
-                {
-                    Some(entry) => entry.4 += 1,
-                    None => counts.push((key.clone(), result, name.clone(), id.clone(), 1)),
-                }
-                seen.push(key);
             }
         }
-        counts
+        // An identical call is the more precise finding, so it wins over a reworded one.
+        found
             .into_iter()
-            .filter(|entry| entry.4 >= Self::MIN_REPEATS)
-            .max_by_key(|entry| entry.4)
-            .map(|(_, _, tool_name, result_id, count)| Self {
-                tool_name,
-                count,
+            .filter(|entry| entry.count >= Self::MIN_REPEATS)
+            .max_by_key(|entry| (entry.arguments.is_some(), entry.count))
+            .map(|entry| Self {
+                tool_name: entry.tool_name,
+                count: entry.count,
                 turns,
-                result_id,
+                reworded: entry.arguments.is_none(),
+                result_id: entry.result_id,
             })
     }
 
     pub(in crate::agent) fn guidance(&self) -> String {
+        let what = if self.reworded {
+            "calls with different arguments"
+        } else {
+            "an identical call"
+        };
         format!(
-            "<dial-notice kind=\"recurring_tool_call\">\n`{}` returned the same result for an identical call {} times in {} rounds. {} Use it, change approach, or answer with limits.\n</dial-notice>",
+            "<dial-notice kind=\"recurring_tool_call\">\n`{}` returned the same result for {what} {} times in {} rounds. {} Use it, change approach, or answer with limits.\n</dial-notice>",
             crate::agent::prompts::recovery::quoted(&self.tool_name),
             self.count,
             self.turns,
@@ -541,8 +605,13 @@ impl RecurringCall {
     }
 
     pub(in crate::agent) fn event(&self) -> String {
+        let how = if self.reworded {
+            "was reworded"
+        } else {
+            "recurred"
+        };
         format!(
-            "Tool call `{}` recurred {}x with the same result; redirecting the model",
+            "Tool call `{}` {how} {}x with the same result; redirecting the model",
             self.tool_name, self.count
         )
     }
@@ -1199,6 +1268,10 @@ impl EditChurnGuard {
     pub fn observe_failed(&mut self, path: &str) {
         *self.failed.entry(path.to_owned()).or_default() += 1;
     }
+    /// Whether [`Self::first_large_write_notice`] would speak, without consuming the notice.
+    pub fn large_write_notice_due(&self, bytes: usize, executed_checks: u64) -> bool {
+        bytes >= LARGE_REWRITE_BYTES && executed_checks == 0 && !self.large_unchecked_noted
+    }
     /// A controller checkpoint before the first large unchecked write, not a claim that the
     /// model's algorithm was tested. The next generation sees it without losing the write.
     pub fn first_large_write_notice(
@@ -1207,7 +1280,7 @@ impl EditChurnGuard {
         bytes: usize,
         executed_checks: u64,
     ) -> Option<String> {
-        if bytes < LARGE_REWRITE_BYTES || executed_checks > 0 || self.large_unchecked_noted {
+        if !self.large_write_notice_due(bytes, executed_checks) {
             return None;
         }
         self.large_unchecked_noted = true;
@@ -1336,7 +1409,7 @@ pub fn recover_from_length(
         return nudge(
             None,
             &format!(
-                "Your last tool call was cut off at the {current}-token output limit, {}; nothing ran.",
+                "Your last tool call was cut off at the {current}-token output limit, {}; nothing ran. Use a smaller complete call now. For large writes, build incrementally and verify each step.",
                 limit_reason(current, model_max)
             ),
         );

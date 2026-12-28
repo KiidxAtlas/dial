@@ -16,8 +16,24 @@ const ICONS: Record<string, IconName> = {
   subagent: 'identity', learning: 'bookmark', compaction: 'compress', steering: 'pencil', wait: 'activity',
 };
 const icon = computed<IconName | null>(() => attention.value ? 'refresh' : ICONS[props.kind ?? ''] ?? null);
+/** The decision model's advice for the turn, in the reader's words rather than its label. */
+const APPROACHES: Record<string, string> = {
+  focused: 'start with the affected code and its tests',
+  cross_module: 'follow the change across connected parts',
+  history: 'compare with earlier versions',
+  parallel: 'split independent parts where possible',
+  visual: 'check how it looks on screen',
+};
+const approach = computed(() => props.kind === 'omni' ? /^Omni · Strategy: (.+)$/.exec(props.message)?.[1] : undefined);
 /** Commands the engine quotes in backticks, set as code. */
-const parts = computed(() => (props.message === steering ? 'Instruction received' : props.message).split(/`([^`]+)`/));
+const wording = computed(() => {
+  if (props.message === steering) return 'Instruction received';
+  if (approach.value === 'unavailable') return 'Suggested approach unavailable; continuing without it';
+  return approach.value ? `Suggested approach · ${APPROACHES[approach.value] ?? approach.value}` : props.message;
+});
+/** "Omni · Strategy: focused" names its source first; set that apart from what it says. */
+const source = computed(() => /^([A-Z][\w ]{1,18}) · (?=\S)/.exec(wording.value));
+const parts = computed(() => wording.value.slice(source.value?.[0].length ?? 0).split(/`([^`]+)`/));
 const summary = computed(() => {
   const text = props.message.trim();
   const files = /^Changed files this turn: (\d+)\b/.exec(text);
@@ -41,7 +57,7 @@ const summary = computed(() => {
       <summary><Icon name="chevronRight" :size="12" /><span class="truncate">{{ summary }}</span></summary>
       <div>{{ message }}</div>
     </details>
-    <span v-else class="words"><template v-for="(part, i) in parts" :key="i"><code v-if="i % 2">{{ part }}</code><template v-else>{{ part }}</template></template></span>
+    <span v-else class="words"><span v-if="source" class="source">{{ source[1] }}<span class="sep"> · </span></span><template v-for="(part, i) in parts" :key="i"><code v-if="i % 2">{{ part }}</code><template v-else>{{ part }}</template></template></span>
   </div>
 </template>
 
@@ -58,7 +74,10 @@ details > div { margin-block: var(--space-xs); padding: var(--space-sm) var(--sp
 .mark { display: grid; flex: none; place-items: center; align-self: flex-start; width: 15px; margin-inline-end: -1px; height: 1lh; color: var(--text-faint); }
 .long-note + .mark, .work-notice:has(.long-note) .mark { height: 28px; }
 .mark i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .7; }
-.words { min-width: 0; }
-code { padding: 1px 5px; border-radius: 5px; background: var(--hover); color: var(--text); font: .95em var(--font-mono); }
+.words { min-width: 0; color: var(--text-faint); }
+.source { color: var(--text-muted); font-weight: 500; }
+.sep { color: var(--text-faint); font-weight: 400; }
+.attention :is(.words, .source, .sep) { color: inherit; }
+code { padding: 1px 5px; border-radius: var(--radius-xs); background: var(--hover); color: var(--text); font: .95em var(--font-mono); }
 .work-notice.attention, .attention .mark { color: var(--warning); }
 </style>

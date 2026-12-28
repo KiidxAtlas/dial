@@ -130,7 +130,7 @@ function add() {
   width: 22px;
   height: 22px;
   margin-left: auto;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   color: var(--text-faint);
   opacity: 0;
 }
@@ -155,7 +155,7 @@ function add() {
 .empty {
   margin: 0;
   padding: var(--space-sm-md);
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
 }
 .add {

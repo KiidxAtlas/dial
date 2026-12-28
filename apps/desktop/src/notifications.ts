@@ -9,7 +9,7 @@ import { ui } from "./ui";
 const KEY = "dial.desktop-notifications";
 const KINDS = `${KEY}.kinds`;
 const OFFERED = `${KEY}.offered`;
-const defaults = { approval: true, question: true, finished: true };
+export const defaults = { approval: true, question: true, finished: true };
 type NoticeKind = keyof typeof defaults;
 export const notifications = reactive({ enabled: false, busy: false, error: '', kinds: { ...defaults } });
 

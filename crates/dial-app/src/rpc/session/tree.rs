@@ -162,6 +162,7 @@ fn turn_snapshot(session: &Session, checkpoints: Option<&Checkpoints>, id: &str)
                 Some(json!({
                     "name": name.chars().take(200).collect::<String>(),
                     "status": status.chars().take(64).collect::<String>(),
+                    "reused": row["reused"] == true,
                 }))
             })
             .take(LIMIT)

@@ -279,3 +279,89 @@ fn streamed_tool_input_keeps_unparseable_text_and_empty_input_means_no_arguments
     assert_eq!(replay["dial_provider_content"][0]["input"], json!({}));
     assert_eq!(replay["tool_calls"][0]["function"]["arguments"], "{}");
 }
+
+const TOOL_OPEN: &str = r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"c0","name":"write","input":{}}}"#;
+const THINKING_OPEN: &str = r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"plan","signature":""}}"#;
+const TEXT_OPEN: &str =
+    r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"part"}}"#;
+
+fn stopped_by(reason: &str) -> String {
+    serde_json::json!({"type":"message_delta","delta":{"stop_reason":reason},"usage":{"output_tokens":8192}})
+        .to_string()
+}
+
+#[test]
+fn a_reply_cut_off_inside_a_block_is_a_finished_truncation() {
+    let partial = r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a"}}"#;
+    let whole = r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#;
+    for (reason, finish) in [
+        ("max_tokens", "length"),
+        ("model_context_window_exceeded", "length"),
+        ("refusal", "refusal"),
+    ] {
+        let delta = stopped_by(reason);
+        for (label, blocks, tool, text, reasoning) in [
+            (
+                "tool, partial input",
+                &[TOOL_OPEN, partial][..],
+                true,
+                "",
+                "",
+            ),
+            ("tool, no input yet", &[TOOL_OPEN][..], true, "", ""),
+            ("tool, input parses", &[TOOL_OPEN, whole][..], true, "", ""),
+            ("text", &[TEXT_OPEN][..], false, "part", ""),
+            ("thinking", &[THINKING_OPEN][..], false, "", "plan"),
+        ] {
+            // The stop reason settles the reply even when the connection drops before message_stop.
+            for terminated in [true, false] {
+                let case = format!("{reason}, {label}, message_stop={terminated}");
+                let mut acc = Accumulator::default();
+                let mut events = Vec::new();
+                for event in std::iter::once(START)
+                    .chain(blocks.iter().copied())
+                    .chain([delta.as_str()])
+                    .chain(terminated.then_some(STOP))
+                {
+                    acc.feed(event, &mut |_| true, &mut |e| {
+                        events.push(e.clone());
+                        true
+                    })
+                    .unwrap_or_else(|error| panic!("{case}: {error:#}"));
+                }
+                let reply = acc
+                    .finish()
+                    .unwrap_or_else(|error| panic!("{case}: {error:#}"));
+                assert_eq!(reply.finish_reason, finish, "{case}");
+                assert_eq!(reply.completion_tokens, Some(8192), "{case}");
+                assert_eq!(reply.text, text, "{case}");
+                assert_eq!(reply.reasoning, reasoning, "{case}");
+                assert_eq!(reply.tool_calls.len(), usize::from(tool), "{case}");
+                assert!(
+                    reply.tool_calls.iter().all(|call| call.malformed_arguments),
+                    "{case}: an unfinished call must never look executable"
+                );
+                assert!(reply.provider_content.is_empty(), "{case}");
+                assert!(
+                    !events
+                        .iter()
+                        .any(|e| matches!(e, StreamEvent::ToolCallComplete { .. })),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_open_block_without_a_cut_off_reason_is_still_incomplete() {
+    for reason in ["tool_use", "end_turn", "stop_sequence", "pause_turn"] {
+        let mut acc = Accumulator::default();
+        for event in [START, TOOL_OPEN, stopped_by(reason).as_str()] {
+            acc.feed(event, &mut |_| true, &mut |_| true).unwrap();
+        }
+        let error = acc.feed(STOP, &mut |_| true, &mut |_| true).unwrap_err();
+        assert!(error.is::<IncompleteStream>(), "{reason}: {error:#}");
+        assert!(acc.finish().unwrap_err().is::<IncompleteStream>());
+    }
+}

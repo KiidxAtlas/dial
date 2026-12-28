@@ -2,7 +2,7 @@ use crate::cmd;
 use clap::builder::Styles;
 use clap::builder::styling::{AnsiColor, Effects};
 use clap::{Parser, Subcommand};
-use dial::cli::help_heading as section;
+use dial::cli::{help_heading as section, out};
 use dial::repl::OutputFormat;
 use std::path::PathBuf;
 
@@ -51,12 +51,10 @@ fn root_after_help() -> String {
     for (cmd, what) in examples {
         out.push_str(&format!("  {l}{cmd:<width$}{l:#}  {what}\n"));
     }
+    let topics: Vec<&str> = crate::help::TOPICS.iter().map(|(name, ..)| *name).collect();
     out.push_str(&format!(
-        "\n{h}Print mode exit codes:{h:#} 0 completed · 1 error (execution, provider or configuration)\n  \
-         · 2 incomplete, blocked, needs input, no answer or interrupted · 3 tool approval denied.\n  \
-         Approve named tools with {l}--allow write,bash{l:#}; {l}--yes{l:#} approves every tool.\n\
-         --output-schema FILE: an answer that still fails the schema after its corrections exits 2.\n\
-         \nInside the TUI, press {l}/{l:#} for commands or {l}/help{l:#} for the action palette."
+        "\n{h}Topics:{h:#} {l}dial help {}{l:#}\n\nInside Dial, press {l}/{l:#} for commands or {l}/help{l:#} for the action palette.",
+        topics.join("|")
     ));
     out
 }
@@ -88,7 +86,12 @@ pub(crate) fn mistyped_subcommand<S: AsRef<std::ffi::OsStr>>(
         .flat_map(|sub| {
             std::iter::once(sub.get_name())
                 .chain(sub.get_all_aliases())
-                .map(move |candidate| (edit_distance(word, candidate), sub.get_name()))
+                .map(move |candidate| {
+                    (
+                        dial_core::suggest::edit_distance(word, candidate),
+                        sub.get_name(),
+                    )
+                })
         })
         .filter(|&(distance, _)| distance <= limit)
         .min_by_key(|&(distance, _)| distance)
@@ -121,31 +124,6 @@ pub(crate) fn mistyped_subcommand_error(word: &str, suggestion: &str) -> clap::E
     error
 }
 
-/// Optimal-string-alignment distance: Levenshtein plus adjacent transpositions (`modles`).
-fn edit_distance(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut rows = vec![vec![0usize; b.len() + 1]; a.len() + 1];
-    for (i, row) in rows.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for (j, cell) in rows[0].iter_mut().enumerate() {
-        *cell = j;
-    }
-    for i in 1..=a.len() {
-        for j in 1..=b.len() {
-            let cost = usize::from(a[i - 1] != b[j - 1]);
-            let mut best = (rows[i - 1][j] + 1)
-                .min(rows[i][j - 1] + 1)
-                .min(rows[i - 1][j - 1] + cost);
-            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                best = best.min(rows[i - 2][j - 2] + 1);
-            }
-            rows[i][j] = best;
-        }
-    }
-    rows[a.len()][b.len()]
-}
-
 #[derive(Subcommand)]
 pub(crate) enum OmniCommand {
     /// Download d1-Omni-2B Q8_0 and its multimodal projector into the llama.cpp cache.
@@ -153,7 +131,11 @@ pub(crate) enum OmniCommand {
     /// Serve the installed model offline in the foreground on loopback.
     Start,
     /// Send a synthetic text decision to the local server (may wake a sleeping model).
-    Check,
+    Check {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -171,19 +153,33 @@ pub(crate) enum LayaCommand {
 
 #[derive(Subcommand)]
 pub(crate) enum AuthCommand {
-    /// Manage the stored accounts of an OAuth provider (the id shown in /providers).
-    Accounts {
+    /// Sign in to a provider, or list the providers you can sign in to. Same as `dial login`.
+    Login {
         /// Provider id, for example `anthropic` or `openai`.
-        provider: String,
+        provider: Option<String>,
+        /// Print the provider list as JSON (only when no provider is given).
+        #[arg(long, conflicts_with = "provider")]
+        json: bool,
+    },
+    /// List every signed-in account, or manage one provider's.
+    Accounts {
+        /// Provider id, for example `openai` (default: every provider).
+        provider: Option<String>,
+        /// Print the accounts as JSON.
+        #[arg(long)]
+        json: bool,
         #[command(subcommand)]
         action: Option<AccountCommand>,
     },
-    /// Sign out all locally stored accounts for one provider after interactive confirmation.
+    /// Sign out all locally stored accounts for one provider. It asks first; --yes skips the question.
     Logout {
         /// Provider whose saved sign-in should be removed.
         provider: String,
+        /// Show what would be removed without removing it.
+        #[arg(long)]
+        dry_run: bool,
     },
-    /// Choose an API-key endpoint from the saved inventory; never accepts a key as an argument.
+    /// Save or remove an API key. Keys are typed at a prompt, never on the command line.
     Key {
         #[command(subcommand)]
         action: KeyCommand,
@@ -262,7 +258,7 @@ pub(crate) struct Cli {
     /// Continue the most recent session in this project.
     #[arg(short = 'c', long = "continue", conflicts_with_all = ["resume", "no_session"], help_heading = section::SESSIONS)]
     pub(crate) continue_session: bool,
-    /// Resume a session by id prefix (latest when no id is given). `dial sessions` lists ids.
+    /// Resume a session by id prefix or title (the latest when none is given).
     #[arg(short, long, alias = "session", num_args = 0..=1, default_missing_value = "", conflicts_with = "no_session", help_heading = section::SESSIONS)]
     pub(crate) resume: Option<String>,
     /// Restore interrupted workers of the session being continued, leaving the editor unsubmitted.
@@ -287,22 +283,21 @@ pub(crate) struct Cli {
     /// Environment variable holding the endpoint's API key.
     #[arg(long, global = true, help_heading = section::MODEL)]
     pub(crate) api_key_env: Option<String>,
-    /// Tool approval: ask (before every edit and command), write (destructive or
-    /// outside-the-project actions ask), auto (never asks), readonly, or yolo (also runs tool
-    /// calls recovered from model text unasked; explicit only, never reached by Shift+Tab).
+    /// When to ask before acting: ask, write, auto, readonly or yolo (see `dial help approvals`).
     #[arg(long, global = true, help_heading = section::SAFETY, value_parser = clap::builder::PossibleValuesParser::new(dial::config::types::Approval::NAMES.iter().copied()))]
     pub(crate) approval: Option<String>,
-    /// Approve every tool call (same as --approval auto; also accepted as --yolo / --auto-approve).
+    /// Approve every tool call without asking (same as --approval auto).
     #[arg(short = 'y', long, global = true, aliases = ["auto-approve", "yolo"], help_heading = section::SAFETY)]
     pub(crate) yes: bool,
-    /// Compatibility alias for --approval (`yolo` here means auto, as it always has).
-    #[arg(long = "approval-mode", global = true, value_name = "MODE", help_heading = section::SAFETY, value_parser = clap::builder::PossibleValuesParser::new(dial::cli::cli_modes::APPROVAL_ALIASES.iter().map(|&(alias, _)| alias)))]
+    /// Compatibility alias for --approval. Here `yolo` means Full auto (`--approval auto`), not
+    /// `--approval yolo`.
+    #[arg(long = "approval-mode", global = true, hide = true, value_name = "MODE", help_heading = section::SAFETY, value_parser = clap::builder::PossibleValuesParser::new(dial::cli::cli_modes::APPROVAL_ALIASES.iter().map(|&(alias, _)| alias)))]
     pub(crate) approval_mode: Option<String>,
     /// Print mode (text): also write the model's reasoning to stdout before the answer.
     #[arg(long, global = true, help_heading = section::RUN)]
     pub(crate) print_thoughts: bool,
-    /// Shell isolation: dev (default: writes only the project, hides secrets), strict (workspace
-    /// only, no network) or off.
+    /// Shell isolation: off (default: commands run unconfined), dev (writes only the project,
+    /// hides secrets) or strict (workspace only, no network).
     #[arg(long, global = true, help_heading = section::SAFETY, value_parser = ["off", "dev", "strict"])]
     pub(crate) sandbox: Option<String>,
     /// Preferred grammar shown for the edit tool; other edit grammars are still accepted.
@@ -312,10 +307,10 @@ pub(crate) struct Cli {
     #[arg(long, global = true, help_heading = section::CONTEXT, value_parser = ["context-full", "handoff", "shake", "snapcompact", "off"])]
     pub(crate) compaction_strategy: Option<String>,
     /// Fixed automatic compaction trigger; use auto to clear the saved token trigger.
-    #[arg(long, global = true, help_heading = section::CONTEXT)]
+    #[arg(long, global = true, help_heading = section::CONTEXT, value_name = "TOKENS")]
     pub(crate) compaction_threshold_tokens: Option<String>,
     /// Positive context/output reserve; use auto to clear the saved reserve.
-    #[arg(long, global = true, help_heading = section::CONTEXT)]
+    #[arg(long, global = true, help_heading = section::CONTEXT, value_name = "TOKENS")]
     pub(crate) compaction_reserve_tokens: Option<String>,
     #[command(flatten)]
     pub(crate) model_flags: dial::cli::model_flags::ModelFlags,
@@ -325,6 +320,18 @@ pub(crate) struct Cli {
     pub(crate) mode_args: dial::cli::mode_flags::ModeArgs,
     #[command(flatten)]
     pub(crate) session_flags: dial::cli::session_flags::SessionFlagArgs,
+    /// Colour output: auto (terminals only, honours NO_COLOR), always or never.
+    #[arg(long, global = true, value_enum, default_value = "auto", value_name = "WHEN", help_heading = section::OUTPUT)]
+    pub(crate) color: dial::cli::out::ColorChoice,
+    /// Print results only, without hints and next steps.
+    #[arg(short, long, global = true, conflicts_with = "verbose", help_heading = section::OUTPUT)]
+    pub(crate) quiet: bool,
+    /// Include details a command normally leaves out, such as full paths.
+    #[arg(short, long, global = true, help_heading = section::OUTPUT)]
+    pub(crate) verbose: bool,
+    /// Print long output directly instead of opening $PAGER.
+    #[arg(long, global = true, help_heading = section::OUTPUT)]
+    pub(crate) no_pager: bool,
     /// Show build revision, build-time dirty state, target and actual executable path, then exit.
     #[arg(long, global = true, help_heading = section::PROTOCOL)]
     pub(crate) build_info: bool,
@@ -420,19 +427,9 @@ pub(crate) enum WeightsCommand {
         explainer: Option<String>,
     },
     /// Measure effects of temporary layer-output ablations; never writes model weights.
-    Investigate {
-        /// Optional JSON conversations ending in reference assistant answers (default: built-in probes).
-        #[arg(long)]
-        cases: Option<PathBuf>,
-        /// Zero-based layers to test; default: up to four spread across the decoder.
-        #[arg(long, value_delimiter = ',')]
-        layers: Vec<u64>,
-        /// Maximum single-case forward passes, including baseline and restoration checks.
-        #[arg(long, default_value_t = 24)]
-        budget: u64,
-        #[arg(long)]
-        json: bool,
-    },
+    Investigate(InvestigateArgs),
+    /// Diagnose why a local MLX model looped or wandered on a captured loop or trace file.
+    DiagnoseLoop(DiagnoseLoopArgs),
     /// Give the model a goal in plain words; it runs the whole weight-editing loop itself.
     Improve {
         /// What to change, e.g. "stop endless repetition in long lists".
@@ -483,150 +480,15 @@ pub(crate) enum WeightsCommand {
         json: bool,
     },
     /// Greedy answers per case: tokens, token-limit hits, repetition and response checks.
-    Generate {
-        /// Experiment charged one model run.
-        #[arg(long)]
-        experiment: String,
-        /// JSON array of {messages, required?, forbidden?} ending in a user turn (1–32 cases).
-        #[arg(long)]
-        cases: PathBuf,
-        /// Token limit per answer (default 512).
-        #[arg(long)]
-        max_tokens: Option<u64>,
-        /// Show the last N characters of each answer (0–400).
-        #[arg(long)]
-        tail: Option<u64>,
-        #[arg(long)]
-        adapter: Option<PathBuf>,
-        #[arg(long)]
-        json: bool,
-    },
+    Generate(GenerateArgs),
     /// Measure and save a per-layer direction between unwanted and wanted answers.
-    Direction {
-        /// Name of the saved direction.
-        name: String,
-        /// Experiment charged one model run.
-        #[arg(long)]
-        experiment: String,
-        /// JSON array of {messages} ending in a wanted assistant answer.
-        #[arg(long)]
-        positive: PathBuf,
-        /// JSON array of {messages} ending in an unwanted assistant answer. Optional with
-        /// `--span-last`: the span is then contrasted with the rest of each positive answer.
-        #[arg(long, required_unless_present = "span_last")]
-        negative: Option<PathBuf>,
-        /// Measure MLP outputs (`mlp`, default) or the residual stream (`residual`).
-        #[arg(long)]
-        site: Option<String>,
-        /// Measure only the last N answer tokens before `--span-before`.
-        #[arg(long)]
-        span_last: Option<u64>,
-        /// Anchor of the span: `answer_end` (default) or `think_end` (the end-of-thinking marker).
-        #[arg(long, requires = "span_last")]
-        span_before: Option<String>,
-        #[arg(long)]
-        json: bool,
-    },
+    Direction(DirectionArgs),
     /// Score an edit in memory at one or more strengths, without writing a model copy.
-    Try {
-        /// Experiment charged one model run.
-        #[arg(long)]
-        experiment: String,
-        /// JSON array of {messages} ending in the assistant answer the edit should change.
-        #[arg(long)]
-        cases: PathBuf,
-        /// JSON array of ordinary {messages} answers the edit must not disturb (up to 8).
-        #[arg(long)]
-        neutral: Option<PathBuf>,
-        /// Comma-separated edit strengths in (0, 2] (up to 5; default 1).
-        #[arg(long, value_delimiter = ',')]
-        doses: Vec<f64>,
-        /// `add` writes the direction into the MLP writers instead of projecting it out.
-        #[arg(long, conflicts_with = "changes")]
-        method: Option<String>,
-        /// Direction to project out or add.
-        #[arg(long, required_unless_present = "changes", conflicts_with = "changes")]
-        direction: Option<String>,
-        /// Comma-separated zero-based layers to edit (1–16).
-        #[arg(long, value_delimiter = ',', required_unless_present = "changes")]
-        layers: Vec<u64>,
-        /// Scale tensors, heads or neurons directly: JSON array of changes.
-        #[arg(long)]
-        changes: Option<PathBuf>,
-        #[arg(long)]
-        columns: Option<u64>,
-        #[arg(long)]
-        alpha: Option<f64>,
-        /// Accept a quantized edit whose requantization error exceeds half the edit.
-        #[arg(long)]
-        allow_noisy: bool,
-        #[arg(long)]
-        json: bool,
-    },
+    Try(TryArgs),
     /// Rank attention heads and MLP neurons by how strongly they support the given answers.
-    Attribute {
-        /// Experiment charged one model run.
-        #[arg(long)]
-        experiment: String,
-        /// JSON array of {messages} ending in the (unwanted) assistant answer to explain.
-        #[arg(long)]
-        cases: PathBuf,
-        /// JSON array of {messages} ending in the wanted answer; ranks components by the difference.
-        #[arg(long)]
-        wanted: Option<PathBuf>,
-        /// JSON array of {messages} ending in ordinary answers the components should not matter for.
-        #[arg(long)]
-        neutral: Option<PathBuf>,
-        /// Score every answer token (`answer`, default) or only tokens that repeat an earlier 3-token sequence (`repeats`).
-        #[arg(long)]
-        focus: Option<String>,
-        /// Components listed per kind (1–100, default 20).
-        #[arg(long)]
-        top: Option<u64>,
-        #[arg(long)]
-        json: bool,
-    },
+    Attribute(AttributeArgs),
     /// Write a new model copy with a direction projected out of chosen layers' MLP outputs, or with exact tensors scaled.
-    Edit {
-        /// Name of the edited copy.
-        name: String,
-        /// Experiment the edit belongs to (the direction's, when one is used).
-        #[arg(long)]
-        experiment: String,
-        /// `add` writes the direction into the MLP writers instead of projecting it out.
-        #[arg(long, conflicts_with_all = ["changes", "bundle"])]
-        method: Option<String>,
-        /// Direction to project out or add.
-        #[arg(long, required_unless_present_any = ["changes", "bundle"], conflicts_with_all = ["changes", "bundle"])]
-        direction: Option<String>,
-        /// Comma-separated zero-based layers to edit (1–16).
-        #[arg(long, value_delimiter = ',', required_unless_present_any = ["changes", "bundle"])]
-        layers: Vec<u64>,
-        /// Fold a steering bundle (from `dial steering`) into the weights instead: its path.
-        #[arg(long, conflicts_with = "changes", requires_all = ["data", "strength"])]
-        bundle: Option<PathBuf>,
-        /// Steering: the records the bundle was measured on.
-        #[arg(long)]
-        data: Option<PathBuf>,
-        /// Steering: strength to fold in.
-        #[arg(long)]
-        strength: Option<f64>,
-        /// Scale exact tensors directly: JSON array of {tensor, scale, rows?, columns?}.
-        #[arg(long)]
-        changes: Option<PathBuf>,
-        /// Output-projection columns edited per writer (project_out; default 64).
-        #[arg(long)]
-        columns: Option<u64>,
-        /// project_out: fraction of the direction removed, in (0, 2] (default 1). add: strength
-        /// relative to each writer's mean output size (default 0.1).
-        #[arg(long)]
-        alpha: Option<f64>,
-        /// Accept a quantized edit whose requantization error exceeds half the edit.
-        #[arg(long)]
-        allow_noisy: bool,
-        #[arg(long)]
-        json: bool,
-    },
+    Edit(EditArgs),
     /// Compare an edited copy with its base on held-out cases the experiment never saw.
     Evaluate {
         /// The edited copy.
@@ -710,6 +572,197 @@ pub(crate) enum WeightsCommand {
     Next,
 }
 
+// The larger weight commands are structs of their own: inline, their options share one generated
+// parser function whose debug stack frame approaches a megabyte.
+#[derive(clap::Args)]
+pub(crate) struct InvestigateArgs {
+    /// Optional JSON conversations ending in reference assistant answers (default: built-in probes).
+    #[arg(long)]
+    pub(crate) cases: Option<PathBuf>,
+    /// Zero-based layers to test; default: up to four spread across the decoder.
+    #[arg(long, value_delimiter = ',')]
+    pub(crate) layers: Vec<u64>,
+    /// Maximum single-case forward passes, including baseline and restoration checks.
+    #[arg(long, default_value_t = 24)]
+    pub(crate) budget: u64,
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct DirectionArgs {
+    /// Name of the saved direction.
+    pub(crate) name: String,
+    /// Experiment charged one model run.
+    #[arg(long)]
+    pub(crate) experiment: String,
+    /// JSON array of {messages} ending in a wanted assistant answer.
+    #[arg(long)]
+    pub(crate) positive: PathBuf,
+    /// JSON array of {messages} ending in an unwanted assistant answer. Optional with
+    /// `--span-last`: the span is then contrasted with the rest of each positive answer.
+    #[arg(long, required_unless_present = "span_last")]
+    pub(crate) negative: Option<PathBuf>,
+    /// Measure MLP outputs (`mlp`, default) or the residual stream (`residual`).
+    #[arg(long)]
+    pub(crate) site: Option<String>,
+    /// Measure only the last N answer tokens before `--span-before`.
+    #[arg(long)]
+    pub(crate) span_last: Option<u64>,
+    /// Anchor of the span: `answer_end` (default) or `think_end` (the end-of-thinking marker).
+    #[arg(long, requires = "span_last")]
+    pub(crate) span_before: Option<String>,
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct AttributeArgs {
+    /// Experiment charged one model run.
+    #[arg(long)]
+    pub(crate) experiment: String,
+    /// JSON array of {messages} ending in the (unwanted) assistant answer to explain.
+    #[arg(long)]
+    pub(crate) cases: PathBuf,
+    /// JSON array of {messages} ending in the wanted answer; ranks components by the difference.
+    #[arg(long)]
+    pub(crate) wanted: Option<PathBuf>,
+    /// JSON array of {messages} ending in ordinary answers the components should not matter for.
+    #[arg(long)]
+    pub(crate) neutral: Option<PathBuf>,
+    /// Score every answer token (`answer`, default) or only tokens that repeat an earlier 3-token sequence (`repeats`).
+    #[arg(long)]
+    pub(crate) focus: Option<String>,
+    /// Components listed per kind (1–100, default 20).
+    #[arg(long)]
+    pub(crate) top: Option<u64>,
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct GenerateArgs {
+    /// Experiment charged one model run.
+    #[arg(long)]
+    pub(crate) experiment: String,
+    /// JSON array of {messages, required?, forbidden?} ending in a user turn (1–32 cases).
+    #[arg(long)]
+    pub(crate) cases: PathBuf,
+    /// Token limit per answer (default 512).
+    #[arg(long)]
+    pub(crate) max_tokens: Option<u64>,
+    /// Show the last N characters of each answer (0–400).
+    #[arg(long)]
+    pub(crate) tail: Option<u64>,
+    #[arg(long)]
+    pub(crate) adapter: Option<PathBuf>,
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct DiagnoseLoopArgs {
+    /// Path to a `<state>/loops/*.json` capture or a `dial_server.py` `trace-*.json` file.
+    #[arg(long)]
+    pub(crate) loop_file: PathBuf,
+    /// Tokens in the wandering window to inspect/attribute (prefix is frozen in KV cache).
+    #[arg(long, default_value_t = 512)]
+    pub(crate) window: u64,
+    /// Top attributed heads/neurons/experts to list per kind.
+    #[arg(long, default_value_t = 15)]
+    pub(crate) top: u64,
+    /// Optional KV quantization bits (2, 3, 4, 6, 8) to A/B compare against FP16 KV.
+    #[arg(long)]
+    pub(crate) compare_kv_bits: Option<u8>,
+    /// Optional JSON array of neutral/productive reasoning conversations to subtract.
+    #[arg(long)]
+    pub(crate) neutral: Option<PathBuf>,
+    /// Skip backward pivot-margin attribution (forward-only mode for low-memory runs).
+    #[arg(long)]
+    pub(crate) no_attribute: bool,
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct TryArgs {
+    /// Experiment charged one model run.
+    #[arg(long)]
+    pub(crate) experiment: String,
+    /// JSON array of {messages} ending in the assistant answer the edit should change.
+    #[arg(long)]
+    pub(crate) cases: PathBuf,
+    /// JSON array of ordinary {messages} answers the edit must not disturb (up to 8).
+    #[arg(long)]
+    pub(crate) neutral: Option<PathBuf>,
+    /// Comma-separated edit strengths in (0, 2] (up to 5; default 1).
+    #[arg(long, value_delimiter = ',')]
+    pub(crate) doses: Vec<f64>,
+    /// `add` writes the direction into the MLP writers instead of projecting it out.
+    #[arg(long, conflicts_with = "changes")]
+    pub(crate) method: Option<String>,
+    /// Direction to project out or add.
+    #[arg(long, required_unless_present = "changes", conflicts_with = "changes")]
+    pub(crate) direction: Option<String>,
+    /// Comma-separated zero-based layers to edit (1–16).
+    #[arg(long, value_delimiter = ',', required_unless_present = "changes")]
+    pub(crate) layers: Vec<u64>,
+    /// Scale tensors, heads or neurons directly: JSON array of changes.
+    #[arg(long)]
+    pub(crate) changes: Option<PathBuf>,
+    #[arg(long)]
+    pub(crate) columns: Option<u64>,
+    #[arg(long)]
+    pub(crate) alpha: Option<f64>,
+    /// Accept a quantized edit whose requantization error exceeds half the edit.
+    #[arg(long)]
+    pub(crate) allow_noisy: bool,
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct EditArgs {
+    /// Name of the edited copy.
+    pub(crate) name: String,
+    /// Experiment the edit belongs to (the direction's, when one is used).
+    #[arg(long)]
+    pub(crate) experiment: String,
+    /// `add` writes the direction into the MLP writers instead of projecting it out.
+    #[arg(long, conflicts_with_all = ["changes", "bundle"])]
+    pub(crate) method: Option<String>,
+    /// Direction to project out or add.
+    #[arg(long, required_unless_present_any = ["changes", "bundle"], conflicts_with_all = ["changes", "bundle"])]
+    pub(crate) direction: Option<String>,
+    /// Comma-separated zero-based layers to edit (1–16).
+    #[arg(long, value_delimiter = ',', required_unless_present_any = ["changes", "bundle"])]
+    pub(crate) layers: Vec<u64>,
+    /// Fold a steering bundle (from `dial steering`) into the weights instead: its path.
+    #[arg(long, conflicts_with = "changes", requires_all = ["data", "strength"])]
+    pub(crate) bundle: Option<PathBuf>,
+    /// Steering: the records the bundle was measured on.
+    #[arg(long)]
+    pub(crate) data: Option<PathBuf>,
+    /// Steering: strength to fold in.
+    #[arg(long)]
+    pub(crate) strength: Option<f64>,
+    /// Scale exact tensors directly: JSON array of {tensor, scale, rows?, columns?}.
+    #[arg(long)]
+    pub(crate) changes: Option<PathBuf>,
+    /// Output-projection columns edited per writer (project_out; default 64).
+    #[arg(long)]
+    pub(crate) columns: Option<u64>,
+    /// project_out: fraction of the direction removed, in (0, 2] (default 1). add: strength
+    /// relative to each writer's mean output size (default 0.1).
+    #[arg(long)]
+    pub(crate) alpha: Option<f64>,
+    /// Accept a quantized edit whose requantization error exceeds half the edit.
+    #[arg(long)]
+    pub(crate) allow_noisy: bool,
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum ReliabilityCommand {
     /// Inspect saved capability results without inference.
@@ -728,15 +781,15 @@ pub(crate) enum ReliabilityCommand {
 pub(crate) enum Command {
     // Declaration order is `dial --help` order: everyday work first, then integrations,
     // inspection and maintenance, and the learning/experimental tooling last.
-    /// Chat via stdin without Dial transcript, memory, tools or usage stats. Hosted providers still receive the conversation.
+    /// Chat without saving anything on this machine. A hosted provider still receives the conversation.
     Private,
-    /// Delegate to the optional external `dial-learn` plugin (LoRA, steering, curriculum, weights).
+    /// Run the optional `dial-learn` plugin for training local models.
     #[command(trailing_var_arg = true, allow_hyphen_values = true)]
     Learn {
         /// Arguments forwarded directly to the `dial-learn` plugin binary.
         args: Vec<String>,
     },
-    /// Run or inspect the shared local `diald` daemon (warm pools & multi-client writer leases).
+    /// Run or check the background service that lets several windows share sessions.
     Serve {
         /// Seconds of zero attached clients before an idle daemon shuts down.
         #[arg(long)]
@@ -751,26 +804,29 @@ pub(crate) enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// List recent sessions in this project; export, rename, pack or unpack one.
+    /// List, search, show, resume, export or delete saved sessions.
     #[command(alias = "session")]
     Sessions {
         /// Include sessions from every project.
         #[arg(long, global = true)]
         all: bool,
+        /// Print JSON (`list`, `show` and `search`).
+        #[arg(long, global = true)]
+        json: bool,
         #[command(subcommand)]
         action: Option<SessionCommand>,
     },
-    /// Prepare a local MLX or GGUF model with -m and save it only after verification.
+    /// Download and check a local model, then make it the default.
     Setup,
-    /// Explicit paid native API batches (never runs automatically).
+    /// Send paid batch jobs to a provider's API. Never runs by itself.
     ProviderBatch(dial::cli::provider_batches::Args),
-    /// Review changes read-only, like /review in the TUI: --uncommitted (default), --base, --commit or a prompt.
+    /// Review your changes without editing anything.
     Review(dial::cli::review::Args),
-    /// List and inspect models; `recommend` checks which local models fit in memory.
+    /// List, find and check models.
     Models(dial::cli::config_models::ModelsArgs),
-    /// Show, read, or change Dial configuration.
+    /// Show or change settings.
     Config(dial::cli::config_models::ConfigArgs),
-    /// Check optional capabilities (language servers, voice, memory, MCP helpers) and fix them.
+    /// Find setup problems and fix them.
     ///
     /// `--fix <id>` previews the install; add `--yes` to run it.
     Doctor {
@@ -780,14 +836,23 @@ pub(crate) enum Command {
         /// Run the install after previewing it (a `-y/--yes` typed before `doctor` counts too).
         #[arg(short = 'y', long, requires = "fix")]
         yes: bool,
+        /// Use a local model server you already have, in every project, instead of installing one.
+        #[arg(long = "use", value_name = "PATH", requires = "fix", conflicts_with_all = ["yes", "use_default"])]
+        use_path: Option<std::path::PathBuf>,
+        /// Stop using the executable chosen with `--use`.
+        #[arg(long, requires = "fix", conflicts_with = "yes")]
+        use_default: bool,
         /// List every optional capability that is not installed, with its setup command.
         #[arg(long, conflicts_with = "fix")]
         all: bool,
         /// Print the capability and memory report as JSON.
         #[arg(long, conflicts_with = "fix")]
         json: bool,
+        /// Print a redacted report to paste into a bug report.
+        #[arg(long, conflicts_with_all = ["fix", "all"])]
+        report: bool,
     },
-    /// Sign in to an OAuth or subscription provider, or list sign-in providers.
+    /// Sign in to a provider, or list the providers you can sign in to.
     Login {
         /// Provider id (for example `anthropic`, `openai`, `github-copilot`); omit to list providers.
         provider: Option<String>,
@@ -795,21 +860,19 @@ pub(crate) enum Command {
         #[arg(long, conflicts_with = "provider")]
         json: bool,
     },
-    /// Manage saved provider sign-ins, accounts and API keys.
+    /// Manage accounts, sign-ins and API keys.
     Auth {
+        /// Print the accounts as JSON.
+        #[arg(long)]
+        json: bool,
         #[command(subcommand)]
-        action: AuthCommand,
+        action: Option<AuthCommand>,
     },
-    /// Generate a commit message for the working tree and commit it.
-    #[command(trailing_var_arg = true, allow_hyphen_values = true)]
-    Commit {
-        /// Same flags as `/commit`: --push, --dry-run, --no-changelog, -c <context>, -m <model>.
-        #[arg(num_args = 0.., allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
-    /// Share the latest session (or a selected session) through an encrypted upload endpoint.
+    /// Write a commit message for your changes and commit them.
+    Commit(dial::cli::commit::CommitArgs),
+    /// Get a link to a session, encrypted before upload. To save a file instead, use `sessions export`.
     Share {
-        /// Session id or unique prefix (default: the latest session).
+        /// Session id prefix, title or `latest` (default).
         id: Option<String>,
         /// Upload server URL (default: `share.server_url`, else `DIAL_SHARE_SERVER`).
         #[arg(long)]
@@ -825,31 +888,38 @@ pub(crate) enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Search the web from the command line.
+    /// Search the web.
     #[command(alias = "q", alias = "web-search")]
     Search(dial::cli::search::SearchArgs),
-    /// Query language-server status and navigation without a model or startup authority.
+    /// Ask running language servers for definitions, references and diagnostics.
     Lsp(dial::cli::lsp::LspArgs),
-    /// View and continue a running session in this project without forking it.
+    /// Join a session that is running in another window.
     Attach {
-        /// Session id prefix to attach to (`dial sessions` lists ids).
+        /// Session id prefix, title or `latest`.
+        #[arg(default_value = "latest")]
         session: String,
     },
-    /// Follow live edits, diagnostics and screenshots in another pane.
+    /// Follow a session's edits, problems and screenshots from another pane.
     Watch(dial::cli::watch::WatchArgs),
-    /// Run a foreground command and expose bounded output to approved monitors by name.
+    /// Run a command whose output Dial sessions can watch by name.
     Run(dial::cli::run::RunArgs),
-    /// Recurring or file-triggered prompt runs for this project.
+    /// Run prompts on a timer or when files change.
     Schedule {
+        /// Print the schedules as JSON.
+        #[arg(long)]
+        json: bool,
         #[command(subcommand)]
-        action: ScheduleCommand,
+        action: Option<ScheduleCommand>,
     },
-    /// Install skill packages from Git or registries, or import SKILL.md folders from other tools.
+    /// List, install and manage skills.
     Skills {
+        /// Print the installed skills as JSON.
+        #[arg(long)]
+        json: bool,
         #[command(subcommand)]
-        action: SkillCommand,
+        action: Option<SkillCommand>,
     },
-    /// Verify and install the latest signed release, or a specified release version.
+    /// Install the latest release, or check for one.
     Update {
         /// Version number or v-prefixed release tag (defaults to latest).
         #[arg(long, conflicts_with = "check")]
@@ -861,13 +931,20 @@ pub(crate) enum Command {
         #[arg(long, requires = "check")]
         json: bool,
     },
-    /// Generate shell completions from the live command and argument definitions.
+    /// Set up command completion for your shell.
     Completions {
-        /// Shell to generate completions for.
+        /// `install` for your current shell, or the shell whose script to print.
         #[arg(value_enum)]
-        shell: clap_complete::Shell,
+        shell: crate::complete::Target,
     },
-    /// JSON-lines agent control on stdio.
+    /// Print the manual page.
+    #[command(hide = true)]
+    Man {
+        /// Write a page for every command to this directory instead.
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
+    /// Let another program control a session over stdin and stdout.
     Rpc {
         /// Configure provider credentials over stdio without creating a chat.
         #[arg(long, conflicts_with = "session_id")]
@@ -879,17 +956,17 @@ pub(crate) enum Command {
         #[arg(long, value_name = "ID")]
         session_id: Option<String>,
     },
-    /// ACP v1 editor integration over stdio JSON-RPC 2.0 (one launched project).
+    /// Connect an editor that supports the Agent Client Protocol.
     Acp,
-    /// Install the Chrome extension, run the browser relay, or check its connection.
+    /// Let Dial use your Chrome tabs through its extension.
     BrowserRelay(dial::cli::browser_relay::BrowserRelayArgs),
-    /// Run a local WebSocket collaboration relay.
+    /// Host live session sharing between people. Unrelated to `browser-relay`.
     Relay {
         /// Address and port to listen on.
         #[arg(long, default_value = "127.0.0.1:7331")]
         bind: std::net::SocketAddr,
     },
-    /// Inspect aggregate model/tool usage, or serve a loopback dashboard.
+    /// Show usage and cost, or open a local dashboard.
     Stats {
         /// Print the report as JSON.
         #[arg(long)]
@@ -901,31 +978,37 @@ pub(crate) enum Command {
         #[arg(long)]
         port: Option<u16>,
         /// Look-back window: 24h, 7d, 2w, … or all.
-        #[arg(long, default_value = "all")]
+        #[arg(long, visible_alias = "since", default_value = "all")]
         range: String,
+        /// List every model, project, tool or day instead of the summary.
+        #[arg(long, value_enum, conflicts_with_all = ["json", "serve"])]
+        by: Option<dial::cli::stats::By>,
     },
-    /// List and manage background processes.
+    /// List and manage the processes Dial started.
     Ps(dial::cli::ps::PsArgs),
-    /// Image commands: status, doctor, probe, purge.
+    /// Check image generation and clear saved images.
     #[command(visible_alias = "img")]
     Images(dial::cli::images::ImagesArgs),
-    /// Inspect saved project understanding without loading a model or refreshing the index.
+    /// Show what Dial has saved about this project.
     Understanding {
         /// Use architecture for the architecture view, or filter findings, paths and outlines.
         query: Option<String>,
         /// Export every matching entry as JSON.
         #[arg(long)]
         json: bool,
+        /// Print every matching entry instead of the first few.
+        #[arg(long, conflicts_with = "json")]
+        full: bool,
     },
-    /// Inspect project experience, reusable recipes and observed utility without loading a model.
+    /// Show lessons and recipes saved from past work.
     Experience {
         /// Print the report as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Record or list human feedback tied to immutable artifact content.
+    /// Record your feedback on a saved result.
     Annotate(dial::cli::annotate::AnnotateArgs),
-    /// Developer and research tools: benchmarks, learning, MLX weights, diagnostics.
+    /// Benchmarks, training, model weights and diagnostics.
     ///
     /// Benchmarks, the gated self-improvement loop, MLX weights and steering, Omni, policy and
     /// reliability inspection, stream rules, session anonymizing and garbage collection.
@@ -975,10 +1058,11 @@ pub(crate) fn command() -> clap::Command {
     subcommands.iter().fold(root, |root, name| {
         root.mut_subcommand(name, |sub| {
             let mut sub = with_sectioned_globals(sub, &sectioned);
-            if sub.get_after_help().is_none() {
-                sub = sub.after_help(
-                    "See `dial --help` for global options. Run and session options only apply where supported.",
-                );
+            let h = HELP_STYLES.get_header();
+            if let Some(help) = crate::help::after_help(name, |title| format!("{h}{title}{h:#}")) {
+                // `search` documents its query syntax there already.
+                let own = sub.get_after_help().map(|own| format!("{own}\n\n"));
+                sub = sub.after_help(format!("{}{help}", own.unwrap_or_default()));
             }
             sub
         })
@@ -1027,32 +1111,40 @@ const COMMAND_GROUPS: &[(&str, &[&str])] = &[
     (
         "Everyday commands",
         &[
-            "sessions", "review", "commit", "models", "config", "setup", "doctor", "update",
+            "sessions", "review", "commit", "models", "login", "auth", "config", "doctor", "update",
         ],
     ),
     (
-        "Share and automate",
+        "Work with sessions and tools",
         &[
-            "share", "search", "watch", "run", "schedule", "skills", "stats", "ps", "images",
+            "share", "watch", "attach", "schedule", "run", "ps", "stats", "search", "skills",
+            "images", "private",
         ],
     ),
     (
-        "Sign-in and integrations",
+        "Set up and connect",
         &[
-            "login",
-            "auth",
-            "private",
-            "provider-batch",
+            "setup",
+            "completions",
             "rpc",
             "acp",
-            "browser-relay",
+            "serve",
             "relay",
-            "completions",
+            "browser-relay",
         ],
     ),
     (
-        "Inspect and research",
-        &["understanding", "experience", "annotate", "dev", "help"],
+        "Specialist",
+        &[
+            "lsp",
+            "understanding",
+            "experience",
+            "annotate",
+            "provider-batch",
+            "learn",
+            "dev",
+            "help",
+        ],
     ),
 ];
 
@@ -1074,7 +1166,7 @@ fn grouped_commands(root: &clap::Command) -> String {
         })
         .chain(std::iter::once((
             "help",
-            "Print this message or the help of the given subcommand(s)".to_owned(),
+            "Explain a command or a topic such as `approvals`".to_owned(),
         )))
         .collect();
     let width = visible
@@ -1097,16 +1189,25 @@ fn grouped_commands(root: &clap::Command) -> String {
         .filter(|(name, _)| !COMMAND_GROUPS.iter().any(|(_, names)| names.contains(name)))
         .collect();
     groups.push(("More commands", rest));
-    let mut out = String::new();
+    let terminal = out::Style::stdout().width;
+    let mut text = String::new();
     for (title, rows) in groups.into_iter().filter(|(_, rows)| !rows.is_empty()) {
-        out.push_str(&format!("{h}{title}:{h:#}\n"));
+        text.push_str(&format!("{h}{title}:{h:#}\n"));
         for (name, about) in rows {
-            out.push_str(&format!("  {l}{name:<width$}{l:#}  {about}\n"));
+            let about = out::beside(width + 4, about, terminal);
+            text.push_str(&format!("  {l}{name:<width$}{l:#}  {about}\n"));
         }
-        out.push('\n');
+        text.push('\n');
     }
     // Braces would read as template tags.
-    out.replace('{', "{{").replace('}', "}}")
+    text.replace('{', "{{").replace('}', "}}")
+}
+
+/// Whether the chosen subcommand was given `--json`.
+pub(crate) fn wants_json(matches: &clap::ArgMatches) -> bool {
+    matches.subcommand().is_some_and(|(_, sub)| {
+        matches!(sub.try_get_one::<bool>("json"), Ok(Some(true))) || wants_json(sub)
+    })
 }
 
 /// [`command`] with the grouped command list for `--help`. Completions keep [`command`], where
@@ -1131,18 +1232,182 @@ pub(crate) fn help_command() -> clap::Command {
 /// `dial help [command…]` reads as `dial [command…] --help`; the grouped help replaces clap's
 /// generated `help` subcommand, which would otherwise be the only entry under "Commands:".
 fn help_spelling(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
-    if args.get(1).is_some_and(|arg| arg == "help") {
-        args.remove(1);
+    if let Some(at) = first_word(&args).filter(|&at| args[at] == "help") {
+        args.remove(at);
         args.push("--help".into());
     }
     args
+}
+
+/// The `--color` value, read before parsing because help and usage errors print during it.
+fn requested_color(argv: &[std::ffi::OsString]) -> out::ColorChoice {
+    use clap::ValueEnum;
+    let mut words = argv
+        .iter()
+        .skip(1)
+        .map_while(|word| word.to_str())
+        .take_while(|word| *word != "--");
+    while let Some(word) = words.next() {
+        let value = match word.strip_prefix("--color") {
+            Some("") => words.next(),
+            Some(rest) => rest.strip_prefix('='),
+            None => None,
+        };
+        if let Some(choice) = value.and_then(|value| out::ColorChoice::from_str(value, false).ok())
+        {
+            return choice;
+        }
+    }
+    out::ColorChoice::Auto
+}
+
+/// Applies `--color` to help that prints and exits before the other global flags are parsed.
+fn show_color(color: out::ColorChoice) {
+    out::configure(out::Options {
+        color,
+        ..out::Options::default()
+    });
+}
+
+/// Where the first word after any global options is, so `dial --no-pager help` asks for help
+/// instead of sending "help" to a model. `None` when an option that belongs to a prompt, such as
+/// `-p`, comes first: the words after it are the prompt.
+fn first_word(argv: &[std::ffi::OsString]) -> Option<usize> {
+    // Building the command tree is the slow part of a launch, so it happens once, and only when
+    // an option comes first.
+    static GLOBALS: std::sync::OnceLock<Vec<clap::Arg>> = std::sync::OnceLock::new();
+    let globals = || {
+        <Cli as clap::CommandFactory>::command()
+            .get_arguments()
+            .filter(|arg| arg.is_global_set())
+            .cloned()
+            .collect()
+    };
+    let mut at = 1;
+    loop {
+        let word = argv.get(at)?.to_str()?;
+        if !word.starts_with('-') || word == "-h" {
+            return Some(at);
+        }
+        let (name, inline_value) = word
+            .split_once('=')
+            .map_or((word, false), |(n, _)| (n, true));
+        let option = GLOBALS.get_or_init(globals).iter().find(|arg| {
+            name.strip_prefix("--").map_or_else(
+                || {
+                    let mut letters = name.chars().skip(1);
+                    letters.next() == arg.get_short() && letters.next().is_none()
+                },
+                |long| {
+                    arg.get_long() == Some(long)
+                        || arg.get_all_aliases().is_some_and(|all| all.contains(&long))
+                },
+            )
+        })?;
+        at += 1 + usize::from(option.get_action().takes_values() && !inline_value);
+    }
+}
+
+/// Replaces clap's similar-flag guess, which offers `--mode` for `--modle`, with the shared ranking
+/// over the flags the typed command accepts.
+fn suggest_flag(mut error: clap::Error, argv: &[std::ffi::OsString]) -> clap::Error {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    if error.kind() != ErrorKind::UnknownArgument {
+        return error;
+    }
+    let Some(ContextValue::String(typed)) = error.get(ContextKind::InvalidArg) else {
+        return error;
+    };
+    let Some(typed) = typed.strip_prefix("--").map(str::to_owned) else {
+        return error;
+    };
+    let root = command();
+    let mut path = vec![&root];
+    for word in argv.iter().skip(1).filter_map(|word| word.to_str()) {
+        if let Some(next) = path.last().and_then(|at| at.find_subcommand(word)) {
+            path.push(next);
+        }
+    }
+    let flags: Vec<&str> = path
+        .iter()
+        .flat_map(|at| at.get_arguments())
+        .filter(|arg| !arg.is_hide_set())
+        .filter_map(clap::Arg::get_long)
+        .collect();
+    let limit = if typed.chars().count() <= 5 { 1 } else { 2 };
+    if let Some(flag) = dial_core::suggest::closest(&typed, flags, limit) {
+        error.insert(
+            ContextKind::SuggestedArg,
+            ContextValue::String(format!("--{flag}")),
+        );
+    }
+    error
+}
+
+/// The word in `dial help <word>` when it names neither a command nor a topic.
+fn unknown_help_topic(argv: &[std::ffi::OsString]) -> Option<String> {
+    let [help, name, ..] = &argv[first_word(argv)?..] else {
+        return None;
+    };
+    let name = name.to_str()?;
+    (help == "help"
+        && !name.starts_with('-')
+        && name != "help"
+        && command().find_subcommand(name).is_none()
+        && crate::help::topic(name).is_none())
+    .then(|| name.to_owned())
+}
+
+/// `-h` for Dial itself: one typed before any command, prompt or `--`.
+fn asks_for_short_help(argv: &[std::ffi::OsString]) -> bool {
+    first_word(argv).is_some_and(|at| argv[at] == "-h")
 }
 
 /// Parse the process arguments through [`help_command`], exiting with clap's message on error.
 /// [`crate::dispatch::real_main`] folds `dev` into [`Command::Developer`].
 pub(crate) fn parse(argv: Vec<std::ffi::OsString>) -> (Cli, clap::ArgMatches) {
     use clap::FromArgMatches;
-    let matches = help_command().get_matches_from(help_spelling(argv));
+    if let Some([help, name, rest @ ..]) = first_word(&argv).map(|at| &argv[at..])
+        && help == "help"
+        && rest
+            .first()
+            .is_none_or(|next| next.to_string_lossy().starts_with('-'))
+        && let Some(text) = name.to_str().and_then(crate::help::topic)
+    {
+        show_color(requested_color(&argv));
+        out::prose(text.trim_end());
+        crate::flush_or_exit(0);
+    }
+    if let Some(name) = unknown_help_topic(&argv) {
+        let known = command();
+        let names = known
+            .get_subcommands()
+            .filter(|sub| !sub.is_hide_set())
+            .map(clap::Command::get_name)
+            .chain(crate::help::TOPICS.iter().map(|(topic, ..)| *topic));
+        let near = dial_core::suggest::closest(&name, names, 2)
+            .map(|near| format!("; did you mean `dial help {near}`?"))
+            .unwrap_or_default();
+        eprintln!(
+            "error: no command or topic named {name:?}{near}\n\n`dial --help` lists them all."
+        );
+        crate::flush_or_exit(2);
+    }
+    if asks_for_short_help(&argv) {
+        show_color(requested_color(&argv));
+        print!("{}", crate::help::short(&out::Style::stdout()));
+        crate::flush_or_exit(0);
+    }
+    let argv = help_spelling(argv);
+    let color = match requested_color(&argv) {
+        out::ColorChoice::Auto => clap::ColorChoice::Auto,
+        out::ColorChoice::Always => clap::ColorChoice::Always,
+        out::ColorChoice::Never => clap::ColorChoice::Never,
+    };
+    let matches = help_command()
+        .color(color)
+        .try_get_matches_from(&argv)
+        .unwrap_or_else(|error| suggest_flag(error, &argv).exit());
     let cli = Cli::from_arg_matches(&matches)
         .unwrap_or_else(|error| error.format(&mut help_command()).exit());
     (cli, matches)
@@ -1271,14 +1536,17 @@ pub(crate) enum DevCommand {
     },
     /// Inspect tool reliability or run a bounded backend capability check.
     Reliability {
+        /// Print the status as JSON.
+        #[arg(long)]
+        json: bool,
         #[command(subcommand)]
-        action: ReliabilityCommand,
+        action: Option<ReliabilityCommand>,
     },
     /// List the stream rules this workspace loads, or test which ones a sample output fires.
     Rules(dial::cli::rules::RulesArgs),
     /// Write an anonymized copy of a session (redacted content, metadata kept).
     Anonymize(dial::cli::anonymize::AnonymizeArgs),
-    /// Sweep stale blobs, archives, and WAL state (dry run unless --apply).
+    /// Clean up old data (a preview unless --apply).
     Gc(dial::cli::gc::GcArgs),
 }
 #[derive(Subcommand)]
@@ -1307,11 +1575,19 @@ pub(crate) enum ScheduleCommand {
         id: Option<String>,
     },
     /// List schedules and when they last ran.
-    List,
+    #[command(alias = "ls")]
+    List {
+        /// Print the list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Delete a schedule.
     Remove {
         /// Schedule id (see `dial schedule list`).
         id: String,
+        /// Show what would be removed without removing it.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Print a schedule's run log.
     Log {
@@ -1331,8 +1607,13 @@ pub(crate) enum ScheduleCommand {
 
 #[derive(Subcommand)]
 pub(crate) enum SkillCommand {
-    /// List installed skills, enablement and locations.
-    List,
+    /// List installed skills (default); --verbose shows where each is stored.
+    #[command(alias = "ls")]
+    List {
+        /// Print the list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Browse compatible skills in common local harness directories (does not import).
     Sources,
     /// Enable an installed skill (project override by default).
@@ -1382,21 +1663,62 @@ pub(crate) enum SkillCommand {
     Remove {
         /// Package name, as shown by `dial skills installed`.
         name: String,
+        /// Show what would be removed without removing it.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// List installed skill packages and where they came from.
-    Installed,
+    Installed {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Search the configured skill registries (no query lists everything).
     Search {
         /// Words to search for.
         query: Vec<String>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
 #[derive(Subcommand)]
 pub(crate) enum SessionCommand {
+    /// List recent sessions, most recently active first (default).
+    #[command(alias = "ls")]
+    List,
+    /// Show one session's details, first request and latest answer.
+    Show {
+        /// Session id prefix, title or `latest`. Without one, a terminal offers a list.
+        id: Option<String>,
+    },
+    /// Find messages in this project's sessions.
+    Search {
+        /// Words to find.
+        #[arg(required = true)]
+        query: Vec<String>,
+        /// Most matches to show.
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(1..=1000))]
+        limit: u16,
+    },
+    /// Open a session in the interactive UI, like `dial -r`.
+    Resume {
+        /// Session id prefix, title or `latest`. Without one, a terminal offers a list.
+        id: Option<String>,
+    },
+    /// Delete a session and everything stored for it. This cannot be undone.
+    #[command(alias = "rm", alias = "remove")]
+    Delete {
+        /// Session id prefix, title or `latest`. Without one, a terminal offers a list.
+        id: Option<String>,
+        /// Show what would be deleted without deleting it.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Export a conversation as Markdown (or HTML with --html).
     Export {
-        /// Session id or unique prefix (see `dial sessions`).
+        /// Session id prefix, title or `latest`.
         id: String,
         /// File to write (default: session-<id>.md or .html in the current directory).
         path: Option<PathBuf>,
@@ -1406,7 +1728,7 @@ pub(crate) enum SessionCommand {
     },
     /// Give a session a title.
     Rename {
-        /// Session id or unique prefix.
+        /// Session id prefix, title or `latest`.
         id: String,
         /// New title.
         title: String,
@@ -1414,8 +1736,8 @@ pub(crate) enum SessionCommand {
     /// Pack a session and its side history, stream journal, subagent transcripts and referenced
     /// artifacts into one verified, portable zip archive.
     Pack {
-        /// Session id or unique prefix.
-        id: String,
+        /// Session id prefix, title or `latest`. Without one, a terminal offers a list.
+        id: Option<String>,
         /// Archive to write (default: session-<id>.dialpack in the current directory). Never replaces an
         /// existing file.
         #[arg(short, long)]

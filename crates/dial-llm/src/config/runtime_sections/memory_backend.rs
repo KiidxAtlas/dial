@@ -370,10 +370,10 @@ pub fn half_embedding_override(semantic: &SemanticConfig) -> Option<&'static str
     missing_embedding_field(&semantic.embedding_base_url, &semantic.embedding_model).map(
         |field| match field {
             MissingEmbeddingField::Url => {
-                "Embedding model override is set without Embedding service URL; set both or clear both (to use the embedding role, Alt+M, clear both)"
+                "Embedding model override is set without Embedding service URL; set both or clear both (to use the embedding role in /roles, clear both)"
             }
             MissingEmbeddingField::Model => {
-                "Embedding service URL is set without Embedding model override; set both or clear both (to use the embedding role, Alt+M, clear both)"
+                "Embedding service URL is set without Embedding model override; set both or clear both (to use the embedding role in /roles, clear both)"
             }
         },
     )

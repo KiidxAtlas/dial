@@ -25,7 +25,12 @@ pub(crate) async fn runtime_setup_with(
     runtime: String,
     progress: crate::updates::Progress,
 ) -> Result<bool, String> {
-    runtime::setup(app, program, cwd, runtime, progress).await
+    let running = crate::setups::begin(&runtime)?;
+    let cancel = running.cancel.clone();
+    match runtime::setup(app, program, cwd, runtime, progress, cancel).await {
+        Err(error) if error == crate::setups::CANCELLED => Ok(false),
+        result => result,
+    }
 }
 #[tauri::command]
 pub async fn model_hub_setup(
@@ -557,7 +562,7 @@ impl Job {
             self.status.running = false;
             self.started = None;
             self.status.retryable = true;
-            self.status.message = "Cancelled. Cached files can be reused on retry.".into();
+            self.status.message = "Stopped. Cached files can be reused on retry.".into();
         }
         Ok(())
     }

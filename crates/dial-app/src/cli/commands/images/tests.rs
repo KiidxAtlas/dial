@@ -33,7 +33,7 @@ fn status_counts_references_and_sessions() {
     assert_eq!(out.json["sessions"], 2);
     assert_eq!(out.json["ttlHours"], IMAGE_TTL_HOURS);
     assert_eq!(out.json["expired"], 0);
-    assert!(out.text.contains("References: 2"));
+    assert!(out.text.contains("Images    2"));
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn doctor_detects_corrupted_blob() {
     assert_eq!(out.code, 1);
     assert_eq!(out.json["healthy"], false);
     assert_eq!(out.json["problems"].as_array().unwrap().len(), 1);
-    assert!(out.text.contains("unhealthy: 1 problem(s)"));
+    assert!(out.text.contains("1 problem found"));
 }
 
 #[test]
@@ -72,10 +72,7 @@ fn purge_dry_run_leaves_blobs() {
     assert_eq!(out.json["applied"], false);
     assert_eq!(out.json["selected"], 1);
     assert_eq!(out.json["deleted"], 0);
-    assert!(
-        out.text
-            .starts_with("Dry run: 1 reference(s) would be purged")
-    );
+    assert!(out.text.starts_with("Would delete 1 "));
     let sha = image_refs::list(&layout.user_dir).unwrap()[0]
         .sha256
         .clone();
@@ -92,7 +89,7 @@ fn purge_apply_all_removes_blobs() {
     let out = purge(&layout, true, true).unwrap();
     assert_eq!(out.code, 0);
     assert_eq!(out.json["deleted"], 1);
-    assert!(out.text.starts_with("Purged 1 of 1 reference(s)"));
+    assert!(out.text.starts_with("Deleted 1 of 1 image"));
     assert!(image_refs::list(&layout.user_dir).unwrap().is_empty());
     assert!(image_refs::resolve(&layout.user_dir, &sha).is_err());
 }

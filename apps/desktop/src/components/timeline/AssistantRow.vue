@@ -2,11 +2,15 @@
 // One of Dial's messages: who answered, its reasoning, the text, what an Identity drew on, and the
 // actions under it (save, quote, copy, regenerate, read aloud).
 import { computed } from "vue";
+import CopyButton from "../CopyButton.vue";
 import type { TextMatch } from "../../chatFind";
 import { reportedAnswer } from '../../timelineEntries';
 import type { TurnMark, TurnSource } from "../../identityTurns";
 import { pendingSave, saveMenu } from "../../savedTypes";
-import { copyText, moveChatToProject, regenerateBlocker, regenerateLast } from "../../sessionActions";
+import { moveChatToProject, regenerateBlocker, regenerateLast } from "../../sessionActions";
+import { modelShortlist, regenerateWith } from "../../modelRetry";
+import { showToast } from "../../bridge";
+import { openMenu, ui } from "../../ui";
 import { formatLastInference, inferenceHint } from "../../turnProgress";
 import type { Entry, OpenSnapshot, Session } from "../../types";
 import FindText from "../FindText.vue";
@@ -60,6 +64,12 @@ const report = computed(() => !props.entry.streaming && !props.entry.abandoned &
 const voiceLabel = computed(() => props.reading ? 'Reading aloud' : props.entry.voiceState ? voiceLabels[props.entry.voiceState] : '');
 /** "Regenerate" on the last answer: why not, or `""` when it can. */
 const regenerateNote = computed(() => regenerateBlocker(props.snapshot()));
+const retryModels = computed(() => props.canRegenerate ? modelShortlist(props.snapshot().model) : []);
+function chooseRetryModel(event: MouseEvent) {
+  if (regenerateNote.value) return showToast(regenerateNote.value);
+  openMenu(event, retryModels.value.map(m => ({ label: m.label, hint: m.provider, run: () => void regenerateWith(props.snapshot(), m) })),
+    event.currentTarget as HTMLElement, 'Regenerate with another model');
+}
 const lastInferenceLabel = computed(() =>
   formatLastInference(props.inference, props.outputTokens),
 );
@@ -107,7 +117,7 @@ const lastInferenceLabel = computed(() =>
     </span>
   </div>
   <div v-if="!entry.streaming && entry.text.trim()" class="message-footer">
-    <span v-if="voiceLabel" class="voice-state" aria-hidden="true" :class="{ active: reading || entry.voiceState === 'speaking', warning: entry.voiceState === 'unavailable' && !reading, done: !reading && entry.voiceState === 'spoken' }">
+    <span v-if="voiceLabel" class="voice-state" role="status" :class="{ active: reading || entry.voiceState === 'speaking', warning: entry.voiceState === 'unavailable' && !reading, done: !reading && entry.voiceState === 'spoken' }">
       {{ voiceLabel }}
     </span>
     <div class="actions" :class="{ reading, mid: !closing }">
@@ -121,9 +131,7 @@ const lastInferenceLabel = computed(() =>
       <button class="act" title="Quote in your reply" aria-label="Quote in your reply" @click="emit('quote', entry.text)">
         <Icon name="quote" :size="14" />
       </button>
-      <button class="act" title="Copy answer as Markdown" aria-label="Copy answer as Markdown" @click="copyText(entry.text)">
-        <Icon name="copy" :size="14" />
-      </button>
+      <CopyButton class="act" label="Copy answer as Markdown" :text="entry.text" />
       <button
         v-if="canRegenerate"
         class="act"
@@ -136,6 +144,18 @@ const lastInferenceLabel = computed(() =>
         <Icon name="refresh" :size="14" />
       </button>
       <button
+        v-if="canRegenerate && retryModels.length"
+        class="act"
+        :class="{ off: !!regenerateNote }"
+        :title="regenerateNote || 'Regenerate with another model. The chat keeps its own model.'"
+        aria-label="Regenerate with another model"
+        aria-haspopup="menu"
+        :aria-disabled="!!regenerateNote"
+        @click="chooseRetryModel"
+      >
+        <Icon name="chevronDown" :size="14" />
+      </button>
+      <button
         v-if="live && entry.voiceState !== 'speaking'"
         class="act"
         :title="reading ? 'Stop reading' : 'Read aloud'"
@@ -144,6 +164,11 @@ const lastInferenceLabel = computed(() =>
       >
         <Icon :name="reading ? 'volumeOff' : 'volume'" :size="14" />
       </button>
+      <button v-if="live && (reading || entry.voiceState === 'speaking')" class="act"
+        title="Voice settings · Speech program and speed" aria-label="Voice settings"
+        @click="ui.settingsTab = 'voice'; ui.settingsOpen = true">
+        <Icon name="gear" :size="14" />
+      </button>
     </div>
     <span v-if="last && lastInferenceLabel" class="inference" :title="inferenceHint(inference)" tabindex="0" :aria-description="inferenceHint(inference)">{{ lastInferenceLabel }}</span>
   </div>
@@ -151,7 +176,7 @@ const lastInferenceLabel = computed(() =>
 
 <style scoped src="./rowParts.css"></style>
 <style scoped>
-.answer-mark > span { width: 6px; height: 6px; background: var(--accent); border-radius: 50%; }
+.answer-mark > span { width: 6px; height: 6px; background: var(--text-faint); border-radius: 50%; }
 .message-footer { display: flex; align-items: center; gap: var(--space-xs-sm); flex-wrap: wrap; }
 .message-footer .actions { margin-left: -6px; align-items: center; flex-wrap: wrap; }
 .message-footer:has(.inference) .actions { opacity: 1; }
@@ -193,7 +218,7 @@ const lastInferenceLabel = computed(() =>
   gap: var(--space-xs-sm);
   margin-top: var(--space-sm-md);
   font-family: var(--font-label);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
 }
 .drew-label { color: var(--text-faint); }
 .drew-chip {

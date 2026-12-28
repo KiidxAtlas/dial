@@ -62,7 +62,10 @@ pub(super) fn check_history(project: &Path, home: &Path) -> Result<()> {
 pub(super) fn exercise(terminal: &mut impl Terminal, project: &Path) -> Result<()> {
     let file = project.join(FILE);
     fs::write(&file, ORIGINAL)?;
-    let idle = |screen: &str| screen.contains("Ask anything");
+    // After an unchecked edit the empty input offers the next prompt instead of the placeholder.
+    let idle = |screen: &str| {
+        screen.contains("Ask anything") || screen.contains("Run the tests that cover these changes")
+    };
     terminal.input(b"Deny the fixture edit\r")?;
     terminal.screen("denied edit approval", |s| s.contains("Allow once"))?;
     ensure!(fs::read(&file)? == ORIGINAL, "write ran before denial");

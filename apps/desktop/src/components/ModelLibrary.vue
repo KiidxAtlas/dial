@@ -2,20 +2,19 @@
 // Helper setup and download dispatch can outlive this settings page. A remounted
 // library must stay locked and resume polling when dispatch completes.
 import { ref } from 'vue';
-const pending = ref(false);
+import LoadingRows from './LoadingRows.vue';
+import Icon from './Icon.vue';
 const preparing = ref('');
 const setupMessage = ref('');
 const failedStart = ref<{ repo: string; bytes: number; file?: string; message: string } | null>(null);
 </script>
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, watch } from "vue";
+import { vRadioGroup } from './settings/radioGroup';
 import { ask } from "../confirmation";
 import catalog from "../modelLibrary.json";
-import {
-  downloadProgress,
-  installPercent,
-  formatModelBytes as size,
-} from "../modelDownloadProgress";
+import { formatModelBytes as size } from "../modelDownloadProgress";
+import { transfer as status, progress, pollError, pending, startTransfer, cancelTransfer, cancelError, refreshTransfer } from "../modelTransfer";
 import { hubDownloadOptions, weightFit as fitFor } from "../hubSizes";
 import {
   engine,
@@ -32,6 +31,7 @@ import {
   type HubFile,
   type HubModel,
   type HubSort,
+  models,
 } from "../bridge";
 import { MODEL_LIBRARY_SECTIONS, ui } from "../ui";
 import { capabilitySetup, checkCapabilities } from "../capabilitySetup";
@@ -42,16 +42,14 @@ import { assignDecisionModel, assignListedRole, listDecisionModels, type Decisio
 import { libraryRoleOffered } from "../roleInventory";
 import { discoverImageModels } from "../imageModelDiscovery";
 import { displayModelName, modelRowName } from "../modelName";
+import { isCurrentConversationModel } from "../conversationModelChoice";
+import { chatForModel, downloadedRow, recommendedModel, recommendedSetup, setUpRecommended, type SuggestedModel } from "../recommendedModel";
 import AvailableModels from "./AvailableModels.vue";
+import SetupProgress from "./SetupProgress.vue";
 const props = defineProps<{ preview: boolean }>();
 const query = ref(""),
   format = ref("All"),
   error = ref("");
-const status = ref<DownloadStatus | null>(null);
-const pollError = ref("");
-const progress = computed(() =>
-  pollError.value ? null : downloadProgress(status.value),
-);
 const retry = computed(
   () =>
     failedStart.value ??
@@ -107,12 +105,12 @@ async function downloadGlimmer() {
   const engineId = snapshot.value?.engineId;
   try {
     if (!await engine.setupRuntime('muse-inference')) {
-      glimmerNotice.value = 'Muse Inference setup cancelled.';
+      glimmerNotice.value = 'Muse Inference setup stopped.';
       return;
     }
     if (!mounted || section.value !== 'Language models' || snapshot.value?.workspace?.root !== root || snapshot.value?.engineId !== engineId) return;
     if (!await engine.setupRuntime('muse-glimmer')) {
-      glimmerNotice.value = 'Glimmer download cancelled. Muse Inference is installed.';
+      glimmerNotice.value = 'Glimmer download stopped. Muse Inference is installed.';
       return;
     }
     inventoryRevision.value++;
@@ -129,7 +127,8 @@ const results = computed(() =>
         (snapshot.value?.appleSilicon ||
           !(m.requiresAppleSilicon || m.format === "MLX")) &&
         (format.value === "All" || format.value === m.format) &&
-        matches(m.repo + " " + m.description + " " + m.name),
+        matches(m.repo + " " + m.description + " " + m.name) &&
+        m.repo !== recommended.value?.repo,
     )
     .sort((a, b) => a.bytes - b.bytes),
 );
@@ -179,6 +178,25 @@ const systemRam = computed(
   () => snapshot.value?.model?.systemMemoryBytes ?? hostRam.value,
 );
 const weightFit = (bytes: number) => fitFor(bytes, systemRam.value);
+/** Shown until the user searches; the list below then includes it as an ordinary match. */
+const recommended = computed(() => query.value.trim() || format.value !== "All" ? null
+  : recommendedModel(catalog as SuggestedModel[], !!snapshot.value?.appleSilicon, systemRam.value));
+const recommendedCached = computed(() => !!recommended.value && suggestedCached(recommended.value as (typeof catalog)[number]));
+const recommendedInUse = computed(() => {
+  const row = recommended.value && downloadedRow(recommended.value, models.value);
+  return !!row && isCurrentConversationModel(row, chatForModel()?.model);
+});
+const recommendedAction = computed(() => {
+  const phase = recommendedSetup.phase;
+  if (phase) return phase === "download" ? "Downloading…" : "Setting up…";
+  if (recommendedCached.value) return "Use in this chat";
+  return chatForModel() ? "Download & use" : "Download";
+});
+function setUp(model: SuggestedModel) {
+  const useIt = !!chatForModel();
+  void setUpRecommended(model, recommendedCached.value ? null
+    : () => downloadHub(model.repo, model.bytes, undefined, undefined, useIt ? "chat" : ""));
+}
 // The shared library query also searches the Hub while browsing language models.
 const hubFormat = ref<"MLX" | "GGUF">(
     snapshot.value?.appleSilicon ? "MLX" : "GGUF",
@@ -210,7 +228,7 @@ const engineRows = computed(() => inferenceEngines.map(({ id, recipe = id, detai
   const build = sourceBuildEngines.has(id);
   // Desktop builds these two itself, even when doctor only offers manual setup.
   const blocker = build ? (id === 'atomic' && !snapshot.value?.appleSilicon ||
-    id === 'ik-llama' && snapshot.value?.platform === 'windows' ? 'Build unavailable on this system.' : '')
+    id === 'ik-llama' && snapshot.value?.platform === 'windows' ? 'Not available on this computer.' : '')
     : capability?.setupBlocker;
   return { id, name, detail, installed: capability?.installed, blocker, action: build ? 'Build' : 'Download' };
 }).filter(row => matches(`${row.name} ${row.id} ${row.detail}`)));
@@ -227,7 +245,7 @@ async function installEngine(id: string) {
   const current = () => mounted && engines.value && roleEngineId.value === initial?.engineId;
   try {
     if (!await engine.setupRuntime(id)) {
-      if (current()) engineNotice.value = `${engineName(id)} setup cancelled.`;
+      if (current()) engineNotice.value = `${engineName(id)} setup stopped.`;
       return;
     }
     await checkCapabilities(true);
@@ -375,8 +393,8 @@ async function installImage(repo: string, cached = false) {
   error.value = '';
   imageInstall.value = { repo, root, ready: false, activating: false };
   const install = imageInstall.value;
-  if (!cached) return downloadHub(repo, 0, undefined, install);
-  if (!await ask(`Use ${repo} for the image role? Any required runtime installation asks separately.`, { title: 'Use downloaded image model?' })) {
+  if (!cached) { await downloadHub(repo, 0, undefined, install); return; }
+  if (!await ask(`Use ${repo} for the image role? Any required runtime installation asks separately.`, { title: 'Use downloaded image model?', okLabel: 'Use model' })) {
     if (imageInstall.value === install) imageInstall.value = null;
     return;
   }
@@ -571,37 +589,33 @@ const openedOptions = computed(() =>
   hubDownloadOptions(opened.value?.files ?? [], ggufMode.value, systemRam.value),
 );
 const repoBytes = computed(() => openedOptions.value.pick?.bytes ?? 0);
-async function downloadHub(repo: string, bytes: number, file?: string, install?: ImageInstall) {
-  if (downloadBusy.value) return;
+/** Whether the download began. */
+async function downloadHub(repo: string, bytes: number, file?: string, install?: ImageInstall, useFor: '' | 'image' | 'chat' = install ? 'image' : ''): Promise<boolean> {
+  if (downloadBusy.value) return false;
   preparing.value = file || repo;
   setupMessage.value = "";
   let started = false;
-  pending.value = true;
   error.value = "";
-  pollError.value = "";
-  ++version;
-  clearTimeout(timer);
   try {
-    const next = await modelDownloads.start(
+    const next = await startTransfer(
       repo,
       bytes ? size(bytes) : "unknown size",
       bytes,
       file,
-      !!install,
+      useFor,
     );
     if (next) {
       started = true;
       failedStart.value = null;
-      status.value = next;
       if (!next.running && mounted) finishDownload(next);
     }
   } catch (e) {
     failedStart.value = { repo, bytes, file, message: readable(e) };
   } finally {
     preparing.value = "";
-    pending.value = false;
     if (install && !started && imageInstall.value === install) imageInstall.value = null;
   }
+  return started;
 }
 watch([hubFormat, hubSort], () => {
   if (online.value) void searchHub();
@@ -648,40 +662,7 @@ async function removeCached(m: CachedModel, file?: CachedModelFile) {
 const cachedTotal = computed(() =>
   (cached.value ?? []).reduce((sum, m) => sum + m.bytes, 0),
 );
-let timer: ReturnType<typeof setTimeout> | undefined;
-let mounted = true,
-  version = 0;
-async function refresh() {
-  if (props.preview || pending.value) return;
-  const id = ++version;
-  try {
-    const next = await modelDownloads.status();
-    if (mounted && id === version) {
-      status.value = next;
-      pollError.value = "";
-    }
-  } catch (e) {
-    if (mounted && id === version) pollError.value = String(e);
-  }
-  if (mounted && id === version && (status.value?.running || pollError.value))
-    timer = setTimeout(refresh, 1000);
-}
-async function act(model?: (typeof catalog)[number]) {
-  if (model) return downloadHub(model.repo, model.bytes);
-  if (pending.value) return;
-  pending.value = true;
-  error.value = "";
-  ++version;
-  clearTimeout(timer);
-  try {
-    status.value = await modelDownloads.cancel();
-  } catch (e) {
-    error.value = String(e);
-  } finally {
-    pending.value = false;
-  }
-}
-watch(pending, busy => { if (!busy) void refresh(); });
+let mounted = true;
 watch(status, (next, previous) => {
   if (next && !next.running && previous?.running) finishDownload(next);
 });
@@ -692,7 +673,7 @@ function finishDownload(next: DownloadStatus) {
   if (snapshot.value?.connection.state === "live") void engine.refreshModels();
 }
 onMounted(() => {
-  void refresh();
+  if (!props.preview) void refreshTransfer();
   void loadCached();
   // Show what's available straight away; the search box narrows it.
   if (embeddings.value) void loadEmbeddings();
@@ -731,7 +712,6 @@ watch([decisions, modelRoleRoot, roleEngineId, roleSessionId], ([shown, root, en
 });
 onBeforeUnmount(() => {
   mounted = false;
-  clearTimeout(timer);
   clearTimeout(typing);
 });
 </script>
@@ -772,8 +752,8 @@ onBeforeUnmount(() => {
     <template v-else>
       <p class="note">
         Download a local model for offline use. Choose MLX for Apple silicon, or
-        GGUF for a compatible local runner. Downloading doesn’t change the model
-        in your session.
+        GGUF for a compatible local runner. Only “Download &amp; use” changes the
+        model in your session.
       </p>
       <button
         v-if="
@@ -808,7 +788,7 @@ onBeforeUnmount(() => {
     <aside v-else-if="status?.message" ref="activity">
       <strong>{{ status.repo }}</strong
       ><span v-if="status.file"> / {{ status.file }}</span>
-      <p role="status">{{ pending && status.running ? 'Cancelling download…' : status.completed && imagePicks.includes(status.repo) ? 'Download complete.' : status.message }}</p>
+      <p role="status">{{ pending && status.running ? 'Stopping download…' : status.completed && imagePicks.includes(status.repo) ? 'Download complete.' : status.message }}</p>
       <template v-if="status.running">
         <template v-if="progress">
           <progress
@@ -826,14 +806,16 @@ onBeforeUnmount(() => {
             >
           </p>
         </template>
-        <button class="btn btn-secondary" :disabled="pending" @click="act()">
-          Cancel download
+        <button class="btn btn-secondary" :disabled="pending" @click="cancelTransfer">
+          Stop download
         </button>
       </template>
     </aside>
     <aside v-if="pollError" role="alert">
-      Download status unavailable. Retrying… {{ pollError }}
+      Download status unavailable. {{ pollError }}
+      <button class="btn btn-secondary" @click="refreshTransfer">Retry status</button>
     </aside>
+    <aside v-if="cancelError" role="alert">{{ cancelError }}</aside>
     <aside v-if="error" role="alert">{{ error }}</aside>
     <button
       v-if="retry && !status?.running && !images && !imagePicks.includes(retry.repo)"
@@ -870,10 +852,7 @@ onBeforeUnmount(() => {
     </template>
     <template v-if="engines">
       <p v-if="preview">Preview only. Open Desktop normally to install engines.</p>
-      <p v-else-if="runtimeSetup" role="status">
-        Setting up {{ engineName(runtimeSetup) }}… {{ runtimeProgress }}
-        <progress aria-label="Runtime setup" :value="installPercent(runtimeProgress)" max="100" />
-      </p>
+      <SetupProgress v-else-if="runtimeSetup" :id="runtimeSetup" :name="engineName(runtimeSetup)" :line="runtimeProgress" label="Runtime setup" />
       <p v-else-if="capabilitySetup.loading" role="status">Checking installed engines…</p>
       <aside v-else-if="capabilitySetup.error" role="alert">
         Couldn’t check installed engines. {{ capabilitySetup.error }}
@@ -897,11 +876,11 @@ onBeforeUnmount(() => {
       <p v-if="!preview && !embeddingRoot" class="note">Open a project with a connected Dial engine to find, download, or select embedding models.</p>
       <h3>
         Available embedding models
-        <button v-if="embeddingRoot" class="guide reload" :disabled="embeddingLoading || !!embeddingBusy || !!embeddingSetup.name" @click="loadEmbeddings(true)">Refresh</button>
+        <button v-if="embeddingRoot" class="guide reload" :disabled="embeddingLoading || !!embeddingBusy || !!embeddingSetup.name" @click="loadEmbeddings(true)"><Icon name="refresh" :size="13" /> Refresh</button>
       </h3>
       <aside v-if="embeddingError" role="alert">{{ embeddingError }}</aside>
       <p v-if="embeddingNotice" class="note">{{ embeddingNotice }}</p>
-      <p v-if="embeddingLoading" role="status">Loading embedding models…</p>
+      <LoadingRows v-if="embeddingLoading" label="Loading embedding models" />
       <p v-else-if="embeddingRoot && !embeddingError && !offeredEmbeddings.length">No embedding models available. Download a suggested model below.</p>
       <p v-else-if="offeredEmbeddings.length && !availableEmbeddings.length">No available embedding models match.</p>
       <article v-for="model in availableEmbeddings" :key="embeddingKey(model)">
@@ -915,11 +894,8 @@ onBeforeUnmount(() => {
         </button>
       </article>
       <h3>Suggested Ollama models</h3>
-      <p class="note">Downloads through Ollama, setting it up if needed, then saves the default embedding model for all projects. A running chat picks up the change between turns.</p>
-      <p v-if="embeddingSetup.name" role="status">
-        Setting up {{ embeddingSetup.name }}… {{ embeddingSetup.phase }}
-        <progress aria-label="Embedding model setup" :value="installPercent(embeddingSetup.phase)" max="100" />
-      </p>
+      <p class="note">Downloads through Ollama, setting it up if needed, then saves the default embedding model for every project. A running chat picks up the change between turns.</p>
+      <SetupProgress v-if="embeddingSetup.name" :id="`embeddings:${embeddingSetup.name}`" :name="embeddingSetup.name" :line="embeddingSetup.phase" label="Embedding model setup" />
       <aside v-if="embeddingResult" class="embedding-result" role="status">{{ embeddingResult }}</aside>
       <article v-for="model in suggestedEmbeddings" :key="model.name">
         <div>
@@ -937,11 +913,11 @@ onBeforeUnmount(() => {
       <p v-if="!modelRoleRoot" class="note">Open a project with a connected Dial engine to discover and select decision models.</p>
       <h3>
         Available decision models
-        <button v-if="modelRoleRoot" class="guide reload" :disabled="decisionLoading || decisionBusy" @click="loadDecisions(true)">Refresh</button>
+        <button v-if="modelRoleRoot" class="guide reload" :disabled="decisionLoading || decisionBusy" @click="loadDecisions(true)"><Icon name="refresh" :size="13" /> Refresh</button>
       </h3>
       <aside v-if="decisionError" role="alert">{{ decisionError }}</aside>
       <p v-if="decisionNotice" class="note">{{ decisionNotice }}</p>
-      <p v-if="decisionLoading" role="status">Loading decision models…</p>
+      <LoadingRows v-if="decisionLoading" label="Loading decision models" />
       <p v-else-if="modelRoleRoot && !decisionError && !availableDecisions.length">No decision models are available from your connected providers.</p>
       <p v-else-if="availableDecisions.length && !visibleDecisions.length">No decision models match.</p>
       <article v-for="model in visibleDecisions" :key="`${model.provider}/${model.model_id}`">
@@ -957,32 +933,43 @@ onBeforeUnmount(() => {
           {{ model.current ? "In use" : "Use for decisions" }}
         </button>
       </article>
-      <p v-if="modelRoleRoot && !decisionPicked && !decisionLoading && !decisionError" class="note">To review or clear your assignment, open Roles &amp; presets. Without an assignment Dial uses Small, then the conversation model.</p>
+      <p v-if="modelRoleRoot && !decisionPicked && !decisionLoading && !decisionError" class="note">To review or clear your assignment, open Roles &amp; presets. Without an assignment Dial uses the Quick jobs model, then the chat model.</p>
     </template>
     <template v-else-if="images">
       <h3>Suggested image models</h3>
       <p class="note">Download a checkpoint any time. When your chat is idle, Dial sets it up for images. Dial asks before installing local tools. Automatic setup isn't available on every system.</p>
       <p v-if="!modelRoleRoot" class="note">Connect a project engine to download and use a local image generator.</p>
       <p v-if="imageInstall?.ready && !runtimeSetup" role="status">{{ imageTurnRunning && !imageInstall.activating ? 'Downloaded. Waiting for this turn to finish before setting up the image generator…' : 'Setting up the downloaded image generator…' }}</p>
-      <p v-if="runtimeSetup" role="status">
-        Setting up {{ runtimeSetup === 'sd-cpp' ? 'stable-diffusion.cpp' : runtimeSetup }}… {{ runtimeProgress }}
-        <progress aria-label="Runtime setup" :value="installPercent(runtimeProgress)" max="100" />
-      </p>
+      <SetupProgress v-if="runtimeSetup" :id="runtimeSetup" :name="runtimeSetup === 'sd-cpp' ? 'stable-diffusion.cpp' : engineName(runtimeSetup)" :line="runtimeProgress" label="Runtime setup" />
       <p v-else-if="imageInstall?.activating"><progress aria-label="Setting up image model" /></p>
       <p v-if="imageInstallResult" role="status">{{ imageInstallResult }}</p>
       <article v-for="repo in suggestedImages" :key="repo">
-        <div><strong>{{ repo }}</strong></div>
+        <div><strong>{{ repo }}</strong><p v-if="isCached(repo)">Downloaded</p></div>
         <button v-if="!isCached(repo) || (status?.repo === repo && status.retryable)" class="btn btn-secondary"
           :aria-label="`Download and use ${repo}`" :disabled="!modelRoleRoot || downloadBusy || !!runtimeSetup || !!imageInstall"
           @click="installImage(repo)">Download &amp; use</button>
         <button v-else-if="!imageInstallResult" class="btn btn-secondary" :disabled="!modelRoleRoot || downloadBusy || !!runtimeSetup || !!imageInstall"
           @click="installImage(repo, true)">Set up &amp; use cached model</button>
-        <p v-else>In your cache.</p>
       </article>
       <p v-if="!suggestedImages.length">No suggested image models match.</p>
       <AvailableModels v-if="!preview" kind="image" :query="query" :inventory-revision="inventoryRevision" />
     </template>
     <template v-else>
+      <section v-if="recommended" class="recommended" aria-label="Recommended model">
+        <h3>Recommended for this computer</h3>
+        <article>
+          <div>
+            <strong>{{ recommended.name }} <span class="fit-pill fits" :title="weightFit(recommended.bytes)!.tip">Fits RAM</span></strong>
+            <p>{{ recommended.description }} · {{ size(recommended.bytes) }}<template v-if="recommendedCached"> · Downloaded</template></p>
+          </div>
+          <small v-if="recommendedInUse">In use</small>
+          <button v-else class="btn btn-primary" :aria-label="`${recommendedAction} ${recommended.name}`"
+            :disabled="downloadBusy || !!runtimeSetup || !!recommendedSetup.phase || (recommendedCached && !chatForModel())" @click="setUp(recommended)">{{ recommendedAction }}</button>
+        </article>
+        <SetupProgress v-if="recommendedSetup.phase === 'select' && runtimeSetup" :id="runtimeSetup" :name="engineName(runtimeSetup)" :line="runtimeProgress" label="Runtime setup" />
+        <p v-if="recommendedSetup.notice" role="status">{{ recommendedSetup.notice }}</p>
+        <p v-if="recommendedSetup.error" role="alert">{{ recommendedSetup.error }}</p>
+      </section>
       <h3>
         Suggested
         <span v-if="systemRam" class="head-tools"
@@ -1013,14 +1000,14 @@ onBeforeUnmount(() => {
               >{{ weightFit(m.bytes)!.label }}</span
             ></strong
           >
-          <p>{{ m.description }} · {{ m.format }} · {{ size(m.bytes) }}</p>
+          <p>{{ m.description }} · {{ m.format }} · {{ size(m.bytes) }}<template v-if="suggestedCached(m)"> · Downloaded</template></p>
           <small>{{ m.repo }}</small>
         </div>
         <button
           class="btn btn-secondary"
           :aria-label="`Download ${m.name} (${m.format})`"
           :disabled="downloadBusy"
-          @click="act(m)"
+          @click="downloadHub(m.repo, m.bytes)"
         >
           {{
             status?.running && status.repo === m.repo && !status.file
@@ -1035,7 +1022,7 @@ onBeforeUnmount(() => {
         <div>
           <strong>Muse Glimmer 1.5</strong>
           <p>16–18 GB · Uses Muse Inference on Apple silicon (macOS 26.2+) or Linux x86_64 with NVIDIA. On other systems, connect to an external Muse server.</p>
-          <p v-if="glimmerProgress" role="status">{{ glimmerProgress }} {{ runtimeProgress }}</p>
+          <SetupProgress v-if="glimmerProgress" :id="runtimeSetup" :name="runtimeSetup === 'muse-glimmer' ? 'Muse Glimmer 1.5' : 'Muse Inference'" :line="runtimeProgress || glimmerProgress" label="Muse Glimmer download" />
           <p v-else-if="glimmerNotice" role="status">{{ glimmerNotice }}</p>
           <p v-if="glimmerError" role="alert">{{ glimmerError }}</p>
         </div>
@@ -1062,7 +1049,7 @@ onBeforeUnmount(() => {
         <div class="hub-head">
           <div>
             <strong>{{ m.repo }}</strong>
-            <p>{{ size(m.bytes) }} cached</p>
+            <p>{{ size(m.bytes) }} · Downloaded</p>
           </div>
           <div class="row-actions">
             <button class="guide" @click="openExternal(`https://huggingface.co/${m.repo}`)">Model card ↗</button>
@@ -1094,6 +1081,7 @@ onBeforeUnmount(() => {
     <form class="filters" @submit.prevent="searchHub">
       <div
         v-if="snapshot?.appleSilicon"
+        v-radio-group
         class="segmented"
         role="radiogroup"
         aria-label="Model format"
@@ -1139,7 +1127,7 @@ onBeforeUnmount(() => {
         RAM</template
       >.
     </p>
-    <p v-if="hubBusy && !hub" class="note">Loading models…</p>
+    <LoadingRows v-if="hubBusy && !hub" label="Loading models" :rows="4" />
     <aside v-if="hubError && hubError !== error" role="alert">
       {{ hubError }}
       <button class="guide" :disabled="hubBusy" @click="searchHub">Retry Hugging Face search</button>
@@ -1158,7 +1146,7 @@ onBeforeUnmount(() => {
         <div class="hub-head">
           <div>
             <strong>{{ m.id }}</strong>
-            <p>{{ rowFacts(m) }}</p>
+            <p>{{ rowFacts(m) }}<template v-if="isCached(m.id)"> · {{ ggufMode ? "Some files downloaded" : "Downloaded" }}</template></p>
             <p v-if="summary" class="size-line">
               <span>{{ summary }}</span>
               <span v-if="fit" class="fit-pill" :class="fit.tone" :title="fit.tip"
@@ -1207,7 +1195,7 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="opened?.repo === m.id" class="files">
           <p v-if="opened.error" role="alert">{{ opened.error }}</p>
-          <p v-else-if="!opened.files">Loading files…</p>
+          <LoadingRows v-else-if="!opened.files" label="Loading files" :rows="2" />
           <template v-else-if="ggufMode">
             <p v-if="!openedOptions.quants.length">
               No .gguf files in this repo.
@@ -1235,6 +1223,7 @@ onBeforeUnmount(() => {
                   :title="f.fit.tip"
                   >{{ f.fit.label }}</span
                 >
+                <template v-if="cached?.some((r) => r.repo === m.id && r.files.some((c) => c.path === f.path))"> · Downloaded</template>
                 <small v-if="f.label !== f.path">{{ f.path }}</small>
               </span>
               <span v-if="f.split" class="note"
@@ -1319,8 +1308,7 @@ article {
   margin: var(--space-lg) 0;
   flex-wrap: wrap;
 }
-input,
-select {
+input {
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
@@ -1392,7 +1380,8 @@ aside {
   margin: 0;
   font-family: var(--font-display);
   font-size: var(--text-title);
-  font-weight: 400;
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }
 .library .note {
   margin: var(--space-sm-md) 0 var(--space-xs);
@@ -1456,22 +1445,6 @@ progress {
 .progress-detail {
   color: var(--text);
   font-variant-numeric: tabular-nums;
-}
-.segmented {
-  display: inline-flex;
-  flex: none;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-}
-.segmented button {
-  padding: var(--space-xs-sm) var(--space-md);
-  font-size: var(--text-sm);
-  color: var(--text-muted);
-}
-.segmented button.on {
-  background: var(--active);
-  color: var(--text);
 }
 .size-line {
   color: var(--text);

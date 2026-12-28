@@ -1,4 +1,5 @@
-//! Fingerprints of final outbound payloads. Never retains prompt text, media or credentials.
+//! Fingerprints of final outbound payloads. Never retains prompt text, media or credentials;
+//! the latest tool definitions are kept so they can be shown as sent.
 //! Common bytes describe serialized prompt parts, not provider tokenization or cache hits.
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -33,7 +34,15 @@ pub(crate) struct Tracker {
     parts: Vec<(&'static str, [u8; 32], usize)>,
     route: Option<&'static str>,
     latest: Option<Observation>,
+    /// Tool definitions of the latest payload, exactly as sent.
+    tools: Option<Arc<Value>>,
+    /// The latest full request body, unless it is larger than [`MAX_KEPT_BODY`].
+    body: Option<Vec<u8>>,
 }
+
+/// Larger bodies (mostly images) are not kept for a loop record.
+const MAX_KEPT_BODY: usize = 4 * 1024 * 1024;
+
 pub(crate) type Shared = Arc<Mutex<Tracker>>;
 thread_local! { static ACTIVE: RefCell<Option<Shared>> = const { RefCell::new(None) }; }
 pub(crate) struct Scope(Option<Shared>);
@@ -42,6 +51,8 @@ impl Scope {
         {
             let mut tracker = tracker.lock();
             tracker.latest = None;
+            tracker.tools = None;
+            tracker.body = None;
             tracker.route = None;
         }
         Self(ACTIVE.with(|active| active.replace(Some(tracker))))
@@ -56,6 +67,12 @@ impl Tracker {
     pub fn latest(&self) -> Option<Observation> {
         self.latest.clone()
     }
+    pub fn tools(&self) -> Option<Arc<Value>> {
+        self.tools.clone()
+    }
+    pub fn body(&self) -> Option<Value> {
+        serde_json::from_slice(self.body.as_deref()?).ok()
+    }
     fn observe(
         &mut self,
         bytes: &[u8],
@@ -63,6 +80,13 @@ impl Tracker {
         chained: bool,
         transport: &'static str,
     ) {
+        // A chained delta is not a whole request; keep the prompt it continues instead.
+        self.body = match prompt.filter(|_| chained) {
+            Some(prompt) => serde_json::to_vec(prompt).ok(),
+            None if bytes.len() <= MAX_KEPT_BODY => Some(bytes.to_vec()),
+            None => None,
+        }
+        .filter(|body| body.len() <= MAX_KEPT_BODY);
         let parsed;
         let body = match prompt {
             Some(prompt) => prompt,
@@ -136,6 +160,11 @@ impl Tracker {
                 .then(|| parts.get(common).or(self.parts.get(common)).map(|p| p.0))
                 .flatten(),
         });
+        self.tools = body
+            .get("tools")
+            .or_else(|| body.pointer("/toolConfig/tools"))
+            .cloned()
+            .map(Arc::new);
         self.model = body["model"].clone();
         self.transport = Some(transport);
         self.parts = parts;
@@ -188,6 +217,24 @@ fn observe(bytes: &[u8], prompt: Option<&Value>, chained: bool, transport: &'sta
             tracker.lock().observe(bytes, prompt, chained, transport);
         }
     });
+}
+
+/// Every named tool definition in a provider's `tools` value, including those grouped under a
+/// namespace or `functionDeclarations`.
+pub(crate) fn named_tools<'a>(tools: &'a Value, found: &mut Vec<(&'a str, &'a Value)>) {
+    for tool in tools.as_array().into_iter().flatten() {
+        let groups = ["tools", "functionDeclarations"].map(|key| &tool[key]);
+        if groups.iter().any(|group| group.is_array()) {
+            groups
+                .into_iter()
+                .for_each(|group| named_tools(group, found));
+        } else if let Some(name) = ["/function/name", "/name", "/toolSpec/name"]
+            .iter()
+            .find_map(|path| tool.pointer(path)?.as_str())
+        {
+            found.push((name, tool));
+        }
+    }
 }
 
 #[derive(Default)]

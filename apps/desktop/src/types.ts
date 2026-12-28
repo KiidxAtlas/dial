@@ -41,6 +41,8 @@ export interface Session {
   id: string;
   title: string;
   meta: string;
+  /** The latest request, clipped; shown in the hover preview. */
+  lastMessage?: string;
   empty?: boolean;
   openElsewhere?: boolean;
   pinned: boolean;
@@ -66,9 +68,15 @@ export interface Block {
   text: string;
 }
 
+/** Wiring Dial proposed, already checked against the board's pins. */
+export type BoardWiring = { board: string; title: string; wires: { part: string; pin: string; via: string | null }[]; steps: string[]; warnings: string[] };
+export type BoardCardView = { kind: "wiring"; plan: BoardWiring }
+  | { kind: "firmware"; state: "working" | "pending" | "failed" | "crashed" | "unverified" | "uploaded" | "verified" | "running"; text: string };
+
 export interface ToolEntry {
   kind: "tool";
   key: string;
+  toolId?: string;
   label: string;
   activity: ToolActivity;
   target: string;
@@ -91,6 +99,8 @@ export interface ToolEntry {
   facts: string[];
   /** Requested utterance, including when playback fails. */
   spoken?: string | null;
+  /** Wiring or a firmware result, drawn as a card in place of the row. */
+  board?: BoardCardView;
   /** The model response that requested the call; adjacent calls with the same number were batched. */
   batch?: number;
 }
@@ -115,7 +125,7 @@ export interface Approval {
   approvalId: string;
   tool: string;
   summary: string;
-  preview?: { session: string | null; project: string | null; unavailableReason: string | null } | null;
+  preview?: { session: string | null; project: string | null; unavailableReason: string | null; undo?: string | null } | null;
   operation?: OperationView | null;
 }
 
@@ -179,6 +189,7 @@ export interface ModelInfo {
   label: string;
   local?: boolean;
   managedLocal?: boolean;
+  horizonKv?: boolean;
   resident?: boolean;
   systemMemoryBytes?: number | null;
   /** The session's reasoning level; `null` runs the model's default. */
@@ -211,6 +222,9 @@ export interface ModelOption {
   createdAt?: number;
   contextWindow: number | null;
   reasoning: boolean;
+  /** Reasoning levels this model accepts, and its own default. */
+  thinkingLevels?: string[];
+  defaultThinking?: string;
   vision: boolean;
   /** Native audio and video input. */
   audio?: boolean;
@@ -376,6 +390,15 @@ export type CompanionChatChange = { expected: string } & (
   | { action: 'rename'; chatId: string; title: string }
 );
 
+export interface PendingChange { method: string; params: Record<string, any> }
+export interface PendingChanges {
+  model: { provider: string; modelId: string } | null;
+  /** A level, or `default` for the model's own. */
+  thinking: string | null;
+  preset: string | null;
+  changes: PendingChange[];
+}
+
 export interface Snapshot {
   platform: string;
   appleSilicon: boolean;
@@ -387,8 +410,10 @@ export interface Snapshot {
   model: ModelInfo | null;
   models: ModelOption[];
   settingsPage: SettingsPage | null;
-  approval: ApprovalMode | null;
+  approval: ApprovalMode | "yolo" | null;
   loadingLocalModel?: string | null;
+  /** Choices the engine has not confirmed yet, usually because a turn is running. */
+  pendingChanges?: PendingChanges | null;
   localLoadFailure?: { sessionId: string; provider: string; modelId: string; error: string } | null;
   sessionId: string | null;
   collabSessionId?: string | null;
@@ -433,7 +458,7 @@ export interface SessionReview {
   metrics: { label: string; score: number | null; prior: number | null; detail: string }[];
 }
 
-export type ProofState = "passed" | "regression" | "pre_existing_failure" | "new_failure" | "stale" | "not_run";
+export type ProofState = "passed" | "regression" | "pre_existing_failure" | "new_failure" | "stale" | "not_run" | "unknown";
 
 export interface ChangesetFile {
   path: string;
@@ -460,6 +485,8 @@ export interface ChangesetCheck {
   required_by_contract?: string[];
   ran: boolean;
   current: boolean;
+  /** An earlier pass with unchanged inputs stood in for running it again. */
+  reused?: boolean;
 }
 
 export interface ChangesetSummary {
@@ -470,6 +497,10 @@ export interface ChangesetSummary {
   pre_existing_failures: number;
   checks_stale: number;
   checks_not_run: number;
+  /** Attempted without a verdict. Absent in older records, which counted these as failed. */
+  checks_unknown?: number;
+  /** How many of `checks_passed` were reused. */
+  checks_reused?: number;
 }
 
 export interface ChangesetContract {

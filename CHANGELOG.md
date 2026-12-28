@@ -17,6 +17,477 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+### Fixed
+
+- Desktop keeps animated chat backgrounds moving on battery power when Motion is enabled, while respecting system Reduce Motion.
+
+## [0.4.14] - 2026-12-28
+
+### Added
+
+- Desktop: restored the **+** button to the right of the folder icon in the **Chats** heading.
+- Desktop: read long answers at three levels of detail, pause incoming text without stopping generation, and jump between related requests in Find.
+- `/help` names the matching `dial` command for every slash command that shares a name with one, such as `/search` and `dial sessions search`.
+- A failed hook names its event and command, and `/hooks` shows which config file defines each hook. `/evidence` separates stale check results from unknown ones.
+- The terminal model picker says what a local model still needs and lists it after usable ones. Models that cannot chat on this computer come after those and say why. The five most recently used models that are ready to chat follow favorites. In Desktop, `/update` opens Updates and checks for a new version, even when the engine has stopped; `/update VERSION` still runs in the terminal. `dial doctor --json` and the `doctor` RPC report the setup status name that the terminal and Desktop show. A remapped Cancel key now works across terminal panels.
+- Status and action words agree across Dial: work is Running, Done, Failed or Stopped, and **Stop**, **Remove** and **Delete** each mean one thing. Replacing your commit message with an AI one and forgetting saved browser tabs offer **Undo** instead of asking first.
+- Desktop runs `/image generate`, `/image gif` and `/image edit` in the chat where you type them, with progress and **Stop**. Activity shows a running terminal job's screen and can send input to jobs with a terminal or an open stdin pipe. RPC clients get `generate_image` and `send_job_input`.
+- Desktop runs `/debug dump`, `/debug transcript` and `/debug memory` in the open chat, and an expanded background job says it has no time limit. `/memory diagnose` reports status when memory is off or uses saved project facts, instead of failing or searching for the word.
+- Quitting Desktop while a turn waits for the model no longer puts the prompt you already sent back in the prompt box. RPC clients get a `prompt_recorded` event once a prompt is saved in the session.
+- Desktop and RPC checks keep unknown freshness separate from stale, and chat path comparisons mark reused check results.
+- Desktop runs `/loop` in a chat. Its limit, next step and **Stop loop** stay above the prompt box; queued follow-ups and unsent drafts go before the next run.
+- `dial doctor` and Desktop's Health & setup list the debuggers for the languages found in the project, each ready or with one next step. `dial doctor --report` prints the same redacted report as `/debug report`.
+- Built-in terminal themes keep text readable on panels, message bands and code blocks. Desktop's image, training, computer use, Chrome extension and local engine settings say whether they save everywhere or for this project.
+- Connector tests list the tool IDs offered by the server. Web search distinguishes answers without sources from empty results and identifies each failed page by result number and URL.
+- Print mode reports the effective approval mode on text stderr and in JSON results. Desktop keeps expanded reasoning visible across tool calls, identifies searches with exclusions and shows worker isolation and recorded costs in Activity.
+- Memory: Desktop shows fact sources and revisions, supports corrections from semantic search results and uses `/memory save-global` for Everywhere. Provenance facts point to chat for corrections.
+- Terminal: Shortcuts wraps conflict and key support warnings, and Escape exits key recording first. Desktop keeps model download controls available in the chat picker after Settings closes.
+- Desktop groups Settings by the same eleven purposes as the terminal. Find Usage under Providers and Health under Updates, or search for either by name. Unavailable slash commands stay in the draft for correction.
+- Chat modes shows whether the selected provider accepts Fast and Slow requests. You can still turn off a saved preference after switching providers.
+- Desktop: typing `/fast`, `/slow`, `/extended-context` or `/drafter` now toggles the preference just like selecting it. Use `status` to inspect it without changing it. Extra arguments no longer trigger a write.
+- Desktop and RPC can list MCP resources, prompts and notification capabilities and fetch a prompt for review after confirmation.
+- `/relay` now controls Desktop’s own collaboration relay rather than starting a separate terminal. `/image settings` opens Image generation in Desktop.
+- Desktop shows which semantic facts were recalled, their rank and matching terms. Project understanding distinguishes an uncited file from unused code.
+- Desktop separates reused checks from fresh passes. Running chats now page separately from recent history.
+- Terminal history search keeps the selected result when clearing a filter and accepts Enter alongside custom confirmation keys. Status colors have stronger contrast.
+- Desktop settings show more device defaults and individual resets. The command palette uses the same available chat actions as the title menu.
+- Workers waiting for a decision show the tool-call ID and role limits. Job output is withheld when Dial cannot confirm that it belongs to the listed process.
+- Desktop handles lost guest video, ambiguous boards and terminal closure more explicitly. Broken transcript media can be retried and incomplete interactive examples show progress.
+- Type history hides obsolete restore actions after a conflict. Companion protects unsent drafts during chat switches.
+- Claude Auto billing shows the expected route or an unknown state. Shell reload clears obsolete imports for new processes on macOS and Linux.
+- Desktop’s chat Inbox groups waiting, failed and completed chats. MCP confirmations expire when you change projects, chats or engines, and a scheduled settings reload is no longer reported as already applied.
+- Desktop: `/context` compares cleanup options, `/share` separates local copies from uploads, and `/workers` and `/agents` share a list. Worker actions stay with their original chat and engine. Loaded project videos can open in the system player or be saved from the transcript.
+- Desktop: slash suggestions show when mode and worker commands take effect. Permission rules show familiar approval actions alongside the exact engine IDs.
+- Desktop: tool rows flag incomplete searches and partial file reads without marking the call as failed.
+- Desktop: clearer model readiness, saved billing and training prerequisites, voice routing and experimental settings. Conflicting file saves reopen draft recovery and reconnecting a board clears the previous console. Windows installers explain skipped components and next steps.
+- Desktop: a menu bar icon on macOS and a notification area icon on Windows open Dial, start a chat, open
+  Settings or quit.
+- Desktop: `dial://open?path=…` opens a project and `dial://prompt?text=…` adds text to your message. Dial
+  always asks first, and a link never sends a message.
+- Experimental `experimental.horizon_kv` setting (off by default) to attach HorizonKV (`horizonkv.attach`)
+  to Dial's local Apple Silicon MLX-LM server for NVMe KV-cache offloading, with an `hkv` status indicator
+  next to the model name and a one-click `horizon-kv` setup/install workflow in Settings (and `/setup horizon-kv yes`).
+- Desktop computer use: cross-OS physical mouse/keyboard foreground interruption (`CancelReason::UserInput`)
+  on Windows (`WH_MOUSE_LL`/`WH_KEYBOARD_LL`) and Linux X11 (XI2 raw pointer/key events), matching macOS.
+- Desktop computer use: pluggable System 1 local UI loop (`UiWorldModel`, `System1Runner`, baseline
+  `AxHeuristicWorldModel`), full-duplex mid-flight `SteeringChannel`, opt-in private `TrajectoryRecorder`
+  (`DIAL_COMPUTER_TRAJECTORY_DIR`), and a click-through Desktop overlay HUD (`overlay.html`) for target
+  highlights, agent cursor, risk pause prompts, and Tutor Mode pointer beacons.
+- `dial man` prints the manual page. [Scripting](docs/scripting.md)
+- `--color`, `--quiet`, `--verbose` and `--no-pager` work with every `dial` command, and more commands
+  that only read accept `--json`. A failed `--json` command prints `{"error": "…"}`.
+  [Scripting](docs/scripting.md)
+- Themes `high-contrast` and `high-contrast-light` keep text at a contrast of 7:1 or better.
+  [Settings](docs/terminal-settings.md#easier-to-read)
+- `--dry-run` on `dial schedule remove`, `skills remove`, `auth logout` and `config reset` shows what would go.
+- When `dial -p` stops because a model, API key or sign-in is missing, a terminal offers to set it up. The error names the endpoint that needs the key.
+- In a terminal, `dial` offers to sign in, save a key or choose a model when that is why a command failed.
+- Terminal: `?` in an empty, idle composer opens the shortcuts list. [Shortcuts](docs/terminal-shortcuts.md)
+
+### Changed
+
+- Turn review, the side pane and the worker inspector say "tool results" and "not recorded" instead of "receipt".
+- Terminal: Enter during a turn now steers the current task, as in Desktop. Set `ui.busy_send` to `choose` to be asked each time. [Turns](docs/terminal-turns.md)
+- Setup without Homebrew can install a pinned Ollama on glibc Linux and Windows x64, and FFmpeg on Windows Arm64. [Setup](docs/setup.md)
+- Desktop: the launch check now reports setup, webview and prompt timings separately and detects an editable prompt without polling.
+- Desktop: `/status` and `/dirs list` distinguish read-only folders granted at launch from writable folders saved with the chat.
+- Desktop: `/learn` and `/improve` open Learning, `/marketplace` opens Extensions, and `/debug report` shows the engine’s redacted diagnostics. Terminal-only MCP requests explain where to run them.
+- `/evidence` uses plainer wording, and `/evidence compare` shows the changed lines and citations instead of a JSON record. The `evidence_compare` RPC text changes the same way. [Evidence](docs/evidence-investigation.md)
+- Saved evidence from checks, documents, images, data and logs leads with a plainer one-line claim.
+- Turn reports, the tool evidence view, notices and Desktop turn results say "saved" or "tool results" instead of "retained", and still warn against repeating uncertain work.
+- Desktop: `/weights` opens in the Terminal panel. `/weights promote` and `/weights revert` are refused there, because they would switch only that terminal session's model.
+- RPC command discovery now points `/mcp` to the read-only server list instead of sign-in.
+- Desktop: queued engine restarts can be cancelled independently per chat. Quote prompts from the keyboard, fit or save images, and retain media choices when restoring a draft.
+- Desktop: staged commits strip Git comment lines as in the terminal. The overlay listens to engine updates without exposing unused controls to webviews.
+- Desktop: distinguish Git and checkpoint comparisons, show blocked and skipped plan steps, pause console scrolling to read board output, and open board and VM setup guides in place.
+- Terminal: keep approval mode visible on narrow welcome screens and explain how to leave a watch without stopping its session.
+- Desktop: separate **Review with AI** from staged commit confirmation, retry failed file reads,
+  and navigate pasted text and file mentions by keyboard. Conversation and workspace landmarks
+  now have distinct names. Fast mode recognizes explicit priority and ultrafast tiers.
+- Terminal: `/cost`, `/usage` and `/stats` open one **Usage** panel on the matching tab. [Commands](docs/terminal-commands.md)
+- Terminal: `/setup` is the place to start; `/doctor` now only checks that the model, sign-in and tools work.
+  [Setup](docs/setup.md)
+- Terminal: in panels, function keys always need `Shift`, even after a global shortcut is rebound. First-launch
+  guidance is now choose a model, choose approvals, type a request.
+- Desktop: Welcome checks the engine by itself, then leads to one next step, and can create a small sample
+  project to try Dial on. [Desktop](apps/desktop/README.md)
+- Desktop: the model picker shows provider names as their makers write them, keeps raw model IDs out of the way
+  until you search for them, and lists models that need setup last.
+- Desktop: missing macOS permissions for computer use say why Dial needs them and open the right settings pane.
+- Desktop: when Kokoro is unavailable, Health & setup offers supported Piper voices directly.
+- Desktop: the palette prioritizes Stop over Companion reset and shares chat action availability with the menus. Sidebar search separates chat titles from messages.
+- Desktop: failed loads in Settings say what went wrong and offer **Try again**; empty lists say what to do next.
+  Removing a hook, check or SSH host can be undone, and a relay whose port is taken offers the next one.
+- Desktop: selected controls keep readable text in every colour theme, and Reduce Motion no longer leaves
+  colours lagging behind.
+- Desktop: **LoRA training** shows the latest evaluation scores and can roll back to the previous version.
+  RPC `training_action` adds `rollback`. [Training](docs/improvement.md)
+- Desktop: engine, embedding and capability setups show the same progress row with **Cancel**, and every
+  Model library list says **Downloaded** the same way. [Setup](docs/setup.md)
+- Terminal: `/handoff` and `/shake` now show the same preview and confirmation as `/compact`.
+  `/help context-cleanup`, `branching`, `sharing` and `worker-commands` compare commands that sound alike.
+- Desktop: moving several chats to Recently Deleted and removing an extra folder no longer ask first; both
+  offer **Undo**.
+- Desktop: model tuning and Anthropic billing say **Everywhere** for the shared scope, as Settings does.
+- Desktop: importing settings lists the accounts to connect again and marks programs missing on this computer.
+- `/debug report` prints a redacted report for bug reports. RPC serves it as `diagnostic_report`, and Desktop's **Copy diagnostics** includes it.
+- Settings say that `experimental.*` options are experiments whose benefit has not been measured.
+- Desktop: after a runtime update, the engine restart can wait for the running turn, as in Settings.
+- Desktop: usage and `/cost` mark spend as partial, unknown or not billed per request instead of showing `$0.00`.
+- Desktop: local model errors now say whether memory, context, loading or the server failed, with matching fixes.
+- `dial <command>` output shares one layout: tables and text fit the terminal, results go to stdout, and
+  hints and errors go to stderr.
+- Resuming a session lists its unfinished goal, the jobs that kept running outside it, and the jobs that
+  stopped and are not restarted. A session open in another Dial process now offers a copy or `dial attach`;
+  Desktop can duplicate one too. [Sessions](docs/terminal-sessions.md)
+- `/loop status` shows the limit and next step, `/loop stop` ends the loop, and both work during a turn.
+  `/loop` with new arguments replaces a running loop. `/schedule` says whether a scheduler is running.
+- Opening Dial in a clean Git repository no longer adds an untracked `.tmp` folder to `git status`.
+- The `/` menu is shorter and now offers `/activity` (workers, processes and the queue) and `/share`. `/skills`,
+  `/rename` and `/fork` no longer show until you start typing them. Commands you ran this session come first.
+- `dial sessions show`, `resume`, `delete` and `pack` offer a list when you leave out the session, and
+  `dial sessions` shows each session's model when there is room.
+- `/config`, `/auth` and `/ps` open settings, accounts and processes, matching the shell commands.
+- Every `dial` confirmation now asks `[y/N]` and accepts `y`, and `dial auth logout` accepts `--yes`.
+- `dial config list --changed` leaves out values Dial works out itself.
+- `dial update` links to the release notes of the version it installed.
+- Terminal: the Git status notice is written in words and folds with other routine details, and notices
+  about waiting for background work are shorter.
+- The start screen shows how many files have changed, offers a starter that suits a clean project, and
+  uses a smaller logo once you have three recent sessions. [Composer](docs/terminal-composer.md)
+- Faster starts: Dial scans the project while the model request is under way instead of before it (tools
+  that change files still wait for the scan), and later turns no longer wait for Git status. Semantic
+  memory search can delay a turn by at most 2 seconds, down from 5.
+- Typing a message reopens an expired connection to a hosted model. OpenAI API keys now use the same
+  persistent connection as ChatGPT Codex, with HTTP when it is refused; set `codex_websocket = false` to
+  turn it off. [Transport](docs/llm-transport.md)
+- Terminal: the first words of an answer appear at once, streaming is smoother, and a running tool shows
+  its elapsed time after 3 seconds.
+- Desktop: **Security scans** (command palette or `/security`) starts, stops and reads security scans, opens
+  the file behind a finding and records your decision. Reports now lead with the most severe findings and
+  keep the list of files a scan did not review. RPC adds `security_scan`, `security_report` and
+  `security_disposition`. [RPC](docs/rpc-and-acp.md)
+- Desktop: `/code-history` results show the change, prompt and time, and open the diff or the chat that made it.
+- `/wt create` puts the worktree beside the repository; it used `~/.dial/wt`, where Dial then refused to
+  open it. Pull and merge request checkouts do the same. `/move` now refuses such a folder too. Desktop creates, opens and removes worktrees itself; RPC
+  adds `create_worktree` and `remove_worktree`. [Worktrees](docs/session-coordination.md)
+- Desktop commits now follow `git.bypass_hooks`, like `/git`, `/commit` and `dial commit`.
+- `/evidence` leads with each claim, then its source, limits and citation, instead of storage records.
+  Desktop lists recorded checks with their result and an **Open log** action, and opens checks whose
+  names contain spaces. [Evidence](docs/evidence-investigation.md)
+- `/checks` suggests the test, lint and type-check commands a project declares, and can now edit and
+  test a check. RPC adds `edit_check`, `list_checks.suggested` and `run_shell` `timeout_secs`.
+  [Everyday use](docs/everyday.md#review)
+- Check results separate passed, failed, stale, reused, not run and unknown. A check that timed out, was
+  cancelled or could not run is now unknown in Desktop instead of a failure or regression, and the
+  terminal uses the same words. [Turns](docs/terminal-turns.md)
+- Undo names the files it will restore or delete, and known later edits it would discard, before you
+  choose it in the terminal chooser or confirm it in Desktop. RPC: `undo_preview`. [Turns](docs/terminal-turns.md)
+- `Ctrl+B` in the terminal, or the button on a running command in Desktop, moves the command to the
+  background without cancelling it. RPC: `background_command`. [Turns](docs/terminal-turns.md)
+- An empty input can offer the next prompt, based on the last turn, the plan and Git status. Dial never
+  sends it for you. RPC: `suggest_prompt`; setting: `ui.prompt_suggestions`. [Composer](docs/composer.md)
+- `/queue send N` in the terminal and **Send now** in Desktop pass a queued message to the running turn.
+- Terminal: `Ctrl+S` sets the draft aside and brings it back.
+- The turn report shows how long the first request, first output and first text took.
+- Desktop: choose Claude subscription or Anthropic API billing in the model picker without
+  removing either credential. [Providers](docs/provider-catalog.md)
+- Text search for a function, type or constant name now also shows where it is declared and which files
+  use it, when the matches listed do not already show that.
+- Subagents that work in the project folder now get the same notes as the main agent about code affected
+  by their edits. Subagents in isolated copies do not.
+- Sessions and subagent transcripts record whether each of those notes reached the model.
+- `dial understanding` and `/understanding` show how many of the project's files are indexed and the size
+  of the symbol index. `project_understanding` returns them as `source_files` and `symbol_index`.
+- `/jobs` now opens background processes, matching the `jobs` tool and `list_jobs`. It used to open
+  workers; use `/workers` for those. [Subagents](docs/subagents.md)
+- Commands are grouped by what they do in help and the palette: `/worker` is under Tasks, `/evidence`
+  under Changes, `/label` and `/pack` under Sessions, `/peers` under Tools and `/changelog` under Upkeep.
+- `dial --help` now says that the sandbox is off by default, and that `--yolo` and
+  `--approval-mode yolo` mean Full auto, not the riskier `--approval yolo`.
+- Desktop: **Settings → Providers** adds, edits, tests and removes custom endpoints without an open
+  project. Saving a new remote endpoint asks for its key, and the environment variable field is under
+  **Advanced**. [Desktop](apps/desktop/README.md)
+- Installers end by listing what was installed, what was skipped and why, and what to do next. The
+  CLI-only `install.sh` and `install.ps1` now say how to get Dial Desktop.
+- Desktop: after signing in or saving a key, **Settings → Providers** offers a ready model from that
+  provider. After switching accounts it offers **Reconnect now** for the open chat.
+- Desktop: **Settings → Health & setup → Shell environment → Reload** reads PATH and API keys from your
+  shell profile again and restarts the current chat's engine, so you no longer have to reopen Desktop
+  after editing the profile (macOS and Linux). [Desktop](apps/desktop/README.md)
+- Setup, `/doctor` and Desktop Health list capabilities this computer cannot run under "Not available on
+  this computer" instead of suggesting setup. `doctor` reports them with `supported: false`.
+  [Setup](docs/setup.md)
+- `/setup <id> use <path>` runs a local model server you already have, such as your own llama.cpp build,
+  in every project; `use default` stops using it. The shell form is `dial doctor --fix <id> --use <path>`
+  or `--use-default`, and the RPC method is `use_executable`. The server's
+  `DIAL_*` variable still takes precedence. [Setup](docs/setup.md)
+- `dial -p --output-format stream-json` reports the approval mode in its first event.
+  [Print mode](docs/rpc-and-acp.md#print-mode-and-session-automation)
+- Terminal `/review` results are headed **AI review**, and `/review files` results **File review**, so a model's
+  report is not mistaken for a kept or reverted file.
+- Desktop's capture privacy button names what is in use and now includes Live screen sharing, from this
+  window or another.
+- Skipping a question in Desktop lets Dial continue without an answer; it used to stop the turn. The
+  terminal question dialog has the same choice on `s`, and RPC clients can send `kind: "skip"`.
+  [Questions](docs/agent-loop.md#human-questions-and-investigation-checkpoints)
+- Renaming a saved chat no longer sometimes reports it as open in another process just after it closed.
+- Deleting or moving a chat right after it closed no longer sometimes fails because it still looks open,
+  and a finished improvement operation no longer briefly blocks the next one. Both now release their
+  file lock explicitly instead of waiting for processes being started to let go of it.
+- Ollama setup no longer needs Homebrew on macOS or Windows on Arm: Dial can download a pinned,
+  checksum-verified copy after you review the plan. Linux and Windows x64 still link to Ollama's
+  installer. [Setup](docs/setup.md)
+- Approval modes have the same names everywhere: Desktop's "Auto-edit" is now "Edit freely". A Desktop chat
+  in YOLO shows that mode and can switch out of it, and the terminal home screen explains and warns about YOLO.
+- `/permissions` and Desktop show whether each rule is saved in the project or only for this session, and
+  removing a saved rule from one session says that the project still holds it. `/dirs` and Desktop show each
+  extra folder's access and lifetime, including `--read-only-dir` folders.
+- FFmpeg setup no longer needs Homebrew on macOS, Linux or Windows x64: Dial can download pinned,
+  checksum-verified `ffmpeg` and `ffprobe` builds together after you review the plan. Video and audio
+  reads, browser recording and Desktop attachments use them. [Setup](docs/setup.md)
+- Desktop: reviewing several setups at once now says how many others need a manual step and are not included.
+- Desktop: after installing its own engine, Dial offers to add the `dial` command to your terminal and shows
+  any line it would add to your shell profile. [Desktop](apps/desktop/README.md)
+- Desktop: "Manual step needed" rows in Health now open the instructions page, copy the command, or copy
+  the instructions.
+- Desktop Boards: describe what you want to make and Dial drafts the whole request, from parts and wiring to
+  checked firmware. The project runs in the chat: wiring is drawn one wire at a time, a button
+  tells Dial to carry on, and the upload's card shows live readings or the crash. The Boards panel shows the
+  same project, with the console, pins, code and capture under Advanced.
+- Desktop Boards: a crash in the console now shows what went wrong and links to the source lines, looked up
+  in the firmware you built. Dial can upload and then check that the board prints an expected text, read
+  files and scan I²C on Python boards, look up safe pins, and check wiring before drawing it.
+  The panel now keeps one bar for the board, folds the device list and details under it, and gives the
+  console and editor the remaining height. A finished upload returns to the console.
+- Desktop: opening a side panel in a narrow window no longer shifts the whole window sideways.
+  [Desktop](apps/desktop/README.md)
+- Language servers installed with npm no longer need npm on `PATH`. Dial uses its own Node.js, setting it
+  up first if needed. [Setup](docs/setup.md)
+- Desktop: tool calls, chats and Companion work that someone ended now all say "Stopped", as the terminal
+  does, instead of "Cancelled" or "Aborted". [Desktop](apps/desktop/README.md)
+- Desktop: a slash command that cannot run right now stays in the menu, dimmed, with the reason and what
+  to do next, instead of disappearing. [Desktop](apps/desktop/README.md)
+- `/settings`: a changed setting now names its built-in default and says what `Delete` resets it to.
+  [Settings](docs/terminal-settings.md)
+- Desktop: `/skills disable` turns a skill off at once, like the switch in Settings. Install, update,
+  import and remove still ask. [Desktop](apps/desktop/README.md)
+- `/queue up N` and `/queue down N` reorder queued messages in the terminal, as Desktop already could.
+  [Turns](docs/terminal-turns.md)
+- `/hotkeys`: while you edit a shortcut, the panel shows which action already uses that key, before you
+  save, and warns when your terminal may not be able to send it. [Shortcuts](docs/terminal-shortcuts.md)
+- 20 built-in terminal themes have adjusted status, diff or selection colours, so that text stays
+  readable, including on the selected row. [Settings](docs/terminal-settings.md)
+- Commands that sound alike now say how they differ: `/compact`, `/handoff`, `/shake` and `/fresh`;
+  `/fork` and `/branch`; `/export` and `/pack`; `/learn` and `/improve`. Related commands are listed
+  together, and the retired `/laya` is hidden from menus but still runs.
+  [Commands](docs/terminal-commands.md)
+- When Dial hands the terminal to your editor, a sign-in or the shell (Ctrl+Z), it now leaves a line
+  saying how to return. [Terminal shell](docs/terminal-shell.md)
+- Terminal panels name your own key for closing or cancelling if you changed it, and the worker search
+  box now accepts it. [Shortcuts](docs/terminal-shortcuts.md)
+- An empty `/watch` feed says which session it follows and that closing it stops nothing.
+  [Side pane](docs/terminal-integration.md)
+- `dial doctor --fix`: `Ctrl+C` now asks a running setup to cancel; pressing it again quits at once.
+  [Setup](docs/setup.md)
+- Desktop: Settings › Providers & accounts lists connected providers first and has one **Add provider**
+  button. Its **Local server** choice finds a running Ollama or LM Studio. Settings › Local models
+  recommends one model that fits this computer, with one-step setup. [Desktop](apps/desktop/README.md)
+
+### Fixed
+
+- Desktop Settings: Appearance, Notifications and Voice open directly under Interface, removing the extra Appearance tab.
+- Desktop Settings: the page list snaps to whole buttons in narrow windows so labels and keyboard focus stay visible.
+- Desktop Settings: Tab now stops once per group of choices. Arrow keys move between options, including theme and background tiles.
+- Desktop: switching date ranges in Usage & stats no longer reloads provider limits or lets a late response replace the selected range’s totals.
+- Desktop: conversation text no longer jumps under a selection when a turn ends.
+- Desktop text stays readable over your own background image in the empty and open chat, in every palette.
+- Workers save their whole conversation again, including the assignment and tool results. In 0.4.13
+  only the last reply was kept, so `--restore`, worker resume and the worker viewer lost the rest.
+- Baseten Chat Completions profiles can now select `max` when explicitly declared by the model profile.
+  [Transport](docs/llm-transport.md)
+- Explicit `--tools` MCP selections no longer fail just because the server is still connecting at startup.
+- Claude, Amazon Bedrock and Devin: a reply that hits the output limit partway through a tool call now
+  retries with a larger limit when space permits. Dial now knows Sonnet 5.6's 128K output ceiling.
+  [Transport](docs/llm-transport.md)
+- xAI Grok (`xai-oauth`): OAuth sign-in now routes inference through `https://cli-chat-proxy.grok.com/v1`
+  with the required Grok CLI token-auth and client-identity headers (including on legacy configs saved
+  with `https://api.x.ai/v1` and on native compaction requests), discovers OIDC endpoints dynamically,
+  and preserves account identity when refreshing grants.
+- Dial Desktop no longer fails to start with "handshake failed: provider credentials are missing" when the
+  selected model's provider has no API key. The engine now starts, so you can add a key or choose another
+  model without restarting. [RPC](docs/rpc-and-acp.md)
+- Voice no longer keeps listening indefinitely when turn detection thinks you are not finished. A held
+  turn is sent after about five seconds of silence, or two when its words already read as a complete
+  sentence. [Voice](docs/voice.md)
+- Voice turns that read as a finished sentence or question are sent sooner, and words that trail off
+  are held. Background music or clatter no longer keeps a live turn open. [Voice](docs/voice.md)
+- Grok: Dial sends a single object schema for tools with root alternatives, preventing HTTP 400
+  on `jobs` even when it loads mid-conversation. Local validation still enforces each action's rules.
+- Local models no longer stop with "The model request reported no progress for 30s" while writing a large
+  file. LM Studio can send nothing until the whole tool call is ready, so Dial now waits up to 10 minutes
+  there. [Transport](docs/llm-transport.md)
+- `dial rpc` accepts goal pause, resume, drop and budget changes during a turn and applies them before the
+  goal continues. Permission rules can be listed, and schedules added or removed, during a turn too.
+- Model lists load faster when you have GGUF models. Reading a model's header no longer rereads the file
+  for every word in its vocabulary.
+- The automatic source map now covers projects with more than 2,048 files. It fills in over a few messages
+  and stays complete, instead of dropping files to make room for others.
+- The project files Dial adds to your messages are now chosen by words that few other files use, at most
+  three at a time. Everyday words no longer pull in unrelated files. [Memory](docs/memory-and-learning.md)
+- Edits sent as patch text no longer fail because the model also gave the file's `path`. A path that
+  doesn't match the patch is still refused.
+- An edit or write no longer fails when the model puts a shell check (`name` and `command`) in `verify`.
+  Dial runs it as the edit's `acceptance` check, with the usual shell approval.
+- When a local model server runs out of memory, Dial now says so and suggests ways to free memory,
+  instead of saying the request is too large for the model's context.
+- The short prompt for local models now has one rule for final answers: when you ask for an exact reply,
+  the model is told to send only that, with no added summary.
+- Benchmark reports now include the error text of failed tool calls and the final reply of failed cases,
+  shortened and with recognized secrets removed. [Benchmarks](docs/benchmarks.md)
+- Eval's description now says that cells cannot start processes and that programs belong in the shell.
+  It no longer recommends installed utilities, which led models to try `subprocess` and fail.
+  [Eval](docs/execution-and-web.md)
+
+### Additional changes
+
+- `dial update` verifies the active version after a Homebrew or Cargo update and fails when
+  the package manager reported success without installing a newer build, instead of saying the
+  update finished while the old version remains active. With `--version`, it checks for the version
+  you asked for. (#201)
+- Local models now start with a much shorter system prompt and six simple tools: read, edit, write,
+  search, shell and tools. Everything Dial sends before your first message drops from about 20 KB to
+  about 5.5 KB, or about 7 KB with hashline editing, not counting your project instructions. Other tools can still be loaded when needed,
+  and hosted models are unchanged. To go back, turn off **Settings → Local model assistance → Short
+  prompt and simple tools** (`assistance.local.simple`). [Agent loop](docs/agent-loop.md)
+- Local models now run without Dial's guards and reminders by default: no loop detection, session
+  review, repeated-call refusals, stall stops, recovery advice or completion reminders. Approvals, edit
+  safety, step/time/cost limits and configured checks still apply, and hosted models are unchanged. A
+  stuck local model now runs until you stop it or a limit is reached. Turn guards back on under
+  **Settings → Local model assistance → Guards and reminders** (`assistance.local.guards`). The effect
+  on task success is unmeasured; `enable-local_guards` in `dial benchmark --ablate-assistance` compares
+  the two. [Agent loop](docs/agent-loop.md)
+- When a local model gets stuck thinking, Dial now lowers thinking for the retry even if you saved a
+  thinking level for that model, and keeps limiting thinking on later retries and later steps. Your
+  saved level is unchanged. [Agent loop](docs/agent-loop.md)
+- Unattended runs no longer send finished work back just because no check was recorded. The model plans
+  how to confirm the result, does it while producing it, and can finish by saying what it compared.
+  Dial still records whether it observed a check, and a failed check still blocks finishing. Turn on
+  **Settings → Verification → Require verification evidence to finish** to require a check.
+- Experimental provider-agnostic hesitation-loop guard (`experimental.hesitation_loop_guard`, off by
+  default, with configurable threshold `experimental.hesitation_loop_pivots`, default `10`, under
+  **Settings → Experimental → Agent loop**) plus empty-answer recovery after loop redirects across
+  all providers (LM Studio, Ollama, llama.cpp, OpenAI-compatible endpoints, MLX, and hosted models).
+  Benchmark `loop_hits` tracks `hesitation` stops alongside other loop kinds.
+- When a model keeps repeating itself, Dial now tells it what it repeated and what is already done, and
+  lowers thinking for the retry on local servers that support it, LM Studio included. Repeating no
+  longer ends the turn: Dial keeps asking until the model moves on, within the turn's step, time and
+  cost limits. Only 26 repeating replies in a row stop it, with an explanation. Each stop is saved
+  privately on this computer; the `loop_probe` example shows where the repetition began and replays
+  the request with one setting changed at a time. The effect on task success is unmeasured.
+- Benchmark reports count loop stops again. `loop_hits` showed 0 because it looked for old notice text.
+- The `replay_scheduling`, `runtime_baseline` and `snapcompact_demo` examples run again.
+- Compaction: when removing old tool output and reasoning saves less than the state Dial must carry
+  forward, Dial now goes on to write a summary. It used to stop with "compaction would not reduce the
+  actual next projected request", most often in short sessions with local models. Summaries of short
+  histories also get a smaller word limit, so they are less likely to come out longer than the original.
+- `make bench` benchmarks the `dial` on your `PATH` without building it. Choose a local or cloud model
+  from a list, or name one with `MODEL=`; a model LM Studio has not loaded is loaded for the run. Each
+  run saves its summary, full reports and a `metrics.csv` with every recorded metric under
+  `benchmarks/results/`. `make bench-suite` reports now include `metrics.csv` too. Results end with one
+  line of totals: passed and failed, time, tokens and requests.
+- Symbol index: Dial now keeps a local index of the project's functions, types and constants and of the
+  code that uses them, updated in the background without model calls. Ranked search shows matching
+  declarations and their users. After a file edit, Dial tells the model which other code uses what
+  changed. `codebase_memory` `impact` also accepts a function or type name. Uses are matched by name,
+  not resolved by a compiler.
+- Possibly dead code: `codebase_memory` `action="unused"` lists declarations that nothing, or only tests,
+  appear to use, with any place the name still appears as text. It makes no model calls and deletes
+  nothing. Limit it to files or folders with `sources`.
+- Testing: after a small change, Dial is told to run the tests for what it changed instead of moving on
+  to every test. If it starts a whole Cargo, pytest or Go run anyway, it is shown the related tests.
+- Screen replay uses much less energy on macOS 14 and later. It keeps one capture stream open instead of
+  taking a new screenshot for every frame, and `replay.fps` is unchanged. In Desktop, only the chat that is
+  recording holds the frames, where each open chat used to keep its own copy. If that chat closes, the
+  history starts again in another one.
+- Sessions: each session now lists only the files it changed itself. With several chats open on one
+  project, the Changes panel, the finished-turn file list and `/review files` also showed the other
+  chats' edits, and `/undo` could revert them. Sessions of one project now record which files they
+  wrote so that others can leave them out. An edit from another program that lands while a command
+  runs is still listed.
+- Outdated saved notes no longer block edits repeatedly. An edit is held at most once per file each turn,
+  and not at all if the file was already read, including batched, line-range and `@fN` reads. A failed
+  notes lookup no longer refuses the edit, edits sent as `input` or `files` are covered too, and the
+  project is scanned only when a saved note cites the file.
+- Shell commands that print several files or ranges (`sed -n`, `cat`, `head`, `tail`, with `echo`
+  separators, `| head` or `| cut -c`) are now shown to the model as native reads, as a single `cat FILE`
+  already was. It can edit those lines without reading them again. The shell result is kept if any file
+  is refused or no longer matches the output, or if the batch does not fit the limit.
+- When the model uses the shell only to look things up (`sed -n`, `cat`, `grep`, `find -name`, also
+  with `| head` or `| cut -c`), the hint after the result now gives the exact `read` and `search` calls
+  that replace the command, grouped to send together. Before, it only named the tools.
+- Local models: `assistance.local.sampling = "model"` (the default) now outranks the global temperature
+  and phase sampling, so a value chosen for a hosted model no longer changes a local one. A temperature
+  in the model's own settings still wins.
+- Local models: thinking from earlier turns stays in the history when the model's template keeps it, and
+  a finished answer gets at most one reminder for missing evidence or optional advice.
+- When a hosted provider rejects a tool's schema, Dial now retries with a simpler copy instead of failing
+  the message: first without the rejected keywords, then with basic types, and last without the one tool
+  the provider names. It tells you what changed and remembers what worked for that model for 30 days.
+  `/tools schema [name]` (and the `schemas` view of `session_panel`) shows the schemas as sent.
+- Local models: an answer no longer starts with a stray word such as Gemma's `thought` when the server
+  drops the model's special tokens. Dial now learns a model's reasoning markers from its own chat
+  template, for its own runtime, LM Studio on the same machine and llama.cpp, without running the model.
+- A model that goes round in circles is now stopped and asked to take the next step. Dial already caught
+  text repeated back to back; it now also catches a reply that quotes the same code block three times, or
+  keeps restating the same few sentences, with different text in between. This works for every model.
+- Local models: Desktop sends a much shorter guide for drawing answers, and Identity tools load only
+  when needed on every model. Clients can do the same with `--append-system-prompt-local`.
+- Model settings: each model can have its own added system instructions, sent after Dial's prompt and
+  your project's instructions. Local models (Dial's runtime, LM Studio and Ollama) also get stop strings.
+  Changes apply on the next request.
+- Grok: requests no longer fail with HTTP 400 "property schema 'false' is not supported" when the
+  `jobs` or `agent` tool is offered. Calls are still checked against the full rules before they run.
+- Background jobs: waits now notice polling loops and jobs that only repeat the same status line as
+  possible stalls. A wait without a time limit checks in after 10 minutes, then less often, and an
+  `until_exit` wait no longer holds back another job's result for more than 30 seconds.
+- Background jobs: when a build or test step is done but the command goes on silently, the job now says so
+  and names what is still running, instead of looking finished.
+- Builds: all Dial sessions on a machine now share a limit on heavy builds, in any project and for most
+  build tools. Extra builds queue, say so and start by themselves. The limit follows CPU cores and memory;
+  set `shell.build_slots` to choose it. Starting a build with under 10 GiB free adds a low-disk note.
+  [Build slots](docs/background-services.md#build-slots-shared-by-all-sessions)
+- `/clear` keeps your setup. The new chat has the same model, reasoning level, extra folders, plan mode
+  and approval mode, and in Desktop the same Identity and sidebar folder. `/clear <prompt>` starts it with
+  that prompt. In the terminal, `/new` does the same, and both show the `/resume` command that returns to the
+  previous session.
+- Desktop: **New chat** uses the current chat's model and reasoning level, even while that chat is working.
+- Desktop: **Undo** after `/clear`, or after deleting the open chat, opens the old chat again. `/clear`
+  during a turn offers **Stop and clear**.
+- Desktop: a chat reopens where you were reading, with the diff you left open. In a new chat, **↑**
+  recalls prompts from the project's other recent chats.
+- Desktop: the model picker has **Use for new chats** and remembers its sort order, and chat folders can
+  have a default model.
+- Desktop: **Regenerate with another model** regenerates the last answer without changing the chat's model.
+  When a turn fails, one click switches to the last model that answered and retries.
+- RPC: `new_session` accepts `keep_from`, `keep_folders`, `plan_mode` and `approval`.
+- Desktop: conversations sit on a soft column over background artwork, and the starters on an empty
+  chat have their own pane. Animated backgrounds keep moving.
+- Desktop: sidebar chats take one line. A green dot means working and an amber dot means it needs you;
+  a second line appears only when there is more to say. An active filter is filled in and has a cross.
+- Desktop: chats you have not named show a short form of the first message, without openings such as
+  "can you". An empty chat is called "New chat" everywhere.
+- Desktop: live tool activity stays on one line, and engine notes set their source apart.
+- Desktop: the model picker lists each model on one line in wide windows, with reasoning beside the
+  current model.
+- Desktop: the smallest interface text is 12px, and amber is kept for the main accent and for things
+  that need you.
+- Local models: Dial no longer sends llama.cpp's DRY repetition sampler, which made models misspell
+  file paths and code they had to copy exactly. A reply stopped for looping is retried without
+  penalties unless `assistance.local.loop_penalty` is on.
+- The agent is told when it keeps rewording a search or read that returns the same answer, and when a
+  repeated command differs only in how long it took.
+
 ## [0.4.13] - 2026-12-23
 
 - Desktop: the latest answer shows its speed and the output tokens for the whole request again,
@@ -4128,7 +4599,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.13...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.14...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -4198,3 +4669,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.11]: https://github.com/KiidxAtlas/dial/tree/v0.4.11
 [0.4.12]: https://github.com/KiidxAtlas/dial/tree/v0.4.12
 [0.4.13]: https://github.com/KiidxAtlas/dial/tree/v0.4.13
+[0.4.14]: https://github.com/KiidxAtlas/dial/tree/v0.4.14

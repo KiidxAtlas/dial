@@ -22,9 +22,23 @@ Image file paths explicitly pasted into a prompt are recognized during user-mess
 
 Word completion offers the rest of the word under the cursor as dim ghost text when no history or command-argument suggestion applies. Candidates come from two sources. The first is a learned model in `learned-words.json` under the Dial home directory. Prompts are learned when submitted, including queued follow-ups, and older words decay as newer prompts arrive. The second is a project index of identifiers and file stems, built on a worker thread from the workspace file list and cancelled when the list is refreshed. Prefixes shorter than two characters get no suggestion. Text that looks like a credential is never learned. The file is stored with owner-only permissions, and it is capped at 20,000 words. `Tab` or `Right` accepts the suggestion. The setting is `ui.word_completion` (default `true`), which is also the "Word completion" row in Settings. Turning it off stops both suggestions and learning.
 
+When the input is empty and idle, Dial may offer the next prompt as placeholder text, such as committing verified changes, running a named check or continuing an interrupted turn. It comes from the last turn's recorded result, the plan and Git status, without a model request, and never quotes commit messages or other repository text. `Tab` puts it in the draft in the terminal; `→` does in Desktop. It is never sent for you. Nothing is offered while a turn runs or after Dial asked a question, was blocked or failed. Turn it off with `ui.prompt_suggestions = false`.
+
+`Ctrl+S` sets the current draft aside, for example to ask something else first. Press it again on an empty input to restore the draft, or with new text to swap the two. The stash is saved with the session's draft recovery.
+
+## Partial results in Desktop
+
+**Partial search** means the search did not cover everything. Check the expanded result for unreadable files, shortened scans or another page before concluding there were no matches. **Partial read** shows which lines were returned when only part of a file was read. A successful call can still return partial results.
+
+Excluded entries and skipped binary files are reported separately; a complete search can still have exclusions. Raw tool IDs with known actions use the same wording as approvals. Specific actions such as “Wait for” keep their labels.
+
+Opening reasoning keeps it visible when a tool run absorbs it. Turn summaries show **No checks recorded** without requiring expansion.
+
 ## Video attachments in Desktop
 
 Paste, drop, or choose a local video, then send it with or without a caption. The chat and reopened transcript show the recording separately from the caption. Use **Load video** to play the project's saved copy. Keep that copy with the project to play it later. Inline playback supports MP4, M4V, MOV, and WebM up to 32 MiB, subject to the webview's codecs.
+
+For a project video linked in an answer, choose **Load video** and then **Open video** to use your system player or **Save video…** to copy the file. Keep its original extension. These actions use the current project file, not a recording of what played earlier. If the player cannot decode a loaded file, you can still try the system player.
 
 **Prepared model input** describes what Dial prepared, not what a provider received. It can show native video, sampled frames, or a file reference, plus a timestamped speech transcript reference when one was prepared. Older journals may not distinguish original native video from a file reference. Expand the details to see preparation notes and copy an example for a narrower time range (for example, `read clip.mp4:9s-12s@4fps`). Sampled frames do not cover what happened between samples.
 
@@ -32,17 +46,21 @@ The range example uses the regular `read` tool, not the separate `experimental.v
 
 ## Commands during a turn
 
-While Dial is working, Enter on a non-empty message opens four selectable intent actions.
+In Desktop, slash suggestions and typed commands indicate whether they run now, apply after this turn or ask to stop it. A command refused before dispatch stays in the draft for correction.
+
+In the terminal:
+While Dial is working, Enter on a non-empty message sends it as a note that steers the current task.
+With `ui.busy_send = "choose"`, Enter opens four selectable intent actions instead.
 Use Up/Down and Enter (or their rebound selection/submit keys), or press `1`–`4`, to choose:
 
-- **Let Dial choose (auto)** is the default. It uses the existing message-routing rules;
+- **Let Dial choose (auto)** is selected first. It uses the existing message-routing rules;
   those rules may classify the message for another route rather than unconditionally steering.
-- **Redirect current task now** explicitly redirects at the next safe point. Running tools
+- **Send note now** explicitly redirects at the next safe point. Running tools
   finish; “now” does not mean forcibly interrupting them. `Ctrl+Enter` selects it directly while
   the chooser is open when the terminal supports the kitty keyboard protocol.
-- **After this turn** queues a follow-up until the running turn finishes. `Ctrl+Q` or `Alt+Enter`
+- **Queue for next turn** waits until the running turn finishes. `Ctrl+Q` or `Alt+Enter`
   (the rebindable follow-up action) still queues directly without opening the chooser.
-- **Run independently** requests a worker without redirecting the current task. If separate
+- **Send to independent worker** requests a worker without redirecting the current task. If separate
   work cannot start, the existing fallback queues it after the turn. `/worker <message>` remains
   available.
 

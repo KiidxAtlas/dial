@@ -1109,6 +1109,18 @@ pub fn check(
     name: &str,
     server: &McpServerConfig,
 ) -> std::result::Result<usize, CheckFailure> {
+    check_tools(config, name, server).map(|tools| tools.len())
+}
+
+/// Return the tool IDs offered during one explicit check, including for disabled entries.
+///
+/// # Errors
+/// Returns the same refusals and connection failures as [`check`].
+pub fn check_tools(
+    config: &Config,
+    name: &str,
+    server: &McpServerConfig,
+) -> std::result::Result<Vec<String>, CheckFailure> {
     if let Some(why) = super::osv::refusal(super::osv::URL, name, server) {
         return Err(CheckFailure::Failed(why));
     }
@@ -1117,8 +1129,8 @@ pub fn check(
     server.enabled = true;
     let specs = BTreeMap::from([(name.to_string(), server)]);
     let load = super::connect_extra(&specs, config);
-    let count = load.live.offered_tools().len();
-    if count == 0 {
+    let tools = load.live.offered_tools();
+    if tools.is_empty() {
         let why = load
             .notices
             .first()
@@ -1130,7 +1142,7 @@ pub fn check(
             CheckFailure::Failed(why)
         });
     }
-    Ok(count)
+    Ok(tools.iter().map(|tool| tool.name().to_owned()).collect())
 }
 
 // ---- Curated ----------------------------------------------------------------------------------

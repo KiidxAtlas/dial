@@ -96,7 +96,7 @@ h4 { display: flex; align-items: baseline; gap: var(--space-sm-md); margin: 0 0 
 .checklist label:hover { background: var(--hover); }
 .checklist input { position: absolute; opacity: 0; pointer-events: none; }
 .box {
-  flex: none; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 5px;
+  flex: none; display: grid; place-items: center; width: 16px; height: 16px; border-radius: var(--radius-xs);
   font-size: var(--text-xs); color: transparent; box-shadow: inset 0 0 0 1.5px var(--border-strong);
   transition: background var(--dur-base) var(--ease), color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }

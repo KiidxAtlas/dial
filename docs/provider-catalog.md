@@ -1,6 +1,6 @@
 # Provider and model catalog
 
-In Desktop, **Settings → Providers & accounts → Connected providers** lists signed-in accounts and saved catalog API keys. **Manage** selects the matching provider without changing credentials. Use **Test connection** in an open project to check access. CLI providers and custom endpoints have separate sections.
+In Desktop, **Settings → Providers & accounts → Connected providers** lists signed-in accounts and saved catalog API keys. **Manage** opens that provider's controls without changing credentials. Use **Test connection** in an open project to check access. **Add provider** connects an account, API key, local server (Ollama or LM Studio), custom endpoint or CLI. Saved custom endpoints are listed in their own section.
 
 Dial bundles the provider registry and model pricing/capability cards in `crates/dial-llm/src/llm/auth_state/catalog/` (`providers.json` and `models.json`). Each file's `source` header identifies the bundle. Third-party attribution for the catalog data is in `THIRD_PARTY_NOTICES` at the repository root.
 
@@ -106,7 +106,7 @@ Changes apply between turns through the existing settings reload, without restar
 
 ```toml
 [providers.anthropic]
-base_url = "https://api.anthropic.com"
+base_url = "https://api.anthropic.com/v1"
 auth = "api-key" # or "oauth" for Claude subscription sign-in
 ```
 
@@ -150,6 +150,12 @@ For a custom endpoint with no setup URL, use **Edit configuration / endpoint** t
 Open `/providers`, select **Anthropic**, choose **Sign in with Claude subscription**, and complete
 authorization in your browser. Select **Use sign-in or subscription** to pin that route, or
 **Use API key** to keep the subscription signed in while using API billing.
+
+In Desktop, with an Anthropic model active, open the composer’s model picker, choose **Claude
+Subscription** or **Anthropic API Key** under **Billing**, then **Save**. The label shows whether
+this changes Anthropic for this project or all projects, including role models. **Auto** prefers
+subscription sign-in when available. The selector is for the official endpoint only.
+
 For Claude or ChatGPT, if no browser opens, close the providers panel and use the sign-in
 URL in the terminal notice. The browser must be able to reach Dial's localhost callback. If the
 callback port 54545 is already in use, Dial asks you to paste the redirect URL from the browser's
@@ -314,7 +320,7 @@ runtime. An Atomic-only GGUF names Atomic Engine instead of suggesting a llama.c
 it is unavailable locally outside Apple Silicon macOS. Other GGUF entries note when `llama-server` is missing.
 - **MLX** (`config.json` + safetensors): served by `mlx_lm`/`mlx_vlm`; supports LoRA, steering and runtime tuning.
   Inkling-2-Mini (`model_type: inkling2_loop`) uses MLX-LM for both text and image input. If upgrading an existing install, review `/setup update mlx-runtime` before selecting the model.
-- **GGUF** (a `.gguf` file, or a directory holding one; sharded files load from the first shard): served by llama.cpp's `llama-server` (found via `DIAL_LLAMA_SERVER`, `PATH`, `/opt/homebrew/bin` or `/usr/local/bin`) with `--jinja` and one slot. Tool and reasoning support come from the chat template in the GGUF header; a sibling `mmproj*.gguf` is passed as `--mmproj` and marks the model as vision-capable. `--ctx-size` is the configured context window, or else the largest window the memory estimate below allows (never the full native window by default). Constrained repair uses llama.cpp's JSON-schema grammar, and sampling names are translated (`repeat_penalty`, `repeat_last_n`). `[local_runtime]` maps `draft_model` (a local GGUF) and `num_draft_tokens` to `--model-draft`/`--spec-draft-n-max`, and `kv_bits` 8 or 4 to a `q8_0`/`q4_0` KV cache; the MLX-only `kv_group_size` and `quantized_kv_start` are rejected. An adapter must be a GGUF LoRA (`--lora`); steering and LoRA training need MLX weights.
+- **GGUF** (a `.gguf` file, or a directory holding one; sharded files load from the first shard): served by llama.cpp's `llama-server` (found via `DIAL_LLAMA_SERVER`, the executable saved with `/setup llama-cpp use <path>`, `PATH`, `/opt/homebrew/bin` or `/usr/local/bin`) with `--jinja` and one slot. Tool and reasoning support come from the chat template in the GGUF header; a sibling `mmproj*.gguf` is passed as `--mmproj` and marks the model as vision-capable. `--ctx-size` is the configured context window, or else the largest window the memory estimate below allows (never the full native window by default). Constrained repair uses llama.cpp's JSON-schema grammar, and sampling names are translated (`repeat_penalty`, `repeat_last_n`). `[local_runtime]` maps `draft_model` (a local GGUF) and `num_draft_tokens` to `--model-draft`/`--spec-draft-n-max`, and `kv_bits` 8 or 4 to a `q8_0`/`q4_0` KV cache; the MLX-only `kv_group_size` and `quantized_kv_start` are rejected. An adapter must be a GGUF LoRA (`--lora`); steering and LoRA training need MLX weights.
 - **Splash** (`manifest.json` with `target/` and `tokenizer/`): only LM Studio can run these. Load the model in LM Studio and select it under the LM Studio provider; Dial's own launcher reports this instead of failing obscurely.
 
 For supported Inkling-2-Mini GGUF files, Atomic uses the optional DSpark companion only when the fitted window is known and at most 4,096 tokens. Larger windows use the target model alone; installing the companion does not reduce the context available to Dial.
@@ -597,7 +603,7 @@ Memory-fit advice never silently replaces that host setting.
 
 **Ollama model profiles.** A `provider = "ollama"` profile accepts `local_sampling` keys `top_k`, `min_p`,
 `seed`, `repetition_penalty` (sent as `repeat_penalty`), `repetition_context_size` (`repeat_last_n`),
-`presence_penalty` and `frequency_penalty`, all sent in `options`; other local sampling keys are rejected.
+`presence_penalty`, `frequency_penalty` and `stop`, all sent in `options`; other local sampling keys are rejected.
 `keep_alive` (`"30m"`, `"2h"`, `300`, `-1` to keep the model loaded) controls how long Ollama keeps the model
 resident between requests, avoiding a reload after Ollama's default few idle minutes.
 

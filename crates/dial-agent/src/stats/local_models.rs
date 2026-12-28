@@ -466,7 +466,7 @@ fn read_store(
 }
 
 /// `1h 02m`, `4m 10s`, or `9s`.
-pub fn duration(secs: u64) -> String {
+fn duration(secs: u64) -> String {
     match secs {
         s if s >= 3600 => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
         s if s >= 60 => format!("{}m {:02}s", s / 60, s % 60),
@@ -480,7 +480,10 @@ pub fn speed_text(speed: &DecodeSpeed) -> String {
         return "unknown (stats unavailable)".into();
     };
     let Some(median) = speed.median_tok_per_s else {
-        return format!("unknown ({samples} recorded requests with output and timing)");
+        return match samples {
+            0 => "not measured yet".into(),
+            _ => format!("not measured yet ({samples} timed requests so far)"),
+        };
     };
     let mut out = format!("{median:.1} tok/s end-to-end median");
     if let Some(recent) = speed.recent_median_tok_per_s {
@@ -560,19 +563,8 @@ pub fn waiting_text(improvement: &Improvement) -> String {
     }
 }
 
-/// `dial models status [--json]`.
-pub fn run_status(cwd: &Path, json: bool, overlay: Option<toml::Table>) -> Result<i32> {
-    let layout = Layout::discover(cwd)?;
-    let config = Config::load(&layout, overlay)?;
-    let dashboard = collect(&layout, &Settings::from_config(&config), stats::now_ms());
-    if json {
-        println!("{}", serde_json::to_string_pretty(&dashboard)?);
-    } else {
-        print!("{}", render_text(&dashboard));
-    }
-    Ok(0)
-}
-
+/// The `dial models status` report. A model that has never learned from a session has no version,
+/// gate or waiting line.
 pub fn render_text(dashboard: &Dashboard) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
@@ -582,12 +574,14 @@ pub fn render_text(dashboard: &Dashboard) -> String {
     };
     let _ = writeln!(
         out,
-        "Local models: {} · memory {memory} · stats {}",
-        dashboard.models.len(),
-        dashboard.stats
+        "Local models: {} · memory {memory}",
+        dashboard.models.len()
     );
+    if dashboard.stats != "available" {
+        let _ = writeln!(out, "Speed history: {}", dashboard.stats);
+    }
     if dashboard.models.is_empty() {
-        out.push_str("no downloaded MLX or GGUF models found\n");
+        out.push_str("No downloaded MLX or GGUF models found.\n");
     }
     for row in &dashboard.models {
         let _ = writeln!(
@@ -598,6 +592,9 @@ pub fn render_text(dashboard: &Dashboard) -> String {
         );
         let _ = writeln!(out, "  speed     {}", speed_text(&row.speed));
         let _ = writeln!(out, "  memory    {}", memory_text(&row.memory));
+        if row.improvement.store == "no_store" {
+            continue;
+        }
         let _ = writeln!(out, "  version   {}", version_text(&row.improvement));
         let _ = writeln!(out, "  gate      {}", gate_text(&row.improvement));
         let _ = writeln!(out, "  waiting   {}", waiting_text(&row.improvement));

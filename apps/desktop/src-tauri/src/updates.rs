@@ -11,7 +11,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 #[cfg(test)]
@@ -198,7 +199,7 @@ pub fn update_engine(program: &Path, progress: Progress) -> Result<String, Strin
     let mut command = Command::new(program);
     command.arg("update");
     finished(
-        run_install(&mut command, UPDATE_TIMEOUT, progress)?,
+        run_install(&mut command, UPDATE_TIMEOUT, progress, None)?,
         "dial update",
     )
 }
@@ -233,7 +234,7 @@ pub fn install_engine(app_dir: &Path, progress: Progress) -> Result<(PathBuf, St
             .env("DIAL_NO_MODIFY_PATH", "1")
             .env_remove("DIAL_ALLOW_UNSIGNED_INSTALL");
         finished(
-            run_install(&mut command, INSTALL_TIMEOUT, progress)?,
+            run_install(&mut command, INSTALL_TIMEOUT, progress, None)?,
             "the Dial installer",
         )
     })
@@ -310,7 +311,7 @@ const MAX_CAPTURE_BYTES: u64 = 8 * 1024 * 1024;
 /// Run `command` without stdin, capturing both streams; killed after `timeout`. `Err` when it
 /// cannot be started, runs out of time or exceeds [`MAX_CAPTURE_BYTES`].
 pub fn run_bounded(command: &mut Command, timeout: Duration) -> Result<RunOutput, String> {
-    capture(command, timeout, |_, _| {})
+    capture(command, timeout, |_, _| {}, None).map(RunOutput::from)
 }
 
 /// Index complete lines in bounded capture. Pipe reads may split a UTF-8 character.
@@ -341,7 +342,13 @@ pub(crate) fn run_bounded_with_progress(
     mut on_line: impl FnMut(&str),
 ) -> Result<RunOutput, String> {
     let mut lines = Lines::default();
-    capture(command, timeout, |_, err| lines.visit(err, &mut on_line))
+    capture(
+        command,
+        timeout,
+        |_, err| lines.visit(err, &mut on_line),
+        None,
+    )
+    .map(RunOutput::from)
 }
 
 pub(crate) type Progress = Option<tauri::ipc::Channel<String>>;
@@ -428,15 +435,18 @@ pub(crate) fn install_status(line: &str) -> Option<String> {
         .find_map(|(prefix, label)| lower.starts_with(prefix).then(|| label.to_owned()))
 }
 
-/// Installers use both pipes. A closed view must not interrupt the child.
+/// Installers use both pipes. A closed view must not interrupt the child; only `cancel` does.
+/// A cancelled run fails with [`crate::setups::CANCELLED`], or `STOPPED` if it did not exit itself.
 pub(crate) fn run_install(
     command: &mut Command,
     timeout: Duration,
     progress: Progress,
+    cancel: Option<&AtomicBool>,
 ) -> Result<RunOutput, String> {
-    let Some(channel) = progress else {
-        return run_bounded(command, timeout);
-    };
+    let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Acquire));
+    if cancelled() {
+        return Err(crate::setups::CANCELLED.into());
+    }
     let (mut stdout, mut stderr) = (Lines::default(), Lines::default());
     let mut last = String::new();
     let mut report = |line: &str| {
@@ -444,31 +454,52 @@ pub(crate) fn run_install(
             && label != last
         {
             last = label;
-            let _ = channel.send(last.clone());
+            if let Some(channel) = &progress {
+                let _ = channel.send(last.clone());
+            }
         }
     };
-    capture(command, timeout, |out, err| {
-        stdout.visit(out, &mut report);
-        stderr.visit(err, &mut report);
-    })
+    let result = capture(
+        command,
+        timeout,
+        |out, err| {
+            stdout.visit(out, &mut report);
+            stderr.visit(err, &mut report);
+        },
+        cancel,
+    );
+    match result {
+        // It finished before the request reached it.
+        Ok(output) if !cancelled() || output.status.success() => Ok(output.into()),
+        Ok(output) if output.status.code().is_some() => Err(crate::setups::CANCELLED.into()),
+        Err(error) if !cancelled() => Err(error),
+        _ => Err(crate::setups::STOPPED.into()),
+    }
 }
 
 fn capture(
     command: &mut Command,
     timeout: Duration,
     observe: impl FnMut(&[u8], &[u8]),
-) -> Result<RunOutput, String> {
+    cancel: Option<&AtomicBool>,
+) -> Result<Output, String> {
     let shown = format!("{:?}", command.get_program());
-    let output = crate::launcher::run_observed(
+    crate::launcher::run_observed(
         command,
         timeout,
         MAX_CAPTURE_BYTES,
         |error| format!("could not start {shown}: {error}"),
         observe,
-    )?;
-    Ok(RunOutput {
-        success: output.status.success(),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    })
+        cancel,
+    )
+}
+
+impl From<Output> for RunOutput {
+    fn from(output: Output) -> Self {
+        Self {
+            success: output.status.success(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
 }

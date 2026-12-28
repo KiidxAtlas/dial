@@ -252,7 +252,8 @@ impl Actor {
                             if !acp
                                 && print.is_none()
                                 && handoff.is_none()
-                                && error.is::<crate::agent::LocalWeightsUnavailable>() =>
+                                && (error.is::<crate::agent::LocalWeightsUnavailable>()
+                                    || error.is::<crate::llm::catalog::MissingCredential>()) =>
                         {
                             let reason = format!("{error:#}");
                             (
@@ -389,6 +390,7 @@ impl Actor {
                             acp,
                         );
                         ready["media_input"] = media_input_json(agent.accepts_media_input());
+                        ready["approval"] = json!(agent.approval());
                         ready["limits"]["max_request_bytes"] = json!(max_request);
                         worker_out.emit(ready);
                         worker_out.attribute(agent.session().id(), Value::Null);
@@ -1015,6 +1017,11 @@ impl ActorRuntime<'_> {
                 .worker_query_cache
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            // Under this lock no further goal edit can be queued behind the turn that just ended.
+            if let Err(error) = self.agent.apply_queued_goal_edits() {
+                self.ui
+                    .diagnostic(&format!("The goal change was not saved: {error}"));
+            }
             query_snapshot(&self.agent, &mut projection);
             projection.turn_running = false;
             if !self.worker_closing.load(Ordering::SeqCst) {
@@ -1743,9 +1750,26 @@ impl ActorRuntime<'_> {
                         Ok(report) => report.clone(),
                         Err(error) => format!("{error:#}"),
                     };
-                    crate::cli::watch::text_event(layout, session, "Review", body)
+                    crate::cli::watch::text_event(layout, session, "AI review", body)
                 });
                 Ok(json!({"text":text.map_err(|error| coded(ErrorCode::Refused, error))?}))
+            }
+            "security_scan" if !self.acp => {
+                let args = super::features::security::scan_args(params)?;
+                if !self.ui.interactive_input() || crate::collab::room::is_guest() {
+                    return Err(coded(
+                        ErrorCode::Refused,
+                        "security_scan requires an interactive session controller",
+                    ));
+                }
+                let config = self.agent.effective_config().clone();
+                if self.compute.is_none()
+                    && self.config.compute_locks
+                    && config.requires_compute_lock()
+                {
+                    self.acquire_foreground_compute(&config.model)?;
+                }
+                super::features::security::scan(&config, &mut self.agent, &args)
             }
             "cleanse" if !self.acp => {
                 check_keys(
@@ -1947,7 +1971,11 @@ impl ActorRuntime<'_> {
                 serde_json::to_value(dial_core::platform::capabilities::probe()).map_err(Into::into)
             }
             "session_panel" if !self.acp => {
-                check_keys(params, &["session_id", "view", "pending"], "session_panel")?;
+                check_keys(
+                    params,
+                    &["session_id", "view", "pending", "tool"],
+                    "session_panel",
+                )?;
                 let session = params["session_id"]
                     .as_str()
                     .filter(|id| !id.is_empty())
@@ -1964,9 +1992,10 @@ impl ActorRuntime<'_> {
                     ));
                 }
                 let pending = super::session_panel::pending(params)?;
+                let tool = super::session_panel::tool(params)?;
                 let view = params["view"].as_str().unwrap_or_default();
                 let (text, state) =
-                    super::session_panel::render(&self.agent, view, &pending, || {
+                    super::session_panel::render(&self.agent, view, &pending, tool, || {
                         state_projection(&self.agent)
                     })?;
                 let mut result = json!({"session_id": session, "view": view, "text": text});
@@ -2024,9 +2053,11 @@ impl ActorRuntime<'_> {
                 Ok(json!({"reset":self.agent.reset_provider_stream()}))
             }
             "run_shell" | "loop_condition" => self.run_shell(params, method == "loop_condition"),
+            "generate_image" => self.generate_image(params),
             "warm_local_model" => {
                 let had_compute = self.compute.is_some();
                 let result = if !self.agent.local_preload_available() {
+                    self.agent.warm_connection();
                     Ok(false)
                 } else if self.try_idle_compute()? {
                     self.agent.warm_local_model()
@@ -2054,7 +2085,7 @@ impl ActorRuntime<'_> {
             }
             "set_host_tools" => self.set_host_tools(params),
             "set_host_uri_schemes" => self.set_host_uri_schemes(params),
-            "new_session" => self.new_session(),
+            "new_session" => self.new_session(params),
             "save_session" if !self.acp => {
                 if crate::collab::room::is_guest() {
                     return Err(coded(ErrorCode::Refused, "Guests cannot save sessions"));
@@ -2100,6 +2131,11 @@ impl ActorRuntime<'_> {
             "restore_checkpoint_hunk" => {
                 checkpoints::restore_hunk(self.agent.checkpoints(), params)
             }
+            "undo_preview" => {
+                let turns = checkpoints::undo_turns(params)?;
+                let preview = crate::rewind::preview_undo(&self.agent, turns);
+                Ok(checkpoints::undo_preview(turns, preview))
+            }
             "undo" => {
                 let turns = checkpoints::undo_turns(params)?;
                 let result =
@@ -2124,6 +2160,15 @@ impl ActorRuntime<'_> {
             "fork_session" => self.fork_session(params),
             "fork_before" if !self.acp => self.fork_before(params),
             "fork_worktree" if !self.acp => self.fork_worktree(params),
+            "remove_worktree" if !self.acp => {
+                let attached: Vec<_> = self
+                    .agent
+                    .workspace()
+                    .roots()
+                    .map(std::path::Path::to_path_buf)
+                    .collect();
+                super::integrations::remove_worktree(self.layout, &attached, params)
+            }
             "close_session" if self.acp => self.close_session(params),
             "list_sessions" if self.acp => self.list_sessions(params),
             "messages" => Ok(json!({"messages":self.agent.session().client_messages()})),
@@ -2588,6 +2633,11 @@ impl ActorRuntime<'_> {
                 "Choose a chat model before sending. If none are listed, connect a provider or download a local model.",
             ));
         }
+        if print.is_none() {
+            self.agent
+                .retry_unconfigured_model()
+                .map_err(|error| coded(ErrorCode::Refused, error))?;
+        }
         let started = Instant::now();
         let goal = spoken.clone();
         let companion_notice = params["companion_notice"] == true;
@@ -2603,10 +2653,13 @@ impl ActorRuntime<'_> {
         let text = spoken;
         if !self.acp {
             self.sides.bind(&self.agent, Some(&text))?;
-            self.worker_query_cache
+            let mut projection = self
+                .worker_query_cache
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .turn_running = true;
+                .unwrap_or_else(|p| p.into_inner());
+            // This request may have just set the goal; edits made during its turn need to see it.
+            projection.goal = self.agent.modes().goal.clone();
+            projection.turn_running = true;
         }
         let previous_run = self.agent.session().latest_run().map(|run| run.run_id);
         let completed_before = self.agent.metrics().turns_completed;
@@ -2879,8 +2932,27 @@ impl ActorRuntime<'_> {
                 ));
             }
         } else {
-            check_keys(params, &["command", "include_in_context"], "run_shell")?;
+            check_keys(
+                params,
+                &["command", "include_in_context", "timeout_secs"],
+                "run_shell",
+            )?;
         }
+        let timeout_secs = match params.get("timeout_secs") {
+            None | Some(Value::Null) => crate::app::USER_SHELL_TIMEOUT_SECS,
+            Some(value) => value
+                .as_u64()
+                .filter(|secs| (1..=crate::app::USER_SHELL_MAX_TIMEOUT_SECS).contains(secs))
+                .ok_or_else(|| {
+                    coded(
+                        ErrorCode::InvalidParams,
+                        format!(
+                            "run_shell timeout_secs must be 1 to {}",
+                            crate::app::USER_SHELL_MAX_TIMEOUT_SECS
+                        ),
+                    )
+                })?,
+        };
         let command = params["command"]
             .as_str()
             .map(str::trim)
@@ -2969,8 +3041,8 @@ impl ActorRuntime<'_> {
         } else {
             crate::tools::exec::shell::bash_tool_streaming(
                 &ws,
-                &json!({"command":command}),
-                120,
+                &json!({"command":command,"timeout":timeout_secs}),
+                timeout_secs,
                 &on_output,
                 &self.flag,
             )
@@ -3030,6 +3102,63 @@ impl ActorRuntime<'_> {
             "text": crate::agent::safety::guard::clip_middle(&output.text, super::TOOL_RESULT_EVENT_BYTES),
             "is_error": output.is_error,
             "interrupted": interrupted,
+        }))
+    }
+
+    /// `/image generate|gif|edit`: the agent owns approval, plan mode, events and the journal.
+    fn generate_image(&mut self, params: &Value) -> Result<Value> {
+        use crate::app::direct_image;
+        if self.acp {
+            return Err(super::unknown_method());
+        }
+        check_keys(params, &["action", "prompt", "source"], "generate_image")?;
+        if !self.ui.interactive_input() || crate::collab::room::is_guest() {
+            return Err(coded(
+                ErrorCode::Refused,
+                "image generation requires a local interactive controller",
+            ));
+        }
+        let text = |key: &str| match params.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.as_str())),
+            Some(_) => Err(coded(
+                ErrorCode::InvalidParams,
+                format!("generate_image {key} must be a string"),
+            )),
+        };
+        let request = direct_image::request(
+            text("action")?.unwrap_or_default(),
+            text("prompt")?.unwrap_or_default(),
+            text("source")?,
+        )
+        .ok_or_else(|| {
+            coded(
+                ErrorCode::InvalidParams,
+                "generate_image requires action generate or gif with a prompt, or edit with a source and a prompt",
+            )
+        })?;
+        self.agent
+            .session()
+            .check_run_admission()
+            .map_err(|error| coded(ErrorCode::Refused, error))?;
+        let output = direct_image::destination(&self.agent, &request)
+            .map_err(|error| coded(ErrorCode::Refused, format!("{error:#}")))?;
+        let (_, result) = self
+            .agent
+            .generate_image(request.prompt, &output, request.source, &mut self.ui)
+            .map_err(|error| {
+                if error.is::<crate::agent::safety::approval::Denial>() {
+                    coded(ErrorCode::Refused, error)
+                } else {
+                    error
+                }
+            })?;
+        Ok(json!({
+            "action": request.action(),
+            "output": output,
+            "text": crate::agent::safety::guard::clip_middle(&result.text, super::TOOL_RESULT_EVENT_BYTES),
+            "is_error": result.is_error,
+            "interrupted": self.flag.load(Ordering::SeqCst),
         }))
     }
 

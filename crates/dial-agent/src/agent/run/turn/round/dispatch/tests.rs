@@ -515,3 +515,148 @@ fn a_refused_read_never_enters_the_group_or_shifts_a_siblings_result() {
     assert!(tool_result(followup, "call-1").contains("File reference refused"));
     assert!(tool_result(followup, "call-2").contains("right marker"));
 }
+
+/// Runs `scripts` against a project whose saved finding about `target.rs` is outdated, and returns
+/// the final file text with every model request.
+fn outdated_note_turn(
+    scripts: Vec<llm::fake::Script>,
+    prepare: impl FnOnce(&Agent<'_>),
+) -> (String, Vec<Value>) {
+    let server = llm::fake::serve_chat_with_optional_probes(scripts);
+    let mut text = String::new();
+    with_agent(
+        "approval='auto'\n[compaction]\nenabled=false\n[experimental]\ntool_speculation=false\n",
+        |agent| {
+            connect(agent, &server.url);
+            let target = agent.workspace.root().join("target.rs");
+            std::fs::write(&target, "fn original() {}\n").unwrap();
+            let cache = agent.codebase.as_ref().unwrap();
+            cache
+                .refresh(&agent.workspace, &AtomicBool::new(false))
+                .unwrap();
+            let saved = cache
+                .remember_investigation(
+                    "What is in target.rs?",
+                    "It defines original.",
+                    &["target.rs".into()],
+                    "earlier",
+                )
+                .unwrap();
+            assert!(saved);
+            std::fs::write(&target, "fn before() {}\n").unwrap();
+            // Satisfies the write tool's own read-before-overwrite rule without a model read.
+            let read = tools::execute(&agent.workspace, "read", &json!({"path":"target.rs"}), 20);
+            assert!(!read.is_error, "{}", read.text);
+            prepare(agent);
+            agent.turn("Update target.rs.", &mut NullUi).unwrap();
+            text = std::fs::read_to_string(&target).unwrap();
+        },
+    );
+    (text, completion_requests(&server))
+}
+
+fn replace(old: &str, new: &str) -> (&'static str, Value) {
+    (
+        "edit",
+        json!({"path":"target.rs","old_string":old,"new_string":new}),
+    )
+}
+
+const HELD: &str = "Not applied: saved notes";
+
+#[test]
+fn an_outdated_note_holds_an_unread_edit_once_in_every_edit_form() {
+    let patch = "*** Begin Patch\n*** Update File: target.rs\n@@\n-fn before() {}\n+fn after() {}\n*** End Patch";
+    for edit in [
+        replace("before", "after"),
+        ("edit", json!({"input":patch})),
+        (
+            "write",
+            json!({"files":[{"path":"target.rs","content":"fn after() {}\n"}]}),
+        ),
+    ] {
+        // The identical retry proceeds even though the model never read the file.
+        let (text, requests) = outdated_note_turn(
+            vec![
+                calls(std::slice::from_ref(&edit)),
+                calls(std::slice::from_ref(&edit)),
+                response("Updated.", None),
+            ],
+            |_| {},
+        );
+        let refusal = tool_result(&requests[1], "call-0");
+        assert!(refusal.contains(HELD), "{edit:?}: {refusal}");
+        // The hold asks for a retry, so it must not carry the permission-refusal advice.
+        assert!(refusal.contains("review_hold"), "{edit:?}: {refusal}");
+        assert!(!refusal.contains("Do not retry"), "{edit:?}: {refusal}");
+        assert_eq!(text, "fn after() {}\n", "{edit:?}");
+    }
+}
+
+#[test]
+fn a_second_edit_in_the_same_reply_cannot_skip_the_hold() {
+    let (text, requests) = outdated_note_turn(
+        vec![
+            calls(&[replace("before", "after"), replace("fn", "pub fn")]),
+            response("Nothing was changed.", None),
+        ],
+        |_| {},
+    );
+    assert!(tool_result(&requests[1], "call-0").contains(HELD));
+    let second = tool_result(&requests[1], "call-1");
+    assert!(second.contains("This call was not executed"), "{second}");
+    assert_eq!(text, "fn before() {}\n");
+}
+
+#[test]
+fn any_read_form_this_turn_turns_the_hold_into_advice() {
+    for read in [
+        json!({"path":"target.rs"}),
+        json!({"path":"target.rs:1-1"}),
+        json!({"paths":["target.rs","other.rs"]}),
+        json!({"path":"@f1"}),
+        json!({"paths":["@f1:1-1","other.rs"]}),
+    ] {
+        let (text, requests) = outdated_note_turn(
+            vec![
+                calls(&[("read", read.clone())]),
+                calls(&[replace("before", "after")]),
+                response("Updated.", None),
+            ],
+            |agent| {
+                std::fs::write(agent.workspace.root().join("other.rs"), "fn other() {}\n").unwrap();
+                assert_eq!(agent.workspace.file_handle("target.rs").unwrap(), "@f1");
+            },
+        );
+        assert_eq!(text, "fn after() {}\n", "{read}");
+        let followup = requests[2]["messages"].to_string();
+        assert!(!followup.contains(HELD), "{read}: {followup}");
+        assert!(
+            followup.contains("outdated_saved_notes"),
+            "{read}: {followup}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_notes_lookup_does_not_refuse_the_edit() {
+    let (text, _) = outdated_note_turn(
+        vec![
+            calls(&[replace("before", "after")]),
+            response("Updated.", None),
+        ],
+        |agent| {
+            let database = agent
+                .layout
+                .as_ref()
+                .unwrap()
+                .state_dir
+                .join("codebase.sqlite3");
+            rusqlite::Connection::open(database)
+                .unwrap()
+                .execute("UPDATE codebase_notes SET sources='not json'", [])
+                .unwrap();
+        },
+    );
+    assert_eq!(text, "fn after() {}\n");
+}

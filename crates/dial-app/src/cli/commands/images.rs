@@ -6,6 +6,7 @@
 
 use crate::config::paths::Layout;
 use crate::storage::image_refs::{self, IMAGE_TTL_HOURS};
+use crate::ui::text::counted;
 use crate::units::human_bytes;
 use anyhow::{Context, Result};
 use clap::ValueEnum;
@@ -23,30 +24,34 @@ const DEFAULT_PROBE_TIMEOUT_SECS: u64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ImagesAction {
+    /// Count the stored images and the space they use.
     Status,
+    /// Check that every image is present and undamaged.
     Doctor,
+    /// Check that every image can be read quickly.
     Probe,
+    /// Preview what cleaning up would delete; `--apply` deletes it.
     Purge,
 }
 
 /// Arguments for `dial images [action]`.
 #[derive(Debug, Clone, clap::Args)]
 pub struct ImagesArgs {
-    /// status (default), doctor, probe, or purge
+    /// What to do (default: status).
     pub action: Option<ImagesAction>,
-    /// Emit one JSON document
+    /// Print JSON.
     #[arg(long)]
     pub json: bool,
-    /// Apply purge deletions (default is dry-run)
+    /// With `purge`, delete the images instead of listing what would go.
     #[arg(long)]
     pub apply: bool,
-    /// Purge all entries instead of expired entries only
+    /// With `purge`, include images that have not expired.
     #[arg(long)]
     pub all: bool,
-    /// Project directory (default: current directory)
+    /// Project directory (default: the current one).
     #[arg(long)]
     pub dir: Option<String>,
-    /// Probe timeout in seconds (positive integer; default 10)
+    /// With `probe`, seconds to wait (default 10).
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     pub timeout: Option<u64>,
 }
@@ -77,7 +82,7 @@ pub fn run(layout: &Layout, args: ImagesArgs) -> Result<i32> {
         ImagesAction::Purge => purge(layout, args.all, args.apply)?,
     };
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&out.json)?);
+        crate::cli::out::json(&out.json)?;
     } else {
         print!("{}", out.text);
     }
@@ -107,14 +112,13 @@ fn status(layout: &Layout) -> Result<Output> {
         "transcriptImages": found,
     });
     let text = lines(&[
-        format!("Image store: {}", store.display()),
         format!(
-            "References: {} ({}), {expired} expired (window {IMAGE_TTL_HOURS}h)",
+            "Images    {} ({}), {expired} expired after {IMAGE_TTL_HOURS}h",
             refs.len(),
             human_bytes(bytes)
         ),
-        format!("Sessions covered: {}", sessions.len()),
-        format!("Images found in transcripts this run: {found}"),
+        format!("Sessions  {} use them", sessions.len()),
+        format!("Store     {}", store.display()),
     ]);
     Ok(Output {
         code: 0,
@@ -129,20 +133,20 @@ fn doctor(layout: &Layout) -> Result<Output> {
     let store = image_refs::store_dir(&layout.user_dir);
     let mut out = vec![
         format!("Image store: {}", store.display()),
-        format!("Checked {} reference(s)", report.entries),
+        format!("Checked {}", counted(report.entries, "image")),
     ];
     out.extend(report.problems.iter().map(|p| format!("error: {p}")));
     if !report.orphans.is_empty() {
         out.push(format!(
-            "warn: {} unreferenced blob(s): {}",
-            report.orphans.len(),
+            "warning: {} no session uses: {}",
+            counted(report.orphans.len(), "file"),
             report.orphans.join(", ")
         ));
     }
     out.push(if healthy {
-        "healthy".to_owned()
+        "No problems found".to_owned()
     } else {
-        format!("unhealthy: {} problem(s)", report.problems.len())
+        format!("{} found", counted(report.problems.len(), "problem"))
     });
     let json = json!({
         "action": "doctor",
@@ -173,7 +177,7 @@ fn probe(layout: &Layout, timeout_secs: Option<u64>) -> Result<Output> {
         Ok(Ok((count, bytes))) => (
             true,
             count,
-            format!("read {count} blob(s), {}", human_bytes(bytes)),
+            format!("read {}, {}", counted(count, "image"), human_bytes(bytes)),
         ),
         Ok(Err(e)) => (false, 0, format!("{e:#}")),
         Err(e) => (false, 0, e),
@@ -204,23 +208,20 @@ fn purge(layout: &Layout, all: bool, apply: bool) -> Result<Output> {
         0
     };
     let report = image_refs::purge(user_dir, all, apply)?;
-    let scope = if all {
-        "reference(s)"
-    } else {
-        "expired reference(s)"
-    };
+    let selected = counted(
+        report.selected.len(),
+        if all { "image" } else { "expired image" },
+    );
     let bytes = report.bytes();
     let mut out = vec![if apply {
         format!(
-            "Purged {} of {} {scope} ({})",
+            "Deleted {} of {selected} ({})",
             report.deleted,
-            report.selected.len(),
             human_bytes(bytes)
         )
     } else {
         format!(
-            "Dry run: {} {scope} would be purged ({}); re-run with --apply",
-            report.selected.len(),
+            "Would delete {selected} ({}). Add --apply to delete.",
             human_bytes(bytes)
         )
     }];

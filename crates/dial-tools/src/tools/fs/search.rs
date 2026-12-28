@@ -42,6 +42,8 @@ const GREP_PER_FILE: usize = 20;
 /// Unset `context` on a lines search with at most this many matches gets `GREP_AUTO_CONTEXT`.
 const GREP_AUTO_CONTEXT_MATCHES: usize = 8;
 const GREP_AUTO_CONTEXT: usize = 2;
+/// Room for the declarations of a searched name.
+const GREP_DECLARATION_BYTES: usize = 1200;
 /// Files handed to worker threads at a time, the smallest batch worth the threads, and their cap.
 const PARALLEL_BATCH: usize = 64;
 const PARALLEL_MIN_FILES: usize = 16;
@@ -2642,6 +2644,34 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
         && next.is_none()
         && (1..=GREP_AUTO_CONTEXT_MATCHES).contains(&state.matches)
         && !state.files.is_empty();
+    let declarations = if mode == OutputMode::Lines
+        && !multiline
+        && !invert
+        && focus_line.is_none()
+        && args.get("cursor").is_none_or(Value::is_null)
+        && roots.iter().all(|root| root.starts_with(ws.root()))
+        && let Some(index) = ws.symbols()
+    {
+        // A small complete result already shows the declarations in the files it lists.
+        let listed_all = next.is_none()
+            && state.capped_files.is_empty()
+            && state.matches <= GREP_AUTO_CONTEXT_MATCHES;
+        let shown = if listed_all {
+            state
+                .matched_files
+                .iter()
+                .map(|path| ws.rel(path))
+                .collect()
+        } else {
+            Default::default()
+        };
+        // Optional: the text matches stand alone when the index cannot answer.
+        index
+            .declared(pattern, &shown, GREP_DECLARATION_BYTES)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let expanded_page = if auto_context {
         // Re-render only the 1..=8 matched files with context instead of walking the workspace
         // a second time. Start with a fresh byte/unreadable counter so a large initial walk
@@ -2759,6 +2789,12 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
     };
     if let Some(line) = focus_line {
         preview::append_focused(ws, focused.as_ref(), line, &mut page);
+    }
+    if !declarations.is_empty() && page.len() + declarations.len() < MAX_GREP_OUTPUT {
+        if !page.ends_with('\n') {
+            page.push('\n');
+        }
+        page.push_str(&declarations);
     }
     Ok(page)
 }

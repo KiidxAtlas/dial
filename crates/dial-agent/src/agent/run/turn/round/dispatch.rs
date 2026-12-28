@@ -489,7 +489,10 @@ impl Agent<'_> {
                     let seconds = started.elapsed().as_secs_f64();
                     // Before the result is shown, so its live row can name the files.
                     if shell_changes {
-                        out.execution.observed_paths = self.finish_shell_changes(ui);
+                        let changed = self.finish_shell_changes(ui);
+                        if call.name == "bash" {
+                            out.execution.observed_paths = changed;
+                        }
                     }
                     (out, seconds, true, action)
                 }

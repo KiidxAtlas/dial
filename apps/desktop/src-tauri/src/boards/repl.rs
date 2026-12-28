@@ -148,8 +148,8 @@ fn check_put_result(name: &str, result: Output) -> Result<(), String> {
     }
 }
 
-/// Save `data` as file `name` on the board's own filesystem, streamed in bounded raw-REPL chunks.
-pub fn put(wire: &mut impl Wire, name: &str, data: &[u8]) -> Result<(), String> {
+/// Refuse file names that could not be quoted safely in the code sent to the board.
+fn check_name(name: &str) -> Result<(), String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/');
     if name.is_empty()
         || name.len() > 96
@@ -160,6 +160,45 @@ pub fn put(wire: &mut impl Wire, name: &str, data: &[u8]) -> Result<(), String> 
     {
         return Err("Use a plain file name such as main.py".into());
     }
+    Ok(())
+}
+
+/// The largest file `get` reads: its hex passes through the console the user watches.
+const MAX_GET: usize = 32 * 1024;
+
+/// Read file `name` from the board's own filesystem.
+pub fn get(wire: &mut impl Wire, name: &str) -> Result<Vec<u8>, String> {
+    let name = name.strip_prefix('/').unwrap_or(name);
+    check_name(name)?;
+    let code = format!(
+        "f=open('/{name}','rb')\nn=0\nwhile n<={MAX_GET}:\n b=f.read(64)\n if not b:break\n n+=len(b)\n print(''.join('%02x'%c for c in b))\nf.close()\nprint('size',n)\n"
+    );
+    let result = exec(wire, &code, Duration::from_secs(30))?;
+    if let Some(error) = result.stderr.trim().lines().last() {
+        return Err(format!("The device could not read {name}: {error}"));
+    }
+    let broken = || format!("{name} did not arrive whole; try again");
+    let (body, size) = result
+        .stdout
+        .trim()
+        .rsplit_once("size ")
+        .ok_or_else(broken)?;
+    let size: usize = size.parse().map_err(|_| broken())?;
+    if size > MAX_GET {
+        return Err(format!("{name} is larger than 32 KiB"));
+    }
+    let digits: Vec<u8> = body.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let data: Option<Vec<u8>> = digits
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect();
+    data.filter(|d| d.len() == size && digits.len() == size * 2)
+        .ok_or_else(broken)
+}
+
+/// Save `data` as file `name` on the board's own filesystem, streamed in bounded raw-REPL chunks.
+pub fn put(wire: &mut impl Wire, name: &str, data: &[u8]) -> Result<(), String> {
+    check_name(name)?;
     if data.len() > MAX_FILE {
         return Err("Files saved this way can be at most 256 KiB".into());
     }
@@ -312,6 +351,27 @@ mod tests {
                 .unwrap_err()
                 .contains("CIRCUITPY")
         );
+    }
+
+    #[test]
+    fn reads_a_file_back_only_when_it_arrives_whole() {
+        let mut board = Board::new(|_| Some(("613d\r\nff\r\nsize 3\r\n", "")));
+        assert_eq!(get(&mut board, "/lib/a.py").unwrap(), b"a=\xff");
+        assert!(board.programs[0].starts_with("f=open('/lib/a.py','rb')"));
+        assert!(get(&mut board, "../a").is_err());
+        let mut empty = Board::new(|_| Some(("size 0\r\n", "")));
+        assert_eq!(get(&mut empty, "a").unwrap(), b"");
+        for reply in ["613d\r\nsize 3\r\n", "61", "6x\r\nsize 1\r\n"] {
+            let mut cut = Board::new(|_| None);
+            cut.reply = match reply {
+                "61" => |_| Some(("61", "")),
+                "6x\r\nsize 1\r\n" => |_| Some(("6x\r\nsize 1\r\n", "")),
+                _ => |_| Some(("613d\r\nsize 3\r\n", "")),
+            };
+            assert!(get(&mut cut, "a").unwrap_err().contains("whole"), "{reply}");
+        }
+        let mut missing = Board::new(|_| Some(("", "OSError: [Errno 2] ENOENT\r\n")));
+        assert!(get(&mut missing, "a").unwrap_err().contains("ENOENT"));
     }
 
     #[test]

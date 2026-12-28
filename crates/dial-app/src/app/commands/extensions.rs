@@ -19,6 +19,7 @@ pub(super) fn run(
     app: &App,
     agent: &mut Agent<'_>,
     name: &str,
+    args: &str,
 ) -> Option<Result<Step>> {
     let title = match name {
         "tools" => "Tools",
@@ -26,10 +27,10 @@ pub(super) fn run(
         _ => return None,
     };
     let result = match name {
-        "tools" => {
-            shell.note(title, tools_report(agent));
-            Ok(Step::Done)
-        }
+        "tools" => tools_text(agent, args).map(|text| {
+            shell.note(title, text);
+            Step::Done
+        }),
         _ => shell.open(app, agent, Which::Extensions),
     };
     Some(noted(shell, title, result))
@@ -215,24 +216,25 @@ fn mcp_live(shell: &mut Shell, app: &App, args: &str) -> Option<Result<Step>> {
         }),
         "prompt" => mcp_prompt(shell, &config, rest),
         "resources" | "prompts" | "notifications" => {
-            let specs: BTreeMap<String, McpServerConfig> = app
-                .config
-                .mcp
-                .iter()
-                .filter(|(_, server)| server.enabled)
-                .map(|(name, server)| (name.clone(), server.clone()))
-                .collect();
             let config = app.config.clone();
             let kind = sub.to_owned();
-            spawn_job(shell, "MCP", move |_| {
-                let load = connect_extra(&specs, &config);
-                Ok(mcp_listing(&kind, &load))
-            });
+            spawn_job(shell, "MCP", move |_| Ok(live_listing(&kind, &config)));
             Ok(Step::Done)
         }
         _ => return None,
     };
     Some(result)
+}
+
+pub(super) fn live_listing(kind: &str, config: &Config) -> String {
+    let specs = config
+        .mcp
+        .iter()
+        .filter(|(_, server)| server.enabled)
+        .map(|(name, server)| (name.clone(), server.clone()))
+        .collect();
+    let load = connect_extra(&specs, config);
+    crate::ui::text::sanitize(&mcp_listing(kind, &load))
 }
 
 /// Connects to `server` on a temporary connection in the background and lists its tools.
@@ -259,38 +261,60 @@ pub(crate) const MCP_PROMPT_LABEL: &str = "MCP prompt";
 /// the job finishes (see [`composed_draft`]); a server that fails to start fails the job instead.
 fn mcp_prompt(shell: &mut Shell, config: &Config, rest: &str) -> Result<Step> {
     let request = parse_prompt_request(rest)?;
+    let specs = prompt_server(config, &request)?;
+    let config = config.clone();
+    spawn_job(shell, MCP_PROMPT_LABEL, move |cancel| {
+        fetch_prompt(&config, request, specs, &|| cancel.load(Ordering::Relaxed))
+    });
+    Ok(Step::Done)
+}
+
+pub(super) fn live_prompt(config: &Config, rest: &str) -> Result<String> {
+    let request = parse_prompt_request(rest)?;
+    let specs = prompt_server(config, &request)?;
+    fetch_prompt(config, request, specs, &|| false)
+}
+
+fn prompt_server(
+    config: &Config,
+    request: &PromptRequest,
+) -> Result<BTreeMap<String, McpServerConfig>> {
     let Some(server_config) = config.mcp.get(&request.server) else {
         bail!("No MCP server named {}.", request.server);
     };
-    let specs = BTreeMap::from([(
+    Ok(BTreeMap::from([(
         request.server.clone(),
         McpServerConfig {
             enabled: true,
             ..server_config.clone()
         },
-    )]);
-    let config = config.clone();
-    spawn_job(shell, MCP_PROMPT_LABEL, move |cancel| {
-        let load = connect_extra(&specs, &config);
-        let Some(session) = load
-            .sessions
-            .iter()
-            .find(|session| session.name() == request.server.as_str())
-        else {
-            bail!(
-                "MCP server {} did not connect: {}",
-                request.server,
-                load.notices.join("; ")
-            );
-        };
-        let result = session.get_prompt(
-            &request.name,
-            serde_json::Value::Object(request.arguments),
-            &|| cancel.load(Ordering::Relaxed),
-        )?;
-        prompt_text(&result)
-    });
-    Ok(Step::Done)
+    )]))
+}
+
+fn fetch_prompt(
+    config: &Config,
+    request: PromptRequest,
+    specs: BTreeMap<String, McpServerConfig>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<String> {
+    let load = connect_extra(&specs, config);
+    let Some(session) = load
+        .sessions
+        .iter()
+        .find(|session| session.name() == request.server.as_str())
+    else {
+        bail!(
+            "MCP server {} did not connect: {}",
+            request.server,
+            load.notices.join("; ")
+        );
+    };
+    let result = session.get_prompt(
+        &request.name,
+        serde_json::Value::Object(request.arguments),
+        cancelled,
+    )?;
+    prompt_text(&result)
 }
 
 /// A parsed `/mcp prompt` request.
@@ -384,7 +408,10 @@ fn prompt_block_text(block: &serde_json::Value) -> String {
 /// session. A failing server reports its own error and does not hide the others.
 fn mcp_listing(kind: &str, load: &crate::tools::integrations::mcp::McpLoad) -> String {
     if load.sessions.is_empty() {
-        return "No MCP servers are connected.".to_owned();
+        return std::iter::once("No MCP servers are connected.".to_owned())
+            .chain(load.notices.iter().cloned())
+            .collect::<Vec<_>>()
+            .join("\n");
     }
     let mut lines = Vec::new();
     for session in &load.sessions {
@@ -593,6 +620,16 @@ fn existing_server<'a>(config: &Config, rest: &'a str, sub: &str) -> Result<&'a 
 }
 
 // ---- /tools, /extensions, /agents, /hub ------------------------------------------------------
+
+/// `/tools` lists the offer; `/tools schema [name]` shows the definitions the provider received.
+fn tools_text(agent: &Agent<'_>, args: &str) -> Result<String> {
+    let mut words = args.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (None, ..) => Ok(tools_report(agent)),
+        (Some("schema"), tool, None) => agent.tool_schema_report(tool),
+        _ => bail!("Usage: /tools [schema [name]]"),
+    }
+}
 
 pub(crate) fn tools_report(agent: &Agent<'_>) -> String {
     let offered = agent.tool_names();

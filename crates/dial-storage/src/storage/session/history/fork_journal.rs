@@ -79,7 +79,7 @@ impl ForkJournal {
                     && current
                         .file
                         .as_deref()
-                        .map(platform_fs::identity)
+                        .map(|file| platform_fs::identity(file))
                         .transpose()?
                         == Some(identity),
                 "active session no longer owns the selected fork journal"

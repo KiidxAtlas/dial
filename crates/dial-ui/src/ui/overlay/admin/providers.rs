@@ -490,7 +490,7 @@ impl ProviderOverlay {
     pub fn handle(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
         if self
             .panel_keys
-            .handle_key(event, !matches!(self.mode, Mode::List))
+            .handle_key(event, keys, !matches!(self.mode, Mode::List))
         {
             return OverlayEvent::None;
         }
@@ -1326,7 +1326,10 @@ impl ProviderOverlay {
                 w,
                 h,
                 panel_keys::sheet_footer(theme, hints, w),
-                "Enlarge to confirm; Esc cancels",
+                &format!(
+                    "Enlarge to confirm; {}",
+                    super::super::widgets::hint(ctx.keys, Action::SelectCancel, "cancels")
+                ),
             );
         }
         // A setup form pins its heading and input; only secondary copy scrolls.
@@ -1428,7 +1431,7 @@ impl ProviderOverlay {
             } => self.key_body(theme, entry, secret, error.as_deref(), w),
             Mode::Confirm(entry, removal) => self.confirm_body(theme, entry, *removal, w),
             Mode::Wizard(wizard) => self.wizard_body(theme, wizard, w),
-            Mode::Headers { editor, .. } => editor.lines(theme, w, body_rows),
+            Mode::Headers { editor, .. } => editor.lines(theme, ctx.keys, w, body_rows),
         };
         for y in 0..body_rows {
             out.push(body.get(y).cloned().unwrap_or_default());

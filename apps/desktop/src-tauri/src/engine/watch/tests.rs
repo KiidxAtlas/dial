@@ -125,6 +125,37 @@ fn busy_board_merges_streamed_workers_and_the_last_idle_roster() {
 }
 
 #[test]
+fn worker_details_distinguish_requested_isolation_from_integration_and_unknown_cost() {
+    let mut board = Board::new(SESSION.into());
+    let mut data = worker("one", "task-1", 12);
+    data["assignment"] = json!({"isolated":true,"context":"private","role_mutates":false});
+    data["pending_approval_call"] = json!("call-1");
+    let running = board.status_view(&data).unwrap();
+    assert_eq!(running["isolated"], true);
+    assert_eq!(running["role_mutates"], false);
+    assert_eq!(running["pending_approval_call"], "call-1");
+    assert!(running.get("assignment").is_none());
+    assert!(running.get("integrated").is_none());
+    assert!(running.get("cost_usd").is_none());
+
+    data["status"] = json!("done");
+    data["isolation"] = json!({"integrated":false,"recovery_location":"private"});
+    data["cost_usd"] = json!(0);
+    let finished = board.status_view(&data).unwrap();
+    assert_eq!(finished["integrated"], false);
+    assert!(finished.get("pending_approval_call").is_none());
+    assert!(finished.get("isolation").is_none());
+    assert!(finished.get("cost_usd").is_none());
+
+    let archived = board
+        .status_view(&json!({"id":"task-2","archived":true,"status":"done","cost_usd":0.005}))
+        .unwrap();
+    assert_eq!(archived["cost_usd"], 0.005);
+    assert!(archived.get("isolated").is_none());
+    assert!(archived.get("role_mutates").is_none());
+}
+
+#[test]
 fn draft_status_is_bounded_and_queued_workers_cannot_be_messaged() {
     let mut board = Board::new(SESSION.into());
     let mut data = worker("one", "task-1", 12);

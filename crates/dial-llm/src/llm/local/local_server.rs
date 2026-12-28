@@ -167,7 +167,7 @@ impl EffortCaps {
         }
     }
 
-    /// Effort for loop-penalty retries and side requests.
+    /// Effort for loop retries and side requests.
     pub fn pick_recovery(self) -> Option<&'static str> {
         if self.minimal {
             Some("minimal")
@@ -199,6 +199,9 @@ pub struct ServerFacts {
     pub native_tools: Option<bool>,
     /// Generation settings the server applies to a request that omits them.
     pub defaults: ServerDefaults,
+    /// Whether the model renders thinking from earlier assistant turns by default, so replaying it
+    /// matches how the model is meant to run. `false` also covers unknown.
+    pub preserves_thinking: bool,
 }
 
 /// Generation defaults a server reports for the model: llama.cpp `/props`
@@ -296,6 +299,16 @@ fn sampler(value: f64) -> Option<f64> {
 const THINKING_MARKER: &str = "enable_thinking";
 /// Template marker of graded effort templates (e.g. Inkling, GPT-OSS) reading `reasoning_effort`.
 const EFFORT_MARKER: &str = "reasoning_effort";
+
+/// Whether a Jinja chat template keeps earlier turns' thinking unless told otherwise
+/// (`preserve_thinking | default(true)`, as in Qwen4 templates).
+fn template_preserves_thinking(template: &str) -> bool {
+    let compact: String = template.chars().filter(|c| !c.is_whitespace()).collect();
+    compact
+        .to_ascii_lowercase()
+        .contains("preserve_thinking|default(true)")
+}
+
 /// Draft models offered for one target at most.
 const MAX_DRAFT_CANDIDATES: usize = 3;
 /// Tokenizer files larger than this are not digested.
@@ -461,6 +474,7 @@ fn dial_runtime_facts(model: &str) -> ServerFacts {
         slots: (format == Some(LocalFormat::Gguf))
             .then(crate::llm::server::dial_llama_slots)
             .flatten(),
+        preserves_thinking: template.as_deref().is_some_and(template_preserves_thinking),
         thinking_switch: template.map(|template| template.contains(THINKING_MARKER)),
         effort_caps,
         defaults: ServerDefaults::default(),
@@ -490,6 +504,9 @@ fn llama_facts(
             .map(|template| template.contains(THINKING_MARKER)),
         effort_caps: EffortCaps::from_llama_props(&props),
         defaults: ServerDefaults::from_llama_props(&props),
+        preserves_thinking: props["chat_template"]
+            .as_str()
+            .is_some_and(template_preserves_thinking),
     })
 }
 
@@ -516,6 +533,9 @@ fn ollama_facts(
         effort_caps: None,
         native_tools: Some(has("tools")),
         defaults: ServerDefaults::from_ollama_parameters(&shown),
+        preserves_thinking: shown["template"]
+            .as_str()
+            .is_some_and(template_preserves_thinking),
     })
 }
 
@@ -533,6 +553,13 @@ fn lm_studio_facts(
     Some(ServerFacts {
         native_tools: known.native_tools,
         effort_caps: EffortCaps::from_lm_studio(&known.reasoning_options),
+        // The API does not report this. This machine's files describe only a server running here.
+        preserves_thinking: crate::llm::is_loopback_url(base)
+            && (catalog::lmstudio_preserves_thinking(model)
+                || catalog::resolve_local_model(model)
+                    .ok()
+                    .and_then(|path| catalog::chat_template(Path::new(&path)))
+                    .is_some_and(|template| template_preserves_thinking(&template))),
         ..ServerFacts::default()
     })
 }

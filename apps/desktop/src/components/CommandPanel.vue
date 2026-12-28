@@ -83,7 +83,7 @@ h2 {
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: 15px;
+  font-size: var(--text-input);
   font-weight: 600;
 }
 .close {
@@ -110,18 +110,7 @@ h2 {
   color: var(--text);
 }
 .spinner {
-  width: 13px;
-  height: 13px;
   margin-right: var(--space-xs-sm);
-  border: 2px solid var(--border-strong);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 .text {
   flex: 1 1 auto;
@@ -133,7 +122,7 @@ h2 {
   background: var(--bg);
   border: 1px solid var(--border);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;

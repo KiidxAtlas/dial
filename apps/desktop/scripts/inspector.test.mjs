@@ -11,6 +11,165 @@ async function inspector(t) {
   return { page, panel, select };
 }
 
+test(`${browserName}: hiding a persistent shell and cancelling close keep it running`, async t => {
+  const { page, panel, select } = await inspector(t);
+  if (!await page.evaluate(() => /Mac|Linux/.test(navigator.platform))) return t.skip('Persistence unavailable');
+  await page.evaluate(() => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    window.closedShells = [];
+    ipc.invoke = (cmd, args) => {
+      if (cmd === 'terminal_close') window.closedShells.push(args.detach);
+      return invoke(cmd, args);
+    };
+  });
+  await select('Terminal');
+  await select('Persistent shell');
+  const running = panel.getByRole('status').filter({ hasText: 'Persistent shell: Running' });
+  await running.waitFor();
+  await select('Plan');
+  await select('Terminal');
+  await running.waitFor();
+  await panel.getByRole('tab', { name: 'Persistent' }).press('Delete');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
+  assert.deepEqual(await page.evaluate(() => window.closedShells), []);
+  await select('Close Persistent');
+  await page.getByRole('button', { name: 'Close shell', exact: true }).press('Enter');
+  await running.waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => window.closedShells), [false]);
+});
+
+test(`${browserName}: losing the guest picture blocks stale input until a full frame arrives`, async t => {
+  const { page, panel, select } = await inspector(t);
+  await page.evaluate(() => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    window.pulls = [];
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === 'app_runner_preferred_target') return 'linux';
+      if (cmd === 'app_runner_state') return { status: 'running', guestTarget: 'linux', run: {
+        runId: 'demo', workspaceRoot: args.workspaceRoot, title: 'Demo', status: 'running',
+        controller: 'user', origin: 'user', guestTarget: 'linux',
+      } };
+      if (cmd === 'app_runner_frame_bytes') {
+        const seq = window.pulls.push(args.since);
+        if (seq === 2) throw Error('Connection lost');
+        return new Uint32Array([seq, 0, 1, 1, 0, 1]).buffer;
+      }
+      return invoke(cmd, args);
+    };
+  });
+  await select('More panels');
+  await page.getByRole('menuitem', { name: 'App', exact: true }).press('Enter');
+  const keys = panel.getByRole('button', { name: 'Send keys' });
+  await panel.locator('canvas:visible').waitFor();
+  assert.ok(await keys.isEnabled());
+  await page.evaluate(() => window.__preview.emit('app_runner', {
+    kind: 'frame', runId: 'demo', workspaceRoot: window.__preview.snap.workspace.root, seq: 2,
+  }));
+  await panel.getByRole('alert').filter({ hasText: 'Connection lost' }).waitFor();
+  assert.ok(await keys.isDisabled());
+  await select('Check again');
+  await panel.locator('canvas:visible').waitFor();
+  assert.ok(await keys.isEnabled());
+  assert.deepEqual(await page.evaluate(() => window.pulls), [null, 1, null]);
+});
+
+test(`${browserName}: an ambiguous board unplug keeps frozen output without switching ports`, async t => {
+  const { page, panel, select } = await inspector(t);
+  await page.evaluate(() => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    ipc.invoke = async (cmd, args) => {
+      const result = await invoke(cmd, args);
+      if (cmd !== 'board_ports') return result;
+      const other = { ...result[0], path: '/dev/twin' };
+      return window.unplugged ? [other] : [result[0], other];
+    };
+  });
+  await select('More panels');
+  await page.getByRole('menuitem', { name: 'Boards' }).press('Enter');
+  const port = panel.getByRole('option', { name: /usbmodem-demo/ });
+  await port.waitFor();
+  assert.ok(await port.locator('small').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await port.press('Enter');
+  await panel.getByRole('button', { name: /^Advanced/ }).press('Enter');
+  await select('Connect');
+  await panel.getByRole('button', { name: 'Disconnect' }).waitFor();
+  await page.evaluate(() => window.__preview.boardSay('first sample\r\n'));
+  await select('Freeze text');
+  const frozen = panel.getByLabel('Frozen console text');
+  const sample = await frozen.inputValue();
+  assert.match(sample, /first sample/);
+  await page.evaluate(() => {
+    const p = window.__preview;
+    p.boardSay('later sample\r\n');
+    window.unplugged = true;
+    clearInterval(p.board);
+    p.emit('board-serial', { kind: 'closed', id: p.boardId, reason: 'Device removed' });
+  });
+  await panel.getByText(/Unplugged ·/).waitFor();
+  await panel.getByRole('status').filter({ hasText: /connect manually/ }).waitFor();
+  assert.equal(await frozen.inputValue(), sample);
+  assert.equal(await panel.getByRole('button', { name: 'Connect', exact: true }).count(), 0);
+  await select('Resume live');
+  await select('Freeze text');
+  assert.match(await frozen.inputValue(), /later sample/);
+});
+
+test(`${browserName}: keyboard retry distinguishes a failed folder, empty tree and unreadable file`, async t => {
+  const { page, panel, select } = await inspector(t);
+  await page.evaluate(() => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    let listed = false, read = false;
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === 'list_dir') {
+        if (!listed) { listed = true; throw Error('Folder offline'); }
+        return args.showIgnored ? [{ path: 'notes.txt', name: 'notes.txt', dir: false }] : [];
+      }
+      if (cmd === 'read_file') {
+        if (!read) { read = true; throw Error('File offline'); }
+        return { path: args.path, text: 'Recovered', size: 9, truncated: false };
+      }
+      return invoke(cmd, args);
+    };
+  });
+  await select('Files');
+  const alert = panel.getByRole('alert');
+  assert.match(await alert.innerText(), /Folder offline/);
+  await select('Try again');
+  await panel.getByRole('status').filter({ hasText: 'No files to show' }).waitFor();
+  await select('Show ignored files');
+  await select('notes.txt');
+  assert.match(await alert.innerText(), /File offline/);
+  await select('Try again');
+  await panel.getByText('Recovered').waitFor();
+  assert.equal(await alert.count(), 0);
+});
+
+test(`${browserName}: keyboard VM retry discovers machines without starting one`, async t => {
+  const { page, panel, select } = await inspector(t);
+  await page.evaluate(async () => {
+    (await import('/src/panelPreferences.ts')).vmPrefs.showShortcut = true;
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    window.vmCalls = [];
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === 'app_runner_state') return { status: 'idle', guestTarget: args.guestTarget };
+      if (cmd.startsWith('app_runner_')) window.vmCalls.push(cmd);
+      if (cmd === 'app_runner_vms') {
+        if (window.vmCalls.filter(c => c === cmd).length === 1) throw Error('Discovery failed');
+        return { machines: [], notices: [] };
+      }
+      return invoke(cmd, args);
+    };
+  });
+  await select('More panels');
+  await page.getByRole('menuitem', { name: 'App', exact: true }).press('Enter');
+  await panel.getByRole('radio', { name: 'App' }).press('ArrowRight');
+  const picker = panel.getByRole('region', { name: 'Virtual machines' });
+  assert.match(await picker.getByRole('alert').innerText(), /Discovery failed/);
+  await picker.getByRole('button', { name: 'Try again' }).press('Enter');
+  await picker.getByText(/No VirtualBox or VMware machines/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.vmCalls.filter(c => /vms|start|grant/.test(c))), ['app_runner_vms', 'app_runner_vms']);
+});
+
 test(`${browserName}: minimum inspector fits long plan paths and all board tools`, async t => {
   const { page, panel, select } = await inspector(t);
   await select('Plan');
@@ -23,6 +182,7 @@ test(`${browserName}: minimum inspector fits long plan paths and all board tools
   await fits(panel.getByRole('listitem'));
   await select('More panels');
   await page.getByRole('menuitem', { name: 'Boards' }).press('Enter');
+  await panel.getByRole('button', { name: /^Advanced/ }).press('Enter');
   const tools = panel.getByRole('tablist', { name: 'Board tools' });
   await fits(tools);
   await tools.getByRole('tab', { name: 'Capture' }).press('Enter');
@@ -68,7 +228,9 @@ for (const dock of ['Files', 'Browser', 'Workers', 'Terminal']) {
       if (!overflow.includes(name)) return select(name);
       // Wait for the bar to settle after a resize before opening its popup.
       await button('More panels').click();
-      await page.getByRole('menuitem', { name, exact: true }).click();
+      const work = ['Activity', 'Workers'].includes(name);
+      await page.getByRole('menuitem', { name: work ? 'Work' : name, exact: true }).click();
+      if (work) await panel.getByRole('group', { name: 'Work views' }).getByRole('button', { name, exact: true }).click();
     };
     const button = name => panel.getByRole('button', { name, exact: true });
     const targets = {
@@ -79,7 +241,7 @@ for (const dock of ['Files', 'Browser', 'Workers', 'Terminal']) {
       Activity: panel.getByRole('button', { name: /Run cargo test/ }),
       Workers: button('Refresh workers'),
       Peers: button('Refresh peers'),
-      App: panel.getByLabel('Guest target'),
+      App: panel.getByLabel('System to run apps in'),
       Boards: button('Refresh serial devices'),
       Changes: button('Sync & stash'),
     };
@@ -88,8 +250,8 @@ for (const dock of ['Files', 'Browser', 'Workers', 'Terminal']) {
     await message.fill('Fix the limiter');
     await open(dock);
     await targets[dock].waitFor();
-    await button(dock === 'Terminal' ? 'Keep the terminal below the other panels' : `Dock ${dock}`).click();
-    const undock = button(dock === 'Terminal' ? 'Show the terminal as its own panel' : `Undock ${dock}`);
+    await button(`Dock ${dock}`).click();
+    const undock = button(`Undock ${dock}`);
     await undock.waitFor();
     let width = 800;
     for (const [name, target] of Object.entries(targets)) {
@@ -141,7 +303,7 @@ test(`${browserName}: Activity inspects output on demand and stops only the revi
     };
   });
   await select('More panels');
-  await page.getByRole('menuitem', { name: 'Activity', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Work', exact: true }).click();
   const jobs = panel.getByRole('region', { name: 'Background jobs' });
   await jobs.getByText('Compiling 12 of 24').waitFor();
   assert.match(await jobs.innerText(), /1m 8s elapsed · Typically 1m 40s/);
@@ -169,4 +331,36 @@ test(`${browserName}: Activity inspects output on demand and stops only the revi
   assert.deepEqual(calls.filter(call => call.method === 'stop_job'), [
     { ...calls[0], method: 'stop_job', params: { name: 'build', instance: '123' } },
   ]);
+});
+
+test(`${browserName}: an AI commit message replaces yours at once and Undo puts it back`, async t => {
+  const { page, panel, select } = await inspector(t);
+  await page.evaluate(() => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === 'file_commit_message') return { message: 'Limit requests per client' };
+      if (cmd === 'file_git_status') return { repo: true, branch: 'main', nestedRepos: [], files: [
+        { path: 'src/server/limiter.rs', status: 'M', added: 4, removed: 1, staged: true },
+      ] };
+      return invoke(cmd, args);
+    };
+  });
+  await select('Changes');
+  const message = panel.getByRole('textbox', { name: 'Commit message' });
+  const write = panel.getByRole('button', { name: 'Write with AI' });
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  const holds = value => page.waitForFunction(value => document.querySelector('.commit-message').value === value, value);
+  await message.fill('My own words');
+  await write.click();
+  await holds('Limit requests per client');
+  await undo.click();
+  await holds('My own words');
+
+  // An edit after the replacement is newer than what Undo remembers.
+  await write.click();
+  await holds('Limit requests per client');
+  await message.fill('Limit requests per client and route');
+  await undo.click();
+  await page.getByText('The message changed, so yours was not put back.').waitFor();
+  await holds('Limit requests per client and route');
 });

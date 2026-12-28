@@ -63,7 +63,7 @@
     "mdBullet": "violet",
     "diffAdded": "jade",
     "diffRemoved": "crimson",
-    "diffContext": "#6e6960",
+    "diffContext": "#78746b",
     "syntax.comment": "#6e6960",
     "syntax.keyword": "violet",
     "syntax.function": "cyan",
@@ -93,6 +93,6 @@
     "statusApproval": "gold",
     "statusSandbox": "jade",
     "statusLearning": "#b8b4af",
-    "statusTime": "#4a4642"
+    "statusTime": "#777471"
   }
 }

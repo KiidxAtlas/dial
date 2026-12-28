@@ -16,12 +16,14 @@ defineProps<{
   /** Hover text for the label (the config key, the default). */
   hint?: string;
   resetTitle?: string;
+  /** In search results: the page this row lives on, offered as a link to the row there. */
+  foundOn?: string;
   /** The saved layer that sets the value ("This project", "Everywhere"). */
   badge?: { label: string; title?: string } | null;
   /** A short state after saving ("Saved", "Restart needed"); `kind` colours it. */
   status?: { text: string; kind?: "ok" | "warn" | "bad" } | null;
 }>();
-const emit = defineEmits<{ reset: [] }>();
+const emit = defineEmits<{ reset: []; locate: [] }>();
 const expanded = ref(false);
 const LONG = 150;
 </script>
@@ -45,6 +47,7 @@ const LONG = 150;
         >
           <Icon name="undo" :size="12" />
         </button>
+        <button v-if="foundOn" type="button" class="s-link found-on" :aria-label="`Show ${label} in ${foundOn}`" @click="emit('locate')">Show in {{ foundOn }}</button>
       </div>
       <p
         v-if="description"
@@ -93,7 +96,7 @@ const LONG = 150;
   place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   color: var(--text-faint);
   flex: none;
   opacity: 0.45;
@@ -108,6 +111,7 @@ const LONG = 150;
   background: var(--hover);
   color: var(--text);
 }
+.found-on { font-size: var(--text-xs); }
 .s-tag.scope {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 35%, transparent);

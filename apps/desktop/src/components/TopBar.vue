@@ -9,11 +9,14 @@ import { closeType, types } from "../savedTypes";
 import { activeIdentitySummary, openIdentityEditor } from "../identities";
 import { showPanel, showSidebar, sidebarShown, workspace } from "../workspace";
 import Icon from "./Icon.vue";
+import { chatName } from "../sidebarView";
+import { shortcutLabel } from '../keysGuard';
 import GoalPill from "./GoalPill.vue";
 import { CompanionSwitch } from "../features/companion";
 import CompanionChatControls from '../features/companion/CompanionChatControls.vue';
 
 const props = defineProps<{ snap: OpenSnapshot; reading?: boolean }>();
+const shortcut = (keys: string) => shortcutLabel(keys, props.snap.platform === 'macos');
 
 /** The session on screen, once it has a row in the list (a fresh one gets it with its first prompt). */
 const session = computed(() => openSession(props.snap));
@@ -82,7 +85,7 @@ function layoutItems() {
 function viewMenu(event: MouseEvent) {
   const items: MenuItem[] = [];
   if (props.snap.entries.length && (!type.value || ui.typeMode === 'chat')) {
-    items.push({ label: 'Find in conversation', icon: 'search', hint: props.snap.platform === 'macos' ? '⌘F' : 'Ctrl+F',
+    items.push({ label: 'Find in chat', icon: 'search', hint: props.snap.platform === 'macos' ? '⌘F' : 'Ctrl+F',
       run: () => { conversationFindOpen.value = true; } });
   }
   if (companionSwitch.value?.enabled === false) {
@@ -102,7 +105,7 @@ function more(event: MouseEvent) {
     <button
       v-if="!sidebarShown()"
       class="icon-btn show-sidebar"
-      title="Show sidebar (⌘B)"
+      :title="`Show sidebar (${shortcut('⌘B')})`"
       aria-label="Show sidebar"
       @click="showSidebar()"
     >
@@ -122,16 +125,16 @@ function more(event: MouseEvent) {
       class="rename"
       v-model="renameDraft"
       spellcheck="false"
-      aria-label="Session name"
+      aria-label="Chat name"
       @keydown="onKey"
       @blur="finishRename(session.id)"
     />
     <button v-else-if="session" class="title" title="Rename, pin, export and more" @click="more">
       <Icon class="title-icon" name="chat" :size="15" />
-      <span :key="session.id" class="truncate session-name" :title="snap.title">{{ snap.title }}</span>
+      <span :key="session.id" class="truncate session-name" :title="snap.title">{{ chatName(snap.title, session.empty) }}</span>
       <Icon name="chevronDown" :size="13" />
     </button>
-    <h1 v-else class="truncate" data-tauri-drag-region :title="snap.title">{{ snap.title }}</h1>
+    <h1 v-else class="truncate" data-tauri-drag-region :title="snap.title">{{ chatName(snap.title, true) }}</h1>
     <span v-if="snap.connection.state === 'preview'" class="pill preview" data-tauri-drag-region>Preview</span>
     <span
       v-if="snap.turnRunning && (needsYou || reading || (type && ui.typeMode !== 'chat'))"
@@ -140,7 +143,7 @@ function more(event: MouseEvent) {
       role="status"
       :title="needsYou ? 'Dial is waiting for your answer' : 'Dial is working'"
       data-tauri-drag-region
-    ><span class="live-dot" /><span class="pill-label">{{ needsYou ? "Needs you" : "Working" }}</span></span>
+    ><span class="live-dot" /><span class="pill-label">{{ needsYou ? "Needs you" : "Running" }}</span></span>
     <!-- Plan progress stays in sight with the side panel closed; a click opens the plan. -->
     <button
       v-if="snap.turnRunning && snap.plan.some(t => !['completed', 'cancelled', 'abandoned'].includes(t.status)) && !(ui.inspectorOpen && ui.inspectorTab === 'plan')"
@@ -151,7 +154,7 @@ function more(event: MouseEvent) {
       <Icon name="list" :size="12" /> {{ planDone }}/{{ snap.plan.length }}
     </button>
     <GoalPill v-if="!type || ui.typeMode === 'chat'" :snap="snap" />
-    <div v-if="type" class="switch" role="tablist" aria-label="Type or its conversation">
+    <div v-if="type" class="switch" role="tablist" aria-label="Type or its chat">
       <button role="tab" :aria-selected="ui.typeMode === 'type'" :class="{ on: ui.typeMode === 'type' }" @click="ui.typeMode = 'type'">
         <span class="switch-icon">{{ type.icon }}</span><span class="truncate">{{ type.name }}</span>
       </button>
@@ -165,8 +168,8 @@ function more(event: MouseEvent) {
       v-if="identity && (!type || ui.typeMode === 'chat')"
       class="identity-chip"
       :style="{ '--id-accent': identity.accent || 'var(--accent)' }"
-      :title="`${identity.name} is on for this session. Edit it`"
-      :aria-label="companion ? `Customize Companion Identity: ${identity.name}` : undefined"
+      :title="`${identity.name} is on for this chat. Edit it`"
+      :aria-label="companion ? `Customize Companion Identity: ${identity.name}` : `Edit Identity: ${identity.name}`"
       @click="openIdentityEditor(identity.id)"
     >
       <span class="glyph">{{ identity.icon || "✦" }}</span><span class="truncate">{{ identity.name }}</span>
@@ -188,7 +191,7 @@ function more(event: MouseEvent) {
     <button
       class="icon-btn"
       :class="{ on: ui.inspectorOpen, 'agent-used': workspace.agentBrowserUnseen }"
-      :title="workspace.agentBrowserUnseen ? 'Dial used the browser: open it in the panel' : ui.inspectorOpen ? 'Hide plan and changes (⌥⌘I)' : 'Show plan and changes (⌥⌘I)'"
+      :title="workspace.agentBrowserUnseen ? 'Dial used the browser: open it in the panel' : `${ui.inspectorOpen ? 'Hide' : 'Show'} plan and changes (${shortcut('⌥⌘I')})`"
       :aria-label="workspace.agentBrowserUnseen ? 'Plan and changes, Dial used the browser' : 'Plan and changes'"
       :aria-pressed="ui.inspectorOpen"
       @click="ui.inspectorOpen = !ui.inspectorOpen"
@@ -270,12 +273,6 @@ h1 {
 }
 .title:hover svg {
   opacity: 1;
-}
-.session-name, .working, .plan-chip {
-  animation: bar-in var(--dur-base) var(--ease);
-}
-@keyframes bar-in {
-  from { opacity: 0; transform: translateY(3px); }
 }
 .plan-chip, .identity-chip, .working {
   transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
@@ -434,6 +431,13 @@ h1 {
 }
 @container topbar (max-width: 560px) {
   .plan-chip { display: none; }
+  .identity-chip { flex: none; padding-inline: var(--space-xs); }
+  .identity-chip .truncate { display: none; }
+}
+@container topbar (max-width: 300px) {
+  .title > svg { display: none; }
+  .working.waiting { height: auto; }
+  .working.waiting .pill-label { width: min-content; white-space: normal; line-height: 1.1; }
 }
 @media (max-width: 480px) {
   .topbar { gap: var(--space-xxs); padding-right: var(--space-xs); }

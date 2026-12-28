@@ -240,8 +240,8 @@ fn onboarding_destination(choice: Option<usize>) -> Option<Which> {
     }
 }
 
-/// Shown when setup is skipped: dial opens, and the first prompt explains how to pick a model.
-pub(in crate::app) const SKIPPED_SETUP_NOTICE: &str = "No model selected. Dial is open; pick a model with /model or set up a provider with /providers before sending a prompt.";
+/// Shown when setup is skipped: dial opens, and the first prompt explains how to choose a model.
+pub(in crate::app) const SKIPPED_SETUP_NOTICE: &str = "No model selected. Dial is open; choose a model with /model or connect a provider with /providers before sending a prompt.";
 
 /// What first launch can say about local models before the user picks a path.
 #[derive(Debug, Default)]
@@ -408,14 +408,14 @@ fn onboard(app: &mut App, shell: &mut Shell, session: Option<&Session>) -> Resul
                 destination = Some(Which::Providers);
             }
             OnboardingFlow::Unsupported(action) => {
-                shell.note("Setup", format!("Select a model before using {action}."));
+                shell.note("Setup", format!("Choose a model before using {action}."));
             }
             OnboardingFlow::Saved => {}
             OnboardingFlow::Cancel => {
                 if shell.auth_job.is_some() {
                     if sign_in_still_pending(&mut auth_warned) {
                         let label = shell.auth_job.as_ref().map_or("Sign-in", |job| job.label);
-                        shell.note(label, format!("{label} is still waiting for your browser. Esc backs out to model-path choice; Skip there opens dial without a model and cancels sign-in. Select a model after sign-in completes."));
+                        shell.note(label, format!("{label} is still waiting for your browser. Esc backs out to model-path choice; Skip there opens dial without a model and cancels sign-in. Choose a model after sign-in completes."));
                         continue;
                     }
                     if let Some(job) = shell.auth_job.take() {

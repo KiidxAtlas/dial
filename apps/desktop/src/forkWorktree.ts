@@ -21,9 +21,9 @@ export async function forkWorktree(snap: OpenSnapshot) {
   if (creating || !sessionId || !ready()) return;
   creating = true;
   try {
-    if (!await ask(`Copy this conversation into a new Git branch and folder next to ${root}? Files start at the latest commit (HEAD), not a conversation checkpoint. Uncommitted changes and untracked files stay here. The two folders share Git history.`,
+    if (!await ask(`Copy this chat into a new Git branch and folder next to ${root}? Files start at the latest commit (HEAD), not a chat checkpoint. Uncommitted changes and untracked files stay here. The two folders share Git history.`,
       { title: 'Explore in a new worktree?', okLabel: 'Create worktree' })) return;
-    if (!ready()) return showToast('The conversation changed. No worktree created.');
+    if (!ready()) return showToast('The chat changed. No worktree created.');
     const copy = await engineCall<WorktreeFork>('fork_worktree', {
       workspace_root: root, session_id: sessionId, confirm: true,
     }, root, { sessionId, engineId });
@@ -33,7 +33,7 @@ export async function forkWorktree(snap: OpenSnapshot) {
     const receipt = `Created ${copy.branch} at ${copy.workspace_root}.`;
     if (!ready()) return showToast(receipt);
     if (await ask(`${receipt} Open the project in a new window?`,
-      { title: 'Conversation copied', okLabel: 'Open project', cancelLabel: 'Stay here' })) {
+      { title: 'Chat copied', okLabel: 'Open project', cancelLabel: 'Stay here' })) {
       if (!ready()) return showToast(receipt);
       await folders.openInWindow(copy.workspace_root);
     }

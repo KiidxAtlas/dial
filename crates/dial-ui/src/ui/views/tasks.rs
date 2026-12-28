@@ -45,8 +45,8 @@ pub fn rows(
 
 fn status_label(status: Status) -> &'static str {
     match status {
-        Status::Pending => "Next",
-        Status::InProgress => "Working",
+        Status::Pending => "Waiting",
+        Status::InProgress => "Running",
         Status::Completed => "Done",
         Status::Abandoned => "Dropped",
         Status::Blocked => "Blocked",

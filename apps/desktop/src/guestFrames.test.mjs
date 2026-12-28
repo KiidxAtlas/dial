@@ -19,7 +19,7 @@ test('inactive and hidden guests defer pulls and drawing, resuming from the last
   }));
   const { want } = scope.run(() => useGuestFrames({
     active: () => active.value, root: () => '/', scope: () => 1, frame,
-    run: shallowRef({ runId: 'guest' }), live: ref(true), error: ref(null),
+    run: shallowRef({ runId: 'guest' }), live: ref(true), onFailure: assert.fail,
     canvas: shallowRef({ getContext: () => ({ putImageData: paint }) }),
   }));
   want(1);

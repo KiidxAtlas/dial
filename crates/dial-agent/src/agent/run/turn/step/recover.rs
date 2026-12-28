@@ -55,6 +55,8 @@ impl Agent<'_> {
                         ),
                     ));
                     let history_len = self.session.message_count();
+                    let hints = turn.enrichment.settle_offered(&sent.context_before);
+                    self.record_edit_hints(hints, ui);
                     self.push(json!({"role":"assistant","content":partial}))?;
                     // The partial answer kept in history responded to this request's notes.
                     turn.reply_received(history_len);
@@ -87,6 +89,8 @@ impl Agent<'_> {
             }
             Ok(reply) => {
                 turn.reply_received(self.session.message_count());
+                let hints = turn.enrichment.settle_offered(&sent.context_before);
+                self.record_edit_hints(hints, ui);
                 self.admit_rule_triggers(turn, &reply, rule_deferred, ui)?;
                 reply
             }
@@ -245,7 +249,8 @@ impl Agent<'_> {
                 }
                 // Out of memory below the served window: plan against what this machine could
                 // actually prefill, so later turns compact before failing the same way.
-                if crate::llm::errors::is_memory_overflow(&error)
+                let out_of_memory = crate::llm::errors::is_memory_overflow(&error);
+                if out_of_memory
                     && let Some(window) = self.learn_memory_ceiling(sent.request_context)
                 {
                     ui.event(&crate::agent::ui::ui_event::UiEvent::new(
@@ -256,14 +261,40 @@ impl Agent<'_> {
                 if crate::agent::compact::compaction::cut(&sent.context_before, 0).is_some() {
                     ui.event(&crate::agent::ui::ui_event::UiEvent::new(
                         crate::agent::ui::ui_event::EventKind::Recovery,
-                        "context window exceeded; compacting and retrying",
+                        if out_of_memory {
+                            "model server ran out of memory; compacting and retrying"
+                        } else {
+                            "context window exceeded; compacting and retrying"
+                        },
                     ));
                 }
+                // If the previous request's output ceiling (e.g. 32k sized for a 128k window)
+                // exceeds or crowds the current window after a memory-ceiling shrink, cap it to
+                // the policy's response reserve before compacting so prompt_budget does not
+                // collapse to 0. Truncation recovery can still raise max_tokens later if needed.
+                let reserve = self.config.compaction.reserve(self.budget_window());
+                let overflow_max_tokens = if reserve > 0
+                    && backend.output_budget(sent.requested_tokens) > reserve
+                    && crate::agent::compact::compaction::prompt_budget(
+                        &self.config.compaction,
+                        self.context_window(),
+                        backend.output_budget(sent.requested_tokens),
+                    ) < crate::agent::compact::compaction::prompt_budget(
+                        &self.config.compaction,
+                        self.context_window(),
+                        reserve,
+                    ) / 2
+                {
+                    turn.max_tokens = reserve;
+                    reserve
+                } else {
+                    sent.requested_tokens
+                };
                 let overflow_request = Chat {
                     messages: sent.context_before.clone(),
                     tools: sent.offer.clone(),
                     temperature: turn.harness.temperature,
-                    max_tokens: sent.requested_tokens,
+                    max_tokens: overflow_max_tokens,
                     seed: None,
                 };
                 let options = crate::config::compaction::CompactionOptions {
@@ -349,7 +380,7 @@ impl Agent<'_> {
                                 );
                                 ui.event(&crate::agent::ui::ui_event::UiEvent::new(
                                     crate::agent::ui::ui_event::EventKind::Recovery,
-                                    format!("context window exceeded and compaction could not make room ({compaction_error:#}); retrying with lean instructions and tools (others load on demand)"),
+                                    format!("{} and compaction could not make room ({compaction_error:#}); retrying with lean instructions and tools (others load on demand)", if out_of_memory { "model server ran out of memory" } else { "context window exceeded" }),
                                 ));
                                 turn.budget.give_back();
                                 return Ok(ControlFlow::Break(
@@ -357,9 +388,16 @@ impl Agent<'_> {
                                 ));
                             }
                         }
-                        let message = if compaction_error
-                            .is::<crate::agent::compact::compaction::NothingToCompact>(
-                        ) {
+                        let message = if out_of_memory {
+                            // The token window is not the limit here, so advice about larger
+                            // windows would send the user the wrong way.
+                            let detail: String = format!("{error:#}").chars().take(400).collect();
+                            format!(
+                                "Stopped: the model server ran out of memory for this request ({detail}). Dial could not make the request small enough to fit ({compaction_error:#}). The session and completed work are kept. Free memory by closing other apps or unloading other models, load this model with a smaller context, or use a smaller model, then say \"continue\"."
+                            )
+                        } else if compaction_error
+                            .is::<crate::agent::compact::compaction::NothingToCompact>()
+                        {
                             // Only the newest message group is left, so neither compacting nor
                             // "continue" can shrink the request; say what the provider refused.
                             let detail: String = format!("{error:#}").chars().take(400).collect();
@@ -439,6 +477,13 @@ impl Agent<'_> {
                     sent.started.elapsed(),
                     &error,
                 );
+                // Every retry went in circles too. Ask again as a new step, which checks the turn's
+                // limits and waiting messages first. Training still needs the error itself.
+                if !self.hermetic && error.is::<llm::errors::ThinkingLoop>() {
+                    self.request_phase
+                        .recover("the model kept repeating itself; asking again");
+                    return Ok(ControlFlow::Break(crate::agent::run::engine::Tick::Again));
+                }
                 // Transport retries and fallback are exhausted. Pause at the settled tool
                 // boundary instead of losing the step count and marking every effect unknown.
                 // Only an explicit continuation can start a fresh request; never persist the

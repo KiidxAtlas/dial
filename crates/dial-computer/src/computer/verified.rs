@@ -15,6 +15,13 @@ use serde_json::{Value, json};
 use crate::computer::desktop::{
     AxNode, AxQuery, DesktopSession, DesktopWindow, MenuSelectOptions, PointerOptions,
 };
+use crate::computer::system1::{
+    AxHeuristicWorldModel, DesktopOverlayState, OverlayMode, emit_global_overlay,
+};
+use crate::computer::trajectory::{
+    AxDelta, CompactAxNode, RecordedAction, Rect, TRAJECTORY_SCHEMA_VERSION, TrajectoryRecord,
+    TrajectoryRecorder, UiStateSnapshot,
+};
 
 const DEFAULT_BOUNDS_TOLERANCE_PX: u32 = 2;
 const DEFAULT_TIMEOUT_MS: u64 = 3_000;
@@ -873,6 +880,114 @@ pub(super) fn verified_activation_click(
     dispatch_press(session, req, true)
 }
 
+fn ax_node_bounds(node: &AxNode) -> Option<Rect> {
+    match (node.x, node.y, node.width, node.height) {
+        (Some(x), Some(y), Some(width), Some(height)) => Some(Rect {
+            x: x.round() as i32,
+            y: y.round() as i32,
+            width: width.max(0.0).round() as u32,
+            height: height.max(0.0).round() as u32,
+        }),
+        _ => None,
+    }
+}
+
+fn emit_verified_overlay(action: &str, label: &str, bounds: Option<Rect>, clicking: bool) {
+    let cursor = bounds.map(|b| (b.x + (b.width as i32) / 2, b.y + (b.height as i32) / 2));
+    emit_global_overlay(DesktopOverlayState {
+        mode: OverlayMode::Acting,
+        status_text: Some(format!("Dial · {action} {label}")),
+        target_bounds: bounds,
+        target_label: Some(label.to_owned()),
+        cursor,
+        clicking,
+        can_interrupt: true,
+        pending_risk_step_id: None,
+    });
+}
+
+fn finish_verified_overlay(cancelled: bool) {
+    if cancelled {
+        emit_global_overlay(DesktopOverlayState {
+            mode: OverlayMode::YieldedToUser,
+            status_text: Some("Yielded to user".into()),
+            can_interrupt: false,
+            ..DesktopOverlayState::default()
+        });
+    } else {
+        emit_global_overlay(DesktopOverlayState::default());
+    }
+}
+
+/// The dispatched action a trajectory record describes.
+struct DispatchedStep<'a> {
+    window: &'a DesktopWindow,
+    node: Option<&'a AxNode>,
+    action_kind: &'a str,
+    /// Length of typed text; the text itself is never recorded.
+    text_len: Option<usize>,
+    key_chord: Option<&'a [String]>,
+    started_at_ms: u64,
+}
+
+fn record_verified_trajectory(
+    session: &DesktopSession,
+    step: &DispatchedStep<'_>,
+    outcome: ActionOutcome,
+    user_interrupted: bool,
+) {
+    let Some(recorder) = TrajectoryRecorder::global_from_env() else {
+        return;
+    };
+    let &DispatchedStep {
+        window,
+        node,
+        action_kind,
+        text_len,
+        key_chord,
+        started_at_ms,
+    } = step;
+    let mut before = UiStateSnapshot::from_live(Some(window), None);
+    if let Some(n) = node {
+        before.ax_nodes.push(CompactAxNode::from(n));
+    }
+    let after_win = session.window(&window.id).ok();
+    let mut after = UiStateSnapshot::from_live(after_win.as_ref().or(Some(window)), None);
+    if let Some(n) = node
+        && let Ok(fresh) = session.ax_node(n.ref_.clone())
+    {
+        after.ax_nodes.push(CompactAxNode::from(&fresh));
+    }
+    let label = node.and_then(|n| n.title.as_deref()).unwrap_or(action_kind);
+    let role = node.map_or("button", |n| n.role.as_str());
+    let risk = AxHeuristicWorldModel::classify_risk(label, role);
+    let bounds = node.and_then(ax_node_bounds);
+    let record = TrajectoryRecord {
+        schema_version: TRAJECTORY_SCHEMA_VERSION,
+        session_id: format!("desktop-{}", window.id),
+        step_index: 0,
+        recorded_at_ms: 0,
+        latency_ms: now_epoch_ms().saturating_sub(started_at_ms),
+        goal: None,
+        delta: AxDelta::compute(&before, &after),
+        before,
+        action: RecordedAction {
+            kind: action_kind.to_owned(),
+            target: Some(window.id.clone()),
+            element_ref: node.map(|n| n.ref_.clone()),
+            point: bounds.map(|b| (b.x + (b.width as i32) / 2, b.y + (b.height as i32) / 2)),
+            text_len,
+            key_chord: key_chord.map(<[String]>::to_vec),
+            risk,
+        },
+        after,
+        outcome,
+        user_interrupted,
+        steered: false,
+    };
+    let _ = recorder.record_step(record, None, None);
+}
+
 fn dispatch_press(
     session: &DesktopSession,
     req: &VerifiedPressRequest,
@@ -909,6 +1024,7 @@ fn dispatch_press(
     let started_at_ms = now_epoch_ms();
 
     // Dispatch one grounded route.
+    let mut resolved_node: Option<AxNode> = None;
     let (pre_ev, dispatch_result) = if let Some(menu_path) = &req.menu_path {
         if menu_path.is_empty() {
             return VerifiedActionResult::not_applied(
@@ -919,6 +1035,7 @@ fn dispatch_press(
                 "Pass a non-empty menu path such as [\"File\", \"Export as PDF…\"].",
             );
         }
+        emit_verified_overlay("Menu", &menu_path.join(" > "), None, true);
         let opts = req.takeover.map(|takeover| MenuSelectOptions {
             takeover: Some(takeover),
         });
@@ -936,6 +1053,7 @@ fn dispatch_press(
                 "Pass a non-empty key chord such as [\"cmd\", \"s\"].",
             );
         }
+        emit_verified_overlay("Key", &keys.join("+"), None, false);
         let opts = req.takeover.map(|takeover| PointerOptions {
             takeover: Some(takeover),
             ..Default::default()
@@ -957,17 +1075,32 @@ fn dispatch_press(
             Ok(node) => node,
             Err(rejected) => return *rejected,
         };
+        let label = node.title.as_deref().unwrap_or(node.role.as_str());
+        emit_verified_overlay("Press", label, ax_node_bounds(&node), true);
+        let ref_id = node.ref_.clone();
+        let ev = json!({ "window": window_ev, "element": element_evidence(&node) });
+        resolved_node = Some(node);
         (
-            json!({ "window": window_ev, "element": element_evidence(&node) }),
+            ev,
             if activation_click {
-                session.ax_activation_click(node.ref_, window.id.clone())
+                session.ax_activation_click(ref_id, window.id.clone())
             } else {
-                session.ax_perform(node.ref_, "press".to_owned())
+                session.ax_perform(ref_id, "press".to_owned())
             },
         )
     };
 
+    let step = DispatchedStep {
+        window: &window,
+        node: resolved_node.as_ref(),
+        action_kind: action,
+        text_len: None,
+        key_chord: req.key_chord.as_deref(),
+        started_at_ms,
+    };
     if let Err(err) = dispatch_result {
+        let cancelled = err.code == crate::computer::desktop::error::ErrorCode::Cancelled;
+        finish_verified_overlay(cancelled);
         if activation_click && err.code == crate::computer::desktop::error::ErrorCode::StaleRef {
             return VerifiedActionResult::not_applied(
                 action,
@@ -977,6 +1110,7 @@ fn dispatch_press(
                 "Re-inspect the element and its window.",
             );
         }
+        record_verified_trajectory(session, &step, ActionOutcome::Unknown, cancelled);
         return VerifiedActionResult::unknown(
             action,
             format!("{action} dispatch returned an error: {err}"),
@@ -986,7 +1120,8 @@ fn dispatch_press(
         );
     }
 
-    match poll_expectation(session, &window.id, &req.expect, exact_ref, started_at_ms) {
+    let result = match poll_expectation(session, &window.id, &req.expect, exact_ref, started_at_ms)
+    {
         Ok(post_ev) => VerifiedActionResult::verified(
             action,
             format!("{action} action applied and postcondition verified"),
@@ -1001,7 +1136,10 @@ fn dispatch_press(
             None,
             "Re-observe the target window and any new dialogs before retrying.",
         ),
-    }
+    };
+    finish_verified_overlay(false);
+    record_verified_trajectory(session, &step, result.outcome, false);
+    result
 }
 
 /// Executes a verified `fill` action: validates target, sets value, and reads back
@@ -1030,6 +1168,8 @@ pub fn verified_fill(session: &DesktopSession, req: &VerifiedFillRequest) -> Ver
 
     let pre_ev = json!({ "window": window_ev, "element": element_evidence(&node) });
     let started_at_ms = now_epoch_ms();
+    let label = node.title.as_deref().unwrap_or(node.role.as_str());
+    emit_verified_overlay("Fill", label, ax_node_bounds(&node), false);
 
     let dispatch_result = if req.use_keyboard == Some(true) {
         let opts = req.takeover.map(|takeover| PointerOptions {
@@ -1043,7 +1183,18 @@ pub fn verified_fill(session: &DesktopSession, req: &VerifiedFillRequest) -> Ver
         session.ax_set_value(node.ref_.clone(), req.value.clone())
     };
 
+    let step = DispatchedStep {
+        window: &window,
+        node: Some(&node),
+        action_kind: action,
+        text_len: Some(req.value.len()),
+        key_chord: None,
+        started_at_ms,
+    };
     if let Err(err) = dispatch_result {
+        let cancelled = err.code == crate::computer::desktop::error::ErrorCode::Cancelled;
+        finish_verified_overlay(cancelled);
+        record_verified_trajectory(session, &step, ActionOutcome::Unknown, cancelled);
         return VerifiedActionResult::unknown(
             action,
             format!("Fill dispatch returned an error: {err}"),
@@ -1053,10 +1204,10 @@ pub fn verified_fill(session: &DesktopSession, req: &VerifiedFillRequest) -> Ver
         );
     }
 
-    if let Some(expect) = &req.expect
+    let result = if let Some(expect) = &req.expect
         && expect.has_any_assertion()
     {
-        return match poll_expectation(session, &window.id, expect, None, started_at_ms) {
+        match poll_expectation(session, &window.id, expect, None, started_at_ms) {
             Ok(post_ev) => VerifiedActionResult::verified(
                 action,
                 "Fill action applied and custom postcondition verified",
@@ -1071,44 +1222,50 @@ pub fn verified_fill(session: &DesktopSession, req: &VerifiedFillRequest) -> Ver
                 None,
                 "Read the control value before retrying.",
             ),
-        };
-    }
-
-    // Default postcondition: read back live element value until it matches `req.value`.
-    let timeout = req.expect.as_ref().map_or(
-        Duration::from_millis(DEFAULT_TIMEOUT_MS),
-        ExpectedResult::timeout,
-    );
-    let mut wait = VerificationWait::new(
-        timeout,
-        req.expect.as_ref().and_then(|e| e.poll_interval_ms),
-    );
-    loop {
-        let observed = session.ax_node(node.ref_.clone()).ok();
-        if let Some(fresh) = &observed
-            && fresh.value.as_deref() == Some(req.value.as_str())
-        {
-            return VerifiedActionResult::verified(
-                action,
-                "Fill action applied and live element value matched expected text",
-                true,
-                Some(pre_ev),
-                Some(json!({ "element": element_evidence(fresh) })),
-            );
         }
-        if let Err(reason) = wait.retry(session, || format!(
-            "Fill input was sent, but element '{}' value did not match expected text within {}ms",
-            node.ref_, timeout.as_millis()
-        )) {
-            return VerifiedActionResult::unknown(
-                action,
-                reason,
-                Some(pre_ev),
-                observed.map(|n| json!({ "element": element_evidence(&n) })),
-                "Inspect the field's current value before retrying.",
-            );
+    } else {
+        // Default postcondition: read back live element value until it matches `req.value`.
+        let timeout = req.expect.as_ref().map_or(
+            Duration::from_millis(DEFAULT_TIMEOUT_MS),
+            ExpectedResult::timeout,
+        );
+        let mut wait = VerificationWait::new(
+            timeout,
+            req.expect.as_ref().and_then(|e| e.poll_interval_ms),
+        );
+        loop {
+            let observed = session.ax_node(node.ref_.clone()).ok();
+            if let Some(fresh) = &observed
+                && fresh.value.as_deref() == Some(req.value.as_str())
+            {
+                break VerifiedActionResult::verified(
+                    action,
+                    "Fill action applied and live element value matched expected text",
+                    true,
+                    Some(pre_ev),
+                    Some(json!({ "element": element_evidence(fresh) })),
+                );
+            }
+            if let Err(reason) = wait.retry(session, || {
+                format!(
+                    "Fill input was sent, but element '{}' value did not match expected text within {}ms",
+                    node.ref_,
+                    timeout.as_millis()
+                )
+            }) {
+                break VerifiedActionResult::unknown(
+                    action,
+                    reason,
+                    Some(pre_ev),
+                    observed.map(|n| json!({ "element": element_evidence(&n) })),
+                    "Inspect the field's current value before retrying.",
+                );
+            }
         }
-    }
+    };
+    finish_verified_overlay(false);
+    record_verified_trajectory(session, &step, result.outcome, false);
+    result
 }
 
 /// Executes a verified `save`/`export` workflow step:

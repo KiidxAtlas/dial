@@ -29,7 +29,7 @@ void typeApi.get(props.request.id).then((data) => {
   position: fixed;
   inset: 0;
   margin: auto;
-  z-index: 1000;
+  z-index: var(--z-fullscreen);
   display: flex;
   flex-direction: column;
   width: min(1080px, 100vw);

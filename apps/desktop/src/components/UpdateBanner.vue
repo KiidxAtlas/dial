@@ -75,7 +75,7 @@ function openUpdates() {
   text-decoration: underline;
 }
 .link:disabled {
-  opacity: 0.5;
+  opacity: var(--disabled);
 }
 .muted {
   color: var(--text-muted);

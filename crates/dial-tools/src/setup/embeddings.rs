@@ -512,15 +512,14 @@ fn ensure_ollama(
         "Ollama is not reachable at {}; start it there and run the setup again",
         server.base_url
     );
-    let program = match Env::for_layout(layout).find("ollama") {
+    let program = match installed_ollama(&Env::for_layout(layout)) {
         Some(program) => program,
         None => {
             ensure!(deps::recipe("ollama").is_some(), "{INSTALL_HINT}");
             progress("installing Ollama");
             deps::run::install_and_save(layout, "ollama", cancel, progress)?;
-            Env::for_layout(layout)
-                .find("ollama")
-                .context("Ollama was installed but is not on PATH")?
+            installed_ollama(&Env::for_layout(layout))
+                .context("Ollama was installed but its program was not found")?
         }
     };
     progress("starting ollama serve");
@@ -648,7 +647,13 @@ pub fn preview_text(model: &str, user_dir: &Path) -> String {
     preview_with(model, &Env::current(user_dir))
 }
 
-fn preview_with(model: &str, env: &Env) -> String {
+/// Ollama on `PATH`, or the copy setup downloaded.
+fn installed_ollama(env: &Env) -> Option<std::path::PathBuf> {
+    deps::locate(deps::recipe("ollama")?, env)
+}
+
+/// [`preview_text`] for the programs and Dial folder in `env`.
+pub fn preview_with(model: &str, env: &Env) -> String {
     let mut lines = vec![match find(model) {
         Some(info) => format!(
             "Local embeddings with {model} ({} dims, about {} MB):",
@@ -656,7 +661,7 @@ fn preview_with(model: &str, env: &Env) -> String {
         ),
         None => format!("Local embeddings with {model}:"),
     }];
-    if env.find("ollama").is_some() {
+    if installed_ollama(env).is_some() {
         lines.push("Ollama is installed. Dial starts the local server if needed; a remote endpoint or proxy must already be running.".to_owned());
     } else if deps::recipe("ollama").is_some() {
         lines.push(

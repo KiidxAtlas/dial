@@ -288,10 +288,16 @@ the copy, in which case `/undo` leaves files that `bash` changed as they are:
 - Before a turn's first `bash` command that may change files, Dial copies the project's source
   files into the session's private checkpoint storage. Read-only commands (`ls`, `git status`,
   `git diff` and similar) never trigger a copy.
-- After each such command, and once more when the turn ends, files that differ from the copy are
-  added to the turn's checkpoint with their earlier content: changed and deleted files are restored
-  by `/undo`, created files are removed. They appear in the turn's changed files and in
-  `/review files`, attributed to `shell`.
+- After each such command, files that changed while it ran are added to the turn's checkpoint with
+  their earlier content: changed and deleted files are restored by `/undo`, created files are
+  removed. They appear in the turn's changed files and in `/review files`, attributed to `shell`.
+  Other tools that can write files, such as Eval, are compared the same way once the copy exists,
+  and so are background jobs and workers until the turn ends.
+- Changes made beside the session are not listed as its own, and `/undo` leaves them alone. That
+  covers anything changed between its commands, and files another Dial session of the project wrote
+  while a command ran. When commands of two sessions overlap, a change belongs to the one that ended
+  first. An edit from another program that lands while a command or background job runs cannot be told
+  apart and is still listed.
 - The command's own step shows what changed while it ran: the terminal names a single file or
   counts several, and Dial Desktop lists each one. Desktop's Changes panel is updated right away
   instead of when the turn ends.
@@ -304,9 +310,9 @@ A file over 8 MiB is tracked by metadata, not copied. If Dial detects a change t
 report names it as keeping the turn's content, and the rest of the undo goes on.
 The copy is taken only before the main agent's own `bash` commands. Changes that `eval`, extension
 tools or delegated workers make outside checkpoints are captured only when they follow such a
-command in the same turn. Because the comparison is against the whole project, a file you edit in
-your own editor while the turn runs is recorded as changed too, and `/undo` would put back its
-earlier content; `/review files` shows the difference first.
+command in the same turn. A file you save in your own editor while a command or background job runs
+is recorded as changed too, and `/undo` would put back its earlier content; `/review files` shows
+the difference first.
 
 A project with more than 20,000 source files, or more than 512 MiB of them, is not copied: Dial
 says so once in that turn and shell changes stay outside `/undo`. The copy is a copy-on-write clone

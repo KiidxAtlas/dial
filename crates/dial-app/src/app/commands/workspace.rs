@@ -7,7 +7,7 @@
 
 use crate::agent::Agent;
 use crate::app::{App, Shell, Step};
-use crate::tools::vcs::git::{self, Worktree};
+use crate::tools::vcs::git::{self, NewWorktree, Worktree};
 use anyhow::{Result, anyhow, bail};
 use std::path::{Path, PathBuf};
 
@@ -104,14 +104,28 @@ pub(crate) fn remove_workspace_dir(agent: &mut Agent<'_>, arg: &str) -> Result<(
 
 fn dirs(shell: &mut Shell, agent: &Agent<'_>) -> Result<Step> {
     let ws = agent.workspace();
-    let mut lines = vec![format!("{} (working directory)", ws.root().display())];
-    lines.extend(
-        ws.additional_roots()
-            .iter()
-            .map(|dir| dir.display().to_string()),
+    shell.note(
+        "Workspace directories",
+        dirs_text(ws.root(), ws.additional_roots(), ws.read_only_roots()),
     );
-    shell.note("Workspace directories", lines.join("\n"));
     Ok(Step::Done)
+}
+
+/// Each directory with its access and how long the grant lasts.
+fn dirs_text(root: &Path, added: &[PathBuf], read_only: &[PathBuf]) -> String {
+    let mut lines = vec![format!("{} (working directory)", root.display())];
+    lines.extend(added.iter().map(|dir| {
+        format!(
+            "{} (read and write; saved with this session)",
+            dir.display()
+        )
+    }));
+    lines.extend(
+        read_only
+            .iter()
+            .map(|dir| format!("{} (read-only; until Dial exits)", dir.display())),
+    );
+    lines.join("\n")
 }
 
 fn worktree_command(
@@ -138,30 +152,14 @@ fn worktree_command(
     }
 }
 
-/// Create a worktree on a new branch under `~/.dial/wt` carrying the uncommitted changes, then move
-/// this session into it.
+/// Create a worktree on a new branch beside the repository, carrying the uncommitted changes, then
+/// move this session into it.
 fn create(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, branch: &str) -> Result<Step> {
     if agent.session().path().is_none() {
         bail!("no session file to move (in-memory session)");
     }
-    let branch = if branch.is_empty() {
-        git::default_worktree_branch()
-    } else {
-        branch.to_owned()
-    };
-    check_branch_name(&branch)?;
     let root = agent.workspace().root().to_path_buf();
-    let reference = format!("refs/heads/{branch}");
-    if git::run_checked(
-        &root,
-        &["show-ref", "--verify", "--quiet", &reference],
-        false,
-    )
-    .is_ok()
-    {
-        bail!("Branch '{branch}' already exists; pick another name.");
-    }
-    let path = available_path(&git::worktree_path_for(&root, &branch).map_err(|e| anyhow!(e))?);
+    let NewWorktree { branch, path } = git::plan_worktree(&root, branch).map_err(|e| anyhow!(e))?;
     let carried = git::worktree_add_keep_changes(&root, &path, &branch).map_err(|e| anyhow!(e))?;
     let path = canonical(&path);
     let config = relocate(app, agent, &path).map_err(|e| {
@@ -205,38 +203,6 @@ fn relocate(app: &App, agent: &mut Agent<'_>, dir: &Path) -> Result<crate::confi
         super::session::MoveOutcome::Moved(_) => Ok(config.expect("moved project validated")),
         super::session::MoveOutcome::Refused(reason) => bail!("{reason}"),
     }
-}
-
-/// `base`, or the first `base-N` (N ≥ 2) that does not exist yet.
-fn available_path(base: &Path) -> PathBuf {
-    let name = base
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let mut path = base.to_path_buf();
-    let mut n = 2;
-    while path.exists() {
-        path = base.with_file_name(format!("{name}-{n}"));
-        n += 1;
-    }
-    path
-}
-
-/// Reject branch names git refuses.
-fn check_branch_name(branch: &str) -> Result<()> {
-    let bad_char = branch
-        .chars()
-        .any(|c| c.is_whitespace() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\'));
-    if branch.is_empty()
-        || bad_char
-        || branch.starts_with('-')
-        || branch.ends_with('/')
-        || branch.contains("..")
-    {
-        bail!("Invalid branch name: {branch}");
-    }
-    Ok(())
 }
 
 fn list(shell: &mut Shell, agent: &Agent<'_>) -> Result<Step> {
@@ -308,26 +274,30 @@ fn remove(shell: &mut Shell, agent: &mut Agent<'_>, args: &str) -> Result<Step> 
         return Ok(Step::Done);
     }
     let root = agent.workspace().root().to_path_buf();
-    let trees = git::worktree_list(&root).map_err(|e| anyhow!(e))?;
-    let Some(tree) = find_target(&trees, target, &root) else {
-        bail!("no worktree matches {target:?}");
-    };
-    if trees
-        .first()
-        .is_some_and(|primary| same_path(&primary.path, &tree.path))
+    let resolved = resolve_dir(&root, target);
+    let tree = git::removable_worktree(&root, target)
+        .or_else(|error| {
+            // `~/…` is a typed convenience the shared lookup does not expand.
+            if target.starts_with('~') {
+                git::removable_worktree(&root, &resolved.to_string_lossy())
+            } else {
+                Err(error)
+            }
+        })
+        .map_err(|e| anyhow!(e))?;
+    if !force
+        && let Some(layout) = agent.layout()
+        && crate::storage::coordination::in_use(layout, &tree.path)?
     {
-        bail!("cannot remove the primary worktree {}", tree.path.display());
-    }
-    if same_path(&tree.path, &root) {
-        bail!(
-            "the session runs in {}; move it elsewhere with /move or /wt switch first",
-            tree.path.display()
-        );
+        bail!("a Dial session is running in that worktree; close it first");
     }
     git::worktree_remove(&root, &tree.path, force).map_err(|e| anyhow!(e))?;
     agent.workspace_mut().remove_root(&tree.path)?;
     agent.persist_workspace_roots()?;
-    shell.note("Worktree", format!("Removed {}.", tree.path.display()));
+    shell.note(
+        "Worktree",
+        format!("Removed {}.{}", tree.path.display(), kept_branch(&tree)),
+    );
     Ok(Step::Done)
 }
 
@@ -360,6 +330,14 @@ fn find_target<'a>(trees: &'a [Worktree], target: &str, root: &Path) -> Option<&
     }
     let path = resolve_dir(root, target);
     trees.iter().find(|tree| same_path(&tree.path, &path))
+}
+
+/// Removing a worktree never deletes its branch; say so, since the folder is gone.
+fn kept_branch(tree: &Worktree) -> String {
+    tree.branch
+        .as_deref()
+        .map(|branch| format!(" Branch {branch} was kept."))
+        .unwrap_or_default()
 }
 
 fn label(tree: &Worktree) -> String {

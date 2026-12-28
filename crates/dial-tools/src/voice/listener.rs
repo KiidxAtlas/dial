@@ -822,6 +822,7 @@ fn run(
                 let Candidate {
                     id,
                     revision,
+                    expired,
                     mut pieces,
                 } = match queue.recv_timeout(Duration::from_secs(120)) {
                     Ok(job) => job,
@@ -845,7 +846,13 @@ fn run(
                         }
                     }
                     let recover = !final_only && !standby && revision.is_some() && stream.local();
-                    recognize(&detector, &stream, id, &pieces, &abort, standby, recover)
+                    if expired {
+                        Answer::Final(transcribe(&pieces, |piece| {
+                            stream.finish(id, piece, &abort)
+                        }))
+                    } else {
+                        recognize(&detector, &stream, id, &pieces, &abort, standby, recover)
+                    }
                 };
                 if timings {
                     eprintln!(
@@ -871,6 +878,8 @@ fn run(
         });
     }
     let mut checked = None;
+    // A turn held without a draft to show, sent once its silence runs out.
+    let mut stalled = None;
     let mut held: Option<Held> = None;
     let mut preview: Option<Held> = None;
     let mut requested: Option<Held> = None;
@@ -925,6 +934,7 @@ fn run(
                             let _ = jobs.send(Candidate {
                                 id,
                                 revision: None,
+                                expired: false,
                                 pieces,
                             });
                         }
@@ -1126,15 +1136,16 @@ fn run(
                             Answer::Hold(Some(text)) => {
                                 bare_wake.store(false, Ordering::Release);
                                 events(ListenEvent::WakeCandidate { id, text });
-                                bare_wake
-                                    .swap(false, Ordering::AcqRel)
-                                    .then(String::new)
-                                    .map(Ok)
+                                let bare = bare_wake.swap(false, Ordering::AcqRel);
+                                if !bare {
+                                    stalled = Some((id, revision));
+                                }
+                                bare.then(String::new).map(Ok)
                             }
                             Answer::Draft(text) => {
                                 preview = None;
                                 let mut draft = Held::new(id, revision, text);
-                                draft.recoverable &= manual.is_none();
+                                draft.review = manual.is_some();
                                 events(ListenEvent::Held {
                                     id,
                                     draft: Some((draft.token.clone(), draft.text.clone())),
@@ -1142,7 +1153,10 @@ fn run(
                                 held = Some(draft);
                                 None
                             }
-                            Answer::Hold(None) => None,
+                            Answer::Hold(None) => {
+                                stalled = Some((id, revision));
+                                None
+                            }
                         };
                         if let Some(text) = text {
                             pipeline.settle();
@@ -1169,16 +1183,20 @@ fn run(
                     }))
             {
                 let revision = pipeline.endpointer.revision();
-                if checked != Some((id, revision)) {
+                let expired = stalled == Some((id, revision))
+                    && pipeline.endpointer.pause_ms() >= pipeline.endpointer.hold_ms(false);
+                if expired || checked != Some((id, revision)) {
                     let job = Candidate {
                         id,
                         revision: Some(revision),
+                        expired,
                         pieces: pipeline.snapshot(),
                     };
                     if jobs.send(job).is_err() {
                         break Some(Some("turn detector stopped".into()));
                     }
                     checked = Some((id, revision));
+                    stalled = None;
                     busy = true;
                 }
             }
@@ -1297,6 +1315,8 @@ fn run(
 struct Candidate {
     id: u64,
     revision: Option<u64>,
+    /// The hold ran out: transcribe without asking the turn models again.
+    expired: bool,
     pieces: Vec<Vec<f32>>,
 }
 
@@ -1305,7 +1325,9 @@ struct Held {
     revision: u64,
     token: String,
     text: String,
-    recoverable: bool,
+    finished: bool,
+    /// The words changed under an explicit send: only another one releases them.
+    review: bool,
 }
 
 impl Held {
@@ -1314,7 +1336,8 @@ impl Held {
             id,
             revision,
             token: format!("{:032x}", rand::random::<u128>()),
-            recoverable: turn::finished_sentence(&text),
+            finished: turn::finished_sentence(&text),
+            review: false,
             text,
         }
     }
@@ -1340,13 +1363,13 @@ impl Held {
 
     fn ready(&self, pipeline: &Pipeline, request: Option<&str>) -> bool {
         // Count captured silence, never time spent stalled or reopening a mic.
-        const GRACE_MS: u32 = 3500;
         self.revision == pipeline.endpointer.revision()
             && !pipeline.endpointer.pending_voice()
             && (request == Some(self.token.as_str())
-                || (self.recoverable
+                || (!self.review
                     && pipeline.ready()
-                    && pipeline.endpointer.pause_ms() >= GRACE_MS))
+                    && pipeline.endpointer.pause_ms()
+                        >= pipeline.endpointer.hold_ms(self.finished)))
     }
 }
 
@@ -1370,8 +1393,8 @@ fn recognize(
         Ok(Decision::Noise) => Answer::Final(Ok(String::new())),
         Ok(Decision::Hold) if !recover => Answer::Hold(if standby { decode().ok() } else { None }),
         Ok(acoustic) => match decode() {
-            Ok(text) if !text.is_empty() => match detector.confirm(&text, abort) {
-                Ok(Decision::Complete) if acoustic == Decision::Complete => Answer::Final(Ok(text)),
+            Ok(text) if !text.is_empty() => match detector.confirm(&text, acoustic, abort) {
+                Ok(Decision::Complete) => Answer::Final(Ok(text)),
                 Ok(Decision::Noise) => Answer::Final(Ok(String::new())),
                 Ok(_) if recover => Answer::Draft(text),
                 Ok(_) => Answer::Hold(standby.then_some(text)),

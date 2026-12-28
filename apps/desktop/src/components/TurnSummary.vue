@@ -5,7 +5,7 @@
 import { computed, reactive, ref, useId } from "vue";
 import { rowOutcome, toolTarget, turnSummary } from "../toolFolds";
 import { reviewGroups, turnFilesLabel, verificationParts, verificationSummary, type Review } from "../turnReview";
-import type { ProofState, ToolEntry } from "../types";
+import type { ChangesetCheck, ProofState, ToolEntry } from "../types";
 import { changeRows, type GitStatusView } from "../workspaceGit";
 import { relativeTo } from "../paths";
 import { reviewSelection, showDiff } from "../workspace";
@@ -43,12 +43,12 @@ const changeset = computed(() => props.review.tracking?.changeset ?? null);
 const hasChecks = computed(() => props.review.checks.length || changeset.value?.checks.length || changeset.value?.contract.triggered_rules?.length);
 // Plain replies already have Undo on the prompt. Keep tracking warnings and checks even without edits.
 const hasSummary = computed(() => props.review.files.length || props.review.tracking?.incomplete
-  || changeset.value?.groups.length || hasChecks.value);
+  || changeset.value?.groups.length || hasChecks.value || changeset.value?.outcome === 'needs_input');
 const verification = computed(() => verificationSummary(props.review, summary.value));
 const checksId = useId();
 const checksOpen = ref(false);
 const proofOrder: Record<ProofState, number> = {
-  regression: 0, new_failure: 0, pre_existing_failure: 1, stale: 2, not_run: 2, passed: 3,
+  regression: 0, new_failure: 0, pre_existing_failure: 1, stale: 2, not_run: 2, unknown: 2, passed: 3,
 };
 const proofs = computed(() => [...(changeset.value?.checks ?? [])].sort((a, b) =>
   proofOrder[a.proof_state] - proofOrder[b.proof_state]));
@@ -60,14 +60,15 @@ function receiptResult(tool: ToolEntry): string {
   return rowOutcome(tool, false)?.label ?? tool.state;
 }
 
-function proofLabel(state: ProofState): string {
-  switch (state) {
-    case "passed": return "passed";
-    case "regression": return "regression";
-    case "pre_existing_failure": return "pre-existing failure";
-    case "new_failure": return "failed";
-    case "stale": return "stale";
-    case "not_run": return "not run";
+function proofLabel(check: ChangesetCheck): string {
+  switch (check.proof_state) {
+    case "passed": return check.reused ? "Earlier pass reused · inputs unchanged" : "Passed";
+    case "regression": return "Regression · passed before this turn";
+    case "pre_existing_failure": return "Pre-existing failure";
+    case "new_failure": return "Failed";
+    case "stale": return "Stale · inputs changed since this check";
+    case "not_run": return "Not run";
+    case "unknown": return check.status === "unknown" ? "Result unknown" : `Result unknown · ${check.status.replaceAll("_", " ")}`;
   }
 }
 
@@ -91,7 +92,7 @@ const shortFilesLabel = computed(() => {
 const hasPartialCounts = computed(() => summary.value.files.some(file => file.added === null && !file.binary));
 const receiptNotes = computed(() => {
   const notes: string[] = [];
-  if (!props.review.tracking) notes.push('Tool receipts only');
+  if (!props.review.tracking) notes.push('Tool results only');
   else if (props.review.tracking.incomplete) notes.push('Tracking incomplete');
   if (settledCount.value) {
     const n = props.review.files.length;
@@ -99,12 +100,13 @@ const receiptNotes = computed(() => {
       ? (n === 1 ? 'No longer differs' : 'None still differ')
       : `${settledCount.value} no longer ${settledCount.value === 1 ? 'differs' : 'differ'}`);
   }
-  if (!hasChecks.value) notes.push(verification.value.label);
   return notes;
 });
-// A tool reporting success is not a verified turn-end result.
+// The drawer says these are individual attempts, so the line itself carries only the results.
 const checkParts = computed(() => verificationParts(props.review, summary.value)
-  .map(part => part.text === 'Receipts only' ? { ...part, text: 'Receipts' } : part));
+  .filter(part => part.text !== 'Tool results only'));
+// With nothing known about files, the check result is the whole line.
+const checksOnly = computed(() => !props.review.files.length && !props.review.tracking && Boolean(props.review.checks.length));
 const hasFiles = computed(() => summary.value.files.length > 0 || (changeset.value?.groups.length ?? 0) > 0);
 
 const groups = computed(() => reviewGroups(props.review, summary.value.files));
@@ -123,7 +125,7 @@ function reviewChanges(path?: string) {
 <template>
   <section v-if="hasSummary" class="turn-summary" :class="[verification.tone, { open: receiptsOpen || checksOpen, bare: !hasFiles }]" aria-label="Turn summary">
     <div class="head">
-      <button class="what" :aria-expanded="receiptsOpen" :aria-controls="receiptsId" :aria-label="`${filesLabel} · ${verification.label}`" :title="review.tracking?.incomplete ?? `${filesLabel} · ${verification.label}`" @click="toggleReceipts">
+      <button v-if="!checksOnly" class="what" :aria-expanded="receiptsOpen" :aria-controls="receiptsId" :aria-label="`${filesLabel} · ${verification.label}`" :title="review.tracking?.incomplete ?? `${filesLabel} · ${verification.label}`" @click="toggleReceipts">
         <span class="status" aria-hidden="true">
           <Icon v-if="verification.tone === 'passed'" name="check" :size="12" />
           <Icon v-else-if="verification.tone === 'failed'" name="cross" :size="12" />
@@ -135,10 +137,13 @@ function reviewChanges(path?: string) {
             <span v-if="summary.added !== null" class="added">+{{ summary.added }}</span>
             <span v-if="summary.removed !== null" class="removed">−{{ summary.removed }}</span>
           </span>
-          <span v-if="hasPartialCounts" class="partial" title="Some files have no line counts, so these totals are partial">partial counts</span>
+          <span v-if="hasPartialCounts" class="partial" title="Line counts were not recorded for every file, so the totals leave some files out">some files not counted</span>
         </span>
         <Icon class="chevron" name="chevronRight" :size="12" />
       </button>
+      <span v-if="!hasChecks" class="check-note">
+        <span v-for="part in checkParts" :key="part.text" class="part" :class="part.tone">{{ part.text }}</span>
+      </span>
       <button v-if="hasChecks" class="checks evidence" :class="verification.tone" :title="changeset ? `At turn end · ${verification.label}` : verification.label" :aria-label="`Check details: ${changeset ? 'At turn end · ' : ''}${verification.label}`" :aria-expanded="checksOpen" :aria-controls="checksId" @click="checksOpen = !checksOpen">
         <span v-for="part in checkParts" :key="part.text" class="part" :class="part.tone">{{ part.text }}</span>
         <Icon class="chevron" name="chevronRight" :size="11" />
@@ -151,7 +156,7 @@ function reviewChanges(path?: string) {
     <Reveal>
       <div v-if="hasChecks && checksOpen" :id="checksId" class="changeset">
         <div class="drawer-inner">
-          <p class="source">{{ changeset ? 'Recorded checks · not rechecked' : 'No turn-end verification recorded · receipts only' }}</p>
+          <p class="source">{{ changeset ? 'Recorded checks · not rechecked' : 'No check recorded at turn end · tool results only' }}</p>
           <div v-if="changeset?.contract.triggered_rules?.length" class="contract-strip">
             <span class="contract-badge" v-for="rule in changeset.contract.triggered_rules" :key="rule">Contract: {{ rule }}</span>
           </div>
@@ -160,19 +165,19 @@ function reviewChanges(path?: string) {
               v-for="chk in proofs"
               :key="chk.command"
               class="proof-pill"
-              :class="chk.proof_state"
+              :class="chk.reused && chk.proof_state === 'passed' ? 'reused' : chk.proof_state"
             >
-              <strong class="proof-state">{{ proofLabel(chk.proof_state) }}</strong>
+              <strong class="proof-state">{{ proofLabel(chk) }}</strong>
               <span>{{ chk.name }}</span>
               <code v-if="chk.name !== chk.command">{{ chk.command }}</code>
-              <span v-if="chk.baseline_status">Baseline: {{ chk.baseline_status }}</span>
+              <span v-if="chk.baseline_status">Baseline: {{ chk.baseline_status.replaceAll('_', ' ') }}</span>
               <span v-if="chk.required_by_contract?.length">Required by {{ chk.required_by_contract.join(', ') }}</span>
             </div>
           </div>
           <div v-if="review.checks.length" class="proof-strip">
-            <strong v-if="changeset" class="source">Tool receipts · individual attempts</strong>
+            <strong v-if="changeset" class="source">Individual runs</strong>
             <button v-for="call in receipts" :key="call.tool.key" class="evidence" :class="rowOutcome(call.tool, false)?.tone ?? call.tool.state" @click="emit('evidence', call.index, call.tool.key)">
-              <span class="attempt">Show receipt · <code>{{ toolTarget(call.tool) || call.tool.label }}</code></span>
+              <span class="attempt">Show output · <code>{{ toolTarget(call.tool) || call.tool.label }}</code></span>
               <span>{{ receiptResult(call.tool) }}</span>
             </button>
           </div>
@@ -182,7 +187,7 @@ function reviewChanges(path?: string) {
     <Reveal>
       <div v-show="receiptsOpen" :id="receiptsId" class="receipts">
         <div v-if="receiptsVisited" class="drawer-inner">
-          <div v-if="receiptNotes.length" class="receipt-notes" aria-label="Turn receipt details">
+          <div v-if="receiptNotes.length" class="receipt-notes" aria-label="Turn details">
             <span v-for="note in receiptNotes" :key="note" class="note-pill">{{ note }}</span>
           </div>
           <p v-if="review.tracking?.incomplete" class="incomplete-note">{{ review.tracking.incomplete }}</p>
@@ -194,13 +199,13 @@ function reviewChanges(path?: string) {
                   Evidence <Icon class="chevron" name="chevronRight" :size="12" />
                 </button>
                 <Reveal><div v-if="openFiles.has(path)" class="file-record">
-                  <p v-if="!calls.get(path)?.length">No separate tool receipt for this file.</p>
+                  <p v-if="!calls.get(path)?.length">No separate tool result for this file.</p>
                   <div v-for="call in calls.get(path)" :key="call.tool.key">
                     <CodeBlock v-if="call.tool.output?.caption === 'diff' && call.tool.changedPaths.length === 1" caption="Recorded change · this turn" :text="call.tool.output.text" lang="diff" :max-height="280" />
-                    <p v-else-if="call.tool.changedPaths.length > 1">This receipt covers {{ call.tool.changedPaths.length }} files.</p>
-                    <button class="btn btn-secondary" @click="emit('evidence', call.index, call.tool.key)">Show tool receipt · {{ call.tool.state }}</button>
+                    <p v-else-if="call.tool.changedPaths.length > 1">This result covers {{ call.tool.changedPaths.length }} files.</p>
+                    <button class="btn btn-secondary" @click="emit('evidence', call.index, call.tool.key)">Show tool output · {{ call.tool.state }}</button>
                   </div>
-                  <button v-if="checkpoints" class="btn btn-secondary" @click="emit('checkpoint', path)">Review retained checkpoint…</button>
+                  <button v-if="checkpoints" class="btn btn-secondary" @click="emit('checkpoint', path)">Review saved checkpoint…</button>
                   <button v-if="turn != null" class="btn btn-secondary" @click="showDiff(path)">Open Git working-tree diff</button>
                 </div></Reveal>
               </FileChips>
@@ -299,7 +304,7 @@ function reviewChanges(path?: string) {
   align-items: center;
   gap: 6px;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }
 .added { color: var(--success); }
@@ -315,6 +320,7 @@ function reviewChanges(path?: string) {
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .checks:hover { background: var(--active); color: var(--text); }
+.check-note { display: inline-flex; flex-wrap: wrap; gap: 2px 12px; padding-inline: 8px; font-size: var(--text-xs); }
 .checks.evidence { flex-wrap: wrap; gap: 2px 12px; }
 .part { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
 .part::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
@@ -382,7 +388,7 @@ function reviewChanges(path?: string) {
   color: var(--text-muted);
 }
 .contract-strip { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); }
-.contract-badge { padding: 2px 7px; border-radius: 999px; font-size: var(--text-xs); font-weight: 560; color: var(--text); background: color-mix(in srgb, var(--accent, #6366f1) 16%, transparent); border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 35%, transparent); }
+.contract-badge { padding: 2px 7px; border-radius: 999px; font-size: var(--text-xs); font-weight: 560; color: var(--text); background: color-mix(in srgb, var(--accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
 .groups { display: flex; flex-direction: column; gap: var(--space-xs-sm); }
 .group { display: flex; flex-direction: column; gap: var(--space-xs); }
 .group-title { display: flex; align-items: center; gap: var(--space-xs-sm); font-size: var(--text-xs); font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.03em; }
@@ -398,7 +404,7 @@ function reviewChanges(path?: string) {
 .proof-pill + .proof-pill { border-top: 1px solid var(--border); }
 .proof-pill.passed .proof-state { color: var(--success); }
 .proof-pill.regression, .proof-pill.new_failure { color: var(--danger); }
-.proof-pill.pre_existing_failure, .proof-pill.stale, .proof-pill.not_run { color: var(--warning); }
+.proof-pill.pre_existing_failure, .proof-pill.stale, .proof-pill.not_run, .proof-pill.unknown { color: var(--warning); }
 .proof-state { font-weight: 600; }
 code { font-family: var(--font-mono); font-size: var(--text-xs); }
 .evidence {
@@ -413,7 +419,7 @@ code { font-family: var(--font-mono); font-size: var(--text-xs); }
 .chevron {
   flex: none;
   color: var(--text-faint);
-  opacity: 0.55;
+  opacity: 0.8;
   transition: opacity var(--dur-fast) var(--ease), transform var(--dur-base) var(--ease);
 }
 .what:hover .chevron, .checks:hover .chevron, .evidence:hover .chevron,

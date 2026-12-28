@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildExport, captureRestorePoint, exportable, importPlan, isRestoreExcludedKey, isSecretKey, parseImport, preview, restorePlan, scrub } from "./settingsTransfer.ts";
+import { buildExport, captureRestorePoint, exportable, importPlan, isRestoreExcludedKey, isSecretKey, parseImport, preview, programPaths, restorePlan, scrub } from "./settingsTransfer.ts";
 
 const row = (key, value, extra = {}) => ({ key, label: key, description: "", tab: "Common", section: "", control: { type: "text" }, value, default: null, modified: true, redacted: false, restart: false, ...extra });
 
@@ -45,8 +45,8 @@ test("export keeps each layer's values and never a credential", () => {
 });
 
 test("import reads exports and plain tables, and rejects anything else", () => {
-  assert.deepEqual(parseImport(JSON.stringify({ format: "dial-settings", version: 1, settings: { a: 1 }, project: { b: 2 } })), { settings: { a: 1 }, project: { b: 2 } });
-  assert.deepEqual(parseImport('{"model":"x"}'), { settings: { model: "x" }, project: null });
+  assert.deepEqual(parseImport(JSON.stringify({ format: "dial-settings", version: 1, settings: { a: 1 }, project: { b: 2 } })), { settings: { a: 1 }, project: { b: 2 }, accounts: [] });
+  assert.deepEqual(parseImport('{"model":"x"}'), { settings: { model: "x" }, project: null, accounts: [] });
   for (const bad of ["nope", "[1]", '"x"', '{"format":"dial-settings","settings":[]}']) assert.throws(() => parseImport(bad), /settings/, bad);
 });
 
@@ -103,4 +103,22 @@ test("restore points exclude credentials, replay and permission keys and preview
     ["model", "change"],
     ["retry.max_attempts", "same"],
   ]);
+});
+
+test("accounts travel by id and name only, and malformed ones are dropped", () => {
+  const file = buildExport([], false, new Date(0), [{ id: "api-key:openai", name: "OpenAI", key: "sk-private" }]);
+  assert.deepEqual(file.accounts, [{ id: "api-key:openai", name: "OpenAI" }]);
+  assert.equal(buildExport([], false).accounts, undefined);
+  const read = (accounts) => parseImport(JSON.stringify({ format: "dial-settings", version: 1, settings: {}, accounts })).accounts;
+  assert.deepEqual(read(file.accounts), file.accounts);
+  assert.deepEqual(read([null, "x", { id: 1 }, { id: "a" }, { id: "a", name: "again" }]), [{ id: "a", name: "a" }]);
+  assert.deepEqual(read("nope"), []);
+});
+
+test("program paths are found in nested settings, but not bare names or other paths", () => {
+  assert.deepEqual(programPaths("lsp", { gopls: { program: "/opt/gopls", args: ["/x"] }, zls: { program: "zls" } }), ["/opt/gopls"]);
+  assert.deepEqual(programPaths("voice.tts.piper_program", "C:\\piper\\piper.exe"), ["C:\\piper\\piper.exe"]);
+  assert.deepEqual(programPaths("python", "\\\\server\\python.exe"), ["\\\\server\\python.exe"]);
+  assert.deepEqual(programPaths("voice.tts.piper_model", "/models/a.onnx"), []);
+  assert.deepEqual(programPaths("ui.programs", "/opt/x"), []);
 });

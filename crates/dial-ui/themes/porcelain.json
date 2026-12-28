@@ -18,14 +18,14 @@
     "mutedBlue": "#909cb0"
   },
   "colors": {
-    "accent": "wedgwoodBlue",
+    "accent": "#4d6c9a",
     "border": "delicateGray",
     "borderAccent": "wedgwoodBlue",
     "borderMuted": "#e8eaf0",
     "success": "#507050",
     "error": "crimsonRed",
     "warning": "darkGold",
-    "muted": "mutedBlue",
+    "muted": "#636c7a",
     "dim": "#a0a8b8",
     "text": "",
     "thinkingText": {
@@ -33,7 +33,7 @@
       "italic": true
     },
     "selectedBg": "paleBlue",
-    "userBg": "wedgwoodBlue",
+    "userBg": "paleBlue",
     "userText": "",
     "toolPendingBg": "paleBlue",
     "toolSuccessBg": "#e8f0e8",
@@ -63,7 +63,7 @@
     "mdBullet": "wedgwoodBlue",
     "diffAdded": "#507050",
     "diffRemoved": "crimsonRed",
-    "diffContext": "mutedBlue",
+    "diffContext": "#6d7786",
     "syntax.comment": "mutedBlue",
     "syntax.keyword": "deepWedgwood",
     "syntax.function": "wedgwoodBlue",
@@ -86,13 +86,13 @@
     "statusPath": "cobaltBlack",
     "statusGitClean": "#507050",
     "statusGitDirty": "darkGold",
-    "statusContext": "softBlue",
+    "statusContext": "#607897",
     "statusTokens": "wedgwoodBlue",
-    "statusRate": "goldTrim",
+    "statusRate": "#8d7333",
     "statusSession": "deepWedgwood",
     "statusApproval": "darkGold",
     "statusSandbox": "#507050",
     "statusLearning": "deepWedgwood",
-    "statusTime": "#a0a8b8"
+    "statusTime": "#717782"
   }
 }

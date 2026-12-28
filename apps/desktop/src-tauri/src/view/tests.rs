@@ -73,6 +73,7 @@ fn transcript_outcomes_require_execution_evidence() {
         )
     };
     assert_eq!(view("search", false, None, None).outcome, Some(ToolError));
+    assert_eq!(view("web_search", true, None, None).tool_id, "web_search");
     assert_eq!(view("bash", false, None, None).outcome, Some(ToolError));
     for (name, data, expected) in [
         (
@@ -953,6 +954,8 @@ fn the_model_view_prefers_state_and_labels_from_the_list() {
         created_at: None,
         context_window: None,
         reasoning: true,
+        thinking_levels: vec![],
+        default_thinking: None,
         vision: Some(true),
         audio: None,
         video: None,

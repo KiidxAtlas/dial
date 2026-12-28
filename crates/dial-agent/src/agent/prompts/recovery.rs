@@ -108,8 +108,6 @@ The response stopped at a plan. Take the needed action, answer directly, or name
 pub(in crate::agent) const REPEATED_DIAGNOSTIC: &str = "If unclear, test one distinguishing cause.";
 /// Inference failure does not replay or roll back earlier tool operations.
 pub(in crate::agent) const PROVIDER_RECOVERY: &str = "Inference failed before tool dispatch. Earlier effects remain; don't replay them. Resolve the provider error, then continue.";
-/// Thinking-loop redirect notice, appended only to the re-sampled request.
-pub(in crate::agent) const THINKING_LOOP_REDIRECT: &str = "<dial-notice kind=\"thinking_loop\">\nInterrupted repetitive output without progress. Prior effects remain. Take the next justified step, answer, or name the missing permission or clarification; don't guess consequential details.\n</dial-notice>";
 pub const INITIAL_GUIDANCE: &str = "This task may need visual evidence. Decide what must be seen and inspect it without waiting to be asked. For a site, discover/load browser, open the actual page or approved local preview, and capture a baseline before visual edits when available. For a desktop GUI program, run its real command, not a stubbed GUI library. Inspect supplied images with read when needed. After edits, capture and inspect the result: DOM/source text and a passing build do not show appearance. Say so if rendering or image input is unavailable.";
 
 // Guidance selected by typed failure classification, not by model interpretation.
@@ -149,6 +147,9 @@ pub(crate) const VERIFICATION_CODE: &str = "Fix the observed failure, not the cr
 pub(crate) const VERIFICATION_FAILED_UNCLASSIFIED: &str = "Check failed. Decide whether setup or code is at fault before editing. A fast build or typecheck diagnoses compile errors, not a test verdict. Fix the cause and rerun without changing the criterion; verify causality before blaming pre-existing code.";
 pub(crate) const VERIFICATION_UNAVAILABLE: &str = "The check gave no verdict on the code. Find out why the runner stopped; fix that or report the verification gap.";
 pub(crate) const EDIT_NOT_APPLIED: &str = "Edit not applied. Fix the cause; reuse the current header and complete rows, reading only missing anchors before retrying.";
+/// An edit held once for review; the retry is admitted, so this is not a permission boundary.
+pub(crate) const REVIEW_HOLD: &str =
+    "Nothing ran. Read the named files, then retry; this is not a permission boundary.";
 pub(crate) const WRITE_NOT_APPLIED: &str =
     "Write not applied. Fix the reported cause before retrying or relying on the file.";
 pub(crate) const TOOL_FAILURE: &str = "Correct the cause before retrying: fix the arguments or change approach. Don't repeat an identical failing call.";

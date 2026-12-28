@@ -370,6 +370,7 @@ fn claude_subscription_exchange_reaches_transport_after_finalizing_body() {
                     interrupt: Arc::new(AtomicBool::new(true)),
                 },
                 profile: Some(&profile),
+                framing: None,
                 on_text: &mut on_text,
                 on_event: &mut |_| true,
             },

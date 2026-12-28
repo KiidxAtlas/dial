@@ -620,3 +620,25 @@ fn lm_studio_reasoning_options_become_effort_levels() {
     assert_eq!(caps.pick_recovery(), Some("none"));
     assert_eq!(EffortCaps::from_lm_studio(&["on".to_owned()]), None);
 }
+
+#[test]
+fn templates_that_keep_earlier_thinking_by_default_are_recognized() {
+    for (template, keeps) in [
+        (
+            "{% if preserve_thinking | default(true) %}x{% endif %}",
+            true,
+        ),
+        ("{%- set k = preserve_thinking|default( True ) -%}", true),
+        (
+            "{% if preserve_thinking | default(false) %}x{% endif %}",
+            false,
+        ),
+        ("{% if preserve_thinking %}x{% endif %}", false),
+        ("{% if enable_thinking %}x{% endif %}", false),
+    ] {
+        assert_eq!(template_preserves_thinking(template), keeps, "{template}");
+        let dir = template_dir(Some(template));
+        let facts = facts("mlx", dir.path().to_str().unwrap(), None, None, &[]);
+        assert_eq!(facts.preserves_thinking, keeps, "{template}");
+    }
+}

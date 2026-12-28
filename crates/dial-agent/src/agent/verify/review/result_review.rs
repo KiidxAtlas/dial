@@ -216,7 +216,10 @@ impl Agent<'_> {
     }
 
     fn result_review_inputs(&self) -> Option<(String, Vec<std::path::PathBuf>)> {
-        if !self.config.verification.result_review || self.modes.launch.text_only {
+        if !self.guards_active()
+            || !self.config.verification.result_review
+            || self.modes.launch.text_only
+        {
             return None;
         }
         let request = self.unattended_delivery_request()?;

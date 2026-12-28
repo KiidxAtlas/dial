@@ -40,6 +40,7 @@ pub const EVENTS: &[&str] = &[
     "state_reset",
     "inference_done",
     "run_started",
+    "prompt_recorded",
     "turn_files",
     "session_review",
     "active_session",
@@ -71,6 +72,7 @@ pub const EVENTS: &[&str] = &[
     "collaboration_state",
     "collaboration_turn",
     "research_progress",
+    "desktop_overlay",
     "fatal",
 ];
 

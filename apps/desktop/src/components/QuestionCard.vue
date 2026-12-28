@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRefs, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, toRefs, watch } from "vue";
 import { revealIn, trackOverflow } from "../scrollFade";
 import type { Answer, OpenSnapshot, Question, QuestionItem } from "../types";
 import { engine, files, showToast } from "../bridge";
@@ -7,6 +7,10 @@ import { addBlobs, addPaths, IMAGE_FILE } from "../attachments";
 import { imageMime } from "../attachmentFormats";
 import { readingFiles } from "../draftInput";
 import { clearSuggestion, closeQuestionDraft, questionDraft, questionOwner } from "../questionDrafts";
+import { denyKeyLabel, isDenyKey } from "../approvalKeys";
+import { decisionOwnsKeys } from "../decisionKeys";
+import { draftFor } from "../drafts";
+import AttachmentChip from "./AttachmentChip.vue";
 import Icon from "./Icon.vue";
 
 const props = defineProps<{ snap: OpenSnapshot; question: Question }>();
@@ -14,7 +18,9 @@ const props = defineProps<{ snap: OpenSnapshot; question: Question }>();
 // Composer keys the card by worker and question, not by the changing snapshot.
 const owner = questionOwner(props.snap);
 const form = questionDraft(owner, props.question);
-const { picks, sent, step } = toRefs(form);
+const { picks, step } = toRefs(form);
+const sent = computed(() => form.reply !== null);
+const replyStatus = { sending: 'Sending…', skipping: 'Skipping…', sent: 'Answers sent', skipped: 'Skipped · no answers sent' };
 /** Images need a model that can see them; unknown (`null`) is allowed and the engine decides. */
 const canAttach = computed(() => props.snap.model?.acceptsImages !== false);
 const presentation = ref<"pending" | "accepted" | "failed">("pending");
@@ -167,18 +173,35 @@ async function submit() {
     const inlineImages = pick.attachments.flatMap((a) => (a.data !== null ? [a.data] : []));
     return { id: item.id, selected: pick.selected, custom: custom || null, images, inlineImages };
   });
-  await reply(() => engine.answerQuestion(props.snap, props.question.id, answers));
+  await reply('sending', () => engine.answerQuestion(props.snap, props.question.id, answers));
 }
 
 async function skip() {
   if (!readyToAnswer.value) return;
-  await reply(() => engine.skipQuestion(props.snap, props.question.id));
+  await reply('skipping', () => engine.skipQuestion(props.snap, props.question.id));
 }
 
-async function reply(send: () => Promise<boolean>) {
-  form.sent = true;
-  if (await send()) closeQuestionDraft(owner, form);
-  else form.sent = false;
+const card = ref<HTMLElement | null>(null);
+const mac = computed(() => props.snap.platform === "macos");
+const skipKey = computed(() => denyKeyLabel(mac.value));
+/** The key that denies a request also skips a question; a request on screen takes it first. */
+function onSkipKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || props.snap.approvals.length || !answerable.value || !isDenyKey(event, mac.value)) return;
+  const draft = draftFor(props.snap);
+  if (!decisionOwnsKeys(card.value, !draft.text && !draft.attachments.length)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) void skip();
+}
+onMounted(() => window.addEventListener("keydown", onSkipKey, true));
+onUnmounted(() => window.removeEventListener("keydown", onSkipKey, true));
+
+async function reply(action: 'sending' | 'skipping', send: () => Promise<boolean>) {
+  form.reply = action;
+  if (await send()) {
+    form.reply = action === 'skipping' ? 'skipped' : 'sent';
+    closeQuestionDraft(owner, form);
+  } else form.reply = null;
 }
 
 /** Enter moves to the next question, and on the last one sends every answer. */
@@ -205,7 +228,7 @@ function onKey(event: KeyboardEvent) {
 </script>
 
 <template>
-  <section class="card question" :class="{ sent }" aria-live="polite" @keydown.enter.capture="guardEnter">
+  <section ref="card" class="card question" :class="{ sent }" aria-live="polite" @keydown.enter.capture="guardEnter">
     <!-- Only the question scrolls, so the actions stay in reach. -->
     <div v-if="item" :key="item.id" ref="scrollBox" class="items scroll-x">
       <div class="item">
@@ -214,7 +237,7 @@ function onKey(event: KeyboardEvent) {
             <span v-if="item.header" class="header">{{ item.header }}</span>
             <span v-if="question.items.length > 1" class="count">Question {{ step + 1 }} of {{ question.items.length }}</span>
           </div>
-          <p role="heading" aria-level="3">{{ item.text }}</p>
+          <div class="ask-line"><span class="card-icon" aria-hidden="true"><Icon name="help" :size="14" /></span><p role="heading" aria-level="3">{{ item.text }}</p></div>
         </div>
         <div v-if="answerable && item.options.length" class="hint">
           {{ item.multi ? "Choose any that apply" : "Choose one" }}
@@ -272,24 +295,20 @@ function onKey(event: KeyboardEvent) {
             </button>
           </div>
           <div v-if="picks[item.id]?.attachments.length" class="thumbs">
-            <span v-for="a in picks[item.id].attachments" :key="a.key" class="thumb" :title="a.name">
-              <img v-if="a.url" :src="a.url" :alt="a.name" />
-              <button class="remove" :disabled="sent" :aria-label="`Remove ${a.name}`" @click="detach(item, a.key)">
-                <Icon name="cross" :size="10" />
-              </button>
-            </span>
+            <AttachmentChip v-for="a in picks[item.id].attachments" :key="a.key" :name="a.name" :url="a.url" :path="a.path" :disabled="sent" @remove="detach(item, a.key)" />
           </div>
         </template>
       </div>
     </div>
 
     <!-- Enter advances from the text field only; buttons retain their native activation. -->
-    <div v-if="answerable" class="actions">
+    <div v-if="form.reply" class="actions" role="status">{{ replyStatus[form.reply] }}</div>
+    <div v-else-if="answerable" class="actions">
       <button v-if="!last" class="btn btn-primary" :disabled="sent || !item || !done(item)" @click="next">
         Next <Icon name="chevronRight" :size="13" />
       </button>
       <button v-else class="btn btn-primary" :disabled="!canSubmit" @click="submit">
-        <Icon name="check" :size="14" /> {{ sent ? "Sent" : question.items.length > 1 ? "Send answers" : "Answer" }}
+        <Icon name="check" :size="14" /> {{ question.items.length > 1 ? "Send answers" : "Answer" }}
       </button>
       <button v-if="step > 0" class="btn btn-secondary" :disabled="sent" @click="step--">Back</button>
       <button v-if="canPresent && presentation === 'failed'" class="btn btn-secondary" @click="present">Retry showing question</button>
@@ -300,8 +319,8 @@ function onKey(event: KeyboardEvent) {
         {{ hiddenOptions }} more {{ hiddenOptions === 1 ? "option" : "options" }} <Icon name="chevronDown" :size="12" />
       </button>
       <span class="grow" />
-      <button class="btn btn-secondary" :disabled="!readyToAnswer" :title="question.items.length > 1 ? 'Continue without sending any answers' : 'Let Dial continue without an answer'" @click="skip">
-        {{ question.items.length > 1 ? "Skip all" : "Skip" }}
+      <button class="btn btn-secondary" :disabled="!readyToAnswer" :title="`${question.items.length > 1 ? 'Continue without sending any answers' : 'Let Dial continue without an answer'} (${skipKey})`" :aria-keyshortcuts="mac ? 'Meta+Backspace' : 'Control+Backspace'" @click="skip">
+        {{ question.items.length > 1 ? "Skip all" : "Skip" }}<kbd class="key" aria-hidden="true">{{ skipKey }}</kbd>
       </button>
     </div>
     <p v-else class="hint">This question can't be answered from the desktop app.</p>
@@ -351,6 +370,12 @@ function onKey(event: KeyboardEvent) {
 }
 .clear { margin-left: var(--space-sm); color: var(--text-muted); text-decoration: underline; }
 .option:focus-visible, .custom:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ask-line { display: flex; align-items: flex-start; gap: var(--space-sm); }
+.ask-line p { min-width: 0; padding-top: 2px; }
+.card-icon { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.key { margin-left: var(--space-xs-sm); padding: 0 var(--space-xs); border: 0; background: color-mix(in srgb, currentColor 14%, transparent); color: inherit; font-size: var(--text-xs); opacity: 0.7; }
+/* A narrow card needs its width and height for the question and answers. */
+@media (max-width: 520px) { .key, .card-icon { display: none; } .ask-line p { padding-top: 0; } }
 .ask p {
   margin: 0;
   font-size: var(--text-md);
@@ -398,7 +423,7 @@ function onKey(event: KeyboardEvent) {
   border-radius: 50%;
 }
 .mark.box {
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
 }
 .option.on .mark {
   border-color: var(--text);
@@ -463,31 +488,6 @@ function onKey(event: KeyboardEvent) {
   flex-wrap: wrap;
   gap: var(--space-xs-sm);
   margin-top: var(--space-xs-sm);
-}
-.thumb {
-  position: relative;
-  width: 48px;
-  height: 48px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  overflow: hidden;
-}
-.thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.thumb .remove {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--glass);
-  color: var(--text);
 }
 .custom:focus {
   border-color: var(--border-strong);

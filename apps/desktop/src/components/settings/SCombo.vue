@@ -258,7 +258,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", outside, true));
   gap: var(--space-xs-sm);
   width: 100%;
   padding: var(--space-xs-sm) var(--space-sm);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   text-align: left;
 }
 .heading.fold:hover {
@@ -276,7 +276,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", outside, true));
   width: 100%;
   min-height: var(--control-height);
   padding: 0 var(--space-sm);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-base);
   color: var(--text);
   text-align: left;
@@ -291,7 +291,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", outside, true));
   flex: none;
   max-width: 40%;
   margin-left: auto;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
 }
 .tick {
@@ -305,7 +305,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", outside, true));
 .none {
   margin: 0;
   padding: var(--space-sm-md) var(--space-sm);
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
 }
 </style>

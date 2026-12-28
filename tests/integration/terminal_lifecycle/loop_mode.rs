@@ -119,7 +119,7 @@ fn interrupted_run_does_not_repeat() -> Result<()> {
     })?;
     terminal.write(b"\x03", deadline())?;
     super::wait_for_pty_screen(&mut terminal, "idle composer after Ctrl-C", |s| {
-        s.contains("Ask anything, or describe what to build")
+        s.contains("Continue where you left off")
     })?;
     provider.release_stalled_response();
     assert_no_extra_send(&mut terminal, &provider, 1)?;

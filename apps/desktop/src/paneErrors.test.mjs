@@ -13,6 +13,8 @@ const cases = [
   ['The file is too large to show', 'The file is too large'],
   ['The project changed before the file panel could load', 'The project changed'],
   ['git commit failed: Author identity unknown\n\n*** Please tell me who you are.', "Git doesn't know who you are"],
+  ['Address already in use (os error 48)', 'That port is already in use'],
+  ['Only one usage of each socket address (protocol/network address/port) is normally permitted. (os error 10048)', 'That port is already in use'],
   ['Nothing is staged. Stage files first, then commit.', 'Nothing to commit'],
   ['Staging needs the project to be a Git repository', 'This project is not a Git repository'],
   ['That change is no longer in the file. Refresh the diff and try again.', 'The file changed meanwhile'],

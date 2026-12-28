@@ -141,6 +141,25 @@ fn text_lines(palette: &mut PaletteOverlay) -> Vec<String> {
 }
 
 #[test]
+fn empty_picker_keeps_instructions_visible_on_narrow_screens() {
+    let summary =
+        "No queued messages. During a turn, choose Queue for next turn to add a follow-up.";
+    let mut palette = PaletteOverlay::choice(ChoiceSpec {
+        title: "Queued messages".into(),
+        command: "queue".into(),
+        summary: summary.into(),
+        ..Default::default()
+    });
+    for width in [34, 52, 100] {
+        let buffer = draw_in(&mut palette, Rect::new(0, 0, width, 20));
+        let shown = rows(&buffer).join(" ");
+        let words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(summary), "{width}: {shown}");
+        assert!(shown.contains("Esc"), "{width}: {shown}");
+    }
+}
+
+#[test]
 fn goals_are_the_first_screen_and_open_their_commands() {
     let keys = Keymap::defaults();
     let mut palette = PaletteOverlay::new(entries(), false);
@@ -811,7 +830,8 @@ fn clicking_a_goal_invalidates_its_old_hitbox_but_selection_alone_does_not() {
 
 #[test]
 fn todo_tabs_preserve_plan_selection_and_never_execute_progress() {
-    let keys = Keymap::defaults();
+    let mut keys = Keymap::defaults();
+    keys.rebind(Action::SelectCancel, &["F5"]).unwrap();
     let mut palette = PaletteOverlay::choice(ChoiceSpec {
         command: "todo".into(),
         verb: "show",
@@ -853,6 +873,13 @@ fn todo_tabs_preserve_plan_selection_and_never_execute_progress() {
     assert!(
         matches!(palette.handle(&plain(KeyCode::Enter), &keys), OverlayEvent::Action(action) if action == "command:/todo show 2")
     );
+    palette.handle(&plain(KeyCode::Tab), &keys);
+    palette.handle(&Event::Paste("not a filter".into()), &keys);
+    assert!(palette.search.text.is_empty());
+    assert!(matches!(
+        palette.handle(&plain(KeyCode::Esc), &keys),
+        OverlayEvent::Close
+    ));
 }
 
 #[test]

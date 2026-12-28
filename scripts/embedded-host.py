@@ -10,7 +10,8 @@ that does not understand `__embedded-shell`. The embedded shell re-executes the 
    `CARGO_TARGET_DIR` values and profile directories are followed without guessing;
 2. smoke-checks that executable answers the host protocol with a marker, so a stale or unrelated
    binary cannot stand in for the host;
-3. exports only that absolute path to the command. Without the embedded-shell feature there is no
+3. on macOS, keeps the checked file under a path Cargo does not replace (see `keep_warm`);
+4. exports only that absolute path to the command. Without the embedded-shell feature there is no
    host: the variable is removed so an inherited value never selects a stale binary.
 
 Usage:
@@ -20,9 +21,11 @@ Usage:
 Nothing is installed and the user's Dial home is never touched.
 """
 import argparse
+import filecmp
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -92,6 +95,32 @@ def smoke_check(executable, run=None):
                          f"(exit {result.returncode}): {result.stdout}{result.stderr}")
 
 
+def keep_warm(executable, run=None):
+    """Smoke-check a private copy of the host and return its path.
+
+    Every Cargo command that builds `dial` replaces the file at its output path, even when nothing
+    changed. macOS spends seconds on the first launch of a new file, so the test command's own
+    Cargo step would undo the smoke check's warm-up and commands with short deadlines time out.
+    A hard link is not enough: Cargo's relinking slows its next launch too. The path is fixed
+    because callers reuse it after this exits; an identical copy is kept, so it stays warm.
+    """
+    source = Path(executable)
+    directory = source.parent / "embedded-host"
+    directory.mkdir(exist_ok=True)
+    kept = directory / source.name
+    if not (kept.is_file() and filecmp.cmp(source, kept, shallow=False)):
+        staged = directory / f"{source.name}.{os.getpid()}"
+        try:
+            shutil.copy2(source, staged)
+            smoke_check(str(staged), run=run)
+            os.replace(staged, kept)
+        finally:
+            staged.unlink(missing_ok=True)
+    # Renaming also costs one slow launch, so the final path is always launched here.
+    smoke_check(str(kept), run=run)
+    return str(kept)
+
+
 def prepare(cargo, profile, no_default_features=False, features=(), dry_run=False, run=None, out=None):
     """Build and verify the host; return its path, or None when the build has no embedded shell."""
     # Resolved per call (not as default arguments) so patched subprocess.run and redirected stdout apply.
@@ -109,7 +138,10 @@ def prepare(cargo, profile, no_default_features=False, features=(), dry_run=Fals
     if result.returncode != 0:
         raise SystemExit(f"embedded host build failed with exit {result.returncode}")
     executable = executable_from_messages(result.stdout)
-    smoke_check(executable, run=run)
+    if sys.platform == "darwin":
+        executable = keep_warm(executable, run=run)
+    else:
+        smoke_check(executable, run=run)
     print(f"embedded host: {executable}", file=out, flush=True)
     return executable
 

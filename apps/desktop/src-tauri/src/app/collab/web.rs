@@ -672,6 +672,9 @@ pub(in crate::app) fn permits(label: &str, command: &str) -> bool {
     if label == super::island::LABEL {
         return matches!(command, "voice_island_subscribe" | "voice_island_action");
     }
+    if label == crate::overlay::LABEL {
+        return command == "desktop_overlay_subscribe";
+    }
     label != LABEL
         || matches!(
             command,
@@ -1596,6 +1599,8 @@ mod tests {
         assert!(permits(LABEL, "collab_widget_image"));
         assert!(!permits(LABEL, "read_transcript_image"));
         assert!(!permits(LABEL, "read_transcript_video"));
+        assert!(!permits(LABEL, "open_transcript_video"));
+        assert!(!permits(LABEL, "save_transcript_video"));
         assert!(permits(LABEL, "collab_widget_abort"));
         assert!(permits(LABEL, "collab_widget_approve"));
         assert!(permits(LABEL, "collab_widget_research"));

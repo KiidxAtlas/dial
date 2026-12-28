@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import LoadingRows from './LoadingRows.vue';
 import { ask } from "../confirmation";
 import { engineCall, readable } from '../engineTools';
 import { checkpointPreview, diffHunks } from '../diff';
@@ -114,7 +115,7 @@ async function load() {
     const data = await engineCall<{session_id: string; turns: Turn[]}>('evidence', {action: 'turns'}, props.root, scope());
     if (request !== listRequest) return;
     if (!data || !Array.isArray(data.turns)) throw new Error('No turn history received.');
-    if (data.session_id !== props.session) throw new Error('Session changed. Reopen review.');
+    if (data.session_id !== props.session) throw new Error('Chat changed. Reopen review.');
     turns.value = data.turns;
     if (!turn.value) {
       reset();
@@ -235,7 +236,7 @@ async function restoreHunk(hunkIndex: number) {
       </template>
     </summary>
     <p v-if="loadError" role="alert">{{ loadError }} <button class="btn btn-secondary" @click="reload">Reload results</button></p>
-    <p v-else-if="loading" role="status">Loading recorded results…</p>
+    <LoadingRows v-else-if="loading" label="Loading recorded results" :rows="2" />
     <template v-else>
     <p v-if="!turns.length">No recorded turn result available.</p>
     <p v-if="reviewPath">
@@ -276,7 +277,7 @@ async function restoreHunk(hunkIndex: number) {
         <template v-if="previewPath">Preview unavailable for <code>{{ previewPath }}</code>. </template>{{ error }}
         <button v-if="previewPath" class="btn btn-secondary" @click="review(previewPath)">Retry preview</button>
       </p>
-      <p v-else-if="previewPath && !diff" role="status">Loading preview for <code>{{ previewPath }}</code>…</p>
+      <LoadingRows v-else-if="previewPath && !diff" :label="`Loading preview for ${previewPath}`" :rows="2" />
       <template v-if="diff && !running">
         <p><b>Before turn {{ diff.turn }} → current · <code>{{ diff.path }}</code></b></p>
         <label v-if="turn.files.length > 1 && diff.safe_restore && diff.diff && !diff.truncated">
@@ -312,7 +313,7 @@ async function restoreHunk(hunkIndex: number) {
             <CodeBlock v-if="comparison.diff" :caption="comparison.path" :text="comparison.diff" lang="diff" :max-height="280" />
             <p v-else-if="!comparison.truncated">No text differences.</p>
           </template>
-          <p v-else-if="compareId" role="status">Loading comparison…</p>
+          <LoadingRows v-else-if="compareId" label="Loading comparison" :rows="2" />
         </div>
       </template>
     </template>
@@ -344,14 +345,7 @@ select {
   display: block;
   max-width: 100%;
   margin-top: var(--space-sm);
-  padding: var(--space-xs-sm);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font: inherit;
-  text-overflow: ellipsis;
-  color: var(--text);
-  background: var(--raised);
-  cursor: pointer;
+  background-color: var(--raised);
 }
 p { margin: var(--space-xs-sm) 0; }
 .btn { margin: 3px; max-width: calc(100% - 6px); overflow-wrap: anywhere; white-space: normal; height: auto; min-height: 28px; }
@@ -373,7 +367,7 @@ p { margin: var(--space-xs-sm) 0; }
 .paths button:hover:not(:disabled) { background: var(--hover); }
 .paths button[aria-pressed="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .paths button:focus-visible { outline: 2px solid var(--focus-border); outline-offset: -2px; }
-.paths button:disabled { opacity: .65; }
+.paths button:disabled { opacity: var(--disabled); }
 .recorded [role="alert"] { color: var(--danger); }
 .hunk-list { max-height: min(45vh, 24rem); overflow: auto; margin-block: var(--space-sm); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .hunk-list:focus-visible { outline: 1px solid var(--focus-border); }

@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { localComparison } from "./rowComparison";
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { capturePaused, collabApi, requestDesktopVoiceSetup, snapshot } from "../../bridge";
 import { sameSessionWorker } from "../../draftInput";
 import { useVoiceSetup } from "../../voiceSetup";
+import { wakeMicrophoneOwner } from "../../voiceSignal";
 import VoiceSetupPrompt from "../VoiceSetupPrompt.vue";
 import SGroup from "./SGroup.vue";
 import SRow from "./SRow.vue";
@@ -61,7 +63,9 @@ async function persist(next: boolean) {
 
 <template>
   <SGroup title="Wake word">
-    <SRow label="Wake word" description="Enables local dictation, opens the microphone and downloads the fast detector (40–47 MB). Say “Hey Dial” to send a request to the selected chat.">
+    <SRow label="Wake word"
+      v-bind="saving || setup.busy.value ? {} : localComparison(enabled === true, false, save)"
+      description="Enables local dictation, opens the microphone and downloads the fast detector (40–47 MB). Say “Hey Dial” to send a request to the selected chat.">
       <SSwitch label="Wake word" :model-value="enabled ?? false" :disabled="enabled === null || saving || setup.busy.value" @update:model-value="save" />
     </SRow>
     <template #after>
@@ -72,6 +76,7 @@ async function persist(next: boolean) {
         <template v-else-if="snapshot?.voice.companionWake === 'active'">Microphone on · Listening for your request</template>
         <template v-else-if="snapshot?.voice.companionWake === 'standby'">Microphone on · Listening for “Hey Dial”</template>
         <template v-else>Microphone not listening yet. If it stays off, allow microphone access in system settings and toggle Wake word off and on.</template>
+        <template v-if="!capturePaused && snapshot?.voice.companionWake"> · <bdi>{{ wakeMicrophoneOwner(snapshot.collabChats) }}</bdi></template>
       </p>
     </template>
   </SGroup>

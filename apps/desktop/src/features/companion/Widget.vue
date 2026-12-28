@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, ref, watch } from 'vue';
-import { displayModelName } from "../../modelName";
+import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue';
+import { friendlyModelName } from "../../modelName";
 import type { CollabFinding, CompanionChatChange, ModelOption } from '../../types';
 import Icon from "../../components/Icon.vue";
 import ContextMenu from '../../components/ContextMenu.vue';
@@ -10,15 +10,11 @@ import CompanionChatControls from './CompanionChatControls.vue';
 import ModelPicker from "../../components/ModelPicker.vue";
 import CompanionResearchResults from "./CompanionResearchResults.vue";
 import VoiceSetupPrompt from '../../components/VoiceSetupPrompt.vue';
-import { createVoiceReadiness, useVoiceSetup, type VoiceTarget } from '../../voiceSetup';
 import { MAX_FILE_BYTES } from "../../attachmentFormats";
-import { createMarkdownStream } from "../../markdown";
 import {
   asideLine,
   awaitingAnswer,
-  extractLinks,
   idle,
-  imageSourceLabel,
   shownText,
   statusLine,
   type CaptureMode,
@@ -30,33 +26,25 @@ import {
 
 import type { AppearancePrefs } from '../../appearancePrefs';
 import CafeArtwork from './CafeArtwork.vue';
-import LivePreview from './LivePreview.vue';
 import { useLiveSession, useLiveProgress } from './liveSession';
 import { liveModes, progressCheck, restrictTools, type LiveMode } from './liveInstructions';
-import LiveProgressOptions from './LiveProgressOptions.vue';
 import { withoutLivePoint } from './livePoint';
+import { useWidgetVoice } from './widgetVoice';
+import WidgetLivePanel from './WidgetLivePanel.vue';
+import WidgetConversation from './WidgetConversation.vue';
+import WidgetSignal from './WidgetSignal.vue';
+import WidgetPill from './WidgetPill.vue';
 
 const { transport, prefs } = defineProps<{ transport: Transport; prefs: AppearancePrefs }>();
 const view = ref<View>({ revision: -1, generation: null, reply: null, expanded: false });
 const draft = ref('');
 const images = ref<{ id: string; url: string; data: string; source: string }[]>([]);
-const startingVoice = ref(false);
-const setup = useVoiceSetup();
-const voiceReadiness = createVoiceReadiness();
-function checkVoice(kind: VoiceTarget, resume: () => unknown) {
-  const generation = view.value.generation;
-  if (generation === null || setup.busy.value) return;
-  if (!view.value.expanded) void act(g => transport.expand(g, true));
-  void setup.check(kind, (target, choice, progress) => voiceReadiness.request(generation, target, choice,
-    () => transport.voiceSetup(generation, target, choice, progress)), resume);
-}
 const status = ref('');
 const session = useLiveSession(view, transport, newImageId, status, 'Companion');
-const { remote } = session;
-const { active: sharing, consent, changeHints, opening, frame, annotation, provisional, source } = session;
+const { remote, active: sharing, consent, opening, annotation, provisional } = session;
 const sending = ref(false);
 const stopping = ref(false);
-const capturing = ref(false);
+const activeCapture = shallowRef<{ cancelled: boolean }>();
 const captureMenu = ref(false);
 const captureButton = ref<HTMLButtonElement>();
 const captureModes: { mode: CaptureMode; label: string }[] = [
@@ -64,7 +52,6 @@ const captureModes: { mode: CaptureMode; label: string }[] = [
   { mode: 'window', label: 'Select window' },
   { mode: 'screen', label: 'Capture main display' },
 ];
-let activeCapture: { cancelled: boolean } | undefined;
 const researchOpen = ref(false);
 const researchTopic = ref('');
 const researchBusy = ref(false);
@@ -73,9 +60,7 @@ const menu = ref<ModelMenu | null>(null);
 const modelButton = ref<HTMLButtonElement>();
 const loadingModels = ref(false);
 const lightbox = ref<{ url: string; label: string; detail?: string } | null>(null);
-const replyBox = ref<HTMLElement>();
 const composer = ref<HTMLTextAreaElement>();
-const renderMarkdown = createMarkdownStream();
 
 const live = computed(() => view.value.live ?? idle);
 const text = computed(() => {
@@ -83,8 +68,6 @@ const text = computed(() => {
   // The preview owns this hint, including when the target is no longer current.
   return reply === annotation.value || provisional.value ? withoutLivePoint(reply) : reply;
 });
-const htmlParts = computed(() => (text.value ? renderMarkdown(text.value, live.value.working) : []));
-const links = computed(() => extractLinks(text.value));
 const notice = ref<number | null>(null);
 // A notice stays in the view until something replaces it; once the chat moves on it is old news.
 const line = computed(() => stopping.value ? 'Stopping…' : statusLine(view.value.notice?.[0] === notice.value ? { ...view.value, notice: null } : view.value, status.value));
@@ -104,28 +87,16 @@ watch(
 );
 const unread = computed(() => !view.value.expanded && !live.value.working
   && !!view.value.reply && view.value.reply[0] !== seenReply.value);
-const expandButton = ref<HTMLButtonElement>();
+const pill = ref<InstanceType<typeof WidgetPill>>();
 const isResearching = computed(() => !!mind.value?.tasks.some((task) => task.state === 'running'));
 const canCapture = computed(() => !!view.value.canCapture && !!transport.capture);
 const busy = computed(() => live.value.working && !asking.value);
 const voiceBlocksDraft = computed(() => !!view.value.voice && !live.value.wakeWord);
 const canStop = computed(() => !asking.value && (busy.value || voiceBlocksDraft.value || !!live.value.reading));
 const primaryLabel = computed(() => stopping.value ? 'Stopping…' : canStop.value ? (voiceBlocksDraft.value ? 'Stop voice' : 'Stop') : asking.value ? 'Send answer' : 'Send');
-// No conversation text in the compact surface. Capture controls remain accessible even
-// when a question temporarily replaces Stop with Send answer in the full composer.
 const liveShare = computed(() => !!remote.value || sharing.value);
-const pillLabel = computed(() => {
-  if (liveShare.value) return 'Live';
-  if (live.value.approval || live.value.question) return 'Review';
-  if (view.value.voice) return live.value.wakeWord ? 'Wake' : 'Voice';
-  if (stopping.value) return 'Stopping';
-  if (live.value.reading) return 'Reading';
-  if (live.value.working) return 'Working';
-  if (unread.value) return 'New reply';
-  if (status.value || (view.value.notice && view.value.notice[0] !== notice.value)) return 'Update';
-  if (isResearching.value) return 'Research';
-  return draft.value || images.value.length ? 'Draft' : 'Dial';
-});
+/** The state names the voice island shows too; other voice labels are longer sentences. */
+const voiceState = computed(() => ['Listening', 'Thinking', 'Speaking'].find(state => state === view.value.voice));
 const liveMode = ref<LiveMode>('Collaborate');
 watch(consent, open => { if (open) liveMode.value = 'Collaborate'; }, { flush: 'sync' });
 async function submitLive(text: string, mode: LiveMode, data: string, hint: string, current: () => boolean) {
@@ -134,42 +105,18 @@ async function submitLive(text: string, mode: LiveMode, data: string, hint: stri
   await transport.send(generation, text, [data], { guide: restrictTools(mode), instruction: `${liveModes[mode]} ${hint}` });
   return true;
 }
-const { automatic, follow, stream, streaming, canPause, label: progressLabel, checking, canCheck, arm, pause, checkProgress, autoCheck } = useLiveProgress(
+const progress = useLiveProgress(
   session, view, liveMode, () => !draft.value.trim() && !images.value.length && !sending.value && !stopping.value
     && !startingVoice.value && !live.value.approval && !live.value.question,
   (data, hint, current) => submitLive(progressCheck, 'Guide', data, hint, current), status,
 );
+const { arm, pause, checking } = progress;
+const { startingVoice, setup, resetVoice, pttAvailable, togglePtt, toggleVoice, switchMicrophone, syncVoiceImages, toggleSpeech } =
+  useWidgetVoice(view, transport, status, act, images, session, liveMode, progress);
 const canSend = computed(() => !opening.value && !checking.value && !sending.value && !stopping.value && (asking.value ? !!draft.value.trim() : !voiceBlocksDraft.value && !!(draft.value.trim() || images.value.length)));
-const canShare = computed(() => !view.value.capturePaused && !view.value.voice && !startingVoice.value && !live.value.working && !sending.value && !stopping.value && !capturing.value && !images.value.length && !setup.busy.value);
+const canShare = computed(() => !view.value.capturePaused && !view.value.voice && !startingVoice.value && !live.value.working
+  && !sending.value && !stopping.value && !activeCapture.value && !images.value.length && !setup.busy.value);
 
-const pttAvailable = computed(() => sharing.value && !opening.value && liveMode.value === 'Collaborate' && view.value.expanded && !view.value.capturePaused);
-let pttRevision = 0;
-let pttOwner: number | undefined;
-function disarm() {
-  ++pttRevision;
-  const generation = pttOwner ?? (view.value.pttArmed ? view.value.generation : null);
-  pttOwner = undefined;
-  if (generation !== null) void transport.ptt?.(generation, false).catch(error => {
-    status.value = `Could not disable hold to talk: ${error}`;
-  });
-}
-watch(pttAvailable, available => { if (!available) disarm(); }, { flush: 'sync' });
-onScopeDispose(disarm);
-function togglePtt() {
-  if (view.value.pttArmed) return disarm();
-  const token = ++pttRevision;
-  checkVoice('microphone', async () => {
-    const { generation, voice } = view.value;
-    if (token !== pttRevision || !pttAvailable.value || generation === null || voice || !transport.ptt) return;
-    pause();
-    pttOwner = generation;
-    try { await transport.ptt(generation, true); }
-    catch (error) {
-      voiceReadiness.invalidate();
-      if (token === pttRevision) { disarm(); status.value = String(error); }
-    }
-  });
-}
 function toggleLive() {
   if (remote.value) return session.stopRemote();
   if (sharing.value) { session.end(); return; }
@@ -186,9 +133,7 @@ function addFindingToDraft(finding: CollabFinding) {
   composer.value?.focus();
 }
 
-function setAutonomy(enabled: boolean) {
-  void act((generation) => transport.autonomy(generation, enabled));
-}
+function setAutonomy(enabled: boolean) { void act((generation) => transport.autonomy(generation, enabled)); }
 
 async function toggleResearchBar() {
   researchOpen.value = !researchOpen.value;
@@ -217,8 +162,6 @@ async function startResearch() {
 
 const evidence = ref<ImageResult | null>(null);
 const evidenceFailed = ref(false);
-const evidenceLabel = computed(() => imageSourceLabel(evidence.value, live.value.image));
-const evidenceDetail = computed(() => evidence.value?.path || live.value.image || '');
 
 watch([() => view.value.generation, () => live.value.image], async ([generation, uri], _, onCleanup) => {
   evidence.value = null;
@@ -246,16 +189,12 @@ void transport.subscribe((next) => {
     draft.value = status.value = '';
     notice.value = null;
     images.value = [];
-    sending.value = false;
-    stopping.value = false;
-    capturing.value = false;
-    activeCapture = undefined;
+    sending.value = stopping.value = false;
+    activeCapture.value = undefined;
     captureMenu.value = false;
-    researchOpen.value = false;
-    startingVoice.value = false;
-    setup.clear();
+    researchOpen.value = researchBusy.value = false;
     researchTopic.value = '';
-    researchBusy.value = false;
+    resetVoice();
     menu.value = null;
     loadingModels.value = false;
     lightbox.value = null;
@@ -276,33 +215,14 @@ void transport.subscribe((next) => {
   else stop = unsubscribe;
 }).catch((error) => { status.value = String(error); });
 
-onScopeDispose(() => {
-  disposed = true;
-  discardPrompt?.abort();
-  setup.clear();
-  voiceReadiness.close();
-  stop?.();
-});
+onScopeDispose(() => { disposed = true; discardPrompt?.abort(); stop?.(); });
 
-watch([draft, () => view.value.expanded], async () => {
-  await nextTick();
+watch([draft, () => view.value.expanded], () => {
   const field = composer.value;
   if (!field) return;
   field.style.height = '';
   field.style.height = `${Math.min(field.scrollHeight, 76)}px`;
-});
-
-watch(text, async () => {
-  await nextTick();
-  const box = replyBox.value;
-  if (!box) return;
-  if (live.value.working) {
-    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 64;
-    if (nearBottom) box.scrollTop = box.scrollHeight;
-  } else {
-    box.scrollTop = 0;
-  }
-});
+}, { flush: 'post' });
 
 async function act<T>(run: (generation: number) => Promise<T>): Promise<T | undefined> {
   const { generation } = view.value;
@@ -317,6 +237,10 @@ async function act<T>(run: (generation: number) => Promise<T>): Promise<T | unde
 }
 
 const hasDraft = computed(() => !!(draft.value || images.value.length || researchTopic.value));
+const hideOpenHint = ref(false);
+const openHint = computed(() => hasDraft.value
+  ? 'Open this chat in Dial. Unsent drafts stay in the widget.'
+  : 'Open this same Companion chat in the main Dial window.');
 
 // A generation change clears local inputs. Never carry them into a different owner.
 async function leaveWidget(run: (generation: number) => Promise<void>) {
@@ -349,40 +273,26 @@ async function prepareChatMenu() {
   }) === true;
 }
 
-function openExternal(url: string) {
-  void act((generation) => transport.openUrl(generation, url));
-}
-
-function onReplyClick(event: MouseEvent) {
-  const target = event.target as HTMLElement | null;
-  const anchor = target?.closest('a[href]') as HTMLAnchorElement | null;
-  if (!anchor) return;
-  const href = anchor.getAttribute('href') ?? '';
-  event.preventDefault();
-  if (/^https?:\/\//i.test(href)) {
-    openExternal(href);
-  } else {
-    status.value = 'Open in Dial to view local files.';
-  }
-}
+function openExternal(url: string) { void act((generation) => transport.openUrl(generation, url)); }
 
 async function send(choice?: string) {
   const { generation } = view.value;
   const original = draft.value;
+  const message = original.trim();
   const attached = images.value;
   const question = asking.value ? live.value.question : null;
   if (sending.value || stopping.value || generation === null || canStop.value || (choice === undefined ? !canSend.value : !question)) return;
   sending.value = true;
   status.value = '';
   try {
-    if (question) await transport.answer(generation, question.id, choice ?? null, choice === undefined ? original.trim() : null);
+    if (question) await transport.answer(generation, question.id, choice ?? null, choice === undefined ? message : null);
     else if (sharing.value) {
       pause();
-      if (!await session.send(original.trim(), generation, (data, hint, current) => {
+      if (!await session.send(message, generation, (data, hint, current) => {
         arm();
-        return submitLive(original.trim(), liveMode.value, data, hint, current);
+        return submitLive(message, liveMode.value, data, hint, current);
       })) return pause();
-    } else await transport.send(generation, original.trim(), attached.map((image) => image.data));
+    } else await transport.send(generation, message, attached.map((image) => image.data));
     if (disposed || view.value.generation !== generation || (question && live.value.question && live.value.question.id !== question.id)) return;
     if (choice === undefined && draft.value === original) draft.value = '';
     if (!question && images.value === attached) images.value = [];
@@ -393,54 +303,6 @@ async function send(choice?: string) {
   } finally {
     if (view.value.generation === generation) sending.value = false;
   }
-}
-
-let voiceImageUpdate: Promise<unknown> = Promise.resolve();
-function syncVoiceImages() {
-  const { generation } = view.value;
-  if (generation === null || (!view.value.voice && !startingVoice.value)) return;
-  voiceImageUpdate = voiceImageUpdate.then(() => {
-    if (!disposed && view.value.generation === generation) {
-      return act(g => transport.voice(g, images.value.map(({ id, data }) => ({ id, data })), true));
-    }
-  });
-}
-
-function toggleVoice() {
-  if (sharing.value && !view.value.voice) {
-    if (liveMode.value !== 'Collaborate' || checking.value) return;
-    checkVoice('microphone', startLiveVoice);
-    return;
-  }
-  if (view.value.voice) void switchMicrophone();
-  else checkVoice('microphone', switchMicrophone);
-}
-
-async function startLiveVoice() {
-  const { generation } = view.value;
-  if (!sharing.value || liveMode.value !== 'Collaborate' || checking.value || generation === null || startingVoice.value || view.value.voice) return;
-  startingVoice.value = true;
-  try {
-    await session.startVoice(generation);
-  } catch (error) {
-    voiceReadiness.invalidate();
-    if (view.value.generation === generation) status.value = String(error);
-  } finally {
-    if (view.value.generation === generation) startingVoice.value = false;
-  }
-}
-
-async function switchMicrophone() {
-  const { generation, voice } = view.value;
-  if (generation === null || startingVoice.value) return;
-  if (voice && sharing.value) session.stopVoiceCapture();
-  startingVoice.value = true;
-  const pending = voice ? undefined : images.value.map(({ id, data }) => ({ id, data }));
-  voiceImageUpdate = voiceImageUpdate.then(() => {
-    if (view.value.generation === generation && !!view.value.voice === !!voice) return voiceAction(g => transport.voice(g, pending));
-  });
-  await voiceImageUpdate;
-  if (view.value.generation === generation) startingVoice.value = false;
 }
 
 async function stopTurn() {
@@ -456,9 +318,7 @@ async function stopTurn() {
   }
 }
 
-function primary() {
-  return canStop.value ? stopTurn() : send();
-}
+function primary() { return canStop.value ? stopTurn() : send(); }
 
 async function editTranscript() {
   const { generation } = view.value;
@@ -507,6 +367,11 @@ function onWindowKey(event: KeyboardEvent) {
 window.addEventListener('keydown', onWindowKey);
 onScopeDispose(() => window.removeEventListener('keydown', onWindowKey));
 
+function attachImage(url: string, data: string, source: string) {
+  images.value = [...images.value, { id: newImageId(), url, data, source }];
+  syncVoiceImages();
+}
+
 function onPaste(event: ClipboardEvent) {
   const files = [...(event.clipboardData?.files ?? [])].filter((file) => file.type.startsWith('image/'));
   const { generation } = view.value;
@@ -522,31 +387,24 @@ function onPaste(event: ClipboardEvent) {
     reader.onload = () => {
       if (disposed || generation !== view.value.generation || sharing.value) return;
       const url = String(reader.result);
-      if (images.value.length < MAX_IMAGES) {
-        images.value = [
-          ...images.value,
-          { id: newImageId(), url, data: url.slice(url.indexOf(',') + 1), source: file.name || 'Pasted image' },
-        ];
-        syncVoiceImages();
-      }
+      if (images.value.length < MAX_IMAGES) attachImage(url, url.slice(url.indexOf(',') + 1), file.name || 'Pasted image');
     };
     reader.readAsDataURL(file);
   }
 }
 
 async function captureControl() {
-  if (activeCapture) {
-    if (activeCapture.cancelled || !transport.cancelCapture) return;
-    activeCapture.cancelled = true;
+  const request = activeCapture.value;
+  if (!request) captureMenu.value = !captureMenu.value;
+  else if (!request.cancelled && transport.cancelCapture) {
+    request.cancelled = true;
     await act(transport.cancelCapture);
-  } else {
-    captureMenu.value = !captureMenu.value;
   }
 }
 
 async function captureScreen(mode: CaptureMode) {
   const capture = transport.capture;
-  if (!capture || view.value.generation === null || activeCapture) return;
+  if (!capture || view.value.generation === null || activeCapture.value) return;
   captureMenu.value = false;
   captureButton.value?.focus();
   if (images.value.length >= MAX_IMAGES) {
@@ -554,24 +412,16 @@ async function captureScreen(mode: CaptureMode) {
     return;
   }
   const request = { cancelled: false };
-  activeCapture = request;
-  capturing.value = true;
+  activeCapture.value = request;
   status.value = '';
   try {
     const data = await act((generation) => capture(generation, mode));
-    if (data && activeCapture === request && !request.cancelled && images.value.length < MAX_IMAGES) {
-      images.value = [
-        ...images.value,
-        { id: newImageId(), url: `data:image/png;base64,${data}`, data, source: 'Screenshot' },
-      ];
-      syncVoiceImages();
+    if (data && activeCapture.value === request && !request.cancelled && images.value.length < MAX_IMAGES) {
+      attachImage(`data:image/png;base64,${data}`, data, 'Screenshot');
       if (!view.value.expanded) void act((generation) => transport.expand(generation, true));
     }
   } finally {
-    if (activeCapture === request) {
-      activeCapture = undefined;
-      capturing.value = false;
-    }
+    if (activeCapture.value === request) activeCapture.value = undefined;
   }
 }
 
@@ -592,7 +442,7 @@ watch([() => view.value.generation, () => view.value.expanded], ([generation, ex
   if (!expanded) captureMenu.value = false;
   if (!document.hasFocus() || request?.generation !== generation || request.expanded !== expanded) return;
   if (expanded) composer.value?.focus({ preventScroll: true });
-  else expandButton.value?.focus({ preventScroll: true });
+  else pill.value?.focus();
 }, { flush: 'post' });
 
 async function toggleReply() {
@@ -603,17 +453,6 @@ async function toggleReply() {
     try { await transport.expand(generation, expanded, true); }
     catch (error) { focusRequest = undefined; throw error; }
   });
-}
-
-async function voiceAction(run: (generation: number) => Promise<unknown>) {
-  const ok = await act(g => run(g).then(() => true));
-  if (!ok) voiceReadiness.invalidate();
-}
-
-function toggleSpeech() {
-  const next = !view.value.speakReplies;
-  if (next) checkVoice('speaker', () => voiceAction(generation => transport.prefs(generation, true)));
-  else void act(generation => transport.prefs(generation, false));
 }
 
 async function copyReply() {
@@ -639,56 +478,36 @@ async function loadModels() {
   if (list && (opening || menu.value)) menu.value = list;
 }
 
-function closeModels() {
-  menu.value = null;
-  void nextTick(() => modelButton.value?.focus());
-}
+function closeModels() { menu.value = null; void nextTick(() => modelButton.value?.focus()); }
 
 function pickModel(option: ModelOption) {
   void act((generation) => transport.chooseModel(generation, option.provider, option.modelId));
 }
 
-const chipModel = computed(() => view.value.model ? displayModelName(view.value.model) : 'Default');
+const chipModel = computed(() => view.value.model ? friendlyModelName(view.value.model) : 'Default');
 
-function drag(event: MouseEvent) {
-  const { generation } = view.value;
-  if (generation === null || event.detail !== 1) return;
-  void transport.drag(generation).catch((error) => {
-    if (view.value.generation === generation) status.value = String(error);
-  });
-}
+function drag(event: MouseEvent) { if (event.detail === 1) void act(g => transport.drag(g)); }
 
 function focusEditor(event: FocusEvent | PointerEvent) {
   const target = event.target;
   if (!transport.focusEditor || !event.isTrusted) return;
   if ((target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) && !target.readOnly && !target.disabled) {
-    const focus = transport.focusEditor;
-    void act(focus);
+    void act(transport.focusEditor);
   }
 }
 </script>
 
 <template>
-  <main v-if="view.generation !== null" class="widget" :class="{ working: live.working, folded: !view.expanded }" aria-label="Dial Companion" @focusin="focusEditor" @pointerdown.left="focusEditor">
-    <template v-if="!view.expanded">
-      <button ref="expandButton" class="pill-open" type="button" aria-expanded="false"
-        :aria-label="unread ? 'Expand · new reply' : 'Expand'" aria-describedby="pill-state"
-        :title="`Open Companion · ${pillLabel}`" @click="toggleReply">
-        <span class="signal" :class="{ unread, attention: live.approval || live.question }" aria-hidden="true"><i /><i /><i /><i /><i /></span>
-        <span id="pill-state" role="status">{{ pillLabel }}</span>
-        <Icon v-if="!liveShare && !view.voice && !canStop && pillLabel.length <= 5" name="chevronUp" :size="13" />
-      </button>
-      <button v-if="liveShare" type="button" class="quick-stop screen" aria-label="Stop Live" title="Stop Live" @click="toggleLive"><Icon name="stop" :size="14" /></button>
-      <button v-if="view.voice" type="button" class="quick-stop voice" aria-label="Turn microphone off" :title="`${view.voice} · Turn microphone off`"
-        :disabled="stopping || startingVoice || view.pttArmed" @click="view.voice && switchMicrophone()"><Icon name="mic" :size="15" /></button>
-      <button v-else-if="canStop && !liveShare" type="button" class="quick-stop" aria-label="Stop" title="Stop" :disabled="stopping" @click="stopTurn"><Icon name="stop" :size="14" /></button>
-      <div class="pill-grip" title="Drag to move" @mousedown.left.prevent="drag"><span /></div>
-    </template>
+  <main v-if="view.generation !== null" class="widget" :class="{ working: live.working, folded: !view.expanded }" :data-voice="voiceState" aria-label="Dial Companion" @focusin="focusEditor" @pointerdown.left="focusEditor">
+    <WidgetPill v-if="!view.expanded" ref="pill" :view="view" :voice-state="voiceState" :live-share="liveShare"
+      :can-stop="canStop" :stopping="stopping" :starting-voice="startingVoice" :unread="unread" :is-researching="isResearching"
+      :has-update="!!(status || (view.notice && view.notice[0] !== notice))" :has-draft="!!(draft || images.length)"
+      @expand="toggleReply" @stop-live="toggleLive" @stop-voice="switchMicrophone" @stop="stopTurn" @drag="drag" />
     <template v-else>
     <CafeArtwork v-if="prefs.companionCafe !== 'off'" class="widget-cafe" :animated="prefs.companionCafe === 'animated'" />
     <header class="top" @mousedown.left.self.prevent="drag">
       <div class="brand" :title="view.project ? `Companion · ${view.project}` : 'Companion'">
-        <span class="signal" aria-hidden="true"><i /><i /><i /><i /><i /></span>
+        <WidgetSignal />
         <span class="project">{{ view.chats?.chats.find(chat => chat.id === view.chats?.selected)?.title || view.project || 'Companion' }}</span>
       </div>
       <div class="grip" title="Drag to move" @mousedown.left.prevent="drag"><span /></div>
@@ -700,9 +519,12 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         <button v-if="text && !live.working" type="button" class="icon-btn" title="Copy reply" aria-label="Copy reply" @click="copyReply">
           <Icon name="copy" :size="13" />
         </button>
-        <button type="button" class="icon-btn" title="Open Companion chat in Dial" aria-label="Open Companion chat in Dial" @click="act((g) => transport.open(g))">
-          <Icon name="external" :size="13" />
-        </button>
+        <div class="open-chat" @mouseenter="hideOpenHint = false" @focusin="hideOpenHint = false" @keydown.esc.stop="hideOpenHint = true">
+          <button type="button" class="icon-btn" aria-label="Open Companion chat in Dial" :aria-description="openHint" @click="act((g) => transport.open(g))">
+            <Icon name="external" :size="13" />
+          </button>
+          <span v-if="!hideOpenHint" aria-hidden="true">{{ openHint }}</span>
+        </div>
         <button type="button" class="icon-btn fold" aria-expanded="true" aria-label="Collapse" title="Minimize to pill" @click="toggleReply">
           <Icon name="chevronDown" :size="16" />
         </button>
@@ -713,131 +535,21 @@ function focusEditor(event: FocusEvent | PointerEvent) {
     </header>
 
     <section class="card">
-        <div v-if="consent && !remote" class="live-consent" role="group" aria-label="Dial Live">
-          <strong>Share with {{ view.model || 'your Companion model' }}</strong>
-          <div class="live-modes"><button v-for="(_, name) in liveModes" :key="name" type="button" class="btn btn-secondary" :aria-pressed="liveMode === name" @click="liveMode = name">{{ name }}</button></div>
-          <p>{{ liveModes[liveMode] }} {{ liveMode === 'Collaborate' ? 'Mic: ordinary permissions, snapshots on speech where supported.' : 'Mic off.' }}</p>
-          <p>Sent screenshots are saved and may go to a remote model. Stop Live or Esc ends sharing.</p>
-          <LiveProgressOptions v-model:automatic="automatic" v-model:follow="follow" v-model:stream="stream" :mode="liveMode" :picker="session.available" />
-          <label v-if="session.available && transport.screenChange" class="change-hints">
-            <input v-model="changeHints" type="checkbox" />
-            <span>Use local Omni for this share. Compare before/after previews locally when a picker target changes.</span>
-          </label>
-          <div class="live-sources">
-            <button v-if="session.available" class="btn btn-secondary" :disabled="!canShare" @click="session.start('picker')">Choose source</button>
-            <button v-if="canCapture" class="btn btn-secondary" :disabled="!canShare" @click="session.start('display')">Share main display</button>
-            <span v-if="!session.available && !canCapture">Screen sharing unavailable in this webview.</span>
-            <button class="btn btn-secondary" @click="consent = false">Cancel</button>
-          </div>
-        </div>
-        <div v-if="sharing" class="live-strip">
-          <span role="status">{{ liveMode }} · {{ opening ? 'Connecting…' : source === 'display' ? 'Main display' : 'Selected source' }} · {{ progressLabel || (!view.voice ? 'Snapshot on send' : live.utteranceImages ? 'Snapshot on speech' : 'Voice without screen') }}</span>
-          <div v-if="pttAvailable && transport.ptt">
-            <button class="btn btn-secondary" type="button" :aria-pressed="!!view.pttArmed"
-              :disabled="!view.pttArmed && (!!view.voice || startingVoice || setup.busy.value || checking)" @click="togglePtt">
-              {{ view.pttArmed ? 'Disable' : 'Enable' }} global hold to talk · Ctrl/⌘ Alt Shift V
-            </button>
-            <span v-if="view.pttHeld" role="status">Release to finish speaking</span>
-          </div>
-          <LivePreview :frame="frame" :reply="annotation" :provisional="provisional" :preview="session.preview.value" :observe-changes="streaming"
-            :classify="changeHints ? session.classifyChange : undefined" @changed="autoCheck" />
-          <button v-if="canPause" type="button" class="btn btn-secondary" @click="pause">Pause checks</button>
-          <button v-if="canCheck" type="button" class="btn btn-secondary" title="Send a fresh screenshot for guidance without tools" @click="checkProgress()">Check progress</button>
-        </div>
-        <div v-if="live.speechPreview && live.hearingId && !live.wakeWord" class="voice-transcript">
-          <div class="voice-phrase" role="status"><strong>Hearing…</strong> {{ live.speechPreview }}</div>
-        </div>
-        <div v-else-if="live.transcript" class="voice-transcript">
-          <div class="voice-phrase" role="log" aria-label="Voice transcript">
-            <strong>You said:</strong> {{ live.transcript }}
-          </div>
-          <button
-            v-if="!live.question && !live.approval"
-            type="button"
-            class="voice-edit"
-            :disabled="stopping"
-            title="Stop voice and add the transcript to your draft"
-            @click="editTranscript"
-          >Edit in composer</button>
-        </div>
-        <div v-if="text || live.image" ref="replyBox" class="reply" tabindex="0" @click="onReplyClick">
-          <div v-if="htmlParts.length" class="prose widget-prose" aria-label="Companion reply" aria-live="polite">
-            <div v-for="(html, index) in htmlParts" :key="index" class="markdown-part" v-html="html" />
-          </div>
-
-          <div v-if="links.length" class="sources" aria-label="Links in reply">
-            <button
-              v-for="item in links"
-              :key="item.url"
-              type="button"
-              class="source-chip"
-              :title="item.url"
-              @click.stop="openExternal(item.url)"
-            >
-              <Icon name="link" :size="11" class="source-icon" />
-              <span class="source-label">{{ item.label }}</span>
-              <span v-if="item.label !== item.host" class="source-host">{{ item.host }}</span>
-              <Icon name="external" :size="10" class="source-ext" />
-            </button>
-          </div>
-
-          <figure v-if="evidence" class="evidence">
-            <button
-              type="button"
-              class="evidence-frame"
-              :title="evidenceDetail ? `Preview ${evidenceDetail}` : 'Preview image'"
-              @click.stop="lightbox = { url: evidence.url, label: evidenceLabel, detail: evidenceDetail }"
-            >
-              <img
-                :src="evidence.url"
-                :alt="evidenceLabel"
-                @error="evidenceFailed = true; evidence = null"
-              />
-            </button>
-            <figcaption class="evidence-meta" :title="evidenceDetail || evidenceLabel">
-              <Icon name="image" :size="11" class="evidence-icon" />
-              <span class="evidence-name">{{ evidenceLabel }}</span>
-              <span v-if="evidenceDetail && evidenceDetail !== evidenceLabel" class="evidence-path">{{ evidenceDetail }}</span>
-            </figcaption>
-          </figure>
-          <p v-else-if="evidenceFailed" class="evidence-error">
-            Could not load image ({{ evidenceLabel }}).
-          </p>
-        </div>
-
-        <div v-else class="reply empty">
-          <span v-if="!live.working">Ask anything or talk through what you’re working on.</span>
-        </div>
-
-        <CompanionResearchResults v-if="mind?.findings?.length" :key="view.generation" :findings="mind.findings" :add-to-draft="canAddFinding ? addFindingToDraft : undefined" />
-
-        <div v-if="live.approval" class="prompt" role="alert">
-          <p :title="live.approval.summary">
-            <strong>Allow {{ live.approval.tool }}?</strong> {{ live.approval.summary }}
-          </p>
-          <div class="prompt-actions">
-            <button type="button" class="btn btn-primary" @click="act((g) => transport.approve(g, live.approval!.id, 'allow'))">Allow</button>
-            <button type="button" class="btn btn-secondary" @click="act((g) => transport.approve(g, live.approval!.id, 'deny'))">Deny</button>
-          </div>
-        </div>
-        <div v-else-if="live.question" class="question-prompt">
-          <p class="ask" :title="live.question.text">
-            <span>{{ live.question.text }}</span>
-            <button v-if="!live.question.answerable" type="button" class="inline-link" @click="act((g) => transport.open(g))">Answer in Dial</button>
-          </p>
-          <div v-if="asking && live.question.options.length" class="answer-options" aria-label="Suggested answers" role="group">
-            <button v-for="option in live.question.options" :key="option" type="button" class="btn btn-secondary" :disabled="sending" @click="send(option)">{{ option }}</button>
-          </div>
-        </div>
+        <WidgetLivePanel v-model="liveMode" :view="view" :session="session" :progress="progress"
+          :can-share="canShare" :can-capture="canCapture" :screen-change="!!transport.screenChange"
+          :ptt-available="pttAvailable && !!transport.ptt" :voice-busy="startingVoice || setup.busy.value" @toggle-ptt="togglePtt" />
+        <WidgetConversation :live="live" :text="text" :evidence="evidence" :evidence-failed="evidenceFailed"
+          :sending="sending" :stopping="stopping" @edit-transcript="editTranscript" @open-external="openExternal"
+          @status="status = $event" @preview="lightbox = $event" @image-error="evidenceFailed = true; evidence = null"
+          @approve="(id, decision) => act(g => transport.approve(g, id, decision))" @open="act(g => transport.open(g))" @answer="send">
+          <CompanionResearchResults v-if="mind?.findings?.length" :key="view.generation" :findings="mind.findings" :add-to-draft="canAddFinding ? addFindingToDraft : undefined" />
+        </WidgetConversation>
     </section>
 
     <div v-if="line || aside || live.working" class="status" role="status" :title="line || aside">
       <span v-if="live.working" class="status-dot" aria-hidden="true" />
-      <span class="status-line">{{ line || aside }}</span>
-      <button
-        v-if="hasResearch"
-        type="button"
-        class="inline-link"
+      <span class="status-line">{{ line || aside }}<template v-if="line === 'Listening' && voiceState === 'Listening' && !live.wakeWord && !view.pttArmed && !live.speechPreview"> · Speech sends automatically</template></span>
+      <button v-if="hasResearch" type="button" class="inline-link"
         :title="mind!.held ? 'Resume background research' : 'Pause background research'"
         @click="setAutonomy(mind!.held)"
       >
@@ -849,21 +561,12 @@ function focusEditor(event: FocusEvent | PointerEvent) {
 
     <div v-if="images.length" class="attachments" aria-label="Attached images">
       <div v-for="(image, index) in images" :key="image.id" class="thumb" :title="image.source">
-        <button
-          type="button"
-          class="thumb-preview"
-          @click="lightbox = { url: image.url, label: image.source }"
-        >
+        <button type="button" class="thumb-preview" @click="lightbox = { url: image.url, label: image.source }">
           <img :src="image.url" :alt="image.source" />
         </button>
         <span class="thumb-label">{{ image.source }}</span>
-        <button
-          type="button"
-          class="thumb-remove"
-          :aria-label="`Remove ${image.source}`"
-          title="Remove image"
-          @click="removeImage(index)"
-        >
+        <button type="button" class="thumb-remove"
+          :aria-label="`Remove ${image.source}`" title="Remove image" @click="removeImage(index)">
           <Icon name="cross" :size="10" />
         </button>
       </div>
@@ -871,11 +574,7 @@ function focusEditor(event: FocusEvent | PointerEvent) {
 
     <form v-if="researchOpen" class="research-bar" @submit.prevent="startResearch">
       <Icon name="search" :size="13" class="research-bar-icon" />
-      <input
-        ref="researchInput"
-        v-model="researchTopic"
-        type="text"
-        class="research-input"
+      <input ref="researchInput" v-model="researchTopic" type="text" class="research-input"
         aria-label="Research topic (optional)"
         placeholder="Topic (optional) — blank analyzes project & memory"
         @keydown.esc.stop.prevent="researchOpen = false"
@@ -890,44 +589,29 @@ function focusEditor(event: FocusEvent | PointerEvent) {
 
     <div class="message-dock">
     <form class="composer" @submit.prevent="primary">
-      <textarea
-        ref="composer"
-        v-model="draft"
-        rows="1"
-        aria-label="Message Companion"
+      <textarea ref="composer" v-model="draft" rows="1" aria-label="Message Companion"
         :placeholder="asking ? 'Type your answer…' : 'Message Companion…'"
         title="Return sends · ⇧Return new line · ⌘V pastes images"
         @keydown="onKey"
         @paste="onPaste"
       />
-      <button
-        type="submit"
-        class="send"
-        :class="{ stop: canStop && !stopping }"
-        :disabled="stopping || (!canStop && !canSend)"
-        :title="primaryLabel"
-        :aria-label="primaryLabel"
-      >
+      <button type="submit" class="send"
+        :class="{ stop: canStop && !stopping }" :disabled="stopping || (!canStop && !canSend)"
+        :title="primaryLabel" :aria-label="primaryLabel">
         <Icon :name="canStop || stopping ? 'stop' : 'arrowUp'" :size="14" />
       </button>
     </form>
 
     <footer class="controls">
-      <button
-        type="button"
-        class="tool-btn mic"
-        :aria-pressed="!!view.voice"
+      <button type="button" class="tool-btn mic" :aria-pressed="!!view.voice"
         :disabled="view.pttArmed || opening || checking || stopping || startingVoice || (!view.voice && (setup.busy.value || (sharing && liveMode !== 'Collaborate')))"
-        :title="view.voice ? `${view.voice} · Turn microphone off` : 'Turn microphone on'"
-        aria-label="Microphone"
+        :title="view.voice ? `${view.voice} · Turn microphone off` : 'Turn microphone on · Speech sends automatically'"
+        aria-label="Microphone" :aria-description="!view.voice ? 'Speech sends automatically.' : undefined"
         @click="toggleVoice"
       >
         <Icon name="mic" :size="14" />
       </button>
-      <button
-        type="button"
-        class="tool-btn"
-        :aria-pressed="speaking"
+      <button type="button" class="tool-btn" :aria-pressed="speaking"
         :disabled="!speaking && setup.busy.value"
         :title="speaking ? 'Turn spoken replies off (text only)' : 'Turn spoken replies on (microphone not required)'"
         aria-label="Spoken replies"
@@ -936,38 +620,27 @@ function focusEditor(event: FocusEvent | PointerEvent) {
         <Icon :name="speaking ? 'volume' : 'volumeOff'" :size="14" />
       </button>
       <div v-if="canCapture && !sharing" class="capture-control">
-        <button
-          ref="captureButton"
-          type="button"
-          class="tool-btn"
-          :disabled="capturing && !transport.cancelCapture"
-          :aria-expanded="capturing ? undefined : captureMenu"
-          :title="capturing ? 'Cancel screenshot selection' : 'Attach a screenshot'"
-          :aria-label="capturing ? 'Cancel screenshot selection' : 'Attach a screenshot'"
+        <button ref="captureButton" type="button" class="tool-btn"
+          :disabled="!!activeCapture && !transport.cancelCapture"
+          :aria-expanded="activeCapture ? undefined : captureMenu"
+          :title="activeCapture ? 'Cancel screenshot selection' : 'Attach a screenshot'"
+          :aria-label="activeCapture ? 'Cancel screenshot selection' : 'Attach a screenshot'"
           @click="captureControl"
         >
-          <Icon :name="capturing ? 'cross' : 'image'" :size="14" />
+          <Icon :name="activeCapture ? 'cross' : 'image'" :size="14" />
         </button>
         <div v-if="captureMenu" class="capture-options" role="group" aria-label="Screenshot modes">
           <button v-for="{ mode, label } in captureModes" :key="mode" type="button" class="btn btn-secondary" @click="captureScreen(mode)">{{ label }}</button>
         </div>
       </div>
-      <button
-        type="button"
-        class="tool-btn"
-        :aria-pressed="researchOpen || isResearching"
+      <button type="button" class="tool-btn" :aria-pressed="researchOpen || isResearching"
         :title="isResearching ? 'Research in progress · click to queue another topic' : 'Research a topic or review the project and memory'"
         aria-label="Research project or topic"
         @click="toggleResearchBar"
       >
         <Icon name="search" :size="14" />
       </button>
-      <button
-        ref="modelButton"
-        type="button"
-        class="model-chip"
-        aria-haspopup="dialog"
-        :aria-expanded="!!menu"
+      <button ref="modelButton" type="button" class="model-chip" aria-haspopup="dialog" :aria-expanded="!!menu"
         :title="`Model: ${chipModel} · click to switch`"
         :disabled="loadingModels"
         @click="loadModels"
@@ -1007,20 +680,8 @@ function focusEditor(event: FocusEvent | PointerEvent) {
 </template>
 
 <style scoped>
-.live-toggle { padding: 3px 7px; border-radius: 12px; background: var(--hover); color: var(--text); font-size: 11px; white-space: nowrap; }
-.live-toggle.sharing { background: #932e39; color: white; }
-.live-strip, .live-consent { max-height: 42vh; overflow: auto; flex: none; background: var(--surface); border-radius: var(--radius-md); padding: 8px; font-size: var(--text-sm); }
-.live-strip { max-height: 50vh; text-align: center; color: var(--text-muted); }
-.live-consent { max-height: 65vh; padding-bottom: 0; }
-.live-sources { position: sticky; bottom: 0; padding: 4px 0; background: var(--surface); }
-.live-sources button.btn { padding: 4px 6px; font-size: var(--text-xs); }
-.live-consent .live-modes button { padding: 4px 7px; font-size: var(--text-xs); }
-.live-consent p { margin: 6px 0; line-height: 1.4; }
-.live-consent button { margin: 2px; }
-.live-modes { display: flex; flex-wrap: wrap; margin-top: 4px; }
-.live-modes button[aria-pressed='true'] { background: var(--text); color: var(--surface); }
-.live-strip .btn { margin: 2px; }
-.change-hints { display: flex; align-items: start; gap: 6px; margin-bottom: 6px; line-height: 1.4; }
+.live-toggle { padding: 3px 7px; border-radius: 12px; background: var(--hover); color: var(--text); font-size: var(--text-xs); white-space: nowrap; }
+.live-toggle.sharing { background: var(--danger); color: var(--bg); }
 .widget {
   position: relative;
   isolation: isolate;
@@ -1041,18 +702,12 @@ function focusEditor(event: FocusEvent | PointerEvent) {
   transition: border-color var(--dur-slow) var(--ease);
 }
 
-.widget-cafe {
-  z-index: -1;
-  background: var(--bg);
-}
+.widget-cafe { z-index: -1; background: var(--bg); }
 .widget-cafe::after {
   content: '';
   position: absolute;
   inset: 0;
   background: linear-gradient(var(--bg), transparent 16% 78%, var(--bg));
-}
-.widget:has(.widget-cafe) .reply {
-  background: color-mix(in srgb, var(--surface) 84%, transparent);
 }
 
 html[data-companion-panel] .widget:not(.folded) {
@@ -1063,9 +718,7 @@ html[data-companion-panel] .widget:not(.folded) {
   html[data-companion-panel] .widget:not(.folded) { background: var(--bg); }
 }
 
-.widget.working {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
-}
+.widget.working { border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong)); }
 
 .top {
   flex: none;
@@ -1077,54 +730,26 @@ html[data-companion-panel] .widget:not(.folded) {
   user-select: none;
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs-sm);
-  min-width: 0;
-  pointer-events: none;
-}
+.brand, .status, .research-bar { display: flex; align-items: center; gap: var(--space-xs-sm); }
 
-.signal {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  color: var(--accent);
-  position: relative;
-}
-.signal i { width: 2.5px; height: 5px; border-radius: 4px; background: currentColor; }
-.signal i:nth-child(2) { height: 12px; animation-delay: -0.35s; }
-.signal i:nth-child(3) { height: 18px; animation-delay: -0.2s; }
-.signal i:nth-child(4) { height: 10px; animation-delay: -0.05s; }
-.signal.unread::after, .signal.attention::after {
-  content: ''; position: absolute; top: 0; right: -2px; width: 6px; height: 6px;
-  border-radius: 50%; background: #80f2c1; box-shadow: 0 0 0 2px #25252a;
-}
-.signal.attention::after { background: #ff997a; }
+.brand { min-width: 0; pointer-events: none; }
+
 @media (prefers-reduced-motion: no-preference) {
-  .working .signal:not(.attention) i { animation-name: breathe; animation-duration: .7s; animation-iteration-count: infinite; animation-direction: alternate; }
   .widget:not(.folded) .card { animation: reveal .18s var(--ease); }
 }
-@keyframes breathe { to { transform: scaleY(.52); } }
 @keyframes reveal { from { opacity: .45; transform: translateY(4px); } }
 
 @keyframes pulse {
   to { opacity: 0.35; }
 }
 
-.project {
-  font-size: var(--text-base);
-  font-weight: 600;
-  color: var(--text);
-  white-space: nowrap;
+.project, .status-line, .thumb-label, .model-chip-label, .lightbox-title, .lightbox-path {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
+
+.project { font-size: var(--text-base); font-weight: 600; color: var(--text); }
 
 .grip {
   width: 32px;
@@ -1134,9 +759,7 @@ html[data-companion-panel] .widget:not(.folded) {
   cursor: grab;
 }
 
-.grip:active {
-  cursor: grabbing;
-}
+.grip:active { cursor: grabbing; }
 
 .grip span {
   width: 20px;
@@ -1146,24 +769,34 @@ html[data-companion-panel] .widget:not(.folded) {
   pointer-events: none;
 }
 
-.top-actions {
-  justify-self: end;
-  display: flex;
-  align-items: center;
-  gap: var(--space-xxs);
-}
+.top-actions { justify-self: end; display: flex; align-items: center; gap: var(--space-xxs); }
 
-.icon-btn {
-  width: 26px;
-  height: 28px;
-  display: grid;
-  place-items: center;
+.open-chat span {
+  display: none;
+  position: absolute;
+  z-index: 2;
+  right: 12px;
+  max-width: min(26ch, 85%);
+  padding: var(--space-sm);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  cursor: default;
+}
+.open-chat:hover span, .open-chat:has(:focus-visible) span { display: block; }
+
+.icon-btn { width: 26px; height: 28px; }
+.tool-btn, .send { width: 30px; height: 30px; }
+.icon-btn, .tool-btn, .send, .thumb-remove { display: grid; place-items: center; }
+.icon-btn, .tool-btn {
   border-radius: var(--radius-sm);
   color: var(--text-muted);
   transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
-.icon-btn:hover {
+.icon-btn:hover, .tool-btn:hover:not(:disabled), .thumb-remove:hover, .model-chip:hover {
   background: var(--hover);
   color: var(--text);
 }
@@ -1176,306 +809,8 @@ html[data-companion-panel] .widget:not(.folded) {
   gap: var(--space-xs-sm);
 }
 
-.reply {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 14px 12px;
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--surface) 52%, transparent);
-  user-select: text;
-}
-
-.voice-transcript {
-  flex: none;
-  display: flex;
-  align-items: start;
-  gap: var(--space-sm);
-  padding: 7px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  font-size: var(--text-sm);
-  color: var(--text);
-}
-
-.voice-phrase {
-  flex: 1;
-  min-width: 0;
-  max-height: 66px;
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-
-.voice-phrase strong {
-  color: var(--text-faint);
-  font-weight: 600;
-}
-
-.voice-edit {
-  flex: none;
-  padding: var(--space-xxs) var(--space-xs-sm);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--text);
-  font-size: var(--text-xs);
-  cursor: pointer;
-}
-
-.voice-edit:hover:not(:disabled) { background: var(--hover); }
-
-.reply.empty {
-  display: grid;
-  place-items: center;
-  text-align: center;
-  color: var(--text-faint);
-  font-size: var(--text-sm);
-  padding: var(--space-lg);
-}
-
-.widget-prose {
-  font-size: 14px;
-  line-height: 1.58;
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
-
-.widget-prose :deep(p) {
-  margin: 0 0 var(--space-sm);
-}
-
-.widget-prose :deep(p:last-child) {
-  margin-bottom: 0;
-}
-
-.widget-prose :deep(ul),
-.widget-prose :deep(ol) {
-  margin: var(--space-xs) 0 var(--space-sm);
-  padding-left: 18px;
-}
-
-.widget-prose :deep(li) {
-  margin: var(--space-xxs) 0;
-}
-
-.widget-prose :deep(a) {
-  color: var(--accent);
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-
-.widget-prose :deep(a:hover) {
-  color: var(--accent-hover);
-  text-decoration-color: currentColor;
-}
-
-.widget-prose :deep(code) {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--code-inline);
-  background: var(--bubble);
-  padding: 1px 4px;
-  border-radius: 4px;
-}
-
-.widget-prose :deep(pre) {
-  margin: var(--space-xs-sm) 0;
-  padding: var(--space-sm) var(--space-sm-md);
-  border-radius: var(--radius-sm);
-  background: var(--bubble);
-  border: 1px solid var(--border);
-  overflow-x: auto;
-}
-
-.widget-prose :deep(pre code) {
-  padding: 0;
-  background: none;
-}
-
-.widget-prose :deep(blockquote) {
-  margin: var(--space-xs-sm) 0;
-  padding-left: var(--space-sm-md);
-  border-left: 2px solid var(--border-strong);
-  color: var(--text-muted);
-}
-
-.sources {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: var(--space-sm-md);
-  padding-top: var(--space-sm);
-  border-top: 1px solid var(--border);
-}
-
-.source-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs);
-  max-width: 100%;
-  padding: 3px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg);
-  color: var(--text);
-  font-size: var(--text-xs);
-  line-height: 1.3;
-  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
-}
-
-.source-chip:hover {
-  background: var(--hover);
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
-}
-
-.source-icon {
-  flex: none;
-  color: var(--accent);
-}
-
-.source-label {
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 170px;
-}
-
-.source-host {
-  color: var(--text-faint);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 110px;
-}
-
-.source-ext {
-  flex: none;
-  color: var(--text-faint);
-}
-
-.evidence {
-  margin: var(--space-sm-md) 0 0;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg);
-  overflow: hidden;
-}
-
-.evidence-frame {
-  display: block;
-  width: 100%;
-  padding: var(--space-xs-sm);
-  cursor: zoom-in;
-  background: transparent;
-}
-
-.evidence-frame img {
-  display: block;
-  width: 100%;
-  max-height: 168px;
-  object-fit: contain;
-  border-radius: 5px;
-}
-
-.evidence-meta {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 8px;
-  border-top: 1px solid var(--border);
-  font-size: var(--text-xs);
-  color: var(--text-muted);
-  min-width: 0;
-}
-
-.evidence-icon {
-  flex: none;
-  color: var(--text-faint);
-}
-
-.evidence-name {
-  flex: none;
-  font-weight: 500;
-  color: var(--text);
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.evidence-path {
-  flex: 1;
-  min-width: 0;
-  color: var(--text-faint);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.evidence-error {
-  margin: var(--space-sm) 0 0;
-  font-size: var(--text-xs);
-  color: var(--danger);
-}
-
-.prompt {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  padding: var(--space-sm) var(--space-sm-md);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
-}
-
-.prompt p {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  font-size: var(--text-sm);
-  line-height: 1.35;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.prompt-actions {
-  flex: none;
-  display: flex;
-  gap: 5px;
-}
-
-.ask {
-  flex: none;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  margin: 0;
-  padding: var(--space-xs-sm) var(--space-sm-md);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  font-size: var(--text-sm);
-  color: var(--text-muted);
-}
-
-
 .status {
   flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs-sm);
   min-height: 16px;
   padding: 0 var(--space-xxs);
   font-size: var(--text-xs);
@@ -1491,31 +826,9 @@ html[data-companion-panel] .widget:not(.folded) {
   animation: pulse 1s ease-in-out infinite alternate;
 }
 
-.status-line {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.status-line { flex: 1; min-width: 0; }
 
-.inline-link {
-  flex: none;
-  color: var(--accent);
-  font-size: var(--text-xs);
-  font-weight: 500;
-}
-
-.inline-link:hover {
-  text-decoration: underline;
-}
-
-.attachments {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-xs-sm);
-}
+.attachments { flex: none; display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); }
 
 .thumb {
   display: inline-flex;
@@ -1536,53 +849,29 @@ html[data-companion-panel] .widget:not(.folded) {
   flex: none;
 }
 
-.thumb-preview img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
+.thumb-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
-.thumb-label {
-  font-size: var(--text-xs);
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+.thumb-label { font-size: var(--text-xs); color: var(--text-muted); }
 
 .thumb-remove {
   width: 16px;
   height: 16px;
-  display: grid;
-  place-items: center;
   border-radius: 4px;
   color: var(--text-faint);
   flex: none;
 }
 
-.thumb-remove:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
 .research-bar {
   flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs-sm);
   padding: 4px 5px 4px 8px;
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border-strong));
 }
 
-.research-bar-icon {
-  flex: none;
-  color: var(--accent);
-}
+.research-bar-icon { flex: none; color: var(--accent); }
 
-.research-input {
+.research-input, textarea {
   flex: 1;
   min-width: 0;
   height: 24px;
@@ -1590,13 +879,11 @@ html[data-companion-panel] .widget:not(.folded) {
   background: transparent;
   color: var(--text);
   font-family: inherit;
-  font-size: var(--text-xs);
   outline: none;
 }
 
-.research-input::placeholder {
-  color: var(--text-faint);
-}
+.research-input { font-size: var(--text-xs); }
+.research-input::placeholder, textarea::placeholder { color: var(--text-faint); }
 
 .message-dock {
   flex: none;
@@ -1616,75 +903,29 @@ html[data-companion-panel] .widget:not(.folded) {
 }
 
 textarea {
-  flex: 1;
-  min-width: 0;
-  height: 24px;
   max-height: 76px;
   padding: 3px 0;
   resize: none;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font-family: inherit;
   font-size: var(--text-base);
   line-height: 1.38;
-  outline: none;
-}
-
-textarea::placeholder {
-  color: var(--text-faint);
 }
 
 .send {
   flex: none;
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
   border-radius: 50%;
   background: var(--accent);
   color: var(--on-accent);
   transition: background-color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
 }
 
-.send:hover:not(:disabled) {
-  background: var(--accent-hover);
-}
+.send:hover:not(:disabled) { background: var(--accent-hover); }
 
-.send:disabled {
-  background: var(--hover);
-  color: var(--text-faint);
-  cursor: default;
-}
+.send:disabled { background: var(--hover); color: var(--text-faint); cursor: default; }
 
-.send.stop {
-  background: var(--danger);
-  color: var(--on-accent);
-}
+.send.stop { background: var(--danger); color: var(--on-accent); }
 
-.controls {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-}
+.controls { flex: none; display: flex; align-items: center; gap: var(--space-xs); }
 
-.answer-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-xs);
-  max-height: calc(2 * var(--control-height) + var(--space-xs));
-  overflow: auto;
-}
-.answer-options .btn {
-  max-width: 100%;
-  min-height: var(--control-height);
-  height: auto;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.question-prompt { flex: none; }
 .capture-control { position: relative; }
 .capture-options {
   position: absolute;
@@ -1700,35 +941,14 @@ textarea::placeholder {
   box-shadow: var(--shadow-pop);
 }
 
-.tool-btn {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-
-.tool-btn:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.tool-btn:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
+.tool-btn:disabled { opacity: 0.4; cursor: default; }
 
 .tool-btn[aria-pressed="true"] {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--accent);
 }
 
-.tool-btn.mic[aria-pressed="true"] {
-  background: #f59a46;
-  color: #251507;
-}
+.tool-btn.mic[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 
 .model-chip {
   margin-left: auto;
@@ -1746,17 +966,6 @@ textarea::placeholder {
   background: var(--surface);
 }
 
-.model-chip:hover {
-  color: var(--text);
-  background: var(--hover);
-}
-
-.model-chip-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .widget.folded {
   width: min(124px, 100vw);
   height: min(40px, 100vh);
@@ -1765,31 +974,10 @@ textarea::placeholder {
   align-items: center;
   gap: 2px;
   border-radius: 999px;
-  border: 1px solid #ffffff40;
-  background: linear-gradient(155deg, #38383e, #19191e 74%);
-  color: #fff;
-  box-shadow: inset 0 1px 0 #ffffff12;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
 }
-.pill-open {
-  flex: 1; min-width: 0; height: 100%; display: flex; gap: 5px; align-items: center;
-  padding: 0 0 0 4px; border-radius: 20px; font: 600 12px/1 var(--font-ui); color: inherit;
-}
-.pill-open:hover, .pill-grip:hover { background: #ffffff14; }
-.pill-open .signal { color: #ffca82; }
-.pill-open :deep(svg) { margin-left: auto; color: #cccbd1; flex: none; }
-.pill-open [role=status] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.pill-grip { display: grid; place-items: center; width: 23px; height: 100%; cursor: grab; border-radius: 0 20px 20px 0; }
-.pill-grip:active { cursor: grabbing; }
-.pill-grip span { width: 10px; height: 15px; background: radial-gradient(circle, #b0afb8 1px, transparent 1.4px) 0 0/5px 5px; }
-.quick-stop { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; color: white; background: #ffffff26; }
-.quick-stop.screen { background: #c12e46; }
-.quick-stop.voice { color: #251507; background: #f59a46; }
-.quick-stop:hover { filter: brightness(1.18); }
-.folded button:focus-visible { outline-color: white; }
-.folded .pill-open:not(:has(svg)) .signal { width: 16px; gap: 1px; }
-.folded .pill-open:not(:has(svg)) { font-size: 11px; gap: 4px; padding-left: 2px; }
-.folded:has(.quick-stop:not(.voice)) .signal { display: none; }
-.folded:has(.quick-stop:not(.voice)) .pill-open { justify-content: center; }
 
 .lightbox {
   position: absolute;
@@ -1815,21 +1003,9 @@ textarea::placeholder {
   box-shadow: var(--shadow-pop);
 }
 
-.lightbox-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm);
-}
+.lightbox-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
 
-.lightbox-title {
-  font-size: var(--text-xs);
-  font-weight: 500;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.lightbox-title { font-size: var(--text-xs); font-weight: 500; color: var(--text); }
 
 .lightbox-img {
   display: block;
@@ -1840,14 +1016,7 @@ textarea::placeholder {
   background: var(--surface);
 }
 
-.lightbox-path {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--text-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.lightbox-path { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-faint); }
 
 .error-state {
   margin: auto;
@@ -1857,16 +1026,8 @@ textarea::placeholder {
   text-align: center;
 }
 
-button:focus-visible,
-.reply:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .widget,
-  .status-dot {
-    animation: none;
-  }
+  .widget, .status-dot { animation: none; }
 }
 </style>
+<style scoped src="./widgetControls.css"></style>

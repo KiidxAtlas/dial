@@ -378,6 +378,33 @@ fn arguments_keep_only_validated_worker_fields() {
             json!({"cases":[case.clone()],"top":500}),
             Err("top"),
         ),
+        (
+            Operation::DiagnoseLoop,
+            json!({"prompt_tokens":[1,2],"generated_tokens":[3,4,5],"window":128,"top":10,"compare_kv_bits":4,"attribute":false}),
+            Ok(
+                json!({"prompt_tokens":[1,2],"generated_tokens":[3,4,5],"window":128,"top":10,"compare_kv_bits":4,"attribute":false}),
+            ),
+        ),
+        (
+            Operation::DiagnoseLoop,
+            json!({"messages":[{"role":"user","content":"q"}],"reply":"Wait, actually, wait"}),
+            Ok(json!({"messages":[{"role":"user","content":"q"}],"reply":"Wait, actually, wait"})),
+        ),
+        (
+            Operation::DiagnoseLoop,
+            json!({"prompt_tokens":[1],"generated_tokens":[2]}),
+            Err("generated_tokens"),
+        ),
+        (
+            Operation::DiagnoseLoop,
+            json!({"messages":[{"role":"user","content":"q"}],"reply":"Wait","compare_kv_bits":5}),
+            Err("compare_kv_bits"),
+        ),
+        (
+            Operation::DiagnoseLoop,
+            json!({"messages":[{"role":"user","content":"q"}],"reply":"Wait","attribute":"no"}),
+            Err("attribute"),
+        ),
     ];
     for (op, input, expected) in cases {
         let actual = arguments(*op, input);

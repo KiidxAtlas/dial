@@ -23,12 +23,6 @@ pub struct LocalHints {
     pub presence_penalty: Option<f64>,
     /// Loop recovery: repetition penalty for this request only (never overrides a profile value).
     pub repetition_penalty: Option<f64>,
-    /// llama.cpp: lookback window for repetition penalty (`repeat_last_n`).
-    pub repeat_last_n: Option<u32>,
-    /// llama.cpp: DRY (Don't Repeat Yourself) sequence-repetition sampler controls.
-    pub dry_multiplier: Option<f64>,
-    pub dry_allowed_length: Option<u32>,
-    pub dry_penalty_last_n: Option<u32>,
 }
 impl LocalHints {
     pub fn is_empty(&self) -> bool {
@@ -50,10 +44,6 @@ impl LocalHints {
             prompt_progress: self.prompt_progress || base.prompt_progress,
             presence_penalty: self.presence_penalty.or(base.presence_penalty),
             repetition_penalty: self.repetition_penalty.or(base.repetition_penalty),
-            repeat_last_n: self.repeat_last_n.or(base.repeat_last_n),
-            dry_multiplier: self.dry_multiplier.or(base.dry_multiplier),
-            dry_allowed_length: self.dry_allowed_length.or(base.dry_allowed_length),
-            dry_penalty_last_n: self.dry_penalty_last_n.or(base.dry_penalty_last_n),
         }
     }
 
@@ -92,7 +82,6 @@ impl LocalHints {
                 put_thinking(object, self.thinking);
                 put_reasoning_effort(object, self.reasoning_effort.as_deref());
                 put_penalties(object, self, "repeat_penalty");
-                put_llama_dry(object, self);
             }
             // Dial's mlx_lm.server takes the same names LocalSampling::apply sends.
             LocalServer::MlxRuntime => {
@@ -204,23 +193,6 @@ fn put_reasoning_effort(
     };
     if !object.contains_key("reasoning_effort") && !object.contains_key("reasoning") {
         object.insert("reasoning_effort".into(), effort.into());
-    }
-}
-
-/// llama.cpp sequence-level repetition controls: widened `repeat_last_n` and DRY sampling.
-/// `dry_allowed_length` and `dry_penalty_last_n` are only sent when `dry_multiplier` is active.
-fn put_llama_dry(object: &mut serde_json::Map<String, serde_json::Value>, hints: &LocalHints) {
-    if let Some(last_n) = hints.repeat_last_n.filter(|n| *n > 0) {
-        put_absent(object, "repeat_last_n", last_n.into());
-    }
-    if let Some(mult) = hints.dry_multiplier.filter(|v| v.is_finite() && *v > 0.0) {
-        put_absent(object, "dry_multiplier", mult.into());
-        if let Some(len) = hints.dry_allowed_length.filter(|n| *n > 0) {
-            put_absent(object, "dry_allowed_length", len.into());
-        }
-        if let Some(last_n) = hints.dry_penalty_last_n.filter(|n| *n > 0) {
-            put_absent(object, "dry_penalty_last_n", last_n.into());
-        }
     }
 }
 

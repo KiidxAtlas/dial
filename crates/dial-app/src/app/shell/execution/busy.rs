@@ -40,6 +40,7 @@ impl Shell {
             self.note(&format!("/{name}"), reason);
             return false;
         }
+        self.composer.remember_command(name);
         let policy = during_turn(name, args);
         if name == "worker" {
             if !self.composer.request_worker(args) {
@@ -239,6 +240,7 @@ impl Shell {
                 let text = crate::app::side::command(&mut self.side, &args, snapshot.as_deref());
                 self.note("BTW", text);
             }
+            ("loop", args) => return crate::app::commands::loop_control(self, args),
             ("search", "more") => self.more_search(&app.layout),
             ("search", query) if !query.is_empty() => self.start_search(&app.layout, query),
             ("improve", "status") => {
@@ -253,23 +255,10 @@ impl Shell {
                 let text = improve_stop_text(app, rest.trim_start_matches("stop"));
                 self.note("Improvement", text);
             }
-            ("jobs", "") => {
-                let text = match self.live_tasks.as_ref().map(|control| control.list()) {
-                    Some(jobs) if !jobs.is_empty() => jobs
-                        .iter()
-                        .map(|(id, running)| {
-                            format!("{id}: {}", if *running { "running" } else { "finished" })
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    _ => "no live jobs".to_owned(),
-                };
-                self.note("Jobs", text);
-            }
-            ("jobs" | "workers", id) => {
+            ("workers", id) => {
                 let result = match &self.live_tasks {
                     Some(control) => control.status(Some(id)).map_err(anyhow::Error::msg),
-                    None => Err(anyhow::anyhow!("no live jobs")),
+                    None => Err(anyhow::anyhow!("no live workers")),
                 };
                 self.note_worker_reply(result);
             }
@@ -277,14 +266,14 @@ impl Shell {
                 let (id, text) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
                 let result = match &self.live_tasks {
                     Some(control) => control.send(id, text.trim()),
-                    None => Err(anyhow::anyhow!("no live jobs")),
+                    None => Err(anyhow::anyhow!("no live workers")),
                 };
                 self.note_worker_reply(result);
             }
             ("cancel", id) => {
                 let result = match &self.live_tasks {
                     Some(control) => control.cancel(id),
-                    None => Err(anyhow::anyhow!("no live jobs")),
+                    None => Err(anyhow::anyhow!("no live workers")),
                 };
                 self.note_worker_reply(result);
             }

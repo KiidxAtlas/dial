@@ -319,6 +319,11 @@ esac
 printf 'Installed dial %s to %s/dial.\n' "${version#v}" "$destination"
 [ -z "$path_hint" ] || printf '%s\n' "$path_hint"
 echo 'Run dial in a project directory to get started.'
+echo 'For Tab completion in your shell: dial completions install'
+# install-all.sh and the npm wrapper print their own summary of both parts.
+if [ "${DIAL_DESKTOP_HINT:-1}" != 0 ] && [ "${DIAL_NO_MODIFY_PATH:-0}" != 1 ]; then
+    echo 'This installed the CLI only. For Dial Desktop: curl -fsSL https://dial.rootatlas.dev/install | sh -s -- --desktop'
+fi
 case "$target" in
     *-linux-*)
         if ! command -v bwrap >/dev/null 2>&1; then

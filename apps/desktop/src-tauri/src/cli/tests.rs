@@ -46,3 +46,15 @@ fn removed_transports_do_not_silently_open_a_private_chat() {
         assert_eq!(error, format!("unknown option `{flag}`"));
     }
 }
+
+#[test]
+fn a_link_must_be_the_only_argument() {
+    let cli = parse(args(&["dial://open?path=/work"])).unwrap();
+    assert_eq!(cli.link.as_deref(), Some("dial://open?path=/work"));
+    assert!(parse(args(&["dial://x", "--dial", "/tmp/evil"])).is_err());
+    let forwarded = parse(args(&["--", "dial://x"])).unwrap();
+    assert_eq!(
+        (forwarded.link, forwarded.rpc_args),
+        (None, args(&["dial://x"]))
+    );
+}

@@ -22,6 +22,7 @@ pub struct CallSignals {
     wait: Arc<AtomicBool>,
     /// Present only for controller-managed, interruptible session waits.
     yield_reason: Option<Arc<std::sync::OnceLock<String>>>,
+    exit_wait: bool,
 }
 
 impl CallSignals {
@@ -34,6 +35,19 @@ impl CallSignals {
             yield_reason: Some(Arc::default()),
             ..Self::default()
         }
+    }
+
+    /// A wait for one job's exit. The controller may still end it, but it keeps its own timeout
+    /// and target rules.
+    pub fn exit_wait() -> Self {
+        Self {
+            exit_wait: true,
+            ..Self::cooperative_wait()
+        }
+    }
+
+    pub fn is_exit_wait(&self) -> bool {
+        self.exit_wait
     }
 
     /// Resume the controller without signalling cancellation or user steering.
@@ -123,7 +137,7 @@ pub(super) fn cooperative_wait() -> bool {
         current
             .borrow()
             .as_ref()
-            .is_some_and(|s| s.yield_reason.is_some())
+            .is_some_and(|s| s.yield_reason.is_some() && !s.exit_wait)
     })
 }
 

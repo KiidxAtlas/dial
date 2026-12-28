@@ -54,7 +54,10 @@ Write, paste and edit drafts without losing your place; understand the launch sc
   the bezel traces itself in behind a bright comet, the needle swings up as the trace passes and
   lights the ticks, and the wordmark tunes in under a travelling glow. At rest the needle breathes
   and a glint passes now and then. The version and tagline type in under the mark when there is
-  room. One line beneath the input shows the model, current directory and Git branch. Below it, the
+  room. Once you have three recent sessions the knob gives way to the smaller wordmark. Beneath
+  the input, Dial shows the model, current directory, Git branch and number of changed files.
+  Narrow terminals show the project name, move a long branch to the next line and keep the
+  approval mode ahead of secondary shortcut hints. Below it, the
   context sits as plain text on the input's measure: setup and unsafe-mode warnings in an amber
   **heads up** note (only when relevant), recent sessions or starter requests under one heading
   with its key hint, and the first-launch tour under **first steps**.
@@ -181,9 +184,10 @@ Write, paste and edit drafts without losing your place; understand the launch sc
   If a question or approval arrives while a full-screen menu is open during a turn, the menu
   temporarily yields to the inline prompt. Its state is kept and it reopens after the prompt;
   menu navigation and any composer draft are preserved.
-- In question dialogs, Enter in **Other/custom input** submits the answer (or advances to the next
+- In question dialogs, Enter in **Your answer** (opened from **Other**) submits the answer (or advances to the next
   question). Shift+Enter (or Ctrl+J) inserts a newline. Enter in **Note** saves the note and returns to the
-  choices without submitting. Esc cancels the dialog. The attach-image key (`Ctrl+V`; `Alt+V` on
+  choices without submitting. `s` on the choices skips: Dial continues without an answer. Esc cancels
+  the question and stops the turn. The attach-image key (`Ctrl+V`; `Alt+V` on
   Windows) attaches an image path; `Ctrl+A` stays line start.
 - **Inline suggestions:** command arguments offer valid choices as dim ghost text even before you have
   used them: `/understanding ` suggests `architecture`, `/skills s` suggests `sources`, and

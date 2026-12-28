@@ -219,10 +219,10 @@ pub(in crate::rpc) fn session(agent: &Agent<'_>, params: &Value) -> Result<Value
                 )
             })?;
             if view["available"] != true {
-                "No project provenance memory is enabled; global and model-backed memory are not read here.".to_owned()
+                "Saved project facts are off for this project; global and model-backed memory are not read here.".to_owned()
             } else {
                 let mut text =
-                    String::from("Saved project facts (untrusted memory; no global bank)\n");
+                    String::from("Saved project facts (unverified; global memory not included)\n");
                 if let Some(facts) = view["facts"].as_array() {
                     if facts.is_empty() {
                         text.push_str("No matching facts.\n");
@@ -247,21 +247,21 @@ pub(in crate::rpc) fn session(agent: &Agent<'_>, params: &Value) -> Result<Value
                         end.effects_unknown,
                         end.step_limit
                     ),
-                    None => "no durable terminal receipt; outcome and effects unknown".into(),
+                    None => "no recorded ending; outcome and effects unknown".into(),
                 };
                 format!(
                     "Latest run for this session: {}\n{status}\nNo dashboard or raw transcript was opened.",
                     run.run_id
                 )
             }
-            None => "No durable run receipt for this session. No dashboard was opened.".into(),
+            None => "No recorded run for this session. No dashboard was opened.".into(),
         },
         SessionView::Ledger {} => {
             let control = session.control_state();
             let ledger = &control["investigation_ledger"];
             let count = |key| ledger[key].as_array().map_or(0, Vec::len);
             format!(
-                "Recorded investigation ledger (active session)\n{} observations · {} hypotheses\nMetadata only; hypotheses are not verification.",
+                "Investigation notes for this session\n{} observations · {} hypotheses\nCounts only; a hypothesis is not a verified result.",
                 count("observations"),
                 count("hypotheses")
             )
@@ -285,15 +285,17 @@ fn citations(agent: &Agent<'_>, references: Vec<String>, depth: usize) -> Result
     if !(1..=MAX_CITATIONS).contains(&references.len()) || references.iter().any(|r| !citation(r)) {
         return Err(coded(
             ErrorCode::InvalidParams,
-            "Expected 1 to 16 exact artifact://SHA256 citations",
+            "Give 1 to 16 full artifact:// citations",
         ));
     }
-    let store = agent
-        .workspace()
-        .artifacts()
-        .ok_or_else(|| coded(ErrorCode::NotFound, "Project artifact store unavailable"))?;
+    let store = agent.workspace().artifacts().ok_or_else(|| {
+        coded(
+            ErrorCode::NotFound,
+            "This project has no saved evidence store",
+        )
+    })?;
     let mut text = String::from(
-        "Project citation metadata only. No representation bytes or source files opened; freshness unknown.\n",
+        "Where saved evidence came from. Its content and original sources were not opened, so they may have changed since.\n",
     );
     let mut queue: VecDeque<_> = references.into_iter().map(|r| (r, 0)).collect();
     let mut seen = BTreeSet::new();
@@ -312,16 +314,19 @@ fn citations(agent: &Agent<'_>, references: Vec<String>, depth: usize) -> Result
             Ok(record) => {
                 let parents = &record.evidence.context.parents;
                 let parent_count = parents.len();
-                text.push_str(&format!(
-                    "\n{reference} · manifest authenticated · {parent_count} parents\n"
-                ));
+                let basis = match parent_count {
+                    0 => "no linked evidence".to_owned(),
+                    1 => "based on 1 other record".to_owned(),
+                    count => format!("based on {count} other records"),
+                };
+                text.push_str(&format!("\n{reference} · saved record intact · {basis}\n"));
                 if level < depth {
                     for parent in parents.iter().filter(|r| citation(r)) {
                         if edges == MAX_LINEAGE_EDGES {
                             truncated = true;
                             break;
                         }
-                        text.push_str(&format!("  parent {parent}\n"));
+                        text.push_str(&format!("  based on {parent}\n"));
                         queue.push_back((parent.clone(), level + 1));
                         edges += 1;
                     }
@@ -330,12 +335,12 @@ fn citations(agent: &Agent<'_>, references: Vec<String>, depth: usize) -> Result
                 }
             }
             Err(_) => text.push_str(&format!(
-                "\n{reference} · manifest unavailable or invalid\n"
+                "\n{reference} · saved record missing or damaged\n"
             )),
         }
     }
     if truncated {
-        text.push_str("\n[Lineage limited by traversal budget]");
+        text.push_str("\n[More sources exist than are shown here]");
     }
     Ok(text)
 }

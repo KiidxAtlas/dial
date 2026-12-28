@@ -1,9 +1,10 @@
 //! OS confinement for model-facing commands: macOS `sandbox-exec`, Linux/WSL2 `bubblewrap`,
-//! Windows Low integrity (Dev mode only).
+//! Windows Low integrity (Dev with network) or AppContainer (Strict, or Dev without network).
 //!
 //! Linux/WSL2 uses a bounded filesystem view even in Dev mode; see `sandbox/linux.rs`.
-//! Windows labels writable and protected paths and runs commands at Low integrity; see
-//! `sandbox/low_integrity.rs`. The profiles and residual limits below describe the macOS backend.
+//! Windows Dev labels writable and protected paths and runs commands at Low integrity; see
+//! `sandbox/low_integrity.rs` and `sandbox/appcontainer.rs`. The profiles and residual limits below
+//! describe the macOS backend.
 //!
 //! The profile is deny-by-default. Reads are limited to the system locations
 //! needed to run bash, coreutils, Homebrew python and git; reads and writes are

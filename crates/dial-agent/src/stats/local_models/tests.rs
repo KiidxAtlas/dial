@@ -316,8 +316,12 @@ fn model_usage_sums_requests_and_prices_only_priced_ones_per_model() {
         finish_reason: "stop".into(),
         ..Default::default()
     };
-    db.record_request(&record("gpt", 40, Some(0.02), false))
-        .unwrap();
+    // The latest request is not the last one recorded.
+    db.record_request(&stats::RequestRecord {
+        ts_ms: 7,
+        ..record("gpt", 40, Some(0.02), false)
+    })
+    .unwrap();
     db.record_request(&record("gpt", 60, Some(0.04), false))
         .unwrap();
     db.record_request(&record("gpt", 0, None, true)).unwrap();
@@ -332,7 +336,9 @@ fn model_usage_sums_requests_and_prices_only_priced_ones_per_model() {
     assert!((gpt.avg_cost_usd().unwrap() - 0.03).abs() < 1e-9);
     assert_eq!(gpt.speed.samples, Some(2));
     assert_eq!(gpt.speed.median_tok_per_s, Some(50.0));
+    assert_eq!(gpt.last_used_ms, Some(7));
     let local = &usage["local"];
+    assert_eq!(local.last_used_ms, Some(1));
     assert_eq!(
         local.avg_cost_usd(),
         None,

@@ -68,3 +68,11 @@ export function projectFileLink(root: string, href: string) {
   const lines = Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start ? { start, end } : null;
   return { path, lines };
 }
+
+/** `path` as one shell word: unquoted when plain, otherwise in the host shell's quotes. */
+export function shellQuote(path: string, windows = navigator.platform.startsWith('Win')): string {
+  const word = path.startsWith('-') ? `./${path}` : path;
+  if (/^[\w./@+:-]+$/.test(word)) return word;
+  // Windows file names cannot contain a double quote.
+  return windows ? `"${word}"` : `'${word.replaceAll("'", "'\\''")}'`;
+}

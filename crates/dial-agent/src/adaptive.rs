@@ -262,6 +262,8 @@ pub struct Request<'a> {
     pub base_profile: Option<&'a ModelProfile>,
     pub recovering_output: bool,
     pub hermetic: bool,
+    /// The local model's own sampling applies, so no phase preset replaces it.
+    pub model_sampling: bool,
 }
 
 pub fn select(config: &AppConfig, state: &State, request: Request<'_>) -> Selection {
@@ -272,6 +274,7 @@ pub fn select(config: &AppConfig, state: &State, request: Request<'_>) -> Select
         base_profile,
         recovering_output,
         hermetic,
+        model_sampling,
     } = request;
     let settings = &config.adaptive;
     let enabled = settings.enabled && !hermetic;
@@ -319,7 +322,7 @@ pub fn select(config: &AppConfig, state: &State, request: Request<'_>) -> Select
         "baseline sampling"
     }
     .to_owned();
-    if enabled && settings.sampling && !settings.pin_sampling && temp_supported {
+    if enabled && settings.sampling && !settings.pin_sampling && !model_sampling && temp_supported {
         if profile.as_ref().is_some_and(|p| p.temperature.is_some()) {
             sampling_source = "explicit model-profile temperature".into();
         } else {

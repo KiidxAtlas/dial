@@ -844,6 +844,7 @@ pub(in crate::llm) fn exchange(
             interrupt,
         },
         profile,
+        framing: _,
         on_text,
         on_event,
     } = call;

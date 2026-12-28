@@ -293,7 +293,7 @@ fn every_fallback_names_the_exact_watch_command() {
     );
     assert_eq!(
         opened_message(&tmux),
-        "Opened the live feed in a tmux split."
+        "Following this session only in a tmux split. Press q in the pane to close it without stopping the session."
     );
     assert_eq!(first_line("\n  usage: x  \nmore"), "usage: x");
     assert_eq!(first_line(&"e".repeat(500)).len(), 200);

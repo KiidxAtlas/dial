@@ -107,6 +107,8 @@ struct ControlJob {
     transcript: Option<super::child_transcript::WorkerReader>,
     interrupt: Arc<AtomicBool>,
     active_tool: ActiveTool,
+    /// The UI owns the strong reference only while asking, including on cancellation or unwind.
+    pending_call: Mutex<std::sync::Weak<String>>,
     body: crate::runtime::Body,
     finished: AtomicBool,
     /// Config the worker launched with; `configure` validates settings against it.
@@ -148,6 +150,15 @@ fn publish_settings(
 
 fn job_status(job: &ControlJob) -> Value {
     let mut value = body_status(&job.body);
+    if value["status"] == "running"
+        && let Some(call) = job
+            .pending_call
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
+    {
+        value["pending_approval_call"] = json!(call.as_str());
+    }
     let acceptance = job
         .acceptance
         .lock()
@@ -483,6 +494,8 @@ struct CancelUi<'a> {
     inner: &'a mut dyn Ui,
     cancel: &'a AtomicBool,
     interrupt: &'a AtomicBool,
+    job: Option<&'a ControlJob>,
+    call_id: &'a str,
 }
 impl Ui for CancelUi<'_> {
     fn policy_explanation(
@@ -534,6 +547,12 @@ impl CancelUi<'_> {
         if self.cancel.load(Ordering::SeqCst) {
             return crate::agent::Decision::Deny;
         }
+        // Never hold a lock across a prompt: live task_status must still be readable.
+        let _pending = self.job.map(|job| {
+            let id = Arc::new(self.call_id.to_owned());
+            *job.pending_call.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&id);
+            id
+        });
         let decision = decide(&mut *self.inner, self.cancel);
         if self.interrupt.load(Ordering::SeqCst) {
             self.cancel.store(true, Ordering::SeqCst);
@@ -1512,6 +1531,8 @@ impl LiveTasks {
             };
             let body = self.tree.start("worker", &job.label, None);
             let mut assignment = json!({"task":job.prompt,"solution_space":job.solution_space,"agent":job.kind,"max_steps":job.max_steps,"name":job.label,"isolated":job.isolated});
+            // A ceiling, not a grant: the live owner still decides every operation.
+            assignment["role_mutates"] = json!(job.spec.mutates);
             let mut task = json!({"task":job.prompt,"solution_space":job.solution_space,"agent":job.kind,"max_steps":job.max_steps,"name":job.label});
             if let Some(inputs) = &collaboration_inputs {
                 assignment["inputs"] = json!(inputs);
@@ -1646,6 +1667,7 @@ impl LiveTasks {
                 transcript: transcript.as_ref().map(|t| t.reader()),
                 interrupt: interrupt.clone(),
                 active_tool: active_tool.clone(),
+                pending_call: Mutex::default(),
                 body: body.clone(),
                 finished: AtomicBool::new(false),
                 base: role.clone(),
@@ -2112,6 +2134,13 @@ impl LiveTasks {
                             inner: ui,
                             cancel: &cancel,
                             interrupt: &interrupt,
+                            // The interrupt belongs to one execution, even across mailbox reuse.
+                            job: self
+                                .jobs
+                                .values()
+                                .find(|job| Arc::ptr_eq(&job.interrupt, &interrupt))
+                                .and_then(|job| job.control.as_deref()),
+                            call_id: &call.id,
                         },
                     );
                     let _ = answer.send(result);

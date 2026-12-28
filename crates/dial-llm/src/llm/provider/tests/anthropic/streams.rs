@@ -493,3 +493,36 @@ fn native_anthropic_interrupt_abandons_one_live_stream() {
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(server.requests().len(), 1);
 }
+
+#[test]
+fn anthropic_output_limit_inside_a_tool_call_is_not_resent_as_a_disconnect() {
+    let events = thinking_tool_events();
+    // Everything up to the first piece of the call's input; the block is never closed.
+    let mut cut = events[..12].to_vec();
+    cut.push(json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":8192}}));
+    let without_stop = cut.clone();
+    cut.push(json!({"type":"message_stop"}));
+    Patience::with_test_idle_limit(Duration::from_millis(200));
+    Patience::with_test_reasoning_limit(Duration::from_millis(200));
+    for (label, script) in [
+        ("message_stop", Script::Sse(anthropic_sse(&cut))),
+        ("closed early", Script::Sse(anthropic_sse(&without_stop))),
+        (
+            "stalled before message_stop",
+            Script::StallAfter {
+                first: anthropic_sse(&without_stop),
+                silence: Duration::from_millis(1500),
+            },
+        ),
+    ] {
+        let server = fake::serve(vec![script]);
+        let mut remote = backend(anthropic_endpoint(&server.url));
+        let reply = remote
+            .chat(None, &request(), 5, Some(&mut |_| true))
+            .unwrap();
+        assert_eq!(reply.finish_reason, "length", "{label}");
+        assert_eq!(reply.completion_tokens, Some(8192), "{label}");
+        assert!(reply.tool_calls[0].malformed_arguments, "{label}");
+        assert_eq!(server.requests().len(), 1, "{label}");
+    }
+}

@@ -7,16 +7,23 @@ use crate::app::shell::Shell;
 use crate::config::types::Approval;
 use crate::ui::overlay::palette::{ChoiceItem, ChoiceSpec};
 
-/// Rules as picker rows, numbered the way `/permissions remove <number>` expects, with the count
-/// of saved rules. A rule the project file holds is saved: its row adds `--persist`, so removing
-/// it revokes it from the project. Any other rule is session-only: removing it only forgets it.
-fn rule_items(agent: &Agent<'_>) -> (usize, Vec<ChoiceItem>) {
-    let saved = agent
+/// The rules this project's file holds; empty when it has none or cannot be read.
+pub(in crate::app::shell) fn saved_rules(
+    agent: &Agent<'_>,
+) -> Vec<crate::agent::safety::approval::PermissionRule> {
+    agent
         .layout()
         .and_then(|layout| {
             crate::agent::safety::approval::load(&layout.state_dir.join("permissions.toml")).ok()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// Rules as picker rows, numbered the way `/permissions remove <number>` expects, with the count
+/// of saved rules. A rule the project file holds is saved: its row adds `--persist`, so removing
+/// it revokes it from the project. Any other rule is session-only: removing it only forgets it.
+fn rule_items(agent: &Agent<'_>) -> (usize, Vec<ChoiceItem>) {
+    let saved = saved_rules(agent);
     let mut saved_count = 0;
     let items = agent
         .permission_rules()
@@ -151,6 +158,65 @@ pub(in crate::app) fn permission_picker(
     Some(spec)
 }
 
+/// What one `/undo` row would change now: the files by name, then the conversation.
+fn undo_detail(agent: &Agent<'_>, value: &str) -> String {
+    let (files, messages) = if value == "files" {
+        let preview = agent
+            .checkpoints()
+            .ok_or_else(|| "checkpoints are unavailable in this session".to_owned())
+            .and_then(|checkpoints| {
+                checkpoints
+                    .preview_rollback(1)
+                    .map_err(|error| format!("{error:#}"))
+            });
+        match preview {
+            Ok(files) => (Some(files), None),
+            Err(reason) => return format!("Unavailable: {reason}."),
+        }
+    } else {
+        let preview = crate::rewind::preview_undo(agent, value.parse().unwrap_or(1));
+        if let Some(reason) = preview.blocked {
+            return format!("Unavailable: {reason}.");
+        }
+        if preview.messages == 0 {
+            return "Nothing to undo.".into();
+        }
+        (preview.files, Some(preview.messages))
+    };
+    let mut parts = Vec::new();
+    if let Some(files) = files {
+        for (verb, paths) in [
+            ("Restores", &files.restored),
+            ("Deletes", &files.removed),
+            ("Discards later edits to", &files.edited_since),
+            ("Cannot restore", &files.unrestorable),
+        ] {
+            if !paths.is_empty() {
+                parts.push(format!("{verb} {}.", name_some(paths)));
+            }
+        }
+    }
+    if parts.is_empty() {
+        parts.push("No files change.".into());
+    }
+    parts.push(match messages {
+        Some(1) => "Removes 1 message.".into(),
+        Some(count) => format!("Removes {count} messages."),
+        None => "Keeps the conversation.".into(),
+    });
+    parts.join(" ")
+}
+
+/// The first few names, then how many are left out.
+fn name_some(paths: &[String]) -> String {
+    const NAMED: usize = 3;
+    let mut text = paths[..paths.len().min(NAMED)].join(", ");
+    if paths.len() > NAMED {
+        text.push_str(&format!(" and {} more", paths.len() - NAMED));
+    }
+    text
+}
+
 impl Shell {
     pub(in crate::app) fn theme_picker(&self) -> ChoiceSpec {
         let active = self.themes.current().name();
@@ -203,7 +269,7 @@ impl Shell {
             current: false,
         });
         ChoiceSpec {
-            title: "Side threads".into(),
+            title: "Side questions".into(),
             command: "btw".into(),
             items,
             summary: "Choose a thread to open, copy, cancel or promote; or start a new question."
@@ -220,7 +286,7 @@ impl Shell {
             } else {
                 self.note(
                     "BTW",
-                    "Your draft is kept. Send /btw new <question> to start a new side thread.",
+                    "Your draft is kept. Send /btw new <question> to ask another side question.",
                 );
             }
             return None;
@@ -228,7 +294,7 @@ impl Shell {
         let Some(id) = args.strip_prefix("threads actions ") else {
             return Some(args.to_owned());
         };
-        let choice = self.ask("Side thread", "Opening or copying leaves the main conversation unchanged. Promotion creates an independent full session.", &[("Open", 'o'), ("Copy answer", 'c'), ("Cancel streaming answer", 'x'), ("Promote to session", 'p'), ("New question", 'n')])?;
+        let choice = self.ask("Side question", "It sees a snapshot of this chat; its answer is never added to the chat. Promoting it creates a separate session.", &[("Open", 'o'), ("Copy answer", 'c'), ("Cancel streaming answer", 'x'), ("Promote to session", 'p'), ("New question", 'n')])?;
         match choice {
             0 => Some(format!("open {id}")),
             1 => {
@@ -344,6 +410,13 @@ impl Shell {
                     ),
                 ))
             }
+            ("undo", "") => {
+                let mut spec = crate::app::command_registry::hubs::picker("undo", "")?;
+                for item in &mut spec.items {
+                    item.detail = undo_detail(agent, &item.value);
+                }
+                Some(spec)
+            }
             ("theme", "") => Some(self.theme_picker()),
             ("permissions", "" | "remove") => {
                 let (saved, items) = rule_items(agent);
@@ -417,6 +490,11 @@ impl Shell {
         }
         plan
     }
+}
+
+/// What the named approval mode allows; empty for an unknown name.
+pub(in crate::app::shell) fn approval_meaning(name: &str) -> &'static str {
+    serde_json::from_value::<Approval>(name.into()).map_or("", |mode| mode.description())
 }
 
 /// A picker row for an approval mode: its name and what it does. YOLO's row is marked as a risk,

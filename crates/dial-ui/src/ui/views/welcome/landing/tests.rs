@@ -16,7 +16,6 @@ fn info() -> WelcomeInfo {
         setup_hint: "Ctrl+K to choose one".into(),
         tips: vec![("/".into(), "commands".into())],
         submit_key: "Enter".into(),
-        actions_key: "F1".into(),
         dismiss_key: "Esc".into(),
         ..Default::default()
     }
@@ -374,6 +373,7 @@ fn tiny_launch_screens_keep_a_margin_and_name_the_project_whole() {
     let mut info = info();
     info.project = "~/projects/atlas".into();
     info.branch = "main".into();
+    info.approval_key = "Shift+Tab".into();
     for width in [30u16, 38, 43] {
         let input = composer.home_view(
             content_width(width),
@@ -398,7 +398,31 @@ fn tiny_launch_screens_keep_a_margin_and_name_the_project_whole() {
             .expect("place row");
         assert!(place.contains("atlas"), "{width}: {place:?}");
         assert!(!place.contains("..."), "no mid-word cut: {place:?}");
+        assert!(
+            rows.iter().any(|row| row.contains("main")),
+            "{width}: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.contains("Ask first")),
+            "{width}: {rows:?}"
+        );
     }
+    info.project = r"C:\projects\atlas".into();
+    info.branch = "release/next-version".into();
+    let input = ComposerView {
+        rows: vec![Line::from("draft")],
+        cursor: (0, 0),
+    };
+    let view = frame(&info, 30, 16, &theme, View::default(), input, vec![]);
+    let rows = plain(&view.rows);
+    assert!(
+        rows.iter().any(|row| row.contains("local-model - atlas")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("release/next-version")),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -452,9 +476,7 @@ fn first_run_guidance_fits_and_respects_ascii_glyphs() {
     assert!(lines.iter().all(|line| line.is_ascii()));
     let text = lines.join("\n");
     assert!(
-        text.contains("Type a request")
-            && text.contains("F1 opens actions")
-            && text.contains("/models")
+        text.contains("Type a request") && text.contains("/approval") && text.contains("/models")
     );
 }
 
@@ -472,9 +494,12 @@ fn the_home_names_the_approval_mode_and_the_key_that_changes_it() {
     with_key.approval_key = "Shift+Tab".into();
     let text = draw(&with_key);
     assert!(text.contains("Shift+Tab mode: Ask first"), "{text}");
-    // Without a bound key the hint row stays as it was.
+    // Unbinding the key removes the shortcut, not the current mode.
     let text = draw(&info());
-    assert!(!text.contains("mode:"), "{text}");
+    assert!(
+        text.contains("Ask first") && !text.contains("mode:"),
+        "{text}"
+    );
     // Cycling never moves the centered row: every mode name takes the same width.
     let position = |approval: &str| {
         let mut info = with_key.clone();
@@ -544,11 +569,7 @@ fn launch_hints_follow_remapped_and_unbound_actions() {
     use crate::ui::keys::Action;
     for bound in [true, false] {
         let mut keys = Keymap::defaults();
-        for (action, chord) in [
-            (Action::Submit, "F10"),
-            (Action::CommandPalette, "F11"),
-            (Action::Dismiss, "F12"),
-        ] {
+        for (action, chord) in [(Action::Submit, "F10"), (Action::Dismiss, "F12")] {
             let chords = [chord];
             keys.rebind(action, if bound { &chords } else { &[] })
                 .unwrap();
@@ -556,7 +577,6 @@ fn launch_hints_follow_remapped_and_unbound_actions() {
         let mut info = info();
         info.tour = true;
         info.submit_key = keys.label(Action::Submit);
-        info.actions_key = keys.label(Action::CommandPalette);
         info.dismiss_key = keys.label(Action::Dismiss);
         let rendered = frame(
             &info,
@@ -571,11 +591,58 @@ fn launch_hints_follow_remapped_and_unbound_actions() {
             vec![],
         );
         let text = plain(&rendered.rows).join("\n");
-        for stale in ["Enter send", "F1 opens", "Esc dismisses"] {
+        for stale in ["Enter send", "Esc dismisses"] {
             assert!(!text.contains(stale), "{text}");
         }
-        for hint in ["F10 send", "F11 opens actions", "F12 dismisses"] {
+        for hint in ["F10 send", "F12 dismisses"] {
             assert_eq!(text.contains(hint), bound, "{hint}: {text}");
         }
     }
+}
+
+#[test]
+fn the_home_follows_the_state_of_the_project() {
+    let theme = Theme::dark();
+    let render = |info: &WelcomeInfo, width| {
+        let input = ComposerView {
+            rows: vec![Line::from("draft")],
+            cursor: (0, 0),
+        };
+        plain(&frame(info, width, 40, &theme, View::default(), input, vec![]).rows)
+    };
+    let mut info = info();
+    info.branch = "main".into();
+    info.changes = Some(3);
+    let dirty = render(&info, 120).join("\n");
+    assert!(
+        dirty.contains("main") && dirty.contains("3 changed"),
+        "{dirty}"
+    );
+    assert!(dirty.contains(STARTERS[2]), "{dirty}");
+
+    info.changes = Some(0);
+    let rows = render(&info, 120);
+    let place = rows.iter().find(|row| row.contains("main")).unwrap();
+    assert!(!place.contains("changed"), "{place}");
+    let clean = rows.join("\n");
+    assert!(
+        clean.contains(CLEAN_STARTER) && !clean.contains(STARTERS[2]),
+        "{clean}"
+    );
+    let mut home = Home::new(info.clone(), vec![], false);
+    while home.selected() != Some(2) {
+        assert!(home.down());
+    }
+    assert_eq!(home.pick(), Some(Pick::Draft(CLEAN_STARTER)));
+
+    // The full mark is for the first few conversations.
+    let art = |info: &WelcomeInfo| {
+        render(info, 120)
+            .iter()
+            .filter(|row| row.contains(['▀', '▄', '█']))
+            .count()
+    };
+    let first = art(&info);
+    info.recent = vec![("One chat".into(), "2m ago".into()); MAX_RECENT];
+    assert!(art(&info) < first);
 }

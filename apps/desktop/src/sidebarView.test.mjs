@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { historyPage, sidebarTitle, sidebarView } from "./sidebarView.ts";
+import { chatName, historyPage, sidebarTitle, sidebarView } from "./sidebarView.ts";
 import { displayChatTitle, liveModes, pointHint, streamingHint } from "./features/companion/liveInstructions.ts";
 
 const snap = () => ({
@@ -48,12 +48,31 @@ test("long links and clipped prompts get readable labels without rewriting ordin
     ["https://example.com/docs", "https://example.com/docs"],
     ["https://www.example.com/articles/getting-started?ref=abc#top", "example.com · getting started"],
     ["https://www.example.com/articles/Getting%20Started?ref=abc#top", "example.com · Getting Started"],
-    ["Please review the latest proposed changes to the sidebar and explain what needs …", "review the latest proposed changes to the sidebar…"],
+    ["Please review the latest proposed changes to the sidebar and explain what needs …", "Review the latest proposed changes to the sidebar…"],
     ["https://example.com/posts/123?tracking=abc Summarize this", "Summarize this · example.com"],
     ["https://:invalid/a-long-but-not-valid-url", "https://:invalid/a-long-but-not-valid-url"],
     [`${name}…`, `${name}…`],
     ["Review the latest proposed changes to the sidebar and explain what needs improv…", "Review the latest proposed changes to the sidebar…"],
   ]) assert.equal(sidebarTitle(title), label);
+});
+
+test("a chat name drops the opening of a request, keeps chosen names, and has one wording for no name", () => {
+  const clip = text => `${Array.from(text).slice(0, 79).join('')}…`;
+  for (const [title, label] of [
+    ["can you fix the login bug", "Fix the login bug"],
+    ["please just run the tests", "Run the tests"],
+    ["I want you to add a dark mode", "Add a dark mode"],
+    // Near misses: a name that only resembles a request opening stays as written.
+    ["Canada trip", "Canada trip"],
+    ["muse", "muse"],
+    ["i want coffee", "i want coffee"],
+    [clip("can you load the settings page, then tell me what is slow about it and why that is so"), "Load the settings page"],
+    [clip("ok. now make every list in the sidebar scroll smoothly while a turn is running please"), "Ok. now make every list in the sidebar scroll…"],
+  ]) assert.equal(sidebarTitle(title), label);
+  assert.equal(chatName("", true), "New chat");
+  assert.equal(chatName("Untitled session", true), "New chat");
+  assert.equal(chatName("Untitled session"), "Untitled chat");
+  assert.equal(chatName("please fix it", true), "Fix it");
 });
 
 test("Live titles show the authored prompt before and after storage and Desktop clipping", () => {

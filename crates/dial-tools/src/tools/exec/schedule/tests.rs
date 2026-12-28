@@ -66,3 +66,11 @@ fn typical_duration_needs_three_samples_of_the_same_command() {
     assert_eq!(Timing::new(&ws, &cwd, "cargo build").typical, Some(20));
     assert_eq!(Timing::new(&ws, &cwd, "cargo check").typical, None);
 }
+
+#[test]
+fn low_space_is_mentioned_once_per_interval() {
+    let schedule = Schedule::default();
+    assert!(schedule.space_note_due(Duration::from_secs(60)));
+    assert!(!schedule.space_note_due(Duration::from_secs(60)));
+    assert!(schedule.space_note_due(Duration::ZERO));
+}

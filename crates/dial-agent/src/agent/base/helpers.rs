@@ -54,7 +54,12 @@ pub(in crate::agent) fn configure(
         .with_edit_mode(mode)
         .with_syntax_guard(config.assistance.enabled && config.assistance.syntax_guard);
     if let Some(layout) = layout {
-        ws = ws.with_edit_blackbox_dir(layout.state_dir.join("edit-blackbox"));
+        ws = ws
+            .with_edit_blackbox_dir(layout.state_dir.join("edit-blackbox"))
+            .with_build_slots(
+                &layout.user_dir.join("state/build-slots"),
+                config.shell.build_slots,
+            );
     }
     if let Some(checkpoints) = checkpoints {
         ws = ws.with_observer(Arc::new(CheckpointObserver(checkpoints)));

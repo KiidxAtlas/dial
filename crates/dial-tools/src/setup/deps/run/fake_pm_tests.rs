@@ -148,6 +148,44 @@ fn language_server_install_uses_and_rediscovers_standard_manager_bins() {
 }
 
 #[test]
+fn npm_language_server_installs_and_runs_with_only_dials_node() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = fake_tools(tmp.path(), &[]);
+    let node = install_dir(&env.user_dir, "node").join(prebuilt::NODE.binary);
+    let bin = node.parent().unwrap();
+    std::fs::create_dir_all(bin).unwrap();
+    // The stub node proves which runtime the launcher's `env node` line reached.
+    std::fs::write(&node, "#!/bin/sh\necho v22.0.0-dial-node\n").unwrap();
+    let npm = bin.join("npm");
+    std::fs::write(
+        &npm,
+        "#!/bin/sh\nset -eu\n[ \"$1 $2\" = 'install --prefix' ]\nbin=\"$3/node_modules/.bin\"\n/bin/mkdir -p \"$bin\"\nprintf '#!/usr/bin/env node\\n' > \"$bin/pyright-langserver\"\n/bin/chmod +x \"$bin/pyright-langserver\"\n",
+    )
+    .unwrap();
+    for path in [&node, &npm] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut lines = Vec::new();
+    let location = install_with_requirements(
+        "pyright-langserver",
+        &env,
+        &AtomicBool::new(false),
+        &mut |line| lines.push(line.to_owned()),
+    )
+    .unwrap();
+    assert_eq!(
+        location,
+        install_dir(&env.user_dir, "pyright-langserver")
+            .join("node_modules/.bin/pyright-langserver")
+    );
+    assert!(
+        lines.iter().any(|line| line == "ok: v22.0.0-dial-node"),
+        "{lines:?}"
+    );
+    assert!(crate::setup::deps::private_node_path(&bin.join("npm")).is_none());
+}
+
+#[test]
 fn standard_manager_discovery_rejects_relative_destination_and_query_failure() {
     let tmp = tempfile::tempdir().unwrap();
     let env = fake_tools(tmp.path(), &["uv"]);

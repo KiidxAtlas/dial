@@ -118,7 +118,7 @@ async function removeFile(file: IdentityFile) {
     <div class="pane-head">
       <div class="pane-copy">
         <strong>Reference files & PDFs</strong>
-        <span>Copied into this Identity and mounted read-only for the agent across every session and project.</span>
+        <span>Copied into this Identity and mounted read-only for the agent across every chat and project.</span>
       </div>
       <div class="pane-actions">
         <button type="button" class="btn btn-primary" :disabled="addingFiles" @click="attachFiles()">
@@ -175,7 +175,7 @@ async function removeFile(file: IdentityFile) {
   place-items: center;
   padding: var(--space-md);
   border: var(--edge) dashed color-mix(in srgb, var(--ink) 35%, transparent);
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   font-size: var(--text-sm);
   font-style: italic;
   color: var(--text-faint);
@@ -200,7 +200,7 @@ async function removeFile(file: IdentityFile) {
 .card-item-sub {
   max-width: 100%;
   text-align: left;
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-style: italic;
   color: var(--text-faint);
 }
@@ -211,25 +211,25 @@ async function removeFile(file: IdentityFile) {
 }
 .kind-badge {
   flex: none;
-  font: 700 10px / 1 var(--font-label);
+  font: 700 var(--text-xs) / 1 var(--font-label);
   padding: var(--space-xs) var(--space-xs-sm);
   border-radius: 2px;
   background: var(--hover);
   color: var(--text-muted);
 }
 .kind-badge.pdf {
-  background: #d23b30;
-  color: #fff;
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger);
 }
 .note-input {
   width: 100%;
   height: 28px;
   padding: 0 9px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--text-xs);
   outline: none;
 }
 .note-input:focus { border-color: var(--id-accent); }

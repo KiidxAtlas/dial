@@ -20,3 +20,18 @@ test('alert clicks serialize project changes and keep only the last distinct des
     assert.deepEqual(opened.at(-1), here);
   }
 });
+
+test('a failed resume does not drop a newer click or leave the route busy', async () => {
+  const opened = [];
+  const click = notificationRoute(async target => {
+    opened.push(target);
+    if (target === here) throw new Error('unavailable');
+  });
+  const opening = click(here);
+  await click(elsewhere);
+  await opening;
+  assert.deepEqual(opened, [here, elsewhere]);
+  await assert.rejects(click(here), /unavailable/);
+  await click(elsewhere);
+  assert.deepEqual(opened, [here, elsewhere, here, elsewhere]);
+});

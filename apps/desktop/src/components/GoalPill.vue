@@ -31,20 +31,21 @@ const shown = computed(() => (goal.value && goal.value.status !== "dropped" ? go
 const STATUS: Record<string, string> = { active: "Goal", paused: "Goal paused", "budget-limited": "Goal out of budget", complete: "Goal done" };
 const label = computed(() => STATUS[shown.value?.status ?? ""] ?? "Goal");
 const compact = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
-const used = computed(() => {
+function usage(format: (n: number) => string) {
   const g = shown.value;
-  if (!g) return "";
-  return g.token_budget ? `${compact(g.tokens_used)} of ${compact(g.token_budget)} tokens` : `${compact(g.tokens_used)} tokens`;
-});
+  if (!g) return '';
+  return g.token_budget ? `${format(g.tokens_used)} of ${format(g.token_budget)} tokens` : `${format(g.tokens_used)} tokens`;
+}
+// Rounded counts can look exhausted before the budget has been reached.
+const description = computed(() => `${label.value}: ${shown.value?.objective}\n${usage(n => n.toLocaleString())}`);
 
 function menu(event: MouseEvent) {
   const g = shown.value;
   if (!g) return;
-  const busy = props.snap.turnRunning;
   const items: MenuItem[] = [];
   if (g.status === "active") items.push({ label: "Pause the goal", icon: "stop", run: () => void goalAction({ action: "pause" }) });
   if (g.status === "paused" || g.status === "budget-limited")
-    items.push({ label: "Resume the goal", icon: "refresh", disabled: busy, run: () => void goalAction({ action: "resume" }) });
+    items.push({ label: "Resume the goal", icon: "refresh", run: () => void goalAction({ action: "resume" }) });
   items.push({
     label: g.token_budget ? `Change the budget (${compact(g.token_budget)} tokens)…` : "Set a token budget…",
     icon: "activity",
@@ -67,7 +68,7 @@ function menu(event: MouseEvent) {
       icon: "trash",
       danger: true,
       run: async () => {
-        if (await ask("Drop this goal? Dial stops working toward it; the conversation stays.", { title: "Drop goal", kind: "warning", okLabel: "Drop" })) void goalAction({ action: "drop" });
+        if (await ask("Drop this goal? Dial stops working toward it; the chat stays.", { title: "Drop goal", kind: "warning", okLabel: "Drop" })) void goalAction({ action: "drop" });
       },
     },
   );
@@ -76,8 +77,8 @@ function menu(event: MouseEvent) {
 </script>
 
 <template>
-  <button v-if="shown" class="pill goal" :class="shown.status" :title="`${shown.objective}\n${used}`" aria-haspopup="menu" @click="menu">
-    <span class="dot" /><span class="goal-label">{{ label }}</span><span class="goal-used">{{ used }}</span>
+  <button v-if="shown" class="pill goal" :class="shown.status" :title="description" :aria-label="description" aria-haspopup="menu" @click="menu">
+    <span class="dot" /><span class="goal-label">{{ label }}</span><span class="goal-used">{{ usage(compact) }}</span>
   </button>
 </template>
 

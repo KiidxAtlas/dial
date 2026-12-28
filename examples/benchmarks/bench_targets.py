@@ -161,7 +161,7 @@ def pick_sonnet_model(catalog, requested=None):
 
 
 def fetch_catalog(dial, provider="anthropic"):
-    command = [str(dial or "dial"), "models", provider, "--json"]
+    command = [str(dial or "dial"), "models", *([provider] if provider else []), "--json"]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=120, cwd=ROOT)
     except (OSError, subprocess.SubprocessError) as error:
@@ -190,9 +190,9 @@ def resolve(name, requested=None, dial=None, environ=None):
 
 
 def render_target_profile(target, limits=None):
-    limits = dict(SHARED_LIMITS, **(limits or {}))
+    limits = dict(SHARED_LIMITS, **(limits or target.get("limits") or {}))
     return "\n".join([
-        f"# Generated for `make benchmark-{target['name']}`; local and Sonnet share every limit below.",
+        f"# Generated for `{target.get('command') or 'make benchmark-' + target['name']}`; every target shares the limits below.",
         "[machine]",
         f"repetitions = {limits['repetitions']}",
         f"case_timeout_secs = {limits['case_timeout_secs']}",
@@ -213,14 +213,15 @@ def target_notes(target, limits=None):
     notes = [f"target {target['name']}: provider {target['provider']}, model `{target['model']}` "
              f"(resolved from {target['resolved_from']})"]
     loaded = target.get("loaded_context_length")
-    if target["name"] == "local":
+    if target["provider"] == "lm-studio":
         notes.append(f"LM Studio server {target.get('server')}: loaded context {loaded if loaded else 'unknown'}"
                      f" of max {target.get('max_context_length') or 'unknown'}")
         if loaded and loaded < limits["context_window"]:
             notes.append(f"loaded context {loaded} is below the shared context budget {limits['context_window']}; "
                          "the runtime caps to the loaded context, so the targets are not equally budgeted")
-    else:
-        notes.append(f"remote inference via {target['credential']}; spends Anthropic quota")
+    elif target["allow_remote"]:
+        cost = "spends Anthropic quota" if target["provider"] == "anthropic" else "may spend quota or credits"
+        notes.append(f"remote inference via {target['credential']}; {cost}")
     return notes
 
 

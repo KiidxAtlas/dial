@@ -221,9 +221,11 @@ fn main() -> anyhow::Result<()> {
             project: "~/projects/atlas".into(),
             branch: "main".into(),
             approval: "write".into(),
+            approval_meaning: dial_llm::config::types::Approval::Write
+                .description()
+                .into(),
             sandbox: "dev".into(),
             submit_key: keys.label(dial_ui::ui::keys::Action::Submit),
-            actions_key: keys.label(dial_ui::ui::keys::Action::CommandPalette),
             dismiss_key: keys.label(dial_ui::ui::keys::Action::Dismiss),
             tips: vec![
                 (
@@ -505,7 +507,7 @@ fn main() -> anyhow::Result<()> {
                 "Checks: failed · freshness stale · parser-check failed".into(),
                 "Blocked: inspect failing parser fixture".into(),
                 "Outside /undo: 1 shell command may have changed files".into(),
-                "Next: send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn · /review files · /undo (checkpointed edits only)"
+                "Next: check the error and what already changed, then send a follow-up message for the unfinished work only, not the whole turn · /review files · /undo (checkpointed edits only)"
                     .into(),
             ],
             ..Default::default()
@@ -721,6 +723,7 @@ fn main() -> anyhow::Result<()> {
             let tab_key = keys.label(dial_ui::ui::keys::Action::WorkTab);
             let facts = Facts {
                 approval: "ask",
+                approval_meaning: dial_llm::config::types::Approval::Ask.description(),
                 sandbox: "workspace",
                 tab_key: &tab_key,
                 cycle_key: "Shift+Tab",

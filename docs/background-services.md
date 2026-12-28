@@ -56,15 +56,29 @@ A turn may end while jobs or local workers still run. When one of them finishes,
 
 Within one session, including its local workers, Dial starts one build at a time per Cargo target directory and one bare install per `node_modules`. This covers a command that is only `cargo build`, `check`, `clippy`, `doc` or `rustc`, or a plain `npm`/`pnpm`/`yarn`/`bun` `install` or `ci`. Test runs, compound commands, pipelines, interactive jobs, named shell sessions and commands that choose their own target directory are never queued.
 
-A queued `bg start` holds a job slot, reports `queued` instead of a PID and starts when the earlier build exits. Killing it before then means it never runs. A foreground command waits at most until the point where it would have moved to the background (60 seconds at most), then runs anyway; one sent to the background explicitly starts at once. Ordering is the only effect: an earlier build's result never skips, approves or verifies a later one. Other sessions and processes outside Dial aren't coordinated; Cargo's own lock still applies to them.
+A queued `bg start` holds a job slot, reports `queued` instead of a PID and starts when the earlier build exits. Killing it before then means it never runs. A foreground command waits at most until the point where it would have moved to the background (60 seconds at most), then runs anyway; one sent to the background explicitly starts at once. Ordering is the only effect: an earlier build's result never skips, approves or verifies a later one. This ordering covers one session; the machine-wide limit below covers all of them.
+
+### Build slots shared by all sessions
+
+Every Dial session of the same user on a machine shares a limit on heavy builds, whatever project they are in. It covers Cargo, make, ninja, CMake, Go, Swift, Gradle, Maven, Bazel, .NET, `tsc` and package-manager build commands, also inside pipelines, compound commands and `sh -c`. Other commands are never held back.
+
+- `shell.build_slots` sets the limit. The default `0` picks it from the machine: one build per 6 CPU cores or per 12 GiB of memory, whichever is lower, between 1 and 8.
+- A build that finds no free slot becomes a queued background job, says so, and starts by itself. The agent can do other work and is told when the build ends. A command that has to stay in the foreground (`expected_exit_codes`, `output`, `idle_timeout`) waits only as long as described above, then runs without a slot.
+- A build returns its slot when it exits, or earlier once no compiler has run for 30 seconds, so long test runs and servers do not hold up others. Tools that compile inside their own process or a daemon keep it until they exit. No command keeps one for more than 20 minutes.
+- The limit only orders work. A build queued for 10 minutes starts anyway, and so does every build if the lock files in `state/build-slots` under Dial's user directory cannot be used. The operating system frees the slot of a session that crashes.
+- With less than 10 GiB free on the project's volume, starting a heavy build also adds a note about it, at most every 30 minutes per session.
+- Sessions keep separate Cargo build directories, because Cargo runs only one build at a time in a shared one.
+- Builds started outside Dial, by an older Dial version or by `persist` jobs are not counted.
 
 ### Progress and typical duration
 
-Waits, `list` and the Desktop Activity panel show a phase such as compiling or testing when Dial recognizes Cargo, Node or pytest output. After three successful runs of the same command in a session, they also show its typical duration. A job that has run for more than three times that long and has been quiet for at least a minute is described as a possible stall. Dial never stops a job for this, and none of it is evidence of a result.
+Waits, `list` and the Desktop Activity panel show a phase such as compiling or testing when Dial recognizes Cargo, Node or pytest output. After three successful runs of the same command in a session, they also show its typical duration. When a build or test step has finished but the job has printed nothing for 15 seconds since, the phase also names what is still running, such as `build finished; still running my-bench, no output for 40s`. A job that has run for more than three times that long and has been quiet for at least a minute is described as a possible stall. Dial never stops a job for this, and none of it is evidence of a result.
 
 ### Stuck jobs
 
-Dial also notices a job that is running but doing nothing: for two minutes it printed nothing, its processes used almost no CPU (under 2% of one core) and none of them started or exited. That is what a deadlocked test looks like. The CPU reading covers the job's process group and all its descendants.
+Dial also notices a job that is running but doing nothing: for two minutes it printed nothing new, its processes used almost no CPU (under 2% of one core) and none of them started or exited. That is what a deadlocked test looks like. The CPU reading covers the job's process group and all its descendants.
+
+Two kinds of activity do not count as work. The `sleep` processes of a polling loop (`while ! test -f done; do sleep 5; done`) may come and go. A line printed again with only its numbers changed (`waiting for server (12s)`) is not new, unless it holds a percentage or a fraction such as `3/20`. The report says when it saw either.
 
 - Any wait on that job, including `until_exit`, `until`, readiness and `timeout: 0` waits, returns `possible stall:` with the idle time, the process names and the last output. A wait whose own timeout is shorter still ends at that timeout.
 - When nothing is waiting on the job by name, the report also resumes the agent. Shell commands in the background are reported again if they stay idle; jobs started with `bg start` are mentioned once, because a watcher or an interactive program is often idle. A started job that listens on a TCP port is treated as a server and not reported.
@@ -74,9 +88,17 @@ Dial also notices a job that is running but doing nothing: for two minutes it pr
 - An eval cell with `background: false` moves the same way, after which its host tool calls are refused. Host tool calls and displayed output made before that count as activity.
 - A custom tool (`[tools.<name>]`) that is idle for about 30 seconds moves to the background and the call returns `possible stall`. The tool keeps running and may still change files; the agent is told when it ends. This needs background job control and is off when automatic backgrounding is off. It does not apply to a tool called from inside an eval cell.
 - A debugger call that the adapter has not answered for 30 seconds returns `possible stall` and leaves the session open. The late answer appears as a `lateResponse` event in `action=output`. If `initialize`, `disconnect` or `terminate` is not answered, the adapter is stopped.
+- Commands that follow a CI run (`gh run watch`, `gh pr checks --watch`, `glab ci status --live`) are quiet for minutes when all is well, so they are first reported after 10 minutes.
 - Repeating the wait keeps waiting. Further reports come at twice the previous idle time (about 2, 4, 8 minutes and so on) until the job does something.
 
-Dial does not stop the job: a long `sleep` or work running on another machine looks the same. When a typical duration is known, nothing is reported before it has passed. `persist` jobs and tool jobs are not checked, nor are jobs whose CPU use cannot be read, such as `sudo` children on macOS. Other foreground commands, checks, and MCP and SSH calls are bounded by their own timeout. A custom tool or debugger call has a final limit as well: it is stopped at `timeout_secs`, 30 minutes for a custom tool and 10 minutes for a debug adapter unless you change it (`0` removes the limit). Stopping a debugger call ends its session. A process that keeps polling or prints regularly is not detected.
+Dial does not stop the job: a long `sleep` or work running on another machine looks the same. When a typical duration is known, nothing is reported before it has passed. `persist` jobs and tool jobs are not checked, nor are jobs whose CPU use cannot be read, such as `sudo` children on macOS. Other foreground commands, checks, and MCP and SSH calls are bounded by their own timeout. A custom tool or debugger call has a final limit as well: it is stopped at `timeout_secs`, 30 minutes for a custom tool and 10 minutes for a debug adapter unless you change it (`0` removes the limit). Stopping a debugger call ends its session. A polling loop whose check starts other programs that are still running when Dial looks, or a job that prints dots without a newline, may not be detected.
+
+### Long waits
+
+A session wait without a time limit (`timeout: 0`, or an attended `until_exit` without `timeout`) still returns now and then, so the agent can judge whether the job is worth waiting for:
+
+- After 10 minutes it returns `check-in:` with the job's progress, its latest output and any log files its output is redirected to. The job keeps running and repeating the wait continues it. Later check-ins come after another 20 and 40 minutes of waiting, then hourly. With a known typical duration, none comes before twice that time.
+- An `until_exit` wait returns `wait yielded:` when another job's result or a message has been ready for 30 seconds. Other plain waits return for that at once.
 
 The PTY viewer preserves the emulator's indexed/RGB foreground and background colours, bold,
 italic, underline and inverse attributes, styled blanks, wide characters and cursor visibility.

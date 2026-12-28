@@ -2,6 +2,14 @@
 
 use super::super::{BlockHint, blocking_hint, plain_terminal};
 
+const TESTS_FINISHED: &str = "tests finished";
+const BUILD_FINISHED: &str = "build finished";
+
+/// Whether `phase` ends a step. A job still running long after one is busy with a later step.
+pub(super) fn finished(phase: &str) -> bool {
+    matches!(phase, TESTS_FINISHED | BUILD_FINISHED)
+}
+
 #[derive(Default)]
 pub(super) struct Progress {
     last: Option<Phase>,
@@ -70,6 +78,7 @@ fn parse(line: &str) -> Option<Phase> {
     let label = match verb {
         "Compiling" => "compiling",
         "Checking" => "checking",
+        "Finished" if rest.starts_with('`') => BUILD_FINISHED,
         "Downloading" | "Downloaded" => "downloading dependencies",
         "Building" if rest.starts_with('[') => {
             let (_, counts) = rest.split_once(']')?;
@@ -95,11 +104,11 @@ fn parse(line: &str) -> Option<Phase> {
             }
             return None;
         }
-        "test" if rest.starts_with("result: ") => "test summary",
+        "test" if rest.starts_with("result: ") => TESTS_FINISHED,
         "npm" if rest.starts_with("http fetch ") => "fetching dependencies",
         "Progress:" if rest.starts_with("resolved ") => "resolving dependencies",
         "PASS" | "FAIL" | "RUNS" | "TAP" => "testing",
-        "Test" if rest.starts_with("Suites:") => "test summary",
+        "Test" if rest.starts_with("Suites:") => TESTS_FINISHED,
         "vite" if rest.contains(" building ") => "building",
         _ => {
             let (prefix, percent) = line.strip_suffix("%]")?.rsplit_once('[')?;

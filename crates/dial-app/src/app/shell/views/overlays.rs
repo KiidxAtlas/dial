@@ -8,7 +8,7 @@ use crate::app::drive::Step;
 use crate::app::improve_view::improve_view;
 use crate::app::notices::credential_sources;
 use crate::app::overlay::compute::{ComputeMonitor, overlay_compute_release};
-use crate::app::overlay::env::{OverlayEnv, favorite_routes, settings_tables};
+use crate::app::overlay::env::{OverlayEnv, chat_readiness, favorite_routes, settings_tables};
 use crate::app::overlay::run::{
     BusyOverlay, draw_overlay_frame, overlay_input, refresh_overlay, run_overlay,
 };
@@ -376,11 +376,11 @@ impl Shell {
                         }
                         tabs
                     }
-                    None => vec![("Unavailable", "This tool call is no longer retained in the current conversation. Return to the tool list and select a current call.".into())],
+                    None => vec![("Unavailable", "This tool call is no longer in the current conversation. Return to the tool list and select another.".into())],
                 };
                 ActiveOverlay::Stats(Box::new(StatsOverlay::new(tabs).with_title(
                     "Tool evidence",
-                    "Read-only snapshot of one retained tool call. Output is the full retained result, not the collapsed preview. Tab switches output, arguments and call facts; / filters lines; Home/End jump. Esc returns without changing transcript expansion.",
+                    "Read-only view of one tool call. Output is the full saved result, not the collapsed preview. Tab switches output, arguments and call facts; / filters lines; Home/End jump. Esc returns without changing transcript expansion.",
                 )))
             }
             Which::Palette => ActiveOverlay::Palette(
@@ -430,6 +430,7 @@ impl Shell {
                 crate::app::commands::extensions_browser::overlay(
                     app.layout(),
                     &effective,
+                    &app.overlay,
                     self.extensions_job.as_ref(),
                 ),
             )),
@@ -437,18 +438,15 @@ impl Shell {
                 let mut panel = crate::app::commands::extensions_browser::overlay(
                     app.layout(),
                     &effective,
+                    &app.overlay,
                     self.extensions_job.as_ref(),
                 );
                 panel.browser.select_tab(tab);
                 ActiveOverlay::Extensions(Box::new(panel))
             }
-            Which::Stats(range) => {
-                let mut stats = crate::app::commands::session::stats_overlay(app, &range)?;
-                if let Some(session) = self.stats_session.take() {
-                    stats = stats.with_first_tab("This session", session);
-                }
-                ActiveOverlay::Stats(Box::new(stats))
-            }
+            Which::Stats(tab) => ActiveOverlay::Stats(Box::new(
+                crate::app::commands::session::usage_overlay(app, self.stats_session.take(), tab)?,
+            )),
             Which::Shortcuts => ActiveOverlay::Shortcuts(ShortcutOverlay::new()),
             Which::Peers(panel) => {
                 let panel = *panel;
@@ -638,6 +636,7 @@ impl Shell {
                                 .unwrap_or_default()
                                 .to_string_lossy(),
                         )
+                        .with_chat_readiness(chat_readiness(&effective))
                         .with_favorites(favorite_routes(&effective))
                         .with_memory_required(crate::config::memory_backend::requires_memory_role(
                             &effective.memory,
@@ -755,7 +754,8 @@ impl Shell {
                 let flow_id = flow_id.to_owned();
                 let dir = app.layout.user_dir.clone();
                 let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let login_result = self.term.suspend(|| {
+                let notice = "Sign-in is using the terminal. Dial returns when it finishes.";
+                let login_result = self.term.suspend_with_notice(notice, || {
                     let ui = CookedUi::new(io::stdout())?;
                     crate::llm::oauth::login(&dir, &flow_id, &ui, cancel)
                 })?;

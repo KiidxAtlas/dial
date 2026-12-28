@@ -34,8 +34,8 @@ fn stamp() -> Stamp {
 fn ready_hints_are_polled_once_without_waiting() {
     let (_home, _project, cache) = fixture();
     let mut hints = Enrichment::default();
-    assert!(hints.submit(&cache, vec!["routing.rs".into()], stamp()));
-    assert!(!hints.submit(&cache, vec!["routing.rs".into()], stamp()));
+    assert!(hints.submit(&cache, &[], vec!["routing.rs".into()], stamp()));
+    assert!(!hints.submit(&cache, &[], vec!["routing.rs".into()], stamp()));
     let deadline = Instant::now() + Duration::from_secs(2);
     let text = loop {
         if let Some(text) = hints.poll(stamp()) {
@@ -47,6 +47,20 @@ fn ready_hints_are_polled_once_without_waiting() {
     assert!(text.contains("consumer.rs"));
     assert!(hints.poll(stamp()).is_none());
     assert!(hints.pending.is_none());
+
+    // Only the request a reply answered decides whether the hint was delivered, and only once.
+    let merged =
+        json!({"role":"user","dial_transient":true,"content":format!("Other note.\n\n{text}")});
+    let stored = json!({"role":"tool","content":text});
+    for (sent, outcome) in [(merged, "delivered"), (stored, "not_sent")] {
+        hints.offered = vec![text.clone()];
+        let records = hints.settle_offered(&[sent]);
+        assert_eq!(
+            records,
+            [json!({"version":1,"outcome":outcome,"text":text})]
+        );
+        assert!(hints.settle_offered(&[]).is_empty());
+    }
 }
 
 #[test]
@@ -74,7 +88,7 @@ fn every_effect_component_and_steering_change_discards_pending_hints() {
         // Cancellation is cooperative; wait only in this test for the previous worker to release
         // admission. Production submit always returns immediately when another job is busy.
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !hints.submit(&cache, vec!["routing.rs".into()], stamp()) {
+        while !hints.submit(&cache, &[], vec!["routing.rs".into()], stamp()) {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }

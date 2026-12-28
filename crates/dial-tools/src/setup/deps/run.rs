@@ -21,6 +21,8 @@ use std::time::Duration;
 
 /// Hard stop for one install step; npm and uv can take minutes on a cold cache.
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(900);
+/// Hard stop for one download. Ollama's largest archive is 1.8 GB, which needs 4 Mbit/s to finish.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(3600);
 /// Hard stop for one health probe.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -93,7 +95,15 @@ pub fn run_plan(plan: &Plan, cancel: &AtomicBool, progress: &mut dyn FnMut(&str)
             .with_context(|| format!("creating {}", plan.destination.display()))?;
     }
     if let Some(fetch) = &plan.fetch {
-        prebuilt::fetch(&fetch.asset, &fetch.dest, cancel, progress)?;
+        ensure!(
+            fetch.also.iter().all(|also| also.dest == fetch.dest),
+            "downloads for one install must share its directory"
+        );
+        let assets: Vec<_> = std::iter::once(fetch)
+            .chain(&fetch.also)
+            .map(|fetch| &fetch.asset)
+            .collect();
+        prebuilt::fetch_together(&assets, &fetch.dest, cancel, progress)?;
     }
     for step in &plan.steps {
         run_step(step, cancel, progress)?;
@@ -111,6 +121,9 @@ fn probe(program: &Path, args: &[&str], cancel: &AtomicBool) -> Result<String> {
         }
     }
     command.args(args);
+    if let Some(path) = super::private_node_path(program) {
+        command.env("PATH", path);
+    }
     let result = process::run(
         command,
         None,
@@ -256,6 +269,16 @@ pub(in crate::setup) fn health_with_cancel(
             );
             probe(&check, &[]).map(|_| "ElixirLS launcher started Elixir".into())
         }
+        // FFmpeg's tools reject --version. Check the ffprobe beside it too when there is one.
+        "ffmpeg" => {
+            let out = probe(location, &["-version"])?;
+            if let Some(ffprobe) =
+                crate::platform::fs::executable_candidate(&location.with_file_name("ffprobe"))
+            {
+                probe(&ffprobe, &["-version"])?;
+            }
+            Ok(out.lines().next().unwrap_or("FFmpeg available").to_owned())
+        }
         // helm_ls has no --version flag; its `version` subcommand prints the build.
         "helm_ls" => probe(location, &["version"]).map(|out| {
             out.lines()
@@ -275,6 +298,14 @@ pub(in crate::setup) fn health_with_cancel(
             Ok("Hugging Face client imports".into())
         }
         "mlx-runtime" => probe(location, &["-c", "import mlx"]).map(|_| "MLX imports".into()),
+        "horizon-kv" => probe(
+            location,
+            &[
+                "-c",
+                "import horizonkv; assert callable(getattr(horizonkv, 'attach', None))",
+            ],
+        )
+        .map(|_| "HorizonKV imports".into()),
         "whisper-cpp" => {
             let model = model.context("whisper.cpp needs its model; run setup again")?;
             let clip =
@@ -329,7 +360,11 @@ fn standard_location_with_cancel(
                 }
             }
             super::Method::UvTool(_) => {
-                let Some(uv) = env.find("uv") else { continue };
+                // The uv that installs is Dial's own when none on PATH works.
+                let uv = recipe("uv").and_then(|uv| locate(uv, env));
+                let Some(uv) = uv.or_else(|| env.find("uv")) else {
+                    continue;
+                };
                 PathBuf::from(probe(&uv, &["tool", "dir", "--bin"])?)
             }
             super::Method::Go(_) => {
@@ -419,7 +454,11 @@ pub fn install(
     let location = if planned.expected.as_os_str().is_empty() {
         standard_location_with_cancel(target, env, cancel)?.or_else(|| locate(target, env))
     } else {
-        planned.expected.is_file().then(|| planned.expected.clone())
+        // On Windows npm's extensionless shim is for POSIX shells; use the .cmd beside it.
+        planned.expected.is_file().then(|| {
+            crate::platform::fs::executable_candidate(&planned.expected)
+                .unwrap_or_else(|| planned.expected.clone())
+        })
     }
     .with_context(|| format!("{} installed but no program was found", target.title))?;
     let model = (id == "whisper-cpp")
@@ -530,8 +569,9 @@ pub(crate) fn muse_host_supported() -> bool {
     }
 }
 
-/// Installs `id` after its declared prerequisites. Language servers require an existing package
-/// manager and use its normal installation directories; the returned path is authoritative.
+/// Installs `id` after its prerequisites. Language servers use their package manager's normal
+/// directories, or Dial's when only Dial's own Node.js is available; the returned path is
+/// authoritative.
 pub fn install_with_requirements(
     id: &str,
     env: &Env,
@@ -543,8 +583,8 @@ pub fn install_with_requirements(
     if let Some(path) = super::ready_location(target, env) {
         return Ok(path);
     }
-    super::plan::check_install(target).map_err(anyhow::Error::msg)?;
-    for required in target.requires {
+    super::plan::check_install(target, env).map_err(anyhow::Error::msg)?;
+    for required in &super::plan::requirements(target, env) {
         let needed = recipe(required).with_context(|| format!("unknown dependency {required}"))?;
         if locate(needed, env).is_none() {
             progress(&format!("== {}", needed.title));
@@ -610,7 +650,7 @@ pub(in crate::setup) fn download_to(
     progress: &mut dyn FnMut(&str),
 ) -> Result<()> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(STEP_TIMEOUT))
+        .timeout_global(Some(DOWNLOAD_TIMEOUT))
         .build()
         .into();
     let mut response = agent
@@ -757,9 +797,14 @@ fn capability_text(env: &Env, install_command: &str, summarize: Option<&str>) ->
         .filter(|row| matches!(row.status, Status::Missing))
         .map(|row| format!("  · {}  {install_command} {}", pad(row.title), row.id))
         .collect();
+    let unavailable: Vec<String> = rows
+        .iter()
+        .filter(|row| matches!(row.status, Status::Unavailable))
+        .map(|row| format!("  – {}  {}", pad(row.title), row.detail))
+        .collect();
     let mut lines = Vec::new();
     if !ready.is_empty() {
-        lines.push(format!("Installed ({}):", ready.len()));
+        lines.push(format!("Ready ({}):", ready.len()));
         lines.extend(ready);
     }
     if !missing.is_empty() {
@@ -768,17 +813,25 @@ fn capability_text(env: &Env, install_command: &str, summarize: Option<&str>) ->
         }
         if let Some(list_all) = summarize {
             lines.push(format!(
-                "Not installed: {} optional capabilit{}; `{list_all}` lists them with their setup commands.",
+                "Not set up: {} optional capabilit{}; `{list_all}` lists them with their setup commands.",
                 missing.len(),
                 if missing.len() == 1 { "y" } else { "ies" }
             ));
         } else {
             lines.push(format!(
-                "Not installed ({}) — each line ends with the command that previews its setup:",
+                "Not set up ({}) — each line ends with the command that previews its setup:",
                 missing.len()
             ));
             lines.extend(missing);
         }
+    }
+    if summarize.is_none() && !unavailable.is_empty() {
+        lines.push(String::new());
+        lines.push(format!(
+            "Not available on this computer ({}):",
+            unavailable.len()
+        ));
+        lines.extend(unavailable);
     }
     if lines.is_empty() {
         lines.push("No optional capabilities are known.".to_owned());
@@ -866,7 +919,7 @@ pub fn preview_text(id: &str, env: &Env) -> String {
     if is_ready(recipe, env) {
         return format!("{} is already set up.", recipe.title);
     }
-    if let Err(blocked) = super::plan::check_install(recipe) {
+    if let Err(blocked) = super::plan::check_install(recipe, env) {
         return blocked.to_string();
     }
     let mut lines = vec![format!("{}:", recipe.title)];
@@ -884,6 +937,25 @@ pub fn preview_text(id: &str, env: &Env) -> String {
         lines.push("Method: uv sync --locked (Dial private Python MLX environment)".to_owned());
         lines.push(format!("Installs into: {}", dir.join(".venv").display()));
         lines.push("Confirm with: /setup mlx-runtime yes".to_owned());
+        return lines.join("\n");
+    }
+    if id == "horizon-kv" && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        let dir = crate::config::paths::python_dir(&env.user_dir);
+        if super::recipe("uv").is_some_and(|uv| locate(uv, env).is_none()) {
+            lines.push(format!("Also sets up first: {}", preview_text("uv", env)));
+        }
+        if super::recipe("mlx-runtime").is_some_and(|mlx| locate(mlx, env).is_none()) {
+            lines.push(format!(
+                "Also sets up first: {}",
+                preview_text("mlx-runtime", env)
+            ));
+        }
+        lines.push(format!(
+            "Method: uv pip install {} (into Dial private Python MLX environment)",
+            crate::setup::HORIZON_KV_PACKAGE
+        ));
+        lines.push(format!("Installs into: {}", dir.join(".venv").display()));
+        lines.push("Confirm with: /setup horizon-kv yes".to_owned());
         return lines.join("\n");
     }
     for required in super::plan::unmet_requirements(recipe, env) {
@@ -909,6 +981,16 @@ pub fn preview_text(id: &str, env: &Env) -> String {
             {
                 lines.push(note.to_owned());
             }
+            if id == "ffmpeg"
+                && let Some(fetch) = &planned.fetch
+            {
+                let project = if fetch.asset.url.contains("/BtbN/") {
+                    "BtbN/FFmpeg-Builds"
+                } else {
+                    "ffmpeg-static"
+                };
+                lines.push(format!("Source: static GPL builds from the {project} project; FFmpeg itself publishes source code only."));
+            }
             if let Some(fetch) = &planned.fetch {
                 for fetch in std::iter::once(fetch).chain(&fetch.also) {
                     lines.push(format!(
@@ -925,6 +1007,44 @@ pub fn preview_text(id: &str, env: &Env) -> String {
         Err(blocked) => lines.push(blocked.to_string()),
     }
     lines.join("\n")
+}
+
+/// Whether an existing executable can be chosen for `id` instead of installing it.
+pub fn takes_executable(id: &str) -> bool {
+    crate::llm::local_format::server_variable(id).is_some()
+}
+
+/// Use an existing executable for the local model server `id` in every project, or (`None`) go back
+/// to finding or installing one. The program must answer before the choice is saved.
+pub fn choose_executable(env: &Env, id: &str, program: Option<&Path>) -> Result<String> {
+    use crate::llm::local_format;
+    let target = recipe(id).with_context(|| format!("unknown dependency {id}"))?;
+    let variable = local_format::server_variable(id)
+        .with_context(|| format!("{} does not take an existing executable", target.title))?;
+    let Some(program) = program else {
+        local_format::save_chosen_server(id, None, &env.user_dir)?;
+        return Ok(match locate(target, env) {
+            Some(path) => format!("{} now uses {}.", target.title, path.display()),
+            None => format!("{} is no longer set to an executable.", target.title),
+        });
+    };
+    ensure!(
+        program.is_absolute(),
+        "choose the executable by its full path"
+    );
+    let found = crate::platform::fs::executable_candidate(program)
+        .with_context(|| format!("{} is not an executable file", program.display()))?;
+    health(id, &found, None)
+        .with_context(|| format!("{} did not answer as {}", found.display(), target.title))?;
+    local_format::save_chosen_server(id, Some(&found), &env.user_dir)?;
+    let mut done = format!("{} now uses {}.", target.title, found.display());
+    // The variable still wins, so say so instead of reporting a choice that has no effect.
+    if std::env::var_os(variable).is_some_and(|value| !value.is_empty()) {
+        done.push_str(&format!(
+            " {variable} is set and is used first; unset it to use this choice."
+        ));
+    }
+    Ok(done)
 }
 
 /// Installs `id` and whatever it requires, in order. Each dependency is health-checked before
@@ -973,7 +1093,7 @@ pub fn install_and_save(
     {
         return Ok(vec![format!("{}: {}", target.title, path.display())]);
     }
-    super::plan::check_install(target).map_err(anyhow::Error::msg)?;
+    super::plan::check_install(target, &env).map_err(anyhow::Error::msg)?;
     if id == "mlx-runtime" {
         let mut done = Vec::new();
         let uv_recipe = recipe("uv").expect("registered uv");
@@ -996,6 +1116,43 @@ pub fn install_and_save(
         done.push(format!("Local MLX runtime: {}", py.display()));
         return Ok(done);
     }
+    if id == "horizon-kv" {
+        let mut done = Vec::new();
+        let uv_recipe = recipe("uv").expect("registered uv");
+        if locate(uv_recipe, &env).is_none() {
+            progress(&format!("== {}", uv_recipe.title));
+            let uv_loc = install("uv", &env, cancel, progress)?;
+            done.push(format!("{}: {}", uv_recipe.title, uv_loc.display()));
+        }
+        let mlx_recipe = recipe("mlx-runtime").expect("registered mlx-runtime");
+        if locate(mlx_recipe, &env).is_none() {
+            progress(&format!("== {}", mlx_recipe.title));
+            let emit = std::cell::RefCell::new(&mut *progress);
+            crate::setup::ensure_runtime_with(layout, cancel, &|line| {
+                (emit.borrow_mut())(line);
+            })?;
+            let py = crate::config::paths::python_dir(&layout.user_dir)
+                .join(".venv")
+                .join("bin")
+                .join("python");
+            done.push(format!("Local MLX runtime: {}", py.display()));
+        }
+        progress("== HorizonKV (MLX NVMe offload)");
+        {
+            let emit = std::cell::RefCell::new(&mut *progress);
+            crate::setup::install_horizon_kv_with(layout, cancel, &|line| {
+                (emit.borrow_mut())(line);
+            })?;
+        }
+        let py = crate::config::paths::python_dir(&layout.user_dir)
+            .join(".venv")
+            .join("bin")
+            .join("python");
+        let detail = health_with_cancel("horizon-kv", &py, None, cancel)?;
+        progress(&format!("ok: {detail}"));
+        done.push(format!("HorizonKV (MLX NVMe offload): {}", py.display()));
+        return Ok(done);
+    }
     let mut done = Vec::new();
     let mut stack = vec![id];
     let mut order = Vec::new();
@@ -1005,9 +1162,7 @@ pub fn install_and_save(
             continue;
         }
         order.push(next);
-        for required in target.requires {
-            stack.push(required);
-        }
+        stack.extend(super::plan::requirements(target, &env));
     }
     for next in order.into_iter().rev() {
         let target = recipe(next).expect("validated above");

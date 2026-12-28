@@ -8,6 +8,7 @@ const playing = ref(false);
 const loading = ref(false);
 const url = ref('');
 const error = ref('');
+const loadedVideo = ref('');
 // A GIF plays by itself once it comes on screen, unless the system asks to reduce motion or the
 // reader stopped it. Videos always wait for the reader.
 const root = ref<HTMLElement | null>(null);
@@ -24,6 +25,7 @@ function reset() {
   stopped = tried = false;
   playing.value = loading.value = false;
   url.value = error.value = '';
+  loadedVideo.value = '';
   imageHeight.value = 0;
 }
 onBeforeUnmount(reset);
@@ -61,6 +63,7 @@ async function show() {
       url.value = result;
     }
     if (!url.value) throw new Error('No media returned');
+    if (props.kind === 'video') loadedVideo.value = decodeURIComponent(props.path);
     playing.value = true;
   } catch { if (request === generation) unavailable(); }
   finally { if (request === generation) loading.value = false; }
@@ -71,15 +74,24 @@ function unavailable() {
   url.value = '';
   error.value = props.kind === 'video' ? 'Video unavailable or unsupported by this player.' : 'Animation unavailable.';
 }
+const actionLabel = computed(() => {
+  if (loading.value) return 'Loading…';
+  if (error.value) return props.kind === 'gif' ? 'Retry animation' : 'Retry video';
+  return props.kind === 'gif' ? 'Play animation' : 'Load video';
+});
 </script>
 
 <template>
   <span ref="root" class="transcript-media" :title="inlineGif ? undefined : path">
     <span class="caption">{{ label }}</span>
-    <button v-if="!playing" type="button" class="btn btn-secondary" :disabled="loading" @click.stop.prevent="show">
-      {{ loading ? 'Loading…' : kind === 'gif' ? 'Play animation' : 'Load video' }}
+    <button v-if="!playing" type="button" class="btn btn-secondary" :disabled="loading" :aria-busy="loading" @click.stop.prevent="show">
+      {{ actionLabel }}
     </button>
     <button v-else-if="kind === 'gif'" type="button" class="btn btn-secondary" @click.stop.prevent="stop">Stop animation</button>
+    <template v-if="loadedVideo">
+      <button type="button" class="btn btn-secondary" @click.stop.prevent="files.openTranscriptVideo(workspaceRoot, loadedVideo)">Open video</button>
+      <button type="button" class="btn btn-secondary" @click.stop.prevent="files.saveTranscriptVideo(workspaceRoot, loadedVideo)">Save video…</button>
+    </template>
     <span v-if="error" class="error" role="status">{{ error }}</span>
     <span v-if="playing" class="preview">
       <video v-if="kind === 'video'" ref="video" :src="url" controls playsinline preload="metadata" :aria-label="label" @error="unavailable" />

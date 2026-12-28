@@ -34,6 +34,8 @@ const RECOVERY_RETRY_MAX: Duration = Duration::from_secs(5);
 const PREVIOUS_SHUTDOWN_POLL: Duration = Duration::from_millis(5);
 /// Maximum ready engine messages drained in one batch before re-checking outbound UI commands.
 const MAX_DRAIN_BATCH: usize = 32;
+/// How soon to look again for room in the client's writer queue while commands wait for it.
+const REQUEST_SLOT_POLL: Duration = Duration::from_millis(5);
 /// Grace for a graceful `shutdown` before the engine is killed.
 const SHUTDOWN: Duration = Duration::from_secs(5);
 /// Sessions fetched for the sidebar.
@@ -212,8 +214,8 @@ pub enum Command {
         offset: u64,
         after: RequestId,
     },
-    /// Start a fresh session.
-    NewSession,
+    /// Start a fresh session with what it keeps from an earlier one.
+    NewSession(NewSessionSetup),
     /// Switch to a persisted session.
     Resume(String),
     /// Read a saved session's conversation without opening it (`session_messages`).
@@ -255,6 +257,12 @@ pub enum Command {
     SetThinking {
         session_id: String,
         level: String,
+    },
+    /// Change this session through one of `SESSION_CHANGES`.
+    ChangeSession {
+        session_id: String,
+        method: &'static str,
+        params: Value,
     },
     /// Set the approval mode: `ask`, `write`, `auto` or `readonly`.
     SetApproval(String),
@@ -401,6 +409,7 @@ pub enum Purpose {
     ImageModels,
     SetModel,
     SetThinking,
+    ChangeSession,
     SetApproval,
     QuestionPresented,
     Answer,
@@ -427,18 +436,45 @@ pub fn managed_local_provider(provider: &str) -> bool {
     provider == "mlx"
 }
 
-pub fn supports_local_preparation(ready: &Ready) -> bool {
-    ready.raw["features"]["prepare_local_model"].as_bool() == Some(true)
+/// What a new session keeps from an earlier one (`new_session` params). The default asks for
+/// nothing, which every engine understands.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct NewSessionSetup {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_from: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_folders: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub plan_mode: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<String>,
+}
+
+/// Optional request fields this running engine accepts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OptionalFields {
+    pub prepare_local_model: bool,
+    pub new_session_setup: bool,
+}
+
+impl OptionalFields {
+    pub fn of(ready: &Ready) -> Self {
+        let supported = |name: &str| ready.raw["features"][name].as_bool() == Some(true);
+        Self {
+            prepare_local_model: supported("prepare_local_model"),
+            new_session_setup: supported("new_session_setup"),
+        }
+    }
 }
 
 impl Command {
     /// Optional request fields must be negotiated with this running engine, not its version.
-    pub fn negotiated_request(
-        &self,
-        prepare_local_model_supported: bool,
-    ) -> (Purpose, &'static str, Value) {
+    pub fn negotiated_request(&self, supported: OptionalFields) -> (Purpose, &'static str, Value) {
         let (purpose, method, mut params) = self.request();
-        if prepare_local_model_supported
+        if matches!(self, Self::NewSession(_)) && !supported.new_session_setup {
+            params = json!({});
+        }
+        if supported.prepare_local_model
             && matches!(self, Self::SetModel { provider, .. } if managed_local_provider(provider))
         {
             params["prepare_local_model"] = json!(true);
@@ -541,7 +577,7 @@ impl Command {
                 "list_sessions",
                 json!({ "limit": SESSION_PAGE, "offset": offset, "include_empty": true }),
             ),
-            Self::NewSession => (Purpose::NewSession, "new_session", json!({})),
+            Self::NewSession(setup) => (Purpose::NewSession, "new_session", json!(setup)),
             Self::Resume(id) => (Purpose::Resume, "resume", json!({ "session_id": id })),
             Self::SessionMessages(id) => (
                 Purpose::SessionMessages,
@@ -594,6 +630,9 @@ impl Command {
                 "set_thinking",
                 json!({ "session_id": session_id, "level": level }),
             ),
+            Self::ChangeSession { method, params, .. } => {
+                (Purpose::ChangeSession, method, params.clone())
+            }
             Self::SetApproval(mode) => (
                 Purpose::SetApproval,
                 "set_approval",
@@ -993,9 +1032,9 @@ impl ForkBefore {
 
 #[derive(serde::Deserialize)]
 pub struct PresetModel {
-    provider: String,
-    model: String,
-    thinking: Option<String>,
+    pub(crate) provider: String,
+    pub(crate) model: String,
+    pub(crate) thinking: Option<String>,
 }
 
 fn apply_preset(
@@ -1471,7 +1510,7 @@ fn run(
         }
     };
     let _ = poll_waker.set(client.waker());
-    let prepare_local_model_supported = supports_local_preparation(client.ready());
+    let supported = OptionalFields::of(client.ready());
     let mut board = watch::Board::new(client.ready().session_id.clone());
     emit(Update::Connected(Box::new(client.ready().clone())));
     let mut replies = HashMap::new();
@@ -1482,7 +1521,14 @@ fn run(
             mode.close(client);
             return;
         }
+        // A burst (a bulk delete, say) can outrun the client's bounded writer queue. Leave the
+        // rest in `commands`, in order, until the writer catches up; a refusal would drop them.
+        let mut held = false;
         while !stop.load(Ordering::SeqCst) {
+            if !client.has_request_slot() {
+                held = true;
+                break;
+            }
             match commands.try_recv() {
                 Ok(Work { call, reply }) => {
                     let settings_write = matches!(&call, Call::Settings(..));
@@ -1491,8 +1537,7 @@ fn run(
                     let mut board_read = None;
                     let (command, method, params) = match call {
                         Call::Command(command) => {
-                            let (_, method, mut params) =
-                                command.negotiated_request(prepare_local_model_supported);
+                            let (_, method, mut params) = command.negotiated_request(supported);
                             // Only the engine can distinguish an absent journal from an unreadable one.
                             if reply.is_some() && matches!(&*command, Command::DeleteSession(_)) {
                                 params["missing_ok"] = json!(true);
@@ -1564,7 +1609,7 @@ fn run(
                                 roles,
                                 main,
                                 atomic_model_supported,
-                                prepare_local_model_supported,
+                                supported.prepare_local_model,
                             );
                             // Role defaults may have changed even if applying them failed.
                             let _ = send_projection(&mut client, &emit, Command::GetSettings);
@@ -1638,7 +1683,12 @@ fn run(
                 return;
             }
             let wait = if first {
-                recovery_retries.poll_wait(Instant::now())
+                let wait = recovery_retries.poll_wait(Instant::now());
+                if held {
+                    wait.min(REQUEST_SLOT_POLL)
+                } else {
+                    wait
+                }
             } else {
                 Duration::ZERO
             };
@@ -1721,11 +1771,17 @@ fn run(
                 reply.send(answer);
             }
             // A turn reply normally arrives at the end. Confirm an accepted send sooner once
-            // this exact request produces observable work, so the composer can take notes.
+            // this exact request is recorded or produces observable work, so the composer can take
+            // notes and a relaunch does not offer the recorded prompt as an unsent draft.
             if let Message::Event(event) = &message
                 && matches!(
                     event.kind.as_str(),
-                    "text" | "reasoning" | "tool_call" | "approval" | "question"
+                    "prompt_recorded"
+                        | "text"
+                        | "reasoning"
+                        | "tool_call"
+                        | "approval"
+                        | "question"
                 )
                 && let Some(id) = event.request_id()
                 && replies

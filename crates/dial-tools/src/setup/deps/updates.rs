@@ -620,6 +620,18 @@ fn inspect_with_brew(
                     ),
                 );
             }
+            // One release holds two programs and its name is not the FFmpeg version, so it can be
+            // neither compared nor replaced as a single archive.
+            Method::Download(prebuilt)
+                if private && recipe.id == "ffmpeg" && path == dir.join(prebuilt.binary) =>
+            {
+                return manual(
+                    recipe,
+                    path,
+                    env,
+                    "Dial's pinned FFmpeg and ffprobe change only with a Dial update",
+                );
+            }
             Method::Download(prebuilt) if private && path == dir.join(prebuilt.binary) => {
                 return upstream(recipe, path, env, prebuilt, query);
             }
@@ -715,7 +727,10 @@ fn npm_owned(
     };
     let (dir, root) = if private {
         let root = dir.join("node_modules");
-        if path != dir.join(recipe.artifact) || !private_target(&root, &dir) {
+        let artifact = dir.join(recipe.artifact);
+        let owned = path == artifact
+            || crate::platform::fs::executable_candidate(&artifact).as_deref() == Some(path);
+        if !owned || !private_target(&root, &dir) {
             return Ok(None);
         }
         (dir, root)
@@ -1783,6 +1798,7 @@ fn upstream(
         "mlx-serve" => "ddalcu/mlx-serve",
         "bun" => "oven-sh/bun",
         "uv" => "astral-sh/uv",
+        "ollama" => "ollama/ollama",
         "lua-language-server" => "LuaLS/lua-language-server",
         "zls" => "zigtools/zls",
         "marksman" => "artempyanykh/marksman",
@@ -1909,6 +1925,18 @@ fn archive_reported_version(id: &str, current: &str) -> String {
             .split_whitespace()
             .find(|s| s.starts_with("master-"))
             .unwrap_or(current.trim())
+            .to_owned()
+    } else if id == "ollama" {
+        // With a server running, the first line is that server's version; a differing client adds
+        // `Warning: client version is X`. The client is the installed program.
+        current
+            .lines()
+            .find_map(|line| line.split_once("client version is "))
+            .or_else(|| current.split_once("ollama version is "))
+            .map_or(current, |(_, version)| version)
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
             .to_owned()
     } else if id == "helm_ls" {
         // `Helm-ls version: v0.5.5` (or `master` for unversioned builds); its commit hash and build

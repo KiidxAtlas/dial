@@ -4,7 +4,7 @@ import { useDocumentVisible } from '../../documentVisible';
 import type { CompanionBoardAction } from '../../bridge';
 import { goToSession } from '../../sessionActions';
 import type { CollabDelegation, CollabMind } from '../../types';
-import { boardTime, finished, inProgress, isoTime, livenessText, needsYou, shortTime, stateLabel, stateTone } from './boardPresentation';
+import { boardTime, finished, inProgress, isoTime, livenessText, needsYou, shortTime, stateText, stateTone } from './boardPresentation';
 
 const props = defineProps<{
   mind: CollabMind;
@@ -40,7 +40,7 @@ watch(() => {
 <template>
   <div>
     <div class="companion-panel-head"><h2>Working on</h2></div>
-    <p class="companion-hint">Sessions Companion handed off. Open one to follow along or answer it.</p>
+    <p class="companion-hint">Chats Companion handed off. Open one to follow along or answer it.</p>
     <p v-if="!mind.delegations.length" class="companion-empty">Nothing delegated yet. When Companion hands off a task, it appears here with its progress.</p>
     <template v-for="group in groups" :key="group.id">
       <section v-if="group.rows.length" class="companion-section" :aria-labelledby="`companion-work-${group.id}`">
@@ -50,15 +50,15 @@ watch(() => {
             <div class="companion-row-head">
               <span :id="`companion-delegation-${item.id}`" class="companion-title" :title="item.goal">{{ item.goal }}</span>
               <span class="companion-meta">
-                <span class="companion-chip" :data-tone="stateTone(item.state)">{{ item.state === 'running' && item.startedAt === null ? 'Starting' : stateLabel[item.state] ?? item.state }}</span>
+                <span class="companion-chip" :data-tone="stateTone(item.state)">{{ item.state === 'running' && item.startedAt === null ? 'Starting' : stateText(item.state) }}</span>
                 <time :datetime="isoTime(item.updatedAt)" :title="`Started ${boardTime(item.startedAt)} · Status updated ${boardTime(item.updatedAt)}`">{{ shortTime(item.updatedAt, now) }}</time>
               </span>
             </div>
             <p v-if="item.summary" class="companion-detail" :title="item.summary">{{ item.summary }}</p>
             <p v-if="item.liveness" class="companion-detail companion-liveness">{{ livenessText(item.liveness, now) }}</p>
             <div class="companion-actions">
-              <button v-if="item.sessionId" type="button" class="btn btn-secondary" :aria-describedby="`companion-delegation-${item.id}`" @click="goToSession({ id: item.sessionId })">Open session</button>
-              <button v-if="item.state === 'running' || needsYou(item)" type="button" class="btn btn-quiet" :aria-describedby="`companion-delegation-${item.id}`" :disabled="busy" @click="manage({ kind: 'stopDelegation', id: item.id })">Stop session</button>
+              <button v-if="item.sessionId" type="button" class="btn btn-secondary" :aria-describedby="`companion-delegation-${item.id}`" @click="goToSession({ id: item.sessionId })">Open chat</button>
+              <button v-if="item.state === 'running' || needsYou(item)" type="button" class="btn btn-quiet" :aria-describedby="`companion-delegation-${item.id}`" :disabled="busy" @click="manage({ kind: 'stopDelegation', id: item.id })">Stop chat</button>
               <button v-else-if="finished(item.state)" type="button" class="btn btn-quiet" :aria-describedby="`companion-delegation-${item.id}`" :disabled="busy" @click="manage({ kind: 'removeDelegation', id: item.id })">Remove from list</button>
             </div>
           </li>

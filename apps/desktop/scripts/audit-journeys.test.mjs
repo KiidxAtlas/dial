@@ -45,7 +45,9 @@ test(`${browserName}: keyboard only — return from an empty file search, refere
   await page.locator('.send-group .stop').waitFor();
   const sent = page.locator('.k-user .user-text').filter({ hasText: 'Then suggest tests.' });
   await sent.waitFor();
-  assert.equal(await sent.textContent(), text);
+  assert.equal(await page.evaluate(() => window.__preview.snap.entries.findLast(e => e.kind === 'user').text), text);
+  assert.equal(await sent.getByRole('button', { name: 'Open src/blink.py', exact: true }).textContent(), 'src/blink.py');
+  assert.equal(await sent.textContent(), 'Explain src/blink.py first.\nThen suggest tests.');
   assert.equal(await prompt.inputValue(), '');
   assert.equal(await sends(page), 1);
 });
@@ -164,7 +166,7 @@ test(`${browserName}: everyday coding — approve a batch, then review the edit 
   await run.getByText('Check passed', { exact: true }).waitFor();
   assert.doesNotMatch(await run.innerText(), /Verifying|remaining/);
   const summary = chat.locator('.head').filter({ has: page.getByRole('button', { name: 'Review changes' }) }).last();
-  await summary.getByText(/1 check: 1 passed/).waitFor();
+  await summary.getByText(/1 check passed/).waitFor();
   await summary.getByRole('button', { name: 'Review changes' }).press('Enter');
   await page.locator('aside.inspector').getByText(path, { exact: false }).first().waitFor();
   assert.equal(await calls('send_prompt'), 0);
@@ -188,7 +190,7 @@ test(`${browserName}: long-running — leave a chat waiting on a question, then 
     };
   });
   const prompt = page.locator('textarea[data-prompt]');
-  const sessions = page.getByRole('navigation', { name: 'Sessions' });
+  const sessions = page.getByRole('navigation', { name: 'Chats' });
   const waiting = sessions.getByRole('button', { name: /^Rate limiting for the public API, (Has a question for you|Waiting for you)(, Draft)?$/ });
   const draft = 'Afterwards, tag v0.5';
   await prompt.fill(draft);
@@ -196,7 +198,6 @@ test(`${browserName}: long-running — leave a chat waiting on a question, then 
   await page.locator('.card.question').waitFor({ state: 'hidden' });
   assert.equal(await prompt.inputValue(), '');
   await waiting.waitFor();
-  await page.getByRole('button', { name: 'Needs you · 1', exact: true }).waitFor();
 
   await waiting.click();
   const card = page.locator('.card.question');
@@ -222,7 +223,7 @@ test(`${browserName}: reviewing history — find an early turn and keep the read
   await page.locator('.k-user').first().waitFor();
   const query = '27. ';
   await page.keyboard.press(`${command}+f`);
-  const find = page.getByRole('textbox', { name: 'Find in conversation' });
+  const find = page.getByRole('textbox', { name: 'Find in chat' });
   await find.waitFor();
   await find.fill(query);
   await page.locator('.match-count').filter({ hasText: '1 of 1' }).waitFor();
@@ -326,7 +327,7 @@ test(`${browserName}: first-time user — open a recent project, choose a model,
   const picker = page.getByRole('dialog', { name: 'Choose a model' });
   const search = picker.getByRole('textbox', { name: 'Search models' });
   await search.fill('Opus 4.1');
-  await picker.getByRole('button', { name: /^Claude Opus 4\.1 anthropic\/claude-opus-4-1/ }).waitFor();
+  await picker.getByRole('button', { name: /^Claude Opus 4\.1 Anthropic/ }).waitFor();
   await search.press('Enter');
   await picker.waitFor({ state: 'hidden' });
   await setup.waitFor({ state: 'detached' });
@@ -372,7 +373,7 @@ test(`${browserName}: debugging — a passing rerun does not hide an independent
   await chat.getByText('The clock fix makes unit pass; lint still fails.').waitFor();
   const firstRun = await chat.locator('.row.k-run').last().innerText();
   assert.match(firstRun, /failed/i, 'the unresolved lint failure stays visible');
-  const summaries = chat.locator('.head').filter({ hasText: /\d+ checks?:/ });
+  const summaries = chat.locator('.head').filter({ hasText: /\d+ checks?\b/ });
   const firstSummary = await summaries.last().innerText();
   // The passing unit rerun supersedes unit's earlier failure; only lint is still failed.
   assert.match(firstSummary, /\b2 checks: 1 failed, 1 passed\b/, firstSummary);
@@ -380,7 +381,7 @@ test(`${browserName}: debugging — a passing rerun does not hide an independent
   await turn('Fix lint too.', [check('d4', 'lint', 'succeeded', 'checkPassed')], 'Lint passes now.');
   await chat.getByText('Lint passes now.').waitFor();
   const secondSummary = await summaries.last().innerText();
-  assert.match(secondSummary, /1 check: 1 passed/, secondSummary);
+  assert.match(secondSummary, /1 check passed/, secondSummary);
   assert.doesNotMatch(secondSummary, /failed/);
   // The later fix does not rewrite the earlier turn's record.
   assert.match(await summaries.nth(-2).innerText(), /failed/);
@@ -411,7 +412,7 @@ test(`${browserName}: multitasking — switching chats keeps a running shell, th
   await running.waitFor();
 
   const prompt = page.locator('textarea[data-prompt]');
-  const sessions = page.getByRole('navigation', { name: 'Sessions' });
+  const sessions = page.getByRole('navigation', { name: 'Chats' });
   await prompt.fill('Draft for the limiter chat');
   await sessions.getByRole('button', { name: 'Fix flaky websocket reconnect test', exact: true }).click();
   await page.waitForFunction(() => window.__preview.snap.sessionId === 'preview-2');

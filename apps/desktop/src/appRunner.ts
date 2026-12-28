@@ -21,10 +21,10 @@ export type AppGuestTarget = "default" | "linux" | "windows" | "macos";
 
 /** The selector's choices in display order. Labels are display text only; no policy hangs off them. */
 export const APP_GUEST_TARGETS: readonly { value: AppGuestTarget; label: string }[] = [
-  { value: "default", label: "Imported QEMU guest (no OS label)" },
-  { value: "linux", label: "Linux (QEMU guest)" },
-  { value: "windows", label: "Windows (QEMU guest)" },
-  { value: "macos", label: "macOS (virtual Mac)" },
+  { value: "default", label: "My imported disk" },
+  { value: "linux", label: "Linux" },
+  { value: "windows", label: "Windows" },
+  { value: "macos", label: "macOS" },
 ];
 
 /**

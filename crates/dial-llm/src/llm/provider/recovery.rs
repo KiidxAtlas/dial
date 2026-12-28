@@ -12,6 +12,8 @@ pub(super) struct RetryState {
     pub profile: Option<llm::profiles::ModelProfile>,
     pub auto_strict: bool,
     pub reasoning_stripped: bool,
+    /// Tool-schema changes this endpoint and model needs.
+    pub schema_fit: llm::schema_fit::Attempt,
     oauth_retry: OAuthRetry,
     pub active_account: Option<String>,
     tried_accounts: BTreeSet<String>,
@@ -145,6 +147,7 @@ impl Backend {
             profile,
             auto_strict: false,
             reasoning_stripped: false,
+            schema_fit: Default::default(),
             oauth_retry: OAuthRetry::NotRequested,
             active_account: self.account_id.clone(),
             tried_accounts: self.account_id.iter().cloned().collect(),
@@ -234,6 +237,30 @@ impl Backend {
         })
     }
 
+    /// Apply what `url` and `model` last accepted to `state` and to later schema reports.
+    pub(super) fn load_schema_fit(&mut self, state: &mut RetryState, url: &str, model: &str) {
+        let user_dir = self
+            .steering_config
+            .as_ref()
+            .map(|config| config.user_dir.as_path())
+            .or_else(|| {
+                self.credential
+                    .as_ref()
+                    .map(|source| source.user_dir.as_path())
+            });
+        state.schema_fit = llm::schema_fit::Attempt::load(user_dir, url, model);
+        self.adopt_schema_fit(state);
+    }
+
+    fn adopt_schema_fit(&mut self, state: &mut RetryState) {
+        self.schema_changes = state.schema_fit.describe();
+        if state.schema_fit.is_basic()
+            && let Some(profile) = state.profile.as_mut()
+        {
+            profile.capabilities.strict_tools = false;
+        }
+    }
+
     pub(super) fn recover_remote_attempt(
         &mut self,
         state: &mut RetryState,
@@ -297,6 +324,16 @@ impl Backend {
             state.auto_strict = false;
             self.local_strict_rejected = true;
             on_notice("Local server rejected strict tools; retrying with native tools");
+            return Ok(());
+        }
+        // Not limited by the failover attempt cap: the same model can usually take the request.
+        let sent_tools = self.wire.lock().tools();
+        if attempt < retry_policy.max_attempts
+            && let Some(notice) = state.schema_fit.advance(&error, req, sent_tools.as_deref())
+        {
+            self.adopt_schema_fit(state);
+            self.schema_omission_noticed |= !state.schema_fit.omitted(req).is_empty();
+            on_notice(&notice);
             return Ok(());
         }
         if !state.reasoning_stripped
@@ -422,6 +459,7 @@ impl Backend {
                 Some("api.groq.com") => Some("GROQ_API_KEY"),
                 Some("api.mistral.ai") => Some("MISTRAL_API_KEY"),
                 Some("api.deepseek.com") => Some("DEEPSEEK_API_KEY"),
+                Some("api.x.ai") => Some("XAI_API_KEY"),
                 _ => None,
             };
             // The provider error usually carries the repair advice already; say it once, and add

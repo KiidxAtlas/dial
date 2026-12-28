@@ -33,7 +33,12 @@ pub enum Cmd {
         #[arg(long, default_value_t = 10)]
         poll_secs: u64,
     },
-    Status,
+    /// Show learning state, jobs and the last cycle.
+    Status {
+        /// Accepted for consistency; the output is always JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show improvement jobs for every model in this project and the shared compute lock.
     Jobs,
     /// Request a safe stop and pause future cycles for a model state ID from jobs.
@@ -154,7 +159,7 @@ pub fn run(cmd: Cmd, layout: &Layout, mut config: Config) -> Result<()> {
             print_json(&json!({"enabled":enabled,"configured":config.improve.enabled}))?;
             if enabled { auto::maybe_spawn(layout, &config, &store)?; }
         }
-        Cmd::Status => print_json(&json!({
+        Cmd::Status { json: _ } => print_json(&json!({
             "active":store.active()?, "automatic":auto::enabled(&config, &store)?, "due":auto::due(&config, &store)?,
             "task_profiles":meta_json(&store,&format!("task_profiles:{}",store.active()?.id))?,
             "jobs":auto::jobs(layout)?,"progress":meta_json(&store,"cycle_progress")?,

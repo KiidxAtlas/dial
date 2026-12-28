@@ -61,18 +61,18 @@ fn eval_language_defaults_to_python_and_maps_settings_to_tool_tags() {
 }
 
 #[test]
-fn busy_send_is_explicit_typed_and_persisted_with_a_safe_default() {
+fn busy_send_is_typed_and_persisted_and_steers_by_default() {
     use crate::llm::model_config::BusySend;
 
     for source in ["", "[ui]\n", "[ui]\nhistory_limit = 20"] {
         let config: Config = toml::from_str(source).unwrap();
-        assert_eq!(config.ui.busy_send, BusySend::Choose);
+        assert_eq!(config.ui.busy_send, BusySend::Redirect);
     }
     let path = "ui.busy_send";
     let setting = registry().iter().find(|s| s.path == path).unwrap();
     assert_eq!(
         setting.default_value(),
-        Some(Value::String("choose".into()))
+        Some(Value::String("redirect".into()))
     );
     for (stored, preference) in [
         ("choose", BusySend::Choose),
@@ -435,7 +435,7 @@ fn omitted_settings_load_as_the_declared_defaults() {
 #[test]
 fn experimental_run_limits_reject_out_of_range_values() {
     type Set = fn(&mut Config, u8);
-    let cases: [(&str, Set, u8); 4] = [
+    let cases: [(&str, Set, u8); 6] = [
         (
             "outcome_gradient_rounds",
             |c, n| c.experimental.outcome_gradient_rounds = n,
@@ -451,6 +451,16 @@ fn experimental_run_limits_reject_out_of_range_values() {
             "background_check_slots",
             |c, n| c.experimental.background_check_slots = n,
             5,
+        ),
+        (
+            "hesitation_loop_pivots",
+            |c, n| c.experimental.hesitation_loop_pivots = n,
+            2,
+        ),
+        (
+            "hesitation_loop_pivots",
+            |c, n| c.experimental.hesitation_loop_pivots = n,
+            31,
         ),
     ];
     for (name, set, invalid) in cases {

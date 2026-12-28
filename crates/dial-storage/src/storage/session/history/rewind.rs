@@ -39,6 +39,34 @@ impl Session {
         Some((visible[n], visible.len() - n))
     }
 
+    /// What `rewind(user_turns)` would remove: the message count it returns, and the text of the
+    /// oldest prompt that leaves. `(0, None)` when nothing can be rewound.
+    pub fn rewind_preview(&self, user_turns: usize) -> (usize, Option<String>) {
+        let target = if user_turns == 0 {
+            None
+        } else if let Some(targets) = self.context_rewind_targets() {
+            targets
+                .iter()
+                .rev()
+                .nth(user_turns - 1)
+                .or(targets.first())
+                .and_then(|&(id, visible)| {
+                    let index = self.by_id.get(id).copied()?;
+                    Some((index, self.message_count().saturating_sub(visible)))
+                })
+        } else {
+            self.rewind_target(user_turns)
+        };
+        let Some((index, removed)) = target else {
+            return (0, None);
+        };
+        let prompt = match &self.entries[index].kind {
+            Kind::Message(message) => Some(dial_core::text::message_text(message)),
+            _ => None,
+        };
+        (removed, prompt)
+    }
+
     /// Checkpoint ids for precisely the active conversation range a rewind would abandon.
     /// Legacy messages, copied fork links and unavailable checkpoints must not be guessed.
     pub fn rewind_checkpoint_turns(&self, user_turns: usize) -> Result<Vec<u64>> {

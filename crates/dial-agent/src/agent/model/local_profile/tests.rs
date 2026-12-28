@@ -885,14 +885,23 @@ fn explicit_output_limits_are_not_inherited() {
     });
 }
 
-/// Explicit temperature sources win over the host: an operator `[harness]` temperature, an
-/// explicit profile temperature and adaptive sampling opt-in all keep Dial's sampling. A learned
-/// harness value passed in without an operator pin does not.
+/// With `sampling = "model"`, only a choice made for this model or for sampling itself beats the
+/// host: a profile temperature or `adaptive.pin_sampling`. A global `[harness]` temperature and the
+/// phase presets apply once local sampling is set to `harness`.
 #[test]
 fn explicit_temperature_sources_win_over_the_host_defaults() {
     let pinned = format!("{LOCAL_HOST}\n[harness]\ntemperature=0.7");
     with_agent(&pinned, |agent| {
         assert!(agent.config.harness_temperature_pinned);
+        assert!(agent.follows_model_sampling());
+        assert_eq!(
+            agent.apply_local_sampling(&mut None),
+            Some("local server defaults")
+        );
+    });
+    let harness = format!("{pinned}\n[assistance.local]\nsampling='harness'");
+    with_agent(&harness, |agent| {
+        assert!(!agent.follows_model_sampling());
         assert_eq!(agent.apply_local_sampling(&mut None), None);
     });
     with_agent(LOCAL_HOST, |agent| {
@@ -910,12 +919,21 @@ fn explicit_temperature_sources_win_over_the_host_defaults() {
         profile.as_mut().unwrap().temperature = Some(0.3);
         assert_eq!(agent.apply_local_sampling(&mut profile), None);
     });
-    with_agent(
-        &format!("{LOCAL_HOST}\n[adaptive]\nenabled=true\nsampling=true"),
-        |agent| {
-            assert_eq!(agent.apply_local_sampling(&mut None), None);
-        },
-    );
+    for (adaptive, expected) in [
+        ("sampling=true", Some("local server defaults")),
+        ("pin_sampling=true", None),
+    ] {
+        with_agent(
+            &format!("{LOCAL_HOST}\n[adaptive]\nenabled=true\n{adaptive}"),
+            |agent| {
+                assert_eq!(
+                    agent.apply_local_sampling(&mut None),
+                    expected,
+                    "{adaptive}"
+                );
+            },
+        );
+    }
 }
 
 /// A profile `thinking = true` is a thinking control, not a temperature pin: sampling still
@@ -1093,7 +1111,7 @@ fn lean_local_prompt_includes_bounded_workspace_layout_snapshot() {
 }
 
 #[test]
-fn effort_capable_local_model_drives_phase_effort_and_llama_dry_hints() {
+fn effort_capable_local_model_drives_phase_effort_without_repetition_sampling() {
     with_agent(LOCAL_HOST, |agent| {
         agent.local_session.probed = true;
         agent.local_session.server = Some(LocalServer::LlamaCpp);
@@ -1108,11 +1126,12 @@ fn effort_capable_local_model_drives_phase_effort_and_llama_dry_hints() {
         let mut backend = agent.backend.take().unwrap();
         let mut profile = None;
 
-        // Baseline llama.cpp hints include gentle DRY sampling.
+        // A default llama.cpp request sends no repetition sampler of any kind.
         let base = agent.local_base_hints(None, None);
-        assert_eq!(base.dry_multiplier, Some(BASELINE_DRY_MULTIPLIER));
-        assert_eq!(base.dry_allowed_length, Some(BASELINE_DRY_ALLOWED_LENGTH));
-        assert_eq!(base.dry_penalty_last_n, Some(BASELINE_DRY_PENALTY_LAST_N));
+        assert_eq!(
+            (base.presence_penalty, base.repetition_penalty),
+            (None, None)
+        );
 
         // Turn start (planning) -> medium effort (not model default 0.9 high).
         agent.begin_local_turn(&mut crate::agent::NullUi);
@@ -1206,9 +1225,9 @@ fn shipped_repetition_penalty_is_a_baseline_loop_recovery_never_weakens() {
     assert_eq!(loop_repetition_penalty(None), LOOP_REPETITION_PENALTY);
 }
 
-/// The shipped penalty answers to the same opt-outs as host-default sampling: an operator harness
-/// temperature, adaptive sampling or a profile temperature keeps Dial's own sampling, penalty
-/// included. The shipped temperature Dial itself writes into a request profile is not such a pin.
+/// The shipped penalty answers to the same opt-outs as host-default sampling: harness sampling,
+/// pinned sampling or a profile temperature keeps Dial's own sampling, penalty included. A global
+/// temperature or phase sampling does not. The shipped temperature Dial itself writes into a request profile is not such a pin.
 #[test]
 fn shipped_repetition_penalty_shares_the_host_sampling_opt_outs() {
     let model = tempfile::tempdir().unwrap();
@@ -1220,8 +1239,7 @@ fn shipped_repetition_penalty_shares_the_host_sampling_opt_outs() {
     let model_path = toml::Value::String(model.path().to_str().unwrap().into());
     let overlay = format!("model={model_path}");
     for opt_out in [
-        "[harness]\ntemperature=0.7",
-        "[adaptive]\nenabled=true\nsampling=true",
+        "[assistance.local]\nsampling='harness'",
         "[adaptive]\nenabled=true\npin_sampling=true",
     ] {
         with_agent(&format!("{overlay}\n{opt_out}"), |agent| {
@@ -1230,6 +1248,18 @@ fn shipped_repetition_penalty_shares_the_host_sampling_opt_outs() {
                 agent.local_base_hints(None, None).repetition_penalty,
                 None,
                 "{opt_out}"
+            );
+        });
+    }
+    for global in [
+        "[harness]\ntemperature=0.7",
+        "[adaptive]\nenabled=true\nsampling=true",
+    ] {
+        with_agent(&format!("{overlay}\n{global}"), |agent| {
+            assert_eq!(
+                agent.apply_local_sampling(&mut None),
+                Some("generation_config.json"),
+                "{global}"
             );
         });
     }
@@ -1390,5 +1420,34 @@ fn request_record_names_the_repetition_penalty_it_sends() {
             .unwrap();
         assert!(record["repetition_penalty"].is_null(), "{record}");
         assert!(record["repetition_penalty_source"].is_null(), "{record}");
+    });
+}
+
+/// A loop retry lowers thinking even when `thinking = "model"` leaves every other request alone;
+/// a profile that sets thinking still wins.
+#[test]
+fn a_loop_retry_lowers_thinking_on_lm_studio_without_phase_thinking() {
+    with_agent(LOCAL_HOST, |agent| {
+        assert_eq!(agent.config.assistance.local.thinking, LocalThinking::Model);
+        agent.local_session.probed = true;
+        agent.local_session.server = Some(LocalServer::LmStudio);
+        agent.local_session.facts.effort_caps =
+            crate::llm::local_server::EffortCaps::from_lm_studio(
+                &["off", "low", "high", "xhigh", "on"].map(String::from),
+            );
+        let mut backend = agent.backend.take().unwrap();
+        let mut profile = None;
+        for (retry, expected) in [(false, Value::Null), (true, json!("none"))] {
+            let request = agent
+                .prepare_local_request(&mut backend, &mut profile, retry)
+                .unwrap();
+            assert_eq!(request["reasoning_effort"], expected);
+        }
+        assert_eq!(agent.loop_recovery_effort(None).as_deref(), Some("none"));
+        let pinned = crate::llm::profiles::ModelProfile {
+            reasoning_effort: Some(crate::llm::profiles::ReasoningEffort::High),
+            ..Default::default()
+        };
+        assert_eq!(agent.loop_recovery_effort(Some(&pinned)), None);
     });
 }

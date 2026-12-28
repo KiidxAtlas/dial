@@ -223,6 +223,10 @@ fn partial_when_a_batch_review_fails() {
     let run = start(&store, &plan, &mut reviewer).unwrap();
     assert_eq!(run.scan.status, ScanStatus::Partial);
     assert_eq!(run.deferred.len(), 20);
+    assert_eq!(
+        store.load_scan(&run.scan.id).unwrap().not_reviewed,
+        run.deferred
+    );
     assert!(run.deferred[0].contains("review failed: reviewer offline"));
     assert_eq!(
         store.load_scan(&run.scan.id).unwrap().status,

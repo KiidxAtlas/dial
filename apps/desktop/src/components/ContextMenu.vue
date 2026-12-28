@@ -260,7 +260,7 @@ button.danger svg {
   color: var(--danger);
 }
 button:disabled {
-  opacity: 0.4;
+  opacity: var(--disabled);
 }
 .label {
   flex: 1;

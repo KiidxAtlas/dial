@@ -106,3 +106,19 @@ fn the_per_request_billing_attestation_is_not_a_prompt_change() {
     tracker.observe(&serde_json::to_vec(&changed).unwrap(), None, false, "http");
     assert_eq!(tracker.latest().unwrap().invalidation, "prompt_changed");
 }
+
+#[test]
+fn the_kept_body_is_the_whole_request_within_a_limit() {
+    let mut tracker = Tracker::default();
+    let body = json!({"model":"fixture","reasoning_effort":"low","messages":[]});
+    let bytes = serde_json::to_vec(&body).unwrap();
+    tracker.observe(&bytes, None, false, "http");
+    assert_eq!(tracker.body(), Some(body.clone()));
+    // A chained delta stands for the full prompt it continues.
+    tracker.observe(b"{}", Some(&body), true, "websocket");
+    assert_eq!(tracker.body(), Some(body));
+    let large = json!({"model":"fixture","messages":["x".repeat(MAX_KEPT_BODY)]});
+    let bytes = serde_json::to_vec(&large).unwrap();
+    tracker.observe(&bytes, Some(&large), false, "http");
+    assert_eq!(tracker.body(), None);
+}

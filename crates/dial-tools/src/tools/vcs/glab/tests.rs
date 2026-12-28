@@ -1,5 +1,4 @@
 use std::fs;
-use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
@@ -382,12 +381,15 @@ fn token_is_not_sent_to_untrusted_explicit_host() {
 }
 
 /// A repository with one commit, usable as the primary checkout for worktree tests.
-fn git_repo() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+/// A repository named `repo` in its own folder, so worktrees beside it are cleaned up too.
+fn git_repo() -> (tempfile::TempDir, std::path::PathBuf) {
+    let holder = tempfile::tempdir().unwrap();
+    let dir = holder.path().canonicalize().unwrap().join("repo");
+    fs::create_dir(&dir).unwrap();
     let run = |args: &[&str]| {
         let status = Command::new("git")
             .args(args)
-            .current_dir(dir.path())
+            .current_dir(&dir)
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?}");
@@ -404,50 +406,38 @@ fn git_repo() -> tempfile::TempDir {
         "-m",
         "init",
     ]);
-    dir
+    (holder, dir)
 }
 
 #[test]
 fn checkout_creates_detached_worktree_and_runs_glab_in_it() {
-    let repo = git_repo();
-    let base = tempfile::tempdir().unwrap();
+    let (_holder, repo) = git_repo();
     let fake = FakeGlab::new("Switched to branch feat\n", "", 0);
-    let out = checkout_in(repo.path(), base.path(), 7, None, &AtomicBool::new(false)).unwrap();
+    let out = checkout_in(&repo, 7, None, &AtomicBool::new(false)).unwrap();
     assert_eq!(fake.last_args(), argv(&["mr", "checkout", "7"]));
     assert!(out.contains("Checked out merge request !7"), "{out}");
-    let worktree = base
-        .path()
-        .join(crate::tools::vcs::gh_pr::hash_path(repo.path()))
-        .join("mr-7");
+    let worktree = repo.with_file_name("repo-mr-7");
     assert!(worktree.join(".git").exists(), "worktree created");
 }
 
 #[test]
 fn checkout_failure_removes_the_worktree_it_created() {
-    let repo = git_repo();
-    let base = tempfile::tempdir().unwrap();
+    let (_holder, repo) = git_repo();
     let fake = FakeGlab::new("", "merge request not found\n", 1);
-    let err = checkout_in(repo.path(), base.path(), 8, None, &AtomicBool::new(false)).unwrap_err();
+    let err = checkout_in(&repo, 8, None, &AtomicBool::new(false)).unwrap_err();
     assert_eq!(err, "merge request not found");
-    let worktree = base
-        .path()
-        .join(crate::tools::vcs::gh_pr::hash_path(repo.path()))
-        .join("mr-8");
+    let worktree = repo.with_file_name("repo-mr-8");
     assert!(!worktree.exists(), "rolled back");
     assert_eq!(fake.calls().len(), 1);
 }
 
 #[test]
 fn checkout_refuses_an_existing_worktree_path() {
-    let repo = git_repo();
-    let base = tempfile::tempdir().unwrap();
-    let existing: &Path = &base
-        .path()
-        .join(crate::tools::vcs::gh_pr::hash_path(repo.path()))
-        .join("mr-9");
-    fs::create_dir_all(existing).unwrap();
+    let (_holder, repo) = git_repo();
+    let existing = repo.with_file_name("repo-mr-9");
+    fs::create_dir_all(&existing).unwrap();
     let fake = FakeGlab::new("", "", 0);
-    let err = checkout_in(repo.path(), base.path(), 9, None, &AtomicBool::new(false)).unwrap_err();
+    let err = checkout_in(&repo, 9, None, &AtomicBool::new(false)).unwrap_err();
     assert!(err.contains("already exists"), "{err}");
     assert!(fake.calls().is_empty());
 }

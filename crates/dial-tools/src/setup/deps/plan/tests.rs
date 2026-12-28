@@ -214,10 +214,10 @@ fn setup_blocker_distinguishes_available_and_manual_setup() {
 fn preview_accounts_for_uv_installed_first() {
     let tmp = tempfile::tempdir().unwrap();
     let env = fake_tools(tmp.path(), &["brew"]);
-    let whisper = recipe("mlx-whisper").unwrap();
-    assert!(plan(whisper, &env).is_err());
-    assert_eq!(setup_blocker(whisper, &env), None);
-    let preview = super::super::run::preview_text(whisper.id, &env);
+    let debugpy = recipe("debugpy").unwrap();
+    assert!(plan(debugpy, &env).is_err());
+    assert_eq!(setup_blocker(debugpy, &env), None);
+    let preview = super::super::run::preview_text(debugpy.id, &env);
     let prerequisite = format!(
         "Also sets up first: {}",
         super::super::run::preview_text("uv", &env)
@@ -227,9 +227,9 @@ fn preview_accounts_for_uv_installed_first() {
         .unwrap_or_else(|| panic!("missing uv prerequisite: {preview}"));
     let install_start = preview
         .lines()
-        .find(|line| line.starts_with("Runs: ") && line.ends_with(" tool install mlx-whisper"))
+        .find(|line| line.starts_with("Runs: ") && line.ends_with(" tool install debugpy"))
         .and_then(|line| preview.find(line))
-        .unwrap_or_else(|| panic!("missing mlx-whisper install command: {preview}"));
+        .unwrap_or_else(|| panic!("missing debugpy install command: {preview}"));
     assert!(
         prereq_start + prerequisite.len() <= install_start,
         "{preview}"
@@ -307,9 +307,9 @@ fn fresh_piper_plan_bootstraps_private_uv_and_python() {
 fn uv_tools_install_under_dial_dir() {
     let tmp = tempfile::tempdir().unwrap();
     let env = fake_tools(tmp.path(), &["uv"]);
-    let plan = plan(recipe("mlx-whisper").unwrap(), &env).unwrap();
+    let plan = plan(recipe("debugpy").unwrap(), &env).unwrap();
     let step = &plan.steps[0];
-    assert_eq!(step.args, vec!["tool", "install", "mlx-whisper"]);
+    assert_eq!(step.args, vec!["tool", "install", "debugpy"]);
     assert!(
         step.env
             .iter()
@@ -447,10 +447,34 @@ fn npm_recipes_use_the_npm_of_a_dial_installed_node() {
     let first = std::env::split_paths(&path.1).next().unwrap();
     assert_eq!(first.canonicalize().unwrap(), bin.canonicalize().unwrap());
     // Language servers must not acquire an implicit prefix under Dial's downloaded Node.
-    assert_eq!(
-        plan(recipe("pyright-langserver").unwrap(), &env),
-        Err(Blocked::NoPackageManager(vec!["npm"]))
+    let pyright = plan(recipe("pyright-langserver").unwrap(), &env).unwrap();
+    let private = install_dir(&env.user_dir, "pyright-langserver");
+    assert_eq!(pyright.destination, private);
+    assert!(!pyright.steps[0].args.contains(&"--global".to_owned()));
+    assert!(
+        pyright.steps[0]
+            .args
+            .contains(&private.display().to_string())
     );
+}
+
+#[test]
+fn npm_language_servers_preview_dials_node_when_npm_is_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pyright = recipe("pyright-langserver").unwrap();
+    let env = fake_tools(tmp.path(), &[]);
+    assert_eq!(unmet_requirements(pyright, &env), vec!["node"]);
+    if prebuilt::current_platform()
+        .and_then(|p| prebuilt::NODE.asset(p))
+        .is_some()
+    {
+        assert_eq!(setup_blocker(pyright, &env), None);
+        let preview = preview_plan(pyright, &env).unwrap();
+        assert!(preview.destination.starts_with(&env.user_dir));
+    }
+    // An npm on PATH is enough, whatever its Node version.
+    let env = fake_tools(tmp.path(), &["npm"]);
+    assert!(unmet_requirements(pyright, &env).is_empty());
 }
 
 #[test]
@@ -474,4 +498,91 @@ fn language_servers_leave_package_manager_destinations_unchanged() {
         assert!(!planned.destination.starts_with(&env.user_dir), "{id}");
         assert!(planned.expected.as_os_str().is_empty(), "{id}");
     }
+}
+
+#[test]
+fn capabilities_this_computer_cannot_run_are_unavailable_not_missing() {
+    let cases = [
+        ("mlx-runtime", [true, false, false, false]),
+        ("horizon-kv", [true, false, false, false]),
+        ("mlx-whisper", [true, false, false, false]),
+        ("atomic-engine", [true, false, false, false]),
+        ("vllm", [false, false, true, false]),
+        ("sglang", [false, false, true, false]),
+        ("exl3", [false, false, true, true]),
+        ("muse-inference", [true, false, true, false]),
+        ("nixd", [true, true, true, false]),
+        ("ffmpeg", [true; 4]),
+        ("mistral-rs", [true; 4]),
+    ];
+    let hosts = [
+        ("macos", "aarch64"),
+        ("macos", "x86_64"),
+        ("linux", "x86_64"),
+        ("windows", "x86_64"),
+    ];
+    for (id, supported) in cases {
+        for ((os, arch), supported) in hosts.into_iter().zip(supported) {
+            let reason = unavailable_on(id, os, arch);
+            assert_eq!(
+                reason.is_none(),
+                supported,
+                "{id} on {os} {arch}: {reason:?}"
+            );
+        }
+    }
+
+    // On every host at least one inference server is unavailable, and both surfaces say so.
+    let tmp = tempfile::tempdir().unwrap();
+    let env = fake_tools(tmp.path(), &[]);
+    let rows = super::super::report(&env);
+    let row = rows
+        .iter()
+        .find(|row| row.status == super::super::Status::Unavailable)
+        .unwrap();
+    let json = capability_json(row, &env);
+    assert_eq!(json["supported"], false);
+    assert_eq!(json["status"], "Not available on this computer");
+    assert_eq!(
+        json["setupBlocker"],
+        format!("Not available on this computer: {}", row.detail)
+    );
+    let list = super::super::run::list_text(&env, "/setup");
+    assert!(!list.contains(&format!("/setup {}\n", row.id)), "{list}");
+    assert!(list.contains("Not available on this computer ("), "{list}");
+    let gopls = rows.iter().find(|row| row.id == "gopls").unwrap();
+    assert_eq!(status_label(gopls, &env), "Manual step needed");
+    // The fake tools share one folder, so this also puts `go` on `env`'s path.
+    let ready = capability_json(gopls, &fake_tools(tmp.path(), &["go"]));
+    assert_eq!(
+        (&ready["supported"], &ready["setupBlocker"]),
+        (&true.into(), &"".into())
+    );
+    assert_eq!(ready["status"], "Not set up");
+}
+
+#[test]
+fn ffmpeg_without_a_package_manager_downloads_ffprobe_beside_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = fake_tools(tmp.path(), &[]);
+    let planned = plan(recipe("ffmpeg").unwrap(), &env);
+    if super::super::prebuilt::current_platform()
+        .and_then(|platform| super::super::prebuilt::FFMPEG.asset(platform))
+        .is_none()
+    {
+        assert!(matches!(planned, Err(Blocked::Manual(_))));
+        return;
+    }
+    let fetch = planned.unwrap().fetch.unwrap();
+    if cfg!(all(windows, target_arch = "aarch64")) {
+        assert!(fetch.also.is_empty(), "one archive holds both programs");
+        return;
+    }
+    assert_eq!(fetch.also.len(), 1);
+    assert_eq!(fetch.also[0].dest, fetch.dest);
+    assert!(fetch.also[0].asset.url.contains("/ffprobe-"));
+    let preview = super::super::run::preview_text("ffmpeg", &env);
+    assert!(preview.contains(fetch.asset.sha256), "{preview}");
+    assert!(preview.contains(fetch.also[0].asset.sha256), "{preview}");
+    assert!(preview.contains("GPL"), "{preview}");
 }

@@ -336,3 +336,37 @@ fn unprovisioned_toggle_never_sends_on_pause_or_cap() {
     );
     assert!(result.unwrap_err().to_string().contains("limit"));
 }
+
+#[test]
+fn held_turn_is_sent_after_a_long_silence() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("recognizer");
+    std::fs::write(&program, "#!/bin/sh\necho heard\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut env = VoiceEnv::default();
+    env.voice.stt.end_silence_ms = 300;
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(phrase(20, 0.1)).unwrap();
+    let text = capture_until_end(
+        &env,
+        rx,
+        || {},
+        "fixture",
+        &[],
+        &AtomicBool::new(false),
+        &Arc::new(AtomicBool::new(false)),
+        EndRule::Silence,
+        &mut |_| {},
+        |_, _| {
+            // Silence only: the revision the models held stays current.
+            tx.send(phrase(200, 0.0)).unwrap();
+            Ok((Decision::Hold, String::new()))
+        },
+        &SttBackend::WhisperCpp {
+            program,
+            model: dir.path().join("model.bin"),
+        },
+    )
+    .unwrap();
+    assert_eq!(text, "heard");
+}

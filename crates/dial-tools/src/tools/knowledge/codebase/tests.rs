@@ -1818,7 +1818,7 @@ fn indexed_paths(cache: &Codebase) -> BTreeSet<String> {
 }
 
 /// Refreshes under `budget` until each of `expected` files has an indexed row; returns how many
-/// refreshes that took. A budgeted refresh always stops early, so completion is row coverage.
+/// refreshes that took.
 fn cover(cache: &Codebase, ws: &Workspace, budget: ScanLimits, expected: usize) -> usize {
     for refreshes in 1..=50 {
         cache
@@ -1843,12 +1843,12 @@ fn partial_refreshes_resume_after_the_cursor_until_every_file_is_indexed() {
 }
 
 #[test]
-fn unchanged_partial_refresh_reuses_rows_instead_of_reoutlining_them() {
+fn unchanged_files_are_reused_without_spending_the_read_budget() {
     let (_home, project, layout, ws) = fixture();
     add_modules(project.path(), 12);
     let cache = Codebase::open(&layout).unwrap();
     cover(&cache, &ws, limits(usize::MAX, usize::MAX, 64), 14);
-    // Once every row carries the current outline version, budgeted refreshes reuse them.
+    // Once every row is current, refreshes under the same budget reuse them all.
     for _ in 0..2 {
         let refresh = cache
             .refresh_with(
@@ -1857,9 +1857,7 @@ fn unchanged_partial_refresh_reuses_rows_instead_of_reoutlining_them() {
                 limits(usize::MAX, usize::MAX, 64),
             )
             .unwrap();
-        assert!(refresh.partial, "{refresh:?}");
-        assert_eq!(refresh.indexed, 0, "{refresh:?}");
-        assert!(refresh.reused > 0, "{refresh:?}");
+        assert_eq!((refresh.indexed, refresh.reused), (0, 14), "{refresh:?}");
     }
 }
 
@@ -1926,19 +1924,78 @@ fn navigation_packet_states_when_index_coverage_is_partial() {
 }
 
 #[test]
-fn partial_scans_keep_the_row_cap_while_coverage_progresses() {
+fn a_full_map_keeps_its_rows_and_reports_partial_coverage() {
     let (_home, project, layout, ws) = fixture();
     add_modules(project.path(), 12);
     let cache = Codebase::open(&layout).unwrap();
     let cancel = AtomicBool::new(false);
-    let mut covered = BTreeSet::new();
-    for _ in 0..8 {
-        cache
-            .refresh_with(&ws, &cancel, limits(4, 4, usize::MAX))
-            .unwrap();
-        let rows = indexed_paths(&cache);
-        assert!(rows.len() <= 4, "{rows:?}");
-        covered.extend(rows);
+    let budget = limits(4, 6, usize::MAX);
+    cover(&cache, &ws, budget, 6);
+    let kept = indexed_paths(&cache);
+    for _ in 0..4 {
+        assert!(cache.refresh_with(&ws, &cancel, budget).unwrap().partial);
+        assert_eq!(indexed_paths(&cache), kept);
     }
-    assert_eq!(covered.len(), 14, "{covered:?}");
+    // A removed file frees its place for one that did not fit.
+    fs::remove_file(project.path().join(kept.last().unwrap())).unwrap();
+    cover(&cache, &ws, budget, 6);
+    assert_ne!(indexed_paths(&cache), kept);
+}
+
+#[test]
+fn a_map_larger_than_one_refresh_fills_in_and_then_stays_complete() {
+    let (_home, project, layout, ws) = fixture();
+    add_modules(project.path(), 12);
+    let cache = Codebase::open(&layout).unwrap();
+    let cancel = AtomicBool::new(false);
+    let budget = limits(4, usize::MAX, usize::MAX);
+    assert_eq!(cover(&cache, &ws, budget, 14), 4);
+    SOURCE_READS.with(|reads| reads.borrow_mut().clear());
+    let settled = cache.refresh_with(&ws, &cancel, budget).unwrap();
+    assert!(!settled.partial && settled.reused == 14, "{settled:?}");
+    assert!(SOURCE_READS.with(|reads| reads.borrow().is_empty()));
+    // An edit anywhere is picked up by the next refresh, not when a cursor comes around.
+    fs::write(project.path().join("pkg/m11.rs"), "pub fn renamed() {}\n").unwrap();
+    let edited = cache.refresh_with(&ws, &cancel, budget).unwrap();
+    assert_eq!((edited.indexed, edited.partial), (1, false), "{edited:?}");
+    let report = cache.understanding("renamed", &cancel).unwrap();
+    assert_eq!(report["files"][0]["status"], "fresh");
+    assert_eq!(
+        (&report["indexed_files"], &report["source_files"]),
+        (&json!(14), &json!(14))
+    );
+    assert!(report["symbol_index"]["files"].is_u64());
+}
+
+#[test]
+fn large_projects_volunteer_only_files_with_distinctive_matches() {
+    let (_home, project, layout, ws) = fixture();
+    for n in 0..60 {
+        fs::create_dir_all(project.path().join("app/session")).unwrap();
+        fs::write(
+            project.path().join(format!("app/session/view_{n:02}.rs")),
+            "//! Opens the model session and shows tool results.\npub fn open_model() {}\n",
+        )
+        .unwrap();
+    }
+    fs::write(
+        project.path().join("app/compaction.rs"),
+        "//! Saves space in a long model session.\npub fn compact_history() {}\n",
+    )
+    .unwrap();
+    let cache = Codebase::open(&layout).unwrap();
+    cache.refresh(&ws, &AtomicBool::new(false)).unwrap();
+    let ask = |query: &str| cache.task_context(query, 8000).unwrap();
+    // Everyday words used across the project select nothing.
+    let vague =
+        "why does the model open that session and show tool results when nothing changed yesterday";
+    assert_eq!(ask(vague), "");
+    assert_eq!(ask("model session"), "");
+    // A word that few files use finds its owner, without the files sharing only common words.
+    let compaction =
+        ask("compaction of a model session failed and it did not save any space yesterday");
+    assert!(compaction.contains("app/compaction.rs"), "{compaction}");
+    assert!(!compaction.contains("app/session/"), "{compaction}");
+    // A named file is always offered.
+    assert!(ask(&format!("{vague} view_07.rs")).contains("app/session/view_07.rs"));
 }

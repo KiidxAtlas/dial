@@ -86,6 +86,6 @@
 {"id":"gitlab-duo-agent","label":"GitLab Duo Agent","base_url":"https://gitlab.com","env":["GITLAB_TOKEN"],"shared_env":[],"protocol":"gitlab-duo-agent","default":false},
 {"id":"factory-droid","label":"Factory Droid","base_url":"https://api.factory.ai","env":[],"shared_env":[],"protocol":"factory-droid","default":false},
 {"id":"antigravity-cli","label":"Antigravity CLI (agy)","base_url":"https://antigravity.google","env":[],"shared_env":[],"protocol":"agy-acp","default":false},
-{"id":"xai-oauth","label":"xAI Grok","base_url":"https://api.x.ai/v1","env":[],"shared_env":[],"protocol":"responses","default":false}
+{"id":"xai-oauth","label":"xAI Grok","base_url":"https://cli-chat-proxy.grok.com/v1","env":[],"shared_env":[],"protocol":"responses","default":false}
 ]
 }

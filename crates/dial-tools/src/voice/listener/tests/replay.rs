@@ -216,7 +216,7 @@ fn local_turn_replay() {
                     let mut answer = detector
                         .evaluate(&p.snapshot(), &AtomicBool::new(false))
                         .unwrap();
-                    if answer == Decision::Complete {
+                    if matches!(answer, Decision::Complete | Decision::Unsure) {
                         let text = match name {
                             "incomplete-adverb" => "There's obviously",
                             "incomplete-infinitive" => "I would like you to",
@@ -231,7 +231,9 @@ fn local_turn_replay() {
                             _ => panic!("nonspeech admitted: {name}"),
                         };
                         texts += 1;
-                        answer = detector.confirm(text, &AtomicBool::new(false)).unwrap();
+                        answer = detector
+                            .confirm(text, answer, &AtomicBool::new(false))
+                            .unwrap();
                     }
                     if answer != Decision::Hold {
                         submitted += usize::from(answer == Decision::Complete);

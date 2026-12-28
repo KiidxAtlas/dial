@@ -582,7 +582,7 @@ impl SubagentViewer {
 
     pub fn handle(&mut self, event: &Event, keys: &Keymap, now: Instant) -> OverlayEvent {
         // The draft always has focus, so only F1 opens the key help here.
-        if self.panel_keys.handle_key(event, true) {
+        if self.panel_keys.handle_key(event, keys, true) {
             return OverlayEvent::None;
         }
         match event {
@@ -626,7 +626,7 @@ impl SubagentViewer {
         self.notice = None;
         let empty = self.draft.text.is_empty();
 
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             return if self.from_hub {
                 OverlayEvent::Action("subagent-hub".to_owned())
             } else {
@@ -977,7 +977,7 @@ impl SubagentViewer {
                     ),
                 ]);
             } else {
-                facts.push("Config lifecycle: unknown (no receipt)".into());
+                facts.push("Config lifecycle: unknown (not recorded)".into());
             }
             facts.push(format!(
                 "Transcript: {}",
@@ -1002,12 +1002,12 @@ impl SubagentViewer {
             self.conversation
                 .recorded_thinking
                 .as_deref()
-                .unwrap_or("unknown (no receipt)")
+                .unwrap_or("unknown (not recorded)")
         ));
         facts.push(format!(
             "Recorded tool contract (not current permission): {}",
             self.conversation.contract_tools.as_ref().map_or_else(
-                || "unknown (no receipt)".into(),
+                || "unknown (not recorded)".into(),
                 |tools| if tools.is_empty() {
                     "empty".into()
                 } else {
@@ -1026,7 +1026,7 @@ impl SubagentViewer {
             facts.push(format!(
                 "Live tool: {} ({})",
                 tool.name,
-                if tool.running { "running" } else { "finished" }
+                if tool.running { "running" } else { "done" }
             ));
         }
         facts.push(if self.conversation.is_behind() {
@@ -1102,7 +1102,7 @@ impl SubagentViewer {
                 .0,
         );
         for tool in &self.conversation.live {
-            let state = if tool.running { "running" } else { "finished" };
+            let state = if tool.running { "running" } else { "done" };
             rows.push(Line::from(Span::styled(
                 format!("▸ {} · {state}", tool.name),
                 ctx.theme.fg(Tok::Muted),

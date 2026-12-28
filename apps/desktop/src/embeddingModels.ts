@@ -1,6 +1,6 @@
 import { reactive } from "vue";
 import { ask } from "./confirmation";
-import { setupApi, snapshot } from "./bridge";
+import { SETUP_CANCELLED, setupApi, snapshot } from "./bridge";
 import { applySaved, engineCall, readable } from "./engineTools";
 import type { RoleModel } from "./imageModels";
 import { inventoryRows, legacyInventoryNotice, requestInventory } from "./roleInventory";
@@ -68,9 +68,12 @@ export async function setupEmbeddingModel(name: string, root = snapshot.value?.w
       embeddingSetup.phase = "Applying embedding settings…";
       await applySaved(root, scope);
     } catch (error) {
-      return `${result}\nSaved, but couldn't reload the session settings: ${readable(error)}`;
+      return `${result}\nSaved, but couldn't reload the chat settings: ${readable(error)}`;
     }
     return result;
+  } catch (error) {
+    if (String(error) === SETUP_CANCELLED) return null;
+    throw error;
   } finally {
     embeddingSetup.name = embeddingSetup.phase = "";
   }

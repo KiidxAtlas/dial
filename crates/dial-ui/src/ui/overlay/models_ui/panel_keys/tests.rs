@@ -16,20 +16,20 @@ fn plain(lines: &[Line<'_>]) -> Vec<String> {
 #[test]
 fn help_does_not_steal_punctuation_from_text_entry() {
     for code in [KeyCode::Char('?'), KeyCode::Char('/')] {
-        assert!(!PanelKeys::default().handle_key(&event(code), true));
+        assert!(!PanelKeys::default().handle_key(&event(code), &Keymap::defaults(), true));
     }
     let mut panel = PanelKeys::default();
-    assert!(panel.handle_key(&event(KeyCode::Char('?')), false));
+    assert!(panel.handle_key(&event(KeyCode::Char('?')), &Keymap::defaults(), false));
     assert!(panel.open());
-    assert!(panel.handle_key(&event(KeyCode::Char('x')), false));
-    assert!(panel.handle_key(&event(KeyCode::Esc), false));
+    assert!(panel.handle_key(&event(KeyCode::Char('x')), &Keymap::defaults(), false));
+    assert!(panel.handle_key(&event(KeyCode::Esc), &Keymap::defaults(), false));
     assert!(!panel.open());
-    assert!(!panel.handle_key(&event(KeyCode::Char('x')), false));
+    assert!(!panel.handle_key(&event(KeyCode::Char('x')), &Keymap::defaults(), false));
     // `/` always reaches the panel, which decides whether it opens a search or is typed.
-    assert!(!panel.handle_key(&event(KeyCode::Char('/')), false));
-    assert!(panel.handle_key(&event(KeyCode::Char('?')), false));
-    assert!(panel.handle_key(&event(KeyCode::Enter), false));
-    assert!(panel.handle_key(&event(KeyCode::F(1)), true));
+    assert!(!panel.handle_key(&event(KeyCode::Char('/')), &Keymap::defaults(), false));
+    assert!(panel.handle_key(&event(KeyCode::Char('?')), &Keymap::defaults(), false));
+    assert!(panel.handle_key(&event(KeyCode::Enter), &Keymap::defaults(), false));
+    assert!(panel.handle_key(&event(KeyCode::F(1)), &Keymap::defaults(), true));
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn key_rows_fit_narrow_panels_without_losing_their_text() {
 fn help_scrolls_to_last_note_with_back_pinned_even_on_short_panels() {
     let theme = Theme::dark();
     let mut panel = PanelKeys::default();
-    panel.handle_key(&event(KeyCode::F(1)), false);
+    panel.handle_key(&event(KeyCode::F(1)), &Keymap::defaults(), false);
     let content = || {
         sheet(
             &theme,
@@ -147,7 +147,7 @@ fn help_scrolls_to_last_note_with_back_pinned_even_on_short_panels() {
     };
     let first = plain(&panel.viewport(content(), 20, 3, &theme));
     assert!(first.last().unwrap().contains("Esc"));
-    panel.handle_key(&event(KeyCode::End), false);
+    panel.handle_key(&event(KeyCode::End), &Keymap::defaults(), false);
     let last = plain(&panel.viewport(content(), 20, 3, &theme));
     assert!(
         last.iter().any(|line| line.contains("last note")),

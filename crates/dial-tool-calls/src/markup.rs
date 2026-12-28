@@ -1,5 +1,5 @@
 //! Streaming separation of leaked reasoning tags (`<think>`, `<thinking>`, Inkling frames) from
-//! visible answer text.
+//! visible answer text. A caller that knows a model's own markers adds them as [`ReasoningFraming`].
 use super::text_tool_calls::inkling;
 
 #[derive(Clone, Copy, Default)]
@@ -10,7 +10,32 @@ enum Channel {
     Think,
     InklingText,
     InklingThinking,
+    /// Inside the block a [`ReasoningFraming`] opened.
+    Framed,
     ToolPayload,
+}
+
+/// How one model's chat template marks a reasoning block, for templates that use neither
+/// `<think>` nor Inkling frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReasoningFraming {
+    /// Text that opens the block, such as `<|channel>thought`.
+    pub open: String,
+    /// Text that closes it, such as `<channel|>`.
+    pub close: String,
+    /// The plain text of the opening, such as `thought\n`. A server that drops special tokens but
+    /// not the words between them leaves exactly this at the start of a reply.
+    pub label: Option<String>,
+}
+
+/// Where a reply stands relative to its [`ReasoningFraming`], which only applies at the very start.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Opening {
+    #[default]
+    Passed,
+    Start,
+    /// The bare label was dropped; a closing marker right behind it belongs to the same block.
+    AfterLabel,
 }
 
 const FRAME_HEADERS: &[(&str, Channel)] = &[
@@ -34,6 +59,8 @@ pub struct Healer {
     answer_started: bool,
     // A reasoning tag has been read, so a later closing tag is not the first thing in the reply.
     tagged: bool,
+    framing: Option<ReasoningFraming>,
+    opening: Opening,
 }
 
 impl Healer {
@@ -51,6 +78,54 @@ impl Healer {
             ..Default::default()
         }
     }
+
+    /// Also recognise `framing` at the very start of the reply. Later occurrences are answer text.
+    pub fn with_framing(mut self, framing: Option<ReasoningFraming>) -> Self {
+        self.framing = framing.filter(|f| !f.open.is_empty() && !f.close.is_empty());
+        self.opening = if self.framing.is_some() {
+            Opening::Start
+        } else {
+            Opening::Passed
+        };
+        self
+    }
+
+    /// Consume the model's own reasoning opening. Returns `false` while the text so far could still
+    /// become one, so nothing may be published yet.
+    fn settle_opening(&mut self) -> bool {
+        let Some(framing) = &self.framing else {
+            return true;
+        };
+        if self.opening == Opening::Start {
+            let label = framing.label.as_deref().filter(|label| !label.is_empty());
+            if self.pending.starts_with(&framing.open) {
+                self.pending.drain(..framing.open.len());
+                self.channel = Channel::Framed;
+                self.tagged = true;
+                self.opening = Opening::Passed;
+            } else if let Some(label) = label.filter(|label| self.pending.starts_with(label)) {
+                self.pending.drain(..label.len());
+                self.opening = Opening::AfterLabel;
+            } else if framing.open.starts_with(&self.pending)
+                || label.is_some_and(|label| label.starts_with(&self.pending))
+            {
+                return false;
+            } else {
+                self.opening = Opening::Passed;
+            }
+        }
+        if self.opening == Opening::AfterLabel {
+            if self.pending.starts_with(&framing.close) {
+                self.pending.drain(..framing.close.len());
+                self.tagged = true;
+            } else if framing.close.starts_with(&self.pending) {
+                return false;
+            }
+            self.opening = Opening::Passed;
+        }
+        true
+    }
+
     pub fn push(
         &mut self,
         chunk: &str,
@@ -58,7 +133,11 @@ impl Healer {
         reasoning: &mut impl FnMut(&str) -> bool,
     ) -> bool {
         self.pending.push_str(chunk);
+        if !self.settle_opening() {
+            return true;
+        }
         loop {
+            let framed;
             let markers: &[(&str, Channel)] = match self.channel {
                 Channel::FrameStart => {
                     // Only a complete header at a message boundary establishes Inkling framing.
@@ -91,6 +170,13 @@ impl Healer {
                 // The tool parser owns this frame. In particular, never rewrite reasoning tags
                 // inside JSON string arguments (e.g. a file's contents).
                 Channel::ToolPayload => &[],
+                Channel::Framed => match &self.framing {
+                    Some(framing) => {
+                        framed = [(framing.close.as_str(), Channel::Text)];
+                        &framed
+                    }
+                    None => &[],
+                },
                 Channel::InklingText | Channel::InklingThinking => {
                     &[("<|end_message|>", Channel::FrameStart)]
                 }
@@ -210,7 +296,10 @@ impl Healer {
     ) -> bool {
         if text.is_empty() {
             true
-        } else if matches!(self.channel, Channel::Think | Channel::InklingThinking) {
+        } else if matches!(
+            self.channel,
+            Channel::Think | Channel::InklingThinking | Channel::Framed
+        ) {
             reasoning(text)
         } else {
             visible(text)

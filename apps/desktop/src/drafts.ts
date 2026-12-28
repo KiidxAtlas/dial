@@ -85,9 +85,9 @@ async function attachPersistence(key: string, draft: Draft) {
     storedKeys.add(key);
   }
 
-  // File keys identify immutable attachments. Track array changes separately so
-  // text edits never traverse the image payloads. Compare with committed state,
-  // not the previous watcher tick: an earlier transaction may have failed.
+  // Keys identify immutable payloads, not the user's media-processing choice.
+  // Track array replacements separately so text edits never traverse image bytes.
+  // Compare with committed state: an earlier transaction may have failed.
   const attachments = computed(() => draft.pending ? combinedAttachments(draft.pending, draft) : [...draft.attachments]);
   const text = () => [draft.pending?.text, draft.text].filter(Boolean).join('\n\n');
   let committed: DraftContent | undefined = legacy || edited ? undefined : { text: stored?.text ?? '', attachments: attachments.value };
@@ -134,7 +134,7 @@ async function attachPersistence(key: string, draft: Draft) {
     const transferred = transferring;
     transferring = false;
     const sameFiles = committed && (committed.attachments === files || (committed.attachments.length === files.length &&
-      committed.attachments.every((file, i) => file.key === files[i].key)));
+      committed.attachments.every((file, i) => file.key === files[i].key && file.skipMedia === files[i].skipMedia)));
     if (!writing && sameFiles && committed) {
       committed.attachments = files;
       if (committed.text === value) {

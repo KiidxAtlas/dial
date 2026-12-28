@@ -299,10 +299,17 @@ pub trait Ui {
     }
     /// The owning journal confirmed an admission before any prompt hook or tool work.
     fn run_started(&mut self, _run_id: &str) {}
+    /// The user's prompt is in the session journal, so a client no longer has to keep a copy.
+    /// Not called for a prompt that a hook, draft review or interrupt rejected first.
+    fn prompt_recorded(&mut self) {}
     fn completion(&mut self, _summary: &Value) {}
     /// Mark only a failed inference attempt as discarded; completed work is untouched.
     fn inference_discarded(&mut self, reason: &str) {
         self.notice(reason);
+    }
+    /// [`Self::inference_discarded`] with the typed facts behind it.
+    fn inference_discarded_event(&mut self, event: &crate::agent::ui::ui_event::UiEvent) {
+        self.event(event);
     }
     /// Messages the user typed while the turn ran. Polled between steps; the agent appends them as user
     /// messages before the next model request so the model can change course without waiting for the turn to end.
@@ -320,6 +327,11 @@ pub trait Ui {
     /// end early when this is true, so the input is handled at the next step boundary instead of
     /// after the wait. Input deferred until after the turn does not count.
     fn pending_input(&mut self) -> bool {
+        false
+    }
+    /// Whether the user asked to move the running command to the background, returned once. Running
+    /// work steps aside as it does for steering, but no message is added and nothing is cancelled.
+    fn take_background_request(&mut self) -> bool {
         false
     }
     /// Busy input whose intent is undecided. Unlike explicit steering, this must not cancel work

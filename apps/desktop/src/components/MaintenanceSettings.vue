@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LoadingRows from "./LoadingRows.vue";
 // Storage & processes: the terminal's `dial gc`, `dial images`, `dial ps` and `dial rules`.
 // Works without a project. Cleanups show what they would remove before anything is deleted.
 import { computed, onMounted, ref } from "vue";
@@ -57,7 +58,7 @@ const gcWork = computed(() => {
 });
 async function cleanStorage() {
   if (gc.value.busy) return;
-  if (!(await ask(`Clean up now? ${gcLine.value}. Sessions you can still open are kept.`, { title: "Clean up storage", kind: "warning", okLabel: "Clean up" }))) return;
+  if (!(await ask(`Clean up now? ${gcLine.value}. Chats you can still open are kept.`, { title: "Clean up storage", kind: "warning", okLabel: "Clean up" }))) return;
   gc.value = { ...gc.value, busy: true, error: "" };
   try {
     const done = await setupApi.report<any>("gc", { apply: true });
@@ -86,10 +87,10 @@ async function purgeImages() {
   try {
     const plan = await setupApi.report<any>("images_purge");
     if (!plan.selected) {
-      showToast("No expired images to remove");
-    } else if (await ask(`Remove ${plan.selected} expired ${plan.selected === 1 ? "image" : "images"} (${size(plan.bytes)})? Images still shown in conversations are kept.`, { title: "Clear expired images", kind: "warning", okLabel: "Remove" })) {
+      showToast("No expired images to delete");
+    } else if (await ask(`Delete ${plan.selected} expired ${plan.selected === 1 ? "image" : "images"} (${size(plan.bytes)})? Images still shown in chats are kept.`, { title: "Delete expired images", kind: "warning", okLabel: "Delete" })) {
       const done = await setupApi.report<any>("images_purge", { apply: true });
-      showToast(`Removed ${done.deleted ?? 0} ${done.deleted === 1 ? "image" : "images"}`);
+      showToast(`Deleted ${done.deleted ?? 0} ${done.deleted === 1 ? "image" : "images"}`);
     }
     images.value = { ...images.value, busy: false };
   } catch (e) {
@@ -174,7 +175,7 @@ onMounted(loadAll);
       <template #aside>
         <button class="btn btn-secondary" :disabled="gc.busy || images.busy" @click="refreshStorage"><Icon name="refresh" :size="14" /> Check again</button>
       </template>
-      <SRow label="Sessions and stored files" :description="gcLine || gc.error" :status="gc.data ? (gcWork ? { text: 'Can be cleaned', kind: 'warn' } : { text: 'Tidy', kind: 'ok' }) : null">
+      <SRow label="Chats and stored files" :description="gcLine || gc.error" :status="gc.data ? (gcWork ? { text: 'Can be cleaned', kind: 'warn' } : { text: 'Tidy', kind: 'ok' }) : null">
         <button class="btn btn-secondary" :disabled="gc.busy || !gcWork" @click="cleanStorage">{{ gc.busy ? "Working…" : "Clean up…" }}</button>
         <template v-if="gc.data?.stateDir || (gc.error && gcLine)" #below-text>
           <code v-if="gc.data?.stateDir" class="path" :title="gc.data.stateDir">{{ gc.data.stateDir }}</code>
@@ -182,7 +183,7 @@ onMounted(loadAll);
         </template>
       </SRow>
       <SRow label="Image cache" :description="imagesLine || images.error" :status="images.data ? (images.data.expired ? { text: 'Has expired images', kind: 'warn' } : { text: 'Tidy', kind: 'ok' }) : null">
-        <button class="btn btn-secondary" :disabled="images.busy || !images.data?.expired" @click="purgeImages">{{ images.busy ? "Working…" : "Clear expired…" }}</button>
+        <button class="btn btn-secondary" :disabled="images.busy || !images.data?.expired" @click="purgeImages">{{ images.busy ? "Working…" : "Delete expired…" }}</button>
         <template v-if="images.data?.store || (images.error && imagesLine)" #below-text>
           <code v-if="images.data?.store" class="path" :title="images.data.store">{{ images.data.store }}</code>
           <p v-if="images.error && imagesLine" role="alert" class="s-error">{{ images.error }}</p>
@@ -195,8 +196,8 @@ onMounted(loadAll);
         <button class="btn btn-secondary" :disabled="procs.busy" @click="refreshProcs"><Icon name="refresh" :size="14" /> {{ procs.busy ? "Checking…" : "Refresh" }}</button>
       </template>
       <SRow v-if="procs.error" label="Could not list processes" :description="procs.error" />
-      <SRow v-if="!procs.data && !procs.error" label="Checking…" />
-      <SRow v-else-if="procs.data && !rows.length" label="Nothing is running" description="Dial starts these when a session needs them." />
+      <LoadingRows v-if="!procs.data && !procs.error" label="Checking running processes" :rows="2" />
+      <SRow v-else-if="procs.data && !rows.length" label="Nothing is running" description="Dial starts these when a chat needs them." />
       <SRow
         v-for="p in rows"
         :key="p.pid"
@@ -223,7 +224,7 @@ onMounted(loadAll);
 
     <SGroup title="Stream rules" description="Rules that watch what the model writes and step in, loaded from your rule files.">
       <SRow v-if="rules.error" label="Could not load rules" :description="rules.error" />
-      <SRow v-else-if="!rules.data" label="Checking…" />
+      <LoadingRows v-else-if="!rules.data" label="Loading stream rules" :rows="2" />
       <SRow v-else-if="!ruleRows.length" label="No rules loaded" :description="rules.data.enabled === false ? 'Stream rules are turned off in the engine settings.' : 'Add rule files to your project or home folder to have Dial enforce them.'" />
       <SRow v-for="r in ruleRows" :key="ruleName(r)" :label="ruleName(r)" :description="ruleAbout(r)" />
       <template v-if="rules.data?.warnings?.length" #after><p class="s-note bad">{{ rules.data.warnings.map(String).join("\n") }}</p></template>
@@ -244,7 +245,7 @@ onMounted(loadAll);
 .logs {
   margin-top: var(--space-sm);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 .logs-head {

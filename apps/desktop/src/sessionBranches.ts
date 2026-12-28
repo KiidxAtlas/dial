@@ -28,7 +28,8 @@ export interface BranchEvidence {
   turn: number | null;
   outcome: string | null;
   files: { path: string; workspace: 'matches' | 'differs' | 'unknown' }[] | null;
-  checks: { name: string; status: string }[] | null;
+  /** `reused` is absent on engines that do not report it. */
+  checks: { name: string; status: string; reused?: boolean }[] | null;
   checks_current: boolean | null;
   truncated: boolean;
 }
@@ -94,10 +95,10 @@ export async function navigateBranch(owner: BranchOwner, entryId: string, edit: 
     try {
       await sessionToolsApi.reload(owner.workspace.root, owner.sessionId);
     } catch {
-      throw new Error('The conversation moved, but the view did not refresh. Reopen this chat. Files are unchanged.');
+      throw new Error('The chat moved, but the view did not refresh. Reopen this chat. Files are unchanged.');
     }
   }
   if (edit && reply.prefill && sameSessionWorker(snapshot.value, owner)) focusComposer();
   showToast(edit && reply.prefill ? 'Prompt restored to the original draft. Files unchanged.' :
-    reply.moved ? 'Conversation path changed. Files unchanged.' : 'Already on this path.');
+    reply.moved ? 'Chat path changed. Files unchanged.' : 'Already on this path.');
 }

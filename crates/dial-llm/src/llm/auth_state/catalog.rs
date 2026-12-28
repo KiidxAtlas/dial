@@ -28,7 +28,7 @@ use cache::{cached, persist_cache, probe_cache_key, same_model};
 pub use cache::{same_route, saved_listing_models, saved_subscription_models};
 pub(crate) use credentials::origin;
 pub use credentials::{
-    EndpointSettings, KeyEndpoint, configured_key_endpoints, credential_token,
+    EndpointSettings, KeyEndpoint, MissingCredential, configured_key_endpoints, credential_token,
     fill_endpoint_template, known_key_env, remove_credential, remove_provider_credentials,
     resolve_credential, save_credential, saved_credential_urls, set_cli_api_key,
     stored_credential_urls,
@@ -37,10 +37,11 @@ use credentials::{bundled_endpoints, validated_url};
 pub use local_models::{
     can_run_mlx_embedding, downloaded_local_models, incomplete_local_image_candidates,
     is_embedding_checkpoint, local_checkpoint_readiness, local_lora_support, local_model_metadata,
-    resolve_local_model,
+    resolve_local_model, uses_mlx_vlm,
 };
 pub(crate) use local_models::{
-    chat_template, hf_cache, local_model_entries, local_weights_present, read_json, uses_mlx_vlm,
+    chat_template, hf_cache, lmstudio_model_dirs, lmstudio_preserves_thinking, local_model_entries,
+    local_weights_present, read_json,
 };
 use local_models::{lora_support, mlx_architectures, snapshot};
 pub use local_removal::{
@@ -464,8 +465,10 @@ pub fn discover(
             && (spec.auth == super::model_config::AuthMethod::OAuth || spec.api_key_env.is_none())
             && spec.headers.as_ref().is_none_or(|h| h.is_empty())
             && super::oauth::selected_auth(&layout.user_dir, id, spec.auth).unwrap_or(false)
-            && super::oauth::flow(id)
-                .is_some_and(|flow| super::oauth::same_origin(&spec.base_url, flow.base_url)))
+            && super::oauth::flow(id).is_some_and(|flow| {
+                super::oauth::same_origin(&spec.base_url, flow.base_url)
+                    || super::oauth::grant_route(&layout.user_dir, id).is_some()
+            }))
     });
     let storage_safe = layout.ensure_project_outside_storage().is_ok();
     if !storage_safe {

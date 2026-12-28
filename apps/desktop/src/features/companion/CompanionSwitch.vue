@@ -92,7 +92,7 @@ defineExpose({ enabled, toggle });
   border-radius: 50%;
   transition: transform var(--dur-fast) var(--ease);
 }
-[aria-checked="true"] .track { background: var(--accent); color: #191519; }
+[aria-checked="true"] .track { background: var(--accent); color: var(--on-accent); }
 [aria-checked="true"] .track > span { transform: translateX(11px); }
 @media (prefers-reduced-motion: reduce) {
   .track > span { transition: none; }

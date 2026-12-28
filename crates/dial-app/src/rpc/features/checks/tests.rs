@@ -310,3 +310,135 @@ fn list_reports_configured_checks_for_a_repository_without_changes() {
     );
     assert!(report["automatic"].is_array());
 }
+
+/// An edit changes only the fields it names, keeps the entry's place, and refuses names the
+/// project file does not hold.
+#[test]
+fn edit_replaces_named_fields_in_place() {
+    let (_project, _home, layout) = layout();
+    add(&layout, &lint_params()).unwrap();
+    add(
+        &layout,
+        &json!({"name":"tests","command":"cargo test","timeout_secs":30,"confirm":true}),
+    )
+    .unwrap();
+
+    let saved = edit(
+        &layout,
+        &json!({"name":"lint","command":" cargo clippy -q ","confirm":true}),
+    )
+    .unwrap();
+    assert_eq!(
+        saved,
+        json!({"name":"lint","scope":"project","saved":true,"apply_settings":true})
+    );
+    edit(
+        &layout,
+        &json!({"name":"tests","file_extensions":[".rs"],"confirm":true}),
+    )
+    .unwrap();
+    let commands: Vec<VerificationCommand> = crate::checks::project_commands(&layout)
+        .unwrap()
+        .into_iter()
+        .map(|value| value.try_into().unwrap())
+        .collect();
+    let rows: Vec<_> = commands
+        .iter()
+        .map(|c| {
+            (
+                c.name.as_str(),
+                c.command.as_str(),
+                c.file_extensions.clone(),
+                c.timeout_secs,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("lint", "cargo clippy -q", vec!["rs".to_owned()], 0),
+            ("tests", "cargo test", vec!["rs".to_owned()], 30),
+        ]
+    );
+
+    for (params, code) in [
+        (
+            json!({"name":"lint","command":"c"}),
+            ErrorCode::InvalidParams,
+        ),
+        (
+            json!({"name":"lint","confirm":true}),
+            ErrorCode::InvalidParams,
+        ),
+        (
+            json!({"name":"lint","command":" ","confirm":true}),
+            ErrorCode::InvalidParams,
+        ),
+        (
+            json!({"name":"gone","command":"c","confirm":true}),
+            ErrorCode::NotFound,
+        ),
+    ] {
+        assert_eq!(
+            code_of(edit(&layout, &params).unwrap_err()),
+            code,
+            "{params}"
+        );
+    }
+}
+
+/// Suggestions come from the project's manifests and disappear once the name or command is used.
+#[test]
+fn list_suggests_declared_checks_that_are_not_configured() {
+    let project = repo();
+    std::fs::write(
+        project.path().join("package.json"),
+        r#"{"scripts":{"test":"node --test","lint":"eslint ."}}"#,
+    )
+    .unwrap();
+    let mut config = config_at(project.path());
+    let names = |config: &Config| -> Vec<String> {
+        list(config)["suggested"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(names(&config), ["test", "lint"]);
+    assert_eq!(
+        crate::checks::find(&config, "test").unwrap().command,
+        "npm test"
+    );
+    config
+        .verification
+        .commands
+        .push(VerificationCommand::new("unit", "npm test", Vec::new(), 0).unwrap());
+    assert_eq!(names(&config), ["lint"]);
+
+    std::fs::write(
+        project.path().join("package.json"),
+        r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#,
+    )
+    .unwrap();
+    assert!(names(&config_at(project.path())).is_empty());
+}
+
+#[test]
+fn typed_edits_need_a_field_and_keep_the_command_verbatim() {
+    use crate::checks::{CheckEdit, parse_check_edit};
+    assert_eq!(
+        parse_check_edit("lint --timeout 9 -- npm run lint -- --fix").unwrap(),
+        (
+            "lint".into(),
+            CheckEdit {
+                command: Some("npm run lint -- --fix".into()),
+                file_extensions: None,
+                timeout_secs: Some(9),
+            }
+        )
+    );
+    for refused in ["", "lint", "lint --timeout soon", "lint --", "--ext rs"] {
+        assert!(parse_check_edit(refused).is_err(), "{refused}");
+    }
+}

@@ -38,7 +38,7 @@ pub fn rate_label(rate: f64, progress: Option<&crate::llm::ModelProgress>) -> St
 }
 
 /// A running tool shows its elapsed time once it has run this long.
-const TOOL_ELAPSED_AFTER_SECS: f64 = 10.0;
+const TOOL_ELAPSED_AFTER_SECS: f64 = 3.0;
 
 /// Friendly UI names; stored configuration and command arguments retain their raw values.
 pub fn approval_label(value: &str) -> &str {
@@ -159,6 +159,8 @@ pub struct StatusData {
     /// Transient expansion of the adaptive default; never persisted in configuration.
     pub status_expanded: bool,
     pub model: String,
+    /// Whether `experimental.horizon_kv` NVMe KV offload is enabled.
+    pub horizon_kv: bool,
     /// Recorded main selection cause; absent means unavailable, never inferred from saved defaults.
     pub main_model_explanation: Option<String>,
     /// Configured reasoning level, toggle or provider default; empty if metadata is unavailable.

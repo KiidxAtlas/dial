@@ -776,7 +776,7 @@ impl Agent<'_> {
                 }
                 return Ok(json!({"backend": "provenance", "view": {"banks": banks}}));
             }
-            if matches!(input.trim(), "" | "status") {
+            if matches!(input.trim(), "" | "status" | "diagnose") {
                 let recent = memory.recall("", None, 20, 24000)?;
                 let items: Vec<Value> = recent
                     .entries
@@ -841,7 +841,7 @@ impl Agent<'_> {
                 !self.config.memory.enabled || self.config.memory.backend == MemoryBackendId::Off;
             anyhow::ensure!(off, "selected memory backend is not active");
             return match input.trim() {
-                "" | "status" => {
+                "" | "status" | "diagnose" => {
                     Ok(json!({"backend":"off","active":false,"message":MEMORY_OFF_STATUS}))
                 }
                 "help" => Ok(json!({"backend":"off","help":MEMORY_OFF})),
@@ -860,7 +860,7 @@ impl Agent<'_> {
         // and read-only checks as clear and save.
         let mutating = matches!(
             input.split_whitespace().next(),
-            Some("clear" | "save" | "enqueue" | "forget" | "update" | "rebuild")
+            Some("clear" | "save" | "save-global" | "enqueue" | "forget" | "update" | "rebuild")
         ) || input.starts_with("mm seed")
             || input.starts_with("mm delete")
             || input.starts_with("mm refresh");

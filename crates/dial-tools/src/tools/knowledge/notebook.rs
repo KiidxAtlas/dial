@@ -297,7 +297,7 @@ pub fn run(ws: &Workspace, value: &Value) -> Result<ToolOutput> {
         bytes.len() <= MAX_BYTES,
         "notebook snapshot exceeds 128 KiB"
     );
-    let item = Evidence {source:"dial:research".into(),location:Location::Whole,method:Method::ModelInterpretation,producer:PRODUCER.into(),kind:EvidenceKind::Inference,summary:"Append-only research notebook snapshot with retained evidence dependencies".into(),representation:Representation::of_bytes("application/json",&bytes),limitations:vec!["Caller-authored research state; references authenticate retained bytes, not truth, execution authority, independent approval or successful verification. Retention expiry may make history unavailable.".into()],context:EvidenceContext{parents,..Default::default()}};
+    let item = Evidence {source:"dial:research".into(),location:Location::Whole,method:Method::ModelInterpretation,producer:PRODUCER.into(),kind:EvidenceKind::Inference,summary:"Research notebook snapshot with its saved evidence".into(),representation:Representation::of_bytes("application/json",&bytes),limitations:vec!["Caller-authored research state; references authenticate retained bytes, not truth, execution authority, independent approval or successful verification. Retention expiry may make history unavailable.".into()],context:EvidenceContext{parents,..Default::default()}};
     publish(ws, output(&snapshot)?, item, &bytes)
 }
 #[cfg(test)]

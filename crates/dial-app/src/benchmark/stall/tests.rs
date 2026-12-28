@@ -264,7 +264,8 @@ fn loop_hits_recoveries_and_shadow_hits_are_parsed_from_notices() {
             exact_cycle: 1,
             novelty_collapse: 1,
             paragraph_replay: 1,
-            other: 1
+            other: 1,
+            ..LoopHits::default()
         }
     );
     assert_eq!(m.reasoning_recoveries, 3);
@@ -273,6 +274,63 @@ fn loop_hits_recoveries_and_shadow_hits_are_parsed_from_notices() {
     assert_eq!((shadow.hits, shadow.after_hit_ms), (2, 1_750));
     assert_eq!(shadow.outcomes["tool_call"], 1);
     assert_eq!(shadow.outcomes["guard_stop"], 1);
+}
+
+#[test]
+fn typed_loop_stops_are_counted_by_kind_whatever_the_wording() {
+    let mut r = StallRecorder::default();
+    r.send_started(0);
+    let kinds = [
+        "exact_cycle",
+        "code_block",
+        "statements",
+        "paragraphs",
+        "header_run",
+        "phrase",
+        "hesitation",
+        "added_later",
+    ];
+    for (at, kind) in kinds.into_iter().enumerate() {
+        // The engine's own event, so a change to its shape fails here.
+        let event = match serde_json::from_value(json!(kind)) {
+            Ok(kind) => crate::rpc::typed_notice(
+                &crate::agent::ui::ui_event::UiEvent::new(
+                    crate::agent::ui::ui_event::EventKind::Recovery,
+                    "any wording",
+                )
+                .with_detail(crate::agent::ui::ui_event::EventDetail::LoopStop {
+                    kind,
+                    repeated: "text".into(),
+                    stop: 1,
+                    retrying: true,
+                    record: None,
+                }),
+            ),
+            Err(_) => json!({"event":"notice","message":"m",
+                "detail":{"type":"loop_stop","kind":kind,"retrying":false}}),
+        };
+        feed(&mut r, &[(at as u64 + 1, event)]);
+    }
+    let m = r.finish(FinishFacts::default()).unwrap();
+    assert_eq!(
+        m.loop_hits,
+        LoopHits {
+            exact_cycle: 1,
+            code_block: 1,
+            statements: 1,
+            paragraph_replay: 1,
+            header_run: 1,
+            phrase: 1,
+            hesitation: 1,
+            other: 1,
+            novelty_collapse: 0,
+        }
+    );
+    // The final stop of a turn is a hit, not a recovery.
+    assert_eq!(m.reasoning_recoveries, 7);
+    // Reports saved before these kinds existed still load.
+    let old: LoopHits = serde_json::from_value(json!({"exact_cycle": 2, "other": 1})).unwrap();
+    assert_eq!((old.exact_cycle, old.code_block), (2, 0));
 }
 
 #[test]

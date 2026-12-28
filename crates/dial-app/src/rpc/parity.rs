@@ -70,7 +70,7 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "login" => Method("login"),
         "logout" => Method("logout"),
         "extensions" | "marketplace" => Method("extension_action"),
-        "mcp" => Method("mcp_login"),
+        "mcp" => Method("list_mcp_servers"),
         "exit" => Method("shutdown"),
         "checks" => Method("list_checks"),
         "evidence" => Method("evidence"),
@@ -110,10 +110,9 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "update" => Terminal("installs a new binary; use `dial update`"),
         "providers" => Method("auth_providers"),
         "commit" | "git" => Method("git_panel"),
-        "image" => Terminal(
-            "image generation runs in the terminal; saved settings are available via image_settings",
-        ),
-        // Listing is native; worktree mutations still use the terminal workflow.
+        // `/image settings` reads `image_settings` and writes `set_setting`.
+        "image" => Method("generate_image"),
+        // `create_worktree` and `remove_worktree` change them; `move_session` is `/wt switch`.
         "wt" => Method("list_worktrees"),
         "changes" => Method("list_changes"),
         "understanding" => Method("project_understanding"),
@@ -136,7 +135,13 @@ pub(super) fn parity(name: &str) -> Option<Parity> {
         "plan-review" => Method("review_plan"),
         "review" => Method("review"),
         "loop" => Method("loop_condition"),
-        "security" | "modelpreset" | "debug" | "gc" | "images" => Terminal(PANEL),
+        "security" => Method("security_scan"),
+        "modelpreset" => Terminal(PANEL),
+        "debug" => Terminal(
+            "terminal panel; use `diagnostic_report` for `/debug report` and `session_diagnostic` for a dump or transcript",
+        ),
+        "gc" => Terminal("terminal panel; use `dial dev gc`"),
+        "images" => Terminal("terminal panel; use `dial images`"),
         "cleanse" => Method("cleanse"),
         "rule" => Method(super::rule_author::METHOD),
         _ => return None,

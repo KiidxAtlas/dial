@@ -22,3 +22,20 @@ fn status_is_model_free_and_effectful_actions_are_refused() {
         );
     }
 }
+
+#[test]
+fn status_says_which_servers_a_file_uses() {
+    for (candidates, path, expected) in [
+        (json!(null), None, "dial lsp status <path>"),
+        (
+            json!(["rust-analyzer", "x"]),
+            Some("a.rs"),
+            "a.rs uses rust-analyzer, x.",
+        ),
+        (json!([]), Some("a.zz"), "No language server handles a.zz."),
+        (json!({"error": "outside"}), Some("../a"), "outside"),
+    ] {
+        let text = status_text(&json!({"candidates": candidates}), path);
+        assert!(text.contains(expected), "{text}");
+    }
+}

@@ -108,6 +108,49 @@ fn narrow_history_keeps_open_close_and_return_controls_visible() {
 }
 
 #[test]
+fn the_footer_names_a_rebound_cancel_key() {
+    let mut rig = Rig::new();
+    rig.keys.rebind(Action::SelectCancel, &["F5"]).unwrap();
+    let ctx = DrawCtx {
+        theme: &rig.theme,
+        keys: &rig.keys,
+        status: &rig.status,
+        preview_status: &status_preview,
+    };
+    let mut panel = HistorySearchOverlay::new("needle".into(), vec![hit("session", "entry")], true);
+    let content = screen(&render(100, 16, |frame| panel.draw(frame, &ctx)));
+    assert!(content.contains("F5 close"), "{content}");
+    assert!(!content.contains("Esc close"), "{content}");
+}
+
+#[test]
+fn clearing_a_filter_keeps_the_selected_hit_with_custom_panel_bindings() {
+    let mut keys = Keymap::defaults();
+    keys.rebind(Action::SelectConfirm, &["F5"]).unwrap();
+    keys.rebind(Action::SelectCancel, &["F6"]).unwrap();
+    let mut panel = HistorySearchOverlay::new(
+        "needle".into(),
+        vec![hit("one", "first"), hit("two", "second")],
+        false,
+    );
+    for event in [ch('/'), Event::Paste("two".into()), key(KeyCode::Enter)] {
+        assert!(matches!(panel.handle(&event, &keys), OverlayEvent::None));
+    }
+    assert!(!panel.filtering);
+    assert!(matches!(
+        panel.handle(&key(KeyCode::Esc), &keys),
+        OverlayEvent::None
+    ));
+    assert!(
+        matches!(panel.handle(&key(KeyCode::F(5)), &keys), OverlayEvent::Action(value) if value == "history-open:two")
+    );
+    assert!(matches!(
+        panel.handle(&key(KeyCode::F(6)), &keys),
+        OverlayEvent::Close
+    ));
+}
+
+#[test]
 fn slash_filters_the_hits_titles_replace_ids_and_no_fixed_branch_note() {
     let rig = Rig::new();
     let ctx = DrawCtx {

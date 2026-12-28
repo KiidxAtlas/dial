@@ -56,6 +56,8 @@ impl Agent<'_> {
             "failure_line"
         } else if output.text.starts_with("possible stall:") {
             "possible_stall"
+        } else if output.text.starts_with("check-in:") {
+            "check_in"
         } else if output.text.starts_with("stopped waiting") {
             "steering"
         } else {
@@ -190,7 +192,7 @@ impl Agent<'_> {
         )?;
         use crate::agent::ui::ui_event::{BackgroundWait, EventKind, UiEvent};
         ui.event(&UiEvent::new(EventKind::Wait, format!(
-            "Waiting for running work without model polling: {}. Results resume the turn; new input changes direction. Interrupting the turn does not cancel these jobs; use Activity to cancel owned work.",
+            "Waiting for {}. The turn resumes when results arrive; you can also type to change direction. Stopping the turn leaves this work running; cancel it from /activity.",
             jobs.iter().chain(&workers).chain(&questions).cloned().collect::<Vec<_>>().join(", ")
         )).with_background_wait(BackgroundWait::Started { jobs, workers, questions }));
         let result = (|| -> Result<&str> {
@@ -287,16 +289,12 @@ impl Agent<'_> {
         self.metrics.waiting.parked_waits += 1;
         self.metrics.waiting.parked_ms = self.metrics.waiting.parked_ms.saturating_add(elapsed_ms);
         ui.event(
-            &UiEvent::new(
-                EventKind::Wait,
-                format!(
-                    "Work wait ended: {reason}. Inspect delivered results before reporting success."
-                ),
-            )
-            .with_background_wait(BackgroundWait::Ended {
-                reason: reason.into(),
-                elapsed_ms,
-            }),
+            &UiEvent::new(EventKind::Wait, wait_ended_text(reason)).with_background_wait(
+                BackgroundWait::Ended {
+                    reason: reason.into(),
+                    elapsed_ms,
+                },
+            ),
         );
         self.record(
             self.cur_step,
@@ -392,6 +390,22 @@ fn unattended_running_notice(running: &[String]) -> String {
         "[Unattended run: background work is still running]\n{}\nNo user can steer this run, so Dial stopped waiting. For a service that must stay up, stop it and use `jobs` action=start persist=true name=<name> (without ready), then confirm it serves. Otherwise use `jobs` action=wait with a bounded timeout if you need its result, or action=kill to stop it. Later completion waits skip these jobs.",
         running.join("\n")
     )
+}
+
+/// Why a wait ended, in words. The event keeps the machine-readable reason.
+fn wait_ended_text(reason: &str) -> &'static str {
+    match reason {
+        "interrupted" => "Stopped waiting: the turn was interrupted.",
+        "user_input" => "Stopped waiting: you sent new input.",
+        "stop_boundary" => "Stopped waiting: the turn reached its limit.",
+        "result_or_message" => "Finished waiting: a result arrived.",
+        "peer_message" => "Stopped waiting: another session sent a message.",
+        "settled" => "Finished waiting: the work is no longer running.",
+        "job_wait_bound" | "unattended_bound" => {
+            "Stopped waiting: the time limit was reached. The work is still running."
+        }
+        _ => "Stopped waiting: the wait failed.",
+    }
 }
 
 #[cfg(test)]

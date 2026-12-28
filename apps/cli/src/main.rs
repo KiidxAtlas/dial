@@ -1,7 +1,10 @@
 mod args;
 mod chat;
 mod cmd;
+mod complete;
 mod dispatch;
+mod fix;
+mod help;
 mod overlay;
 mod print_client;
 
@@ -98,6 +101,7 @@ fn main() {
         return;
     }
     dial::exit_quietly_on_closed_stdout();
+    complete::answer_request();
     let argv: Vec<_> = std::env::args_os().collect();
     if argv.len() == 3 && argv[1] == "rpc" && argv[2] == "--print-worker" {
         print_client::worker();
@@ -107,6 +111,12 @@ fn main() {
     if let Some(suggestion) = args::mistyped_subcommand(&cli, &argv) {
         args::mistyped_subcommand_error(&cli.prompt[0], &suggestion).exit();
     }
+    dial::cli::out::configure(dial::cli::out::Options {
+        color: cli.color,
+        quiet: cli.quiet,
+        verbose: cli.verbose,
+        no_pager: cli.no_pager,
+    });
     if cli.build_info {
         println!(
             "{}",
@@ -127,6 +137,10 @@ fn main() {
         if format != OutputFormat::Text {
             let mut ui = PrintUi::new(format, Vec::new());
             let _ = ui.finish(None, Some(&format!("{error:#}")), None, started.elapsed());
+        } else if args::wants_json(&matches) {
+            dial::cli::out::json_error(&format!("{error:#}"));
+        } else {
+            fix::offer(&format!("{error:#}"));
         }
         flush_or_exit(1);
     }

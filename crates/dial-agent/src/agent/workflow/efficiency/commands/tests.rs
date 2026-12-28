@@ -18,6 +18,41 @@ fn broad_check_costs_distinguish_packages_and_pipeline_filters() {
         assert!(!broad_check(command), "{command}");
     }
 }
+
+#[test]
+fn whole_test_runs_are_told_apart_from_selected_tests() {
+    for command in [
+        "cargo test",
+        "cargo test --workspace",
+        "cargo test --locked -p dial-tools --lib",
+        "cargo test -p dial-tools -- --test-threads 4",
+        "RUST_LOG=off cargo test -p a 2>&1 | tail -5",
+        "python3 scripts/embedded-host.py --cargo cargo --profile dev -- cargo test -p a --lib",
+        "cargo nextest run --workspace",
+        "pytest -q",
+        "python3 -m pytest",
+        "go test ./...",
+    ] {
+        assert!(whole_test_run(command), "{command}");
+    }
+    for command in [
+        "cargo test -p dial-tools --lib symbols",
+        "cargo test --lib -- symbols::parse",
+        "cargo test --test integration",
+        "cargo test --no-run",
+        "cargo check --workspace",
+        "cargo nextest run -E 'test(symbols)'",
+        "pytest tests/test_a.py",
+        "pytest -k name",
+        "go test ./pkg",
+        "go test ./... -run TestOne",
+        "echo 'cargo test'",
+        "git commit -m 'cargo test'",
+    ] {
+        assert!(!whole_test_run(command), "{command}");
+    }
+}
+
 use crate::runtime::execution::{OutputIntegrity, ProcessOutcome};
 use serde_json::json;
 

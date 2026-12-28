@@ -28,7 +28,7 @@ function ready(event: Event) {
 </template>
 <style scoped>
 dialog { margin: auto; max-width: 94vw; padding: 18px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
-dialog::backdrop { background: #0008; }
+dialog::backdrop { background: var(--scrim); }
 .shot { position: relative; width: fit-content; margin: 14px auto; }
 img { display: block; max-width: 84vw; max-height: 60vh; }
 span { position: absolute; width: 24px; height: 24px; border: 3px solid #ffda55; border-radius: 50%; box-shadow: 0 0 0 2px black, inset 0 0 0 1px black; transform: translate(-50%, -50%); }

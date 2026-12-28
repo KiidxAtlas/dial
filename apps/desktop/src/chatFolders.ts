@@ -1,9 +1,15 @@
 // Desktop-only organization. Folder membership does not change the engine workspace.
 import { shallowReactive } from 'vue';
 
-export interface ChatFolder { id: string; name: string; sessions: string[]; collapsed: boolean; defaultIdentityId?: string }
+export interface FolderModel { provider: string; modelId: string; label: string }
+export interface ChatFolder { id: string; name: string; sessions: string[]; collapsed: boolean; defaultIdentityId?: string; defaultModel?: FolderModel }
 const prefix = 'dial.chat-folders:';
 const projects = shallowReactive(new Map<string, ChatFolder[]>());
+
+function folderModel(value: unknown): FolderModel | undefined {
+  const { provider, modelId, label } = (value && typeof value === 'object' ? value : {}) as Partial<FolderModel>;
+  return typeof provider === 'string' && typeof modelId === 'string' && typeof label === 'string' ? { provider, modelId, label } : undefined;
+}
 
 function decode(raw: string | null): ChatFolder[] {
   try {
@@ -13,6 +19,7 @@ function decode(raw: string | null): ChatFolder[] {
       typeof f.collapsed === 'boolean' && Array.isArray(f.sessions) &&
       f.sessions.every((id: unknown) => typeof id === 'string')).map(folder => ({
         ...folder, defaultIdentityId: typeof folder.defaultIdentityId === 'string' ? folder.defaultIdentityId : undefined,
+        defaultModel: folderModel(folder.defaultModel),
       })) : [];
   } catch { return []; }
 }
@@ -59,6 +66,14 @@ export function setChatFolderIdentity(root: string, folderId: string, defaultIde
   });
 }
 
+export function setChatFolderModel(root: string, folderId: string, model?: FolderModel) {
+  const defaultModel = model && { provider: model.provider, modelId: model.modelId, label: model.label };
+  update(root, list => {
+    if (!list.some(f => f.id === folderId)) throw new Error('That folder no longer exists.');
+    return list.map(f => f.id === folderId ? { ...f, defaultModel } : f);
+  });
+}
+
 function withoutSessions(list: ChatFolder[], ids: string[]) {
   return list.map(f => ({ ...f, sessions: f.sessions.filter(id => !ids.includes(id)) }));
 }
@@ -82,10 +97,33 @@ export function reorderChatFolder(root: string, id: string, targetId: string, si
   });
 }
 
-export function toggleChatFolder(root: string, id: string) {
-  update(root, list => list.map(f => f.id === id ? { ...f, collapsed: !f.collapsed } : f));
+/** `collapsed` is the state the user asked for: another window may have changed the saved one. */
+export function toggleChatFolder(root: string, id: string, collapsed?: boolean) {
+  update(root, list => list.map(f => f.id === id ? { ...f, collapsed: collapsed ?? !f.collapsed } : f));
 }
 
-export function deleteChatFolders(root: string, ids: string[]) {
-  update(root, list => list.filter(f => !ids.includes(f.id)));
+export type RemovedFolder = { folder: ChatFolder; index: number };
+
+/** Returns what was removed and where it sat, for `restoreChatFolders`. */
+export function deleteChatFolders(root: string, ids: string[]): RemovedFolder[] {
+  let removed: RemovedFolder[] = [];
+  update(root, list => {
+    removed = list.flatMap((folder, index) => ids.includes(folder.id) ? [{ folder, index }] : []);
+    return list.filter(f => !ids.includes(f.id));
+  });
+  return removed;
+}
+
+/** Put removed folders back. Chats filed elsewhere since then stay where they are now. A folder that
+ * took the name meanwhile is left alone: two folders may then share it, but nothing is lost. */
+export function restoreChatFolders(root: string, removed: RemovedFolder[]) {
+  update(root, list => {
+    const filed = new Set(list.flatMap(f => f.sessions));
+    const next = [...list];
+    for (const { folder, index } of removed) {
+      if (next.some(f => f.id === folder.id)) continue;
+      next.splice(index, 0, { ...folder, sessions: folder.sessions.filter(id => !filed.has(id)) });
+    }
+    return next;
+  });
 }

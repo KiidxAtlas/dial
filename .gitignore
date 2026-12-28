@@ -74,6 +74,8 @@ benchmarks/
 !/examples/benchmarks/context-recovery/module/relay/*.py
 /examples/benchmarks/context-*/**/__pycache__/
 /examples/benchmarks/context-*/**/*.pyc
+!/examples/benchmarks/bench.py
+!/examples/benchmarks/test_bench.py
 !/examples/benchmarks/bench_suite.py
 !/examples/benchmarks/harbor_capture.py
 !/examples/benchmarks/test_harbor_capture.py

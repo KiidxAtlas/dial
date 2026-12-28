@@ -562,6 +562,7 @@ impl<'a> Agent<'a> {
             todo: TodoList::default(),
             memory: None,
             codebase: None,
+            worker_index: None,
             guardrails: Default::default(),
             history: None,
             memory_runtime: None,
@@ -667,6 +668,7 @@ impl<'a> Agent<'a> {
             active_identity_context: None,
             identity_read_only_root: None,
             last_vcs_notice: None,
+            vcs_probe: None,
             session_date: String::new(),
             last_route_notice: None,
             image_input_supported: init.image_input_supported,
@@ -781,11 +783,28 @@ impl<'a> Agent<'a> {
         };
         // A window-overflow fallback needs the lean instructions as well as lean schemas.
         let lean = self.lean_tools || self.lean_local() || self.local_escalated();
-        let loadable_signatures = if lean && !self.lean_tools {
+        let simple = self.simple_local();
+        let loadable_signatures = if lean && !self.lean_tools && !simple {
             self.loadable_signatures(&discoverable)
         } else {
             Vec::new()
         };
+        let mut overrides = self.parts.overrides.clone();
+        if self.lean_local()
+            && let Some(text) = &self.modes.launch.append_system_prompt_local
+        {
+            overrides.1 = Some(text.clone());
+        }
+        if let Some(extra) = self
+            .effective_config()
+            .active_model_profile()
+            .and_then(|profile| profile.system_instructions.as_deref())
+        {
+            overrides.1 = Some(match overrides.1.take() {
+                Some(append) => format!("{}\n\n{}", append.trim(), extra.trim()),
+                None => extra.to_owned(),
+            });
+        }
         let built = crate::agent::window::prompt::system_messages(
             crate::agent::window::prompt::Inputs {
                 cwd: self.workspace.root(),
@@ -841,7 +860,8 @@ impl<'a> Agent<'a> {
                         runtimes.push_str(&checks);
                     }
                     let eval_in_policy = policy_tools.iter().any(|tool| tool == "eval");
-                    if !self.hermetic && self.tool_eligible("eval") {
+                    // The short local prompt leaves eval's launcher notes to its loaded definition.
+                    if !self.hermetic && !simple && self.tool_eligible("eval") {
                         runtimes.push_str(&tools::exec::eval::runtime_guidance(
                             self.workspace.root(),
                             self.config,
@@ -871,7 +891,7 @@ impl<'a> Agent<'a> {
                 harness: &self.version.harness,
                 edit_mode: self.edit_mode(),
                 soul: self.parts.soul.clone(),
-                overrides: self.parts.overrides.clone(),
+                overrides,
                 context: &self.parts.context,
                 skills: if self.parts.skills.trim().is_empty()
                     || ((self.minimal_tools() || lean || self.modes.launch.unattended)
@@ -883,8 +903,9 @@ impl<'a> Agent<'a> {
                         .map(|loader| loader.catalog(&self.parts.skills))
                         .unwrap_or_default()
                 },
-                // Unattended runs defer `memory`; its guidance waits until the tool is loaded.
-                memory: if self.modes.launch.unattended
+                // Unattended runs and the short local offer defer `memory`; its guidance waits until
+                // the tool is loaded.
+                memory: if (self.modes.launch.unattended || simple)
                     && !offered
                         .iter()
                         .any(|tool| tool == crate::storage::memory_backend::TOOL_NAME)
@@ -902,6 +923,7 @@ impl<'a> Agent<'a> {
                 concise_guidance: self.config.efficiency.enabled && !self.hermetic,
                 prefer_subagents: self.config.task.prefer_subagents,
                 one_call: self.local_one_call(),
+                simple,
                 worked_example: self.local_one_call(),
                 direct_calls: self.advertise_direct_calls(),
                 reasoning_strategy: if self.hermetic {

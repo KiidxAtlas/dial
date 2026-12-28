@@ -224,7 +224,9 @@ fn explicit_health_check_connects_disabled_server_without_enabling_it() {
     let mut server = fake_config("", 30);
     server.enabled = false;
     let config = config_with(vec![("disabled", server.clone())]);
-    assert!(catalog::check(&config, "disabled", &server).unwrap() > 0);
+    let offered = catalog::check_tools(&config, "disabled", &server).unwrap();
+    assert!(offered.iter().any(|name| name == "mcp__disabled__echo"));
+    assert!(offered.iter().any(|name| name == "mcp__disabled__bare"));
     assert!(!server.enabled);
     assert!(!config.mcp["disabled"].enabled);
 }

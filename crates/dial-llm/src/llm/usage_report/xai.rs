@@ -94,7 +94,10 @@ fn fetch_billing(url: &str, token: &str, cancel: &Arc<AtomicBool>) -> Result<Opt
         &[
             ("Authorization", bearer.as_str()),
             ("Accept", "application/json"),
-            ("X-XAI-Token-Auth", "xai-grok-cli"),
+            (
+                crate::llm::oauth::xai::TOKEN_AUTH_HEADER,
+                crate::llm::oauth::xai::TOKEN_AUTH_VALUE,
+            ),
         ],
         util::Body::Empty,
         cancel,

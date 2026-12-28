@@ -3,16 +3,19 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, r
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { connect, connecting, engine, snapshot, startupError } from "./bridge";
+import { connect, connecting, engine, folders, showToast, snapshot, startupError } from "./bridge";
 import { installEngine, needsEngineInstall, updateEngine, updates } from "./updates";
 import { commandKey, escapeStopsTurn, inTerminal, terminalOwnsKey, typingIn } from "./keysGuard";
 import { focusComposer, inspectorShown, ui, type InspectorTab } from "./ui";
 import { copyText, goToSession, openSession, sessionOrder, startRename, stepSession } from "./sessionActions";
-import { compactSidebar, dismissSidebarDrawer, followAgentApp, followAgentBoards, followAgentBrowser, inspectorFloats, showPanel, showSidebar, sidebarShown, toggleSidebar, trackPreviews } from "./workspace";
+import { addToPrompt, compactSidebar, dismissSidebarDrawer, followAgentApp, followAgentBoards, followAgentBrowser, inspectorFloats, showPanel, showSidebar, sidebarShown, toggleSidebar, trackPreviews } from "./workspace";
 import { appearance, zoomBy } from "./appearance";
-import { openCollabChat, startNewSession } from "./commands";
+import { openCollabChat, runMenuCommand, startNewSession } from "./commands";
 import { background, hasBackground, preset, restoreImage } from "./backgrounds";
+import { onBattery, watchPower } from "./power";
 import { stopTurn, syncQueue } from "./queue";
+import { linkFollower, type DialLink } from "./links";
+import { ask, confirmation } from "./confirmation";
 import { awaitingTurn } from "./submissions";
 import type { OpenSnapshot } from "./types";
 import { layoutName } from "./workspaceLayout";
@@ -137,14 +140,13 @@ watch(() => [opened.value?.workspace.root, opened.value?.sessionId] as const, ([
     ui.menu = null;
     ui.paletteOpen = false;
     ui.filePalette = false;
-    ui.diffPath = null;
-    ui.diffExpanded = false;
     switching.value = !!previousRoot && !!root && !showingType.value;
   }
 });
 
 /** No conversation yet: skip the additional reading scrim. */
 const empty = computed(() => !!opened.value && !opened.value.historyLoading && !opened.value.entries.length && !opened.value.turnRunning);
+onBeforeUnmount(watchPower());
 const readingHistory = ref(false);
 const showCafe = computed(() => !showingType.value && appearance.companionCafe !== 'off' &&
   !!viewed.value?.collabSessionId && viewed.value.sessionId === viewed.value.collabSessionId);
@@ -230,7 +232,7 @@ async function followFullscreen(): Promise<(() => void) | null> {
 /** The engine stopped or could not start: said in the conversation, not only the sidebar footer. */
 const disconnect = computed(() => {
   const c = opened.value?.connection;
-  if (c?.state === "ended") return { text: "The Dial engine stopped.", detail: "", hint: "Reconnect to resume the session. Your last prompt won’t be sent again.", problem: "other" as const };
+  if (c?.state === "ended") return { text: "The Dial engine stopped.", detail: "", hint: "Reconnect to resume the chat. Your last prompt won’t be sent again.", problem: "other" as const };
   if (c?.state !== "failed") return null;
   const text = c.problem === "missing" ? "No Dial engine is installed."
     : c.problem === "incompatible" ? "This Dial engine is too old or too new for the app."
@@ -319,6 +321,7 @@ function onKeyUp(event: KeyboardEvent) {
 
 let islandGeneration: number | null = null;
 let stopIsland: (() => void) | null = null;
+let stopMenu: (() => void) | null = null;
 function onKey(event: KeyboardEvent) {
   if (event.key === "Escape" && !event.isComposing && islandGeneration !== null) {
     event.preventDefault();
@@ -360,7 +363,10 @@ function onKey(event: KeyboardEvent) {
   }
   // A modal palette owns navigation; only its own toggle/mode shortcuts belong to the window.
   if (ui.paletteOpen && !(plain && (key === "k" || key === "p"))) return;
-  if (event.target instanceof Element && event.target.closest('[aria-modal="true"]') && !ui.paletteOpen &&
+  // Settings has no key handling of its own: Esc from any of its controls closes it, below.
+  const closesSettings = event.key === "Escape" && ui.settingsOpen && !event.defaultPrevented &&
+    event.target instanceof Element && !!event.target.closest('.sheet[aria-label="Settings"]');
+  if (event.target instanceof Element && event.target.closest('[aria-modal="true"]') && !closesSettings && !ui.paletteOpen &&
       !(ui.shortcutsOpen && plain && key === '/')) return;
   if (plain && /^Digit[1-9]$/.test(event.code)) {
     const target = sessionOrder(s)[Number(event.code.slice(5)) - 1];
@@ -510,6 +516,21 @@ function scanOnReturn() {
   if (opened.value?.connection.state === "live") void engine.discoverModels();
 }
 
+/** Resolves once the first snapshot is in and no other question is open. */
+async function canAsk() {
+  while (!snapshot.value || confirmation.value)
+    await new Promise<void>((resolve) => watch([snapshot, confirmation], () => resolve(), { once: true }));
+}
+const followLinks = linkFollower({
+  take: () => invoke<DialLink[]>("take_links"),
+  ready: canAsk,
+  ask,
+  hasProject: () => !!snapshot.value?.workspace,
+  open: (path) => folders.open(path),
+  addToPrompt,
+  toast: showToast,
+});
+let stopLinks: (() => void) | null = null;
 let unmounted = false;
 let stopFollowing: (() => void) | null = null;
 let stopFollowingApp: (() => void) | null = null;
@@ -526,6 +547,9 @@ onMounted(() => {
   if (isTauri()) trackStop(listen<number | null>("voice-island", ({ payload }) => {
     islandGeneration = payload;
   }), stop => (stopIsland = stop));
+  if (isTauri()) trackStop(listen<string>("menu-command", ({ payload }) => runMenuCommand(payload)), stop => (stopMenu = stop));
+  // Listen first, then collect a link that arrived while the window was loading.
+  if (isTauri()) trackStop(listen("dial-link", () => void followLinks()), stop => { stopLinks = stop; void followLinks(); });
   window.addEventListener("keydown", onKey);
   window.addEventListener("keyup", onKeyUp);
   window.addEventListener("blur", hideHints);
@@ -542,6 +566,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unmounted = true;
   stopIsland?.();
+  stopMenu?.();
+  stopLinks?.();
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("keyup", onKeyUp);
   window.removeEventListener("blur", hideHints);
@@ -568,9 +594,9 @@ onBeforeUnmount(() => {
     <RoutinesDialog :open="routinesOpen" :root="opened.workspace.root" :live="opened.connection.state === 'live'" @close="routinesOpen = false" />
     <!-- Settings opens as a sheet over the conversation, which stays in view (and keeps its
          scroll and draft) but takes no input until the sheet closes. -->
-    <main class="main" :inert="ui.settingsOpen || !!ui.identityEditorId" :class="{ 'has-backdrop': showBackdrop, conversing: showBackdrop && !empty, 'paper-art': showBackdrop && !showCafe && !!preset?.reactive, orb: !composerShown, 'dock-float': dockFloats }" :style="dockFloats && dockHeight ? { '--dock-h': `${dockHeight}px` } : undefined" @pointerdown="dismissDrawer" @focusin="dismissDrawerOnFocus">
+    <main class="main" :inert="ui.settingsOpen || !!ui.identityEditorId" :class="{ 'has-backdrop': showBackdrop, conversing: showBackdrop && !empty, 'paper-art': showBackdrop && !showCafe && !!preset?.reactive, photo: showBackdrop && !showCafe && background.id === 'custom', orb: !composerShown, 'dock-float': dockFloats }" :style="dockFloats && dockHeight ? { '--dock-h': `${dockHeight}px` } : undefined" @pointerdown="dismissDrawer" @focusin="dismissDrawerOnFocus">
       <Backdrop v-if="showBackdrop" :dimmed="!empty" :snap="viewed">
-        <CafeArtwork v-if="showCafe" :animated="appearance.companionCafe === 'animated'" />
+        <CafeArtwork v-if="showCafe" :animated="appearance.companionCafe === 'animated' && !onBattery" />
       </Backdrop>
       <TopBar :snap="viewed" :reading="readingHistory" />
       <UpdateBanner />
@@ -655,7 +681,7 @@ onBeforeUnmount(() => {
     <section class="boot-error" aria-labelledby="boot-title">
       <Logo :size="36" />
       <h2 id="boot-title">Couldn’t connect to Dial</h2>
-      <p>Reconnect to load the current session. No prompt will be resent.</p>
+      <p>Reconnect to load the current chat. No prompt will be resent.</p>
       <pre>{{ startupError }}</pre>
       <button class="btn btn-primary" :disabled="connecting" @click="connect">{{ connecting ? 'Reconnecting…' : 'Reconnect' }}</button>
       <button class="btn btn-secondary" @click="copyText(startupError, 'Error copied')">Copy error</button>
@@ -681,6 +707,8 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   height: 100%;
+  /* A panel sliding in from the edge must not become somewhere the window can scroll to. */
+  overflow: clip;
 }
 /* Settings sheet: a large card over the window, with the conversation dimmed behind it. */
 .sheet-wrap {
@@ -691,8 +719,6 @@ onBeforeUnmount(() => {
   place-items: center;
   padding: 28px;
   background: var(--scrim);
-  -webkit-backdrop-filter: blur(2px);
-  backdrop-filter: blur(2px);
 }
 .sheet {
   display: flex;
@@ -756,11 +782,11 @@ onBeforeUnmount(() => {
 .main.dock-float .transcript :deep(.scroller) {
   padding-bottom: var(--dock-h, 132px);
   scroll-padding-bottom: calc(var(--dock-h, 132px) + 12px);
-  /* Fade only at the top; the bottom runs under the floating composer. */
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 8px);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 8px);
+  /* Text runs behind the floating composer, then fades out before the gap below it. */
+  --dock-mask: linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 48px), transparent calc(100% - 20px));
+  -webkit-mask-image: var(--dock-mask);
+  mask-image: var(--dock-mask);
 }
-.main.dock-float.has-backdrop .transcript :deep(.scroller) { -webkit-mask-image: none; mask-image: none; }
 /* The jump buttons float too: a focused control scrolls clear of them, not underneath. */
 .main.dock-float .transcript :deep(.scroller.jumping) { margin-bottom: 0; scroll-padding-bottom: calc(var(--dock-h, 132px) + 48px); }
 .main.dock-float .transcript :deep(.jump) { bottom: calc(var(--dock-h, 132px) + 8px); z-index: 6; }

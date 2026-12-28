@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import CommandLens from './CommandLens.vue';
+import { coverageHint } from '../commandLens';
+import { approvalActionFor } from '../approvalText';
 import CommandFailure from './CommandFailure.vue';
 import { computed } from "vue";
 import type { ToolEntry } from "../types";
@@ -7,8 +9,9 @@ import { ui } from "../ui";
 import { linkedPath } from '../linkedPath';
 import Reveal from './Reveal.vue';
 import { snapshot } from "../bridge";
-import { addToPrompt, showFile } from "../workspace";
+import { addToPrompt, insertInTerminal, showFile } from "../workspace";
 import { relativeTo } from "../paths";
+import { statusText } from '../activityWatch';
 import { compactCommand, namesFile, rowOutcome, structuredSummary, toolTarget } from "../toolFolds";
 import Icon from "./Icon.vue";
 import CodeBlock from "./CodeBlock.vue";
@@ -19,11 +22,17 @@ import type { TextMatch } from '../chatFind';
 const props = defineProps<{ tool: ToolEntry; turn?: number | null; openKey: string; standalone?: boolean; rerun?: boolean; recovered?: boolean; occurrence?: TextMatch; stalled?: boolean }>();
 const interrupted = computed(() => props.stalled && props.tool.state === 'running');
 const open = computed(() => !!props.occurrence || ui.expanded.has(props.openKey));
-// A progress message isn't the outcome of a call lost during replay.
-const outcome = computed(() => props.tool.state === 'unknown'
-  ? { label: 'Outcome unknown', tone: 'neutral' }
-  : rowOutcome(props.tool, !!props.rerun));
+// A progress message isn't the outcome of a call lost during replay. A failure that a later
+// attempt fixed keeps its name but loses the alarm colour.
+const outcome = computed(() => {
+  if (props.tool.state === 'unknown') return { label: 'Outcome unknown', tone: 'neutral' };
+  const recorded = rowOutcome(props.tool, !!props.rerun);
+  return props.recovered && recorded?.tone === 'failed' ? { label: `${recorded.label} · Recovered`, tone: 'neutral' } : recorded;
+});
 const target = computed(() => toolTarget(props.tool));
+// Preserve specific actions like “Wait for” and show friendly names for raw IDs.
+const label = computed(() => props.tool.label === props.tool.toolId
+  ? approvalActionFor(props.tool.toolId) ?? props.tool.label : props.tool.label);
 // Keep the same disclosure for a single call: opening it goes straight to the evidence.
 const compact = computed(() => props.standalone && !open.value && compactCommand(props.tool));
 /** A command or check whose call returned but whose own result was not recorded (older
@@ -40,8 +49,24 @@ const showInput = computed(() => {
     return !(values.length === 1 && values[0] === named);
   } catch { return true; }
 });
+/** Named arguments in plain rows; long or nested values stay in the raw block below them. */
+const readableArguments = computed(() => {
+  const input = props.tool.input;
+  if (input?.caption !== 'arguments') return null;
+  try {
+    const args = JSON.parse(input.text);
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
+    const rows = Object.entries(args).flatMap(([name, value]) => {
+      const list = Array.isArray(value) && value.length > 0 && value.length <= 6 && value.every(item => typeof item === 'string' || typeof item === 'number');
+      const text = list ? (value as unknown[]).join(', ') : typeof value === 'boolean' ? (value ? 'yes' : 'no')
+        : typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+      return text && text.length <= 200 && !text.includes('\n') ? [{ name: name.replaceAll('_', ' '), text }] : [];
+    });
+    return rows.length ? { rows: rows.slice(0, 8), more: Object.keys(args).length - Math.min(rows.length, 8) } : null;
+  } catch { return null; }
+});
 const statusLabel = computed(() => interrupted.value ? 'Interrupted'
-  : unrecorded.value ? 'Finished, result not recorded' : outcome.value?.label ?? props.tool.state);
+  : unrecorded.value ? 'Finished, result not recorded' : outcome.value?.label ?? statusText(props.tool.state));
 /** A file chip for something this call changed is under the pointer. */
 const linked = computed(() => linkedPath.value !== null
   && props.tool.changedPaths.some(path => relativeTo(snapshot.value?.workspace?.root ?? '', path) === linkedPath.value));
@@ -66,6 +91,8 @@ const result = computed(() => {
   const t = props.tool;
   if (interrupted.value) return 'Interrupted';
   if (t.state === 'failed' || t.state === 'unknown') return null;
+  const coverage = coverageHint(t);
+  if (coverage) return coverage;
   const passed = t.outcome === 'commandSucceeded' || t.outcome === 'checkPassed';
   if (t.progress && !structuredSummary(t.progress) && (open.value || !passed)) return t.progress;
   const verb = t.pathsObserved ? 'Changed' : 'Updated';
@@ -78,7 +105,7 @@ const result = computed(() => {
 <template>
   <div class="tool" :class="[interrupted ? 'unknown' : tool.state, outcome?.tone, { open, compact, unrecorded, linked }]" :data-tool="tool.key">
     <button class="head" :aria-expanded="open" @click="emit('toggle', $event)">
-      <span class="status" role="img" :aria-hidden="!!outcome" :aria-label="unrecorded || interrupted ? statusLabel : tool.state"
+      <span class="status" role="img" :aria-hidden="!!outcome" :aria-label="unrecorded || interrupted ? statusLabel : statusText(tool.state)"
         :title="statusLabel">
         <span v-if="tool.state === 'running' && !interrupted" class="spinner run-spin" />
         <Icon v-else-if="outcome?.tone === 'failed'" name="cross" :size="12" />
@@ -87,7 +114,7 @@ const result = computed(() => {
       </span>
       <span v-if="compact" class="label" :title="target">{{ tool.activity === 'verify' ? 'Ran a check' : 'Ran a command' }}</span>
       <template v-else>
-        <span class="label"><FindText v-if="occurrence?.field === 'label'" :text="tool.label" :match="occurrence" /><template v-else>{{ tool.label }}</template></span>
+        <span class="label" :title="label !== tool.label ? tool.label : undefined"><FindText v-if="occurrence?.field === 'label'" :text="tool.label" :match="occurrence" /><template v-else>{{ label }}</template></span>
         <span v-if="target" class="target mono truncate" :title="target">{{ target }}</span>
       </template>
       <span v-if="outcome" class="badge" :class="outcome.tone">{{ outcome.label }}</span>
@@ -96,7 +123,7 @@ const result = computed(() => {
     <CommandFailure v-if="!open && !recovered && outcome?.tone === 'failed'" :tools="[tool]" />
     <div v-if="result && !compact" class="result">
       <span class="elbow">⎿</span>
-      <span class="truncate">{{ result }}</span>
+      <span class="truncate" :title="result">{{ result }}</span>
     </div>
     <div v-if="tool.images.length" class="images">
       <GeneratedImage v-for="path in tool.images" :key="path" :path="path" />
@@ -108,6 +135,15 @@ const result = computed(() => {
       <CodeBlock v-if="tool.progress && (structuredSummary(tool.progress) || tool.state === 'unknown')" caption="progress"
         :text="tool.progress" :lang="structuredSummary(tool.progress) ? 'json' : ''" :max-height="200" />
       <div v-if="showInput && tool.input && occurrence?.field === 'input'" class="search-block"><small>{{ tool.input.caption }}</small><pre><FindText :text="tool.input.text" :match="occurrence" /></pre></div>
+      <div v-else-if="showInput && tool.input && readableArguments" class="arguments">
+        <dl>
+          <template v-for="row in readableArguments.rows" :key="row.name"><dt>{{ row.name }}</dt><dd>{{ row.text }}</dd></template>
+        </dl>
+        <details>
+          <summary>Raw arguments{{ readableArguments.more ? ` · ${readableArguments.more} more` : '' }}</summary>
+          <CodeBlock :caption="tool.input.caption" :text="tool.input.text" lang="json" :max-height="200" />
+        </details>
+      </div>
       <CodeBlock
         v-else-if="showInput && tool.input"
         :caption="tool.input.caption"
@@ -124,8 +160,9 @@ const result = computed(() => {
           :max-height="240"
         />
       </CommandLens>
-      <div v-if="tool.state === 'failed' || file || tool.changedPaths.length" class="tool-actions">
+      <div v-if="tool.state === 'failed' || file || tool.tone === 'shell' || tool.changedPaths.length" class="tool-actions">
         <button v-if="tool.state === 'failed'" class="btn btn-secondary" @click="askAboutFailure">Ask about failure</button>
+        <button v-if="tool.tone === 'shell' && tool.target" class="btn btn-secondary" title="Put this command at your terminal's prompt, without running it" @click="insertInTerminal(tool.target)"><Icon name="terminal" :size="13" /> Insert in terminal</button>
         <button v-if="file" class="btn btn-secondary" :title="`Open ${file} in the Files panel`" @click="showFile(file)"><Icon name="file" :size="13" /> Open file</button>
         <button v-for="path in tool.changedPaths" :key="path" class="btn btn-secondary mono" :title="turn != null ? `Review turn changes: ${path}` : `Show diff: ${path}`" @click="emit('inspect', path)"><Icon name="diff" :size="13" /> <span class="truncate">{{ path }}</span></button>
       </div>
@@ -155,6 +192,7 @@ const result = computed(() => {
   gap: var(--space-sm);
   max-width: 100%;
   margin-left: -8px;
+  min-height: 28px;
   padding: 3px var(--space-sm-md) 3px var(--space-sm);
   border-radius: var(--radius-sm);
   text-align: left;
@@ -183,7 +221,7 @@ const result = computed(() => {
 .run-spin {
   width: 10px;
   height: 10px;
-  color: var(--accent);
+  color: var(--success);
 }
 .dot {
   width: 5px;
@@ -214,7 +252,7 @@ const result = computed(() => {
 .head:hover .target, .tool.open .target { color: var(--text-muted); }
 .badge {
   flex: 0 0 auto;
-  max-width: 50%;
+  max-width: max(50%, 24ch);
   overflow-wrap: anywhere;
   padding: 0 5px;
   border-radius: var(--radius-sm);
@@ -234,7 +272,7 @@ const result = computed(() => {
 .chevron {
   flex: none;
   color: var(--text-faint);
-  opacity: 0.45;
+  opacity: 0.8;
   transition: opacity var(--dur-base) var(--ease), transform var(--dur-slow) var(--ease);
 }
 .head:hover .chevron,
@@ -287,6 +325,15 @@ const result = computed(() => {
 .details :deep(.code-head .copy) { font: inherit; text-transform: none; }
 .details :deep(.code-block pre) { padding: var(--space-sm-md) var(--space-md); font-size: var(--text-xs); line-height: 1.55; }
 .details :deep(.code-block pre.plain) { color: var(--text); }
+.arguments { font-size: var(--text-xs); }
+.arguments dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: var(--space-xxs) var(--space-md); margin: 0; }
+.arguments dt { color: var(--text-muted); }
+.arguments dt::first-letter { text-transform: uppercase; }
+.arguments dd { margin: 0; overflow-wrap: anywhere; color: var(--text); user-select: text; -webkit-user-select: text; }
+.arguments details { margin-top: var(--space-xs-sm); }
+.arguments summary { width: fit-content; cursor: pointer; color: var(--text-muted); }
+.arguments summary:hover { color: var(--text); }
+.arguments details > :deep(.detail-code) { margin-top: var(--space-xs); }
 .tool-actions {
   display: flex;
   flex-wrap: wrap;
@@ -295,7 +342,7 @@ const result = computed(() => {
 .tool-actions .btn {
   gap: var(--space-xs-sm);
   max-width: 100%;
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 .images {
   display: flex;

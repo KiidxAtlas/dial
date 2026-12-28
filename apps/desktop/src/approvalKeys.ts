@@ -1,4 +1,4 @@
-// Keys that answer an approval request from the keyboard (see the approval card in Composer.vue).
+// Keys that answer an approval request from the keyboard (see the approval card in ComposerApproval.vue).
 
 export interface KeyLike {
   key: string;

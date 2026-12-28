@@ -297,7 +297,7 @@ fn native_session_switches_reseed_live_interactions() {
                     .emit(json!({"event":"todo","tasks":[{"id":"old"}]}));
                 match method {
                     "new" => {
-                        runtime.new_session().unwrap();
+                        runtime.new_session(&json!({})).unwrap();
                     }
                     "resume" => {
                         let session = Session::create(
@@ -374,6 +374,23 @@ fn steering_admission_is_scoped_and_settlement_discards_unconsumed_input() {
                 .begin("next-session", json!(2));
             assert!(runtime.ui.take_steering().is_empty());
         },
+    );
+}
+
+#[test]
+fn a_background_request_needs_its_turn_is_taken_once_and_ends_with_the_turn() {
+    let mut steering = Steering::default();
+    assert!(steering.request_background(None).is_err(), "no turn");
+    steering.begin("session", json!(1));
+    assert!(steering.request_background(Some("other")).is_err());
+    assert!(!steering.background);
+    steering.request_background(Some("session")).unwrap();
+    assert!(steering.background);
+    assert!(steering.take().is_empty(), "no message is queued");
+    steering.end();
+    assert!(
+        !steering.background,
+        "a request never reaches the next turn"
     );
 }
 
@@ -976,7 +993,7 @@ fn session_activation_replaces_roots_and_restores_saved_incoming_roots() {
                 );
                 checkpoints.rollback(1).unwrap();
                 assert_eq!(std::fs::read_to_string(&b_file).unwrap(), "before");
-                runtime.new_session().unwrap();
+                runtime.new_session(&json!({})).unwrap();
                 assert!(
                     runtime.agent.workspace().additional_roots().is_empty(),
                     "acp={acp}"
@@ -1057,7 +1074,7 @@ fn returning_to_parked_session_does_not_restore_sensitive_grants() {
                     .resolve(file.to_str().unwrap())
                     .is_ok()
             );
-            runtime.new_session().unwrap();
+            runtime.new_session(&json!({})).unwrap();
             runtime.activate_parked(&a_id).unwrap();
             assert_eq!(runtime.agent.workspace().additional_roots(), [sensitive]);
             assert!(
@@ -1400,6 +1417,9 @@ fn add_and_remove_dir_use_the_workspace_owner() {
                 .unwrap();
             assert_eq!(added["changed"], true);
             assert_eq!(added["dirs"], json!([path]));
+            let workspace = crate::rpc::state_projection(&runtime.agent)["workspace"].clone();
+            assert_eq!(workspace["dirs"], json!([path]));
+            assert_eq!(workspace["read_only_dirs"], json!([]));
             assert_eq!(
                 runtime.agent.workspace().additional_roots(),
                 std::slice::from_ref(&path)
@@ -1993,7 +2013,7 @@ fn diagnostics_answer_reads_for_a_session_without_recorded_checks() {
                 .unwrap();
             assert_eq!(
                 checks,
-                json!({"session_id": runtime.agent.session().id(), "run_id": null, "checks_current": false, "recorded_checks": []})
+                json!({"session_id": runtime.agent.session().id(), "run_id": null, "checks_current": null, "recorded_checks": []})
             );
             let policy = runtime
                 .handle_request(&json!({"method":"policy","params":{}}))
@@ -2083,6 +2103,85 @@ fn actor_settlement_rebinds_side_threads_after_session_switch() {
                 runtime.sides.handle(&json!({"action":"list"})).unwrap()["threads"],
                 json!([])
             );
+        },
+    );
+}
+
+#[test]
+fn a_new_session_keeps_only_the_requested_setup() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let model = crate::llm::model_config::ModelSelection {
+                provider: "kept".into(),
+                model: "kept-model".into(),
+                base_url: Some("http://127.0.0.1:9/v1".into()),
+                protocol: Some(crate::llm::model_config::ApiProtocol::ChatCompletions),
+                ..Default::default()
+            };
+            runtime.agent.switch_model(&model, None).unwrap();
+            let folder = tempfile::tempdir().unwrap();
+            let folder = folder.path().canonicalize().unwrap();
+            runtime
+                .agent
+                .session_mut()
+                .set_additional_dirs(std::slice::from_ref(&folder))
+                .unwrap();
+            runtime
+                .agent
+                .session_mut()
+                .append(json!({"role":"user","content":"earlier work"}))
+                .unwrap();
+            let source = runtime.agent.session().id().to_owned();
+            let configured = runtime.config.selection().model;
+
+            // Omitted params keep the old meaning, and an open source and a parked one read alike.
+            for (params, expected_model, folders, plan) in [
+                (json!({"keep_from":source}), "kept-model", false, false),
+                (json!({}), configured.as_str(), false, false),
+                (
+                    json!({"keep_from":source,"keep_folders":true,"plan_mode":true,"approval":"readonly"}),
+                    "kept-model",
+                    true,
+                    true,
+                ),
+            ] {
+                let created = runtime.new_session(&params).unwrap();
+                assert_eq!(created["plan_mode"], plan, "{params}");
+                let agent = &runtime.agent;
+                assert_ne!(agent.session().id(), source);
+                assert!(agent.session().messages().is_empty(), "{params}");
+                assert_eq!(
+                    agent.effective_config().selection().model,
+                    expected_model,
+                    "{params}"
+                );
+                assert_eq!(
+                    agent.session().additional_dirs() == [folder.clone()],
+                    folders,
+                    "{params}"
+                );
+            }
+            assert_eq!(
+                runtime.agent.approval(),
+                crate::config::types::Approval::Readonly
+            );
+
+            let current = runtime.agent.session().id().to_owned();
+            for (params, code) in [
+                (json!({"keep_from":"missing"}), ErrorCode::NotFound),
+                (json!({"keep_folders":true}), ErrorCode::InvalidParams),
+                (json!({"approval":"anything"}), ErrorCode::InvalidParams),
+            ] {
+                let error = runtime.new_session(&params).unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<RequestError>().unwrap().code,
+                    code,
+                    "{params}"
+                );
+                assert_eq!(runtime.agent.session().id(), current, "{params}");
+            }
         },
     );
 }
@@ -2517,7 +2616,7 @@ fn model_edits_cannot_follow_a_native_session_switch() {
         |runtime| {
             runtime.acp = false;
             let old = runtime.agent.session().id().to_owned();
-            runtime.new_session().unwrap();
+            runtime.new_session(&json!({})).unwrap();
             for (method, params) in [
                 (
                     "set_model",
@@ -2831,4 +2930,165 @@ fn query_snapshot_matches_actor_modes_goal_and_evidence_queries() {
             }
         },
     );
+}
+
+#[test]
+fn a_goal_set_by_the_running_request_can_be_paused_from_its_snapshot() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            // Cancellation keeps the real turn off the fixture's unreachable backend.
+            runtime.flag.store(true, Ordering::SeqCst);
+            runtime
+                .agent
+                .goal_mutate(|state| state.start("ship it", None))
+                .unwrap();
+            runtime
+                .handle_request(
+                    &json!({"method":"goal","params":{"action":"budget","token_budget":500}}),
+                )
+                .unwrap();
+            runtime
+                .handle_request(&json!({"method":"send","params":{"text":"go"}}))
+                .unwrap();
+            // The request has not settled, so clients still see its turn running.
+            let edit = {
+                let projection = runtime.worker_query_cache.lock().unwrap();
+                assert!(projection.turn_running);
+                super::super::goal_edit_during_turn(&projection, &json!({"action": "pause"}))
+            };
+            assert_eq!(edit.unwrap().unwrap()["goal"]["goal"]["status"], "paused");
+            runtime.agent.apply_queued_goal_edits().unwrap();
+            let goal = json!(runtime.agent.modes().goal);
+            assert_eq!(goal["goal"]["status"], "paused");
+            assert_eq!(goal["goal"]["token_budget"], 500);
+            assert_eq!(
+                runtime.agent.session().control_state()["modes"]["goal"],
+                goal
+            );
+        },
+    );
+}
+
+#[test]
+fn run_shell_refuses_timeouts_outside_the_user_shell_limits() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let max = crate::app::USER_SHELL_MAX_TIMEOUT_SECS;
+            for (timeout, named) in [
+                (json!(0), "timeout_secs"),
+                (json!(max + 1), "timeout_secs"),
+                (json!(-1), "timeout_secs"),
+                (json!("30"), "timeout_secs"),
+                // Accepted limits get as far as the missing command.
+                (json!(1), "command"),
+                (json!(max), "command"),
+                (Value::Null, "command"),
+            ] {
+                let error = runtime
+                    .run_shell(&json!({"command": " ", "timeout_secs": timeout}), false)
+                    .unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<RequestError>().unwrap().code,
+                    ErrorCode::InvalidParams
+                );
+                assert!(error.to_string().contains(named), "{timeout}: {error}");
+            }
+        },
+    );
+}
+
+/// Serve one OpenAI-style image reply on loopback.
+fn image_server() -> (String, std::thread::JoinHandle<String>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let served = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+            if line.trim().is_empty() {
+                break;
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let reply = json!({"data":[{"b64_json":PNG}]}).to_string();
+        write!(
+            reader.into_inner(),
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        )
+        .unwrap();
+        String::from_utf8(body).unwrap()
+    });
+    (base, served)
+}
+
+#[test]
+fn generate_image_runs_the_shared_owner_under_session_policy() {
+    let (base, served) = image_server();
+    with_runtime(
+        |config| {
+            config.user_dir = config.state_dir.join("image-user");
+            config.image.base_url = base;
+            config.image.model = "fixture-image".into();
+            // An explicit API needs no key on loopback.
+            config.image.api = Some(crate::llm::profiles::ImageGenerationApi::Images);
+        },
+        |runtime| {
+            runtime.acp = false;
+            let (writer, events) = crate::output::StdoutWriter::memory_only(64 * 1024);
+            runtime.ui.out.writer = writer;
+            let request = |params: Value| json!({"method":"generate_image","params":params});
+            let code = |result: Result<Value>| {
+                let error = result.unwrap_err();
+                error
+                    .downcast_ref::<RequestError>()
+                    .unwrap_or_else(|| panic!("uncoded: {error:#}"))
+                    .code
+            };
+            let kite = request(json!({"action":"generate","prompt":"a red kite"}));
+            assert_eq!(code(runtime.handle_request(&kite)), ErrorCode::Refused);
+            runtime.ui.out.output.lock().unwrap().interactive = true;
+            for params in [
+                json!({"action":"generate","prompt":" "}),
+                json!({"action":"edit","prompt":"brighter"}),
+                json!({"action":"gif","prompt":"spin","source":"a.png"}),
+                json!({"action":"settings","prompt":"x"}),
+                json!({"action":"generate","prompt":"x","output":"chosen.png"}),
+            ] {
+                let result = runtime.handle_request(&request(params.clone()));
+                assert_eq!(code(result), ErrorCode::InvalidParams, "{params}");
+            }
+            runtime.agent.set_plan_mode(true);
+            assert_eq!(code(runtime.handle_request(&kite)), ErrorCode::Refused);
+            runtime.agent.set_plan_mode(false);
+
+            let reply = runtime.handle_request(&kite).unwrap();
+            assert_eq!(reply["is_error"], false, "{reply}");
+            let output = reply["output"].as_str().unwrap();
+            assert!(output.starts_with("image-a-red-kite."), "{reply}");
+            assert!(runtime.agent.workspace().root().join(output).is_file());
+            let mut names = Vec::new();
+            while let Ok(frame) = events.recv_timeout(std::time::Duration::ZERO) {
+                let event: Value = serde_json::from_slice(&frame).unwrap();
+                names.extend(event["event"].as_str().map(str::to_owned));
+            }
+            for expected in ["tool_call", "tool_result", "generated_image"] {
+                assert!(names.iter().any(|name| name == expected), "{names:?}");
+            }
+        },
+    );
+    assert!(served.join().unwrap().contains("a red kite"));
 }

@@ -190,6 +190,7 @@ impl std::error::Error for PrintExit {}
 
 pub struct PrintUi {
     format: OutputFormat,
+    approval: Option<String>,
     terminal: TerminalUi,
     allowed: Vec<String>,
     denied: bool,
@@ -228,6 +229,7 @@ impl PrintUi {
     pub fn new(format: OutputFormat, allowed: Vec<String>) -> Self {
         Self {
             format,
+            approval: None,
             terminal: TerminalUi::new(),
             allowed,
             denied: false,
@@ -357,8 +359,19 @@ impl PrintUi {
             event
         });
     }
-    pub fn system(&mut self, session: &str, model: &str, cwd: &std::path::Path, tools: &[String]) {
-        self.event(|| serde_json::json!({"type":"system", "session_id":session, "model":model, "cwd":cwd, "tools":tools}));
+    pub fn system(
+        &mut self,
+        session: &str,
+        model: &str,
+        approval: &str,
+        cwd: &std::path::Path,
+        tools: &[String],
+    ) {
+        self.approval = (!approval.is_empty()).then(|| approval.to_owned());
+        if self.format == OutputFormat::Text && !approval.is_empty() {
+            eprintln!("Approval: {approval}");
+        }
+        self.event(|| serde_json::json!({"type":"system", "session_id":session, "model":model, "approval":approval, "cwd":cwd, "tools":tools}));
     }
 
     pub fn finish(
@@ -410,6 +423,9 @@ impl PrintUi {
                 "efficiency":self.efficiency,
                 "duration_ms":duration.as_millis(), "tool_calls":self.calls, "session_id":session,
             });
+            if let Some(approval) = &self.approval {
+                result["approval"] = approval.as_str().into();
+            }
             if let Some(error) = error.or(self.schema_error.as_deref()) {
                 result["error"] = error.into();
                 // A report and an error together mean the turn finished but delivery to -o failed.

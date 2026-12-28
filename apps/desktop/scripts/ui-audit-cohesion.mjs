@@ -23,15 +23,11 @@ const tokens = prefix => [...css.matchAll(new RegExp(`--${prefix}-[a-z]+:\\s*([\
 const DE_FACTO = {
   fontSize: new Map([
     [15, 'reading size: answers, user messages, palette field, sheet title'],
-    [12, 'secondary descriptions and rail headings (s-desc, rail-head, notes)'],
-    [10.5, 'key caps and tags (kbd, s-tag, changed marker)'],
-    [11.5, 'monospace inside chips, which reads larger than the UI face at the same size'],
     [32, 'display headings (welcome)'],
     [28, 'empty chat heading'],
   ]),
   radius: new Map([
     [11, 'settings cards and rows (s-row, s-tiles, s-empty)'],
-    [5, 'small rows and key caps (kbd, file rows, terminal tabs)'],
     [13, 'user message bubble'],
   ]),
 };
@@ -48,7 +44,7 @@ const SKIP = '.markdown, .md, pre, code, .code, svg, img, video, canvas, iframe,
 const ACCEPTED = new Map([
   ['font-size|components/identities/SidebarIdentities.vue|span.glyph', 'identity emoji glyph, sized as an icon'],
   ['radius|components/timeline/AssistantRow.vue|span', 'answer mark: a 9px square rotated into a diamond'],
-  ['radius|components/Inspector.vue|input', '15px custom checkbox; 4px keeps its corner in proportion'],
+  ['radius|components/InspectorChanges.vue|input', '15px custom checkbox; 4px keeps its corner in proportion'],
 ]);
 function collect([scale, skip]) {
   const ownerOf = el => {

@@ -8,6 +8,7 @@ mod tests;
 
 pub const USAGE: &str = "\
 Usage: dial-desktop [OPTIONS] [WORKSPACE] [-- RPC_ARGS...]
+       dial-desktop dial://LINK
 
 Opens the Dial desktop app on WORKSPACE. Without one it uses the current directory when started
 from a project in a terminal, else the most recently opened folder, else it asks for a folder.
@@ -45,13 +46,24 @@ pub struct Cli {
     pub dial: Option<OsString>,
     pub preview: Option<Preview>,
     pub rpc_args: Vec<OsString>,
+    /// The `dial://` link the system started Dial with (Windows and Linux).
+    pub link: Option<String>,
     pub help: bool,
 }
 
 /// Parse arguments (without the program name).
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
     let mut cli = Cli::default();
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().peekable();
+    // The system passes a link as the only argument. More would mean the link broke out of its
+    // quotes to add options such as `--dial`, so refuse them all.
+    if let Some(link) = args.next_if(|arg| crate::links::is_link(&arg.to_string_lossy())) {
+        if args.next().is_some() {
+            return Err("a dial:// link cannot be combined with other arguments".into());
+        }
+        cli.link = Some(link.to_string_lossy().into_owned());
+        return Ok(cli);
+    }
     while let Some(arg) = args.next() {
         let text = arg.to_string_lossy();
         match text.as_ref() {

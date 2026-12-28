@@ -12,6 +12,29 @@ fn strings(args: Vec<std::ffi::OsString>) -> Vec<String> {
 }
 
 #[test]
+fn embedded_server_fits_linux_argument_limit_and_preserves_flags() {
+    let mut args = embedded_server_args();
+    assert!(args.iter().all(|arg| arg.len() < 32 * 4096));
+    // Exercise the actual bootstrap without requiring MLX or loading a model.
+    args.truncate(2);
+    let output = Command::new("python3")
+        .args(args)
+        .args([
+            "value = 41",
+            "import dial_steering; value = dial_steering.value + 1",
+            "import dial_tool_grammar; print(dial_tool_grammar.value, sys.argv[1:])",
+            "--model=-example",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "42 ['--model=-example']"
+    );
+}
+
+#[test]
 fn gguf_launch_maps_runtime_settings_onto_llama_cpp_flags() {
     let root = tempfile::tempdir().unwrap();
     let model = root.path().join("m.gguf");
@@ -83,6 +106,22 @@ fn gguf_launch_maps_runtime_settings_onto_llama_cpp_flags() {
         || arg.starts_with("--cache-type")
         || arg == "--flash-attn"
         || arg == "--lora"));
+}
+
+#[test]
+fn horizon_kv_defaults_off_and_resolves_private_cache_dir() {
+    assert!(!horizon_kv_enabled(None));
+    assert!(horizon_kv_dir(None).is_none());
+
+    let mut config = crate::config::types::Config::default();
+    assert!(!horizon_kv_enabled(Some(&config)));
+
+    config.experimental.horizon_kv = true;
+    assert!(horizon_kv_enabled(Some(&config)));
+    assert_eq!(
+        horizon_kv_dir(Some(&config)),
+        Some(config.user_dir.join("cache").join("horizonkv"))
+    );
 }
 
 /// `llama-server --help` excerpts: a current build lists the shared-pool flags, an older one only

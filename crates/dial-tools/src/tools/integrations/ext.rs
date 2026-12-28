@@ -386,6 +386,10 @@ pub trait Tool: Send + Sync {
     fn job_pty_input(&self, _name: &str, _instance: &str, _bytes: &[u8]) -> Result<usize, String> {
         Err("this tool does not own interactive PTY jobs".into())
     }
+    /// Write to the open stdin pipe of exactly this [`JobEntry::instance`]; terminals are refused.
+    fn job_pipe_input(&self, _name: &str, _instance: u64, _bytes: &[u8]) -> Result<usize, String> {
+        Err("this tool does not own jobs with a stdin pipe".into())
+    }
     /// Job table and the rendered screen of `attached` (a PTY job), for the interactive jobs panel.
     /// Tools without background jobs return `None`.
     fn jobs_view(&self, _attached: Option<&str>) -> Option<JobsView> {
@@ -474,6 +478,8 @@ pub struct JobEntry {
     pub stop_requested: bool,
     /// Runs on a pseudo-terminal.
     pub terminal: bool,
+    /// Runs without a terminal and its stdin pipe is still open.
+    pub stdin: bool,
 }
 
 #[derive(Default, Clone)]

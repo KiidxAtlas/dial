@@ -639,6 +639,7 @@
 {"id":"claude-sonnet-4-5-20250929","c":1000000,"o":64000,"p":[3,15,0.3,3.75],"r":1,"v":1,"t":"budget","e":["minimal","low","medium","high","xhigh"],"f":["sampling"]},
 {"id":"claude-sonnet-4-6","c":1000000,"o":128000,"p":[3,15,0.3,3.75],"r":1,"v":1,"t":"anthropic-adaptive","e":["low","medium","high"],"f":["sampling","native-compaction"]},
 {"id":"claude-sonnet-5","c":1000000,"o":128000,"p":[2,10,0.2,2.5],"r":1,"v":1,"t":"anthropic-adaptive","e":["low","medium","high","xhigh","max"],"f":["no-sampling","summarized-thinking","native-compaction"]},
+{"id":"claude-sonnet-5-6","c":1000000,"o":128000,"p":[2,10,0.2,2.5],"r":1,"v":1,"t":"anthropic-adaptive","e":["low","medium","high","xhigh","max"],"f":["no-sampling","summarized-thinking","native-compaction"]},
 {"id":"claude-sonnet-5-5","c":1000000,"o":128000,"p":[2,10,0.2,2.5],"r":1,"v":1,"t":"anthropic-adaptive","e":["low","medium","high","xhigh","max"],"f":["no-sampling","thinking-off-between-tools","summarized-thinking","native-compaction","preserved-thinking"]}
 ],
 "azure": [

@@ -134,6 +134,15 @@ pub enum EventDetail {
     },
     /// An advisor review: its severity word and its note. Advice, never a verified finding.
     Review { severity: String, note: String },
+    /// A reply was stopped for repeating itself. `repeated` is a short redacted excerpt; `record`
+    /// is the private file holding the whole stop, when it was saved.
+    LoopStop {
+        kind: crate::llm::thinking_loop::LoopKind,
+        repeated: String,
+        stop: u32,
+        retrying: bool,
+        record: Option<String>,
+    },
 }
 
 /// One controller event.

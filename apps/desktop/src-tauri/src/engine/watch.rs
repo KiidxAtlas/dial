@@ -85,6 +85,29 @@ fn row(id: &str, data: &Value, epoch: u64, node: Option<&str>) -> Value {
             row[key] = n.into();
         }
     }
+    // A request for isolation is not evidence the patch was integrated. Keep assignment
+    // context, changed paths and recovery locations out of the roster.
+    if let Some(isolated) = data["assignment"]["isolated"].as_bool() {
+        row["isolated"] = isolated.into();
+    }
+    if let Some(mutates) = data["assignment"]["role_mutates"].as_bool() {
+        row["role_mutates"] = mutates.into();
+    }
+    // Call IDs are exact references, not labels: never truncate or reuse on settled rows.
+    if row["status"] == "running"
+        && let Some(call) = data["pending_approval_call"].as_str()
+        && !call.trim().is_empty()
+        && call.len() <= 256
+    {
+        row["pending_approval_call"] = call.into();
+    }
+    if let Some(integrated) = data["isolation"]["integrated"].as_bool() {
+        row["integrated"] = integrated.into();
+    }
+    // Archived reports can include cost but not pricing coverage. Zero is ambiguous.
+    if let Some(cost) = data["cost_usd"].as_f64().filter(|n| *n > 0.0) {
+        row["cost_usd"] = cost.into();
+    }
     let collaboration = &data["collaboration"];
     if collaboration.is_object() || data["waiting_for_outputs"] == true {
         let mut summary = json!({"queued": collaboration["queued"] == true || data["waiting_for_outputs"] == true});

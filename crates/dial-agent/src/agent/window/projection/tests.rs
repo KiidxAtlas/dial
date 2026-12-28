@@ -900,6 +900,26 @@ fn local_route_preserves_prefix_before_pressure_and_strips_prior_turn_reasoning(
 }
 
 #[test]
+fn a_template_that_keeps_thinking_gets_the_history_unstripped() {
+    with_agent("provider='local'\nmodel='local-test'", |agent| {
+        for keeps in [false, true] {
+            agent.local_session.facts.preserves_thinking = keeps;
+            let mut messages = vec![
+                json!({"role":"user","content":"First turn"}),
+                json!({"role":"assistant","content":"Done","reasoning_content":"Prior thought"}),
+                json!({"role":"user","content":"Second turn"}),
+            ];
+            project(agent, &mut messages);
+            assert_eq!(
+                messages[1].get("reasoning_content").is_some(),
+                keeps,
+                "keeps={keeps}"
+            );
+        }
+    });
+}
+
+#[test]
 fn cached_cloud_route_preserves_prefix_before_pressure_unless_cache_disabled() {
     with_agent(
         "provider='anthropic'\nmodel='claude-opus-5'\n[compaction]\npreserve_prefix=false\nsupersede_reads=true\n[efficiency]\nenabled=false\n",

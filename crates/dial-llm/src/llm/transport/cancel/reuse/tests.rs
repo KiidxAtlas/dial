@@ -124,6 +124,29 @@ fn requests_from_separate_agents_share_one_finished_connection() {
 }
 
 #[test]
+fn prewarming_skips_an_origin_only_while_its_pooled_connection_is_fresh() {
+    share_loopback();
+    let server = keep_alive_server(vec![]);
+    assert!(!has_fresh_connection(&server.url), "nothing pooled yet");
+    let agent = agent(config(), Arc::new(AtomicBool::new(false)));
+    assert_eq!(get(&agent, &server.url), "ok");
+    drop(agent);
+    assert!(has_fresh_connection(&server.url));
+    assert!(!should_prewarm(&server.url));
+
+    let aged = Instant::now().checked_sub(MAX_IDLE / 2).unwrap();
+    for idle in POOL.lock().get_mut(&server.url).unwrap().iter_mut() {
+        idle.since = aged;
+    }
+    assert!(!has_fresh_connection(&server.url));
+    assert!(
+        should_prewarm(&server.url),
+        "an ageing connection is replaced"
+    );
+    assert!(!should_prewarm(&server.url), "attempts are spaced out");
+}
+
+#[test]
 fn a_stream_read_to_its_final_event_returns_its_connection() {
     share_loopback();
     let server = keep_alive_server(vec![Answer::Sse]);

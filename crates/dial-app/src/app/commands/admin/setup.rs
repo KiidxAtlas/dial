@@ -1,4 +1,5 @@
-//! `/setup` and `/doctor`: list optional capabilities, preview one set-up, and run it.
+//! `/setup`: list optional capabilities, preview one set-up, and run it. `/doctor`: check that the
+//! selected model works.
 //!
 //! `/setup <id>` shows the exact commands, the install destination and any prerequisites.
 //! The interactive picker reviews the same plan and asks for explicit confirmation. Direct
@@ -25,7 +26,7 @@ mod presets;
 
 const TITLE: &str = "Setup";
 
-const USAGE: &str = "/setup                 guided setup: search, review, then confirm\n/setup presets [local-only|local-assisted|hosted] [project|global]   review and save a model-routing setup\n/setup list            list capabilities and their status as text\n/setup updates         check installed external runtimes/tools for updates (no installs)\n/setup update <id>     review update commands and destination\n/setup update <id> yes explicitly approve and run that update\n/setup <id>            preview what would run and where it installs\n/setup <id> yes        set it up (prerequisites first), then save its settings\n/setup providers       connect a model provider\n/setup memory          choose a memory backend: what each needs and whether it is ready\n/setup memory <backend>   switch memory to off, provenance, local, hindsight, sharpshooter or semantic (all projects)\n/setup embeddings      list local embedding models (Ollama)\n/setup embeddings:<model> [yes]   preview, then pull the model and assign it to the embedding role (used by the semantic memory backend)\n/setup grounding [yes] list, or set up the default UI grounding model (computer/browser locate)\n/setup grounding:<repo> [yes]   preview, then download an MLX grounding model and set vision.grounding\n/setup image-embeddings [yes]   list, or set up the default image embedding model (image_search)\n/setup image-embeddings:<repo> [yes]   preview, then download an MLX image embedding model and set vision.image_embedding";
+const USAGE: &str = "/setup                 guided setup: search, review, then confirm\n/setup presets [local-only|local-assisted|hosted] [project|global]   review and save a model-routing setup\n/setup list            list capabilities and their status as text\n/setup updates         check installed external runtimes/tools for updates (no installs)\n/setup update <id>     review update commands and destination\n/setup update <id> yes explicitly approve and run that update\n/setup <id>            preview what would run and where it installs\n/setup <id> yes        set it up (prerequisites first), then save its settings\n/setup <id> use <path> use a local model server you already have, in every project\n/setup <id> use default   stop using that executable\n/setup providers       connect a model provider\n/setup memory          choose a memory backend: what each needs and whether it is ready\n/setup memory <backend>   switch memory to off, provenance, local, hindsight, sharpshooter or semantic (all projects)\n/setup embeddings      list local embedding models (Ollama)\n/setup embeddings:<model> [yes]   preview, then pull the model and assign it to the embedding role (used by the semantic memory backend)\n/setup grounding [yes] list, or set up the default UI grounding model (computer/browser locate)\n/setup grounding:<repo> [yes]   preview, then download an MLX grounding model and set vision.grounding\n/setup image-embeddings [yes]   list, or set up the default image embedding model (image_search)\n/setup image-embeddings:<repo> [yes]   preview, then download an MLX image embedding model and set vision.image_embedding";
 
 pub(in crate::app::commands) fn run_command(
     shell: &mut Shell,
@@ -55,36 +56,13 @@ pub(in crate::app::commands) fn run_command(
     }
     match parts.as_slice() {
         [] => {
-            let env = Env::for_layout(&app.layout);
             let choices = if name == "doctor" {
-                let config = match app.reload() {
-                    Ok(config) => config,
+                match readiness(shell, app) {
+                    Ok(choices) => choices,
                     Err(error) => return Some(Err(error)),
-                };
-                let mut choices = doctor_choices(&env, &config);
-                choices.items[2].detail = shell.model_response_status(&config).into();
-                choices.items[3].detail = shell.model_coding_status(&config).into();
-                let selection = config.selection();
-                if let Some(provider) = shell.catalog.get().and_then(|found| {
-                    found.providers.into_iter().find(|provider| {
-                        provider.id == selection.provider && provider.base_url == selection.base_url
-                    })
-                }) {
-                    choices.items[1].detail = format!(
-                        "Cached metadata check: {} · not an inference test. Open Providers to refresh.",
-                        crate::ui::text::one_line(&provider.state)
-                    );
                 }
-                if let Some(url) = selection.base_url.as_ref() {
-                    let sources =
-                        crate::app::notices::credential_sources(&app.layout.user_dir, &config, &[]);
-                    if let Some(source) = sources.get(url) {
-                        choices.items[1].detail.push_str(&format!(" Authentication source: saved credential {} · environment credential {}. Configuration: active layered settings.", if source.saved { "present" } else { "absent" }, if source.env.as_ref().is_some_and(|env| env.set) { "present" } else { "absent/unknown" }));
-                    }
-                }
-                choices
             } else {
-                setup_choices(&env)
+                setup_choices(&Env::for_layout(&app.layout))
             };
             Some(shell.open(app, agent, Which::Choice(Box::new(choices))))
         }
@@ -124,6 +102,13 @@ pub(in crate::app::commands) fn run_live(
         return Some(Ok(Step::Done));
     }
     let env = Env::for_layout(&app.layout);
+    if let Some((id, program)) = executable_choice(args) {
+        let id = id.to_owned();
+        spawn_job_streaming(shell, "Setup", move |_: Arc<AtomicBool>, _| {
+            run::choose_executable(&env, &id, program.as_deref())
+        });
+        return Some(Ok(Step::Done));
+    }
     match parts.as_slice() {
         ["choose", "verify-model"] if shell.status.busy() => {
             return Some(shell.verify_selected_model(app, None).map(|()| Step::Done));
@@ -149,6 +134,22 @@ pub(in crate::app::commands) fn run_live(
         _ => shell.note(TITLE, USAGE),
     }
     Some(Ok(Step::Done))
+}
+
+/// `<id> use <path>` or `<id> use default` (`None`). The path is the rest of the line, so it may
+/// contain spaces; quotes around it are optional.
+fn executable_choice(args: &str) -> Option<(&str, Option<std::path::PathBuf>)> {
+    let (id, rest) = args.trim().split_once(char::is_whitespace)?;
+    let path = rest.trim_start().strip_prefix("use")?;
+    if !path.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let path = path.trim();
+    let path = ['"', '\'']
+        .into_iter()
+        .find_map(|quote| path.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(path);
+    Some((id, (path != "default").then(|| path.into())))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -212,8 +213,21 @@ fn runtime_update_command(shell: &mut Shell, app: &App, action: UpdateAction<'_>
 }
 
 /// The picker emits only review/navigation commands, never the explicit `yes` form.
+/// Every capability, with those this computer cannot run last.
+fn capability_rows(env: &Env) -> Vec<deps::Row> {
+    let mut rows = deps::report(env);
+    rows.sort_by_key(|row| row.status == deps::Status::Unavailable);
+    rows
+}
+
 fn setup_choices(env: &Env) -> ChoiceSpec {
     let mut items = vec![
+        ChoiceItem {
+            value: "doctor".into(),
+            label: "Check that everything works".into(),
+            detail: "Test the selected model, sign-in and tool use; same as `/doctor`".into(),
+            current: false,
+        },
         ChoiceItem {
             value: "local-model".into(),
             label: "Use a local model · checklist".into(),
@@ -262,18 +276,13 @@ fn setup_choices(env: &Env) -> ChoiceSpec {
             current: false,
         },
     ];
-    items.extend(deps::report(env).into_iter().map(|row| ChoiceItem {
+    items.extend(capability_rows(env).into_iter().map(|row| ChoiceItem {
         value: row.id.to_owned(),
         label: format!("{} ({})", row.title, row.id),
-        detail: format!(
-            "{} · {} · Review setup plan",
-            if row.status == deps::Status::Ready {
-                "Installed"
-            } else {
-                "Not installed"
-            },
-            row.detail
-        ),
+        detail: match plan::status_label(&row, env) {
+            label @ "Not set up" => format!("{label} · {} · Review setup plan", row.detail),
+            label => format!("{label} · {}", row.detail),
+        },
         current: false,
     }));
     let mut spec = choice_spec("Setup · choose what you need", items);
@@ -281,53 +290,86 @@ fn setup_choices(env: &Env) -> ChoiceSpec {
     spec
 }
 
-/// The same local dependency and memory diagnostics used by `dial doctor`.
-fn doctor_choices(env: &Env, config: &Config) -> ChoiceSpec {
+/// `/doctor` with what this session already knows about the selected model and its provider.
+fn readiness(shell: &Shell, app: &App) -> Result<ChoiceSpec> {
+    let config = app.reload()?;
+    let mut choices = doctor_choices(&config);
+    choices.items[2].detail = shell.model_response_status(&config).into();
+    choices.items[3].detail = shell.model_coding_status(&config).into();
     let selection = config.selection();
-    let configured = !config.model.trim().is_empty();
-    let mut items = vec![
-        ChoiceItem {
-            value: "models".into(),
-            label: format!("1 · Configured · Model {}", if configured { "selected" } else { "missing" }),
-            detail: format!("{}/{} · configuration only; open Models to select", crate::ui::text::one_line(&selection.provider), crate::ui::text::one_line(&selection.model)),
-            current: false,
-        },
-        ChoiceItem {
-            value: "providers".into(),
-            label: "2 · Available · Authentication and endpoint".into(),
-            detail: "Unknown · metadata reachability is not inference readiness. Open Providers for credential source and an explicit metadata check.".into(),
-            current: false,
-        },
-        ChoiceItem {
-            value: "verify-model".into(),
-            label: "3 · Text tested · Verify selected model response".into(),
-            detail: "Unknown · opt-in tiny inference request; review network/cost disclosure first".into(),
-            current: false,
-        },
-        ChoiceItem {
-            value: "verify-coding".into(),
-            label: "4 · Tool-compatible · Check synthetic roundtrip".into(),
-            detail: "Unknown · separate opt-in synthetic tool roundtrip; review cost disclosure first".into(),
-            current: false,
-        },
-    ];
-    items.extend(deps::report(env).into_iter().map(|row| ChoiceItem {
-        value: row.id.to_owned(),
-        label: format!(
-            "{} · {}",
-            if row.status == deps::Status::Ready {
-                "Ready"
-            } else {
-                "Missing"
-            },
-            row.title
+    if let Some(provider) = shell.catalog.get().and_then(|found| {
+        found.providers.into_iter().find(|provider| {
+            provider.id == selection.provider && provider.base_url == selection.base_url
+        })
+    }) {
+        choices.items[1].detail = format!(
+            "Cached metadata check: {} · not an inference test. Open Providers to refresh.",
+            crate::ui::text::one_line(&provider.state)
+        );
+    }
+    if let Some(url) = selection.base_url.as_ref() {
+        let sources = crate::app::notices::credential_sources(&app.layout.user_dir, &config, &[]);
+        if let Some(source) = sources.get(url) {
+            choices.items[1].detail.push_str(&format!(
+                " Saved key: {} · key from the environment: {}.",
+                if source.saved { "yes" } else { "no" },
+                if source.env.as_ref().is_some_and(|env| env.set) {
+                    "yes"
+                } else {
+                    "no"
+                }
+            ));
+        }
+    }
+    Ok(choices)
+}
+
+/// Whether the selected model works, in the order to fix it. Adding capabilities is `/setup`'s
+/// job, so this page links there instead of listing them again.
+fn doctor_choices(config: &Config) -> ChoiceSpec {
+    let selection = config.selection();
+    let model = if config.model.trim().is_empty() {
+        "No model is selected · Enter chooses one".to_owned()
+    } else {
+        format!(
+            "{}/{} · Enter changes it",
+            crate::ui::text::one_line(&selection.provider),
+            crate::ui::text::one_line(&selection.model)
+        )
+    };
+    let items = [
+        ("models", "1 · Model", model.as_str()),
+        (
+            "providers",
+            "2 · Provider and sign-in",
+            "Unknown · Open Providers to check the sign-in and endpoint.",
         ),
-        detail: row.detail.to_owned(),
+        (
+            "verify-model",
+            "3 · Test a reply",
+            "Unknown · sends one small request; you review network use and cost first",
+        ),
+        (
+            "verify-coding",
+            "4 · Test tool use",
+            "Unknown · sends a small tool exchange; you review network use and cost first",
+        ),
+        (
+            "capabilities",
+            "Add an optional capability",
+            "Everything `/setup` lists: local models, memory, language servers and more",
+        ),
+    ]
+    .map(|(value, label, detail)| ChoiceItem {
+        value: value.into(),
+        label: label.into(),
+        detail: detail.into(),
         current: false,
-    }));
-    let mut spec = choice_spec("Doctor · core readiness, then optional capabilities", items);
+    })
+    .into();
+    let mut spec = choice_spec("Doctor · is the model ready?", items);
     spec.summary = format!(
-        "Configured ≠ available ≠ text tested ≠ tool-compatible. Metadata and installed weights are availability evidence only, not an inference test. Text and tool diagnostics are separate, session-only evidence for the exact tested configuration; unknown never means success. No inference or installation runs from this page.\n{}\nOptional capabilities need not all be installed. Enter reviews a fix; nothing is installed without confirmation.",
+        "Checks run from top to bottom. A listed or downloaded model is not proof that it works: only steps 3 and 4 test that, for this session and these settings. Opening this page sends and installs nothing.\n{}",
         crate::setup::memory::doctor_text(config)
     );
     spec
@@ -382,7 +424,7 @@ fn local_model_choices(
             detail: if deps::is_ready(runtime, env) {
                 "Ready · installed locally; running state unknown. Enter reviews existing installation.".into()
             } else {
-                "Needs setup · review this runtime's plan; install only after confirmation".into()
+                "Not set up · review this runtime's plan; install only after confirmation".into()
             },
             current: false,
         })
@@ -443,7 +485,7 @@ fn review_plan(id: &str, env: &Env) -> std::result::Result<String, String> {
     if id.starts_with("embeddings") {
         let model = embeddings::model_from_id(id)
             .ok_or_else(|| format!("Invalid embedding setup id `{id}`. Use /setup embeddings."))?;
-        let preview = embeddings::preview_text(model, &env.user_dir);
+        let preview = embeddings::preview_with(model, env);
         let ollama = recipe("ollama").ok_or_else(|| "Ollama setup is unavailable.".to_owned())?;
         if !deps::is_ready(ollama, env) && plan::plan(ollama, env).is_err() {
             return Err(preview);
@@ -471,6 +513,14 @@ fn guided_command(
         return Ok(Step::Done);
     };
     match *id {
+        "doctor" => {
+            let choices = readiness(shell, app)?;
+            return shell.open(app, agent, Which::Choice(Box::new(choices)));
+        }
+        "capabilities" => {
+            let choices = setup_choices(&Env::for_layout(&app.layout));
+            return shell.open(app, agent, Which::Choice(Box::new(choices)));
+        }
         "presets" => return presets::command(shell, app, agent, &[]),
         "local-model" => {
             let env = Env::for_layout(&app.layout);

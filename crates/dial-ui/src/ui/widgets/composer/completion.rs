@@ -174,6 +174,38 @@ impl Composer {
         self.word_notice.take()
     }
 
+    /// The next prompt to offer while the input is empty; `None` offers nothing. The app decides
+    /// it; the composer only shows it and fills the draft when it is accepted.
+    pub fn set_suggestion(&mut self, suggestion: Option<String>) {
+        self.suggestion = suggestion;
+    }
+
+    /// Whether the empty, busy input mentions the key that moves the running command to the
+    /// background.
+    pub fn set_background_hint(&mut self, show: bool) {
+        self.background_hint = show;
+    }
+
+    /// The suggestion, while the input is empty and idle and no other input state owns it.
+    pub(super) fn offered_suggestion(&self) -> Option<&str> {
+        self.suggestion.as_deref().filter(|_| {
+            !self.busy
+                && self.is_resting()
+                && self.editing_queue.is_none()
+                && self.history_index.is_none()
+                && self.queued.is_empty()
+                && self.recording.is_none()
+        })
+    }
+
+    pub(super) fn accept_suggestion(&mut self) -> bool {
+        let Some(text) = self.offered_suggestion().map(str::to_owned) else {
+            return false;
+        };
+        self.set_draft(&text);
+        true
+    }
+
     pub(super) fn accept_ghost(&mut self) -> bool {
         let Some(suffix) = self.ghost() else {
             return false;

@@ -2,7 +2,8 @@ use super::*;
 
 #[test]
 fn only_valid_positive_scores_can_complete() {
-    assert_eq!(classify(json!(0.5), false).unwrap(), Decision::Hold);
+    assert_eq!(classify(json!(0.5), false).unwrap(), Decision::Unsure);
+    assert_eq!(classify(json!(0.05), false).unwrap(), Decision::Hold);
     assert_eq!(classify(json!(0.5), true).unwrap(), Decision::Complete);
     assert_eq!(classify(json!(0.4), true).unwrap(), Decision::Hold);
     assert_eq!(classify(json!("noise"), false).unwrap(), Decision::Noise);
@@ -12,24 +13,52 @@ fn only_valid_positive_scores_can_complete() {
 }
 
 #[test]
-fn conversational_cues_only_veto_unfinished_endings() {
-    use Decision::{Complete, Hold, Noise};
-    for (text, expected) in [
-        ("Um…", Hold),
-        ("Open this AND.", Hold),
-        ("Not that file, I mean—", Hold),
-        ("I would like you to", Hold),
-        ("I would like you to open it.", Complete),
-        ("Um, open this and close that.", Complete),
-        ("Explain ‘because’.", Complete),
-        ("What do I mean?", Complete),
-        ("Wait, actually.", Complete),
-        ("Continue.", Complete),
+fn continuation_cues_mark_words_as_unfinished() {
+    for text in [
+        "Um…",
+        "Open this AND.",
+        "Not that file, I mean—",
+        "I would like you to",
+        "Can you check the...",
+        "I want to change the.",
+        "And then.",
+        "Because?",
+        "Open the file—",
     ] {
-        assert_eq!(conversational_veto(text, Complete), expected, "{text}");
-        for verdict in [Hold, Noise] {
-            assert_eq!(conversational_veto(text, verdict), verdict, "{text}");
-        }
+        assert!(unfinished(text), "{text}");
+        assert!(!finished_sentence(text), "{text}");
+    }
+    for text in [
+        "I would like you to open it.",
+        "Um, open this and close that.",
+        "Explain ‘because’.",
+        "What do I mean?",
+        "What is it made of?",
+        "I don't think so.",
+        "Wait, actually.",
+        "Do it!",
+    ] {
+        assert!(finished_sentence(text), "{text}");
+    }
+    assert!(!unfinished("Go ahead and do it"));
+}
+
+#[test]
+fn words_and_audio_decide_together() {
+    use Decision::{Complete, Hold, Noise, Unsure};
+    // No worker is installed: these verdicts must not need the text model.
+    let env = VoiceEnv::default();
+    let detector = Detector::new(&env);
+    let abort = AtomicBool::new(false);
+    for (text, acoustic, expected) in [
+        ("How's it going?", Unsure, Complete),
+        ("How's it going?", Hold, Hold),
+        ("How's it going?", Noise, Noise),
+        ("Can you check the...", Complete, Hold),
+        ("open the", Unsure, Hold),
+    ] {
+        let verdict = detector.confirm(text, acoustic, &abort).unwrap();
+        assert_eq!(verdict, expected, "{text} {acoustic:?}");
     }
 }
 
@@ -56,13 +85,19 @@ fn reuses_worker_and_discards_out_of_order_replies() {
     ));
     assert_eq!(
         detector.evaluate(&[vec![0.1]], &abort).unwrap(),
-        Decision::Hold
+        Decision::Unsure
     );
     assert_eq!(
-        detector.confirm("line\nbreak", &abort).unwrap(),
+        detector
+            .confirm("line\nbreak", Decision::Complete, &abort)
+            .unwrap(),
         Decision::Complete
     );
-    assert!(detector.confirm("another", &abort).is_err());
+    assert!(
+        detector
+            .confirm("another", Decision::Complete, &abort)
+            .is_err()
+    );
     assert!(detector.worker.lock().unwrap().is_none());
 }
 
@@ -79,7 +114,11 @@ fn cancellation_discards_a_stalled_worker() {
             std::thread::sleep(Duration::from_millis(100));
             abort.store(true, Ordering::Release);
         });
-        assert!(detector.confirm("cancel", &abort).is_err());
+        assert!(
+            detector
+                .confirm("cancel", Decision::Complete, &abort)
+                .is_err()
+        );
     });
     assert!(started.elapsed() < Duration::from_secs(3));
     assert!(detector.worker.lock().unwrap().is_none());

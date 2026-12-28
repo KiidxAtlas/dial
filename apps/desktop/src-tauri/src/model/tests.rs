@@ -983,10 +983,13 @@ fn deleting_the_open_session_moves_off_it_first() {
         model.delete_sessions(&ids(&["s1", "s2"])),
         Ok(vec![
             Command::DeleteSession("s2".into()),
-            Command::NewSession
+            Command::NewSession(crate::engine::NewSessionSetup {
+                keep_from: Some("s1".into()),
+                ..Default::default()
+            })
         ])
     );
-    let (id, _) = requested(&mut model, Command::NewSession, 2);
+    let (id, _) = requested(&mut model, Command::NewSession(Default::default()), 2);
     let follow = respond(&mut model, id, "new_session", json!({"session_id": "s3"}));
     assert_eq!(
         follow,
@@ -1553,7 +1556,7 @@ fn opened_and_forked_sessions_load_their_history() {
     );
 
     // A fresh session has no history to load.
-    let (id, _) = requested(&mut model, Command::NewSession, 2);
+    let (id, _) = requested(&mut model, Command::NewSession(Default::default()), 2);
     let follow = respond(&mut model, id, "new_session", json!({}));
     assert_eq!(follow, vec![Command::ListSessions, Command::State]);
 }
@@ -1679,6 +1682,7 @@ fn approval_scope_follows_the_pending_request_across_live_events_and_recovery() 
         model.approval_previews["a1"].unavailable_reason.as_deref(),
         Some("One-time only")
     );
+    assert_eq!(model.approval_previews["a1"].undo, None, "older engine");
     assert_eq!(
         model.approval_operations["a1"].state,
         dial_core::runtime::operation::OperationState::Waiting
@@ -1695,8 +1699,7 @@ fn approval_scope_follows_the_pending_request_across_live_events_and_recovery() 
 
     frame["approval_id"] = json!("a2");
     frame["summary"] = json!("cargo test");
-    frame["approval_preview"] =
-        json!({"session":"Session scope", "project":"Project scope", "unavailableReason":null});
+    frame["approval_preview"] = json!({"session":"Session scope", "project":"Project scope", "unavailableReason":null, "undo":"Checkpointed"});
     let (id, _) = requested(&mut model, Command::Recover, 7);
     respond(
         &mut model,
@@ -1710,6 +1713,10 @@ fn approval_scope_follows_the_pending_request_across_live_events_and_recovery() 
     assert_eq!(
         model.approval_previews["a2"].project.as_deref(),
         Some("Project scope")
+    );
+    assert_eq!(
+        model.approval_previews["a2"].undo.as_deref(),
+        Some("Checkpointed")
     );
     assert_eq!(
         model.approval_operations["a2"].available_actions,
@@ -1768,7 +1775,7 @@ fn refused_requests_become_toasts_not_rows() {
     assert!(model.conversation.entries().is_empty());
 
     model.apply(Update::RequestFailed {
-        command: Command::NewSession,
+        command: Command::NewSession(Default::default()),
         error: "queue full".into(),
     });
     assert_eq!(
@@ -1837,7 +1844,23 @@ fn question_answers_use_the_current_question_and_preserve_input() {
     else {
         panic!("a cancel");
     };
-    assert_eq!((kind.as_str(), results.len()), ("cancel", 0));
+    assert_eq!(
+        (kind.as_str(), results.len()),
+        ("cancel", 0),
+        "an engine without skip"
+    );
+    model.question_skip_supported = true;
+    let Command::AnswerQuestion { kind, results, .. } =
+        model.answer_question("q1", Reply::Cancel, &[]).unwrap()
+    else {
+        panic!("a skip");
+    };
+    assert_eq!((kind.as_str(), results.len()), ("skip", 0));
+    let mut current = ready("s1");
+    current.raw["question_input"] = json!({"skip": true});
+    let mut connected = Model::starting();
+    connected.apply(Update::Connected(Box::new(current)));
+    assert!(connected.question_skip_supported);
 
     model.apply(event(
         json!({"event": "question_closed", "seq": 3, "question_id": "q1", "outcome": "answered"}),
@@ -2094,7 +2117,10 @@ fn model_switch_only_requests_preparation_when_the_engine_offers_it() {
         model.apply(Update::Connected(Box::new(frame)));
         for (provider, should_prepare) in [("mlx", supported), ("openai", false)] {
             let (_, _, params) =
-                choice(provider).negotiated_request(model.prepare_local_model_supported);
+                choice(provider).negotiated_request(crate::engine::OptionalFields {
+                    prepare_local_model: model.prepare_local_model_supported,
+                    ..Default::default()
+                });
             assert_eq!(
                 params.get("prepare_local_model"),
                 should_prepare.then_some(&Value::Bool(true))

@@ -71,16 +71,15 @@ function onKey(event: KeyboardEvent) {
   padding: 3px;
   overflow-x: auto;
   border-radius: var(--radius-md);
-  background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--border);
+  background: var(--active);
 }
 /* Drawn once the tabs are measured; the labels sit above it. */
 .thumb {
   position: absolute;
   inset-block: 3px;
   border-radius: var(--radius-sm);
-  background: var(--surface);
-  box-shadow: 0 0 0 1px var(--border-strong), inset 0 -2px 0 var(--accent);
+  background: var(--raised);
+  box-shadow: var(--shadow-lift);
   transition: left var(--dur-slow) var(--ease), width var(--dur-slow) var(--ease);
 }
 .tabs button {

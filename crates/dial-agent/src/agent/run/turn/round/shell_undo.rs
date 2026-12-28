@@ -35,26 +35,49 @@ impl Agent<'_> {
         }
     }
 
-    /// Right before one call runs: note the project's state when it is a shell command that may
-    /// change files, so its result can name the files it changed. Returns whether
-    /// [`Self::finish_shell_changes`] must follow the call.
+    /// Right before one call runs: note the project's state when the call may change files that
+    /// no checkpoint observes, so those changes are credited to this session and what others did
+    /// meanwhile is not. Returns whether [`Self::finish_shell_changes`] must follow the call.
     pub(super) fn begin_shell_changes(&mut self, call: &ToolCall, ui: &mut dyn Ui) -> bool {
-        let opaque = call.name == "bash"
-            && call.arguments["command"]
+        let unobserved = if call.name == "bash" {
+            call.arguments["command"]
                 .as_str()
-                .is_some_and(crate::agent::safety::approval::opaque_shell_effect);
-        if !opaque {
+                .is_some_and(crate::agent::safety::approval::opaque_shell_effect)
+        } else {
+            // `verify` needs no approval, but the checks it runs may write files.
+            !crate::tools::surface::families::is_file_edit(&call.name)
+                && (call.name == "verify"
+                    || crate::agent::safety::approval::needs_approval(&self.ext, call))
+        };
+        if !unobserved {
             return false;
         }
-        let Some(checkpoints) = self.shell_undo() else {
-            return false;
+        self.step_checks.effects.unobserved_work = true;
+        let background_work = self.background_work_since_last_look();
+        let compared = match self.shell_undo() {
+            Some(checkpoints) => checkpoints.begin_shell_command(background_work),
+            None => Ok(false),
         };
-        if let Err(error) = checkpoints.begin_shell_command() {
+        let compared = compared.unwrap_or_else(|error| {
             ui.diagnostic(&format!(
                 "Shell changes: this command's files cannot be listed: {error:#}"
             ));
-        }
-        true
+            false
+        });
+        self.step_checks.effects.uncompared_work |= !compared;
+        compared
+    }
+
+    /// Whether this session's jobs or workers ran at any time since the previous call, as far as
+    /// looking before and after every call can tell. Their writes happen between calls.
+    pub(in crate::agent) fn background_work_since_last_look(&mut self) -> bool {
+        let running = self.live_tasks.control().any_running()
+            || self
+                .ext
+                .owner("bg")
+                .and_then(|bg| bg.jobs_view(None))
+                .is_some_and(|view| view.jobs.iter().any(|job| job.running));
+        std::mem::replace(&mut self.background.work_seen, running) || running
     }
 
     /// After a shell command: record its changes for `/undo` and return the files that changed
@@ -63,6 +86,8 @@ impl Agent<'_> {
         let Some(checkpoints) = self.shell_undo() else {
             return Vec::new();
         };
+        // A job this call started is noticed even if it ends before the next look.
+        self.background_work_since_last_look();
         let root = self.workspace.root();
         match checkpoints.finish_shell_command() {
             Ok(paths) => paths.iter().map(|rel| root.join(rel)).collect(),
@@ -73,9 +98,13 @@ impl Agent<'_> {
         }
     }
 
-    /// When the turn ends: files background shell work changed since the last command join the
-    /// turn's checkpoint. A failure leaves them outside `/undo` and says so.
+    /// When the turn ends: files background work changed since the last command join the turn's
+    /// checkpoint. A failure leaves them outside `/undo` and says so.
     pub(in crate::agent) fn record_shell_changes(&mut self, ui: &mut dyn Ui) {
+        if !self.background_work_since_last_look() {
+            return;
+        }
+        self.step_checks.effects.unobserved_work = true;
         if let Some(checkpoints) = self.shell_undo()
             && let Err(error) = checkpoints.record_shell_changes()
         {

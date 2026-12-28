@@ -44,7 +44,7 @@ function apply(choice?: string) {
 </script>
 
 <template>
-  <SRow v-if="models.length || repair || prompt?.problem || error" :label="prompt?.problem || 'Piper voice'"
+  <SRow v-if="models.length || repair || prompt?.problem || prompt?.setupBlocker || error" :label="prompt?.problem || 'Piper voice'"
     :status="current ? { text: `Selected: ${current.label}`, kind: 'ok' } : null"
     :description="current ? 'Runs offline on this device.' : 'Choose a voice for offline speech.'">
     <div v-if="models.length || repair" class="piper-controls">

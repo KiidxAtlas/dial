@@ -1,5 +1,8 @@
 //! `dial weights`: weight inspection and evaluation-gated weight edits of the local MLX model.
-use crate::args::{Cli, WeightsCommand};
+use crate::args::{
+    AttributeArgs, Cli, DiagnoseLoopArgs, DirectionArgs, EditArgs, GenerateArgs, InvestigateArgs,
+    TryArgs, WeightsCommand,
+};
 use crate::overlay::overlay;
 use anyhow::{Context, Result};
 use dial::config::settings_store::{self, Scope};
@@ -109,12 +112,12 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &WeightsCommand) -> Result
                 *json,
             )
         }
-        WeightsCommand::Investigate {
+        WeightsCommand::Investigate(InvestigateArgs {
             cases,
             layers,
             budget,
             json,
-        } => {
+        }) => {
             let mut input = json!({"budget": budget});
             if let Some(path) = cases {
                 input["cases"] = read(path)?;
@@ -123,6 +126,43 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &WeightsCommand) -> Result
                 input["layers"] = json!(layers);
             }
             (Operation::Investigate, input, None, *json)
+        }
+        WeightsCommand::DiagnoseLoop(DiagnoseLoopArgs {
+            loop_file,
+            window,
+            top,
+            compare_kv_bits,
+            neutral,
+            no_attribute,
+            json,
+        }) => {
+            let captured = read(loop_file)?;
+            let mut input = json!({"window": window, "top": top});
+            if captured.get("prompt_tokens").is_some() && captured.get("generated_tokens").is_some()
+            {
+                input["prompt_tokens"] = captured["prompt_tokens"].clone();
+                input["generated_tokens"] = captured["generated_tokens"].clone();
+            } else {
+                let messages = captured["request"]["messages"]
+                    .as_array()
+                    .or_else(|| captured["messages"].as_array())
+                    .context("loop file must contain prompt_tokens+generated_tokens or request.messages+reply")?;
+                input["messages"] = json!(messages);
+                input["reply"] = captured["reply"].clone();
+                if let Some(tools) = captured["request"].get("tools").filter(|v| !v.is_null()) {
+                    input["tools"] = tools.clone();
+                }
+            }
+            if let Some(bits) = compare_kv_bits {
+                input["compare_kv_bits"] = json!(bits);
+            }
+            if let Some(path) = neutral {
+                input["neutral"] = read(path)?;
+            }
+            if *no_attribute {
+                input["attribute"] = json!(false);
+            }
+            (Operation::DiagnoseLoop, input, None, *json)
         }
         WeightsCommand::Improve { .. } => {
             anyhow::bail!("`weights improve` starts a session and is handled before this point")
@@ -156,20 +196,20 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &WeightsCommand) -> Result
             }
             (Operation::Trace, input, adapter.as_deref(), *json)
         }
-        WeightsCommand::Generate {
+        WeightsCommand::Generate(GenerateArgs {
             experiment,
             cases,
             max_tokens,
             tail,
             adapter,
             json,
-        } => (
+        }) => (
             Operation::Generate,
             json!({"experiment": experiment, "cases": read(cases)?, "max_tokens": max_tokens, "tail": tail}),
             adapter.as_deref(),
             *json,
         ),
-        WeightsCommand::Direction {
+        WeightsCommand::Direction(DirectionArgs {
             name,
             experiment,
             positive,
@@ -178,7 +218,7 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &WeightsCommand) -> Result
             span_last,
             span_before,
             json,
-        } => (
+        }) => (
             Operation::Direction,
             json!({"experiment": experiment, "name": name, "positive": read(positive)?,
                    "negative": negative.as_deref().map(read).transpose()?, "site": site,
@@ -186,7 +226,7 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &WeightsCommand) -> Result
             None,
             *json,
         ),
-        WeightsCommand::Attribute {
+        WeightsCommand::Attribute(AttributeArgs {
             experiment,
             cases,
             wanted,
@@ -194,7 +234,7 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &WeightsCommand) -> Result
             focus,
             top,
             json,
-        } => (
+        }) => (
             Operation::Attribute,
             json!({"experiment": experiment, "cases": read(cases)?,
                    "wanted": wanted.as_deref().map(read).transpose()?,
@@ -203,7 +243,7 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &WeightsCommand) -> Result
             None,
             *json,
         ),
-        WeightsCommand::Try {
+        WeightsCommand::Try(TryArgs {
             experiment,
             cases,
             neutral,
@@ -216,7 +256,7 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &WeightsCommand) -> Result
             alpha,
             allow_noisy,
             json,
-        } => {
+        }) => {
             let mut input = json!({"experiment": experiment, "cases": read(cases)?,
                 "neutral": neutral.as_deref().map(read).transpose()?,
                 "doses": (!doses.is_empty()).then_some(doses), "allow_noisy": allow_noisy});
@@ -235,7 +275,7 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &WeightsCommand) -> Result
             }
             (Operation::Try, input, None, *json)
         }
-        WeightsCommand::Edit {
+        WeightsCommand::Edit(EditArgs {
             name,
             experiment,
             method,
@@ -249,7 +289,7 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &WeightsCommand) -> Result
             alpha,
             allow_noisy,
             json,
-        } => {
+        }) => {
             let mut input = match (changes, bundle) {
                 (Some(changes), _) => json!({"experiment": experiment, "name": name,
                     "method": "scale", "changes": read(changes)?}),
@@ -274,7 +314,7 @@ pub(crate) fn run(cli: &Cli, layout: &Layout, action: &WeightsCommand) -> Result
 
 fn print(value: &Value, json: bool, render: fn(&Value) -> String) -> Result<()> {
     if json {
-        println!("{}", serde_json::to_string_pretty(value)?);
+        dial::cli::out::json(value)?;
     } else {
         println!("{}", render(value));
     }

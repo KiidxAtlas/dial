@@ -425,3 +425,148 @@ fn real_whisper_archives_match_their_pins_and_unpack() {
         }
     }
 }
+
+#[test]
+fn ollama_pins_only_archives_dial_can_unpack() {
+    for (platform, format) in [
+        ("darwin-arm64", Format::FlatTarGz),
+        ("darwin-x64", Format::FlatTarGz),
+        ("win32-arm64", Format::FlatZip),
+        ("win32-x64", Format::FlatZip),
+        ("linux-x64", Format::FlatTarZst),
+        ("linux-arm64", Format::FlatTarZst),
+    ] {
+        let asset = OLLAMA.asset(platform).unwrap();
+        assert_eq!(asset.format, format, "{platform}");
+        assert!(valid_pin(asset), "{}", asset.url);
+    }
+    for platform in ["linux-x64-musl", "linux-arm64-musl"] {
+        assert!(OLLAMA.asset(platform).is_none(), "{platform}");
+    }
+}
+
+fn valid_pin(asset: &Asset) -> bool {
+    asset.sha256.len() == 64
+        && asset
+            .url
+            .starts_with("https://github.com/ollama/ollama/releases/download/v0.40.26/")
+}
+
+#[test]
+fn ffmpeg_and_ffprobe_come_from_the_same_release_for_every_platform() {
+    // One Windows Arm64 archive holds both programs, so it has no separate ffprobe download.
+    let both = FFMPEG.asset("win32-arm64").unwrap();
+    assert_eq!(
+        both.format,
+        Format::ZipPrograms(&["ffmpeg.exe", "ffprobe.exe"])
+    );
+    assert_eq!(both.sha256.len(), 64);
+    assert!(FFPROBE.asset("win32-arm64").is_none());
+    let paired = || FFMPEG.assets.iter().filter(|a| a.platform != both.platform);
+    for (ffmpeg, ffprobe) in paired().zip(FFPROBE.assets) {
+        assert_eq!(ffmpeg.platform, ffprobe.platform);
+        assert_eq!(
+            ffmpeg
+                .url
+                .replace("/ffmpeg-darwin", "/ffprobe-darwin")
+                .replace("/ffmpeg-linux", "/ffprobe-linux")
+                .replace("/ffmpeg-win32", "/ffprobe-win32"),
+            ffprobe.url
+        );
+        assert_ne!(ffmpeg.sha256, ffprobe.sha256);
+        for asset in [ffmpeg, ffprobe] {
+            assert_eq!(asset.sha256.len(), 64, "{}", asset.url);
+        }
+    }
+    assert_eq!(paired().count(), FFPROBE.assets.len());
+}
+
+#[test]
+fn a_gzipped_program_unpacks_as_an_executable_and_a_cut_download_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    writer.write_all(b"#!/bin/sh\n").unwrap();
+    let packed = writer.finish().unwrap();
+    let archive = tmp.path().join("tool.gz");
+    fs::write(&archive, &packed).unwrap();
+    unpack(&archive, Format::Gz("tool"), tmp.path()).unwrap();
+    let tool = tmp.path().join("tool");
+    assert_eq!(fs::read(&tool).unwrap(), b"#!/bin/sh\n");
+    assert!(crate::platform::fs::is_executable(&tool) || cfg!(windows));
+    fs::write(&archive, &packed[..packed.len() - 4]).unwrap();
+    assert!(unpack(&archive, Format::Gz("tool"), tmp.path()).is_err());
+    assert!(unpack(&archive, Format::Gz("../tool"), tmp.path()).is_err());
+}
+
+#[test]
+fn a_zstd_archive_keeps_its_bin_and_lib_folders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut builder = tar::Builder::new(Vec::new());
+    for (name, body) in [("bin/ollama", "#!/bin/sh\n"), ("lib/ollama/lib.so", "lib")] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(body.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, name, body.as_bytes())
+            .unwrap();
+    }
+    let tar = builder.into_inner().unwrap();
+    let mut packed = Vec::new();
+    ruzstd::encoding::compress(
+        tar.as_slice(),
+        &mut packed,
+        ruzstd::encoding::CompressionLevel::Fastest,
+    );
+    let archive = tmp.path().join("ollama.tar.zst");
+    fs::write(&archive, &packed).unwrap();
+    let out = tmp.path().join("out");
+    fs::create_dir(&out).unwrap();
+    unpack(&archive, Format::FlatTarZst, &out).unwrap();
+    assert!(crate::platform::fs::is_executable(&out.join("bin/ollama")) || cfg!(windows));
+    assert_eq!(fs::read(out.join("lib/ollama/lib.so")).unwrap(), b"lib");
+
+    for bad in [&packed[..packed.len() / 2], b"not zstd".as_slice()] {
+        fs::write(&archive, bad).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        assert!(unpack(&archive, Format::FlatTarZst, out.path()).is_err());
+    }
+}
+
+#[test]
+fn a_programs_zip_installs_only_the_named_programs_at_the_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("ffmpeg.zip");
+    let mut writer = zip::ZipWriter::new(File::create(&archive).unwrap());
+    for name in [
+        "LICENSE.txt",
+        "bin/ffmpeg.exe",
+        "bin/ffplay.exe",
+        "bin/ffprobe.exe",
+    ] {
+        writer
+            .start_file(
+                format!("ffmpeg-n8/{name}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.write_all(name.as_bytes()).unwrap();
+    }
+    writer.finish().unwrap();
+    let out = tmp.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let programs = Format::ZipPrograms(&["ffmpeg.exe", "ffprobe.exe"]);
+    unpack(&archive, programs, &out).unwrap();
+    let mut names: Vec<_> = fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["ffmpeg.exe", "ffprobe.exe"]);
+    assert_eq!(
+        fs::read(out.join("ffprobe.exe")).unwrap(),
+        b"bin/ffprobe.exe"
+    );
+    let error = unpack(&archive, Format::ZipPrograms(&["other.exe"]), &out).unwrap_err();
+    assert!(error.to_string().contains("other.exe"), "{error}");
+}

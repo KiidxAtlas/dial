@@ -987,6 +987,8 @@ fn scripted_worker_with_history(
     config.compaction.enabled = false;
     config.codebase.enabled = false;
     config.memory.autolearn = false;
+    // The fake server is on loopback, so it counts as local; these fixtures exercise the guarded loop.
+    config.assistance.local.guards = true;
     configure(&mut config);
     let layout = project_rule.map(|rule| {
         let rules = dir.path().join(".dial/rules");
@@ -1895,6 +1897,10 @@ fn queued_settings_switch_only_the_next_worker_request() {
             ..Config::default()
         };
         config.harness_temperature_pinned = pinned;
+        if pinned {
+            // The model's own sampling outranks a global temperature on a local route.
+            config.assistance.local.sampling = crate::config::types::LocalSamplingSource::Harness;
+        }
         config.compaction.enabled = false;
         config.codebase.enabled = false;
         config.memory.autolearn = false;
@@ -2187,4 +2193,177 @@ fn child_refuses_post_edit_checks_before_mutating_source() {
         let messages = requests[1]["messages"].to_string();
         assert!(messages.contains("foreground controller"), "{messages}");
     }
+}
+
+/// A worker that shares its owner's project folder is told what its edit affects, and the
+/// delivery is recorded. Its searches use the same index; the owner's saved notes stay out.
+#[test]
+fn a_worker_gets_recorded_hints_about_its_own_edits() {
+    use crate::agent::workers::child_transcript::ChildTranscript;
+    use crate::tools::knowledge::codebase::Codebase;
+    struct Owner(Arc<ChildTranscript>);
+    impl Approver for Owner {
+        fn authorize(
+            &mut self,
+            _: &llm::ToolCall,
+            _: &str,
+            _: bool,
+        ) -> Result<(), approval::Denial> {
+            Ok(())
+        }
+        fn authorize_mutation(
+            &mut self,
+            _: &llm::ToolCall,
+            _: &str,
+            _: &[std::path::PathBuf],
+            _: bool,
+            _: &Arc<AtomicBool>,
+            _: subagents::MutationScope,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn transcript_sink(&self) -> Option<Arc<ChildTranscript>> {
+            Some(self.0.clone())
+        }
+        fn tool_started(&mut self, call_id: &str, _: &str, _: &Registry) {
+            // Turns never wait for a hint, so give its worker time between two requests.
+            if call_id.starts_with("later") {
+                std::thread::sleep(std::time::Duration::from_millis(700));
+            }
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("queue.rs"),
+        "pub fn backoff(n: u32) -> u32 {\n    n\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("worker.rs"),
+        "fn run() {\n    backoff(1);\n}\n",
+    )
+    .unwrap();
+    for index in 0..3 {
+        std::fs::write(dir.path().join(format!("{index}.txt")), "text\n").unwrap();
+    }
+    let layout =
+        crate::config::paths::Layout::with_user_dir(dir.path(), home.path().join("state")).unwrap();
+    let workspace = Workspace::new(dir.path()).unwrap();
+    let seed = Codebase::open(&layout).unwrap();
+    seed.sync_symbols(&workspace);
+    // Dropping the cache stops its refresh, so wait for the rows first.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while seed.understanding("", &AtomicBool::new(false)).unwrap()["symbol_index"]["files"] != 2 {
+        assert!(std::time::Instant::now() < deadline, "index was not built");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(seed);
+
+    let call = |id: &str, name: &str, args: Value| {
+        let event = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}}]},"finish_reason":"tool_calls"}]});
+        llm::fake::Script::Sse(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    };
+    let server = llm::fake::serve_chat_with_optional_probes(vec![
+        call("first", "read", json!({"path":"queue.rs"})),
+        call(
+            "change",
+            "edit",
+            json!({"path":"queue.rs","old_string":"n: u32","new_string":"n: u64"}),
+        ),
+        call("later-0", "read", json!({"path":"0.txt"})),
+        call("later-1", "read", json!({"path":"1.txt"})),
+        call("later-2", "read", json!({"path":"2.txt"})),
+        scripted_reply("Changed the parameter; no tests run.", None),
+    ]);
+    let mut config = Config {
+        model: "test".into(),
+        ..Config::default()
+    };
+    config.compaction.enabled = false;
+    config.memory.autolearn = false;
+    config.assistance.local.guards = true;
+    let harness = Harness {
+        tools: vec!["edit".into(), "read".into()],
+        ..Harness::default()
+    };
+    let ext = Registry::new();
+    let interrupt = Arc::new(AtomicBool::new(false));
+    let env = Env {
+        config: &config,
+        workspace: &workspace,
+        ext: &ext,
+        layout: Some(&layout),
+        harness: &harness,
+        interrupt: &interrupt,
+        usage: None,
+        context_cap: None,
+        memory: None,
+        agents_messages: &[],
+        plan_mode: false,
+    };
+    let parsed = subagents::parse(
+        &json!({"agent":"worker","task":"Widen the parameter","solution_space":"queue.rs"}),
+        &config,
+    )
+    .unwrap();
+    let transcript =
+        Arc::new(ChildTranscript::create(&layout, "parent", "task-1", json!({})).unwrap());
+    let mut owner = Owner(transcript);
+    let copy = tempfile::tempdir().unwrap();
+    let isolated = Workspace::new(copy.path()).unwrap();
+    for (workspace, attached) in [(&workspace, true), (&isolated, false)] {
+        let env = Env { workspace, ..env };
+        with_worker(env, &parsed.jobs[0], &mut owner, |agent, _, _| {
+            assert_eq!(agent.worker_index.is_some(), attached);
+            assert!(agent.codebase.is_none());
+        });
+    }
+    let mut backend = Backend::new(
+        llm::provider::ProviderKind::Endpoint {
+            base_url: format!("{}/v1", server.url),
+            model: "test".into(),
+            api_key: None,
+        },
+        std::path::PathBuf::new(),
+        5,
+    )
+    .with_steering(&config);
+    let result = run(env, &parsed.jobs[0], &mut backend, None, &mut owner);
+    assert_eq!(
+        result.status.phase,
+        crate::runtime::Phase::Completed,
+        "{}",
+        result.status.text
+    );
+    let sent = json!(chat_requests(&server)).to_string();
+    assert!(
+        sent.contains("backoff (queue.rs) signature changed"),
+        "{sent}"
+    );
+    let dir = crate::agent::workers::child_transcript::transcript_dir(&layout, "parent");
+    let file = std::fs::read_dir(dir).unwrap().next().unwrap().unwrap();
+    let hints: Vec<Value> = std::fs::read_to_string(file.path())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["type"] == "edit_hint")
+        .collect();
+    assert_eq!(hints.len(), 1, "{hints:?}");
+    assert_eq!(hints[0]["outcome"], "delivered");
+    assert!(hints[0]["text"].as_str().unwrap().contains("worker.rs"));
+
+    // The whole conversation is saved, not only its last reply: resume and `--restore` read it.
+    let saved = crate::agent::workers::child_transcript::messages(&file.path()).unwrap();
+    assert_eq!(saved[0]["role"], "user", "{saved:?}");
+    let with_role = |role: &str| saved.iter().filter(|m| m["role"] == role).count();
+    let calls: usize = saved
+        .iter()
+        .filter_map(|m| m["tool_calls"].as_array())
+        .map(Vec::len)
+        .sum();
+    assert!(calls > 0);
+    assert_eq!(with_role("tool"), calls);
+    assert_eq!(with_role("assistant"), chat_requests(&server).len());
+    assert_eq!(saved.last().unwrap()["role"], "assistant");
 }

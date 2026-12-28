@@ -309,3 +309,34 @@ fn restoring_tabs_requires_the_original_active_blank() {
     assert!(tabs.load_target(Some(2)).is_err());
     assert_eq!(tabs.load_target(Some(1)).unwrap(), 1);
 }
+
+#[test]
+fn local_servers_lists_only_ports_that_answer_as_web_servers() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let serve = |reply: &'static str| {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let _ = stream.read(&mut [0; 512]);
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        port
+    };
+    // A missing page is still a running web server.
+    let web = serve("HTTP/1.1 404 Not Found\r\n\r\n");
+    let airplay = serve("HTTP/1.1 403 Forbidden\r\nServer: AirTunes/1\r\n\r\n");
+    let other = serve("SSH-2.0-test\r\n");
+    let closed = TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    assert_eq!(
+        servers::running(&[airplay, web, other, closed]),
+        [format!("http://localhost:{web}/")]
+    );
+}

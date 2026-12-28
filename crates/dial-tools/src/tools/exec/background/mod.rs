@@ -58,9 +58,18 @@ use table::{Attachment, Ring, Snapshot, State, Table, kill_all_entries, kill_ent
 /// wait, or a native eval cell moved off its controller.
 pub enum AdoptedJob {
     Shell(Box<crate::tools::exec::shell::ForegroundJob>),
+    Queued(Box<QueuedShell>),
     Cell(CellJob),
     Tool(ToolJob),
     StreamingTool(StreamingToolJob),
+}
+
+/// An authorized shell command that has not started because every build slot is taken.
+pub struct QueuedShell {
+    pub(crate) workspace: Workspace,
+    pub(crate) command: String,
+    pub(crate) cwd: std::path::PathBuf,
+    pub(crate) requested: bool,
 }
 
 /// Finite tool work already admitted by the controller through normal authorization.
@@ -136,6 +145,8 @@ pub fn tool_call_request(args: &Value) -> Result<Option<ToolCallRequest>, String
 const MAX_COMMAND: usize = 64 * 1024;
 const MAX_PATTERN: usize = 512;
 const MAX_INPUT: usize = 64 * 1024;
+/// How long a controller waits for a job to accept typed input before reporting a partial write.
+const USER_INPUT_WAIT: Duration = Duration::from_millis(500);
 /// Most bytes one `output` call returns; the rest of a larger burst is reported as omitted.
 const MAX_OUTPUT: usize = 32 * 1024;
 /// 16 hex digits, two separators, and two unsigned 64-bit decimal fields.
@@ -276,6 +287,9 @@ impl Background {
                 running: proc.is_running(),
                 stop_requested: lock(&proc.ring).stop_requested,
                 terminal: proc.terminal,
+                stdin: !proc.terminal
+                    && proc.is_running()
+                    && proc.input.as_ref().is_some_and(|input| input.is_open()),
             })
             .collect();
         let (screen, cursor, terminal) = attached
@@ -483,10 +497,16 @@ impl Background {
             job: Some(name.clone()),
         };
         let started = if pid == 0 {
-            format!(
-                "queued {name} behind another build of the same target in {}: {command}",
-                ws.rel(&cwd)
-            )
+            match self.table().machine_queue(&name) {
+                Some(reason) => format!(
+                    "queued {name} in {}: {command}\n{reason}. It starts by itself when one frees.",
+                    ws.rel(&cwd)
+                ),
+                None => format!(
+                    "queued {name} behind another build of the same target in {}: {command}",
+                    ws.rel(&cwd)
+                ),
+            }
         } else {
             format!("started {name} (pid {pid}) in {}: {command}", ws.rel(&cwd))
         };
@@ -522,6 +542,10 @@ impl Background {
             }
         };
         if let Some(note) = duplicate_note(&duplicates) {
+            output.text.push_str(&note);
+        }
+        if let Some(note) = crate::tools::exec::cargo_target::low_space_note(ws, command) {
+            output.text.push('\n');
             output.text.push_str(&note);
         }
         if let Some(data) = output.data.get_or_insert_with(|| json!({})).as_object_mut() {
@@ -1061,10 +1085,7 @@ impl Background {
                     .with_output_integrity(integrity),
                 ));
             }
-            if plain
-                && !until_exit
-                && let Some(reason) = super::signals::wait_yield_reason()
-            {
+            if plain && let Some(reason) = super::signals::wait_yield_reason() {
                 return Ok(snap.with_launch(ToolOutput::ok(format!(
                     "wait yielded: {reason}; {name} is still running. This is not an exit receipt."
                 )).with_observation(ObservationKind::Wait, false).with_process(process_outcome(&snap))));
@@ -1075,13 +1096,41 @@ impl Background {
             if let Some(stall) = stall {
                 return Ok(snap.with_launch(
                     ToolOutput::ok(format!(
-                        "possible stall: {name} is still running but has had {}\n[hint] It may be deadlocked, or waiting for a lock, the network or another process. If it should be working, find what it is waiting for, or kill {name} and rerun only the stuck part with a timeout. If being idle is expected (a sleep, remote work), wait again.\n{}",
+                        "possible stall: {name} is still running but has had {}\n[hint] It may be deadlocked, or waiting for a lock, the network or another process. If it should be working, find what it is waiting for, or kill {name} and rerun only the stuck part with a timeout. If being idle is expected (a sleep, remote work), wait again.\n{}{}",
                         stall.describe(),
+                        self.redirect_note(name),
                         unread_summary(&snap)
                     ))
                     .with_observation(observation, false)
                     .with_process(process_outcome(&snap)),
                 ));
+            }
+            // A busy job can still be the wrong thing to wait for, and only the model can tell.
+            if deadline.is_none() {
+                let waited = started.elapsed();
+                let next = self.table().take_check_in(name, waited);
+                if let Some(next) = next {
+                    let mut text = format!(
+                        "check-in: {name} is still running after {}s of waiting",
+                        waited.as_secs()
+                    );
+                    if let Some(note) = self.progress_note(name) {
+                        text.push_str(&format!("\n[progress: {note}]"));
+                    }
+                    text.push_str(&format!(
+                        "\n[hint] This is not an exit receipt. Decide from the state below: if it is progressing, do independent work or repeat this wait (next check-in after {}s); if the result is already decided or no longer needed, kill {name}.\n",
+                        next.as_secs()
+                    ));
+                    if !tool_job {
+                        text.push_str(&self.redirect_note(name));
+                        text.push_str(&unread_summary(&snap));
+                    }
+                    return Ok(snap.with_launch(
+                        ToolOutput::ok(text)
+                            .with_observation(observation, false)
+                            .with_process(process_outcome(&snap)),
+                    ));
+                }
             }
             if deadline.is_some_and(|end| Instant::now() >= end) {
                 let mut text =
@@ -1181,6 +1230,13 @@ impl Background {
             }
             wake::wait_past(seen, wake_at);
         }
+    }
+
+    fn redirect_note(&self, name: &str) -> String {
+        let files = self.table().redirected_to(name);
+        files
+            .map(|files| format!("[output goes to {files}]\n"))
+            .unwrap_or_default()
     }
 
     fn kill(&self, args: &Value) -> Result<ToolOutput, String> {
@@ -2108,7 +2164,28 @@ impl Tool for Background {
             name,
             Some(instance),
             bytes,
-            Some(Instant::now() + Duration::from_millis(500)),
+            Some(Instant::now() + USER_INPUT_WAIT),
+        )
+    }
+    fn job_pipe_input(&self, name: &str, instance: u64, bytes: &[u8]) -> Result<usize, String> {
+        static NO_CANCEL: AtomicBool = AtomicBool::new(false);
+        if bytes.len() > MAX_INPUT {
+            return Err(format!("job input exceeds {MAX_INPUT} bytes"));
+        }
+        // The clone belongs to the instance checked under this lock, never to a later namesake.
+        let input = self
+            .refreshed_table()
+            .procs
+            .iter()
+            .find(|proc| proc.name == name && proc.instance == instance)
+            .filter(|proc| !proc.terminal && proc.is_running())
+            .and_then(|proc| proc.input.clone())
+            .ok_or_else(|| format!("{name:?} is not that running job with a stdin pipe"))?;
+        input.write(
+            bytes,
+            Some(Instant::now() + USER_INPUT_WAIT),
+            &NO_CANCEL,
+            &NO_CANCEL,
         )
     }
     fn jobs_view(&self, attached: Option<&str>) -> Option<JobsView> {
@@ -2233,6 +2310,7 @@ impl Tool for Background {
     fn adopt_job(&self, job: AdoptedJob) -> Result<String, String> {
         match job {
             AdoptedJob::Shell(job) => self.table().adopt(*job),
+            AdoptedJob::Queued(job) => self.table().adopt_queued(*job),
             AdoptedJob::Cell(job) => self.table().adopt_cell(job),
             AdoptedJob::Tool(ToolJob {
                 name,

@@ -1333,7 +1333,7 @@ impl Chat {
                 Unknown => "outcome unknown".to_owned(),
                 Done => "last turn completed".to_owned(),
                 Failed => "last turn failed or incomplete".to_owned(),
-                Cancelled => "last turn cancelled".to_owned(),
+                Cancelled => "last turn stopped".to_owned(),
                 WaitingForBackground => "waiting for background work".to_owned(),
                 // Activity cards and progress may contain raw command text or output.
                 Running => "working".to_owned(),

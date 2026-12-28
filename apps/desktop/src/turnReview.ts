@@ -1,5 +1,5 @@
 import { checksLabel, type FileChange, type ToolRun, type TurnSummary } from './toolFolds.ts';
-import type { ChangesetFile, Entry, ToolEntry, TurnFiles } from './types';
+import type { ChangesetFile, ChangesetSummary, Entry, ToolEntry, TurnFiles } from './types';
 import { relativeTo } from './paths.ts';
 
 type Receipt = { index: number; tool: ToolEntry };
@@ -14,20 +14,29 @@ export function verificationParts(review: Review, attempts: TurnSummary): ProofP
   if (!cs) {
     const tone = attempts.failed ? 'failed' : attempts.unknown || review.tracking?.incomplete ? 'partial' : 'plain';
     return review.checks.length
-      ? [{ text: 'Receipts only', tone: 'plain' }, { text: checksLabel(attempts), tone }]
+      ? [{ text: 'Tool results only', tone: 'plain' }, { text: checksLabel(attempts), tone }]
       : [{ text: 'No checks recorded', tone }];
   }
-  const s = cs.summary;
+  const parts: ProofPart[] = [];
+  if (cs.outcome === 'needs_input') parts.push({ text: 'Needs your answer', tone: 'partial' });
+  else if (cs.outcome && !['completed', 'answered'].includes(cs.outcome)) parts.push({ text: `Turn ${cs.outcome.replaceAll('_', ' ')}`, tone: 'partial' });
+  return parts.concat(checkParts(cs.summary));
+}
+
+/** Reused passes are included in checks_passed, not additional runs. */
+export function checkParts(s: ChangesetSummary): ProofPart[] {
   const parts: ProofPart[] = [];
   const add = (n: number, text: string, tone: ProofTone) => { if (n > 0) parts.push({ text: `${n} ${text}`, tone }); };
-  if (cs.outcome && !['completed', 'answered'].includes(cs.outcome)) parts.push({ text: `Turn ${cs.outcome.replaceAll('_', ' ')}`, tone: 'partial' });
   add(s.regressions, `regression${s.regressions === 1 ? '' : 's'}`, 'failed');
   add(s.checks_failed - s.regressions - s.pre_existing_failures, 'failed', 'failed');
   add(s.pre_existing_failures, `pre-existing failure${s.pre_existing_failures === 1 ? '' : 's'}`, 'partial');
   add(s.checks_stale, 'stale', 'partial');
   add(s.checks_not_run, 'not run', 'partial');
-  add(s.checks_passed, 'passed', 'passed');
-  if (!s.checks_passed && !s.checks_failed && !s.checks_stale && !s.checks_not_run) parts.push({ text: 'No checks recorded', tone: 'plain' });
+  add(s.checks_unknown ?? 0, 'unknown', 'partial');
+  const reused = s.checks_reused ?? 0;
+  add(s.checks_passed - reused, 'passed', 'passed');
+  add(reused, 'reused', 'plain');
+  if (!parts.length) parts.push({ text: 'No checks recorded', tone: 'plain' });
   return parts;
 }
 
@@ -96,10 +105,10 @@ export function turnFilesLabel(review: Review, settled = 0, format: 'full' | 'co
   const tail = settled ? ` · ${settled === n ? (n === 1 ? 'no longer differs' : 'none still differ') : `${settled} no longer ${settled === 1 ? 'differs' : 'differ'}`}` : '';
   if (review.tracking && !review.tracking.incomplete) return n ? `${n} ${n === 1 ? 'file' : 'files'} changed${tail}` : 'No files changed';
   if (format === 'compact') {
-    if (!n) return review.tracking ? 'Tracking incomplete' : 'File changes unknown';
-    return `${n} ${n === 1 ? 'file' : 'files'} · ${review.tracking ? 'tracking incomplete' : 'receipts only'}${tail}`;
+    if (!n) return review.tracking ? 'Tracking incomplete' : 'File changes not recorded';
+    return `${n} ${n === 1 ? 'file' : 'files'} · ${review.tracking ? 'tracking incomplete' : 'tool results only'}${tail}`;
   }
-  if (n) return `${n} ${n === 1 ? 'file change' : 'file changes'} recorded${tail} · ${review.tracking ? 'tracking incomplete' : 'tool receipts only'}`;
+  if (n) return `${n} ${n === 1 ? 'file change' : 'file changes'} recorded${tail} · ${review.tracking ? 'tracking incomplete' : 'tool results only'}`;
   return review.tracking ? 'File tracking incomplete' : 'File changes not recorded';
 }
 

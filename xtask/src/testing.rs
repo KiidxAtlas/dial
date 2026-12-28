@@ -846,6 +846,14 @@ pub fn run_behavior(root: &Path, args: &[String]) -> Result<()> {
                 &mut ipc,
                 "desktop IPC, boundary & appearance behavior checks",
             )?;
+            // Host-runnable parts of the virtual Mac; the script targets Apple silicon only.
+            if os == "macos" && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                let mut guest = Command::new("sh");
+                guest
+                    .current_dir(&desktop)
+                    .arg("packaging/macos-guest/tests/run.sh");
+                run_cmd(&mut guest, "macOS guest host, companion and bridge tests")?;
+            }
         }
     }
 

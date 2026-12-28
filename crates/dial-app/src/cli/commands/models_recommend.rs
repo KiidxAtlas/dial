@@ -3,6 +3,7 @@
 //! Reads weights, `config.json` or the GGUF header, and recorded `dial reliability check` reports
 //! from disk. It loads no model and makes no network calls. Estimates come from `llm::local_fit`.
 
+use crate::cli::out::{self, Column, Role, Style};
 use crate::config::paths::Layout;
 use crate::config::types::Config;
 use crate::llm::catalog;
@@ -182,9 +183,9 @@ pub fn run(cwd: &Path, options: &RecommendOptions, overlay: Option<toml::Table>)
         suggestions,
     };
     if options.json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        out::json(&report)?;
     } else {
-        print!("{}", format_report(&report));
+        print!("{}", format_report(&Style::stdout(), &report));
     }
     Ok(0)
 }
@@ -362,7 +363,7 @@ fn fit_label(fit: Fit) -> &'static str {
     match fit {
         Fit::Fits => "fits",
         Fit::Tight => "tight",
-        Fit::WontFit => "wont_fit",
+        Fit::WontFit => "too big",
         Fit::Unknown => "unknown",
     }
 }
@@ -380,7 +381,7 @@ fn reliability_cell(recorded: Option<&Recorded>) -> String {
     }
 }
 
-fn format_report(report: &Report) -> String {
+fn format_report(style: &Style, report: &Report) -> String {
     let mut out = String::new();
     let memory = match report.memory_bytes {
         Some(bytes) => format!("{} ({})", human_bytes(bytes), report.memory_source),
@@ -392,7 +393,7 @@ fn format_report(report: &Report) -> String {
     let _ = writeln!(out, "Memory: {memory}");
     let _ = writeln!(
         out,
-        "Context: {} tokens requested; KV cache {kv}",
+        "Context: {} tokens requested; context cache {kv}",
         report.context_tokens
     );
     let _ = writeln!(
@@ -403,19 +404,12 @@ fn format_report(report: &Report) -> String {
     );
     out.push('\n');
     if report.models.is_empty() {
-        out.push_str(
-            "no downloaded local MLX or GGUF models found; download one with `dial setup -m <repo>`\n",
-        );
+        out.push_str(&crate::cli::out::wrap(
+            "No downloaded MLX or GGUF models. Download one with `dial setup -m <repo>`",
+            style.width,
+        ));
+        out.push('\n');
     } else {
-        let header = [
-            "FIT",
-            "MODEL",
-            "WEIGHTS",
-            "KV",
-            "RESIDENT",
-            "FITS_CTX",
-            "RELIABILITY",
-        ];
         let cells: Vec<[String; 7]> = report
             .models
             .iter()
@@ -441,24 +435,18 @@ fn format_report(report: &Report) -> String {
                 ]
             })
             .collect();
-        let mut widths = header.map(str::len);
-        for cell_row in &cells {
-            for (width, cell) in widths.iter_mut().zip(cell_row.iter()) {
-                *width = (*width).max(cell.chars().count());
-            }
-        }
-        let line = |cells: &[String]| {
-            let mut text = String::new();
-            for (index, cell) in cells.iter().enumerate() {
-                let _ = write!(text, "{cell:<width$}  ", width = widths[index]);
-            }
-            text.trim_end().to_owned() + "\n"
-        };
-        let header_cells: Vec<String> = header.iter().map(|cell| (*cell).to_owned()).collect();
-        out.push_str(&line(&header_cells));
-        for cell_row in &cells {
-            out.push_str(&line(cell_row));
-        }
+        const COLUMNS: [Column; 7] = [
+            Column::new("FIT"),
+            Column::new("MODEL")
+                .role(Role::Accent)
+                .fit(out::Fit::Middle(20)),
+            Column::new("WEIGHTS").right().drop_at(3),
+            Column::new("CONTEXT CACHE").right().drop_at(4),
+            Column::new("MEMORY").right(),
+            Column::new("MAX CONTEXT").right().drop_at(1),
+            Column::new("RELIABILITY").drop_at(2),
+        ];
+        out.push_str(&out::table(style, &COLUMNS, &cells));
         for row in &report.models {
             if let Some(note) = &row.note {
                 let _ = writeln!(out, "  {}: {note}", row.label);
@@ -467,19 +455,39 @@ fn format_report(report: &Report) -> String {
     }
     if !report.suggestions.is_empty() {
         out.push_str("\nSuggested downloads (not measured on this machine):\n");
-        for suggestion in &report.suggestions {
-            let _ = writeln!(
-                out,
-                "  {}  (from {} GiB RAM; {})",
-                suggestion.model, suggestion.min_memory_gib, suggestion.note
-            );
+        const COLUMNS: [Column; 3] = [
+            Column::new("MODEL")
+                .role(Role::Accent)
+                .fit(out::Fit::Middle(20)),
+            Column::new("RAM").right(),
+            Column::new("NOTE").fit(out::Fit::Start(12)),
+        ];
+        let rows: Vec<[String; 3]> = report
+            .suggestions
+            .iter()
+            .map(|suggestion| {
+                [
+                    suggestion.model.to_owned(),
+                    format!("{} GiB", suggestion.min_memory_gib),
+                    suggestion.note.to_owned(),
+                ]
+            })
+            .collect();
+        out.push_str(&out::table(style, &COLUMNS, &rows));
+    }
+    out.push('\n');
+    for note in [
+        "Estimates add a 1.5 GiB runtime allowance and 5% of weights to weights plus context cache.",
+        "MAX CONTEXT is the longest context (capped by the model's limit) that stays within the fits budget.",
+        "RELIABILITY shows recorded `dial reliability check` results only, not coding accuracy.",
+    ] {
+        let width = style
+            .width
+            .map_or(usize::MAX, |width| width.saturating_sub(1));
+        for line in crate::ui::text::wrap_words(note, width) {
+            let _ = writeln!(out, "{line}");
         }
     }
-    out.push_str(
-        "\nEstimates add a 1.5 GiB runtime allowance and 5% of weights to weights plus KV cache.\n\
-         FITS_CTX is the longest context (capped by the model's limit) that stays within the fits budget.\n\
-         RELIABILITY shows recorded `dial reliability check` results only, not coding accuracy.\n",
-    );
     out
 }
 

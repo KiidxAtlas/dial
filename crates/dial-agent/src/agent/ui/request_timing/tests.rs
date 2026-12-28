@@ -89,3 +89,26 @@ fn silent_stream_gaps_during_generation_are_reported_as_stalls_within_generation
     let (_, report) = clock.finish(true, start + Duration::from_secs(31));
     assert_eq!(report["generation_stall_ms"], 0);
 }
+
+#[test]
+fn turn_marks_keep_the_first_occurrence_and_leave_unseen_marks_null() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut marks = TurnMarks::new(start);
+    let unseen = marks.snapshot();
+    for key in ["request_started_ms", "first_output_ms", "first_text_ms"] {
+        assert!(unseen[key].is_null(), "{key}");
+    }
+    marks.request_started(at(40));
+    marks.request_started(at(900));
+    marks.output(at(100));
+    marks.output(at(300));
+    marks.text(" \n", at(300));
+    assert!(marks.snapshot()["first_text_ms"].is_null());
+    marks.text("Hello", at(350));
+    marks.text(" there", at(400));
+    assert_eq!(
+        marks.snapshot(),
+        json!({"request_started_ms": 40, "first_output_ms": 100, "first_text_ms": 350})
+    );
+}

@@ -86,8 +86,10 @@ pub(in crate::agent) struct TurnState<'a> {
     rule_regenerations: u32,
     // Pre-edit assumption checks and post-edit reviews.
     reviewed_paths: std::collections::BTreeSet<String>,
+    /// Files whose saved claims need no further check this turn.
     prechecked_paths: std::collections::BTreeSet<String>,
-    revalidated_paths: std::collections::BTreeSet<String>,
+    /// Files for which an edit was already held once for outdated saved claims.
+    assumption_refusals: std::collections::BTreeSet<String>,
     // Request sizing, compaction and output recovery.
     pending: Option<Pending>,
     /// Context overflows since the last reply; bounds overflow recovery per request, not per turn.
@@ -119,8 +121,10 @@ pub(in crate::agent) struct TurnState<'a> {
     stall_continues: u32,
     /// A stalled tool round can enable the time-based Session Behavior redirect.
     review_stalled_round: bool,
-    /// Bounded restarts allowed per turn for Session Review reasoning interruptions.
+    /// Bounded Session Review restarts: per turn on hosted routes, in a row on local ones.
     review_restarts: u8,
+    /// Replies stopped for repeating themselves since the last accepted one.
+    loops: crate::agent::behavior::loop_stop::LoopLog,
     review_restart_evidence: Option<(
         crate::agent::behavior::session_review::ReasoningNudge,
         String,
@@ -231,7 +235,7 @@ impl Agent<'_> {
         ui: &mut dyn Ui,
     ) -> Result<(TurnReport, u32)> {
         let mut turn = self.begin_turn(backend, names, max_steps, user_goal, ui)?;
-        let mut engine = crate::agent::run::engine::Engine::default();
+        let mut engine = crate::agent::run::engine::Engine::with_guards(self.guards_active());
         if self.modes.launch.unattended {
             engine.set_evidence_stall_limit(self.config.efficiency.evidence_stall_rounds);
         }
@@ -412,7 +416,7 @@ impl Agent<'_> {
         self.session.set_control_state(control)?;
         let reviewed_paths = std::collections::BTreeSet::new();
         let prechecked_paths = std::collections::BTreeSet::new();
-        let revalidated_paths = std::collections::BTreeSet::new();
+        let assumption_refusals = std::collections::BTreeSet::new();
         let mut harness = self.config.effective_harness(&self.version.harness)?;
         if let Some(grant) = &self.grant {
             // Report the assignment's limit, not the operator's `[harness]` pin.
@@ -454,7 +458,7 @@ impl Agent<'_> {
             rule_regenerations,
             reviewed_paths,
             prechecked_paths,
-            revalidated_paths,
+            assumption_refusals,
             pending: None,
             overflow_retries: 0,
             restored_rejected_responses_state: false,
@@ -476,6 +480,7 @@ impl Agent<'_> {
             stall_continues: 0,
             review_stalled_round: false,
             review_restarts: 0,
+            loops: Default::default(),
             review_restart_evidence: None,
             rejected_edit_previews: 0,
             reasoning_budget: None,
@@ -484,7 +489,7 @@ impl Agent<'_> {
             todo_recovery: Default::default(),
             last_edit_refused: false,
             repaired_calls: HashSet::new(),
-            notices: Default::default(),
+            notices: crate::agent::run::notice_bus::NoticeBus::with_advice(self.guards_active()),
             exploration_reminders: 0,
             coach_turn: Default::default(),
             automatic_coach_pending: false,

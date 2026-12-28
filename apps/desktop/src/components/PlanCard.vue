@@ -80,7 +80,7 @@ code {
   font-family: var(--font-mono);
   font-size: 0.86em;
   padding: 0.1em 0.36em;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   background: var(--active);
   color: var(--code-inline);
 }

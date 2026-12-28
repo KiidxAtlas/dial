@@ -8,6 +8,7 @@ mod architecture;
 mod automatic;
 mod benchmark;
 mod build_info;
+mod cli_output;
 mod cli_print;
 mod compatibility;
 mod doctor;

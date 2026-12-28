@@ -6,7 +6,7 @@
 //! session. Clicking a running session goes back to the engine that owns it; resuming it
 //! elsewhere would fork it. A background engine closes once its turn is over.
 
-use crate::engine::{Command, Engine, QuestionRef, Update};
+use crate::engine::{Command, Engine, NewSessionSetup, QuestionRef, Update};
 use crate::model::Model;
 use dial_client::{Message, RequestId};
 use std::collections::{HashMap, HashSet};
@@ -64,20 +64,149 @@ fn refused_as_busy(outcome: &RegistrationOutcome) -> bool {
 pub type NewSessionReply = Sender<Result<String, String>>;
 
 enum NewSessionAttempt {
-    RetryOnBusy,
-    NeedsWorker(String),
+    RetryOnBusy(NewSessionSetup),
+    NeedsWorker {
+        refusal: String,
+        setup: NewSessionSetup,
+    },
     StartingWorker,
 }
 
-struct ModelEdit {
+/// A model, reasoning or session change. It waits here while a turn runs.
+struct SessionEdit {
     command: Command,
     reply: EditReply,
     request: Option<RequestId>,
 }
 
-impl ModelEdit {
+impl QueuedPreset {
+    fn shown(&self) -> PendingChanges {
+        let (model, thinking) = self.main.as_ref().map_or((None, None), |main| {
+            (
+                Some(PendingModel {
+                    provider: main.provider.clone(),
+                    model_id: main.model.clone(),
+                }),
+                main.thinking.clone(),
+            )
+        });
+        PendingChanges {
+            model,
+            thinking,
+            preset: Some(self.name.clone().unwrap_or_default()),
+            changes: Vec::new(),
+        }
+    }
+}
+
+impl PendingChanges {
+    fn add(&mut self, session: &str, command: &Command) {
+        if edit_session(command) != Some(session) {
+            return;
+        }
+        match command {
+            Command::SetModel {
+                provider, model_id, ..
+            } => {
+                self.model = Some(PendingModel {
+                    provider: provider.clone(),
+                    model_id: model_id.clone(),
+                });
+                self.thinking = None;
+            }
+            Command::SetThinking { level, .. } => self.thinking = Some(level.clone()),
+            Command::ChangeSession { method, params, .. } => self.changes.push(PendingChange {
+                method,
+                params: params.clone(),
+            }),
+            _ => {}
+        }
+    }
+
+    fn overlay(&mut self, preset: PendingChanges) {
+        if preset.model.is_some() {
+            (self.model, self.thinking) = (preset.model, preset.thinking);
+        }
+        self.preset = preset.preset;
+    }
+}
+
+impl SessionEdit {
     fn finish(self, result: Result<bool, String>) {
         let _ = self.reply.try_send(result);
+    }
+}
+
+/// A preset waiting for the turn. It runs before `edits`: queueing one with a main model drops the
+/// model and reasoning picks made before it, so any still queued were made after it.
+struct QueuedPreset {
+    session: String,
+    name: Option<String>,
+    roles: serde_json::Value,
+    main: Option<crate::engine::PresetModel>,
+    reply: Sender<Result<serde_json::Value, crate::engine::RpcFailure>>,
+}
+
+/// Changes the user made that the engine has not confirmed yet. The UI shows these values at
+/// once; the applied ones stay in the rest of the snapshot.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingChanges {
+    pub model: Option<PendingModel>,
+    /// A level, or `default` for the model's own.
+    pub thinking: Option<String>,
+    pub preset: Option<String>,
+    pub changes: Vec<PendingChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingModel {
+    pub provider: String,
+    pub model_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct PendingChange {
+    pub method: &'static str,
+    pub params: serde_json::Value,
+}
+
+fn edit_session(command: &Command) -> Option<&str> {
+    match command {
+        Command::SetModel { session_id, .. }
+        | Command::SetThinking { session_id, .. }
+        | Command::ChangeSession { session_id, .. } => Some(session_id),
+        _ => None,
+    }
+}
+
+/// Whether `later` makes the queued `earlier` pointless.
+fn replaces(later: &Command, earlier: &Command) -> bool {
+    match (later, earlier) {
+        // A different model resets effort. Repeated effort picks replace the previous one.
+        (Command::SetModel { .. }, Command::SetModel { .. } | Command::SetThinking { .. })
+        | (Command::SetThinking { .. }, Command::SetThinking { .. }) => true,
+        (
+            Command::ChangeSession { method, params, .. },
+            Command::ChangeSession {
+                method: old_method,
+                params: old,
+                ..
+            },
+        ) => match *method {
+            "plan" | "restart_model" => method == old_method,
+            "set_mode" => method == old_method && params["mode"] == old["mode"],
+            "set_session_review_threshold" => {
+                method == old_method && params["signal"] == old["signal"]
+            }
+            "add_dir" | "remove_dir" => {
+                matches!(*old_method, "add_dir" | "remove_dir") && params["path"] == old["path"]
+            }
+            "remove_permission_rule" => method == old_method && params["index"] == old["index"],
+            _ => method == old_method && params == old,
+        },
+        _ => false,
     }
 }
 
@@ -129,9 +258,14 @@ pub struct Tab {
     compacting: bool,
     settings_writes: usize,
     preset_reply: Option<Sender<Result<serde_json::Value, crate::engine::RpcFailure>>>,
+    queued_preset: Option<QueuedPreset>,
+    /// What the running preset shows until it settles: its name, model and effort.
+    running_preset: Option<PendingChanges>,
     /// Edits belong to this tab's journal, including while its turn runs in the background.
-    edits: Vec<ModelEdit>,
-    editing: Option<ModelEdit>,
+    edits: Vec<SessionEdit>,
+    editing: Option<SessionEdit>,
+    /// Confirmed picks still missing from `current_model`, until the follow-up `state` reply.
+    confirmed: Vec<Command>,
     local_load_failure: Option<LocalLoadFailure>,
     presentation: Option<Presentation>,
     /// The engine refused to open this session because it was still busy (with work Desktop
@@ -174,8 +308,11 @@ impl Tab {
             compacting: false,
             settings_writes: 0,
             preset_reply: None,
+            queued_preset: None,
+            running_preset: None,
             edits: Vec::new(),
             editing: None,
+            confirmed: Vec::new(),
             local_load_failure: None,
             presentation: None,
             busy_refusal: None,
@@ -281,6 +418,44 @@ impl Tab {
         self.engine.as_ref().is_some_and(Engine::installing_runtime)
     }
 
+    /// What a session started from the one on screen keeps: its model and reasoning level and, for
+    /// a fresh start in the same work, its folders, plan mode and approval mode.
+    pub fn new_session_setup(&self, same_work: bool, plan_mode: bool) -> NewSessionSetup {
+        let keep_from = self.session().map(str::to_owned);
+        NewSessionSetup {
+            keep_folders: same_work && keep_from.is_some(),
+            keep_from,
+            plan_mode: same_work && plan_mode,
+            approval: self.model.approval.clone().filter(|_| same_work),
+        }
+    }
+
+    /// Another worker reads the source from its journal, which an unused chat does not have yet.
+    fn setup_for_worker(&self, setup: NewSessionSetup) -> NewSessionSetup {
+        if self.model.conversation.entries().is_empty() {
+            NewSessionSetup {
+                keep_from: None,
+                keep_folders: false,
+                ..setup
+            }
+        } else {
+            setup
+        }
+    }
+
+    /// A tab whose new worker opens a fresh session as soon as it connects.
+    fn starting_session(
+        engine: Engine,
+        setup: NewSessionSetup,
+        reply: Option<NewSessionReply>,
+    ) -> Result<Self, String> {
+        let mut tab = Self::new(Model::starting(), Some(engine));
+        tab.enqueue(Command::NewSession(setup))?;
+        tab.new_session_attempt = Some(NewSessionAttempt::StartingWorker);
+        tab.new_session_reply = reply;
+        Ok(tab)
+    }
+
     pub fn enqueue(&mut self, command: Command) -> Result<(), String> {
         let opening = match &command {
             Command::Resume(id) => Some(id.clone()),
@@ -290,7 +465,7 @@ impl Tab {
             command,
             Command::Send { .. } | Command::Retry { .. } | Command::CompanionNotice(_)
         );
-        let creates = matches!(command, Command::NewSession | Command::ForkSession(_));
+        let creates = matches!(command, Command::NewSession(_) | Command::ForkSession(_));
         self.engine
             .as_ref()
             .ok_or("Dial is not connected")?
@@ -352,55 +527,109 @@ impl Tab {
         Ok(reply)
     }
 
+    /// Apply a preset, or keep it until the running turn ends. A replaced preset replies `false`.
     pub fn apply_preset(
         &mut self,
         session: String,
+        name: Option<String>,
         roles: serde_json::Value,
         main: Option<crate::engine::PresetModel>,
     ) -> Result<crate::engine::RpcReply, String> {
         self.check_scope(Some(&session))?;
-        if self.protects_work() || !self.model.can_send() || self.model.voice.prevents_restart() {
+        let engine = self.engine.as_ref().ok_or("Dial is not connected")?;
+        if self.model.recovering
+            || self.reconnect_reply.is_some()
+            || self.new_session_attempt.is_some()
+            || engine.installing_runtime()
+            || engine.mutating_session()
+            || self.model.voice.prevents_restart()
+        {
             return Err("Wait for the session to settle before applying a preset".into());
         }
+        if main.is_some() {
+            self.drop_edits(|command| {
+                matches!(
+                    command,
+                    Command::SetModel { .. } | Command::SetThinking { .. }
+                )
+            });
+        }
         let (reply, receiver) = mpsc::channel();
-        self.engine
-            .as_ref()
-            .ok_or("Dial is not connected")?
-            .apply_preset(session, roles, main)?;
-        self.preset_reply = Some(reply);
+        if let Some(replaced) = self.queued_preset.replace(QueuedPreset {
+            session,
+            name,
+            roles,
+            main,
+            reply,
+        }) {
+            let _ = replaced.reply.send(Ok(false.into()));
+        }
+        self.start_preset();
         Ok(receiver)
     }
 
-    pub fn select_model_setting(
+    /// Hand the queued preset to an idle worker.
+    fn start_preset(&mut self) {
+        if self.busy()
+            || self.compacting
+            || self.editing.is_some()
+            || self.preset_reply.is_some()
+            || self.settings_writes != 0
+            || !self.model.can_send()
+        {
+            return;
+        }
+        let Some(preset) = self.queued_preset.take() else {
+            return;
+        };
+        if self.session() != Some(preset.session.as_str()) {
+            let _ = preset.reply.send(Err(SCOPE_CHANGED.into()));
+            return;
+        }
+        let shown = preset.shown();
+        let sent = self
+            .engine
+            .as_ref()
+            .ok_or_else(|| "Dial is not connected".to_owned())
+            .and_then(|engine| engine.apply_preset(preset.session, preset.roles, preset.main));
+        match sent {
+            Ok(()) => {
+                self.preset_reply = Some(preset.reply);
+                self.running_preset = Some(shown);
+            }
+            Err(error) => {
+                let _ = preset.reply.send(Err(error.into()));
+            }
+        }
+    }
+
+    fn drop_edits(&mut self, matches: impl Fn(&Command) -> bool) {
+        for edit in std::mem::take(&mut self.edits) {
+            if matches(&edit.command) {
+                edit.finish(Ok(false));
+            } else {
+                self.edits.push(edit);
+            }
+        }
+    }
+
+    /// Queue a change behind the running turn. An idle tab returns the command to send now.
+    pub fn queue_edit(
         &mut self,
         command: Command,
     ) -> Result<(Option<Command>, EditReceipt), String> {
         if self.opening_session() || self.model.recovering {
             return Err("Wait for the conversation to open".into());
         }
-        if self.preset_reply.is_some() {
-            return Err(
-                "Wait for the preset to finish before changing the model or reasoning".into(),
-            );
+        if edit_session(&command).is_none_or(|id| self.session() != Some(id)) {
+            return Err(SCOPE_CHANGED.into());
         }
-        let replace_all = match &command {
-            Command::SetModel { session_id, .. } if self.session() == Some(session_id) => {
-                self.local_load_failure = None;
-                true
-            }
-            Command::SetThinking { session_id, .. } if self.session() == Some(session_id) => false,
-            _ => return Err(SCOPE_CHANGED.into()),
-        };
-        // A different model resets effort. Repeated effort picks replace the previous one.
-        for edit in std::mem::take(&mut self.edits) {
-            if replace_all || matches!(edit.command, Command::SetThinking { .. }) {
-                edit.finish(Ok(false));
-            } else {
-                self.edits.push(edit);
-            }
+        if matches!(command, Command::SetModel { .. }) {
+            self.local_load_failure = None;
         }
+        self.drop_edits(|queued| replaces(&command, queued));
         let (reply, receipt) = tauri::async_runtime::channel(1);
-        self.edits.push(ModelEdit {
+        self.edits.push(SessionEdit {
             command,
             reply,
             request: None,
@@ -408,8 +637,39 @@ impl Tab {
         Ok((self.next_edit(), receipt))
     }
 
+    /// Withdraw a change that has not been sent. Returns whether it was still queued.
+    pub fn cancel_edit(&mut self, command: &Command) -> bool {
+        let before = self.edits.len();
+        self.drop_edits(|queued| queued == command);
+        self.edits.len() != before
+    }
+
+    /// The changes to show ahead of the engine, in the order they apply.
+    pub fn pending_changes(&self) -> Option<PendingChanges> {
+        let session = self.session()?;
+        let mut shown = PendingChanges::default();
+        let edits = self.edits.iter().map(|edit| &edit.command);
+        for command in self
+            .confirmed
+            .iter()
+            .chain(self.editing.as_ref().map(|edit| &edit.command))
+        {
+            shown.add(session, command);
+        }
+        if let Some(preset) = &self.running_preset {
+            shown.overlay(preset.clone());
+        }
+        if let Some(preset) = self.queued_preset.as_ref().filter(|p| p.session == session) {
+            shown.overlay(preset.shown());
+        }
+        for command in edits {
+            shown.add(session, command);
+        }
+        (shown != PendingChanges::default()).then_some(shown)
+    }
+
     /// Enqueue on the owner, and settle the receipt if the worker has already gone away.
-    pub(crate) fn dispatch_model_edit(&mut self, command: Command) -> Result<(), String> {
+    pub(crate) fn dispatch_edit(&mut self, command: Command) -> Result<(), String> {
         debug_assert!(
             self.editing
                 .as_ref()
@@ -431,7 +691,22 @@ impl Tab {
     }
 
     fn next_edit(&mut self) -> Option<Command> {
-        if self.busy() || self.editing.is_some() || self.edits.is_empty() {
+        self.start_preset();
+        if self.busy()
+            || self.compacting
+            || self.editing.is_some()
+            || self.preset_reply.is_some()
+            || self.queued_preset.is_some()
+        {
+            return None;
+        }
+        // Calls such as `plan` do not name their session, so never send one to another chat.
+        while self.edits.first().is_some_and(|edit| {
+            edit_session(&edit.command).is_none_or(|id| self.session() != Some(id))
+        }) {
+            self.edits.remove(0).finish(Err(SCOPE_CHANGED.into()));
+        }
+        if self.edits.is_empty() {
             return None;
         }
         let next = self.edits.remove(0);
@@ -468,20 +743,52 @@ impl Tab {
                     self.model.toast = Some("Model selected. This engine loads it on the first prompt. Update Dial engine to load it on selection.".into());
                 }
             }
-            if error.is_some()
-                && self
-                    .edits
-                    .first()
-                    .is_some_and(|e| matches!(e.command, Command::SetThinking { .. }))
-            {
-                for queued in self.edits.drain(..) {
-                    queued.finish(Ok(false)); // Don't apply the new model's effort to the old model.
-                }
+            if error.is_some() {
+                self.drop_orphaned_effort();
+            }
+        }
+        if error.is_none() {
+            match &edit.command {
+                Command::ChangeSession {
+                    method: "remove_permission_rule",
+                    params,
+                    ..
+                } => self.shift_rule_removals(params["index"].as_u64()),
+                Command::ChangeSession { .. } => {}
+                command => self.confirmed.push(command.clone()),
             }
         }
         let observed = !edit.reply.is_closed();
         edit.finish(error.map_or(Ok(true), |error| Err(error.into())));
         observed && error.is_some()
+    }
+
+    /// Don't apply effort picked for a model that failed to load to the old model. A model still
+    /// queued replaced every earlier effort, so what follows it is its own.
+    fn drop_orphaned_effort(&mut self) {
+        if !self
+            .edits
+            .iter()
+            .any(|edit| matches!(edit.command, Command::SetModel { .. }))
+        {
+            self.drop_edits(|command| matches!(command, Command::SetThinking { .. }));
+        }
+    }
+
+    /// Rules are removed by position, so a removal moves the later ones still queued.
+    fn shift_rule_removals(&mut self, removed: Option<u64>) {
+        let Some(removed) = removed else { return };
+        for edit in &mut self.edits {
+            if let Command::ChangeSession {
+                method: "remove_permission_rule",
+                params,
+                ..
+            } = &mut edit.command
+                && let Some(index) = params["index"].as_u64().filter(|index| *index > removed)
+            {
+                params["index"] = (index - 1).into();
+            }
+        }
     }
 
     /// Record the reply of an in-flight `set_host_tools` registration.
@@ -691,9 +998,38 @@ impl Tab {
             Update::Message(Message::Response { id, result, .. })
                 if self.editing.as_ref().and_then(|edit| edit.request) == Some(*id) =>
             {
-                handled_edit_error =
-                    self.settle_edit(result.as_ref().err().map(|err| err.message.as_str()));
+                let refused_busy = result
+                    .as_ref()
+                    .is_err_and(|error| error.code.as_deref() == Some("busy"));
+                if refused_busy
+                    && (self.busy() || self.compacting)
+                    && let Some(mut edit) = self.editing.take()
+                {
+                    // Another turn began first (a goal continuing, say). Nothing ran; wait again,
+                    // unless a newer pick replaced this one meanwhile.
+                    edit.request = None;
+                    if self
+                        .edits
+                        .iter()
+                        .any(|later| replaces(&later.command, &edit.command))
+                    {
+                        edit.finish(Ok(false));
+                    } else {
+                        self.edits.insert(0, edit);
+                    }
+                    handled_edit_error = true;
+                } else {
+                    handled_edit_error =
+                        self.settle_edit(result.as_ref().err().map(|err| err.message.as_str()));
+                }
             }
+            Update::Message(Message::Response { method, .. }) if method == "state" => {
+                self.confirmed.clear();
+            }
+            Update::RequestFailed {
+                command: Command::State,
+                ..
+            } => self.confirmed.clear(),
             Update::RequestFailed { command, error }
                 if self
                     .editing
@@ -705,16 +1041,26 @@ impl Tab {
             Update::ConnectFailed(_) | Update::Message(Message::Disconnected { .. }) => {
                 self.edits.clear();
                 self.editing = None;
+                self.confirmed.clear();
+                self.queued_preset = None;
+                self.running_preset = None;
                 self.local_load_failure = None;
             }
             _ => {}
         }
         let update = match update {
             Update::PresetSettled(result) => {
-                if let Some(reply) = self.preset_reply.take() {
-                    let _ = reply.send(result);
+                let changed_model = self
+                    .running_preset
+                    .take()
+                    .is_some_and(|preset| preset.model.is_some());
+                if result.is_err() && changed_model {
+                    self.drop_orphaned_effort();
                 }
-                return Vec::new();
+                if let Some(reply) = self.preset_reply.take() {
+                    let _ = reply.send(result.map(|_| true.into()));
+                }
+                return self.next_edit().into_iter().collect();
             }
             other => other,
         };
@@ -724,7 +1070,7 @@ impl Tab {
                 return if *changed {
                     self.model.saved_settings(self.turn_queued)
                 } else {
-                    Vec::new()
+                    self.next_edit().into_iter().collect()
                 };
             }
             Update::ConnectFailed(_) | Update::Message(Message::Disconnected { .. }) => {
@@ -738,11 +1084,11 @@ impl Tab {
         let mut retry_new_session = false;
         match &update {
             Update::Requested {
-                command: Command::NewSession,
+                command: Command::NewSession(_),
                 ..
             } => self.creating = true,
             Update::RequestFailed {
-                command: Command::NewSession,
+                command: Command::NewSession(_),
                 error,
             } => {
                 self.creating = false;
@@ -756,10 +1102,12 @@ impl Tab {
                 let attempt = self.new_session_attempt.take();
                 if let Err(error) = result
                     && error.code.as_deref() == Some("busy")
-                    && matches!(attempt, Some(NewSessionAttempt::RetryOnBusy))
+                    && let Some(NewSessionAttempt::RetryOnBusy(setup)) = attempt
                 {
-                    self.new_session_attempt =
-                        Some(NewSessionAttempt::NeedsWorker(error.message.clone()));
+                    self.new_session_attempt = Some(NewSessionAttempt::NeedsWorker {
+                        refusal: error.message.clone(),
+                        setup,
+                    });
                     retry_new_session = true;
                 } else {
                     created = Some(match result {
@@ -1025,6 +1373,7 @@ impl Tab {
     pub fn transitioning(&self) -> bool {
         self.opening_session()
             || self.preset_reply.is_some()
+            || self.queued_preset.is_some()
             || self.reconnect_reply.is_some()
             || self.turn_queued
             || self.compacting
@@ -1425,9 +1774,9 @@ impl Tabs {
         for index in 0..self.mux.tabs().len() {
             let shown = index == self.active_index();
             let tab = &mut self.mux.tabs_mut()[index];
-            let Some(NewSessionAttempt::NeedsWorker(refusal)) = tab
+            let Some(NewSessionAttempt::NeedsWorker { refusal, setup }) = tab
                 .new_session_attempt
-                .take_if(|attempt| matches!(attempt, NewSessionAttempt::NeedsWorker(_)))
+                .take_if(|attempt| matches!(attempt, NewSessionAttempt::NeedsWorker { .. }))
             else {
                 continue;
             };
@@ -1435,10 +1784,15 @@ impl Tabs {
             if !shown && reply.is_none() {
                 continue;
             }
+            let setup = tab.setup_for_worker(setup);
             if let Some(engine) = allow_work.then(spawn).flatten() {
-                let mut fresh = Tab::new(Model::starting(), Some(engine));
-                fresh.new_session_attempt = Some(NewSessionAttempt::StartingWorker);
-                fresh.new_session_reply = reply;
+                let fresh = match Tab::starting_session(engine, setup, reply) {
+                    Ok(fresh) => fresh,
+                    Err(error) => {
+                        failure = Some(error);
+                        continue;
+                    }
+                };
                 if shown {
                     self.open(fresh);
                 } else {
@@ -1462,10 +1816,12 @@ impl Tabs {
     }
 
     /// Start a new session in this project: spawn a fresh worker if the active tab is busy, or
-    /// enqueue `Command::NewSession` on the active tab otherwise.
+    /// enqueue `Command::NewSession` on the active tab otherwise. `spawn` starts a worker that
+    /// defers its own session, since `setup` replaces it.
     pub fn start_new_session(
         &mut self,
         only_if_idle: bool,
+        setup: NewSessionSetup,
         spawn: &dyn Fn() -> Option<Engine>,
         preview_notice: &str,
         reply: Option<NewSessionReply>,
@@ -1476,18 +1832,15 @@ impl Tabs {
         if self.active().opening_session() {
             return Err("Wait for the conversation to open".into());
         }
-        let attempt = match self.route_new() {
-            Route::Spawn => {
-                self.open_worker(spawn, None, preview_notice)?;
-                Some(NewSessionAttempt::StartingWorker)
-            }
-            Route::Here | Route::Switch(_) | Route::Closing | Route::Elsewhere => {
-                self.active_mut().enqueue(Command::NewSession)?;
-                (!only_if_idle).then_some(NewSessionAttempt::RetryOnBusy)
-            }
-        };
+        if self.route_new() == Route::Spawn {
+            let setup = self.active().setup_for_worker(setup);
+            let engine = spawn().ok_or_else(|| preview_notice.to_owned())?;
+            self.open(Tab::starting_session(engine, setup, reply)?);
+            return Ok(());
+        }
         let tab = self.active_mut();
-        tab.new_session_attempt = attempt;
+        tab.enqueue(Command::NewSession(setup.clone()))?;
+        tab.new_session_attempt = (!only_if_idle).then_some(NewSessionAttempt::RetryOnBusy(setup));
         tab.new_session_reply = reply;
         Ok(())
     }
@@ -1507,9 +1860,7 @@ impl Tabs {
             Route::Closing => {
                 return Err("That chat is still closing. Try again in a moment.".into());
             }
-            Route::Elsewhere => {
-                return Err("That chat is open in another Dial process".into());
-            }
+            // The engine copies a chat another process holds from its saved history.
             _ => {}
         }
         let command = Command::ForkSession(session_id);
@@ -1661,7 +2012,7 @@ impl Tabs {
                     }
                     ActivityState::Done => news.push(format!("“{title}” finished")),
                     ActivityState::Failed => news.push(format!("“{title}” failed")),
-                    ActivityState::Cancelled => news.push(format!("“{title}” cancelled")),
+                    ActivityState::Cancelled => news.push(format!("“{title}” stopped")),
                     _ => {}
                 }
             }

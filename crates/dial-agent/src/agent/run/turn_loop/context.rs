@@ -142,7 +142,11 @@ impl Agent<'_> {
         }
         // Identity is the entry this append created. Recovery and pending-plan notes are pushed
         // after it and must not become the admitted user request's entry.
-        let admitted = self.session.append(message)?;
+        let admitted = self.append_history(message)?;
+        // An ephemeral session has no journal to recover the prompt from.
+        if origin == TurnOrigin::User && self.session.path().is_some() {
+            ui.prompt_recorded();
+        }
         self.training_capture
             .set_source_turn(Some(admitted.as_str()));
         let recovery = self.session.take_recovery_diagnostics();
@@ -242,6 +246,14 @@ impl Agent<'_> {
                     ui.diagnostic(&format!("Provenance memory lookup unavailable: {error:#}"))
                 }
             }
+        }
+        if !self.hermetic
+            && let Some(cache) = &self.codebase
+        {
+            // Picks up files changed outside Dial since the last message.
+            cache.sync_symbols(&self.workspace);
+            // The workspace can be rebuilt between turns, so ranked search is reattached here.
+            self.workspace = self.workspace.clone().with_symbols(cache);
         }
         if self.config.codebase.ambient_context
             && let Some(saved) = self.codebase_context(

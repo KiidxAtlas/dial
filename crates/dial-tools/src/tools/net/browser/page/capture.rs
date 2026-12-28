@@ -193,13 +193,15 @@ pub(in crate::tools::net::browser) fn finish_recording(
         "ffmpeg",
         &crate::platform::fs::system_program_dirs(),
     )
+    .chain(crate::setup::deps::managed_media_program(
+        "ffmpeg",
+        &crate::config::types::default_user_dir(),
+    ))
     .find(|path| {
         path.canonicalize()
             .is_ok_and(|resolved| !resolved.starts_with(&workspace))
     })
-    .ok_or(
-        "browser recording requires ffmpeg on PATH (install it, for example `brew install ffmpeg`)",
-    )?;
+    .ok_or("browser recording requires ffmpeg; set it up with /setup ffmpeg")?;
     let mut command = Command::new(ffmpeg);
     command.args([
         "-hide_banner",
@@ -229,18 +231,9 @@ pub(in crate::tools::net::browser) fn finish_recording(
     ]);
     let mut policy = crate::runtime::process::Policy::bounded(FFMPEG_TIMEOUT, FFMPEG_STDOUT_CAP);
     policy.stderr_cap = FFMPEG_STDERR_CAP;
-    let finished = crate::runtime::process::run_with_policy(
-        command,
-        None,
-        policy,
-        cancel,
-        &mut |_, _| {},
-    )
-    .map_err(|error| {
-        format!(
-            "browser recording requires ffmpeg on PATH (install it, for example `brew install ffmpeg`): {error}"
-        )
-    })?;
+    let finished =
+        crate::runtime::process::run_with_policy(command, None, policy, cancel, &mut |_, _| {})
+            .map_err(|error| format!("browser recording could not run ffmpeg: {error}"))?;
     if !finished.success() {
         return Err(finished.failure("ffmpeg", FFMPEG_TIMEOUT));
     }

@@ -5,7 +5,7 @@ pub(super) static APPROVAL_POLICY: &[SettingDef] = &[field!(
     IN,
     "Approvals",
     "Approval mode",
-    "Write: edits and non-destructive commands run; destructive and outside-project actions ask. Ask: prompt before edits and commands. Auto: ordinary tool calls run; calls recovered from model text still ask. YOLO: also runs eligible calls recovered from text, including unintended ones. Explicit denials and sandbox limits still apply. Read-only: only read tools run.",
+    "When Dial asks before acting. This does not confine what an approved command can reach; Sandbox mode does. Write: edits and non-destructive commands run; destructive and outside-project actions ask. Ask: prompt before edits and commands. Auto: ordinary tool calls run; calls recovered from model text still ask. YOLO: also runs eligible calls recovered from text, including unintended ones. Explicit denials and sandbox limits still apply. Read-only: only read tools run.",
     Kind::Enum(APPROVAL),
 )];
 
@@ -23,7 +23,7 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         TO,
         "Sandbox",
         "Sandbox mode",
-        "Off: no confinement. Dev: read most of the system, write only the project. Strict: workspace only, no network.",
+        "What commands can reach once they run, whether or not you were asked. Approval mode decides when Dial asks. Off: no confinement. Dev: read most of the system, write only the project. Strict: workspace only, no network.",
         Kind::Enum(SANDBOX),
         true
     ),
@@ -422,6 +422,14 @@ pub(super) static EXECUTION: &[SettingDef] = &[
         "Undo shell changes",
         "Copy the project's source files before a turn's first shell command that may change files, so /undo and /undo files also restore files bash changed, created or deleted. Ignored files, dependency and build directories, credential-like files and effects outside the project are not covered. Projects over 20,000 source files or 512 MiB are not copied. Copies are instant on copy-on-write filesystems (APFS, Btrfs, XFS reflink) and full copies elsewhere.",
         Kind::Bool,
+    ),
+    field!(
+        shell.build_slots,
+        TO,
+        "Shell",
+        "Concurrent builds",
+        "Heavy builds (cargo, make, cmake, go, gradle, npm run build and similar) that may run at once across every Dial session on this machine. Others queue and start by themselves; a build queued for 10 minutes starts anyway. Zero picks a limit from the CPU cores and memory.",
+        numeric!(Int, 0..=64, step = 1),
     ),
 ];
 

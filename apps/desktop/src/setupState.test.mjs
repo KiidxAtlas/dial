@@ -1,22 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyFailure, lastRequestLabel, needsModelSetup, setupAnswers, verifiedAlternatives, welcomeSteps } from "./setupState.ts";
+import { classifyFailure, localFailure, lastRequestLabel, needsModelSetup, setupAnswers, verifiedAlternatives, welcomeSteps } from "./setupState.ts";
 
 const model = (overrides) => ({ provider: "anthropic", modelId: "m", label: "M", configured: false, local: false, listed: false, ...overrides });
 
 test("welcome checklist follows the engine check", () => {
   const cases = [
-    [null, true, ["checking", "later", "later"]],
-    [{ state: "missing", error: "x" }, false, ["next", "later", "later"]],
-    [{ state: "unlaunchable", error: "os error 193" }, false, ["next", "later", "later"]],
-    [{ state: "failed", error: "boom" }, false, ["problem", "next", "later"]],
-    [{ state: "unsupported", detail: "" }, false, ["done", "next", "later"]],
-    [{ state: "checked", status: { current: "1.2.3" } }, false, ["done", "next", "later"]],
+    [null, ["checking", "later", "later"]],
+    [{ state: "missing", error: "x" }, ["next", "later", "later"]],
+    [{ state: "unlaunchable", error: "os error 193" }, ["next", "later", "later"]],
+    [{ state: "failed", error: "boom" }, ["problem", "next", "later"]],
+    [{ state: "unsupported", detail: "" }, ["done", "next", "later"]],
+    [{ state: "checked", status: { current: "1.2.3" } }, ["done", "next", "later"]],
   ];
-  for (const [engine, checking, states] of cases) {
-    assert.deepEqual(welcomeSteps(engine, checking).map((s) => s.state), states, JSON.stringify(engine));
+  for (const [engine, states] of cases) {
+    assert.deepEqual(welcomeSteps(engine).map((s) => s.state), states, JSON.stringify(engine));
   }
-  assert.match(welcomeSteps({ state: "checked", status: { current: "1.2.3" } }, false)[0].detail, /1\.2\.3/);
+  assert.match(welcomeSteps({ state: "checked", status: { current: "1.2.3" } })[0].detail, /1\.2\.3/);
 });
 
 test("finish-setup card only for a live session without a usable model", () => {
@@ -41,6 +41,25 @@ test('request evidence only describes the exact route that ran', () => {
   assert.match(lastRequestLabel(model({}), request), /succeeded/);
   assert.match(lastRequestLabel(model({}), { ...request, succeeded: false }), /did not complete/);
   for (const choice of [null, model({provider: 'other'}), model({modelId: 'other'})]) assert.match(lastRequestLabel(choice, request), /No matching/);
+});
+
+test('local failures separate memory, context, loading and server causes', () => {
+  for (const [message, expected] of [
+    ['Failed to load model "big". Error: out of memory', 'memory'],
+    ['[METAL] Command buffer execution failed: Insufficient Memory', 'memory'],
+    ['kIOGPUCommandBufferCallbackErrorOutOfMemory', 'memory'],
+    ['context length exceeded', 'context'],
+    ['prompt (9000 tokens) + max tokens (100) exceeds the context (8192)', 'context'],
+    ['model server exited while loading the model', 'load'],
+    ['missing llama-server', 'load'],
+    ['managed model server exited during the request', 'server'],
+    ['connection refused', 'server'],
+    // Near misses: these words alone are not a cause.
+    ['Metal device found; tool call exceeded 30 seconds', null],
+    ['lost the context of this request', null],
+    ['no room for this', null],
+  ]) assert.equal(localFailure(message), expected, message);
+  assert.equal(classifyFailure('connection refused', false).kind, 'unavailable');
 });
 
 test('local diagnostics drop stale session and route evidence and prioritize user decisions', () => {

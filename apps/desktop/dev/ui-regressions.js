@@ -23,9 +23,11 @@ async function until(predicate, message) {
 }
 
 // By visible text, else by accessible name (file rows show name and folder apart; the label is the path).
+// A button's shortcut hint is hidden from assistive tech and is not part of its name.
+const buttonLabel = el => [...el.childNodes].filter(node => node.nodeName !== 'KBD' && node.nodeType !== Node.COMMENT_NODE).map(node => node.textContent).join('').trim();
 const button = (root, text) => {
   const usable = [...(root?.querySelectorAll('button') ?? [])].filter(el => !el.disabled && el.offsetWidth);
-  return usable.find(el => el.textContent.trim() === text) ?? usable.find(el => el.getAttribute('aria-label') === text);
+  return usable.find(el => buttonLabel(el) === text) ?? usable.find(el => el.getAttribute('aria-label') === text);
 };
 async function click(root, text) {
   (await until(() => button(root, text), text)).click();
@@ -130,7 +132,8 @@ export async function providerScenarios() {
     const sameJournal = state.snap.sessionId;
     state.patch({ engineId: worker + 1, settingsPage: null });
     pending.resolve({ applied: 'rebuild' });
-    await until(() => button(document, 'Add custom endpoint') && !note('Applying…'), 'old save settled');
+    // Both buttons stay disabled while a save is running.
+    await until(() => (button(document, 'Add provider') || button(document, 'Custom endpoint')) && !note('Applying…'), 'old save settled');
     assert(state.snap.sessionId === sameJournal && oldReads() === readCount && !note('Saved on original worker'), 'A replaced worker refreshed or showed old feedback');
     results.push('replace worker while applying without retargeting the refresh');
 
@@ -249,10 +252,10 @@ export async function sessionScenarios() {
     assert(first.method === 'soft' && first.instructions === 'first focus' && first.expectSession.engineId === state.snap.engineId, 'Compact dropped the selected method, focus or scope');
     await close('Compact');
     await type('/compact remote second focus');
-    await result('Compact', 'The conversation was compacted.');
+    await result('Compact', 'The chat was compacted.');
     old.resolve({ context_reset: true });
     await new Promise(resolve => requestAnimationFrame(resolve));
-    assert(panel('Compact')?.textContent.includes('The conversation was compacted.'), 'Late same-title compaction replaced its successor');
+    assert(panel('Compact')?.textContent.includes('The chat was compacted.'), 'Late same-title compaction replaced its successor');
     await close('Compact');
 
     const handoff = Promise.withResolvers();
@@ -271,11 +274,22 @@ export async function sessionScenarios() {
     results.push('compact and handoff options/results; late success or failure cannot replace or reopen a panel');
 
     const prefix = state.snap.entries.slice(0, state.snap.entries.findLastIndex(entry => entry.kind === 'user'));
+    window.__undoPreview = { files: { restored: ['src/kept.ts'], removed: ['src/new.ts'], unrestorable: [], edited_since: ['src/later.ts'] } };
     await fromMenu('Undo last turn');
-    await click(await confirmation(), 'Cancel');
+    const undoCard = await confirmation();
+    for (const line of ['Restores: src/kept.ts', 'Deletes: src/new.ts', 'Discards later edits to: src/later.ts'])
+      assert(undoCard.textContent.includes(line), `Undo confirmation omitted "${line}"`);
+    await click(undoCard, 'Cancel');
     await new Promise(resolve => requestAnimationFrame(resolve));
     assert(!calls.some(c => c.command === 'undo_turn') && JSON.stringify(state.snap.entries) === entries, 'Cancel changed the conversation');
     results.push('cancel undo keeps the turn and sends no IPC');
+
+    window.__undoPreview = { blocked: 'a job is still running' };
+    await fromMenu('Undo last turn');
+    await until(() => document.body.innerText.includes('a job is still running'), 'blocked undo reason');
+    assert(!calls.some(c => c.command === 'undo_turn') && JSON.stringify(state.snap.entries) === entries, 'A blocked undo changed the conversation');
+    results.push('blocked undo says why and asks nothing');
+    delete window.__undoPreview;
 
     await fromMenu('Undo last turn');
     await click(await confirmation(), 'Undo');
@@ -308,7 +322,7 @@ export async function questionScenarios() {
   };
   let shown = '';
   const card = () => [...document.querySelectorAll('.card.question')].find(el => el.querySelector('.ask p')?.textContent === shown);
-  const action = text => [...(card()?.querySelectorAll('button') ?? [])].find(el => el.textContent.trim() === text);
+  const action = text => [...(card()?.querySelectorAll('button') ?? [])].find(el => buttonLabel(el) === text);
   const input = () => card()?.querySelector('input.custom');
   const fill = value => {
     input().value = value;
@@ -343,7 +357,8 @@ export async function questionScenarios() {
     await until(() => answers[0], 'answer dispatch');
     state.patch({ connection: { state: 'ended' } });
     await frame();
-    assert(action('Skip')?.disabled && presentations.length === 2, 'Disconnected question is still actionable');
+    // While an answer is being sent, a status replaces the buttons.
+    assert(!button(card(), 'Skip') && !button(card(), 'Answer') && presentations.length === 2, 'Disconnected question is still actionable');
     state.patch({ connection });
     await until(() => presentations[2], 'same-card reconnection');
     presentations[2].resolve();
@@ -669,12 +684,20 @@ export async function checkpointScenarios() {
 /** The editor displays the Shell family without translating or widening a command-prefix rule. */
 export async function permissionScenarios() {
   const { ipc, original } = preview();
-  const rules = [{ index: 0, effect: 'allow', tool: 'bash', command_prefix: ['git', 'status'], paths: [] }];
+  const rules = [{ index: 0, effect: 'allow', tool: 'bash', command_prefix: ['git', 'status'], paths: [], saved: true },
+    { index: 1, effect: 'deny', tool: 'write', command_prefix: [], paths: [], saved: false }];
   const writes = [];
+  const folders = ['/shared'], folderChanges = [];
   ipc.invoke = async (command, args) => {
     if (command !== 'engine_call') return original(command, args);
     if (args.method === 'list_permission_rules') return { rules };
-    if (args.method === 'list_dirs') return { root: args.workspaceRoot, dirs: [] };
+    if (args.method === 'list_dirs') return { root: args.workspaceRoot, dirs: [...folders], read_only_dirs: ['/reference'] };
+    if (args.method === 'remove_dir' || args.method === 'add_dir') {
+      folderChanges.push([args.method, args.params.path]);
+      if (args.method === 'add_dir') folders.push(args.params.path);
+      else folders.splice(folders.indexOf(args.params.path), 1);
+      return {};
+    }
     if (args.method !== 'add_permission_rule') return original(command, args);
     writes.push(args.params);
     rules.push({ index: rules.length, ...args.params });
@@ -686,11 +709,22 @@ export async function permissionScenarios() {
     const labelled = (selector, text) => until(() => [...document.querySelectorAll(selector)]
       .find(el => (el.getAttribute('aria-label') ?? el.querySelector('.truncate, :scope')?.firstChild?.textContent ?? '').trim() === text
         || [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim() === text)), text);
-    (await labelled('.settings .nav .item', 'Tools')).click();
-    (await labelled('.settings .subtab', 'Safety & permissions')).click();
+    (await labelled('.settings .nav .item', 'Safety & permissions')).click();
     const id = await until(() => document.querySelector('input[aria-label="Engine permission ID"]'), 'permission editor');
     const form = id.form;
     assert(id.value === 'bash' && document.querySelector('.settings').textContent.includes('bash git status'), 'The editor hid the persisted permission ID');
+    const shown = document.querySelector('.settings');
+    assert(shown.textContent.includes('Saved in this project') && shown.textContent.includes('This chat only'), 'A rule does not say where it came from');
+    await until(() => shown.textContent.includes('/shared'), 'extra folders');
+    assert(shown.textContent.includes('Read and write · this chat') && shown.textContent.includes('Read-only · until Dial restarts'), 'A folder does not state its access and lifetime');
+    const folderRow = () => [...shown.querySelectorAll('.s-row')].find(row => row.textContent.includes('/shared'));
+    await click(folderRow(), 'Remove');
+    await until(() => !folderRow(), 'folder removed');
+    assert(!document.querySelector('[role="dialog"][aria-label="Remove folder"]'), 'Removing a folder asked first although it can be undone');
+    const undo = await until(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Undo'), 'folder Undo');
+    undo.click();
+    await until(folderRow, 'folder restored');
+    assert(JSON.stringify(folderChanges) === JSON.stringify([['remove_dir', '/shared'], ['add_dir', '/shared']]), 'Undo did not give back the same folder');
     const add = form.querySelector('button[type="submit"], button.btn-primary');
     assert(add.disabled, 'A command-prefix rule can be submitted without a prefix');
     const fill = (input, value) => {
@@ -702,7 +736,7 @@ export async function permissionScenarios() {
     await until(() => writes.length === 1 && add.disabled, 'saved command-prefix rule');
     const [saved] = writes;
     assert(saved.tool === 'bash' && saved.command_prefix.join(' ') === 'npm test' && saved.paths.length === 0, 'The rule did not retain its exact owner and command prefix');
-    return ['command rule preserves engine ID and requires a prefix'];
+    return ['folder removal offers Undo', 'command rule preserves engine ID and requires a prefix'];
   } finally {
     ipc.invoke = original;
   }
@@ -762,7 +796,7 @@ export async function toolOutcomeScenarios() {
       tool('accepted', 'run', 'inspection', 'expectedExit', 'succeeded'),
     ] });
     const summary = await until(() => run()?.querySelector('.line')?.textContent.includes('Expected exit') && run().querySelector('.line'), 'classified outcomes');
-    for (const label of ['Invalid call', 'Unsupported operation', 'Provider unavailable', 'Cancelled']) {
+    for (const label of ['Invalid call', 'Unsupported operation', 'Provider unavailable', 'Stopped']) {
       assert(summary.textContent.includes(label), `Missing ${label} in run summary`);
     }
     assert(!/Check (failed|passed)/.test(summary.textContent), 'Non-check outcome counted as verification');

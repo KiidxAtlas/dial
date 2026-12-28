@@ -20,6 +20,8 @@ use crate::storage::dump::{DumpKind, dump_session};
 use crate::storage::session::Session;
 
 enum Action {
+    /// The redacted report for a bug report, the same text other clients copy.
+    Report,
     /// Prints the session artifact folder (Dial's artifact store) without opening it.
     Artifacts,
     /// Writes a full session archive via `storage::dump`.
@@ -46,6 +48,11 @@ struct Item {
 
 /// Debug action items, in display order.
 const ITEMS: &[Item] = &[
+    Item {
+        name: "report",
+        label: "Report: for a bug report",
+        action: Action::Report,
+    },
     Item {
         name: "open-artifacts",
         label: "Open: artifact folder",
@@ -132,6 +139,7 @@ pub(super) fn run(shell: &mut Shell, app: &App, agent: &mut Agent<'_>, args: &st
     };
     let session = agent.session();
     let text = match &item.action {
+        Action::Report => Ok(crate::support_report::text(&app.layout, &app.reload())),
         Action::Artifacts => artifacts_text(session),
         Action::Dump => dump_text(&app.layout, session),
         Action::System => Ok(system_text(&app.layout.project_root)),

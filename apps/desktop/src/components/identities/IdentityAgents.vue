@@ -136,12 +136,12 @@ defineExpose({
   resize: none;
   padding: var(--space-sm-md) var(--space-md);
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   /* Ink-dark in both themes, like code. */
   background: #121a16;
   color: #f0e9d8;
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   line-height: 1.6;
   outline: none;
 }
@@ -159,7 +159,7 @@ defineExpose({
   background: var(--surface, var(--bg-2));
   color: var(--text);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   line-height: 1.55;
   outline: none;
 }
@@ -169,7 +169,7 @@ defineExpose({
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
 }
 .dirty-note { color: var(--id-accent); font-weight: 500; }

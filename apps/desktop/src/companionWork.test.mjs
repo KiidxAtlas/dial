@@ -28,8 +28,8 @@ test('an unconfirmed delegation stays visible without claiming progress or offer
   const html = await renderToString(createSSRApp({ render: () => h(Panel, { mind, busy: false, manage: async () => false }) }));
   assert.match(html, /Status unknown/);
   assert.match(html, /Check docs/);
-  assert.match(html, /Open session/);
-  assert.doesNotMatch(html, /Stop session|Remove from list/);
+  assert.match(html, /Open chat/);
+  assert.doesNotMatch(html, /Stop chat|Remove from list/);
   assert.equal(asideLine(mind), 'status unknown: Check docs');
   job.state = 'queued';
   assert.equal(asideLine(mind), 'queued: Check docs');
@@ -57,11 +57,16 @@ test('the Companion sidebar counts requests separately from working and queued s
     collabChats: { selected: '1', chats: [{ id: '1', title: 'Companion' }] }, plan: [], approvals: [],
   };
   const html = await renderToString(createSSRApp({ render: () => h(Sidebar, { snap }) }));
-  assert.match(html, /Needs you · 1 · Working · 1 · Queued · 1/);
+  assert.match(html, /Needs you · 1 · Running · 1 · Queued · 1/);
   assert.doesNotMatch(html, /aria-label="Chat activity"/);
 
-  // The ordinary chat filters count only chats they can open, not Companion's work.
-  snap.sessions = [...sessions, { id: 'ask', title: 'Review', waiting: true }, { id: 'task', title: 'Build', running: true }];
+  // Headings already show this work, so the filters would only repeat it.
+  snap.sessions = [...sessions, { id: 'ask', title: 'Review', waiting: true }, { id: 'task', title: 'Build', running: true }, { id: 'old', title: 'Old' }];
+  const headed = await renderToString(createSSRApp({ render: () => h(Sidebar, { snap }) }));
+  assert.doesNotMatch(headed, /aria-label="Chat activity"/);
+
+  // Work under Pinned has no such heading. The filters count only chats they can open, not Companion's work.
+  snap.sessions = snap.sessions.map(s => s.id === 'task' ? { ...s, pinned: true } : s);
   const mixed = await renderToString(createSSRApp({ render: () => h(Sidebar, { snap }) }));
   assert.match(mixed, /aria-label="Chat activity"[^>]*>.*?Active · 2.*?Needs you · 1/s);
 });

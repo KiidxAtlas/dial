@@ -31,6 +31,8 @@ pub struct ShortcutOverlay {
     /// While editing: the next key pressed is written into the chord field.
     recording: bool,
     message: Option<(String, bool)>,
+    /// Pins whether the terminal reports enhanced keys (tests); `None` reads the live state.
+    keyboard_enhanced: Option<bool>,
 }
 
 /// Display strings are also valid input tokens, including `Ctrl+,`, `Space` and `Plus`.
@@ -53,7 +55,17 @@ impl ShortcutOverlay {
             edit: None,
             recording: false,
             message: None,
+            keyboard_enhanced: None,
         }
+    }
+
+    /// Says so when this terminal may send `chord` as another key.
+    fn terminal_limit(&self, chord: &Chord) -> Option<String> {
+        let enhanced = self
+            .keyboard_enhanced
+            .unwrap_or_else(crate::ui::term::reports_key_releases);
+        (!enhanced && chord.needs_enhancement())
+            .then(|| format!(" {} may not reach Dial in this terminal.", chord.display()))
     }
 
     fn rows(&self, keys: &Keymap) -> Vec<Action> {
@@ -97,7 +109,7 @@ impl ShortcutOverlay {
     }
 
     pub fn handle(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
-        if self.panel_keys.handle_key(event, true) {
+        if self.panel_keys.handle_key(event, keys, true) {
             return OverlayEvent::None;
         }
         if let Event::Paste(value) = event {
@@ -118,7 +130,10 @@ impl ShortcutOverlay {
         if !pressed(key) {
             return OverlayEvent::None;
         }
-        if self.recording && self.edit.is_some() && keys.matches(Action::SelectCancel, key) {
+        if self.recording
+            && self.edit.is_some()
+            && super::panel_keys::matches(keys, Action::SelectCancel, key)
+        {
             // Esc leaves recording (type `Esc` to bind it); a second Esc leaves the editor.
             self.recording = false;
             self.message = None;
@@ -219,14 +234,26 @@ impl ShortcutOverlay {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, ctx: &DrawCtx) {
-        if self.panel_keys.draw(
-            frame,
-            ctx,
-            "Keyboard shortcuts",
-            "Type to filter · Enter edits a binding · Tab records a key · save validates the chord before applying",
-            false,
-            true,
-        ) {
+        if self.panel_keys.open() {
+            self.panel_keys.set_footer(self.hints(ctx.keys, None));
+            let (notes, movement) = if self.recording {
+                (
+                    "Press a key to add it to the field. To bind Esc, type its name instead.",
+                    Vec::new(),
+                )
+            } else if self.edit.is_some() {
+                (
+                    "Separate chords with spaces. Leave the field empty to disable a shortcut. Confirm and cancel cannot be disabled. Saving checks for conflicts and updates config.toml [keys] globally.",
+                    Vec::new(),
+                )
+            } else {
+                (
+                    "Type to filter by action, group or key. Esc clears a search first.",
+                    super::panel_keys::PanelKeys::movement_rows(ctx.keys),
+                )
+            };
+            self.panel_keys
+                .draw_sheet(frame, ctx, "Keyboard shortcuts", notes, movement);
             return;
         }
         panel(
@@ -252,42 +279,70 @@ impl ShortcutOverlay {
                 Style::default(),
             )
         };
+        let wrapped = |value: String, tok| {
+            text::wrap_words(&value, w)
+                .into_iter()
+                .map(move |row| line(row, tok))
+        };
         let mut out = Vec::new();
         if let Some((action, editor)) = &self.edit {
             let mut spans = vec![Span::styled(" Chords: ", theme.fg(Tok::Accent))];
             spans.extend(editor_spans(theme, editor, w.saturating_sub(9), false));
             out.push(filled(spans, w, Style::default()));
-            out.push(line(format!(" {}", action.describe()), Tok::Text));
-            out.push(line(
-                format!(" {} [{}]", action.id(), action.group()),
-                Tok::Muted,
-            ));
-            out.push(line(
+            let mut wrap = |message: String, tok| {
+                let room = h.saturating_sub(out.len() + 1);
+                if room > 0 {
+                    out.extend(wrapped(message, tok).take(room));
+                }
+            };
+            // Directly under the field, so short screens keep them.
+            for chord in editor
+                .text
+                .split_whitespace()
+                .filter_map(|token| Chord::parse(token).ok())
+            {
+                if let Some(other) = ctx.keys.conflict(*action, &chord) {
+                    wrap(
+                        format!(
+                            " {} is used by \"{}\". Edit that action first.",
+                            chord.display(),
+                            other.describe()
+                        ),
+                        Tok::Error,
+                    );
+                }
+                if let Some(limit) = self.terminal_limit(&chord) {
+                    wrap(limit, Tok::Warning);
+                }
+            }
+            wrap(format!(" {}", action.describe()), Tok::Text);
+            wrap(format!(" {} [{}]", action.id(), action.group()), Tok::Muted);
+            wrap(
                 format!(" Defaults: {}", action.defaults().join(" ")),
                 Tok::Muted,
-            ));
-            out.push(line(
-                " Space-separated chords (e.g. Ctrl+, Ctrl+4); empty disables.".into(),
+            );
+            wrap(
+                " Separate chords with spaces; empty disables.".into(),
                 Tok::Muted,
-            ));
-            out.push(line(
-                " Saved globally in config.toml [keys]; no project override.".into(),
+            );
+            wrap(
+                " Saved in config.toml [keys]. No project override.".into(),
                 Tok::Muted,
-            ));
+            );
             for (chord, by) in ctx.keys.shadowed(*action) {
-                out.push(line(
+                wrap(
                     format!(
                         " {} is taken by \"{}\" in the composer.",
                         chord.display(),
                         by.describe()
                     ),
                     Tok::Warning,
-                ));
+                );
             }
-            out.push(line(
-                " Conflicts are rejected; confirm/cancel controls cannot be disabled.".into(),
+            wrap(
+                " Conflicts are rejected. Confirm and cancel cannot be disabled.".into(),
                 Tok::Muted,
-            ));
+            );
         } else {
             let spans = super::widgets::search_field(
                 theme,
@@ -299,109 +354,32 @@ impl ShortcutOverlay {
             out.push(filled(spans, w, Style::default()));
             let rows = self.rows(ctx.keys);
             self.cursor = self.cursor.min(rows.len().saturating_sub(1));
-            // Reserve details, feedback and footer on normal terminals. Tiny terminals keep a list row.
-            let list_h = h.saturating_sub(7).max(1).min(h.saturating_sub(1));
-            self.page = list_h.max(1);
-            self.scroll =
-                crate::ui::chrome::keep_in_view(self.cursor, self.scroll, list_h, rows.len());
-            for row in 0..list_h {
-                let index = self.scroll + row;
-                if let Some(&action) = rows.get(index) {
-                    let selected = index == self.cursor;
-                    let fill = if selected {
-                        theme.bg(Tok::SelectedBg).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default()
-                    };
-                    let effective = chords(ctx.keys, action);
-                    let effective = if effective.is_empty() {
-                        "Disabled"
-                    } else {
-                        &effective
-                    };
-                    let prefix = format!(
-                        " {}{} ",
-                        if selected {
-                            theme.sym(Sym::Pointer)
-                        } else {
-                            " "
-                        },
-                        if ctx.keys.is_customized(action) {
-                            "*"
-                        } else {
-                            " "
-                        }
-                    );
-                    // On narrow terminals the selected row's details retain its group and state.
-                    let group = if w >= 88 {
-                        format!(" {}", text::pad(action.group(), 11))
-                    } else {
-                        String::new()
-                    };
-                    let key_w = (w / 3).min(27);
-                    let description_w =
-                        w.saturating_sub(text::width(&prefix) + key_w + text::width(&group) + 2);
-                    let description = text::pad(
-                        &text::ellipsize(action.describe(), description_w, theme.ascii()),
-                        description_w,
-                    );
-                    let mut spans = vec![
-                        Span::styled(prefix, theme.fg(Tok::Accent).patch(fill)),
-                        Span::styled(description, theme.fg(Tok::Text).patch(fill)),
-                        Span::styled(
-                            format!(
-                                " {}",
-                                text::pad(&text::ellipsize(effective, key_w, theme.ascii()), key_w)
-                            ),
-                            theme.fg(Tok::Accent).patch(fill),
-                        ),
-                        Span::styled(group, theme.fg(Tok::Muted).patch(fill)),
-                    ];
-                    spans.push(scroll_cell(theme, row, list_h, rows.len(), self.scroll));
-                    out.push(filled(spans, w, fill));
-                } else if row == 0 {
-                    out.push(line(
-                        " No matching shortcuts. Clear the search to see all actions.".into(),
-                        Tok::Muted,
-                    ));
-                } else {
-                    out.push(Line::default());
-                }
-            }
+            let mut details = Vec::new();
             if let Some(&action) = rows.get(self.cursor) {
                 let dot = theme.sym(Sym::Dot);
-                out.push(line(
-                    format!(
-                        " {} {dot} {} {dot} {}",
-                        action.group(),
-                        if ctx.keys.is_customized(action) {
-                            "customized"
-                        } else {
-                            "default keys"
-                        },
-                        action.id(),
-                    ),
+                let state = if ctx.keys.is_customized(action) {
+                    "customized"
+                } else {
+                    "default keys"
+                };
+                details.extend(wrapped(
+                    format!(" {} {dot} {state} {dot} {}", action.group(), action.id()),
                     Tok::Muted,
                 ));
-                out.push(line(format!(" {}", action.describe()), Tok::Text));
+                details.extend(wrapped(format!(" {}", action.describe()), Tok::Text));
                 let effective = chords(ctx.keys, action);
-                out.push(line(
-                    format!(
-                        " Effective: {}",
-                        if effective.is_empty() {
-                            "Disabled"
-                        } else {
-                            &effective
-                        }
-                    ),
-                    Tok::Accent,
-                ));
-                out.push(line(
+                let effective = if effective.is_empty() {
+                    "Disabled"
+                } else {
+                    &effective
+                };
+                details.extend(wrapped(format!(" Effective: {effective}"), Tok::Accent).take(h));
+                details.extend(wrapped(
                     format!(" Defaults: {}", action.defaults().join(" ")),
                     Tok::Muted,
                 ));
                 for (chord, by) in ctx.keys.shadowed(action) {
-                    out.push(line(
+                    details.extend(wrapped(
                         format!(
                             " {} is taken by \"{}\" in the composer.",
                             chord.display(),
@@ -410,52 +388,165 @@ impl ShortcutOverlay {
                         Tok::Warning,
                     ));
                 }
+                for chord in ctx.keys.chords(action) {
+                    if let Some(limit) = self.terminal_limit(chord) {
+                        details.extend(wrapped(limit, Tok::Warning));
+                    }
+                }
+            }
+            // Reserve the search, footer and at least one result, even when details wrap.
+            let list_h = h
+                .saturating_sub(details.len() + 2 + usize::from(self.message.is_some()))
+                .max(1)
+                .min(h.saturating_sub(1));
+            if rows.is_empty() {
+                out.extend(super::widgets::empty_rows(
+                    theme,
+                    "No matching shortcuts. Clear search to see all actions.",
+                    w,
+                    list_h,
+                ));
+            }
+            self.page = list_h.max(1);
+            self.scroll =
+                crate::ui::chrome::keep_in_view(self.cursor, self.scroll, list_h, rows.len());
+            for (row, &action) in rows.iter().skip(self.scroll).take(list_h).enumerate() {
+                let index = self.scroll + row;
+                let selected = index == self.cursor;
+                let fill = if selected {
+                    theme.bg(Tok::SelectedBg).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                let effective = chords(ctx.keys, action);
+                let effective = if effective.is_empty() {
+                    "Disabled"
+                } else {
+                    &effective
+                };
+                let prefix = format!(
+                    " {}{} ",
+                    if selected {
+                        theme.sym(Sym::Pointer)
+                    } else {
+                        " "
+                    },
+                    if ctx.keys.is_customized(action) {
+                        "*"
+                    } else {
+                        " "
+                    }
+                );
+                // On narrow terminals the selected row's details retain its group and state.
+                let group = if w >= 88 {
+                    format!(" {}", text::pad(action.group(), 11))
+                } else {
+                    String::new()
+                };
+                let key_w = (w / 3).min(27);
+                let description_w =
+                    w.saturating_sub(text::width(&prefix) + key_w + text::width(&group) + 2);
+                let description = text::pad(
+                    &text::ellipsize(action.describe(), description_w, theme.ascii()),
+                    description_w,
+                );
+                let mut spans = vec![
+                    Span::styled(prefix, theme.fg(Tok::Accent).patch(fill)),
+                    Span::styled(description, theme.fg(Tok::Text).patch(fill)),
+                    Span::styled(
+                        format!(
+                            " {}",
+                            text::pad(&text::ellipsize(effective, key_w, theme.ascii()), key_w)
+                        ),
+                        theme.fg(Tok::Accent).patch(fill),
+                    ),
+                    Span::styled(group, theme.fg(Tok::Muted).patch(fill)),
+                ];
+                spans.push(scroll_cell(theme, row, list_h, rows.len(), self.scroll));
+                out.push(filled(spans, w, fill));
+            }
+            if !rows.is_empty() {
+                out.resize(1 + list_h, Line::default());
+                out.extend(details);
             }
         }
+        let room = h.saturating_sub(1);
         if let Some((message, ok)) = &self.message {
-            out.push(line(
+            let feedback = wrapped(
                 format!(" {message}"),
                 if *ok { Tok::Success } else { Tok::Error },
-            ));
+            )
+            .take(room.saturating_sub(1))
+            .collect::<Vec<_>>();
+            out.truncate(room - feedback.len());
+            out.extend(feedback);
         }
-        let editing = self.edit.is_some();
-        let hints = if editing {
+        out.resize(room, Line::default());
+        let hints = self.hints(ctx.keys, Some(w));
+        out.push(filled(
+            hint_line(theme, &hints, w).spans,
+            w,
+            Style::default(),
+        ));
+        out
+    }
+
+    /// A footer has a width; the full key sheet lists movement and search separately.
+    fn hints(&self, keys: &Keymap, footer_width: Option<usize>) -> Vec<String> {
+        let compact = footer_width.is_some_and(|w| w < 36);
+        if self.recording {
+            return vec!["Esc stop recording".into()];
+        }
+        if self.edit.is_some() {
             vec![
-                hint(ctx.keys, Action::SelectConfirm, "save globally"),
-                if self.recording {
-                    "press a key".into()
+                hint(
+                    keys,
+                    Action::SelectConfirm,
+                    if compact { "save" } else { "save globally" },
+                ),
+                if compact {
+                    String::new()
                 } else {
-                    hint(ctx.keys, Action::SectionNext, "record key")
+                    hint(keys, Action::SectionNext, "record key")
                 },
-                "empty disables".into(),
-                hint(ctx.keys, Action::SelectCancel, "cancel"),
+                if compact {
+                    "F1".into()
+                } else {
+                    "F1 keys".into()
+                },
+                hint(keys, Action::SelectCancel, "cancel"),
             ]
         } else {
-            let movement = pair_label(ctx.keys, Action::SelectUp, Action::SelectDown);
-            let rows = self.rows(ctx.keys);
+            let movement = pair_label(keys, Action::SelectUp, Action::SelectDown);
+            let rows = self.rows(keys);
             let selected = rows.get(self.cursor).copied();
             vec![
                 if selected.is_some() {
-                    hint(ctx.keys, Action::SelectConfirm, "edit")
+                    hint(keys, Action::SelectConfirm, "edit")
                 } else {
                     String::new()
                 },
-                if movement.is_empty() || selected.is_none() {
+                if footer_width.is_none() || movement.is_empty() || selected.is_none() {
                     String::new()
                 } else {
                     format!("{movement} move")
                 },
-                "type to search".into(),
+                if footer_width.is_some() {
+                    "type to search".into()
+                } else {
+                    String::new()
+                },
                 // Restoring is only offered where it would change something.
-                if selected.is_some_and(|action| ctx.keys.is_customized(action))
+                if selected.is_some_and(|action| keys.is_customized(action))
                     && self.search.cursor == self.search.text.len()
                 {
                     "Delete restore defaults".into()
                 } else {
                     String::new()
                 },
+                "F1 keys".into(),
                 hint(
-                    ctx.keys,
+                    keys,
                     Action::SelectCancel,
                     if self.search.text.is_empty() {
                         "close"
@@ -464,29 +555,7 @@ impl ShortcutOverlay {
                     },
                 ),
             ]
-        };
-        // Keep the footer visible; show save errors ahead of less important detail on short screens.
-        if out.len() >= h {
-            out.truncate(h.saturating_sub(1));
-            if h > 1
-                && (!editing || h > 2)
-                && let Some((message, ok)) = &self.message
-            {
-                out[h - 2] = line(
-                    format!(" {message}"),
-                    if *ok { Tok::Success } else { Tok::Error },
-                );
-            }
         }
-        while out.len() < h.saturating_sub(1) {
-            out.push(Line::default());
-        }
-        out.push(filled(
-            hint_line(theme, &hints, w).spans,
-            w,
-            Style::default(),
-        ));
-        out
     }
 }
 

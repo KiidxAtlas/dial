@@ -127,6 +127,24 @@ struct RealHost {
     host: String,
     port: u16,
     program: Option<PathBuf>,
+    user_dir: PathBuf,
+}
+
+/// Ollama on `PATH`, or the copy setup downloaded into Dial's tools folder.
+fn find_program(user_dir: &Path) -> Option<PathBuf> {
+    crate::llm::local_format::find_server_on_path("ollama").or_else(|| managed_program(user_dir))
+}
+
+fn managed_program(user_dir: &Path) -> Option<PathBuf> {
+    if user_dir.as_os_str().is_empty() {
+        return None;
+    }
+    let dir = crate::config::paths::tools_dir(user_dir).join("ollama");
+    let name = format!("ollama{}", std::env::consts::EXE_SUFFIX);
+    // Linux archives keep `bin/ollama` beside `lib/ollama`; the others put it at the root.
+    [dir.join(&name), dir.join("bin").join(&name)]
+        .into_iter()
+        .find(|path| platform_fs::is_executable(path))
 }
 
 impl Host for RealHost {
@@ -145,8 +163,8 @@ impl Host for RealHost {
     fn spawn(&self, dir: &Path) -> Result<(ProcId, Lease)> {
         let program = match &self.program {
             Some(program) => program.clone(),
-            None => crate::llm::local_format::find_server_on_path("ollama").context(
-                "Ollama is not installed or not on PATH; install it (https://ollama.com/download) or start your embedding server",
+            None => find_program(&self.user_dir).context(
+                "Ollama is not installed or not on PATH; run `/setup ollama`, install it (https://ollama.com/download) or start your embedding server",
             )?,
         };
         let log = platform_fs::open_owner_only(
@@ -186,7 +204,7 @@ impl Host for RealHost {
 }
 
 /// Makes sure an Ollama server answers at `base_url`, a loopback `http://` address, starting
-/// `ollama serve` (`program`, or the one on PATH) when nothing listens there. Waits up to `wait`
+/// `ollama serve` (`program`, or an installed one) when nothing listens there. Waits up to `wait`
 /// for a started server. This process holds a lease until [`shutdown`].
 pub fn ensure(
     user_dir: &Path,
@@ -219,6 +237,7 @@ pub fn ensure_until(
         host,
         port,
         program: program.map(Path::to_path_buf),
+        user_dir: user_dir.to_path_buf(),
     };
     ensure_with(&dir, me, &host, deadline, cancel)
 }

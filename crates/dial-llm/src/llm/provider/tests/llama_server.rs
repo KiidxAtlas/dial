@@ -63,34 +63,42 @@ fn local_recovery_advisor_isolates_one_shot_controls_and_excludes_hosted_routes(
 }
 
 /// Local hints reach a detected local llama-server only: the request carries them, a hosted
-/// route is never probed or hinted, and a loop retry needs a penalty configured on a local route.
+/// route is never probed or hinted, and a loop retry changes only requests on a local route. The
+/// retry lowers effort without a penalty unless one is configured.
 #[test]
-fn local_hints_and_loop_penalty_retries_stay_on_local_routes() {
+fn local_hints_and_loop_retries_stay_on_local_routes() {
     use llm::local_hints::{LocalHints, LocalServer};
     let props = fake::json(
         200,
         &json!({"default_generation_settings": {"n_ctx": 4096}}),
     );
-    // One connection for the /props probe, then one per chat (the retry is the third).
-    let llama = fake::serve(vec![props, ok("{}"), ok("{}")]);
+    // One connection for the /props probe, then one per chat.
+    let llama = fake::serve(vec![props, ok("{}"), ok("{}"), ok("{}")]);
     let mut local = backend(endpoint(&format!("{}/v1", llama.url)));
     local.set_local_hints(LocalHints {
         cache_slot: Some(1),
         prompt_progress: true,
         ..Default::default()
     });
-    local.set_loop_penalty(Some(LocalHints {
+    assert_eq!(local.local_server(), Some(LocalServer::LlamaCpp));
+    local.chat(None, &request(), 5, None).unwrap();
+    local.set_loop_recovery(LocalHints {
+        reasoning_effort: Some("minimal".into()),
+        ..Default::default()
+    });
+    assert!(!local.retry_after_loop());
+    local.chat(None, &request(), 5, None).unwrap();
+    local.set_loop_recovery(LocalHints {
         thinking: Some(false),
         presence_penalty: Some(0.6),
         repetition_penalty: Some(1.3),
         ..Default::default()
-    }));
-    assert_eq!(local.local_server(), Some(LocalServer::LlamaCpp));
+    });
+    assert!(local.retry_after_loop());
     local.chat(None, &request(), 5, None).unwrap();
-    assert!(local.retry_with_loop_penalty());
-    local.chat(None, &request(), 5, None).unwrap();
-    assert_eq!(local.take_loop_penalty_retries(), 1);
-    assert_eq!(local.take_loop_penalty_retries(), 0);
+    let retries = local.take_loop_retries();
+    assert_eq!((retries.total, retries.penalized), (2, 1));
+    assert_eq!(local.take_loop_retries(), Default::default());
     let requests = llama.requests();
     let first = fake::body(&requests[1]);
     assert_eq!(first["cache_prompt"], true);
@@ -98,7 +106,13 @@ fn local_hints_and_loop_penalty_retries_stay_on_local_routes() {
     assert_eq!(first["return_progress"], true);
     assert!(first.get("presence_penalty").is_none());
     assert!(first.get("chat_template_kwargs").is_none());
-    let retry = fake::body(&requests[2]);
+    let plain = fake::body(&requests[2]);
+    assert_eq!(plain["reasoning_effort"], "minimal");
+    assert_eq!(plain["id_slot"], 1);
+    for field in ["presence_penalty", "repeat_penalty", "dry_multiplier"] {
+        assert!(plain.get(field).is_none(), "{field}: {plain}");
+    }
+    let retry = fake::body(&requests[3]);
     assert_eq!(retry["presence_penalty"], 0.6);
     assert_eq!(retry["repeat_penalty"], 1.3);
     assert_eq!(retry["chat_template_kwargs"]["enable_thinking"], false);
@@ -109,13 +123,30 @@ fn local_hints_and_loop_penalty_retries_stay_on_local_routes() {
         cache_slot: Some(1),
         ..Default::default()
     });
-    hosted.set_loop_penalty(Some(LocalHints {
+    hosted.set_loop_recovery(LocalHints {
         presence_penalty: Some(0.6),
         ..Default::default()
-    }));
+    });
     assert_eq!(hosted.local_server(), None);
-    assert!(!hosted.retry_with_loop_penalty());
-    assert_eq!(hosted.take_loop_penalty_retries(), 0);
+    assert!(!hosted.retry_after_loop());
+    assert_eq!(hosted.take_loop_retries(), Default::default());
+}
+
+/// A loop retry with nothing to overlay is counted without asking the server what it is.
+#[test]
+fn an_empty_loop_recovery_counts_the_retry_without_a_probe() {
+    let server = fake::serve(vec![ok("{}")]);
+    let mut local = backend(endpoint(&format!("{}/v1", server.url)));
+    assert!(!local.retry_after_loop());
+    let retries = local.take_loop_retries();
+    assert_eq!((retries.total, retries.penalized), (1, 0));
+    // The only scripted reply is still there for the chat: no probe consumed it.
+    local.chat(None, &request(), 5, None).unwrap();
+    assert_eq!(server.requests().len(), 1);
+
+    let mut hosted = backend(endpoint("https://api.example.invalid/v1"));
+    assert!(!hosted.retry_after_loop());
+    assert_eq!(hosted.take_loop_retries(), Default::default());
 }
 
 /// The repair retry on a detected llama-server carries `json_schema`; without `/props` the same
@@ -245,4 +276,96 @@ fn llama_server_without_jinja_fails_once_with_the_flag_to_add() {
         "{error:#}"
     );
     assert_eq!(server.requests().len(), 1);
+}
+
+/// A server that drops the model's special tokens leaves the word between them at the start of the
+/// answer. Its own template names that word, so neither the stream nor the saved reply keeps it.
+#[test]
+fn a_reasoning_label_from_the_servers_template_never_reaches_the_answer() {
+    let template = "{% for m in messages %}<|turn>{{ m.role }}\n{% if m.reasoning %}<|channel>thought\n{{ m.reasoning }}<channel|>{% endif %}{{ m.content }}<turn|>{% endfor %}";
+    let props = json!({"default_generation_settings": {}, "chat_template": template});
+    let delta = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
+    let done = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]});
+    let stream = |parts: &[&str]| {
+        let events = parts.iter().map(|part| delta(part)).chain([done.clone()]);
+        let body: String = events.map(|event| format!("data: {event}\n\n")).collect();
+        Script::Sse(body + "data: [DONE]\n\n")
+    };
+    let ask = |local: &mut Backend| {
+        let mut shown = String::new();
+        let mut on_text = |text: &str| {
+            shown.push_str(text);
+            true
+        };
+        let reply = local.chat(None, &request(), 5, Some(&mut on_text)).unwrap();
+        (reply, shown)
+    };
+
+    let llama = fake::serve(vec![
+        fake::json(200, &props),
+        stream(&["thought", "\n", "The answer"]),
+        stream(&["<|channel>thought\nplan<chan", "nel|>The answer"]),
+        stream(&["thoughtful ", "answer"]),
+        ok("thought\nThe answer"),
+    ]);
+    let mut local = backend(endpoint(&format!("{}/v1", llama.url)));
+    // Detection reads `/props` once; the requests reuse what it recorded.
+    assert!(local.endpoint_structured_output().is_some());
+    for (visible, reasoning) in [
+        ("The answer", ""),
+        ("The answer", "\nplan"),
+        ("thoughtful answer", ""),
+    ] {
+        let (reply, shown) = ask(&mut local);
+        assert_eq!((shown.as_str(), reply.text.as_str()), (visible, visible));
+        assert_eq!(reply.reasoning, reasoning);
+    }
+    let reply = local.chat(None, &request(), 5, None).unwrap();
+    assert_eq!(reply.text, "The answer");
+
+    // Without a template the same text is an ordinary answer.
+    let unknown = fake::serve(vec![stream(&["thought", "\n", "The answer"])]);
+    let mut other = backend(endpoint(&format!("{}/v1", unknown.url)));
+    let (reply, shown) = ask(&mut other);
+    assert_eq!(shown, "thought\nThe answer");
+    assert_eq!(reply.text, shown);
+}
+
+/// A saved thinking level is lowered for the retry after a loop, then applies again.
+#[test]
+fn a_loop_retry_lowers_a_pinned_effort_for_one_local_request() {
+    use llm::profiles::{ModelCapabilities, ModelProfile, ReasoningApi, ReasoningEffort as Effort};
+    let pinned = |effort| ModelProfile {
+        thinking: Some(true),
+        reasoning_effort: Some(effort),
+        capabilities: ModelCapabilities {
+            reasoning: ReasoningApi::OpenaiEffort,
+            reasoning_efforts: vec![Effort::None, Effort::Low, Effort::High],
+            ..Default::default()
+        },
+        ..ModelProfile::minimal("lm-studio", "test")
+    };
+    for effort in [Effort::High, Effort::Low] {
+        let mut local = backend(endpoint("http://127.0.0.1:1234/v1"));
+        local.profile = Some(pinned(effort));
+        local.retry_after_loop();
+        let retry = local.next_profile.take().unwrap();
+        retry.validate().unwrap();
+        let mut body = json!({});
+        retry.apply_openai(&mut body);
+        assert_eq!(body["reasoning_effort"], "none");
+        assert_eq!(
+            local.profile.as_ref().unwrap().reasoning_effort,
+            Some(effort)
+        );
+    }
+
+    let mut hosted = backend(endpoint("https://api.example.invalid/v1"));
+    hosted.profile = Some(pinned(Effort::High));
+    hosted.retry_after_loop();
+    assert!(hosted.next_profile.is_none());
+
+    // Nothing pinned: the local hints decide, so the profile stays as it is.
+    let mut unpinned = ModelProfile::minimal("lm-studio", "test");
+    assert!(!unpinned.lower_for_loop_retry());
 }

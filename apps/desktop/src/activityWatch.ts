@@ -4,6 +4,8 @@ export interface WatchWorker {
   phase?: string; health?: string; steps?: number; tools?: number; started_ms?: number;
   updated_ms?: number; elapsed_ms?: number;
   task?: string; result?: string;
+  isolated?: boolean; integrated?: boolean; cost_usd?: number;
+  role_mutates?: boolean; pending_approval_call?: string;
   collaboration?: { queued?: boolean; waiting?: string[]; blocked?: string[]; stale?: string[] };
   waiting_for_outputs?: boolean;
 }
@@ -38,12 +40,38 @@ export function workerStatus(row: Pick<WatchWorker, 'status' | 'collaboration' |
   return workerQueued(row) ? 'queued' : row.status;
 }
 
+/** Engine states that share one word everywhere in the app, matching the terminal (`StateMark::word` in dial-ui).
+ * A state that says more, such as queued, stopping or interrupted, keeps its own word. */
+const STATUS_WORDS: Record<string, string> = {
+  completed: 'done', succeeded: 'done', cancelled: 'stopped', canceled: 'stopped', aborted: 'stopped', in_progress: 'running',
+};
+
+/** A status as shown: engine states arrive in lower case and may use underscores. */
+export function statusText(state: string): string {
+  const words = STATUS_WORDS[state] ?? state.replaceAll('_', ' ').trim();
+  return words && words[0].toUpperCase() + words.slice(1);
+}
+
+/** The colour of a worker state, matching the terminal's (`StateMark::tok`). */
+export function statusTone(state: string): 'running' | 'done' | 'failed' | 'attention' | 'quiet' {
+  if (state === 'running') return 'running';
+  if (['done', 'completed', 'answered'].includes(state)) return 'done';
+  if (state === 'failed') return 'failed';
+  return ['queued', 'cancelled', 'canceled', 'interrupted'].includes(state) ? 'quiet' : 'attention';
+}
+
 export function workerDraftDetail(row: Pick<WatchWorker, 'collaboration'>): string {
   const draft = row.collaboration;
   if (draft?.blocked?.length) return `Blocked inputs: ${draft.blocked.join(', ')}`;
   if (draft?.stale?.length) return `Stale inputs: ${draft.stale.join(', ')}`;
   if (draft?.waiting?.length) return `Waiting for drafts: ${draft.waiting.join(', ')}`;
   return '';
+}
+
+export function workerIsolation({ isolated, integrated }: Pick<WatchWorker, 'isolated' | 'integrated'>): string {
+  if (integrated != null) return integrated ? 'Copy integrated' : 'Copy not fully integrated';
+  if (isolated != null) return isolated ? 'Copy requested' : 'Not requested';
+  return 'Not reported';
 }
 
 export const workerFilters = ['All', 'Attention', 'Running', 'Queued', 'Finished'] as const;
@@ -53,15 +81,17 @@ export type WorkerFilter = typeof workerFilters[number];
 export function workerActivity(row: WatchWorker) {
   const status = workerStatus(row);
   const health = status === 'running' ? row.health : undefined;
-  const label = health === 'slow' || health === 'stalled' ? health : status;
+  const pending = status === 'running' && row.pending_approval_call;
+  const label = pending ? 'approval' : health === 'slow' || health === 'stalled' ? health : status;
   let group: Exclude<WorkerFilter, 'All'> = 'Attention';
   if (label === 'running') group = 'Running';
   else if (label === 'queued') group = 'Queued';
-  else if (['done', 'completed', 'cancelled', 'canceled'].includes(label)) group = 'Finished';
-  const hint = workerDraftDetail(row) || (row.phase !== label ? row.phase : '');
+  else if (['done', 'completed', 'answered', 'cancelled', 'canceled'].includes(label)) group = 'Finished';
+  const hint = pending ? `Tool call: ${pending}` : workerDraftDetail(row) || (row.phase !== label ? row.phase : '');
   const name = row.name?.trim(), task = row.task?.trim();
   const title = name || task || row.role || row.agent || 'Worker';
-  const subtitle = task && task !== title ? task : hint;
+  const result = row.result?.trim();
+  const subtitle = result && result !== title ? result.slice(0, 180) : task && task !== title ? task : hint;
   return { row, group, label, hint, title, subtitle };
 }
 
@@ -75,6 +105,10 @@ export function workerRoster(workers: WatchWorker[], filter: WorkerFilter, query
     counts[group]++;
     return filter === 'All' || group === filter;
   });
+  // Keep the engine order within each priority, including while polling.
+  const priority = ({ group, label, row }: ReturnType<typeof workerActivity>) =>
+    label === 'approval' ? -1 : (group === 'Attention' ? 0 : 2) + (row.result?.trim() ? 0 : 1);
+  rows.sort((a, b) => priority(a) - priority(b));
   return { counts, rows };
 }
 

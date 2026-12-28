@@ -65,6 +65,8 @@ fn measured(name: &str, outcomes: &[bool], wall_time_ms: u64) -> MachineConfigur
                 unavailable_check_indices: vec![],
                 contract_sha256: "a".repeat(64),
                 agent_error_detail: None,
+                failed_response: None,
+                tool_error_details: vec![],
             }),
             id: format!("0:{index}"),
             passed: *passed,
@@ -233,6 +235,8 @@ fn legacy_configurations_and_reports_remain_readable() {
     let profiled: AssistanceOverrides =
         serde_json::from_value(json!({"local_profile": false})).unwrap();
     assert_eq!(profiled.local_profile, Some(false));
+    assert_eq!(profiled.local_guards, None);
+    assert_eq!(profiled.local_simple, None);
     let auto: AssistanceOverrides = serde_json::from_value(json!({"lean_local": "auto"})).unwrap();
     assert_eq!(auto.lean_local, Some(LeanLocal::Auto));
     let configuration: MachineConfiguration = serde_json::from_value(json!({

@@ -123,6 +123,12 @@ pub enum Intent {
     TestMcp {
         id: String,
     },
+    McpResources,
+    McpPrompts,
+    McpNotifications,
+    McpPrompt {
+        request: String,
+    },
     /// Remove an installed skill package (both its skills and its lock entry).
     RemoveSkill {
         id: String,
@@ -171,6 +177,10 @@ impl Intent {
             Intent::ToggleMcp { id, enable: false } => format!("Disable MCP server `{id}`"),
             Intent::RemoveMcp { id } => format!("Remove MCP server `{id}`"),
             Intent::TestMcp { id } => format!("Test MCP server `{id}`"),
+            Intent::McpResources => "List MCP resources".into(),
+            Intent::McpPrompts => "List MCP prompts".into(),
+            Intent::McpNotifications => "List MCP notification capabilities".into(),
+            Intent::McpPrompt { .. } => "Fetch MCP prompt for review".into(),
             Intent::RemoveSkill { id } => format!("Remove skill package `{id}`"),
             Intent::SmitheryInstall { name } => format!("Install Smithery server `{name}`"),
             Intent::SmitheryKey { .. } => "Check and save the Smithery API key".to_owned(),
@@ -191,6 +201,10 @@ impl Intent {
             self,
             Intent::InstallCuratedMcp { .. }
                 | Intent::DiscoverMcp
+                | Intent::McpResources
+                | Intent::McpPrompts
+                | Intent::McpNotifications
+                | Intent::McpPrompt { .. }
                 | Intent::ImportMcp { .. }
                 | Intent::InstallMcp { .. }
                 | Intent::RemoveMcp { .. }

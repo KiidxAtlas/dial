@@ -391,3 +391,58 @@ fn backend_for_local_route(config: &crate::config::secrets::Config, dir: &Path) 
     .with_secrets(config, dir)
     .unwrap()
 }
+
+#[test]
+fn xai_oauth_overrides_legacy_api_x_ai_url_and_attaches_grok_cli_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("user");
+    std::fs::create_dir_all(&user).unwrap();
+    write_grant(&user, "xai-oauth", json!({}));
+    let binding = llm::oauth::Binding::for_provider(&user, "xai-oauth").unwrap();
+    let mut remote = backend(endpoint("https://api.x.ai/v1"))
+        .with_protocol(Some(ApiProtocol::Responses))
+        .with_oauth(Some(binding));
+    let mut state = remote.retry_state(None);
+    let interrupt = Arc::new(AtomicBool::new(false));
+    let prepared = remote
+        .prepare_remote_auth(
+            &mut state,
+            recovery::AuthAttempt {
+                attempt: 1,
+                interrupt: &interrupt,
+                fallback_auth: None,
+                fallback_url: "https://api.x.ai/v1/responses",
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        prepared.url.as_deref(),
+        Some("https://cli-chat-proxy.grok.com/v1/responses")
+    );
+    assert_eq!(prepared.token(), Some("tok"));
+    let headers = &prepared.oauth_access.as_ref().unwrap().headers;
+    assert!(
+        headers
+            .iter()
+            .any(|(k, v)| k == "X-XAI-Token-Auth" && v == "xai-grok-cli"),
+        "{headers:?}"
+    );
+    assert!(
+        headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("x-grok-client-version")),
+        "{headers:?}"
+    );
+    assert!(
+        headers
+            .iter()
+            .any(|(k, v)| k == "x-grok-client-identifier" && v == "grok-shell"),
+        "{headers:?}"
+    );
+    assert!(
+        headers
+            .iter()
+            .any(|(k, v)| k == "User-Agent" && v == "xai-grok-cli"),
+        "{headers:?}"
+    );
+}

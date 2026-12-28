@@ -294,6 +294,7 @@ pub fn import(
         revision: None,
         cloud: None,
         findings,
+        not_reviewed: Vec::new(),
     })
 }
 

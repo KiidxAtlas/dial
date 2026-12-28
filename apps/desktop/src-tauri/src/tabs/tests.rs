@@ -153,19 +153,10 @@ fn busy_tab_keeps_latest_model_and_effort_until_both_settle() {
         level: level.into(),
     };
     let high = thinking("high");
-    let (next, mut model_receipt) = tabs
-        .active_mut()
-        .select_model_setting(model.clone())
-        .unwrap();
+    let (next, mut model_receipt) = tabs.active_mut().queue_edit(model.clone()).unwrap();
     assert_eq!(next, None);
-    let (_, mut discarded) = tabs
-        .active_mut()
-        .select_model_setting(thinking("low"))
-        .unwrap();
-    let (_, mut effort_receipt) = tabs
-        .active_mut()
-        .select_model_setting(high.clone())
-        .unwrap();
+    let (_, mut discarded) = tabs.active_mut().queue_edit(thinking("low")).unwrap();
+    let (_, mut effort_receipt) = tabs.active_mut().queue_edit(high.clone()).unwrap();
     assert_eq!(discarded.try_recv().unwrap(), Ok(false));
     assert!(model_receipt.try_recv().is_err());
     assert!(effort_receipt.try_recv().is_err());
@@ -234,7 +225,7 @@ fn failed_local_selection_can_retry_in_its_original_tab() {
         inventory: false,
     };
     tab.model.prepare_local_model_supported = true;
-    let (next, mut receipt) = tab.select_model_setting(pick.clone()).unwrap();
+    let (next, mut receipt) = tab.queue_edit(pick.clone()).unwrap();
     assert_eq!(next, Some(pick.clone()));
     tab.apply(Update::RequestFailed {
         command: pick.clone(),
@@ -251,10 +242,7 @@ fn failed_local_selection_can_retry_in_its_original_tab() {
         ("m.gguf", "one", "missing llama-server")
     );
     assert!(!tab.transitioning());
-    assert_eq!(
-        tab.select_model_setting(pick.clone()).unwrap().0,
-        Some(pick)
-    );
+    assert_eq!(tab.queue_edit(pick.clone()).unwrap().0, Some(pick));
     assert!(tab.local_load_failure().is_none());
     assert_eq!(tab.loading_local_model().as_deref(), Some("m.gguf"));
 }
@@ -272,8 +260,8 @@ fn model_edits_do_not_outlive_the_worker_or_pass_effort_to_the_old_model() {
         level: "high".into(),
     };
     let mut first = tab("one", false);
-    let (_, mut chosen) = first.select_model_setting(pick.clone()).unwrap();
-    let (next, mut waiting) = first.select_model_setting(effort.clone()).unwrap();
+    let (_, mut chosen) = first.queue_edit(pick.clone()).unwrap();
+    let (next, mut waiting) = first.queue_edit(effort.clone()).unwrap();
     assert_eq!(next, None);
     first.apply(Update::Requested {
         command: pick.clone(),
@@ -295,7 +283,7 @@ fn model_edits_do_not_outlive_the_worker_or_pass_effort_to_the_old_model() {
     assert_eq!(waiting.try_recv().unwrap(), Ok(false));
 
     let mut disconnected = tab("one", true);
-    let (_, mut receipt) = disconnected.select_model_setting(pick.clone()).unwrap();
+    let (_, mut receipt) = disconnected.queue_edit(pick.clone()).unwrap();
     disconnected.apply(Update::Message(Message::Disconnected {
         outstanding: vec![],
     }));
@@ -304,14 +292,14 @@ fn model_edits_do_not_outlive_the_worker_or_pass_effort_to_the_old_model() {
     assert!(!disconnected.transitioning());
 
     let mut vanished = tab("one", true);
-    let (_, mut receipt) = vanished.select_model_setting(pick.clone()).unwrap();
+    let (_, mut receipt) = vanished.queue_edit(pick.clone()).unwrap();
     let follow = vanished.apply(Update::Message(Message::Response {
         id: request_id(1),
         method: "send".into(),
         result: Ok(json!({"outcome": "completed"})),
     }));
     assert!(follow.contains(&pick));
-    assert!(vanished.dispatch_model_edit(pick).is_ok()); // The awaiting caller owns the error.
+    assert!(vanished.dispatch_edit(pick).is_ok()); // The awaiting caller owns the error.
     assert_eq!(
         receipt.try_recv().unwrap(),
         Err("Dial is not connected".into())
@@ -324,7 +312,7 @@ fn session_creation_blocks_another_transition_until_settled() {
     let mut tab = tab("old", false);
     let id = request_id(2);
     tab.apply(Update::Requested {
-        command: Command::NewSession,
+        command: Command::NewSession(Default::default()),
         id,
     });
     assert!(tab.opening_session());
@@ -337,7 +325,7 @@ fn session_creation_blocks_another_transition_until_settled() {
     assert!(!tab.transitioning());
     for end in [
         Update::RequestFailed {
-            command: Command::NewSession,
+            command: Command::NewSession(Default::default()),
             error: "not sent".into(),
         },
         Update::Message(Message::Disconnected {
@@ -347,7 +335,7 @@ fn session_creation_blocks_another_transition_until_settled() {
         let (reply, receipt) = mpsc::channel();
         tab.new_session_reply = Some(reply);
         tab.apply(Update::Requested {
-            command: Command::NewSession,
+            command: Command::NewSession(Default::default()),
             id,
         });
         tab.apply(end);
@@ -661,6 +649,7 @@ fn a_new_tab_starts_with_the_sidebar_on_screen() {
         title: "One".into(),
         updated: String::new(),
         messages: 1,
+        last_message: String::new(),
         pinned: false,
         current: true,
         open_elsewhere: false,
@@ -806,6 +795,7 @@ fn a_session_held_by_another_dial_process_is_not_resumed_into_a_copy() {
             title: "Same title".into(),
             updated: String::new(),
             messages: 4,
+            last_message: String::new(),
             pinned: false,
             current: false,
             open_elsewhere: id == "s2",
@@ -815,6 +805,23 @@ fn a_session_held_by_another_dial_process_is_not_resumed_into_a_copy() {
     // Resuming would make the engine fork a sibling with the same title on every click.
     assert_eq!(tabs.route_resume("s2"), Route::Elsewhere);
     assert_eq!(tabs.route_resume("s3"), Route::Here);
+    // The refusal offers a deliberate copy, so asking for one must not be refused the same way.
+    let started = std::cell::Cell::new(false);
+    let copied = tabs.duplicate_session(
+        "s2".into(),
+        || {
+            started.set(true);
+            None
+        },
+        "unavailable",
+    );
+    assert!(
+        started.get()
+            || !copied
+                .as_ref()
+                .is_err_and(|e| e.contains("another Dial process")),
+        "{copied:?}"
+    );
     // A session another tab of this window runs is still reached through that tab.
     tabs.open(tab("s2", false));
     assert_eq!(tabs.route_resume("s2"), Route::Switch(1));
@@ -1192,10 +1199,17 @@ fn normal_new_chat_retries_actor_busy_once_without_losing_its_receipt() {
         let id = request_id(2);
         let (reply, receipt) = mpsc::channel();
         let starts = std::cell::Cell::new(0);
+        // The new worker stays connecting, so its queue accepts the new session's setup.
+        let (_worker_guard, worker_stopped) = mpsc::channel::<()>();
+        let worker_stopped = std::sync::Arc::new(std::sync::Mutex::new(worker_stopped));
         let spawn = || {
             starts.set(starts.get() + 1);
+            let stopped = worker_stopped.clone();
             Some(Engine::spawn_checked(
-                || Err("test worker does not launch a child".into()),
+                move || {
+                    let _ = stopped.lock().unwrap().recv();
+                    Err("test worker does not launch a child".into())
+                },
                 Arc::new(|| {}),
                 None,
                 false,
@@ -1203,6 +1217,11 @@ fn normal_new_chat_retries_actor_busy_once_without_losing_its_receipt() {
         };
         tabs.start_new_session(
             only_if_idle,
+            crate::engine::NewSessionSetup {
+                keep_from: Some("source".into()),
+                approval: Some("auto".into()),
+                ..Default::default()
+            },
             &spawn,
             "unavailable",
             confirm.then_some(reply),
@@ -1211,7 +1230,7 @@ fn normal_new_chat_retries_actor_busy_once_without_losing_its_receipt() {
         drop(stop_guard);
         assert_eq!(starts.get(), 0);
         tabs.active_mut().apply(Update::Requested {
-            command: Command::NewSession,
+            command: Command::NewSession(Default::default()),
             id,
         });
         tabs.active_mut().apply(Update::Message(Message::Response {
@@ -1231,7 +1250,25 @@ fn normal_new_chat_retries_actor_busy_once_without_losing_its_receipt() {
             if confirm {
                 assert_eq!(receipt.try_recv(), Err(mpsc::TryRecvError::Empty));
             }
-            tabs.active_mut().apply(ready("fresh"));
+            tabs.active_mut().apply(ready("deferred"));
+            tabs.active_mut().apply(Update::Requested {
+                command: Command::NewSession(Default::default()),
+                id,
+            });
+            if confirm {
+                // Connecting is not the receipt: the session with the kept setup follows it.
+                assert_eq!(receipt.try_recv(), Err(mpsc::TryRecvError::Empty));
+            }
+            tabs.active_mut()
+                .apply(Update::Message(Message::Event(Event {
+                    kind: "active_session".into(),
+                    body: json!({"session_id": "fresh"}),
+                })));
+            tabs.active_mut().apply(Update::Message(Message::Response {
+                id,
+                method: "new_session".into(),
+                result: Ok(json!({"session_id": "fresh"})),
+            }));
             assert_eq!(tabs.active().session(), Some("fresh"));
             if confirm {
                 assert_eq!(receipt.try_recv(), Ok(Ok("fresh".into())));
@@ -1243,6 +1280,29 @@ fn normal_new_chat_retries_actor_busy_once_without_losing_its_receipt() {
             assert_eq!(receipt.try_recv(), Ok(Err("actor unavailable".into())));
         }
     }
+}
+
+#[test]
+fn a_new_chat_keeps_only_the_setup_its_kind_of_start_asks_for() {
+    let mut source = tab("source", false);
+    source.model.approval = Some("auto".into());
+    let unrelated = source.new_session_setup(false, true);
+    assert_eq!(unrelated.keep_from.as_deref(), Some("source"));
+    assert!(!unrelated.keep_folders && !unrelated.plan_mode);
+    assert_eq!(unrelated.approval, None);
+    let cleared = source.new_session_setup(true, true);
+    assert_eq!(cleared.keep_from.as_deref(), Some("source"));
+    assert!(cleared.keep_folders && cleared.plan_mode);
+    assert_eq!(cleared.approval.as_deref(), Some("auto"));
+
+    // An unused chat has no journal for another worker to read; the rest still applies.
+    let elsewhere = source.setup_for_worker(cleared.clone());
+    assert_eq!(elsewhere.keep_from, None);
+    assert!(!elsewhere.keep_folders && elsewhere.plan_mode);
+    let used = tab("source", true);
+    let kept = used.setup_for_worker(cleared);
+    assert_eq!(kept.keep_from.as_deref(), Some("source"));
+    assert!(kept.keep_folders);
 }
 
 #[test]
@@ -1462,4 +1522,100 @@ fn a_busy_refused_tool_registration_is_sent_again_before_the_prompt() {
         // The pending registration is consumed; a later prompt does not wait or retry again.
         assert!(tab.settle_host_tools_with(|_| panic!("{label}: retried twice")));
     }
+}
+
+fn change(method: &'static str, params: serde_json::Value) -> Command {
+    Command::ChangeSession {
+        session_id: "one".into(),
+        method,
+        params,
+    }
+}
+
+fn effort(level: &str) -> Command {
+    Command::SetThinking {
+        session_id: "one".into(),
+        level: level.into(),
+    }
+}
+
+fn respond(tab: &mut Tab, id: u64, method: &str, error: Option<&str>) -> Vec<Command> {
+    let result = match error {
+        None => Ok(json!({})),
+        Some(code) => Err(dial_client::RpcError {
+            code: Some(code.into()),
+            message: "refused".into(),
+        }),
+    };
+    tab.apply(Update::Message(Message::Response {
+        id: request_id(id),
+        method: method.into(),
+        result,
+    }))
+}
+
+#[test]
+fn an_effort_picked_during_a_turn_shows_at_once_and_applies_when_it_ends() {
+    let mut tab = tab("one", true);
+    assert_eq!(tab.pending_changes(), None);
+    let (now, mut receipt) = tab.queue_edit(effort("high")).unwrap();
+    assert_eq!(now, None);
+    assert_eq!(
+        tab.pending_changes().unwrap().thinking.as_deref(),
+        Some("high")
+    );
+
+    let follow = respond(&mut tab, 1, "send", None);
+    assert!(follow.contains(&effort("high")));
+    assert_eq!(
+        tab.pending_changes().unwrap().thinking.as_deref(),
+        Some("high")
+    );
+    assert!(receipt.try_recv().is_err());
+}
+
+#[test]
+fn session_changes_wait_in_order_and_only_a_matching_one_is_replaced() {
+    let mut tab = tab("one", true);
+    let vibe = |on: bool| change("set_mode", json!({"mode": "vibe", "enabled": on}));
+    let (_, mut first) = tab.queue_edit(vibe(true)).unwrap();
+    let (_, mut plan) = tab
+        .queue_edit(change("plan", json!({"enabled": true})))
+        .unwrap();
+    let (_, _last) = tab.queue_edit(vibe(false)).unwrap();
+    assert_eq!(first.try_recv().unwrap(), Ok(false));
+    let shown = tab.pending_changes().unwrap().changes;
+    assert_eq!(
+        shown.iter().map(|c| c.method).collect::<Vec<_>>(),
+        ["plan", "set_mode"]
+    );
+    assert_eq!(shown[1].params["enabled"], false);
+
+    assert!(tab.cancel_edit(&change("plan", json!({"enabled": true}))));
+    assert!(!tab.cancel_edit(&change("plan", json!({"enabled": true}))));
+    assert_eq!(plan.try_recv().unwrap(), Ok(false));
+    assert!(respond(&mut tab, 1, "send", None).contains(&vibe(false)));
+}
+
+#[test]
+fn a_queued_change_never_reaches_another_session() {
+    let mut tab = tab("one", true);
+    let foreign = Command::ChangeSession {
+        session_id: "two".into(),
+        method: "plan",
+        params: json!({"enabled": true}),
+    };
+    assert!(tab.queue_edit(foreign).is_err());
+    assert_eq!(tab.pending_changes(), None);
+}
+
+#[test]
+fn a_disconnect_drops_what_was_waiting() {
+    let mut tab = tab("one", true);
+    let (_, mut receipt) = tab.queue_edit(effort("high")).unwrap();
+    tab.apply(Update::Message(Message::Disconnected {
+        outstanding: vec![],
+    }));
+    assert!(receipt.try_recv().is_err());
+    assert_eq!(tab.pending_changes(), None);
 }

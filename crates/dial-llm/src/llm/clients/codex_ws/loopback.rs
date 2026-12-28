@@ -148,6 +148,156 @@ fn idle_cached_socket_is_replaced_before_sending() {
     assert!(SESSIONS.lock().remove(&socket_key).is_some());
 }
 
+#[test]
+fn a_warmed_socket_carries_the_next_request_without_the_finished_turns_state() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}/codex/responses");
+    let key = format!("loopback-warm-{addr}");
+    let cache_key = socket_key(&key, Some("acct"), "gpt-test");
+    // One accepted connection only: a request that opened its own socket would hang and time out.
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let headers = Arc::new(std::sync::Mutex::new(None));
+        let recorder = HeaderRecorder {
+            headers: headers.clone(),
+        };
+        let mut socket = tungstenite::accept_hdr(stream, recorder).unwrap();
+        let request = text(&mut socket);
+        send(&mut socket, completed("r1", "ok"));
+        let headers = headers.lock().unwrap().take().unwrap();
+        (headers, request)
+    });
+    super::super::responses::record_codex_turn_state(&key, "finished-turn");
+    let route = || WarmRoute {
+        url: url.clone(),
+        account_id: Some("acct".into()),
+        model: "gpt-test".into(),
+        service_tier: None,
+        session_key: key.clone(),
+    };
+    assert!(warm(route(), |_| Ok(WarmAuth {
+        token: crate::llm::auth::SecretToken::new("test-token".into()),
+        headers: Vec::new(),
+    })));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !SESSIONS.lock().contains_key(&cache_key) {
+        assert!(
+            Instant::now() < deadline,
+            "the warm socket was never cached"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        warm(route(), |_| panic!("a usable socket must not be replaced")),
+        "repeating is a no-op"
+    );
+    let tracker = wire::Shared::default();
+    let _scope = wire::Scope::enter(tracker.clone());
+    let endpoint = super::super::responses::Endpoint {
+        url: &url,
+        token: "test-token",
+        account_id: Some("acct"),
+        model: "gpt-test",
+        headers: &[],
+    };
+    assert_eq!(run_exchange(endpoint, &key).unwrap().text, "ok");
+    assert_eq!(
+        tracker.lock().latest().unwrap().route,
+        Some("websocket_reused")
+    );
+    let (headers, request) = server.join().unwrap();
+    assert_eq!(headers["session_id"], key.as_str());
+    assert!(!headers.contains_key(super::super::responses::TURN_STATE_HEADER));
+    assert!(request["previous_response_id"].is_null());
+    SESSIONS.lock().remove(&cache_key);
+}
+
+#[test]
+fn a_warmed_api_key_socket_serves_only_the_key_that_opened_it() {
+    for (token, reused) in [("key-one", true), ("key-two", false)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/v1/responses");
+        let key = format!("loopback-api-warm-{addr}");
+        let cache_key = socket_key(&key, Some(API_ACCOUNT), "gpt-test");
+        let server = std::thread::spawn(move || {
+            let accept = || {
+                let (stream, _) = listener.accept().unwrap();
+                let headers = Arc::new(std::sync::Mutex::new(None));
+                let recorder = HeaderRecorder {
+                    headers: headers.clone(),
+                };
+                let socket = tungstenite::accept_hdr(stream, recorder).unwrap();
+                (socket, headers.lock().unwrap().take().unwrap())
+            };
+            let (mut socket, warmed) = accept();
+            let mut used = warmed.clone();
+            if !reused {
+                (socket, used) = accept();
+            }
+            let _ = text(&mut socket);
+            send(&mut socket, completed("r1", "ok"));
+            (warmed, used)
+        });
+        let route = WarmRoute {
+            url: url.clone(),
+            account_id: None,
+            model: "gpt-test".into(),
+            service_tier: None,
+            session_key: key.clone(),
+        };
+        assert!(warm(route, |_| Ok(WarmAuth {
+            token: crate::llm::auth::SecretToken::new("key-one".into()),
+            headers: vec![("x-team".into(), "blue".into())],
+        })));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !SESSIONS.lock().contains_key(&cache_key) {
+            assert!(
+                Instant::now() < deadline,
+                "the warm socket was never cached"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let tracker = wire::Shared::default();
+        let _scope = wire::Scope::enter(tracker.clone());
+        assert_eq!(run_api(&url, token, &key, &chat()).unwrap().text, "ok");
+        let expected = if reused {
+            "websocket_reused"
+        } else {
+            "websocket_new"
+        };
+        assert_eq!(tracker.lock().latest().unwrap().route, Some(expected));
+        let (warmed, used) = server.join().unwrap();
+        assert_eq!(warmed["authorization"], "Bearer key-one");
+        assert_eq!(warmed["x-team"], "blue");
+        assert_eq!(used["authorization"], format!("Bearer {token}").as_str());
+        forget(&key);
+    }
+}
+
+#[test]
+fn warming_respects_an_active_response_the_cooldown_and_an_http_pin() {
+    let key = "warm-claims";
+    let cache_key = socket_key(key, Some("acct"), "gpt-test");
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    LIVE.lock().insert(key.into(), tx);
+    assert!(!claim_warm(key, &cache_key), "a response is active");
+    LIVE.lock().remove(key);
+    assert!(claim_warm(key, &cache_key));
+    assert!(!claim_warm(key, &cache_key), "one attempt per cooldown");
+    SSE_ONLY.lock().insert(cache_key.clone());
+    let route = WarmRoute {
+        url: "http://127.0.0.1:9/codex/responses".into(),
+        account_id: Some("acct".into()),
+        model: "gpt-test".into(),
+        service_tier: None,
+        session_key: key.into(),
+    };
+    assert!(!warm(route, |_| panic!("a pinned route opens no socket")));
+    SSE_ONLY.lock().remove(&cache_key);
+}
+
 /// Handshake callback that keeps the request headers. A named `Callback` rather than a closure,
 /// because the trait fixes the large `ErrorResponse` error type.
 struct HeaderRecorder {
@@ -820,4 +970,149 @@ fn accepted_steering_attaches_to_successor_then_chains() {
     server.join().unwrap();
     assert!(!SSE_ONLY.lock().contains(&format!("{key}\0acct\0gpt-test")));
     forget(&key);
+}
+
+fn run_api(url: &str, token: &str, key: &str, chat: &Chat) -> Option<Reply> {
+    let mut on_text = None;
+    let mut on_event = |_: &StreamEvent| true;
+    exchange_api(
+        crate::llm::Endpoint {
+            headers: &[("x-team", "blue")],
+            url,
+            auth: Some(token),
+            model: "gpt-test",
+        },
+        &mut crate::llm::transports::Exchange {
+            req: chat,
+            limits: crate::llm::Limits {
+                timeout_secs: 5,
+                interrupt: Arc::new(AtomicBool::new(false)),
+            },
+            profile: None,
+            framing: None,
+            on_text: &mut on_text,
+            on_event: &mut on_event,
+        },
+        None,
+        key,
+    )
+    .unwrap()
+}
+
+/// `chat()` answered by `reply`, with another user message.
+fn follow_up(reply: &Reply) -> Chat {
+    let mut chat = chat();
+    chat.messages
+        .push(json!({"role":"assistant","content":reply.text,
+        "dial_provider_content":reply.provider_content}));
+    chat.messages.push(json!({"role":"user","content":"more"}));
+    chat
+}
+
+fn refused(code: &str) -> Value {
+    json!({"type":"error","status":400,"error":{"type":"invalid_request_error","code":code}})
+}
+
+#[test]
+fn an_api_key_socket_chains_replays_a_lost_chain_and_never_outlives_its_key() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}/v1/responses");
+    let key = format!("loopback-api-{addr}");
+    let server = std::thread::spawn(move || {
+        let accept = || {
+            let (stream, _) = listener.accept().unwrap();
+            let headers = Arc::new(std::sync::Mutex::new(None));
+            let recorder = HeaderRecorder {
+                headers: headers.clone(),
+            };
+            let socket = tungstenite::accept_hdr(stream, recorder).unwrap();
+            (socket, headers.lock().unwrap().take().unwrap())
+        };
+        let (mut first, headers) = accept();
+        let opening = text(&mut first);
+        send(
+            &mut first,
+            json!({"type":"response.created","response":{"id":"r1"}}),
+        );
+        send(&mut first, completed("r1", "one"));
+        let delta = text(&mut first);
+        send(&mut first, refused("previous_response_not_found"));
+        let (mut second, _) = accept();
+        let replay = text(&mut second);
+        send(
+            &mut second,
+            json!({"type":"response.created","response":{"id":"r2"}}),
+        );
+        send(&mut second, completed("r2", "two"));
+        // A different key must arrive on its own connection.
+        let (mut third, rotated) = accept();
+        let _ = text(&mut third);
+        send(&mut third, completed("r3", "three"));
+        (headers, opening, delta, replay, rotated)
+    });
+    let tracker = wire::Shared::default();
+    let _scope = wire::Scope::enter(tracker.clone());
+    let route = || tracker.lock().latest().unwrap().route;
+
+    let reply = run_api(&url, "key-one", &key, &chat()).unwrap();
+    assert_eq!(
+        (reply.text.as_str(), route()),
+        ("one", Some("websocket_new"))
+    );
+    let reply = run_api(&url, "key-one", &key, &follow_up(&reply)).unwrap();
+    assert_eq!(
+        (reply.text.as_str(), route()),
+        ("two", Some("websocket_new_replay"))
+    );
+    let reply = run_api(&url, "key-two", &key, &chat()).unwrap();
+    assert_eq!(
+        (reply.text.as_str(), route()),
+        ("three", Some("websocket_new"))
+    );
+
+    let (headers, opening, delta, replay, rotated) = server.join().unwrap();
+    assert_eq!(headers["authorization"], "Bearer key-one");
+    assert_eq!(rotated["authorization"], "Bearer key-two");
+    assert_eq!(headers["x-team"], "blue");
+    assert!(!headers.contains_key("session_id"), "no Codex identity");
+    assert_eq!(opening["type"], "response.create");
+    assert_eq!(opening["store"], false);
+    assert!(opening.get("stream").is_none(), "{opening}");
+    assert_eq!(delta["previous_response_id"], "r1");
+    assert_eq!(delta["input"].as_array().unwrap().len(), 1);
+    assert!(replay["previous_response_id"].is_null());
+    assert_eq!(replay["input"].as_array().unwrap().len(), 3);
+    forget(&key);
+}
+
+#[test]
+fn a_rejected_api_key_request_goes_to_http_and_only_a_refusal_is_remembered() {
+    for (code, pinned) in [("rate_limit_exceeded", false), ("invalid_api_key", true)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/v1/responses");
+        let key = key_of(addr);
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let _ = text(&mut socket);
+            assert!(
+                submit(&key_of(addr), json!([{"role":"user","content":"steer"}]))
+                    .unwrap()
+                    .is_none(),
+                "an API-key response is not steered"
+            );
+            send(&mut socket, refused(code));
+        });
+        assert!(run_api(&url, "key", &key, &chat()).is_none(), "{code}");
+        server.join().unwrap();
+        let cache_key = socket_key(&key, Some(API_ACCOUNT), "gpt-test");
+        assert_eq!(SSE_ONLY.lock().remove(&cache_key), pinned, "{code}");
+        assert!(!SESSIONS.lock().contains_key(&cache_key), "{code}");
+    }
+}
+
+fn key_of(addr: std::net::SocketAddr) -> String {
+    format!("loopback-api-refused-{addr}")
 }

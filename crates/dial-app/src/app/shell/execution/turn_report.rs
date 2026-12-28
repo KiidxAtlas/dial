@@ -3,6 +3,7 @@
 //! `control.efficiency.inference_latency`, so it keeps no state of its own.
 
 use crate::ui::transcript::{Disclosure, ReceiptCheck, TurnOutcome, TurnReceipt};
+use dial_core::text::check_status_label;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -162,11 +163,11 @@ pub(crate) fn outcome(summary: &Value, latency: &Value) -> TurnOutcome {
     }
     lines.extend(obligations);
     if obligations_missing {
-        lines.push("Outstanding: recorded open obligations; inspect /evidence".to_owned());
+        lines.push("Outstanding: some requirements are still open; see /evidence".to_owned());
     }
     if effects_unknown {
         lines.push(
-            "Effects: unknown — inspect retained tool status and effects; no replay is authorized"
+            "Effects: unknown — check the tool results and what changed; do not repeat the work"
                 .to_owned(),
         );
     }
@@ -185,12 +186,15 @@ pub(crate) fn outcome(summary: &Value, latency: &Value) -> TurnOutcome {
     if let Some(timing) = timing_line(latency) {
         lines.push(timing);
     }
+    if let Some(marks) = turn_marks_line(&latency["turn"]) {
+        lines.push(marks);
+    }
     // Recovery and outstanding work take precedence over optional review/undo. This is
     // presentation of retained facts, never permission to replay a turn or its tools.
     let next = if effects_unknown {
-        "inspect retained tool status and effects before continuing; do not replay uncertain or completed operations; send a follow-up message for unfinished work only"
+        "check the tool results and what changed before continuing; do not repeat uncertain or completed work; send a follow-up message for unfinished work only"
     } else if stopped {
-        "send a follow-up message after inspecting the retained failure and effects; continue only unfinished work, not the whole turn"
+        "check the error and what already changed, then send a follow-up message for the unfinished work only, not the whole turn"
     } else if outstanding || open > 0 {
         "inspect /evidence for outstanding work, then send a follow-up message with the next scoped action"
     } else if checks.iter().any(check_failed) {
@@ -267,18 +271,21 @@ fn checks_state(checks: &[Value], current: Option<bool>) -> (ReceiptCheck, Strin
             checks.last(),
         )
     } else if let Some(gap) = last_gap {
-        let status = label(gap["status"].as_str().unwrap_or("unknown status"));
+        let status = label(check_status_label(
+            gap["status"].as_str().unwrap_or("unknown status"),
+        ));
         (
             ReceiptCheck::Unverified,
             format!("unverified ({status})"),
             Some(gap),
         )
     } else {
-        (
-            ReceiptCheck::Passed,
-            format!("{} passed", plural(checks.len() as u64, "check")),
-            checks.last(),
-        )
+        let mut summary = format!("{} passed", plural(checks.len() as u64, "check"));
+        let reused = checks.iter().filter(|c| c["reused"] == true).count();
+        if reused > 0 {
+            summary.push_str(&format!(" ({reused} reused)"));
+        }
+        (ReceiptCheck::Passed, summary, checks.last())
     };
     let target = representative.and_then(|c| {
         c["command"]
@@ -300,7 +307,9 @@ fn checks_line(checks: &[Value], current: Option<bool>) -> String {
             format!(
                 "{} {}{}",
                 label(check["name"].as_str().unwrap_or("check")),
-                label(check["status"].as_str().unwrap_or("unverified")),
+                label(check_status_label(
+                    check["status"].as_str().unwrap_or("unknown")
+                )),
                 if check["reused"] == true {
                     " (reused)"
                 } else {
@@ -348,7 +357,7 @@ fn evidence_line(checks: &[Value]) -> Option<String> {
         .collect();
     if !without_log.is_empty() {
         let names: Vec<String> = without_log.iter().take(LISTED_FILES).map(name).collect();
-        parts.push(format!("no retained log for {}", names.join(", ")));
+        parts.push(format!("no saved log for {}", names.join(", ")));
     }
     (!parts.is_empty()).then(|| format!("Evidence: {}", parts.join(" · ")))
 }
@@ -424,6 +433,23 @@ fn timing_line(latency: &Value) -> Option<String> {
         "Model time: {}{requests} (observed request phases, not turn wall time)",
         phases.join(", ")
     ))
+}
+
+/// When progress first appeared, counted from turn admission. Unmeasured marks are left out.
+fn turn_marks_line(marks: &Value) -> Option<String> {
+    let shown: Vec<String> = [
+        ("request started", "request_started_ms"),
+        ("first output", "first_output_ms"),
+        ("first text", "first_text_ms"),
+    ]
+    .into_iter()
+    .filter_map(|(label, key)| {
+        marks[key]
+            .as_u64()
+            .map(|ms| format!("{label} {}", duration(ms)))
+    })
+    .collect();
+    (!shown.is_empty()).then(|| format!("Since turn start: {}", shown.join(", ")))
 }
 
 fn duration(ms: u64) -> String {

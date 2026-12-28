@@ -85,11 +85,11 @@ or event posting. They compile the same file with `DIAL_GUEST_TESTS`, which remo
 entry point:
 
 ```sh
-swiftc -swift-version 5 -D DIAL_GUEST_TESTS Guest.swift tests/guest/main.swift -o /tmp/dial-guest-tests
-/tmp/dial-guest-tests
+sh tests/run.sh
 ```
 
-`tests/main.swift` and `tests/run.sh` are the host helper suite and are separate from this guest suite.
+`tests/run.sh` also runs the host helper suite (`tests/main.swift`) and the host-to-guest bridge
+suite (`tests/bridge/main.swift`). `make test-behavior` runs it on Apple silicon Macs.
 
 They cover request and gesture validation, the key table, coordinate mapping, PPM encoding, error
 bounding, and the framed serve loop over a socketpair with a fake backend, including the golden input

@@ -149,6 +149,8 @@ pub struct SessionSummary {
     /// Last activity as the engine reports it (display text).
     pub updated: String,
     pub messages: u64,
+    /// The latest request, clipped for the sidebar's hover preview.
+    pub last_message: String,
     pub pinned: bool,
     pub current: bool,
     /// Another Dial process holds the journal. Attach there rather than opening a writer.
@@ -182,6 +184,9 @@ impl SessionSummary {
             title: first_line(&title, 80),
             updated,
             messages: entry["messages"].as_u64().unwrap_or_default(),
+            last_message: text("last_message")
+                .map(|m| first_line(&m, 160))
+                .unwrap_or_default(),
             pinned: entry["pinned"].as_bool().unwrap_or_default(),
             current: entry["current"].as_bool().unwrap_or_default(),
             open_elsewhere: entry["open_elsewhere"].as_bool().unwrap_or_default(),
@@ -265,6 +270,8 @@ pub struct CurrentModel {
     pub local: bool,
     /// True when Dial supervises this local server (so it can be unloaded/restarted).
     pub managed_local: bool,
+    /// True when experimental HorizonKV NVMe offload is enabled in settings.
+    pub horizon_kv: bool,
     /// True while Dial's supervised local server currently holds the model in RAM.
     pub resident: bool,
     /// Machine physical RAM reported by the engine (bytes), when known.
@@ -294,6 +301,7 @@ impl CurrentModel {
                 .filter(|&n| n > 0),
             local: value["local"].as_bool().unwrap_or(provider == "mlx"),
             managed_local: value["managed_local"].as_bool().unwrap_or(false),
+            horizon_kv: value["horizon_kv"].as_bool().unwrap_or(false),
             resident: value["resident"].as_bool().unwrap_or(false),
             system_memory_bytes: value["system_memory_bytes"].as_u64().filter(|&n| n > 0),
             thinking: thinking["level"].as_str().map(str::to_owned),
@@ -351,6 +359,11 @@ pub struct ModelOption {
     pub created_at: Option<u64>,
     pub context_window: Option<u64>,
     pub reasoning: bool,
+    /// Levels `set_thinking` accepts once this model runs, so a queued model can offer them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub thinking_levels: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_thinking: Option<String>,
     #[serde(serialize_with = "serialize_supported")]
     pub vision: Option<bool>,
     /// Native audio and video input, as the catalog or provider declares it.
@@ -453,6 +466,8 @@ impl ModelOption {
             created_at: value["created_at"].as_u64().filter(|date| *date > 0),
             context_window: value["context_window"].as_u64(),
             reasoning: value["reasoning"].as_bool().unwrap_or_default(),
+            thinking_levels: strings(&value["thinking_levels"]),
+            default_thinking: value["default_thinking"].as_str().map(str::to_owned),
             vision: value["vision"].as_bool(),
             audio: value["audio"].as_bool(),
             video: value["video"].as_bool(),
@@ -507,7 +522,8 @@ pub struct Answer {
 pub enum Reply {
     /// Submit the answers.
     Answers,
-    /// Decline to answer; the agent carries on without them.
+    /// Decline to answer; the agent carries on without them. Older engines have no skip, so
+    /// there this ends the turn.
     Cancel,
 }
 
@@ -517,6 +533,8 @@ pub struct ApprovalPreview {
     pub session: Option<String>,
     pub project: Option<String>,
     pub unavailable_reason: Option<String>,
+    /// What Undo can restore after the call; absent from older engines.
+    pub undo: Option<String>,
 }
 
 fn approval_preview(frame: &Value) -> Option<(String, ApprovalPreview)> {
@@ -589,6 +607,7 @@ pub struct Model {
     /// This engine handles typed playback and speech-tool access using the speaker toggle.
     pub spoken_replies_supported: bool,
     pub send_no_tools_supported: bool,
+    question_skip_supported: bool,
     /// User rows originating from tool-enabled requests in this worker. Replayed
     /// history has no such authority to execute Companion action envelopes.
     action_prompts: HashSet<usize>,
@@ -1042,8 +1061,11 @@ impl Model {
             .map(|id| Command::DeleteSession(id.clone()))
             .collect();
         if let Some(current) = current.filter(|_| includes_current) {
+            commands.push(Command::NewSession(crate::engine::NewSessionSetup {
+                keep_from: Some(current.clone()),
+                ..Default::default()
+            }));
             self.delete_after_switch.push(current);
-            commands.push(Command::NewSession);
         }
         Ok(commands)
     }
@@ -1279,6 +1301,7 @@ impl Model {
             question,
             kind: match reply {
                 Reply::Answers => "answers",
+                Reply::Cancel if self.question_skip_supported => "skip",
                 Reply::Cancel => "cancel",
             }
             .to_owned(),
@@ -1607,13 +1630,15 @@ impl Model {
         self.spoken_replies_supported = ready.raw["features"]["spoken_replies"] == true;
         self.live_images_supported =
             ready.raw["features"]["live_listen_images"].as_bool() == Some(true);
-        self.prepare_local_model_supported = crate::engine::supports_local_preparation(ready);
+        self.prepare_local_model_supported =
+            crate::engine::OptionalFields::of(ready).prepare_local_model;
         let supports = |method| {
             ready.raw["methods"]
                 .as_array()
                 .is_some_and(|methods| methods.iter().any(|m| m == method))
         };
         self.send_no_tools_supported = ready.raw["features"]["send_no_tools"] == true;
+        self.question_skip_supported = ready.raw["question_input"]["skip"] == true;
         self.live_utterance_images_supported = self.live_images_supported
             && supports("live_images")
             && ready.raw["features"]["live_utterance_images"] == true;
@@ -2061,6 +2086,7 @@ impl Model {
                         }
                     }
                     // A switch can change the model, its reasoning levels and the approval mode.
+                    (Purpose::ChangeSession, Ok(_)) => follow.push(Command::State),
                     (Purpose::SetModel | Purpose::SetThinking, Ok(result)) => {
                         if let Some(model) = result["model"].as_str() {
                             self.media_input = MediaInput::reported(result, model);
@@ -2814,7 +2840,7 @@ fn describe(command: &Command) -> &'static str {
         | Command::ListSessionsAfterTurn(_)
         | Command::ListSessionsAfterRetirement(_)
         | Command::ListSessionsPage { .. } => "load sessions",
-        Command::NewSession => "start a session",
+        Command::NewSession(_) => "start a session",
         Command::Resume(_) => "open the session",
         Command::SessionMessages(_) => "read the session",
         Command::DeleteSession(_) => "delete the session",
@@ -2830,6 +2856,7 @@ fn describe(command: &Command) -> &'static str {
         Command::ListImageModels => "load image models",
         Command::SetModel { .. } => "switch the model",
         Command::SetThinking { .. } => "set the reasoning level",
+        Command::ChangeSession { .. } => "change the session",
         Command::SetApproval(_) => "set the approval mode",
         Command::QuestionPresented(_) => "show the question",
         Command::AnswerQuestion { .. } => "answer the question",
@@ -2874,6 +2901,7 @@ fn purpose_label(purpose: Purpose) -> &'static str {
         Purpose::ImageModels => "Could not load image models",
         Purpose::SetModel => "Could not switch the model",
         Purpose::SetThinking => "Could not set the reasoning level",
+        Purpose::ChangeSession => "Could not change the session",
         Purpose::SetApproval => "Could not set the approval mode",
         Purpose::QuestionPresented => "Could not show the question",
         Purpose::Answer => "Answer not accepted",

@@ -281,3 +281,6 @@ pub struct DrawCtx<'a> {
     /// can show a live preview of status-line options before they are saved.
     pub preview_status: &'a dyn Fn(&UiConfig, u16) -> Line<'static>,
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,35 @@
+.panel, .body { flex: 1; min-height: 0; }
+.panel { padding-top: var(--space-md); }
+.panel > * { height: 100%; }
+/* A scroller clips at its own edge, so it reaches 8px into the panel's padding on both sides:
+   rows hang out by that much (hover backgrounds, the staging boxes) and must not be cut. */
+.body {
+  overflow-y: auto;
+  margin: 0 -8px;
+  padding: var(--space-lg) var(--space-sm) 0;
+  /* A new panel settles in rather than snapping. */
+  animation: panel-in var(--dur-base) var(--ease) both;
+}
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-top: var(--space-xl);
+  text-align: center;
+}
+.empty strong { font-weight: 500; color: var(--text-muted); }
+.empty span { font-size: var(--text-sm); color: var(--text-muted); }
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-sm);
+}
+.faint { font-size: var(--text-sm); color: var(--text-faint); }
+@keyframes panel-in {
+  from { opacity: 0; transform: translateY(3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .body { animation: none; }
+}

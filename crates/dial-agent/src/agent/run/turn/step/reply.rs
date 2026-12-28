@@ -82,7 +82,8 @@ impl Agent<'_> {
         turn.reasoning_budget = None;
         let wire_tools = crate::llm::tool_offer::callable(&sent.request_tools);
         let wire_names = offered_names(&wire_tools);
-        if sent.repairing {
+        // Repair must not turn a truncated or refused generation into a callable reply.
+        if sent.repairing && reply.finish_reason != "length" && reply.provider_stop().is_none() {
             match crate::agent::model::constrained_repair::finish(
                 reply,
                 &wire_names,

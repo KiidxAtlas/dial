@@ -58,6 +58,8 @@ enum Kind {
     Switch,
     /// Plain text: typed without quotes and saved as a string.
     Text,
+    /// Text that may span lines, saved exactly as given.
+    Block,
     /// Names typed with commas between them and saved as an array.
     List,
     Toml,
@@ -195,6 +197,13 @@ static FIELDS: &[Field] = &[
         "How long cached prompt prefixes live. Auto uses 1 hour for subscription sign-in and 5 minutes otherwise.",
     ),
     field(
+        "system_instructions",
+        "Added instructions",
+        "Instructions",
+        Kind::Block,
+        "Extra system instructions sent only to this model, after Dial's own prompt and your project's instructions.",
+    ),
+    field(
         "edit_mode",
         "Edit style",
         "Agent behavior",
@@ -235,6 +244,13 @@ static FIELDS: &[Field] = &[
         "Local sampling",
         int(0.0, 4_294_967_295.0, 1.0, 0.0),
         "Fixed random seed for repeatable output. Needs the seed capability to be declared.",
+    ),
+    field(
+        "local_sampling.stop",
+        "Stop strings",
+        "Local sampling",
+        Kind::List,
+        "End the reply as soon as the model writes one of these. Up to 16, separated by commas.",
     ),
     field(
         "local_sampling.xtc_probability",
@@ -663,7 +679,8 @@ pub struct SettingsRow {
     pub label: String,
     pub section: &'static str,
     pub help: String,
-    /// `number`, `choice`, `toggle` (on, off or default), `switch` (on or off), `text`, `list`
+    /// `number`, `choice`, `toggle` (on, off or default), `switch` (on or off), `text`,
+    /// `block` (text that may span lines, kept exactly), `list`
     /// (comma-separated names) or `arguments` (adds a named value under `path`).
     pub kind: &'static str,
     /// The choices that can be saved now; for `text` and `list` they are only suggestions.
@@ -691,6 +708,8 @@ pub struct ModelSettingsOverlay {
     profile: ModelProfile,
     /// Served by llama.cpp rather than the MLX server.
     gguf: bool,
+    /// Served by MLX-VLM, which reads fewer request controls than MLX-LM.
+    vlm: bool,
     /// Resolved by the application without this profile's edit pin; never saved into the profile.
     inherited_edit_mode: Option<String>,
     fields: Vec<Field>,
@@ -715,6 +734,9 @@ impl ModelSettingsOverlay {
     pub fn new(name: String, profile: ModelProfile) -> Self {
         let gguf = profile.provider == "mlx"
             && crate::llm::local_format::serves_with_llama_cpp(&profile.model);
+        let vlm = profile.provider == "mlx"
+            && !gguf
+            && crate::llm::catalog::uses_mlx_vlm(Path::new(&profile.model));
         let fields = FIELDS
             .iter()
             .filter(|f| shown(f, &profile, gguf))
@@ -724,6 +746,7 @@ impl ModelSettingsOverlay {
             name,
             profile,
             gguf,
+            vlm,
             inherited_edit_mode: None,
             fields,
             cursor: 0,
@@ -819,6 +842,7 @@ impl ModelSettingsOverlay {
             Kind::Choice { .. } => "choice",
             // A value outside the found options can still be typed.
             Kind::Found(_) | Kind::Text => "text",
+            Kind::Block => "block",
             Kind::List => "list",
             Kind::Toml => "arguments",
         };
@@ -929,7 +953,9 @@ impl ModelSettingsOverlay {
             field.kind,
             Kind::Text | Kind::Found(_) | Kind::Choice { bare: false, .. }
         );
-        if quoted && !text.trim().is_empty() {
+        if matches!(field.kind, Kind::Block) && !text.trim().is_empty() {
+            self.profile_with(path, Some(toml::Value::String(text.to_owned())))
+        } else if quoted && !text.trim().is_empty() {
             self.profile_with(path, Some(toml::Value::String(text.trim().to_owned())))
         } else {
             self.candidate(path, text)
@@ -1042,6 +1068,10 @@ impl ModelSettingsOverlay {
                 "Prompt caching is not declared as supported for this model.",
                 Some("capabilities.prompt_cache"),
             ),
+            "local_sampling.stop" if self.vlm => (
+                "This model runs through MLX-VLM, which ignores stop strings.",
+                None,
+            ),
             "local_sampling.seed" if !c.seed => (
                 "Ignored until you turn on Accepts a seed under Model support.",
                 Some("capabilities.seed"),
@@ -1076,7 +1106,7 @@ impl ModelSettingsOverlay {
                 };
                 return known.iter().map(|s| (*s).to_owned()).collect();
             }
-            Kind::Number { .. } | Kind::Text | Kind::Toml => return Vec::new(),
+            Kind::Number { .. } | Kind::Text | Kind::Block | Kind::Toml => return Vec::new(),
         };
         let current = self.value(&field.path).as_ref().map(plain);
         options
@@ -1474,7 +1504,7 @@ impl ModelSettingsOverlay {
                 None => number_text(start, int),
                 Some(v) => number_text((v + step * direction as f64).clamp(min, max), int),
             }),
-            Kind::Toml | Kind::Text | Kind::List => return OverlayEvent::None,
+            Kind::Toml | Kind::Text | Kind::Block | Kind::List => return OverlayEvent::None,
         };
         self.apply(&literal.unwrap_or_default())
     }
@@ -1515,7 +1545,7 @@ impl ModelSettingsOverlay {
         let shown = match self.fields[self.cursor].kind {
             Kind::Number { .. } | Kind::Toml => value.map(|v| v.to_string()),
             // Text rows, and found options where a value outside the list can still be typed.
-            Kind::Text | Kind::Found(_) | Kind::List => value.as_ref().map(plain),
+            Kind::Text | Kind::Block | Kind::Found(_) | Kind::List => value.as_ref().map(plain),
             _ => return self.step(1),
         };
         let mut editor = Editor::default();
@@ -1540,7 +1570,10 @@ impl ModelSettingsOverlay {
             FormAction::Step(direction) => return self.step(direction),
             FormAction::Commit(text) => {
                 // Text rows take what was typed; save it as a TOML string unless it is blank (reset).
-                let plain = matches!(self.fields[self.cursor].kind, Kind::Text | Kind::Found(_));
+                let plain = matches!(
+                    self.fields[self.cursor].kind,
+                    Kind::Text | Kind::Block | Kind::Found(_)
+                );
                 if plain && !text.trim().is_empty() {
                     return self.apply(&toml::Value::String(text.trim().to_owned()).to_string());
                 }
@@ -1650,7 +1683,7 @@ impl ModelSettingsOverlay {
         let custom = self.is_override(field);
         let shown = match &value {
             Some(v) if field.path == "capabilities" => Self::capability_summary(v),
-            Some(v) if custom => Self::show_value(v),
+            Some(v) if custom => text::one_line(&Self::show_value(v)),
             Some(v) if field.path == "cache_retention" => Self::show_value(v),
             _ if field.path == "edit_mode" => self.inherited_edit_mode.as_ref().map_or_else(
                 || "inherited".to_owned(),
@@ -1658,7 +1691,10 @@ impl ModelSettingsOverlay {
             ),
             _ => "default".to_owned(),
         };
-        let adjustable = !matches!(field.kind, Kind::Toml | Kind::Text | Kind::List);
+        let adjustable = !matches!(
+            field.kind,
+            Kind::Toml | Kind::Text | Kind::Block | Kind::List
+        );
         vec![setting_value(
             theme,
             shown,
@@ -1797,7 +1833,7 @@ impl ModelSettingsOverlay {
                     self.choices(field).join(" · ")
                 ),
                 Kind::Toggle => "Choose: on · off · default".to_owned(),
-                Kind::Text => "Type a value; blank resets to default".to_owned(),
+                Kind::Text | Kind::Block => "Type a value; blank resets to default".to_owned(),
                 Kind::Switch => "Choose: on · off".to_owned(),
                 Kind::List => "Type names separated by commas; blank resets to default".to_owned(),
                 Kind::Toml => "Edit a TOML value; blank resets to default".to_owned(),

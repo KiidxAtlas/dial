@@ -165,6 +165,7 @@ fn each_counted_lookup_variant_advances_one_round() {
         ("codebase_memory", json!({"action":"recall"})),
         ("codebase_memory", json!({"action":"architecture"})),
         ("codebase_memory", json!({"action":"impact"})),
+        ("codebase_memory", json!({"action":"unused"})),
         ("codebase_memory", json!({"action":"refresh"})),
         ("peers", json!({})),
         ("peers", json!({"action":"list"})),

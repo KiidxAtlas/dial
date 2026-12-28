@@ -1,9 +1,11 @@
 <script setup lang="ts">
 // Settings › Updates: the app's own version and the Dial engine's, each with check and install.
 import { computed, onMounted, ref, watch } from "vue";
+import LoadingRows from "./LoadingRows.vue";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { installPercent } from "../modelDownloadProgress";
-import { diagnosticsApi, engine, showToast, snapshot, type EngineChoice, type EngineOrigin, type StartupReport } from "../bridge";
+import { diagnosticsApi, restartQueued, restartWhenIdle, showToast, snapshot, type EngineChoice, type EngineOrigin, type StartupReport } from "../bridge";
+import type { OpenSnapshot } from "../types";
 import {
   checkApp,
   checkEngine,
@@ -14,6 +16,8 @@ import {
   updateEngine,
   updates,
 } from "../updates";
+import { diagnosticReport } from "../diagnosticReport";
+import { engineCall } from "../engineTools";
 import Icon from "./Icon.vue";
 import WhatsNew from "./WhatsNew.vue";
 import RuntimeUpdates from './RuntimeUpdates.vue';
@@ -143,7 +147,7 @@ async function pick(next: EngineChoice | null, done: string) {
       choiceNotice.value = `Saved. ${ORIGINS[overriddenBy.value]}, so this applies once Desktop starts without it.`;
     } else {
       switched.value = switched.value || startup.value.engine !== previous;
-      choiceNotice.value = `${done}. New sessions use it${switched.value && snapshot.value?.workspace ? "; restart the engine to switch this one" : ""}. Desktop keeps it on the next start.`;
+      choiceNotice.value = `${done}. New chats use it${switched.value && snapshot.value?.workspace ? "; restart the engine to switch this one" : ""}. Desktop keeps it on the next start.`;
       void checkEngine();
     }
   } catch (error) {
@@ -188,11 +192,13 @@ function selectEngine(event: Event) {
 }
 const restarting = ref(false);
 async function restartNow() {
-  restarting.value = true;
+  const snap = snapshot.value as OpenSnapshot | null;
+  if (!snap?.workspace) return;
+  restarting.value = !snap.turnRunning;
   try {
-    if (await engine.reconnect()) {
+    if (await restartWhenIdle(snap)) {
       switched.value = false;
-      choiceNotice.value = "This session restarted with the chosen engine.";
+      choiceNotice.value = "This chat restarted with the chosen engine.";
       void checkEngine();
     }
   } finally {
@@ -200,8 +206,8 @@ async function restartNow() {
   }
 }
 
-/** Everything above as plain text, for a bug report. */
-function report() {
+/** Everything above, one fact per line. */
+function desktopFacts() {
   const s = startup.value;
   return [
     `Dial Desktop ${updates.appVersion || "unknown"}`,
@@ -212,14 +218,23 @@ function report() {
     ...(!s ? [startupError.value ? `Startup diagnostics unavailable: ${startupError.value}` : "Startup diagnostics: loading"]
       : s.warnings.length ? ["Warnings:", ...s.warnings.map((w) => `- ${w}`)] : ["Warnings: none"]),
     ...(updates.engineError ? [`Last engine error: ${updates.engineError}`] : []),
-  ].join("\n");
+  ];
 }
+const copying = ref(false);
 async function copyReport() {
+  if (copying.value) return;
+  copying.value = true;
   try {
-    await navigator.clipboard.writeText(report());
+    const snap = snapshot.value;
+    const root = snap?.connection.state === "live" ? snap.workspace?.root : undefined;
+    const text = diagnosticReport(desktopFacts(), root ? () => engineCall<{ text: string }>("diagnostic_report", {}, root) : null);
+    // WebKit only accepts a clipboard item made during the click, so the text fills it in later.
+    await navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })) })]);
     showToast("Diagnostics copied");
   } catch (error) {
     showToast(`Could not copy: ${error}`);
+  } finally {
+    copying.value = false;
   }
 }
 </script>
@@ -258,8 +273,8 @@ async function copyReport() {
       <button class="btn btn-secondary" :disabled="updates.engineChecking || !!updates.engineBusy" @click="checkEngine">
         <Icon name="refresh" :size="14" /> Check
       </button>
-      <button v-if="updates.engineChanged && snapshot?.workspace" class="btn btn-secondary" :disabled="!!updates.engineBusy || snapshot.turnRunning" @click="engine.reconnect()">
-        Reconnect this session
+      <button v-if="updates.engineChanged && snapshot?.workspace" class="btn btn-secondary" :disabled="!!updates.engineBusy || restarting" @click="restartNow">
+        {{ restartQueued(snapshot) ? 'Reconnects after this turn · Cancel' : snapshot.turnRunning ? 'Reconnect after this turn' : 'Reconnect this chat' }}
       </button>
       <template #below-text>
         <p v-if="updates.engineBusy" class="s-desc" role="status">{{ updates.engineProgress }}</p>
@@ -284,10 +299,9 @@ async function copyReport() {
         <button
           v-if="switched && snapshot?.workspace"
           class="btn btn-primary restart"
-          :disabled="restarting || snapshot.turnRunning || !!updates.engineBusy"
-          :title="snapshot.turnRunning ? 'Wait for the running turn to finish' : undefined"
+          :disabled="restarting || !!updates.engineBusy"
           @click="restartNow"
-        >{{ restarting ? "Restarting…" : "Restart engine now" }}</button>
+        >{{ restartQueued(snapshot) ? "Restarts after this turn · Cancel" : restarting ? "Restarting…" : snapshot.turnRunning ? "Restart after this turn" : "Restart engine now" }}</button>
       </template>
     </SRow>
     <template #after>
@@ -301,12 +315,12 @@ async function copyReport() {
 
   <SGroup title="Diagnostics" description="Problems Desktop met while starting, which otherwise only reach a terminal.">
     <template #aside>
-      <button class="btn btn-secondary" @click="copyReport">Copy diagnostics</button>
+      <button class="btn btn-secondary" :disabled="copying" @click="copyReport">{{ copying ? "Copying…" : "Copy diagnostics" }}</button>
     </template>
     <SRow v-if="startupError" label="Diagnostics unavailable" :description="startupError">
       <button class="btn btn-secondary" @click="loadStartup">Try again</button>
     </SRow>
-    <SRow v-else-if="!startup" label="Loading startup diagnostics…" />
+    <LoadingRows v-else-if="!startup" label="Loading startup diagnostics" :rows="1" />
     <SRow v-else-if="!startup.warnings.length" label="No problems found" description="No startup warnings were reported." />
     <template v-else>
       <SRow v-for="w in startup?.warnings ?? []" :key="w" label="Warning" :description="w" />
@@ -339,7 +353,7 @@ code {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--text-xs);
   user-select: text;
   -webkit-user-select: text;
 }
@@ -348,7 +362,7 @@ code {
 }
 .notes {
   margin-top: var(--space-xs-sm);
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
   white-space: pre-wrap;
 }

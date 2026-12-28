@@ -118,6 +118,14 @@ test("reasoning without assistant text can still fold, except before a question"
   assert.equal(runs[0].key, "fold:s1:note:0");
 });
 
+test("looking up tools is described as what it does, not as a call to 'Tools'", () => {
+  const lookup = tool("a", "other", "running", { label: "Tools", target: "" });
+  assert.equal(liveActivity(lookup), "Finding tools…");
+  assert.equal(runHeadline(toolRuns([{ ...lookup, state: "succeeded" }]).get(0)), "1 tool lookup");
+  // Another tool of the same kind keeps its own name.
+  assert.equal(liveActivity({ ...lookup, label: "Weather" }), "Using Weather…");
+});
+
 test("a live row keeps its identity, shows the newest active call, and retains failures", () => {
   const first = tool("a", "read", "running");
   const second = tool("b", "search", "running");
@@ -309,6 +317,12 @@ test("only a confirmed matching rerun in the same turn recovers a failed attempt
   const cmdPassed = tool("p", "run", "succeeded", { ...command, outcome: "commandSucceeded" });
   assert.equal(rowOutcome(cmdPassed, false), undefined, "ordinary command successes stay quiet");
   assert.deepEqual(runOutcomes(toolRuns([cmdFailed, cmdPassed]).get(0)).map(o => o.label), ["Command succeeded on rerun"]);
+});
+
+test("aborted and cancelled calls are counted together as stopped", () => {
+  const ended = ["aborted", "cancelled"].map(outcome => tool(outcome, "run", "failed", { outcome }));
+  assert.deepEqual(runOutcomes(toolRuns(ended).get(0)).map(o => o.label), ["2 stopped"]);
+  for (const call of ended) assert.equal(rowOutcome(call, false).label, "Stopped");
 });
 
 const speak = (spoken, state = "succeeded") => tool("voice", "other", state, { label: "Speak", spoken });

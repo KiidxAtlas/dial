@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import time
 from pathlib import Path
 
@@ -16,6 +17,57 @@ MAX_BYTES = 4 * 1024 * 1024
 # Absolute strengths: swept strengths are multiples of the contrast norm, which follows the residual scale.
 MAX_STRENGTH = 1e4
 STATUS = {"state": "disabled", "uses": 0}
+_ACTIVE_GATED = None
+_DEFAULT_HESITATION_RE = re.compile(
+    r"\b(?:actually|wait|hmm+|hold on|let me (?:write|draft|re-?read|re-?check|check again|think again|double[- ]check))\b",
+    re.IGNORECASE,
+)
+
+
+class GatedThinkingSteering:
+    """Stateful fp16 residual-stream gate: 0.0 until repeated hesitation inside <think>, 0.0 after </think>."""
+    def __init__(self, max_strength, min_pivots=2, ramp_pivots=3, pattern=None):
+        require(type(max_strength) in (float, int) and math.isfinite(max_strength) and 0 < max_strength <= MAX_STRENGTH,
+                'gated max_strength must be finite in (0, 10000]')
+        require(type(min_pivots) is int and 1 <= min_pivots <= 32, 'min_pivots must be 1-32')
+        require(type(ramp_pivots) is int and 1 <= ramp_pivots <= 32, 'ramp_pivots must be 1-32')
+        self.max_strength = float(max_strength)
+        self.min_pivots = min_pivots
+        self.ramp_pivots = ramp_pivots
+        self.pattern = re.compile(pattern, re.IGNORECASE) if isinstance(pattern, str) else _DEFAULT_HESITATION_RE
+        self.thinking = False
+        self.pivots = 0
+        self.strength = 0.0
+        self._tail = ""
+
+    def reset(self, thinking=False):
+        self.thinking = bool(thinking)
+        self.pivots = 0
+        self.strength = 0.0
+        self._tail = ""
+
+    def observe(self, piece, thinking):
+        self.thinking = bool(thinking)
+        if not self.thinking:
+            self.strength = 0.0
+            self._tail = ""
+            return self.strength
+        if piece:
+            self._tail = (self._tail + piece)[-128:]
+            match = self.pattern.search(self._tail)
+            if match is not None:
+                self.pivots += 1
+                self._tail = self._tail[match.end():]
+        if self.pivots >= self.min_pivots:
+            progress = min(1.0, (self.pivots - self.min_pivots + 1) / self.ramp_pivots)
+            self.strength = self.max_strength * progress
+        else:
+            self.strength = 0.0
+        return self.strength
+
+
+def active_gated_controller():
+    return _ACTIVE_GATED
 
 
 class SteeringError(ValueError):
@@ -181,8 +233,28 @@ def steering_callback(vector, strength, counted=False):
     return add
 
 
+def gated_steering_callback(vector, controller, counted=False):
+    import mlx.core as mx
+    direction=mx.array(vector,dtype=mx.float32)
+    def add(output):
+        output=hidden(output)
+        require(output.shape[-1]==direction.shape[0], 'hidden dimension changed')
+        strength=controller.strength
+        if strength == 0.0:
+            return output
+        if counted:
+            STATUS['uses']+=1
+            STATUS['state']='used'
+            STATUS['active_strength']=strength
+            STATUS['pivots']=controller.pivots
+        return output + (direction*strength).astype(output.dtype)
+    return add
+
+
 def apply_server_vector(model, model_path, adapter_path, specification, engine):
     """Admission and shape probing happen before the first cache or decoding request is built."""
+    global _ACTIVE_GATED
+    _ACTIVE_GATED = None
     STATUS.clear();STATUS.update(state='bypassed',uses=0,engine=engine)
     try:
         bundle=validate(read_json(specification['path']),specification['strength'],admitted=True)
@@ -195,9 +267,24 @@ def apply_server_vector(model, model_path, adapter_path, specification, engine):
         with hook(model,bundle['layer'],lambda output:(captured.append(hidden(output).shape[-1]) or output)):
             mx.eval(text_model(model)(mx.array([[0]],dtype=mx.int32)))
         require(captured==[bundle['dimension']], 'architecture hidden dimension does not match vector')
-        layers[bundle['layer']]=wrap(layers[bundle['layer']],steering_callback(bundle['vector'],specification['strength'],True))
-        STATUS.update(state='loaded',id=bundle['id'],layer=bundle['layer'],strength=specification['strength'],uses=0,scope='fixed server profile; cache isolated by server lifetime')
+        if specification.get('mode') == 'gated_thinking':
+            controller = GatedThinkingSteering(
+                specification['strength'],
+                min_pivots=specification.get('min_pivots', 2),
+                ramp_pivots=specification.get('ramp_pivots', 3),
+                pattern=specification.get('pattern'),
+            )
+            _ACTIVE_GATED = controller
+            cb = gated_steering_callback(bundle['vector'], controller, True)
+            scope = 'gated inside <think> after repeated hesitation pivots; 0.0 on answer/tool tokens'
+        else:
+            cb = steering_callback(bundle['vector'],specification['strength'],True)
+            scope = 'fixed server profile; cache isolated by server lifetime'
+        layers[bundle['layer']]=wrap(layers[bundle['layer']],cb)
+        STATUS.update(state='loaded',id=bundle['id'],layer=bundle['layer'],strength=specification['strength'],
+                      mode=specification.get('mode','static'),uses=0,scope=scope)
     except Exception as error:
+        _ACTIVE_GATED = None
         STATUS.update(state='bypassed',reason=str(error),uses=0)
 
 
@@ -280,14 +367,33 @@ def prompt(tokenizer, value, complete=False, tools=None):
     return tokens
 
 
+def _load_mlx_lm(model_path, adapter):
+    import importlib
+    try:
+        utils=importlib.import_module('mlx_lm.utils')
+        remapping=getattr(utils,'MODEL_REMAPPING',None)
+        if isinstance(remapping,dict):
+            remapping.setdefault('qwen4_moe','qwen4_exp')
+    except ImportError:
+        pass
+    from mlx_lm import load as mlx_load
+    model,tokenizer=mlx_load(model_path,adapter_path=adapter,tokenizer_config={'trust_remote_code':False})
+    return text_model(model),tokenizer
+
+
 def load(request):
     model_path=request['model'];adapter=request.get('adapter')
     require(Path(model_path).is_dir(),'steering requires a resolved local model directory')
     config=read_json(Path(model_path)/'config.json')
     if isinstance(config.get('vision_config'),dict):
-        from mlx_lm.tokenizer_utils import load as load_tokenizer
-        from mlx_vlm import load as vlm_load
-        model,processor=vlm_load(model_path,adapter_path=adapter,trust_remote_code=False)
+        try:
+            from mlx_lm.tokenizer_utils import load as load_tokenizer
+            from mlx_vlm import load as vlm_load
+            model,processor=vlm_load(model_path,adapter_path=adapter,trust_remote_code=False)
+        except (ImportError,NotImplementedError,ValueError) as error:
+            if isinstance(error,ValueError) and 'not supported' not in str(error).lower():
+                raise
+            return _load_mlx_lm(model_path,adapter)
         # Evaluation contracts are text/tool tasks, using the same decoder weights as image
         # inference. Load the model's tokenizer with its EOS and tool markers for exact checks.
         eos=getattr(getattr(processor,'stopping_criteria',None),'eos_token_ids',None)
@@ -295,8 +401,7 @@ def load(request):
             eos=getattr(getattr(getattr(processor,'tokenizer',None),'stopping_criteria',None),'eos_token_ids',None)
         tokenizer=load_tokenizer(Path(model_path),{'trust_remote_code':False},eos_token_ids=eos)
         return text_model(model),tokenizer
-    from mlx_lm import load as mlx_load
-    return mlx_load(model_path,adapter_path=adapter,tokenizer_config={'trust_remote_code':False})
+    return _load_mlx_lm(model_path,adapter)
 
 
 def progress(request, state):

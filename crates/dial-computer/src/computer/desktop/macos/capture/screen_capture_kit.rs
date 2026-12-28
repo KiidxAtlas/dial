@@ -58,6 +58,7 @@ pub(super) enum CaptureTarget {
 pub(super) struct CaptureRequest {
     #[serde(flatten)]
     pub target: CaptureTarget,
+    /// Longest output edge for a replay stream; only valid with an interval.
     #[serde(rename = "maxEdge", skip_serializing_if = "Option::is_none")]
     pub max_edge: Option<u32>,
     /// Quartz compatibility captures have no accompanying fresh geometry.
@@ -76,6 +77,9 @@ pub(super) struct Captured {
 struct Batch<'a> {
     requests: &'a [CaptureRequest],
     max_pixels: u64,
+    /// Poll open replay streams of at most this rate instead of taking screenshots.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interval_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +102,8 @@ enum Reply {
         byte_length: usize,
         bounds: Bounds,
     },
+    /// No display has drawn since the previous replay poll.
+    Unchanged,
     Error {
         code: String,
         error: String,
@@ -215,7 +221,12 @@ impl CaptureClient {
         })
     }
 
-    fn capture(&mut self, requests: &[CaptureRequest]) -> CoreResult<Vec<Captured>> {
+    /// `None` means a replay poll found nothing new; screenshots always return images.
+    fn capture(
+        &mut self,
+        requests: &[CaptureRequest],
+        interval: Option<Duration>,
+    ) -> CoreResult<Option<Vec<Captured>>> {
         control::check()?;
         let deadline = Instant::now() + CAPTURE_TIMEOUT;
         serde_json::to_writer(
@@ -223,6 +234,7 @@ impl CaptureClient {
             &Batch {
                 requests,
                 max_pixels: MAX_COMPOSITE_PIXELS,
+                interval_ms: interval.map(|every| (every.as_millis() as u64).max(1)),
             },
         )
         .map_err(|error| {
@@ -233,25 +245,30 @@ impl CaptureClient {
         let mut captures = Vec::with_capacity(requests.len());
         for expected_index in 0..requests.len() {
             let reply = read_header(&mut self.output, &mut self.header, deadline)?;
-            let Reply::Frame {
-                index,
-                width,
-                height,
-                native,
-                byte_length,
-                bounds,
-            } = reply
-            else {
-                let Reply::Error { code, error } = reply else {
-                    unreachable!()
-                };
-                return Err(match code.as_str() {
-                    "PermissionDenied" => DesktopError::permission_denied(error),
-                    "WindowNotFound" => DesktopError::window_not_found(error),
-                    "InvalidTarget" => DesktopError::invalid_target(error),
-                    "Unsupported" => DesktopError::unsupported(error),
-                    _ => DesktopError::capture_failed(error),
-                });
+            let (index, width, height, native, byte_length, bounds) = match reply {
+                Reply::Frame {
+                    index,
+                    width,
+                    height,
+                    native,
+                    byte_length,
+                    bounds,
+                } => (index, width, height, native, byte_length, bounds),
+                Reply::Unchanged if interval.is_some() && expected_index == 0 => return Ok(None),
+                Reply::Unchanged => {
+                    return Err(DesktopError::capture_failed(
+                        "capture worker returned no image for a screenshot",
+                    ));
+                }
+                Reply::Error { code, error } => {
+                    return Err(match code.as_str() {
+                        "PermissionDenied" => DesktopError::permission_denied(error),
+                        "WindowNotFound" => DesktopError::window_not_found(error),
+                        "InvalidTarget" => DesktopError::invalid_target(error),
+                        "Unsupported" => DesktopError::unsupported(error),
+                        _ => DesktopError::capture_failed(error),
+                    });
+                }
             };
             let expected_bytes = frame_bytes(width, height)?;
             frame_bytes(native.0, native.1)?;
@@ -283,7 +300,7 @@ impl CaptureClient {
                 ),
             });
         }
-        Ok(captures)
+        Ok(Some(captures))
     }
 }
 
@@ -409,6 +426,23 @@ fn frame_bytes(width: u32, height: u32) -> CoreResult<usize> {
 }
 
 pub(super) fn capture(requests: Vec<CaptureRequest>) -> CoreResult<Vec<Captured>> {
+    exchange(requests, None)?
+        .ok_or_else(|| DesktopError::capture_failed("native capture returned no image"))
+}
+
+/// Poll the replay streams of these displays, opening them on first use. `None` means nothing
+/// was drawn since the last poll. macOS before 14 takes a screenshot each time.
+pub(super) fn poll_replay(
+    requests: Vec<CaptureRequest>,
+    interval: Duration,
+) -> CoreResult<Option<Vec<Captured>>> {
+    exchange(requests, Some(interval))
+}
+
+fn exchange(
+    requests: Vec<CaptureRequest>,
+    interval: Option<Duration>,
+) -> CoreResult<Option<Vec<Captured>>> {
     control::check()?;
     super::require_capture_permission()?;
     if !*MODERN_CAPTURE {
@@ -422,7 +456,8 @@ pub(super) fn capture(requests: Vec<CaptureRequest>) -> CoreResult<Vec<Captured>
                     bounds: request.bounds,
                 })
             })
-            .collect();
+            .collect::<CoreResult<Vec<_>>>()
+            .map(Some);
     }
     if requests.is_empty() {
         return Err(DesktopError::capture_failed("no native capture targets"));
@@ -434,7 +469,7 @@ pub(super) fn capture(requests: Vec<CaptureRequest>) -> CoreResult<Vec<Captured>
         let result = slot
             .as_mut()
             .expect("capture client was initialized")
-            .capture(&requests);
+            .capture(&requests, interval);
         if result.is_err() {
             *slot = None;
         }

@@ -20,9 +20,14 @@ fn transcript_video_accepts_only_bounded_video_files() {
         read_transcript_video(&clip).unwrap(),
         "data:video/mp4;base64,dGVzdCBieXRlcw=="
     );
+    let copy = dir.path().join("copy.mp4");
+    save_transcript_video(&clip, &copy).unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), b"test bytes");
     let text = dir.path().join("page.html");
     std::fs::write(&text, b"test bytes").unwrap();
     assert!(read_transcript_video(&text).is_err());
+    assert!(save_transcript_video(&clip, &text).is_err());
+    assert!(save_transcript_video(&text, &copy).is_err());
     let folder = dir.path().join("folder.mov");
     std::fs::create_dir(&folder).unwrap();
     assert!(read_transcript_video(&folder).is_err());
@@ -31,6 +36,8 @@ fn transcript_video_accepts_only_bounded_video_files() {
         .set_len(MAX_TRANSCRIPT_VIDEO_BYTES + 1)
         .unwrap();
     assert!(read_transcript_video(&clip).unwrap_err().contains("32 MiB"));
+    assert!(save_transcript_video(&clip, &copy).is_err());
+    assert_eq!(std::fs::read(&copy).unwrap(), b"test bytes");
 }
 
 #[test]

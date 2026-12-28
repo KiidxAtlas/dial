@@ -107,6 +107,24 @@ fn creation_normalizes_allow_lists_without_broadening_permissions() {
 }
 
 #[test]
+fn durations_print_as_they_can_be_typed() {
+    for (secs, text) in [
+        (0, "0s"),
+        (45, "45s"),
+        (90, "90s"),
+        (900, "15m"),
+        (3_600, "1h"),
+        (5_400, "90m"),
+        (172_800, "2d"),
+    ] {
+        assert_eq!(duration_text(secs), text);
+        if secs > 0 {
+            assert_eq!(parse_duration(text).unwrap(), secs);
+        }
+    }
+}
+
+#[test]
 fn durations_parse_and_reject_garbage() {
     assert_eq!(parse_duration("30s").unwrap(), 30);
     assert_eq!(parse_duration("5m").unwrap(), 300);

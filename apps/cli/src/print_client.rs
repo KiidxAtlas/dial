@@ -81,7 +81,13 @@ pub(crate) fn run(
                 .bootstrap(preamble)
                 .tree_events(false),
             CONNECT_TIMEOUT,
-        )?
+        )
+        .map_err(|error| match error {
+            // The engine's own startup error is the whole story; that it arrived over a private
+            // handshake is not something the user can act on.
+            dial_client::ClientError::Handshake(message) => anyhow::anyhow!(message),
+            other => other.into(),
+        })?
     };
     ensure!(
         client.ready().raw["features"]["unattended_send"] == true,
@@ -94,7 +100,8 @@ pub(crate) fn run(
     let mut ui = PrintUi::new(format, cli.allow);
     ui.set_structured_mode(params.get("output_schema").is_some());
     ui.set_print_thoughts(cli.print_thoughts);
-    ui.system(&session, model, &layout.project_root, &tools);
+    let approval = client.ready().raw["approval"].as_str().unwrap_or_default();
+    ui.system(&session, model, approval, &layout.project_root, &tools);
     ui.check_output()?;
     ensure!(
         !interrupt.load(Ordering::SeqCst),
@@ -169,6 +176,11 @@ pub(crate) fn run(
     if code == 0 {
         Ok(())
     } else {
+        if format == dial::repl::OutputFormat::Text
+            && let Err(error) = &result
+        {
+            crate::fix::offer(&error.message);
+        }
         Err(PrintExit(code).into())
     }
 }

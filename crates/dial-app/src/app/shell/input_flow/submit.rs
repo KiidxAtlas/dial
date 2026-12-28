@@ -102,19 +102,26 @@ impl Shell {
             (trimmed.strip_prefix('!'), true)
         };
         if let Some(command) = shell.map(str::trim).filter(|c| !c.is_empty()) {
-            return self.run_user_shell(app, agent, command, include);
+            return self.run_user_shell(
+                app,
+                agent,
+                command,
+                include,
+                crate::app::USER_SHELL_TIMEOUT_SECS,
+            );
         }
         self.run_turn(app, agent, &trimmed)
     }
 
     /// `!cmd`: the user's own shell command, run in the project under the configured sandbox. Its output
     /// joins the conversation so the model can refer to it.
-    fn run_user_shell(
+    pub(in crate::app) fn run_user_shell(
         &mut self,
         app: &App,
         agent: &mut Agent<'_>,
         command: &str,
         include: bool,
+        timeout_secs: u64,
     ) -> Result<Step> {
         use crate::tools::{self, Workspace};
         let allowed = {
@@ -164,8 +171,8 @@ impl Shell {
                         };
                         let result = crate::tools::exec::shell::bash_tool_streaming(
                             &ws,
-                            &json!({"command":command}),
-                            120,
+                            &json!({"command":command,"timeout":timeout_secs}),
+                            timeout_secs,
                             &on_output,
                             &cancel,
                         );
@@ -243,7 +250,10 @@ impl Shell {
         });
         match due {
             Due::Idle => None,
-            Due::Submit(prompt) => Some(prompt),
+            Due::Submit(prompt) => {
+                self.note("Loop", self.loop_mode.status(Instant::now()));
+                Some(prompt)
+            }
             Due::Stop(message) | Due::Paused(message) => {
                 self.note("Loop", message);
                 *dirty = true;

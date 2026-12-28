@@ -13,6 +13,8 @@ test('Desktop audit scope matches source registries and component owners', () =>
   assert.equal(byId.get('Settings:overview').pass, 24);
   assert.equal(byId.get('Entry:assistant').pass, 16);
   assert.deepEqual(byId.get('listen:capture-privacy').paths, ['src/bridge.ts']);
+  assert.deepEqual(byId.get('command:move-folder').paths, ['src/sessionActions.ts']);
+  assert.deepEqual(byId.get('command:chat-inbox').paths, ['src/commands.ts']);
   for (const [boundary, file] of [
     ['teleport', 'Overlay'], ['html', 'Markdown'], ['iframe', 'chat-app/Demo'], ['component', 'ChatApp'],
   ]) {
@@ -34,6 +36,14 @@ test('audit rejects additions, same-count replacements, removals and duplicate I
   assert.throws(() => reconcile('example', ['a'], expected), /stale \[b\]/);
   assert.throws(() => reconcile('example', ['a', 'a'], expected), /duplicate declaration/);
   assert.throws(() => reconcile('example', expected, ['a', 'a']), /duplicate classification/);
+});
+
+test('palette audit includes session menu commands, not unrelated session IDs', () => {
+  const scan = scriptSources([['sessionActions.ts', `
+    const other = { id: session.id };
+    function sessionItems() { return [{ id: 'rename' }]; }
+  `]]);
+  assert.deepEqual([...scan.command.keys()], ['rename']);
 });
 
 test('audit follows named import aliases and distinguishes local handlers from Tauri events', () => {

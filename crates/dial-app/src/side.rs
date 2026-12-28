@@ -278,13 +278,13 @@ impl SideThreadState {
             .and_then(|thread| thread.promoted_session.as_deref())
         {
             bail!(
-                "this thread is a full conversation: /resume {session}; /btw new starts another side thread"
+                "this thread is a full conversation: /resume {session}; /btw new asks another side question"
             );
         }
         let thread = self
             .threads
             .thread_mut(&thread_id)
-            .ok_or_else(|| anyhow!("side thread {thread_id} no longer exists"))?;
+            .ok_or_else(|| anyhow!("side question {thread_id} no longer exists"))?;
         let previous = (
             std::mem::replace(&mut thread.anchor, snapshot.anchor().map(str::to_owned)),
             std::mem::replace(
@@ -422,7 +422,7 @@ impl SideThreadState {
         let Some(thread) = self.threads.thread_mut(&job.thread) else {
             return Note {
                 title,
-                text: "the side thread no longer exists".to_string(),
+                text: "the side question no longer exists".to_string(),
             };
         };
         if thread.title.is_empty() {
@@ -467,7 +467,7 @@ impl SideThreadState {
         let thread = self
             .threads
             .thread(id)
-            .ok_or_else(|| anyhow!("no side thread {id}"))?;
+            .ok_or_else(|| anyhow!("no side question {id}"))?;
         let history = render(thread);
         self.open = Some(id.to_string());
         self.changed();
@@ -477,7 +477,7 @@ impl SideThreadState {
     /// One line per thread of the bound session.
     pub(crate) fn list(&self) -> String {
         if self.threads.threads.is_empty() {
-            return "no side threads in this session; /btw <question> starts one".to_string();
+            return "No side questions in this session. /btw <question> asks one; it sees this chat, but its answer is not added to it.".to_string();
         }
         self.threads
             .threads
@@ -509,11 +509,11 @@ impl SideThreadState {
         let id = self
             .open
             .as_deref()
-            .ok_or_else(|| anyhow!("no open side thread; /btw open <id> reopens one"))?;
+            .ok_or_else(|| anyhow!("no side question is open; /btw open <id> reopens one"))?;
         let thread = self
             .threads
             .thread(id)
-            .ok_or_else(|| anyhow!("no side thread {id}"))?;
+            .ok_or_else(|| anyhow!("no side question {id}"))?;
         thread
             .exchanges
             .iter()
@@ -539,7 +539,7 @@ impl SideThreadState {
         let thread = self
             .threads
             .thread(id)
-            .ok_or_else(|| anyhow!("no side thread {id}"))?;
+            .ok_or_else(|| anyhow!("no side question {id}"))?;
         if let Some(session) = &thread.promoted_session {
             return Ok(session.clone());
         }

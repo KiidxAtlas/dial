@@ -450,3 +450,19 @@ mod lifecycle {
         assert!(wait_dead(server));
     }
 }
+
+#[test]
+fn the_copy_setup_downloaded_can_be_started() {
+    assert_eq!(managed_program(Path::new("")), None);
+    for folder in ["ollama", "ollama/bin"] {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(managed_program(home.path()), None);
+        let program = crate::config::paths::tools_dir(home.path())
+            .join(folder)
+            .join(format!("ollama{}", std::env::consts::EXE_SUFFIX));
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, b"").unwrap();
+        platform_fs::set_mode(&program, 0o755).unwrap();
+        assert_eq!(managed_program(home.path()), Some(program));
+    }
+}

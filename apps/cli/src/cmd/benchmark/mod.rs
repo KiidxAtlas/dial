@@ -348,7 +348,7 @@ const ASSIST_CASE_TIMEOUT_SECS: u64 = 600;
 /// ships off; `ablate-*` turns off or changes a feature that ships on. Either way exactly one
 /// lever differs from `dial`.
 type FeatureVariant = fn(&mut AssistanceOverrides);
-const ASSIST_VARIANTS: [(&str, FeatureVariant); 10] = [
+const ASSIST_VARIANTS: [(&str, FeatureVariant); 12] = [
     // The stable compact tool offer ships on; the ablation offers the whole catalog.
     ("ablate-compact_tools", |o| o.compact_tools = Some(false)),
     ("enable-coding_core", |o| o.coding_core = Some(true)),
@@ -363,6 +363,8 @@ const ASSIST_VARIANTS: [(&str, FeatureVariant); 10] = [
     }),
     ("ablate-lean_local", |o| o.lean_local = Some(LeanLocal::Off)),
     ("ablate-local_profile", |o| o.local_profile = Some(false)),
+    ("enable-local_guards", |o| o.local_guards = Some(true)),
+    ("ablate-local_simple", |o| o.local_simple = Some(false)),
     ("ablate-bash_hints", |o| o.bash_hints = Some(false)),
     // Removes the structured file and search tools; the shell edits and searches instead.
     ("ablate-structured_tools", |o| o.bash_only = Some(true)),
@@ -387,6 +389,8 @@ fn shipped_overrides(shipped: &Config) -> (AssistanceOverrides, EfficiencyOverri
             constrained_repair: Some(assistance.constrained_repair),
             lean_local: Some(assistance.lean_local),
             local_profile: Some(assistance.local.enabled),
+            local_guards: Some(assistance.local.guards),
+            local_simple: Some(assistance.local.simple),
             bash_only: Some(false),
             bash_hints: Some(shipped.bash_interceptor.enabled),
         },
@@ -424,6 +428,8 @@ fn assist_configurations(
         constrained_repair: Some(false),
         lean_local: Some(LeanLocal::Off),
         local_profile: Some(false),
+        local_guards: Some(false),
+        local_simple: Some(false),
         bash_only: Some(false),
         bash_hints: Some(false),
     };
@@ -876,6 +882,12 @@ fn apply_assistance(config: &mut Config, overrides: &AssistanceOverrides) {
     if let Some(value) = overrides.local_profile {
         config.assistance.local.enabled = value;
     }
+    if let Some(value) = overrides.local_guards {
+        config.assistance.local.guards = value;
+    }
+    if let Some(value) = overrides.local_simple {
+        config.assistance.local.simple = value;
+    }
     if let Some(enabled) = overrides.bash_hints
         && config.bash_interceptor.mode
             == dial::config::tools::bash_interceptor::InterceptMode::Hint
@@ -1043,6 +1055,8 @@ fn assistance_settings(config: &Config) -> serde_json::Value {
         "constrained_repair": config.assistance.constrained_repair,
         "lean_local": config.assistance.lean_local,
         "local_profile": config.assistance.local.enabled,
+        "local_guards": config.assistance.local.guards,
+        "local_simple": config.assistance.local.simple,
         "bash_only": config.harness.tools == dial::config::tools::BASH_ONLY,
         "bash_hints": config.bash_interceptor.enabled && config.bash_interceptor.mode == dial::config::tools::bash_interceptor::InterceptMode::Hint,
         "bash_interceptor_mode": config.bash_interceptor.mode,

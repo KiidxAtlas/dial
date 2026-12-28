@@ -108,6 +108,6 @@
     "statusApproval": "yellow",
     "statusSandbox": "green",
     "statusLearning": "mauve",
-    "statusTime": "overlay0"
+    "statusTime": "#707489"
   }
 }

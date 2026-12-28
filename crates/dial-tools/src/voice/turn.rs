@@ -19,6 +19,8 @@ mod tests;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Decision {
     Complete,
+    /// Audio alone is inconclusive; a transcript that reads as finished settles it.
+    Unsure,
     Hold,
     Noise,
 }
@@ -59,10 +61,25 @@ impl<'a> Detector<'a> {
         self.infer(json!({"audio": STANDARD.encode(pcm)}), abort)
     }
 
-    /// Text can veto an acoustic completion but cannot promote a held turn.
-    pub(super) fn confirm(&self, text: &str, abort: &AtomicBool) -> Result<Decision> {
-        let verdict = self.infer(json!({"text": text}), abort)?;
-        Ok(conversational_veto(text, verdict))
+    /// Judge the words against the audio verdict. A finished sentence completes
+    /// unless the audio is a clear hold, words that trail off always hold, and
+    /// anything else needs both models.
+    pub(super) fn confirm(
+        &self,
+        text: &str,
+        acoustic: Decision,
+        abort: &AtomicBool,
+    ) -> Result<Decision> {
+        if matches!(acoustic, Decision::Hold | Decision::Noise) {
+            return Ok(acoustic);
+        }
+        if finished_sentence(text) {
+            return Ok(Decision::Complete);
+        }
+        if unfinished(text) || acoustic != Decision::Complete {
+            return Ok(Decision::Hold);
+        }
+        self.infer(json!({"text": text}), abort)
     }
 
     fn infer(&self, request: Value, abort: &AtomicBool) -> Result<Decision> {
@@ -97,28 +114,41 @@ impl<'a> Detector<'a> {
     }
 }
 
-/// A second, stricter test for local live speech after an extended pause.
-/// A model hold needs a sentence boundary, not just the absence of a veto.
+/// A sentence boundary on words that don't trail off. Also earns a held turn
+/// the shorter delay (`Endpointer::hold_ms`).
 pub(super) fn finished_sentence(text: &str) -> bool {
     let text = text.trim_end_matches(['"', '”', '’', ')']);
-    if !text.ends_with(['.', '?', '!', '。', '？', '！']) || text.ends_with("..") {
-        return false;
+    text.ends_with(['.', '?', '!', '。', '？', '！']) && !unfinished(text)
+}
+
+/// Recognizers mark speech that broke off with an ellipsis or dash, or leave a
+/// word that expects more. A question or exclamation may end on such a word.
+fn unfinished(text: &str) -> bool {
+    let text = text
+        .trim()
+        .trim_end_matches(['"', '”', '’', ')'])
+        .trim_end();
+    if text.ends_with("..") || text.ends_with(['…', '-', '—']) {
+        return true;
     }
     let body = text
-        .trim_end_matches(['.', '?', '!', '。', '？', '！'])
+        .trim_end_matches(['.', ',', '?', '!', '。', '？', '！'])
         .trim_end();
-    let Some(last) = body.split_whitespace().next_back() else {
-        return false;
+    let mut words = body.split_whitespace().rev();
+    let Some(last) = words.next() else {
+        return true;
     };
-    last.chars().any(char::is_alphanumeric)
-        && conversational_veto(body, Decision::Complete) == Decision::Complete
-        && !matches!(
+    if !last.chars().any(char::is_alphanumeric) || continues(text) {
+        return true;
+    }
+    let asked = text.ends_with(['?', '!', '？', '！']) && words.next().is_some();
+    !asked
+        && matches!(
             last.to_ascii_lowercase().as_str(),
             "and"
                 | "or"
                 | "but"
                 | "because"
-                | "so"
                 | "if"
                 | "then"
                 | "to"
@@ -129,17 +159,16 @@ pub(super) fn finished_sentence(text: &str) -> bool {
                 | "a"
                 | "an"
                 | "like"
+                | "my"
+                | "your"
                 | "er"
                 | "hmm"
         )
 }
 
-/// A recognizer can punctuate a hesitation as a complete sentence. Only veto
-/// explicit continuation cues: a hold waits for new speech, not a timer.
-fn conversational_veto(text: &str, verdict: Decision) -> Decision {
-    if verdict != Decision::Complete {
-        return verdict;
-    }
+/// A recognizer can punctuate a hesitation as a complete sentence. These cues
+/// say the speaker means to go on.
+fn continues(text: &str) -> bool {
     let mut words = text
         .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '.' | ',' | '…' | '-' | '—'))
         .split_whitespace()
@@ -148,13 +177,13 @@ fn conversational_veto(text: &str, verdict: Decision) -> Decision {
         .map(str::to_ascii_lowercase);
     let last = words.next();
     let previous = words.next();
-    match (previous.as_deref(), last.as_deref()) {
+    matches!(
+        (previous.as_deref(), last.as_deref()),
         (_, Some("um" | "uh" | "umm" | "uhh"))
-        | (Some(_), Some("and" | "but" | "because"))
-        | (Some("i"), Some("mean"))
-        | (Some("want" | "like" | "need" | "you"), Some("to")) => Decision::Hold,
-        _ => verdict,
-    }
+            | (Some(_), Some("and" | "but" | "because"))
+            | (Some("i"), Some("mean"))
+            | (Some("want" | "like" | "need" | "you"), Some("to"))
+    )
 }
 
 const PYTHON: &str = if cfg!(windows) {
@@ -198,11 +227,12 @@ fn classify(value: Value, text: bool) -> Result<Decision> {
         (0.0..=1.0).contains(&probability),
         "invalid turn probability"
     );
-    // Require positive audio evidence; veto when the transcript model
-    // favors continuation with at least 60% confidence.
-    let threshold = if text { 0.4 } else { 0.5 };
-    Ok(if probability > threshold {
+    // Recognizer punctuation can rescue all but a clear acoustic hold. The
+    // transcript model favors continuation below 40%.
+    Ok(if probability > if text { 0.4 } else { 0.5 } {
         Decision::Complete
+    } else if !text && probability > 0.05 {
+        Decision::Unsure
     } else {
         Decision::Hold
     })

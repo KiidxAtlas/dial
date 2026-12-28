@@ -1,7 +1,7 @@
 //! The built-in command table, aliases, turn-stopping rules and palette entries.
 
 use crate::agent::window::context;
-use crate::app::overlay::{Which, work_panel};
+use crate::app::overlay::{UsageTab, Which, work_panel};
 use crate::storage::skills;
 use crate::ui::composer::{CommandEntry, CommandKind};
 use crate::ui::overlay::palette::PaletteEntry;
@@ -62,16 +62,22 @@ pub(super) fn turn_help(stopping: bool) -> Vec<String> {
         let mut forms: Vec<_> = COMMANDS
             .iter()
             .flat_map(|spec| {
-                spec.live_forms.iter().map(move |form| {
-                    (
-                        form.order,
-                        format!(
-                            "{}{}{}",
-                            spec.name,
-                            if form.args.is_empty() { "" } else { " " },
-                            form.args
-                        ),
-                    )
+                spec.live_forms.iter().filter_map(move |form| {
+                    // A hidden command is listed by the visible one that runs the same form.
+                    let name = if spec.visible {
+                        spec.name
+                    } else {
+                        COMMANDS
+                            .iter()
+                            .find(|hub| {
+                                hub.visible
+                                    && hub.subcommands.contains(&form.args)
+                                    && hubs::expand(hub.name, form.args) == (spec.name, form.args)
+                            })?
+                            .name
+                    };
+                    let gap = if form.args.is_empty() { "" } else { " " };
+                    Some((form.order, format!("{name}{gap}{}", form.args)))
                 })
             })
             .collect();
@@ -173,7 +179,8 @@ pub(super) fn command_panel(name: &str, args: &str) -> Option<Which> {
         ("extensions", "hooks") | ("hooks", "") => Some(Which::ExtensionsTab(
             crate::ui::overlay::extensions::model::Tab::Hooks,
         )),
-        ("stats", "") => Some(Which::Stats(String::new())),
+        ("stats", "") => Some(Which::Stats(UsageTab::History)),
+        ("usage", "" | "show") => Some(Which::Stats(UsageTab::Limits)),
         ("improve", "settings") => Some(Which::LearningSettings),
         ("improve", "models") => Some(Which::LearningModels),
         _ => work_panel(name, args),

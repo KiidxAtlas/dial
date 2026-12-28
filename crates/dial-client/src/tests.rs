@@ -917,3 +917,19 @@ exec cat >/dev/null"#
         matches!(view.entries().last(), Some(Entry::Notice(notice)) if notice.message == "after snapshot")
     );
 }
+
+#[test]
+fn launch_unsets_inherited_variables_and_respects_later_overrides() {
+    let command = Launch::new("unused")
+        .env("OLD_KEY", "imported")
+        .env_remove("OLD_KEY")
+        .env_remove("NEW_KEY")
+        .env("NEW_KEY", "override")
+        .command();
+    let vars: std::collections::HashMap<_, _> = command.get_envs().collect();
+    assert_eq!(vars[std::ffi::OsStr::new("OLD_KEY")], None);
+    assert_eq!(
+        vars[std::ffi::OsStr::new("NEW_KEY")],
+        Some(std::ffi::OsStr::new("override"))
+    );
+}

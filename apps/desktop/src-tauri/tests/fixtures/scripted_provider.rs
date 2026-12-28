@@ -92,6 +92,31 @@ pub(crate) fn scripted_provider(
             released.recv_timeout(WAIT).unwrap();
             return;
         };
+        // A refusal the engine must report instead of retrying by itself.
+        if let Some(message) = delta["refuse"].as_str() {
+            let body =
+                json!({"error":{"message":message,"type":"invalid_request_error"}}).to_string();
+            write!(stream, "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            continue;
+        }
+        // An array streams one piece at a time, slowly enough for the app to show each.
+        if let Some(pieces) = delta.as_array() {
+            assert_eq!(request["stream"], true);
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
+            for piece in pieces {
+                let chunk =
+                    json!({"choices":[{"index":0,"delta":{"content":piece},"finish_reason":null}]});
+                write!(stream, "data: {chunk}\n\n").unwrap();
+                stream.flush().unwrap();
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            let end = json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+            write!(stream, "data: {end}\n\ndata: [DONE]\n\n").unwrap();
+            if stall.is_none() && replies.peek().is_none() {
+                return;
+            }
+            continue;
+        }
         let finish = if delta.get("tool_calls").is_some() {
             "tool_calls"
         } else {

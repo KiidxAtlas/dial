@@ -276,49 +276,183 @@ pub fn admitted_source(
 /// Largest file compared with a command's output before showing it as a native read.
 const PRINTED_SOURCE_MAX: u64 = 4 * 1024 * 1024;
 
-/// The native read of lines `start..=end` (to the end of the file for `None`) that a shell
-/// command just printed. `None` unless the read is admitted and the current file still holds
-/// exactly the `printed` text, so the view never replaces output it does not match.
-pub fn printed_source(
+/// Most files or ranges one command's output is split into.
+const PRINTED_SOURCES: usize = 16;
+/// Room for the header and the footer of each native read.
+const PRINTED_VIEW_OVERHEAD: usize = 512;
+
+/// Lines a command printed from one file, checked against that file.
+struct PrintedLines {
+    path: std::path::PathBuf,
+    text: String,
+    start: usize,
+    count: usize,
+}
+
+/// Native reads of the file lines that `command`, run in `base`, just printed, with its `echo`
+/// separators between them. `None` unless the command only reads files, every read is admitted
+/// and the current files reproduce exactly the `printed` text, so the view never replaces output
+/// it does not match. Lines narrowed by `cut -c` are shown whole.
+pub fn printed_sources(
     ws: &crate::tools::Workspace,
-    candidate: &str,
-    (start, end): (usize, Option<usize>),
+    base: &Path,
+    command: &str,
     printed: &str,
     budget: usize,
-    allowed: impl FnMut(&str) -> bool,
+    mut allowed: impl FnMut(&str) -> bool,
 ) -> Option<String> {
-    let resolved = admitted_source(ws, candidate, allowed)?;
+    use crate::tools::exec::bash_interceptor::{self, Printed};
+    let parts = bash_interceptor::printed(command)?;
+    if parts.len() > 2 * PRINTED_SOURCES {
+        return None;
+    }
+    // Rendering marks rows as seen, so everything that can refuse the view comes first.
+    let mut rest = printed;
+    let mut size = 0;
+    let mut sources = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        let (expected, lines) = match part {
+            Printed::Text(text) => (text.clone(), None),
+            Printed::Source(source) => {
+                let (expected, lines) = printed_lines(ws, base, source, &mut allowed)?;
+                (expected, Some(lines))
+            }
+        };
+        rest = match rest.strip_prefix(expected.as_str()) {
+            // `cut` and some `sed` builds add the newline a file's last line lacks.
+            Some(after) if !expected.ends_with('\n') => after.strip_prefix('\n').unwrap_or(after),
+            Some(after) => after,
+            None if index + 1 == parts.len() && expected.strip_suffix('\n') == Some(rest) => "",
+            None => return None,
+        };
+        size += match &lines {
+            Some(lines) => lines.rendered_size(),
+            None => expected.len(),
+        };
+        sources.extend(lines);
+    }
+    if !rest.is_empty() || sources.len() > PRINTED_SOURCES {
+        return None;
+    }
+    // One plain range may be cut short by the read limit, which then says how to continue. More
+    // than that must fit, or the view could lose a part that the shell result still shows.
+    let plain = matches!(parts.as_slice(), [Printed::Source(source)] if source.columns.is_none());
+    if !plain && size > crate::tools::fs::select::row_budget(budget) {
+        return None;
+    }
+    let mut sources = sources.into_iter();
+    let mut view = String::new();
+    for part in &parts {
+        if !view.is_empty() && !view.ends_with('\n') {
+            view.push('\n');
+        }
+        match part {
+            Printed::Text(text) => view.push_str(text),
+            Printed::Source(_) => {
+                let lines = sources.next()?;
+                view.push_str(
+                    &crate::tools::edit::hashline::read_focused_navigation(
+                        ws,
+                        lines.path.to_str()?,
+                        (&lines.path, &lines.text, lines.start),
+                        lines.start,
+                        lines.count,
+                        budget.checked_sub(view.len())?,
+                    )
+                    .ok()?,
+                );
+            }
+        }
+    }
+    Some(view)
+}
+
+impl PrintedLines {
+    /// Upper bound of the bytes these lines take as a native read.
+    fn rendered_size(&self) -> usize {
+        let last = self.start + self.count;
+        let row = last.ilog10() as usize + 3; // digits, colon, newline
+        PRINTED_VIEW_OVERHEAD
+            + self
+                .text
+                .lines()
+                .skip(self.start - 1)
+                .take(self.count)
+                .map(|line| line.len() + row)
+                .sum::<usize>()
+    }
+}
+
+/// The text `source` should have printed and the lines it came from.
+fn printed_lines(
+    ws: &crate::tools::Workspace,
+    base: &Path,
+    source: &crate::tools::exec::bash_interceptor::Source,
+    allowed: impl FnMut(&str) -> bool,
+) -> Option<(String, PrintedLines)> {
+    use crate::tools::exec::bash_interceptor::Span;
+    let path = admitted_source(ws, base.join(&source.path).to_str()?, allowed)?;
     // Notebooks are read as a projection of their cells, whose lines are not the file's lines.
-    if resolved
+    if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("ipynb"))
-        || !std::fs::metadata(&resolved)
+        || !std::fs::metadata(&path)
             .is_ok_and(|meta| meta.is_file() && meta.len() <= PRINTED_SOURCE_MAX)
     {
         return None;
     }
-    let current = std::fs::read_to_string(&resolved).ok()?;
-    let first = start.checked_sub(1)?;
-    let count = end.map_or(usize::MAX, |end| (end + 1).saturating_sub(start));
-    let lines: Vec<&str> = current
-        .split_inclusive('\n')
-        .skip(first)
-        .take(count)
-        .collect();
-    // Some `sed` builds add the newline a file's last line lacks.
-    let unterminated = |text: &str| text.strip_suffix('\n').unwrap_or(text).to_owned();
-    if lines.is_empty() || unterminated(&lines.concat()) != unterminated(printed) {
+    let text = std::fs::read_to_string(&path).ok()?;
+    if crate::storage::memory::screen(&text).is_err() {
         return None;
     }
-    crate::tools::edit::hashline::read_focused_navigation(
-        ws,
-        resolved.to_str()?,
-        (&resolved, &current, start),
-        start,
-        lines.len(),
-        budget,
-    )
-    .ok()
+    let (first, count) = match source.span {
+        Span::Lines(start, end) => (
+            start.checked_sub(1)?,
+            end.map_or(usize::MAX, |end| {
+                end.saturating_add(1).saturating_sub(start)
+            }),
+        ),
+        Span::Last(count) => (
+            text.split_inclusive('\n').count().saturating_sub(count),
+            count,
+        ),
+    };
+    let lines = text.split_inclusive('\n').skip(first).take(count);
+    let mut expected = String::new();
+    let mut count = 0;
+    for line in lines {
+        count += 1;
+        if !source.numbered && source.columns.is_none() {
+            expected.push_str(line);
+            continue;
+        }
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        let number = match source.numbered {
+            true => format!("{:>6}\t", first + count),
+            false => String::new(),
+        };
+        expected.extend(
+            number
+                .chars()
+                .chain(body.chars())
+                .take(source.columns.unwrap_or(usize::MAX)),
+        );
+        if line.ends_with('\n') {
+            expected.push('\n');
+        }
+    }
+    (count > 0).then(|| {
+        let start = first + 1;
+        (
+            expected,
+            PrintedLines {
+                path,
+                text,
+                start,
+                count,
+            },
+        )
+    })
 }
 
 /// The source at a failure and the functions it names, with nothing known about recent changes.

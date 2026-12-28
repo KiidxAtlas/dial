@@ -25,7 +25,7 @@ test("capture opt-ins require consent before saving; disabling stays immediate",
   assert.equal(await confirmReplayWrite({ "replay.seconds": 60 }, "global", assert.fail), true);
   assert.equal(await confirmReplayWrite({ "replay.enabled": true, "replay.microphone": true }, "global", async message => {
     assert.match(message, /screen.*microphone/);
-    assert.match(message, /all projects/);
+    assert.match(message, /every project/);
     return true;
   }), true);
 });
@@ -130,6 +130,31 @@ async function bridgeFixture(t, handle) {
     show: snap => { listeners.get('snapshot')({ payload: { seq: ++seq, full: snap } }); return seq; },
   };
 }
+
+test('queued restarts can be cancelled independently and wait for the owning worker', async t => {
+  const calls = [];
+  const b = await bridgeFixture(t, (cmd, args) => { if (cmd === 'reconnect') calls.push(args); });
+  const a = { ...b.current, turnRunning: true, canSend: false };
+  const other = { ...a, sessionId: 'other', engineId: 2 };
+  b.show(a);
+  const first = b.restartWhenIdle(a);
+  const reload = b.restartWhenIdle(a, 'join');
+  assert.ok(b.restartQueued(a));
+  b.show(other);
+  const second = b.restartWhenIdle(other);
+  assert.ok(b.restartQueued(a));
+  assert.ok(b.restartQueued(other));
+  const cancelled = b.restartWhenIdle(other);
+  assert.equal(b.restartQueued(other), false);
+  assert.deepEqual(await Promise.all([second, cancelled]), [false, false]);
+  b.show({ ...other, turnRunning: false, canSend: true });
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, []);
+  b.show({ ...a, turnRunning: false, canSend: true });
+  assert.deepEqual(await Promise.all([first, reload]), [true, true]);
+  assert.deepEqual(calls, [{ workspaceRoot: '/a', expectSession: { sessionId: a.sessionId, engineId: 1 } }]);
+  assert.equal(b.restartQueued(a), false);
+});
 
 test('undo confirms, refreshes and restores the original layer, refusing stale values', async t => {
   const writes = [];

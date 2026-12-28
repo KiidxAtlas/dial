@@ -187,7 +187,7 @@ impl SubagentsOverlay {
     pub fn handle(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
         if self
             .panel_keys
-            .handle_key(event, self.search.is_some() || self.compose.is_some())
+            .handle_key(event, keys, self.search.is_some() || self.compose.is_some())
         {
             return OverlayEvent::None;
         }
@@ -214,7 +214,7 @@ impl SubagentsOverlay {
             return self.handle_compose(key, keys);
         }
         if self.search.is_some() {
-            self.handle_search(key);
+            self.handle_search(key, keys);
             return OverlayEvent::None;
         }
         self.message = None;
@@ -489,18 +489,18 @@ impl SubagentsOverlay {
         OverlayEvent::None
     }
 
-    fn handle_search(&mut self, key: &KeyEvent) {
+    fn handle_search(&mut self, key: &KeyEvent, keys: &Keymap) {
         let Some(mut draft) = self.search.take() else {
             return;
         };
+        if super::panel_keys::matches(keys, Action::SelectCancel, key) {
+            self.set_query(String::new());
+            return;
+        }
         match key.code {
             KeyCode::Enter => {
                 // Keep the query; close the editor.
                 self.set_query(draft);
-                return;
-            }
-            KeyCode::Esc => {
-                self.set_query(String::new());
                 return;
             }
             KeyCode::Backspace => {
@@ -776,7 +776,7 @@ impl SubagentsOverlay {
         while out.len() < h.saturating_sub(2) {
             out.push(Line::default());
         }
-        out.push(self.prompt_line(w, theme));
+        out.push(self.prompt_line(w, ctx));
         out.push(hint_line(theme, &self.footer(ctx), w));
         out
     }
@@ -839,7 +839,8 @@ impl SubagentsOverlay {
         )
     }
 
-    fn prompt_line(&self, w: usize, theme: &Theme) -> Line<'static> {
+    fn prompt_line(&self, w: usize, ctx: &DrawCtx) -> Line<'static> {
+        let theme = ctx.theme;
         let (text_, tok) = match (&self.compose, &self.search, &self.message) {
             (Some(draft), _, _) => (format!(" message> {draft}"), Tok::Accent),
             (None, Some(draft), _) => (format!(" / {draft}"), Tok::Accent),
@@ -854,7 +855,11 @@ impl SubagentsOverlay {
                     return Line::default();
                 }
                 (
-                    format!(" filter: {query}{}Esc clear search", theme.dot_sep()),
+                    format!(
+                        " filter: {query}{}{}",
+                        theme.dot_sep(),
+                        super::widgets::hint(ctx.keys, Action::SelectCancel, "clear search")
+                    ),
                     Tok::Dim,
                 )
             }
@@ -1554,7 +1559,7 @@ impl SubagentsOverlay {
                 || self.activity_scope != ActivityScope::All
                 || !self.activity_query.is_empty();
             let message = if filtered {
-                "No events match. Press f or s to widen the view, or Esc to clear the search."
+                "No events match. Press f or s to widen the view, or clear the search."
             } else {
                 "No activity yet. Responses, tool calls, errors and messages appear here."
             };

@@ -133,7 +133,8 @@ fn checks_snapshot(agent: &Agent<'_>) -> Value {
     json!({
         "session_id": session.id(),
         "run_id": recorded_run_id(session, summary),
-        "checks_current": summary["checks_current"] == true,
+        // Null when nothing recorded whether the checks cover the final edits.
+        "checks_current": summary["checks_current"].as_bool(),
         "recorded_checks": recorded_checks,
     })
 }
@@ -204,7 +205,8 @@ pub(in crate::rpc) fn evidence_compare(agent: &Agent<'_>, params: &Value) -> Res
         &json!({"action":"compare","reference":reference,"other":other}),
     )
     .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?;
-    Ok(json!({"action": "compare", "text": redact_text(&output.text)}))
+    let text = investigate::comparison_text(&output);
+    Ok(json!({"action": "compare", "text": redact_text(&text)}))
 }
 
 /// `evidence_correct`: appends a human correction for one citation, and adds the workbench

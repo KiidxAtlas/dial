@@ -7,6 +7,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
+use dial::cli::out::{self, Column, Fit, Role, Style};
 use dial::config::paths::Layout;
 use dial::llm::{
     auth_service::{Provider, ProviderRow, list_providers, resolve_target},
@@ -16,24 +17,24 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub(crate) fn render_providers(rows: &[ProviderRow]) -> String {
-    let width = rows.iter().map(|r| r.provider.len()).max().unwrap_or(0);
-    let mut out = String::new();
-    for row in rows {
-        let mark = if row.signed_in { "✓" } else { "·" };
-        let status = match (&row.identity, row.signed_in) {
-            (Some(id), true) => format!("signed in ({})", clean(id)),
-            (None, true) => "signed in".to_owned(),
-            (_, false) => "not signed in".to_owned(),
-        };
-        let pad = " ".repeat(width.saturating_sub(row.provider.len()));
-        out.push_str(&format!(
-            "  {mark} {}{pad}  {}  ({status})\n",
-            row.provider, row.name
-        ));
-    }
-    out.push_str("\nRun `dial login <provider>` to sign in.\n");
-    out
+pub(crate) fn render_providers(style: &Style, rows: &[ProviderRow]) -> String {
+    const COLUMNS: [Column; 3] = [
+        Column::new("PROVIDER").role(Role::Accent),
+        Column::new("NAME").drop_at(1),
+        Column::new("STATUS").fit(Fit::Middle(16)),
+    ];
+    let rows: Vec<[String; 3]> = rows
+        .iter()
+        .map(|row| {
+            let status = match (&row.identity, row.signed_in) {
+                (Some(id), true) => format!("signed in ({})", clean(id)),
+                (None, true) => "signed in".to_owned(),
+                (_, false) => "not signed in".to_owned(),
+            };
+            [row.provider.to_owned(), row.name.to_owned(), status]
+        })
+        .collect();
+    out::table(style, &COLUMNS, &rows)
 }
 
 pub(crate) fn json_providers(rows: &[ProviderRow]) -> serde_json::Value {
@@ -63,9 +64,12 @@ pub(crate) fn run(layout: &Layout, provider: Option<&str>, json: bool) -> Result
     let Some(provider) = provider else {
         let rows = list_providers(user_dir);
         if json {
-            println!("{}", serde_json::to_string_pretty(&json_providers(&rows))?);
+            out::json(&json_providers(&rows))?;
         } else {
-            print!("{}", render_providers(&rows));
+            print!("{}", render_providers(&Style::stdout(), &rows));
+            out::hint(
+                "\nSign in: `dial login <provider>` · switch account: `dial auth accounts <provider> choose`",
+            );
         }
         return Ok(());
     };

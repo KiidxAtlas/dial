@@ -20,6 +20,7 @@ fn plan() -> TodoList {
 fn facts() -> Facts<'static> {
     Facts {
         approval: "ask",
+        approval_meaning: "asks first (fixture)",
         sandbox: "workspace",
         tab_key: "Ctrl+F",
         cycle_key: "Shift+Tab",
@@ -114,6 +115,7 @@ fn tabs_show_the_focused_step_and_approval_mode() {
     let mode = plain(&render(Tab::Mode, 120, 12)).join("\n");
     assert!(
         mode.contains("● Ask first")
+            && mode.contains("asks first (fixture)")
             && mode.contains("sandbox workspace")
             && mode.contains("Shift+Tab cycles ask, write and read-only"),
         "{mode}"

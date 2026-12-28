@@ -280,8 +280,8 @@ fn peer_receipts_distinguish_delivery_collection_and_unavailable_without_acknowl
     for (available, unread, expected) in [
         (true, true, "Delivered"),
         (true, false, "Collected · read unconfirmed"),
-        (false, true, "Receipt unavailable"),
-        (false, false, "Receipt unavailable"),
+        (false, true, "Delivery unknown"),
+        (false, false, "Delivery unknown"),
     ] {
         let mut snapshot = state();
         let peer = &mut snapshot.peers.rows[0];

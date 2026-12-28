@@ -5,14 +5,13 @@ import { computed, nextTick, ref, watch } from "vue";
 import { ask } from "../../confirmation";
 import { showToast, type TerminalTask } from "../../bridge";
 import PtyView from "./PtyView.vue";
-import { addToPrompt, restoredTerminal } from "../../workspace";
+import { addToPrompt, restoredTerminal, terminalInsert } from "../../workspace";
 import { terminalRequest } from "../../commandRunner";
 import type { OpenSnapshot, ToolEntry } from "../../types";
 import { rowOutcome } from "../../toolFolds";
 import Icon from "../Icon.vue";
 
-const props = defineProps<{ snap: OpenSnapshot; active: boolean; /** Shown below the other panels rather than as its own. */ docked: boolean }>();
-const emit = defineEmits<{ dock: [] }>();
+const props = defineProps<{ snap: OpenSnapshot; active: boolean }>();
 
 type TaskSlot = TerminalTask["kind"];
 const mode = ref<"shell" | TaskSlot | "agent">(restoredTerminal ? "agent" : "shell");
@@ -64,10 +63,13 @@ function restartShell(id: number) {
 }
 async function closeShell(id: number) {
   const index = shells.value.findIndex((s) => s.id === id);
-  if (index < 0) return;
+  if (index < 0 || (!shells.value[index].persistent && shells.value.length === 1)) return;
   const label = shellLabel(index);
   const key = shells.value[index].key;
-  if (!shells.value[index].ended && !(await ask(`Close ${label}? Anything running in it is stopped.`, { title: `Close ${label.toLowerCase()}`, kind: "warning", okLabel: "Close shell" }))) return;
+  const message = shells.value[index].persistent
+    ? 'Close the persistent shell and stop anything running in it? Hide the panel instead to keep it running after you quit Dial.'
+    : `Close ${label}? Anything running in it is stopped.`;
+  if (!shells.value[index].ended && !(await ask(message, { title: `Close ${label.toLowerCase()}`, kind: "warning", okLabel: "Close shell" }))) return;
   const now = shells.value.findIndex((s) => s.id === id);
   if (now < 0 || shells.value[now].key !== key) return;
   const wasPersistent = shells.value[now].persistent;
@@ -87,7 +89,7 @@ async function closeShell(id: number) {
 async function closeTask(slot: TaskSlot) {
   const active = tasks.value[slot];
   if (!active) return;
-  if (!active.ended && !(await ask(`End the separate ${slotLabel[slot].toLowerCase()} session? Your shell will stay open.`, { title: `End ${slotLabel[slot].toLowerCase()}`, kind: "warning", okLabel: "End session" }))) return;
+  if (!active.ended && !(await ask(`Stop the separate ${slotLabel[slot].toLowerCase()} session? Your shell will stay open.`, { title: `Stop ${slotLabel[slot].toLowerCase()}`, kind: "warning", okLabel: "Stop session" }))) return;
   if (tasks.value[slot]?.key !== active.key) return;
   delete tasks.value[slot];
   mode.value = "shell";
@@ -103,7 +105,7 @@ watch(terminalRequest, request => {
     tasks.value[slot] = { ...request, key: ++nextKey, ended: false };
     return;
   }
-  if (active && !active.ended) return showToast(slot === "scheduler" ? "The project scheduler is already open" : "End the current command session before starting another");
+  if (active && !active.ended) return showToast(slot === "scheduler" ? "The project scheduler is already open" : "Stop the current command session before starting another");
   tasks.value[slot] = { ...request, key: ++nextKey, ended: false };
 }, { immediate: true });
 /** Commands Dial ran, oldest first. */
@@ -113,7 +115,7 @@ const commands = computed(() =>
 
 function commandStatus(tool: ToolEntry) {
   return rowOutcome(tool, false)?.label ?? {
-    running: "Running", succeeded: "Finished", failed: "Failed", unknown: "Outcome unknown",
+    running: "Running", succeeded: "Done", failed: "Failed", unknown: "Outcome unknown",
   }[tool.state];
 }
 
@@ -126,18 +128,26 @@ function copyCommand(tool: ToolEntry) {
   navigator.clipboard.writeText(tool.target).then(() => showToast("Command copied"), () => showToast("Could not copy to the clipboard"));
 }
 
-/** Type a command Dial ran at the current shell's prompt, without pressing Enter. */
-async function runInShell(tool: ToolEntry) {
+/** Put text at the current shell's prompt, without pressing Enter. A new shell takes a moment. */
+async function insertText(text: string) {
   showShell(currentShell.value);
-  await nextTick();
-  const view = shellViews.get(currentShell.value);
-  if (!view) return showToast("The shell is still starting; try again in a moment");
-  if (!view.paste(tool.target)) {
-    showToast(/[\r\n]/.test(tool.target)
-      ? "This shell would run a multi-line command line by line; copy it instead"
-      : "The shell has ended. Press Enter in it for a new one, then try again");
+  const id = currentShell.value, root = props.snap.workspace.root;
+  for (let wait = 0; wait < 30; wait++) {
+    await nextTick();
+    if (currentShell.value !== id || mode.value !== "shell" || props.snap.workspace.root !== root) return;
+    if (shellViews.get(id)?.paste(text)) return;
+    if (/[\r\n]/.test(text) || shells.value.find(s => s.id === id)?.ended) break;
+    await new Promise(resolve => setTimeout(resolve, 100));
   }
+  showToast(/[\r\n]/.test(text)
+    ? "This shell would run a multi-line command line by line; copy it instead"
+    : "The shell isn’t ready. Press Enter in it for a new one, then try again");
 }
+watch(terminalInsert, request => {
+  if (!request || request.root !== props.snap.workspace.root) return;
+  terminalInsert.value = null;
+  void insertText(request.text);
+}, { immediate: true });
 
 watch(
   () => [props.active, mode.value] as const,
@@ -211,18 +221,8 @@ watch(
       <button class="icon-btn" title="New shell (keeps the others running)" aria-label="New shell" @click="newShell">
         <Icon name="plus" :size="14" />
       </button>
-      <button
-        class="icon-btn"
-        :class="{ on: docked }"
-        :aria-pressed="docked"
-        :aria-label="docked ? 'Show the terminal as its own panel' : 'Keep the terminal below the other panels'"
-        :title="docked ? 'Show the terminal as its own panel' : 'Keep the terminal below the other panels'"
-        @click="emit('dock')"
-      >
-        <Icon :name="docked ? 'expand' : 'panelBottom'" :size="14" />
-      </button>
       <button v-if="mode === 'attach'" class="btn" @click="delete tasks.attach; mode = 'shell'">Detach</button>
-      <button v-if="mode === 'slash' || mode === 'scheduler'" class="btn" @click="closeTask(mode)">{{ tasks[mode]?.ended ? "Close" : "End " + slotLabel[mode].toLowerCase() }}</button>
+      <button v-if="mode === 'slash' || mode === 'scheduler'" class="btn" @click="closeTask(mode)">{{ tasks[mode]?.ended ? "Close" : "Stop " + slotLabel[mode].toLowerCase() }}</button>
     </div>
 
     <template v-if="shellVisited">
@@ -251,13 +251,14 @@ watch(
         <div class="cmd-head">
           <span class="command-status" role="status" :data-state="tool.state">{{ commandStatus(tool) }}</span>
           <span class="mono truncate prompt" :title="tool.target">$ {{ tool.target }}</span>
-          <button class="icon-btn" title="Type it at your shell's prompt (doesn't press Enter)" aria-label="Insert command into my shell" @click="runInShell(tool)">
+          <button class="icon-btn" title="Type it at your shell's prompt (doesn't press Enter)" aria-label="Insert command into my shell" @click="insertText(tool.target)">
             <Icon name="terminal" :size="13" />
           </button>
           <button class="icon-btn" title="Copy command" aria-label="Copy command" @click="copyCommand(tool)">
             <Icon name="copy" :size="13" />
           </button>
-          <button class="icon-btn" title="Ask Dial about this command" aria-label="Ask Dial about this command" @click="shareCommand(tool)">
+          <button v-if="tool.state === 'failed'" class="btn btn-secondary ask-failed" @click="shareCommand(tool)">Ask Dial about this</button>
+          <button v-else class="icon-btn" title="Ask Dial about this command" aria-label="Ask Dial about this command" @click="shareCommand(tool)">
             <Icon name="chat" :size="13" />
           </button>
         </div>
@@ -299,7 +300,7 @@ watch(
   overflow-x: auto;
   scrollbar-width: none;
   border-radius: var(--radius-sm);
-  background: var(--hover);
+  background: var(--active);
 }
 .seg::-webkit-scrollbar {
   display: none;
@@ -317,19 +318,20 @@ watch(
 }
 .seg button {
   padding: 3px 10px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
 .seg button.on,
 .seg .shell-tab.on {
-  background: var(--active);
+  background: var(--raised);
   color: var(--text);
+  box-shadow: var(--shadow-lift);
 }
 .seg .shell-tab {
   display: flex;
   align-items: center;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
 }
 .seg .shell-tab.on > button {
   color: var(--text);
@@ -344,7 +346,7 @@ watch(
   height: 16px;
   margin-right: var(--space-xs);
   padding: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   color: var(--text-faint);
 }
 .seg .close:hover {
@@ -376,7 +378,7 @@ watch(
   gap: var(--space-sm);
   padding: var(--space-xs) var(--space-xs) var(--space-xs) var(--space-sm-md);
   border-bottom: 1px solid var(--border);
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 .prompt {
   flex: 1;
@@ -388,7 +390,7 @@ watch(
   max-height: 280px;
   overflow: auto;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
@@ -414,20 +416,6 @@ watch(
   .cmd-head { flex-wrap: wrap; row-gap: 0; }
   .command-status { flex-basis: 100%; }
 }
-.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-xxs);
-  margin-top: var(--space-xl);
-  text-align: center;
-}
-.empty strong {
-  font-weight: 500;
-  color: var(--text-muted);
-}
-.empty span {
-  font-size: var(--text-sm);
-  color: var(--text-faint);
-}
+.ask-failed { flex: none; min-height: 24px; padding: 2px var(--space-sm); font-size: var(--text-xs); }
 </style>
+<style scoped src="./paneEmpty.css"></style>

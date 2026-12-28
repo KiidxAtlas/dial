@@ -47,6 +47,27 @@ impl Redirects {
         }
     }
 
+    /// Where the output goes and how fresh it is, for a job whose own output says nothing.
+    pub(super) fn describe(&self) -> Option<String> {
+        let files: Vec<String> = self
+            .targets
+            .iter()
+            .filter_map(|target| {
+                let meta = std::fs::metadata(&target.path).ok()?;
+                let written = meta.modified().ok()?;
+                (meta.is_file() && written >= self.since).then(|| {
+                    format!(
+                        "{} ({} bytes, last written {} ago)",
+                        target.path.display(),
+                        meta.len(),
+                        super::idle::duration(written.elapsed().unwrap_or_default())
+                    )
+                })
+            })
+            .collect();
+        (!files.is_empty()).then(|| files.join(", "))
+    }
+
     /// New failure lines, each naming its file.
     pub(super) fn poll(&mut self) -> Vec<String> {
         if self.targets.is_empty() || self.last.is_some_and(|at| at.elapsed() < READ_EVERY) {

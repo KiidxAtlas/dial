@@ -40,7 +40,7 @@ HOST_RUN = $(PYTHON) scripts/embedded-host.py --cargo "$(CARGO)"
 
 .DEFAULT_GOAL := help
 .PHONY: cli gui
-.PHONY: help update install build check test test-logic test-behavior test-builds test-lib test-integration test-module test-nextest lint test-drivers test-python test-bench-offline bench-headline bench-suite benchmark-local benchmark-sonnet benchmark-compare test-smoke preflight preflight-quick hooks
+.PHONY: help update install build check test test-logic test-behavior test-builds test-lib test-integration test-module test-nextest lint test-drivers test-python test-bench-offline bench bench-headline bench-suite benchmark-local benchmark-sonnet benchmark-compare test-smoke preflight preflight-quick hooks
 .PHONY: test-install test-packaging test-release-policy
 .PHONY: check-affected preflight-fresh
 .PHONY: release-check lint-deps clean
@@ -66,6 +66,7 @@ help:
 		'make test-lib      Run every workspace crate'"'"'s library unit tests' \
 		'make test-integration  Run the integration test binary (tests/integration)' \
 		'make test-module MOD=llm::provider  Run lib tests under one module path (CRATE=dial-llm builds only that crate)' \
+		'make bench         Pick a model and benchmark the installed dial (MODEL=, REPS=, SUITES=)' \
 		'make lint          Run clippy with the CI lint gate' \
 		'make lint-deps     Detect unused workspace dependencies (requires cargo-machete)' \
 		'make test-install  Test the Unix release installer (Python cryptography required)' \
@@ -208,6 +209,12 @@ bench-suite:
 	HARBOR="$(HARBOR)" REPS="$(REPS)" BASELINE="$(BASELINE)" HEADLINE_PROFILES="$(HEADLINE_PROFILES)" \
 	REQUIRE_BASELINE="$(REQUIRE_BASELINE)" BENCH_BUDGET="$(BENCH_BUDGET)" \
 	$(PYTHON) examples/benchmarks/bench_suite.py $(if $(filter 1,$(DRY_RUN)),--dry-run)
+
+# Pick a model and benchmark the `dial` on PATH without building: see docs/benchmarks.md#make-bench.
+# MODEL= skips the picker. Results go to benchmarks/results/<time>-<model>/.
+bench:
+	@DIAL_BIN="$(DIAL_BIN)" MODEL="$(MODEL)" SUITES="$(if $(filter file,$(origin SUITES)),,$(SUITES))" REPS="$(REPS)" \
+	BASELINE="$(BASELINE)" $(PYTHON) examples/benchmarks/bench.py $(if $(filter 1,$(DRY_RUN)),--dry-run)
 
 # Select required benchmark tiers from changed files (git diff HEAD by default).
 bench-select:

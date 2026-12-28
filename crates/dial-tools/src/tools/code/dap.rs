@@ -30,6 +30,7 @@ use std::{
 mod breakpoints;
 mod memory;
 mod select;
+pub use select::{ProjectDebugger, project_debuggers};
 
 const MAX_OUTPUT: usize = 64 * 1024;
 const MAX_EVENTS: usize = 256;

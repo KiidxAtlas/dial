@@ -710,6 +710,21 @@ fn narrow_roster_page_keys_move_selection_and_backspace_removes_graphemes() {
     assert_eq!(hub.search.as_deref(), Some("caf"));
 }
 
+#[test]
+fn a_rebound_cancel_key_clears_the_worker_search_and_esc_still_does() {
+    let mut keys = keymap();
+    keys.rebind(Action::SelectCancel, &["F5"]).unwrap();
+    for code in [KeyCode::F(5), KeyCode::Esc] {
+        let mut hub = SubagentsOverlay::new();
+        hub.set_snapshot(snapshot(vec![agent("one", AgentStatus::Running)]));
+        hub.agent_query = "one".into();
+        hub.search = Some("one".into());
+        hub.handle(&key(code), &keys);
+        assert!(hub.search.is_none(), "{code:?} closes the search box");
+        assert!(hub.agent_query.is_empty(), "{code:?} clears the search");
+    }
+}
+
 fn screen(hub: &mut SubagentsOverlay, theme: &Theme, width: u16, height: u16) -> Vec<String> {
     use crate::{llm::model_config::UiConfig, ui::status::StatusData};
     use ratatui::{Terminal, backend::TestBackend, text::Line};

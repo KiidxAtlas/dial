@@ -29,6 +29,98 @@ pub(in crate::agent) fn broad_check(command: &str) -> bool {
         })
 }
 
+/// Whether `command` runs every test of a package, workspace or project: Cargo, pytest or Go
+/// without a test name, file or target. Advice only; an unrecognized command is not broad.
+pub(in crate::agent) fn whole_test_run(command: &str) -> bool {
+    crate::tools::exec::bash_interceptor::pipeline_heads(command)
+        .iter()
+        .any(|(head, _)| {
+            let words = crate::runtime::arguments::split_words(head);
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            // Launchers such as `VAR=1 cargo test` and `host.py -- cargo test`.
+            let start = words
+                .iter()
+                .position(|word| !word.contains('='))
+                .unwrap_or(words.len());
+            whole_run(&words[start..])
+                || words
+                    .iter()
+                    .position(|word| *word == "--")
+                    .is_some_and(|at| whole_run(&words[at + 1..]))
+        })
+}
+
+fn whole_run(words: &[&str]) -> bool {
+    let Some((program, args)) = words.split_first() else {
+        return false;
+    };
+    match (program.rsplit('/').next().unwrap_or(program), args) {
+        ("cargo", ["test" | "t", args @ ..] | ["nextest", "run", args @ ..]) => {
+            !names_cargo_tests(args)
+        }
+        ("pytest", args) => !names_pytest_tests(args),
+        ("python" | "python3", ["-m", "pytest", args @ ..]) => !names_pytest_tests(args),
+        ("go", ["test", args @ ..]) => {
+            args.contains(&"./...") && !args.iter().any(|arg| arg.starts_with("-run"))
+        }
+        _ => false,
+    }
+}
+
+fn names_cargo_tests(args: &[&str]) -> bool {
+    const TAKES_VALUE: &[&str] = &[
+        "-p",
+        "--package",
+        "--exclude",
+        "-F",
+        "--features",
+        "--manifest-path",
+        "--profile",
+        "--cargo-profile",
+        "--target",
+        "--target-dir",
+        "-j",
+        "--jobs",
+        "--color",
+        "--message-format",
+        "--config",
+        "-Z",
+        "--test-threads",
+        "--skip",
+        "--format",
+    ];
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if TAKES_VALUE.contains(arg) {
+            args.next();
+        } else if !arg.starts_with('-') && !arg.contains(['>', '<'])
+            || matches!(
+                *arg,
+                "--no-run" | "--help" | "--doc" | "--list" | "--ignored" | "-E"
+            )
+            || ["--test", "--bin", "--example", "--bench"]
+                .iter()
+                .any(|flag| {
+                    arg.strip_prefix(flag)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+                })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn names_pytest_tests(args: &[&str]) -> bool {
+    args.iter().any(|arg| {
+        !arg.starts_with('-')
+            || matches!(
+                *arg,
+                "-k" | "-m" | "--lf" | "--last-failed" | "--co" | "--version"
+            )
+    })
+}
+
 /// Remove only recognized progress, never infer success from printed prose.
 /// `artifact` must identify the caller-retained complete result. Partial presentations cannot be
 /// filtered here because this helper has no artifact store with which to recover missing lines.

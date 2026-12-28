@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // One engine setting, drawn with the control that fits it: a switch, a choice, a stepper, a
 // model or file picker. Text boxes are left for values no list can offer (URLs, variable names).
+import { isExperiment } from "./settings/rowComparison";
 import { computed, onMounted, ref, watch } from "vue";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { Choice, OpenSnapshot, Setting, SettingScope } from "../types";
@@ -21,7 +22,8 @@ import SChips from "./settings/SChips.vue";
 import SPath from "./settings/SPath.vue";
 
 /** `pageScope`: where the page saves edits, so a project override can say it shadows them. */
-const props = defineProps<{ setting: Setting; pageScope: SettingScope; resetAt?: SettingScope; snap: OpenSnapshot }>();
+const props = defineProps<{ setting: Setting; pageScope: SettingScope; resetAt?: SettingScope; snap: OpenSnapshot; foundOn?: string; comparisonOnly?: boolean }>();
+const emit = defineEmits<{ locate: [] }>();
 
 const badge = computed(() => sourceBadge(props.setting.source, props.pageScope));
 
@@ -234,8 +236,37 @@ watch([editorKey, feedback, () => s.value.value], ([key, state, value]) => {
   }
 }, { flush: "post" });
 
-const defaultHint = computed(() => !s.value.redacted && typeof s.value.default !== 'object' ? defaultText.value : '');
-const keyHint = computed(() => `${s.value.key}${defaultHint.value ? ` · default ${defaultHint.value}` : ''}`);
+const rawDefault = computed(() => !s.value.redacted && typeof s.value.default !== 'object' ? defaultText.value : '');
+/** The default in the words the row's own control uses ("On", an option's label). */
+const defaultHint = computed(() => {
+  if (s.value.redacted) return '';
+  const value = s.value.default;
+  if (value == null || value === '') return 'Not set';
+  if (typeof value === 'object') {
+    const count = Object.keys(value).length;
+    return count ? `${count} ${count === 1 ? 'entry' : 'entries'}` : 'None';
+  }
+  if (c.value.type === 'toggle' || typeof s.value.default === 'boolean') return rawDefault.value === 'true' ? 'On' : 'Off';
+  if (rawDefault.value === 'auto') return 'Auto';
+  return options.value.find((o) => o.value === rawDefault.value)?.label ?? rawDefault.value;
+});
+const showDefault = computed(() => !s.value.redacted && (s.value.modified || !!s.value.source || !!props.comparisonOnly));
+const experiment = computed(() => {
+  if (!isExperiment(s.value)) return null;
+  // Describe the engine's shipped policy, not the user's current override.
+  if (s.value.key === 'experimental.batch_approvals') return 'Experimental · Interactive runs only';
+  if (s.value.key === 'experimental.horizon_kv') return 'Experimental · Apple Silicon MLX-LM only';
+  if (s.value.default === true) return 'Experimental · On by default';
+  if (s.value.default === false) return 'Experimental · Opt-in';
+  return 'Experimental · May change or disappear';
+});
+const expandedDefault = computed(() => {
+  if (!showDefault.value) return '';
+  const value = s.value.default;
+  if (value && typeof value === 'object' && Object.keys(value).length) return JSON.stringify(value, null, 2);
+  return defaultHint.value.length > 32 ? defaultHint.value : '';
+});
+const keyHint = computed(() => `${s.value.key}${rawDefault.value ? ` · default ${rawDefault.value}` : ''}`);
 const multiline = computed(() => s.value.key === "voice.live.instructions" && c.value.type === "text");
 const stacked = computed(() => multiline.value || c.value.type === "list" || (c.value.type === "table" && editing.value));
 /** Table descriptions go on about the raw editor, so the first sentence says what it is; lists
@@ -253,18 +284,22 @@ const folderList = computed(() => /(write|paths|dirs|folders|roots)$/.test(s.val
 <template>
   <SRow
     :label="s.label"
-    :description="description"
+    :description="experiment ? undefined : description"
     :modified="!s.redacted && s.modified"
-    :comparison="s.redacted || !s.modified ? undefined : defaultHint && defaultHint.length <= 24 ? `Default: ${defaultHint}` : 'Modified'"
+    :comparison="showDefault && defaultHint.length <= 32 ? `Default: ${defaultHint}` : undefined"
     :restart="s.restart"
     :stacked="stacked"
     :hint="keyHint"
     :status="status"
     :badge="badge"
     :reset-title="s.redacted ? undefined : resetTitle(s.source)"
+    :found-on="foundOn"
+    :data-setting="s.key"
     @reset="reset"
+    @locate="emit('locate')"
   >
-    <button v-if="s.redacted" class="btn btn-secondary" title="Credentials are added, replaced and removed on the Providers page" @click="manageProviders">
+    <span v-if="comparisonOnly && !s.redacted" class="s-muted">{{ s.value === 'auto' ? 'Auto' : s.value }}</span>
+    <button v-else-if="s.redacted" class="btn btn-secondary" title="Credentials are added, replaced and removed on the Providers page" @click="manageProviders">
       Manage in Providers
     </button>
 
@@ -377,14 +412,19 @@ const folderList = computed(() => /(write|paths|dirs|folders|roots)$/.test(s.val
         </div>
       </fieldset>
     </form>
-    <template v-if="(s.key === 'model' && hint === 'model') || badge?.hint" #below-text>
+    <template #below-text>
+      <p v-if="experiment" class="s-desc experiment"><strong>{{ experiment }}</strong><br>{{ s.description }}</p>
+      <details v-if="expandedDefault" class="s-desc default-value">
+        <summary>Default value</summary>{{ expandedDefault }}
+      </details>
       <p v-if="badge?.hint" class="s-desc override">{{ badge.hint }}</p>
-      <p v-if="s.key === 'model' && hint === 'model'" class="s-desc">The default for new sessions. The model picker under the message box switches only the session you are in.</p>
+      <p v-if="s.key === 'model' && hint === 'model'" class="s-desc">The default for new chats. The model picker under the message box switches only the chat you are in.</p>
     </template>
   </SRow>
 </template>
 
 <style scoped>
+.default-value, .experiment { overflow-wrap: anywhere; white-space: pre-wrap; }
 .typed {
   display: flex;
   flex-direction: column;

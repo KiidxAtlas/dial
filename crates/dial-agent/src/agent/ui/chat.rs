@@ -112,19 +112,20 @@ pub(in crate::agent) fn silence_exceeded(
         && idle.as_secs() >= limit_secs
 }
 
-/// Generation-silence bound while a tool call is open but none of its arguments have streamed.
-/// Some local servers (LM Studio) send a call's name, then hold every argument byte until the call
-/// is complete, so writing a large file is silent by design. Mirrors the Anthropic open-call ping
-/// patience: generous, but still bounded so a truly stuck server is recovered.
+/// Generation-silence bound while a server may be holding back a tool call it is generating.
+/// Some local servers (LM Studio) hold every argument byte, and for some models the call's name
+/// too, until the call is complete, so writing a large file is silent by design. Mirrors the
+/// Anthropic open-call ping patience: generous, but still bounded so a truly stuck server is
+/// recovered.
 pub(in crate::agent) const BUFFERED_TOOL_ARGUMENTS_PATIENCE_SECS: u64 = 600;
 
-/// The generation-silence limit in force: `limit_secs`, extended while a tool call's arguments
-/// are buffered server-side. `0` (disabled) stays disabled; a larger configured limit is kept.
+/// The generation-silence limit in force: `limit_secs`, extended while a tool call may be
+/// buffered server-side. `0` (disabled) stays disabled; a larger configured limit is kept.
 pub(in crate::agent) fn generation_silence_limit(
     limit_secs: u64,
-    buffering_tool_arguments: bool,
+    buffering_tool_call: bool,
 ) -> u64 {
-    if buffering_tool_arguments && limit_secs > 0 {
+    if buffering_tool_call && limit_secs > 0 {
         limit_secs.max(BUFFERED_TOOL_ARGUMENTS_PATIENCE_SECS)
     } else {
         limit_secs
@@ -182,9 +183,8 @@ impl TelemetryProgress {
     }
 }
 
-/// Guarded attempts for a detected thinking/response loop, including the first.
-pub(in crate::agent) const THINKING_LOOP_MAX_ATTEMPTS: u32 = 3;
-pub(in crate::agent) use crate::agent::prompts::recovery::THINKING_LOOP_REDIRECT;
+use crate::agent::behavior::loop_stop::{self, LoopLog, Stopped};
+use crate::llm::thinking_loop::{LoopEvidence, LoopKind};
 
 /// Per-call settings for `chat_with_ui`.
 #[derive(Clone, Copy)]
@@ -207,6 +207,10 @@ pub(in crate::agent) struct ChatMonitors<'a, 'm> {
         Option<&'a mut dyn crate::agent::run::streaming_dispatch::ToolStream>,
     pub(in crate::agent) wrap_up: Option<Arc<AtomicBool>>,
     pub(in crate::agent) review: Option<&'a mut crate::agent::behavior::session_review::Live<'m>>,
+    /// Counts and records replies stopped for repeating themselves. Without it, stops are counted
+    /// for this call only and not recorded, and the call fails after `MAX_REQUEST_STOPS`. With it,
+    /// the caller is expected to ask again after that error.
+    pub(in crate::agent) loops: Option<&'a mut LoopLog>,
 }
 pub(in crate::agent) fn chat_with_ui(
     backend: &mut Backend,
@@ -250,6 +254,7 @@ pub(in crate::agent) fn chat_with_ui_inner(
             stream: None,
             wrap_up: None,
             review: None,
+            loops: None,
         },
     )
 }
@@ -271,10 +276,19 @@ pub(in crate::agent) fn chat_with_ui_streaming(
         mut stream,
         wrap_up,
         mut review,
+        loops,
     } = monitors;
+    let caller_continues = loops.is_some();
+    let mut unrecorded = LoopLog::default();
+    let loops = loops.unwrap_or(&mut unrecorded);
     let mut automatically_retried = false;
-    let mut loop_attempts = 1;
+    let mut empty_redirect_retried = false;
     let mut redirected: Option<Chat> = None;
+    // The previous step's request went in circles: this one is its retry.
+    if let Some(redirect) = loops.redirect.take() {
+        backend.retry_after_loop();
+        redirected = Some(with_redirect(request, &redirect));
+    }
     loop {
         let controls = backend.request_controls();
         let result = chat_attempt_with_ui(
@@ -295,6 +309,7 @@ pub(in crate::agent) fn chat_with_ui_streaming(
                 }),
                 wrap_up: wrap_up.clone(),
                 review: review.as_deref_mut(),
+                loops: None,
             },
         );
         if result
@@ -304,29 +319,86 @@ pub(in crate::agent) fn chat_with_ui_streaming(
             && !interrupt.load(Ordering::SeqCst)
             && backend.recover_stalled_stream()
         {
-            ui.diagnostic("Codex WebSocket made no progress; recovery will use HTTP streaming. Completed tools are not replayed.");
+            ui.diagnostic("The model's WebSocket made no progress; recovery will use HTTP streaming. Completed tools are not replayed.");
         }
         let mut error = match result {
-            Ok(reply) => return Ok(reply),
-            Err(error)
-                if error.downcast_ref::<llm::errors::ThinkingLoop>().is_some()
+            Ok(reply) => {
+                if redirected.is_some()
+                    && !empty_redirect_retried
                     && !interrupt.load(Ordering::SeqCst)
-                    && loop_attempts < THINKING_LOOP_MAX_ATTEMPTS =>
-            {
-                // Discard the looping attempt and re-sample the same model with a hidden,
-                // request-local redirect. It is never journaled.
-                loop_attempts += 1;
-                backend.restore_request_controls(&controls);
-                // Local routes with `assistance.local.loop_penalty` re-sample with a presence and
-                // repetition penalty (and thinking off where switchable) for this retry only.
-                let penalty = if backend.retry_with_loop_penalty() {
-                    " with a repetition penalty"
+                    && reply.text.trim().is_empty()
+                    && reply.tool_calls.is_empty()
+                {
+                    empty_redirect_retried = true;
+                    ui.inference_discarded(
+                        "Redirected reply was empty; retrying once for an answer or tool call.",
+                    );
+                    backend.restore_request_controls(&controls);
+                    backend.retry_after_loop();
+                    redirected = Some(with_redirect(
+                        request,
+                        &loop_stop::empty_after_redirect(&request.messages),
+                    ));
+                    continue;
+                }
+                let tools: Vec<&str> = reply.tool_calls.iter().map(|c| c.name.as_str()).collect();
+                let outcome = if tools.is_empty() {
+                    "answer"
                 } else {
-                    ""
+                    "tool_call"
                 };
-                ui.inference_discarded(&format!(
-                    "{error}; discarding the looping attempt and re-sampling{penalty} ({loop_attempts}/{THINKING_LOOP_MAX_ATTEMPTS})."
-                ));
+                if let Err(error) = loops.settle(outcome, &tools) {
+                    ui.diagnostic(&format!("The loop record could not be updated: {error:#}"));
+                }
+                loops.stops = 0;
+                return Ok(reply);
+            }
+            Err(error)
+                if error.downcast_ref::<Stopped>().is_some()
+                    && !interrupt.load(Ordering::SeqCst) =>
+            {
+                let stopped = error.downcast_ref::<Stopped>().expect("matched above");
+                // A session review restarts from the turn loop, which rebuilds the request.
+                let looped = error.downcast_ref::<llm::errors::ThinkingLoop>();
+                let retry_here = loops.stops + 1 < loop_stop::MAX_REQUEST_STOPS;
+                let retrying = looped.is_none() || retry_here || caller_continues;
+                let reason = looped.map_or_else(|| error.root_cause().to_string(), |l| l.0.clone());
+                let record = loops
+                    .stop(loop_stop::Stop {
+                        stopped,
+                        reason: &reason,
+                        model: backend.model_label(),
+                        request: backend.wire_body().unwrap_or_default(),
+                        retrying,
+                    })
+                    .unwrap_or_else(|error| {
+                        ui.diagnostic(&format!("The loop record could not be saved: {error:#}"));
+                        None
+                    });
+                let quote = loop_stop::quote(&stopped.evidence);
+                let action = if retrying {
+                    "Asking for the next step instead"
+                } else {
+                    "It did this again after each retry, so Dial gave up on this request"
+                };
+                ui.inference_discarded_event(
+                    &crate::agent::ui::ui_event::UiEvent::new(
+                        crate::agent::ui::ui_event::EventKind::Recovery,
+                        format!("Stopped a reply that was going in circles ({reason}). {action}."),
+                    )
+                    .with_detail(
+                        crate::agent::ui::ui_event::EventDetail::LoopStop {
+                            kind: stopped.evidence.kind,
+                            repeated: quote,
+                            stop: loops.stops,
+                            retrying,
+                            record: record.map(|path| path.display().to_string()),
+                        },
+                    ),
+                );
+                if looped.is_none() || !retrying {
+                    return Err(error);
+                }
                 let redirect = match error
                     .downcast_ref::<crate::agent::safety::stream_guards::GeminiHeaderRunaway>()
                 {
@@ -335,13 +407,19 @@ pub(in crate::agent) fn chat_with_ui_streaming(
                             runaway.count,
                         )
                     }
-                    None => THINKING_LOOP_REDIRECT.to_owned(),
+                    None => loop_stop::redirect(&stopped.evidence, &request.messages, loops.stops),
                 };
-                let mut retry = request.clone();
-                retry
-                    .messages
-                    .push(json!({"role":"user","content":redirect,"dial_transient":true}));
-                redirected = Some(retry);
+                if !retry_here {
+                    loops.redirect = Some(redirect);
+                    return Err(error);
+                }
+                // Discard the looping attempt and re-sample the same model with a hidden,
+                // request-local redirect. It is never journaled.
+                backend.restore_request_controls(&controls);
+                // Local routes re-sample with the lowest reasoning effort the model offers;
+                // only `assistance.local.loop_penalty` adds a presence and repetition penalty.
+                backend.retry_after_loop();
+                redirected = Some(with_redirect(request, &redirect));
                 continue;
             }
             Err(error)
@@ -381,6 +459,24 @@ pub(in crate::agent) fn chat_with_ui_streaming(
     }
 }
 
+/// The request with a hidden notice after its messages.
+fn with_redirect(request: &Chat, redirect: &str) -> Chat {
+    let mut retry = request.clone();
+    retry
+        .messages
+        .push(json!({"role":"user","content":redirect,"dial_transient":true}));
+    retry
+}
+
+/// Appends to the kept end of a reply, dropping its start once it is twice the recorded size.
+fn keep_reply_end(kept: &mut String, text: &str) {
+    kept.push_str(text);
+    if kept.len() > 2 * loop_stop::MAX_REPLY_BYTES {
+        let cut = kept.ceil_char_boundary(kept.len() - loop_stop::MAX_REPLY_BYTES);
+        kept.drain(..cut);
+    }
+}
+
 pub(in crate::agent) fn chat_attempt_with_ui(
     backend: &mut Backend,
     adapter: Option<&Path>,
@@ -397,6 +493,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
         mut stream,
         wrap_up,
         mut review,
+        loops: _,
     } = monitors;
     if let Some(review) = review.as_deref_mut() {
         review.restart(ui);
@@ -444,8 +541,13 @@ pub(in crate::agent) fn chat_attempt_with_ui(
         ui.request_finished(false);
         return Err(anyhow::Error::msg(error));
     }
-    // Model family picks the detectors; `None` means the kill switch is set.
-    let loop_policy = llm::thinking_loop::policy_for(backend.model_label());
+    // Model family picks the detectors; `None` means they are off for this route or the kill
+    // switch is set.
+    let loop_policy = backend
+        .loop_guards()
+        .then(|| llm::thinking_loop::policy_for(backend.model_label()))
+        .flatten();
+    let hesitation_pivots = backend.hesitation_pivots();
     let result = thread::scope(|scope| {
         let restart = &restart_state;
         let worker = thread::Builder::new()
@@ -577,20 +679,36 @@ pub(in crate::agent) fn chat_attempt_with_ui(
         // Separate tails: reasoning and visible prose must not concatenate into one cycle. Visible
         // text latches the reasoning detector off.
         // Model class picks the detectors; `None` means the kill switch is set.
-        let fresh_guard =
+        let fresh_reasoning_guard = || {
+            loop_policy.map(|p| {
+                let guard = llm::thinking_loop::ThinkingLoopGuard::new(p.semantic);
+                match hesitation_pivots {
+                    Some(limit) => guard.with_hesitation_limit(limit),
+                    None => guard,
+                }
+            })
+        };
+        let fresh_text_guard =
             || loop_policy.map(|p| llm::thinking_loop::ThinkingLoopGuard::new(p.semantic));
-        let mut reasoning_loop = fresh_guard();
-        let mut text_loop = fresh_guard();
+        let mut reasoning_loop = fresh_reasoning_guard();
+        let mut text_loop = fresh_text_guard();
         let mut header_loop = loop_policy
             .filter(|p| p.header)
             .map(|_| llm::thinking_loop::GeminiHeaderRunDetector::default());
         let mut header_runaway: Option<usize> = None;
         let mut thinking_loop_reason = None;
+        let mut loop_evidence: Option<LoopEvidence> = None;
+        // The end of this attempt's reasoning and answer text, for the record of a loop.
+        let mut streamed_reply = String::new();
         let mut last_tick = Instant::now();
         let mut last_progress = Instant::now();
         let mut generating = false;
         // A tool call is open (its name arrived) and no argument bytes have streamed since.
         let mut buffering_tool_arguments = false;
+        // Reasoning or text streamed with tools on offer and no call seen since: silence here may
+        // be a call the server has not announced. Ignored once the server reports output tokens,
+        // because then a hidden call would still show as advancing counts.
+        let mut call_may_be_unannounced = false;
         let mut telemetry = TelemetryProgress::default();
         // True while the provider waits out a retry delay (`Retry { waiting: true }`).
         let mut backing_off = false;
@@ -672,12 +790,14 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     generating = false;
                     reasoning_only = true;
                     buffering_tool_arguments = false;
+                    call_may_be_unannounced = false;
                     telemetry = TelemetryProgress::default();
                     backing_off = waiting;
                     last_response = last_progress;
                     if waiting {
                         let discarded_output = std::mem::take(&mut streamed_output);
                         partial_text.clear();
+                        streamed_reply.clear();
                         // StateUi announces the boundary itself, after interrupting the bodies. A raw
                         // surface has no such reducer, so the request loop announces it here.
                         if discarded_output && !ui.owns_attempt_boundary() {
@@ -692,8 +812,8 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                         // A discarded attempt's output must not count toward the next one. A loop
                         // already detected keeps its verdict; that attempt is being cancelled.
                         if thinking_loop_reason.is_none() {
-                            reasoning_loop = fresh_guard();
-                            text_loop = fresh_guard();
+                            reasoning_loop = fresh_reasoning_guard();
+                            text_loop = fresh_text_guard();
                             if let Some(header) = &mut header_loop {
                                 header.reset();
                             }
@@ -763,6 +883,8 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     if !text.is_empty() {
                         ui.request_content();
                         last_progress = Instant::now();
+                        // The call itself is streaming, so it is not being held back.
+                        call_may_be_unannounced = false;
                         generating = true;
                         ui.request_phase(RequestPhase::Generating);
                         if let Some(progress) = &mut progress {
@@ -787,6 +909,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                         continue;
                     }
                     partial_text.push_str(&text);
+                    keep_reply_end(&mut streamed_reply, &text);
                     streamed_output |= !text.is_empty();
                     if !text.is_empty() {
                         if let Some(mut guard) = reasoning_loop.take()
@@ -794,6 +917,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                         {
                             // Visible text ends the reasoning phase: flush its tail first.
                             thinking_loop_reason = guard.flush();
+                            loop_evidence = guard.take_evidence();
                             if thinking_loop_reason.is_some() {
                                 cancel_request.store(true, Ordering::SeqCst);
                             }
@@ -806,6 +930,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                         && let Some(guard) = &mut text_loop
                     {
                         thinking_loop_reason = guard.push(&text);
+                        loop_evidence = guard.take_evidence();
                         if thinking_loop_reason.is_some() {
                             cancel_request.store(true, Ordering::SeqCst);
                         }
@@ -815,6 +940,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     }
                     if !text.is_empty() {
                         generating = true;
+                        call_may_be_unannounced = !request.tools.is_empty();
                         ui.request_phase(RequestPhase::Generating);
                     }
                     last_progress = Instant::now();
@@ -862,10 +988,12 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                         continue;
                     }
                     streamed_output = true;
+                    keep_reply_end(&mut streamed_reply, &text);
                     if thinking_loop_reason.is_none()
                         && let Some(guard) = &mut reasoning_loop
                     {
                         thinking_loop_reason = guard.push(&text);
+                        loop_evidence = guard.take_evidence();
                         if thinking_loop_reason.is_some() {
                             cancel_request.store(true, Ordering::SeqCst);
                         }
@@ -886,6 +1014,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                             review.reasoning(last_progress, &text);
                         }
                         generating = true;
+                        call_may_be_unannounced = !request.tools.is_empty();
                         ui.request_phase(RequestPhase::Generating);
                     }
                     if let Some(progress) = &mut progress {
@@ -943,6 +1072,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                         generating = true;
                         ui.request_phase(RequestPhase::Generating);
                     }
+                    call_may_be_unannounced = false;
                     if !delta.is_empty() {
                         buffering_tool_arguments = false;
                     } else if !name.is_empty() {
@@ -1075,11 +1205,29 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     cancel_request.store(true, Ordering::SeqCst);
                     review.cutoff();
                     ui.request_phase(RequestPhase::Cancelling);
+                    use crate::agent::behavior::session_review::ReasoningNudge;
+                    if matches!(
+                        nudge,
+                        ReasoningNudge::Repetition | ReasoningNudge::ReviewRetry
+                    ) {
+                        // The caller reports and records it with the other loop stops.
+                        break Err(anyhow::Error::from(nudge).context(Stopped {
+                            evidence: LoopEvidence::new(
+                                LoopKind::Phrase,
+                                review.stream.longest_excerpt(),
+                            ),
+                            reply: std::mem::take(&mut streamed_reply),
+                        }));
+                    }
                     ui.inference_discarded(&format!("{}. Restarting this request with a session behavior review; completed work is kept.", nudge.description()));
                     break Err(nudge.into());
                 } else if stalled.is_none()
                     && silence_exceeded(
-                        generation_silence_limit(silence_limit, buffering_tool_arguments),
+                        generation_silence_limit(
+                            silence_limit,
+                            buffering_tool_arguments
+                                || (call_may_be_unannounced && telemetry.output == 0),
+                        ),
                         local_model,
                         generating,
                         backing_off,
@@ -1118,10 +1266,22 @@ pub(in crate::agent) fn chat_attempt_with_ui(
             return Err(anyhow::Error::new(llm::errors::ThinkingLoop(format!(
                 "{count} consecutive reasoning headers without a tool call"
             )))
-            .context(crate::agent::safety::stream_guards::GeminiHeaderRunaway { count }));
+            .context(crate::agent::safety::stream_guards::GeminiHeaderRunaway { count })
+            .context(Stopped {
+                evidence: LoopEvidence::new(LoopKind::HeaderRun, ""),
+                reply: streamed_reply,
+            }));
         }
         if let Some(reason) = thinking_loop_reason {
-            return Err(anyhow::Error::new(llm::errors::ThinkingLoop(reason)));
+            // A detector always leaves evidence with its reason.
+            let evidence =
+                loop_evidence.unwrap_or_else(|| LoopEvidence::new(LoopKind::ExactCycle, ""));
+            return Err(
+                anyhow::Error::new(llm::errors::ThinkingLoop(reason)).context(Stopped {
+                    evidence,
+                    reply: streamed_reply,
+                }),
+            );
         }
         result
     });

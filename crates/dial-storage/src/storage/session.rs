@@ -46,7 +46,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use crate::platform::fs as platform_fs;
+use crate::platform::fs::{self as platform_fs, JournalLock};
 use crate::platform::time::calendar::civil_from_days;
 
 use super::{session_pins, side_thread};
@@ -63,7 +63,7 @@ use journal::{
 pub use journal::{JournalSnapshot, LiveTitle};
 pub use lifecycle::Resumed;
 pub use listing::{SessionInfo, latest_conversation};
-use listing::{TITLE_CHARS, artifact_root, file_id, session_files, valid_id};
+use listing::{TITLE_CHARS, artifact_root, file_id, is_greeting, session_files, valid_id};
 pub use message::{
     COMPANION_NOTICE_KEY, STRUCTURED_TEXT_KEY, TURN_DRAFT_KEY, TYPE_KEY, typed_text,
 };
@@ -197,7 +197,7 @@ pub struct Session {
     started: String,
     parent_id: Option<String>,
     path: Option<PathBuf>,
-    file: Option<Arc<File>>,
+    file: Option<Arc<JournalLock>>,
     journal_writer: Arc<Mutex<JournalWriter>>,
     entries: Vec<Entry>,
     by_id: HashMap<String, usize>,
@@ -375,7 +375,7 @@ impl Session {
         // The rename published the header, so the writer and roots follow it before the directory
         // sync. A sync failure leaves them applied and reports only durability as uncertain.
         writer.pending_newline &= copied > 0;
-        self.file = Some(Arc::new(out));
+        self.file = Some(Arc::new(JournalLock::held(out)));
         self.additional_dirs = dirs.to_vec();
         sync(dir).with_context(|| {
             format!(
@@ -737,11 +737,15 @@ impl Session {
             crate::storage::media::retain_volatile_message(&mut message);
         }
         self.flush_runtime()?;
+        // The first request that says something names the session; a greeting leaves it open.
         if role_of(&message) == "user"
             && !is_companion_notice(&message)
+            && !is_greeting(&content_text(&message))
             && !self.entries.iter().any(|e| {
                 matches!(&e.kind, Kind::Title(title) if !title.is_empty())
-                    || matches!(&e.kind, Kind::Message(m) if role_of(m) == "user" && !is_companion_notice(m))
+                    || matches!(&e.kind, Kind::Message(m) if role_of(m) == "user"
+                        && !is_companion_notice(m)
+                        && !is_greeting(&content_text(m)))
             })
         {
             let title = truncate_chars(
@@ -812,6 +816,54 @@ impl Session {
         state
     }
 
+    /// What outlives the process that last ran this session, and what does not. A fork inherits the
+    /// background record but none of the work, so only this session's own record counts.
+    fn resume_continuity(&self, state: &Value) -> Vec<String> {
+        let names = |list: &Value, name: fn(&Value) -> Option<&str>| {
+            let all: Vec<&str> = list
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(name)
+                .collect();
+            let mut text = all.iter().take(8).copied().collect::<Vec<_>>().join(", ");
+            if all.len() > 8 {
+                text.push_str(&format!(" and {} more", all.len() - 8));
+            }
+            text
+        };
+        let mut lines = Vec::new();
+        let goal = &state["modes"]["goal"]["goal"];
+        if let Some(objective) = goal["objective"].as_str() {
+            let status = match goal["status"].as_str() {
+                Some("active") => Some("active"),
+                Some("paused") => Some("paused; /goal resume continues it"),
+                Some("budget-limited") => Some("out of budget"),
+                _ => None,
+            };
+            if let Some(status) = status {
+                lines.push(format!(
+                    "Goal ({status}): {}",
+                    truncate_chars(objective, 200)
+                ));
+            }
+        }
+        let work = &state["background_work"];
+        if work["session"] == self.id() {
+            let durable = names(&work["durable"], Value::as_str);
+            if !durable.is_empty() {
+                lines.push(format!("Kept outside this session, see /jobs: {durable}"));
+            }
+            let stopped = names(&work["jobs"], |job| job["name"].as_str());
+            if !stopped.is_empty() {
+                lines.push(format!(
+                    "Were running before and are not restarted: {stopped}"
+                ));
+            }
+        }
+        lines
+    }
+
     /// Derived from durable state, never injected as a new user instruction or verification proof.
     pub fn resume_summary(&self) -> String {
         let state = self.control_state();
@@ -833,13 +885,16 @@ impl Session {
                 lines.push(format!(
                     "Recorded check {}: {}",
                     check["name"].as_str().unwrap_or("unnamed"),
-                    check["status"].as_str().unwrap_or("unverified")
+                    dial_core::text::check_status_label(
+                        check["status"].as_str().unwrap_or("unverified")
+                    )
                 ));
             }
             if checks.len() > 12 {
                 lines.push(format!("{} more recorded checks", checks.len() - 12));
             }
         }
+        lines.extend(self.resume_continuity(&state));
         lines.push("Completed tool work is not replayed. Inspect checkpoint changes with /review; resume the open task rather than repeating completed work.".to_string());
         truncate_chars(&lines.join("\n"), 12 * 1024)
     }

@@ -252,11 +252,15 @@ pub struct Workspace {
     cargo_lease: Option<Arc<exec::cargo_target::TargetLease>>,
     /// Workspace clones, including local workers, share build lanes but not job output.
     schedule: Arc<exec::schedule::Schedule>,
+    /// Machine-wide limit on heavy builds; `None` leaves builds unlimited.
+    build_slots: Option<Arc<exec::schedule::build_slots::Slots>>,
     operations: Arc<AtomicBool>,
     shell_sessions: Arc<Mutex<BTreeMap<String, crate::embedded_shell::state::State>>>,
     /// Named sessions a background shell job holds, or settled since their last use.
     shell_busy: Arc<Mutex<BTreeMap<String, exec::shell::session::SessionBusy>>>,
     pub speculation: Arc<exec::speculation::Pool>,
+    /// Project symbol index that ranked search consults; `None` leaves search purely lexical.
+    symbols: Option<Arc<knowledge::codebase::symbols::Index>>,
 }
 
 impl Workspace {
@@ -312,11 +316,24 @@ impl Workspace {
             cargo_session: None,
             cargo_lease: None,
             schedule: Arc::default(),
+            build_slots: None,
             operations: Arc::default(),
             shell_sessions: Arc::default(),
             shell_busy: Arc::default(),
             speculation: Arc::default(),
+            symbols: None,
         })
+    }
+
+    pub fn with_symbols(mut self, cache: &knowledge::codebase::Codebase) -> Self {
+        self.symbols = cache.symbols().cloned();
+        self
+    }
+    /// The index, unless this workspace has moved to another root.
+    pub(in crate::tools) fn symbols(&self) -> Option<&knowledge::codebase::symbols::Index> {
+        self.symbols
+            .as_deref()
+            .filter(|index| index.root() == self.root)
     }
 
     pub(crate) fn speculative_workspace(&self) -> Self {
@@ -555,6 +572,15 @@ impl Workspace {
         self
     }
 
+    /// Share a limit on heavy builds with every workspace that uses the same `dir`. A `limit` of
+    /// zero sizes it to this machine.
+    pub fn with_build_slots(mut self, dir: &Path, limit: usize) -> Self {
+        self.build_slots = Some(Arc::new(exec::schedule::build_slots::Slots::new(
+            dir, limit,
+        )));
+        self
+    }
+
     /// Mark this workspace as a delegated worker running in the parent's live checkout, which is
     /// what `shell.git_guard = "workers"` protects.
     pub fn with_shared_checkout(mut self, shared: bool) -> Self {
@@ -745,6 +771,7 @@ impl Workspace {
         copy.ssh_hosts = Arc::clone(&self.ssh_hosts);
         copy.artifacts = self.artifacts.clone();
         copy.schedule = self.schedule.clone();
+        copy.build_slots = self.build_slots.clone();
         if let Some(session) = &self.cargo_session {
             copy = copy.with_cargo_session(session)?;
         }

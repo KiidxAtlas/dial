@@ -123,7 +123,7 @@ fn run(ctx: &ToolContext, args: Args, cancel: &AtomicBool) -> Result<ToolOutput>
     let base = Evidence {
         source: args.path.clone(), location: interval.clone(), method: Method::Sample,
         producer: "dial/video-ffmpeg".into(), kind: EvidenceKind::Observation,
-        summary: "Bounded video frame extraction, not continuous observation".into(),
+        summary: "Selected video frames, not the whole video".into(),
         representation: Representation::of_bytes("application/json", b""),
         limitations: vec!["Only requested seeks were sampled. Seek timestamps are requests, not measured frame presentation times; exact temporal alignment unavailable. Motion, audio, intervening events and all outside intervals are uninspected. Parent links do not establish clock synchronization. Extraction is not semantic interpretation or verification.".into()],
         context: EvidenceContext { snapshot: Some(snapshot), parents: args.parents.clone(), coverage: Some(Coverage { extent: CoverageExtent::Partial, inspected: vec![], omitted: vec![interval], truncated: false, failures: vec![] }), ..Default::default() },

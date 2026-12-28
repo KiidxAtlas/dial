@@ -2,6 +2,26 @@ use super::*;
 use crate::ui::overlay::extensions::model::{Field, Tab};
 
 #[test]
+fn live_mcp_actions_require_confirmation_without_echoing_arguments() {
+    for op in [
+        "mcp_resources",
+        "mcp_prompts",
+        "mcp_notifications",
+        "mcp_prompt",
+    ] {
+        let mut request = json!({"intent":{"op":op}});
+        if op == "mcp_prompt" {
+            request["intent"]["request"] = json!("demo review topic=private");
+        }
+        let error = intent(&request).unwrap_err().to_string();
+        assert!(error.contains("confirm: true"), "{op}: {error}");
+        assert!(!error.contains("private"));
+        request["confirm"] = json!(true);
+        assert!(!intent(&request).unwrap().describe().contains("private"));
+    }
+}
+
+#[test]
 fn intents_parse_by_op_and_risky_ones_need_confirmation() {
     let enable = intent(&json!({"intent":{"op":"toggle_mcp","id":"a","enable":true}})).unwrap();
     assert_eq!(

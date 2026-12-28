@@ -18,6 +18,7 @@ use anyhow::Result;
 
 mod admin;
 pub(crate) use admin::maintenance;
+pub(crate) use admin::security::AgentReviewer;
 use admin::{advanced, config_cmds, setup};
 pub(super) mod branch;
 mod collab;
@@ -29,6 +30,7 @@ pub(crate) mod extensions_browser;
 mod image;
 mod modes;
 pub(crate) use modes::contract_kickoff;
+pub(super) use modes::loop_control;
 pub(crate) use modes::{cleanse_args, cleanse_run};
 pub(in crate::app) mod peers;
 pub(in crate::app) mod session;
@@ -74,7 +76,7 @@ pub(super) fn run(
     if let Some(result) = run_settings(shell, app, Some(&mut *agent), name, args) {
         return Some(result);
     }
-    if let Some(result) = extensions::run(shell, app, agent, name) {
+    if let Some(result) = extensions::run(shell, app, agent, name, args) {
         return Some(result);
     }
     if let Some(result) = commit::run(shell, app, agent, name, args) {

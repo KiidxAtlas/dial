@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 const GIT_TTL: Duration = Duration::from_secs(5);
+/// Whether a repository has a commit changes at most once in practice.
+const HEAD_TTL: Duration = Duration::from_secs(60);
 
 // ---------------------------------------------------------------------------
 // Git and learning status, cached so a repaint never spawns a process.
@@ -78,6 +80,8 @@ pub(in crate::app) struct Git {
     pub(in crate::app) cache: StatusCache<GitStatus>,
     pub(in crate::app) files: StatusCache<Vec<crate::ui::rail::FileDiff>>,
     pub(in crate::app) repository: StatusCache<Option<bool>>,
+    /// Whether HEAD names a commit; read only while a suggestion depends on it.
+    pub(in crate::app) commit: StatusCache<bool>,
 }
 
 impl Git {
@@ -91,6 +95,7 @@ impl Git {
             self.cache = StatusCache::default();
             self.files = StatusCache::default();
             self.repository = StatusCache::default();
+            self.commit = StatusCache::default();
             self.root = Some(Arc::from(root));
         }
         self.root.clone()
@@ -129,6 +134,28 @@ impl Git {
             (branch.unwrap_or_default(), counts)
         });
         self.cache.value.clone()
+    }
+}
+
+impl Git {
+    /// Facts for the suggested prompt, from the status last read by [`Git::read`]. `None` until
+    /// both reads have finished, so an early paint never offers a guess.
+    pub(in crate::app) fn suggestion_facts(
+        &mut self,
+        root: &Path,
+    ) -> Option<super::suggestion::GitFacts> {
+        let root = self.bind_root(root)?;
+        let known = self.commit.at.is_some();
+        self.commit
+            .refresh(HEAD_TTL, move || super::suggestion::has_commit(&root));
+        if !known || (self.commit.worker.is_some() && !self.commit.value) {
+            return None;
+        }
+        let counts = self.cache.value.1?;
+        Some(super::suggestion::GitFacts::from_counts(
+            counts,
+            self.commit.value,
+        ))
     }
 }
 

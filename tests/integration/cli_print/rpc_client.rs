@@ -139,6 +139,44 @@ fn provider_admin_lists_and_cancels_without_creating_a_chat() {
         for method in ["state", "send", "new_session", "settings", "apply_settings"] {
             assert!(!client.supports(method), "setup exposed {method}");
         }
+        // Without a project, setup also edits the user's own endpoints, and nothing else. A folder
+        // that saves its own endpoints is refused rather than shown as the user's settings.
+        assert_eq!(client.supports("set_setting"), !workspace);
+        if !workspace {
+            let added = json!({"base_url":"http://127.0.0.1:9/v1","label":"Added"});
+            let save = json!({"key":"providers.added","value":added});
+            let error = client.call("set_setting", save.clone(), WAIT).unwrap_err();
+            assert!(error.to_string().contains("own saved endpoints"), "{error}");
+            let project = layout.state_dir.join("config.toml");
+            let kept = std::fs::read_to_string(&project).unwrap();
+            std::fs::remove_file(&project).unwrap();
+            assert_eq!(
+                client.call("set_setting", save, WAIT).unwrap()["scope"],
+                "global"
+            );
+            let table = client
+                .call("get_settings", json!({"key":"providers"}), WAIT)
+                .unwrap();
+            assert_eq!(table["value"]["added"]["label"], "Added");
+            for (method, refused) in [
+                ("set_setting", json!({"key":"model","value":"other"})),
+                ("set_setting", json!({"key":"providers.","value":{}})),
+                (
+                    "set_setting",
+                    json!({"key":"providers.added","value":added,"scope":"project"}),
+                ),
+                ("get_settings", json!({})),
+                ("list_models", json!({})),
+            ] {
+                let error = client.call(method, refused, WAIT).unwrap_err();
+                assert_eq!(code(error), "invalid_params", "{method}");
+            }
+            let removed = client
+                .call("reset_setting", json!({"key":"providers.added"}), WAIT)
+                .unwrap();
+            assert_eq!(removed["removed"], true);
+            std::fs::write(&project, kept).unwrap();
+        }
         let list = client.call("auth_providers", json!({}), WAIT).unwrap();
         assert!(!list.to_string().contains(secret));
         let keys = list["endpoint_keys"].as_array().unwrap();
@@ -771,6 +809,67 @@ fn private_ask_requires_consent_and_leaves_messages_unchanged() {
     assert_eq!(client.call("messages", json!({}), WAIT).unwrap(), before);
 }
 
+/// A missing key must not stop the engine: the client needs it running to add the key or switch.
+#[test]
+fn missing_provider_key_starts_the_engine_and_recovers_without_a_restart() {
+    for switch in [false, true] {
+        let env = Env::new();
+        let server = Server::new(vec![text("recovered")]);
+        let config = env.home.path().join("config.toml");
+        let previous = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(
+            &config,
+            format!(
+                "provider = 'keyed'\nmodel = 'scripted'\n{previous}\n\
+                 [providers.keyed]\nbase_url = '{url}'\napi_key_env = 'DIAL_TEST_ABSENT_PROVIDER_KEY'\n\
+                 [providers.open]\nbase_url = '{url}'\n\
+                 [model_roles.small]\nprovider = 'open'\nmodel = 'scripted'\n",
+                url = server.url
+            ),
+        )
+        .unwrap();
+        let launch = Launch::new(env!("CARGO_BIN_EXE_dial"))
+            .args(["--sandbox", "off"])
+            .env("DIAL_HOME", env.home.path())
+            .current_dir(env.project.path());
+        let mut client = Client::connect(&launch, WAIT).unwrap();
+        loop {
+            if let Message::Event(event) = next(&mut client)
+                && event.kind == "notice"
+                && event.body["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("credentials are missing"))
+            {
+                break;
+            }
+        }
+        let error = client
+            .call("send", json!({"text":"too early"}), WAIT)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("credentials are missing"),
+            "{error}"
+        );
+        assert_eq!(code(error), "refused");
+        assert!(server.requests.lock().is_empty());
+        if switch {
+            client
+                .call(
+                    "set_model",
+                    json!({"provider":"open","model_id":"scripted"}),
+                    WAIT,
+                )
+                .unwrap();
+        } else {
+            dial::llm::catalog::save_credential(env.home.path(), &server.url, "fixture-key")
+                .unwrap();
+        }
+        client.call("send", json!({"text":"hello"}), WAIT).unwrap();
+        assert!(!server.requests.lock().is_empty());
+        assert!(client.shutdown(WAIT).unwrap().success());
+    }
+}
+
 #[test]
 fn first_run_client_can_connect_and_list_sign_in_providers_without_a_model() {
     let env = Env::new();
@@ -892,6 +991,7 @@ fn client_negotiates_and_drives_an_approved_turn_with_coded_refusals() {
     assert_eq!(client.protocol_version(), 2);
     assert!(client.supports("approve") && client.supports("steer"));
     assert!(!client.ready().session_id.is_empty());
+    assert_eq!(client.ready().raw["approval"], "ask");
 
     // Refusals carry stable codes a frontend can branch on.
     assert_eq!(
@@ -937,6 +1037,11 @@ fn client_negotiates_and_drives_an_approved_turn_with_coded_refusals() {
                     .is_some_and(|scope| scope.contains("until revoked"))
             );
             assert_eq!(preview["unavailableReason"], Value::Null);
+            assert!(
+                preview["undo"]
+                    .as_str()
+                    .is_some_and(|undo| undo.starts_with("Checkpointed:"))
+            );
             break approval;
         }
     };
@@ -1344,7 +1449,16 @@ fn events_are_numbered_and_attributed_and_undo_restores_files_and_history() {
         ),
         "not_found"
     );
+    let preview = client.call("undo_preview", json!({}), WAIT).unwrap();
+    assert_eq!(
+        preview["files"]["removed"],
+        json!(["notes.txt"]),
+        "{preview}"
+    );
+    assert_eq!(preview["blocked"], Value::Null, "{preview}");
+    assert!(env.project.path().join("notes.txt").exists());
     let undone = client.undo(1, WAIT).unwrap();
+    assert_eq!(undone["dropped"], preview["messages"], "{undone}");
     assert_eq!(undone["conversation_kept"], false, "{undone}");
     assert!(!env.project.path().join("notes.txt").exists(), "{undone}");
     let history = client

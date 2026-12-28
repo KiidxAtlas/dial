@@ -2,23 +2,47 @@ use super::*;
 use crate::ui::overlay::settings::testkit::{Rig, key, render, screen, status_preview};
 
 #[test]
-fn the_live_session_tab_leads_and_tab_reaches_the_stored_history() {
+fn a_fetched_tab_loads_only_once_shown_and_stops_when_the_panel_closes() {
     let rig = Rig::new();
-    let mut panel = StatsOverlay::new(vec![("Usage / cost", "STORED".into())])
-        .with_first_tab("This session", "LIVE $0.12".into());
     let ctx = DrawCtx {
         theme: &rig.theme,
         keys: &rig.keys,
         status: &rig.status,
         preview_status: &status_preview,
     };
+    let (started, starts) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let mut panel = StatsOverlay::new(vec![("This session", "LIVE $0.12".into())])
+        .with_loaded_tab("Plan limits", move |cancel| {
+            started.send(cancel).unwrap();
+            let _ = released.recv();
+            "42% used".into()
+        })
+        .with_tabs(vec![("History", "STORED".into())]);
     let first = screen(&render(80, 20, |f| panel.draw(f, &ctx)));
-    assert!(
-        first.contains("This session") && first.contains("LIVE $0.12"),
-        "{first}"
-    );
+    assert!(first.contains("LIVE $0.12"), "{first}");
+    assert!(starts.try_recv().is_err(), "nothing is fetched unseen");
+    panel.handle(&key(KeyCode::Tab), &rig.keys);
+    assert!(screen(&render(80, 20, |f| panel.draw(f, &ctx))).contains("Loading"));
+    let cancel = starts.recv().unwrap();
+    release.send(()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !screen(&render(80, 20, |f| panel.draw(f, &ctx))).contains("42% used") {
+        assert!(std::time::Instant::now() < deadline, "the report arrives");
+        std::thread::yield_now();
+    }
     panel.handle(&key(KeyCode::Tab), &rig.keys);
     assert!(screen(&render(80, 20, |f| panel.draw(f, &ctx))).contains("STORED"));
+    assert!(!cancel.load(Ordering::Relaxed));
+    drop(panel);
+    assert!(cancel.load(Ordering::Relaxed));
+}
+
+#[test]
+fn a_panel_opens_on_the_named_tab() {
+    let tabs = || vec![("This session", "a".into()), ("History", "b".into())];
+    assert_eq!(StatsOverlay::new(tabs()).select("History").active, 1);
+    assert_eq!(StatsOverlay::new(tabs()).select("Missing").active, 0);
 }
 
 #[test]
@@ -49,7 +73,7 @@ fn tabs_search_help_and_escape_preserve_report_navigation() {
     ));
     assert!(screen(&render(80, 20, |f| panel.draw(f, &ctx))).contains("bash 3"));
     panel.handle(&key(KeyCode::Char('?')), &rig.keys);
-    assert!(screen(&render(80, 20, |f| panel.draw(f, &ctx))).contains("Stats · keys"));
+    assert!(screen(&render(80, 20, |f| panel.draw(f, &ctx))).contains("Usage · keys"));
     assert!(matches!(
         panel.handle(&key(KeyCode::Esc), &rig.keys),
         OverlayEvent::None

@@ -6,12 +6,13 @@
 //! and the `--config` overlay flag.
 
 use crate::cli::models_recommend;
+use crate::cli::out::{self, Column, Fit, Role, Style};
 use crate::config::paths::Layout;
 use crate::config::settings_store::{self, Change, Scope};
 use crate::config::types::Config;
 use crate::llm::catalog::{self, ModelEntry};
 use crate::llm::model_config::ModelSelection;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
 use std::path::Path;
 
@@ -26,8 +27,12 @@ pub struct ConfigArgs {
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum ConfigAction {
-    /// List effective settings; credential values are redacted (default).
-    List,
+    /// List effective settings and where each comes from; credentials are redacted (default).
+    List {
+        /// Only settings that are not the built-in default.
+        #[arg(long)]
+        changed: bool,
+    },
     /// Print one setting by dotted key.
     Get {
         /// Dotted setting key, e.g. `ui.theme`, or a table such as `ui`.
@@ -51,6 +56,15 @@ pub enum ConfigAction {
         /// Remove it from the project file instead of the global file.
         #[arg(long)]
         project: bool,
+        /// Show the value that would be removed without removing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Open a settings file in $VISUAL or $EDITOR, then check it.
+    Edit {
+        /// Open the project file instead of the global file.
+        #[arg(long)]
+        project: bool,
     },
     /// Show the config files and state directories.
     Path,
@@ -60,58 +74,56 @@ pub enum ConfigAction {
 
 #[derive(Args, Debug, Clone)]
 pub struct ModelsArgs {
-    /// `ls` (default), `list`, `find <pattern>`, `check` (check and cache capable image models
-    /// across providers), `recommend` (RAM-aware fit of downloaded local MLX models), or `status`
-    /// (per-model speed, fit, adapter and gate; `--json`). Any other first word is a
-    /// provider/substring filter for `ls`.
-    pub words: Vec<String>,
-    /// Emit JSON.
-    #[arg(long)]
+    #[command(subcommand)]
+    pub action: Option<ModelsAction>,
+    /// List only models whose provider or name contains this.
+    pub filter: Vec<String>,
+    /// Print JSON. A JSON list always includes every kind of model.
+    #[arg(long, global = true)]
     pub json: bool,
+    /// Include embedding, image, audio and unavailable models in the list.
+    #[arg(long, global = true)]
+    pub all: bool,
     /// Filter by the model's declared purpose (unknown means no type metadata was reported).
-    #[arg(long, value_parser = ["chat", "embedding", "rerank", "image", "audio", "unknown"])]
+    #[arg(long, global = true, value_parser = ["chat", "embedding", "rerank", "image", "audio", "unknown"])]
     pub kind: Option<String>,
-    /// `recommend` only: token context to estimate (default: configured context, else 32768).
-    #[arg(long)]
-    pub context: Option<u64>,
-    /// `recommend` only: quantized KV-cache bits (2, 3, 4, 6 or 8); default fp16.
-    #[arg(long)]
-    pub kv_bits: Option<u8>,
-    /// `recommend` only: physical memory in GiB instead of detected memory.
-    #[arg(long)]
-    pub memory_gb: Option<f64>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum ModelsRoute {
-    List(Option<String>),
-    Find(String),
-    Refresh,
-    Check(Option<String>),
-    Recommend,
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub enum ModelsAction {
+    /// List the chat models you can use now (default).
+    #[command(alias = "ls")]
+    List {
+        /// Show only models whose provider or name contains this.
+        filter: Vec<String>,
+    },
+    /// Find models by provider or name.
+    Find {
+        /// Text to look for in the provider or name.
+        #[arg(required = true)]
+        pattern: Vec<String>,
+    },
+    /// Check which models can generate images and remember the result.
+    Check {
+        /// Check only models whose provider or name contains this.
+        filter: Vec<String>,
+    },
+    /// Estimate which downloaded local models fit in memory.
+    Recommend {
+        /// Context length in tokens (default: configured context, else 32768).
+        #[arg(long)]
+        context: Option<u64>,
+        /// Quantized KV-cache bits (2, 3, 4, 6 or 8); default fp16.
+        #[arg(long)]
+        kv_bits: Option<u8>,
+        /// Memory in GiB instead of the detected amount.
+        #[arg(long)]
+        memory_gb: Option<f64>,
+    },
+    /// Show each local model's speed, memory fit, adapter and gate.
     Status,
-}
-
-/// Routes positional words for the `models` command.
-pub fn route(words: &[String]) -> Result<ModelsRoute> {
-    let rest = |from: usize| {
-        let joined = words.get(from..).unwrap_or_default().join(" ");
-        (!joined.trim().is_empty()).then(|| joined.trim().to_owned())
-    };
-    Ok(match words.first().map(String::as_str) {
-        None => ModelsRoute::List(None),
-        Some("ls" | "list") => ModelsRoute::List(rest(1)),
-        Some("find") => {
-            let pattern = rest(1);
-            ensure!(pattern.is_some(), "models find requires a search pattern");
-            ModelsRoute::Find(pattern.unwrap_or_default())
-        }
-        Some("refresh") => ModelsRoute::Refresh,
-        Some("check") => ModelsRoute::Check(rest(1)),
-        Some("recommend") => ModelsRoute::Recommend,
-        Some("status") => ModelsRoute::Status,
-        Some(_) => ModelsRoute::List(rest(0)),
-    })
+    #[command(hide = true)]
+    Refresh,
 }
 
 /// Credential-bearing keys. `*_env` names an environment variable, not a secret.
@@ -292,40 +304,54 @@ pub fn run_config_with_overlay(
                     .into(),
                 );
             }
-            println!("{}", serde_json::to_string_pretty(&reference)?);
+            crate::cli::out::json(&reference)?;
         } else {
             print!("{}", crate::config::settings::reference_markdown());
         }
         return Ok(0);
     }
     let layout = Layout::discover(cwd)?;
-    match args.action.clone().unwrap_or(ConfigAction::List) {
-        ConfigAction::List => {
+    match args
+        .action
+        .clone()
+        .unwrap_or(ConfigAction::List { changed: false })
+    {
+        ConfigAction::List { changed } => {
+            let mut rows = sourced_settings(&layout, &overlay)?;
+            rows.retain(|row| !changed || !matches!(row.source, "default" | "derived"));
+            let style = Style::stdout();
             if args.json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({ "settings": setting_entries(&layout, &overlay)? })
-                    )?
-                );
+                let settings: Vec<_> = rows
+                    .iter()
+                    .map(|row| {
+                        let shown = redacted_value(&row.key, &row.value);
+                        Ok(serde_json::json!({
+                            "key": row.key, "value": serde_json::to_value(&shown)?,
+                            "redacted": shown != row.value, "source": row.source,
+                        }))
+                    })
+                    .collect::<Result<_>>()?;
+                out::json(&serde_json::json!({ "settings": settings }))?;
+            } else if style.width.is_none() {
+                // Piped output keeps one `key = value` per line.
+                for row in &rows {
+                    println!("{} = {}", row.key, display_value(&row.key, &row.value));
+                }
+            } else if rows.is_empty() {
+                println!("Every setting is the built-in default.");
             } else {
-                for (key, value) in &flatten(&merged(&layout, &overlay)?) {
-                    println!("{key} = {}", display_value(key, value));
+                out::page(&settings_table(&style, &rows));
+                if !changed {
+                    out::hint("\nOnly what you changed: `dial config list --changed`");
                 }
             }
         }
         ConfigAction::Get { key } => {
             let table = merged(&layout, &overlay)?;
-            let value =
-                lookup(&table, &key).ok_or_else(|| anyhow::anyhow!("no setting at {key:?}"))?;
+            let value = lookup(&table, &key).ok_or_else(|| unknown_setting(&key, &table))?;
             if args.json {
                 let shown = serde_json::to_value(redacted_value(&key, value))?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({ "key": key, "value": shown })
-                    )?
-                );
+                crate::cli::out::json(&serde_json::json!({ "key": key, "value": shown }))?;
             } else if let toml::Value::Table(table) = value {
                 // A whole table prints one `key = value` line per setting, like `config` does.
                 for (name, value) in flatten(table) {
@@ -345,8 +371,17 @@ pub fn run_config_with_overlay(
             set_setting(&layout, &overlay, &key, parse_value_checked(&value)?, scope)?;
             println!("set {key} in {}", scope_name(scope));
         }
-        ConfigAction::Reset { key, project } => {
+        ConfigAction::Reset {
+            key,
+            project,
+            dry_run,
+        } => {
             let scope = scope(project);
+            let layer = settings_store::load_layer(&layout, scope)?;
+            if dry_run && let Some(value) = lookup(&layer, &key) {
+                println!("Would remove {key} = {value} from {}", scope_name(scope));
+                return Ok(0);
+            }
             if !reset_setting(&layout, &key, scope)? {
                 println!(
                     "{key} is not set in {}; nothing to reset",
@@ -355,6 +390,30 @@ pub fn run_config_with_overlay(
                 return Ok(0);
             }
             println!("reset {key} in {}", scope_name(scope));
+        }
+        ConfigAction::Edit { project } => {
+            let [global, local] = layout.config_files();
+            let path = if project { local } else { global };
+            let Some(editor) = crate::editor::configured() else {
+                bail!(
+                    "set $VISUAL or $EDITOR to choose an editor; the file is {}",
+                    path.display()
+                );
+            };
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let status = crate::editor::open(&editor, &path)
+                .with_context(|| format!("could not start {editor}"))?;
+            ensure!(status.success(), "{editor} exited with {status}");
+            Config::load(&layout, None).with_context(|| {
+                format!(
+                    "{} was saved but Dial cannot use it; run `dial config edit{}` to fix it",
+                    path.display(),
+                    if project { " --project" } else { "" }
+                )
+            })?;
+            println!("Settings are valid: {}", path.display());
         }
         ConfigAction::Path => {
             let [global, project] = layout.config_files();
@@ -366,6 +425,61 @@ pub fn run_config_with_overlay(
         ConfigAction::Reference => unreachable!("reference does not load operator configuration"),
     }
     Ok(0)
+}
+
+struct SourcedSetting {
+    key: String,
+    value: toml::Value,
+    /// `default`, `global`, `project`, `command line`, or `derived` from other settings.
+    source: &'static str,
+}
+
+fn sourced_settings(layout: &Layout, overlay: &toml::Table) -> Result<Vec<SourcedSetting>> {
+    let global = settings_store::load_layer(layout, Scope::Global)?;
+    let project = settings_store::load_layer(layout, Scope::Project)?;
+    let defaults = toml::Table::try_from(Config::default())?;
+    Ok(flatten(&merged(layout, overlay)?)
+        .into_iter()
+        .map(|(key, value)| {
+            let source = if lookup(overlay, &key).is_some() {
+                "command line"
+            } else if lookup(&project, &key).is_some() {
+                "project"
+            } else if lookup(&global, &key).is_some() {
+                "global"
+            } else if lookup(&defaults, &key) == Some(&value) {
+                "default"
+            } else {
+                "derived"
+            };
+            SourcedSetting { key, value, source }
+        })
+        .collect())
+}
+
+/// One section per top-level table, with the few top-level keys first.
+fn settings_table(style: &Style, rows: &[SourcedSetting]) -> String {
+    const COLUMNS: [Column; 3] = [
+        Column::new("SETTING")
+            .role(Role::Accent)
+            .fit(Fit::Middle(20)),
+        Column::new("VALUE").fit(Fit::Start(12)),
+        Column::new("SOURCE").role(Role::Muted).drop_at(1),
+    ];
+    let mut sections: std::collections::BTreeMap<&str, Vec<[String; 3]>> = Default::default();
+    for row in rows {
+        let section = row.key.split_once('.').map_or("", |(section, _)| section);
+        sections.entry(section).or_default().push([
+            row.key.clone(),
+            crate::ui::text::one_line(&display_value(&row.key, &row.value)),
+            row.source.to_owned(),
+        ]);
+    }
+    sections
+        .values()
+        .map(|rows| out::table(style, &COLUMNS, rows))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Every effective setting as `{key, value, redacted}` with credentials redacted. Shared by
@@ -394,7 +508,7 @@ pub(crate) fn setting_value(
     key: &str,
 ) -> Result<serde_json::Value> {
     let table = merged(layout, overlay)?;
-    let value = lookup(&table, key).ok_or_else(|| anyhow::anyhow!("no setting at {key:?}"))?;
+    let value = lookup(&table, key).ok_or_else(|| unknown_setting(key, &table))?;
     Ok(serde_json::to_value(redacted_value(key, value))?)
 }
 
@@ -474,6 +588,11 @@ fn unknown_key_error(error: anyhow::Error, key: &str, current: &toml::Table) -> 
     {
         return error;
     }
+    unknown_setting(key, current)
+}
+
+/// The one wording for a key Dial does not know, for `config get`, `set` and their RPC methods.
+fn unknown_setting(key: &str, current: &toml::Table) -> anyhow::Error {
     let known: Vec<String> = crate::config::schema::registry()
         .iter()
         .map(|def| def.path.to_owned())
@@ -502,29 +621,7 @@ fn closest_key<'a>(key: &str, known: &'a [String]) -> Option<&'a str> {
         return Some(tail);
     }
     let limit = (lower.chars().count() / 4).max(2);
-    known
-        .iter()
-        .map(|name| (edit_distance(&lower, &name.to_ascii_lowercase()), name))
-        .filter(|(distance, _)| *distance <= limit)
-        .min_by_key(|(distance, _)| *distance)
-        .map(|(_, name)| name.as_str())
-}
-
-fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let above = row[j + 1];
-            row[j + 1] = (above + 1)
-                .min(row[j] + 1)
-                .min(diagonal + usize::from(ca != *cb));
-            diagonal = above;
-        }
-    }
-    row[b.len()]
+    dial_core::suggest::closest(key, known.iter().map(String::as_str), limit)
 }
 
 fn scope_name(scope: Scope) -> &'static str {
@@ -573,24 +670,63 @@ fn shown_model(entry: &ModelEntry) -> String {
     }
 }
 
-/// Column-aligned table; cells are not truncated.
-pub fn format_table(entries: &[ModelEntry]) -> String {
-    const HEADER: [&str; 8] = [
-        "PROVIDER",
-        "MODEL",
-        "KIND",
-        "AVAILABLE",
-        "VISION",
-        "TOOLS",
-        "REASONING",
-        "MAX_OUT",
+/// Models with no declared kind are kept: most providers report none.
+fn usable_for_chat(entry: &ModelEntry) -> bool {
+    entry.available && matches!(entry.metadata.kind.label(), "chat" | "unknown")
+}
+
+/// The nearest model name, compared without its publisher prefix.
+fn closest_model<'a>(needle: &str, entries: &'a [ModelEntry]) -> Option<&'a str> {
+    let names = entries.iter().map(|entry| {
+        let model = entry.selection.model.as_str();
+        model.rsplit('/').next().unwrap_or(model)
+    });
+    let limit = (needle.chars().count() / 4).max(1);
+    dial_core::suggest::closest(needle, names, limit)
+}
+
+/// What the settings use this model for: `current`, its roles, `favorite`.
+fn uses(entry: &ModelEntry, config: &Config) -> String {
+    let same = |other: &ModelSelection| {
+        other.provider == entry.selection.provider && other.model == entry.selection.model
+    };
+    let mut uses = Vec::new();
+    if same(&config.selection()) {
+        uses.push("current");
+    }
+    uses.extend(
+        config
+            .model_roles
+            .iter()
+            .filter(|(_, selection)| same(selection))
+            .map(|(role, _)| role.as_str()),
+    );
+    if config.model_favorites.iter().any(same) {
+        uses.push("favorite");
+    }
+    uses.join(", ")
+}
+
+/// One row per model.
+fn format_table(style: &Style, entries: &[ModelEntry], config: &Config) -> String {
+    const COLUMNS: [Column; 9] = [
+        Column::new("PROVIDER").role(Role::Accent),
+        Column::new("MODEL").fit(Fit::Middle(20)),
+        Column::new("USE").role(Role::Good).fit(Fit::Start(7)),
+        Column::new("KIND").drop_at(4),
+        Column::new("AVAILABLE").drop_at(5),
+        Column::new("VISION").drop_at(2),
+        Column::new("TOOLS").drop_at(3),
+        Column::new("REASONING").drop_at(1),
+        Column::new("MAX_OUT").right().drop_at(6),
     ];
-    let rows: Vec<[String; 8]> = entries
+    let rows: Vec<[String; 9]> = entries
         .iter()
         .map(|e| {
             [
                 e.selection.provider.clone(),
                 shown_model(e),
+                uses(e, config),
                 e.metadata.kind.label().to_owned(),
                 tri(Some(e.available)),
                 tri(e.metadata.vision),
@@ -602,7 +738,23 @@ pub fn format_table(entries: &[ModelEntry]) -> String {
             ]
         })
         .collect();
-    super::table::render(HEADER, &rows)
+    out::table(style, &COLUMNS, &rows)
+}
+
+/// `dial models status`: speed, memory and learning state of the downloaded local models.
+fn run_status(cwd: &Path, json: bool, overlay: Option<toml::Table>) -> Result<i32> {
+    use crate::stats::local_models::{Settings, collect, render_text};
+    let layout = Layout::discover(cwd)?;
+    let config = Config::load(&layout, overlay)?;
+    let settings = Settings::from_config(&config);
+    let dashboard = collect(&layout, &settings, crate::stats::now_ms());
+    if json {
+        out::json(&dashboard)?;
+    } else {
+        let text = out::wrap(&render_text(&dashboard), Style::stdout().width);
+        out::page(&format!("{}\n", text.trim_end()));
+    }
+    Ok(0)
 }
 
 /// Runs `dial models check`: discovers models across configured/signed-in providers, updates the
@@ -660,23 +812,26 @@ fn run_check(
     }
     let checked_at = catalog::image_capabilities::last_updated_at(&layout.user_dir);
     if json_out {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "checked_at": checked_at,
-                "providers_checked": providers_checked,
-                "capable": capable,
-                "candidates": candidates,
-                "models": rows,
-            }))?
-        );
+        crate::cli::out::json(&serde_json::json!({
+            "checked_at": checked_at,
+            "providers_checked": providers_checked,
+            "capable": capable,
+            "candidates": candidates,
+            "models": rows,
+        }))?;
     } else if rows.is_empty() {
         println!(
             "no capable image models found across {} checked providers",
             providers_checked
         );
     } else {
-        const HEADER: [&str; 5] = ["PROVIDER", "MODEL", "STATUS", "SOURCE", "API"];
+        const COLUMNS: [Column; 5] = [
+            Column::new("PROVIDER").role(Role::Accent),
+            Column::new("MODEL").fit(Fit::Middle(20)),
+            Column::new("STATUS"),
+            Column::new("SOURCE").drop_at(1),
+            Column::new("API").drop_at(2),
+        ];
         let table_rows: Vec<[String; 5]> = rows
             .iter()
             .map(|r| {
@@ -689,63 +844,85 @@ fn run_check(
                 ]
             })
             .collect();
-        print!("{}", super::table::render(HEADER, &table_rows));
-        println!(
-            "Checked {} providers: {} capable, {} candidate image models cached.",
-            providers_checked, capable, candidates
-        );
+        out::page(&out::table(&Style::stdout(), &COLUMNS, &table_rows));
+        out::prose(&format!(
+            "Checked {providers_checked} providers: {capable} capable, {candidates} candidate image models cached."
+        ));
     }
     Ok(0)
 }
 /// Runs `dial models`. `overlay` is the CLI config overlay (e.g. from `--model`).
 pub fn run_models(cwd: &Path, args: &ModelsArgs, overlay: Option<toml::Table>) -> Result<i32> {
-    let route = route(&args.words)?;
-    let needle = match route {
-        ModelsRoute::Refresh => {
+    let words = |words: &[String]| {
+        let joined = words.join(" ").trim().to_owned();
+        (!joined.is_empty()).then_some(joined)
+    };
+    ensure!(
+        args.action.is_none() || args.filter.is_empty(),
+        "put the filter after the command, for example `dial models find qwen`"
+    );
+    let needle = match &args.action {
+        Some(ModelsAction::Refresh) => {
             bail!(
                 "there is nothing to refresh: `dial models` discovers models each time it runs; run it again for the current list"
             )
         }
-        ModelsRoute::Check(filter) => {
-            return run_check(cwd, filter.as_deref(), args.json, overlay);
+        Some(ModelsAction::Check { filter }) => {
+            return run_check(cwd, words(filter).as_deref(), args.json, overlay);
         }
-        ModelsRoute::Status => {
-            return crate::stats::local_models::run_status(cwd, args.json, overlay);
+        Some(ModelsAction::Status) => {
+            return run_status(cwd, args.json, overlay);
         }
-        ModelsRoute::Recommend => {
+        Some(ModelsAction::Recommend {
+            context,
+            kv_bits,
+            memory_gb,
+        }) => {
             let options = models_recommend::RecommendOptions {
-                context: args.context,
-                kv_bits: args.kv_bits,
-                memory_gb: args.memory_gb,
+                context: *context,
+                kv_bits: *kv_bits,
+                memory_gb: *memory_gb,
                 json: args.json,
             };
             return models_recommend::run(cwd, &options, overlay);
         }
-        ModelsRoute::List(filter) => filter,
-        ModelsRoute::Find(pattern) => Some(pattern),
+        Some(ModelsAction::List { filter }) => words(filter),
+        Some(ModelsAction::Find { pattern }) => words(pattern),
+        None => words(&args.filter),
     };
     let layout = Layout::discover(cwd)?;
     let config = Config::load(&layout, overlay)?;
     let discovery = catalog::discover(&layout, &config.providers, &selections(&config));
-    let entries: Vec<ModelEntry> = discovery
-        .models
-        .into_iter()
-        .filter(|entry| needle.as_deref().is_none_or(|n| matches(entry, n)))
-        .filter(|entry| {
-            args.kind
-                .as_deref()
-                .is_none_or(|kind| entry.metadata.kind.label() == kind)
-        })
-        .collect();
+    let kind = args.kind.as_deref();
+    let (entries, others): (Vec<ModelEntry>, Vec<ModelEntry>) =
+        discovery.models.into_iter().partition(|entry| {
+            needle.as_deref().is_none_or(|n| matches(entry, n))
+                && kind.is_none_or(|kind| entry.metadata.kind.label() == kind)
+        });
     if args.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({ "models": entries }))?
-        );
-    } else if entries.is_empty() {
-        println!("no models found");
-    } else {
-        print!("{}", format_table(&entries));
+        out::json(&serde_json::json!({ "models": entries }))?;
+        return Ok(0);
+    }
+    if entries.is_empty() {
+        println!("No models match.");
+        let close = needle.as_deref().and_then(|n| closest_model(n, &others));
+        out::hint(&match close {
+            Some(name) => format!("Did you mean `dial models find {name}`?"),
+            None => "`dial models --all` lists everything; `dial auth` shows sign-ins.".to_owned(),
+        });
+        return Ok(0);
+    }
+    let total = entries.len();
+    let mut shown: Vec<ModelEntry> = entries;
+    if !args.all && kind.is_none() && shown.iter().any(usable_for_chat) {
+        shown.retain(usable_for_chat);
+    }
+    out::page(&format_table(&Style::stdout(), &shown, &config));
+    if shown.len() < total {
+        out::hint(&format!(
+            "\n{} not shown (other kinds or unavailable); add --all.",
+            crate::ui::text::counted(total - shown.len(), "model")
+        ));
     }
     Ok(0)
 }

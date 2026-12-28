@@ -173,6 +173,9 @@ SHELL=/bin/bash DIAL_NO_MODIFY_PATH=1 DIAL_INSTALL_DIR="$test_root/unlisted/bin"
     "$install_sh" "$root/scripts/install.sh" v0.1.0 > "$test_root/no-path.log" 2>&1
 [ ! -e "$HOME/.bashrc" ] || { echo 'DIAL_NO_MODIFY_PATH=1 edited ~/.bashrc' >&2; exit 1; }
 grep -Fq "Add $test_root/unlisted/bin to your PATH" "$test_root/no-path.log"
+# A standalone CLI install says how to get Desktop; Desktop's own engine install does not.
+grep -Fq 'This installed the CLI only. For Dial Desktop:' "$test_root/mac.log"
+if grep -Fq 'For Dial Desktop:' "$test_root/no-path.log"; then echo 'Engine install printed the Desktop hint' >&2; exit 1; fi
 
 # Signature verifier chain. ssh-keygen is the default; the others are forced by hiding it.
 export FAKE_OS=Darwin FAKE_ARCH=arm64

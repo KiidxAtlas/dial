@@ -62,6 +62,12 @@ pub(super) fn value_text(def: &SettingDef, value: &Value) -> String {
     text::one_line(&raw)
 }
 
+/// The built-in value as the row would show it.
+pub(super) fn default_text(def: &SettingDef) -> String {
+    def.default_value()
+        .map_or_else(|| "(not set)".to_owned(), |value| value_text(def, &value))
+}
+
 /// What a zero or empty value does, in the setting's own words: its description's
 /// "0 means unlimited", "0 disables", "Empty uses python3 from PATH" or "empty disables".
 /// `None` when the value is not blank or the description does not say.
@@ -143,7 +149,7 @@ pub(super) fn input_hint(kind: Kind) -> String {
             format!("Number from {} to {}.", fmt_float(min), fmt_float(max))
         }
         Kind::StringList => "Comma-separated list.".to_owned(),
-        Kind::Toml => "One TOML value: { name = { program = \"tool\" } } or [{ name = \"check\" }]. Enter saves; Esc cancels; Delete in browse resets.".to_owned(),
+        Kind::Toml => "One TOML value: { name = { program = \"tool\" } } or [{ name = \"check\" }]. Enter saves; Delete in browse resets.".to_owned(),
         Kind::Table => {
             "TOML inline table, for example { \"provider/model\" = \"80%\" }.".to_owned()
         }

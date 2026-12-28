@@ -75,6 +75,27 @@ pub(in crate::app) fn settings_tables(
     ))
 }
 
+/// What a local model still needs before it can chat, from the same check Desktop's picker uses.
+/// Remote routes are not judged here: only a request can prove them.
+pub(in crate::app) fn chat_readiness(config: &Config) -> crate::ui::overlay::models::ChatReadiness {
+    use crate::llm::catalog::{
+        self,
+        readiness::{ReadinessState, Role},
+    };
+    let config = config.clone();
+    Box::new(move |entry| {
+        let chat = catalog::local_checkpoint_readiness(&config, entry).remove(&Role::Chat)?;
+        (chat.state == ReadinessState::NeedsSetup).then(|| crate::ui::overlay::models::ChatGap {
+            // The codes Desktop's picker files under "Unavailable for chat".
+            unavailable: matches!(
+                chat.reason_code.as_deref(),
+                Some("chat_loader_unavailable" | "chat_role_not_supported")
+            ),
+            detail: chat.detail.unwrap_or_else(|| "setup is incomplete".into()),
+        })
+    })
+}
+
 /// The App snapshot belongs to the active turn; disk reloads may already contain staged saves.
 pub(in crate::app) fn refresh_settings_application(
     settings: &mut crate::ui::overlay::settings::SettingsOverlay,

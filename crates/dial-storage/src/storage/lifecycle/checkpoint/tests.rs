@@ -1137,3 +1137,44 @@ fn checkpoints_recorded_without_a_saved_length_still_restore() {
     assert_eq!(report.restored, ["a.txt"], "{report:?}");
     assert_eq!(fx.read("a.txt").as_deref(), Some("original a"));
 }
+
+/// The preview names what a rollback then does, flags later edits, and writes nothing.
+#[test]
+fn rollback_preview_matches_the_rollback_and_changes_nothing() {
+    let f = Fixture::new();
+    let cp = f.open();
+    f.write("kept", "original");
+    let first = cp.begin_conversation_turn("one", "s").unwrap();
+    for (name, text) in [("kept", "one"), ("created", "one")] {
+        cp.before_write(&f.path(name)).unwrap();
+        f.write(name, text);
+        cp.settle_changes();
+    }
+    cp.seal_review(first).unwrap();
+    let second = cp.begin_conversation_turn("two", "s").unwrap();
+    cp.before_write(&f.path("created")).unwrap();
+    f.write("created", "two");
+    cp.settle_changes();
+    cp.seal_review(second).unwrap();
+
+    let both = [first, second];
+    let clean = cp.preview_conversation_rollback("s", &both).unwrap();
+    assert_eq!(clean.restored, ["kept"]);
+    // The second turn alone would restore `created`; undoing its creation too deletes it.
+    assert_eq!(clean.removed, ["created"]);
+    assert_eq!(cp.preview_rollback(1).unwrap().restored, ["created"]);
+    assert!(clean.edited_since.is_empty(), "{clean:?}");
+
+    f.write("kept", "later user work");
+    let edited = cp.preview_conversation_rollback("s", &both).unwrap();
+    assert_eq!(edited.edited_since, ["kept"]);
+    assert_eq!(f.read("kept").as_deref(), Some("later user work"));
+    assert_eq!(cp.list().len(), 2);
+    // Refusals are the same ones the rollback gives.
+    assert!(cp.preview_conversation_rollback("other", &both).is_err());
+    assert!(cp.preview_conversation_rollback("s", &[first]).is_err());
+
+    cp.rollback_conversation("s", &both).unwrap();
+    assert_eq!(f.read("kept").as_deref(), Some("original"));
+    assert!(!f.path("created").exists());
+}

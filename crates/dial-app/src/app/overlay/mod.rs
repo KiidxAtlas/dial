@@ -50,6 +50,24 @@ pub(super) struct ImproveWatch {
     pub(super) checked: Instant,
 }
 
+/// The tab the usage panel opens on; `/cost`, `/usage` and `/stats` each name one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UsageTab {
+    Session,
+    Limits,
+    History,
+}
+
+impl UsageTab {
+    pub(in crate::app) fn title(self) -> &'static str {
+        match self {
+            Self::Session => "This session",
+            Self::Limits => "Plan limits",
+            Self::History => "History",
+        }
+    }
+}
+
 pub(super) enum Which {
     Palette,
     Controls,
@@ -72,7 +90,7 @@ pub(super) enum Which {
     },
     Extensions,
     ExtensionsTab(crate::ui::overlay::extensions::model::Tab),
-    Stats(String),
+    Stats(UsageTab),
     Settings,
     LearningSettings,
     LearningModels,
@@ -190,8 +208,8 @@ pub(super) fn work_panel(name: &str, args: &str) -> Option<Which> {
         return None;
     }
     match name {
-        "workers" | "agents" | "jobs" | "hub" => Some(Which::Subagents),
-        "processes" | "bg" => Some(Which::Jobs),
+        "workers" | "agents" | "hub" => Some(Which::Subagents),
+        "processes" | "jobs" | "bg" => Some(Which::Jobs),
         "compute" => Some(Which::Compute),
         _ => None,
     }

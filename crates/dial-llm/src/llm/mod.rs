@@ -28,6 +28,7 @@ pub use local::{
     local_server,
 };
 mod model_meta;
+pub(crate) use model_meta::template_framing;
 pub use model_meta::{
     download, identity, model_config, model_sampling, policy, profiles, template_options,
 };
@@ -36,8 +37,8 @@ pub mod provider;
 mod requests;
 pub use requests::{batch, cache_warmer, fallback, images, media, messages, prompt, usage, wire};
 mod resilience;
-use resilience::retry;
 pub use resilience::{errors, reasoning_memory, reliability, steering, thinking_loop};
+use resilience::{retry, schema_fit};
 pub mod server;
 mod tool_codec;
 pub use text_tool_calls::mentions_call_markup;
@@ -141,6 +142,8 @@ pub struct HttpError {
     /// The class is kept, so key/account rotation and model fallback still apply.
     pub retry_refused: bool,
     invalid_encrypted_content: bool,
+    /// Provider text of a tool-schema refusal, longer than the excerpt. Only matched, never shown.
+    schema_rejection: Option<String>,
 }
 
 impl fmt::Display for HttpError {
@@ -643,6 +646,41 @@ pub(crate) enum HttpDeadline {
     },
 }
 
+fn tls_root_certs_from_env() -> Option<ureq::tls::RootCerts> {
+    let mut paths: Vec<std::path::PathBuf> =
+        ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+            .collect();
+    if paths.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        let system_bundle = std::path::PathBuf::from("/etc/ssl/certs/ca-certificates.crt");
+        if system_bundle.is_file() && !paths.contains(&system_bundle) {
+            paths.push(system_bundle);
+        }
+    }
+    let mut certs = Vec::new();
+    for path in paths {
+        if let Ok(bytes) = std::fs::read(&path) {
+            for item in ureq::tls::parse_pem(&bytes).flatten() {
+                if let ureq::tls::PemItem::Certificate(cert) = item {
+                    certs.push(cert);
+                }
+            }
+        }
+    }
+    if certs.is_empty() {
+        None
+    } else {
+        Some(ureq::tls::RootCerts::new_with_certs(&certs))
+    }
+}
+
 pub(crate) fn agent_with_policy(
     policy: HttpPolicy,
     interrupt: Option<Arc<AtomicBool>>,
@@ -654,6 +692,15 @@ pub(crate) fn agent_with_policy(
             RedirectPolicy::Refuse => 0,
             RedirectPolicy::Follow(limit) => limit,
         });
+    let builder = if let Some(root_certs) = tls_root_certs_from_env() {
+        builder.tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(root_certs)
+                .build(),
+        )
+    } else {
+        builder
+    };
     let builder = match &policy.deadline {
         HttpDeadline::WholeRequest(timeout) => builder.timeout_global(*timeout),
         // `recv_*` ceilings are set (not left unset) so ureq reports the phase in each timeout; the transport reads
@@ -822,6 +869,7 @@ pub fn chat_stream(
 }
 
 /// The provider route is kept together when forwarding a request through transports.
+#[derive(Clone, Copy)]
 pub(super) struct Endpoint<'a> {
     pub url: &'a str,
     pub auth: Option<&'a str>,
@@ -835,10 +883,12 @@ pub struct Limits {
     pub interrupt: Arc<AtomicBool>,
 }
 
-/// Optional per-call controls for a chat request: cancellation, model profile and the event sink.
+/// Optional per-call controls for a chat request: cancellation, model profile, the reasoning markers
+/// of the model's own chat template and the event sink.
 pub(super) struct Control<'a> {
     pub interrupt: Option<Arc<AtomicBool>>,
     pub profile: Option<&'a profiles::ModelProfile>,
+    pub framing: Option<&'a markup::ReasoningFraming>,
     pub on_event: &'a mut dyn FnMut(&StreamEvent) -> bool,
 }
 
@@ -861,6 +911,7 @@ pub(crate) fn chat_at(
         Control {
             interrupt: None,
             profile: None,
+            framing: None,
             on_event: &mut |_| true,
         },
     )
@@ -875,6 +926,7 @@ fn chat_at_controlled(
     let Control {
         interrupt,
         profile,
+        framing,
         on_event,
     } = control;
     let Endpoint {
@@ -897,7 +949,9 @@ fn chat_at_controlled(
     // The streamed path heals leaked `<think>` blocks the same way: they become reasoning, never
     // visible text that a later request would replay as the assistant's answer.
     let (visible_text, leaked_reasoning) =
-        markup::Healer::for_dialect(lifting_dialect(dialect, req, profile)).rewrite(&reply.text);
+        markup::Healer::for_dialect(lifting_dialect(dialect, req, profile))
+            .with_framing(framing.cloned())
+            .rewrite(&reply.text);
     reply.text = visible_text;
     reply.reasoning.push_str(&leaked_reasoning);
     if !reply.reasoning.is_empty() && !on_event(&StreamEvent::Reasoning(reply.reasoning.clone())) {
@@ -928,6 +982,7 @@ pub(crate) fn chat_stream_at(
         Control {
             interrupt: None,
             profile: None,
+            framing: None,
             on_event: &mut |_| true,
         },
     )
@@ -943,6 +998,7 @@ fn chat_stream_at_controlled(
     let Control {
         interrupt,
         profile,
+        framing,
         on_event,
     } = control;
     let Endpoint {
@@ -971,7 +1027,8 @@ fn chat_stream_at_controlled(
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
     let callback = std::cell::RefCell::new(on_event);
-    let mut markup = markup::Healer::for_dialect(lifting_dialect(dialect, req, profile));
+    let mut markup = markup::Healer::for_dialect(lifting_dialect(dialect, req, profile))
+        .with_framing(framing.cloned());
     let mut hidden =
         |text: &str| (callback.borrow_mut())(&StreamEvent::HiddenText(text.to_owned()));
     // A thinking handoff can supersede a later answer. Hold answer chunks for this
@@ -1074,7 +1131,9 @@ fn chat_stream_at_controlled(
         return Err(Interrupted.into());
     }
     let (visible_text, leaked_reasoning) =
-        markup::Healer::for_dialect(lifting_dialect(dialect, req, profile)).rewrite(&reply.text);
+        markup::Healer::for_dialect(lifting_dialect(dialect, req, profile))
+            .with_framing(framing.cloned())
+            .rewrite(&reply.text);
     reply.text = visible_text;
     reply.reasoning.push_str(&leaked_reasoning);
     if !hider.finish() {
@@ -1307,7 +1366,7 @@ fn wire_body(
     for tool in body["tools"].as_array_mut().into_iter().flatten() {
         tool_offer::strip_bookkeeping(tool);
         if remote && let Some(parameters) = tool.pointer_mut("/function/parameters") {
-            tool_offer::type_root_branches(parameters);
+            tool_offer::project_remote_parameters(model_label, parameters);
         }
     }
     let replay = route.map(|(url, _)| replay_route(url, model_label));
@@ -1822,6 +1881,9 @@ fn http_error(
         String::from_utf8_lossy(&body.data)
     );
     let class = errors::classify_http(status, &class_text, retry_after, hints.reset_at);
+    // Gateways nest the upstream error as escaped JSON; unescape its quotes so names match.
+    let schema_rejection =
+        schema_fit::rejection(status, &redact(&class_text.replace('\\', ""), auth));
     anyhow::Error::new(HttpError {
         status,
         excerpt,
@@ -1829,6 +1891,7 @@ fn http_error(
         class,
         retry_refused: hints.should_retry == Some(false),
         invalid_encrypted_content: status == 400 && code == "invalid_encrypted_content",
+        schema_rejection,
     })
 }
 

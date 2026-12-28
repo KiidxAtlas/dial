@@ -1,5 +1,5 @@
 'use strict';
-// Run: node --test assets/collab-web/viewer.test.cjs
+// Run: node --test packages/viewers/src/collab-web/viewer.test.cjs
 // Executes the shipped viewer, with real AES-GCM and only DOM/socket/timer boundaries faked.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -35,7 +35,9 @@ async function harness({full=false,legacy=false}={}) {
     decrypt:(...args)=>{const result=webcrypto.subtle.decrypt(...args);pending.push(result.catch(()=>{}));return result;},
     verify:(...args)=>{const result=webcrypto.subtle.verify(...args);pending.push(result.catch(()=>{}));return result;},
   }};
-  const context = vm.createContext({crypto, Uint8Array, TextEncoder, TextDecoder, URL, atob, btoa,
+  // Rendering has its own browser test; here each record is shown as `kind: JSON` so the log is exact.
+  const context = vm.createContext({renderNotice:(kind,text)=>({textContent:`${kind}: ${text}`}),
+    renderEntry:entry=>({textContent:`${entry?.type||entry?.role||'Entry'}: ${JSON.stringify(entry)}`}), crypto, Uint8Array, TextEncoder, TextDecoder, URL, atob, btoa,
     document:{querySelector: selector => selector==='#status'?status:transcript, createElement:()=>({textContent:''}), body:{scrollHeight:0}},
     window:{scrollTo(){}}, WebSocket:Socket, location:{hash:`#wss://relay.invalid/r/fixture.${Buffer.from(linkSecret).toString('base64url')}`},
     setTimeout(fn, delay){timers.push({fn,delay});},

@@ -4,7 +4,7 @@ import { computed, ref, watch } from "vue";
 import { files, snapshot, type ImageFile } from "../bridge";
 import { viewedImage } from "../imageViewer";
 import { typeApi } from "../savedTypes";
-import { openImageMenu } from "../imageActions";
+import { openImageMenu, saveImage } from "../imageActions";
 import { copyText } from "../sessionActions";
 import Icon from "./Icon.vue";
 import Overlay from "./Overlay.vue";
@@ -14,6 +14,7 @@ const loadedImage = ref<ImageFile | null>(null);
 const image = computed(() => viewedImage.value && 'attachment' in viewedImage.value ? viewedImage.value.attachment : loadedImage.value);
 const title = computed(() => file.value?.path ?? image.value?.name);
 const error = ref<string | null>(null);
+const actualSize = ref(false);
 
 // This teleported overlay outlives transcript rows. Retire their file actions too.
 watch([() => snapshot.value?.workspace?.root, () => snapshot.value?.sessionId], close);
@@ -23,6 +24,7 @@ watch(
   async (viewed) => {
     loadedImage.value = null;
     error.value = null;
+    actualSize.value = false;
     if (!viewed || !('path' in viewed)) return;
     try {
       const loaded = viewed.asset
@@ -87,6 +89,14 @@ function onKey(event: KeyboardEvent) {
     <div class="viewer">
       <header>
         <span class="name mono truncate" :title="file?.absolute ?? title">{{ title }}</span>
+        <template v-if="image?.url && !error">
+          <button class="icon-btn" :title="actualSize ? 'Fit image' : 'Actual size'" :aria-label="actualSize ? 'Fit image' : 'Actual size'" @click="actualSize = !actualSize">
+            <Icon :name="actualSize ? 'minus' : 'plus'" :size="14" />
+          </button>
+          <button class="icon-btn" title="Save image as…" aria-label="Save image as…" @click="saveImage(image)">
+            <Icon name="download" :size="14" />
+          </button>
+        </template>
         <button v-if="file" class="btn btn-secondary" aria-label="Open" title="Open in the default viewer (Enter)" @click="open">
           <Icon name="external" :size="13" /> <span>Open</span>
         </button>
@@ -100,7 +110,7 @@ function onKey(event: KeyboardEvent) {
           <Icon name="cross" :size="14" />
         </button>
       </header>
-      <div class="stage" @dblclick="open">
+      <div class="stage" :class="{ actual: actualSize }" :tabindex="actualSize ? 0 : undefined" @dblclick="open">
         <p v-if="error || (image && !image.url)" class="error" role="status">Preview unavailable: {{ error || 'Empty image' }}</p>
         <img v-else-if="image" :key="image.url" :src="image.url" :alt="image.name" draggable="false"
           @error="error = 'Could not decode image'" @contextmenu="menu" />
@@ -148,6 +158,12 @@ header .btn {
   min-height: 0;
   overflow: hidden;
 }
+.stage.actual {
+  display: block;
+  overflow: auto;
+  max-height: calc(100vh - 140px);
+}
+.actual img { max-width: none; max-height: none; margin: auto; }
 img {
   display: block;
   max-width: 100%;

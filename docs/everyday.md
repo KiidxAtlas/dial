@@ -19,6 +19,8 @@ request dismisses it permanently. Its marker is kept in Dial's private user stat
 
 The outlined button at the top of the sidebar shows the selected project folder and, on the right, the Dial Desktop version when available. Select it to switch projects.
 
+Select **+** on the right of **Chats** to start a new chat in the selected project.
+
 Your prompts appear on the right. Replies use the full reading column and default to 16 px unless you’ve saved a different size. On touch screens, message controls stay visible.
 
 Expand a work group to inspect individual calls. During generation, **Model metrics** reveals token counts and speed when available. A low cache warning or measured prompt progress stays visible. After a turn, select a file to inspect changes or open the check details to see the evidence. **Unknown** means Dial couldn’t confirm the result, not that a check passed.
@@ -26,11 +28,16 @@ Expand a work group to inspect individual calls. During generation, **Model metr
 Open **View options** (⋯) in the title bar and choose **Layout**. **Chat** keeps your chat list, **Development** also shows the tools panel, and **Focus** puts the conversation first with larger text and both side panels tucked away. Choose **Restore previous layout** to go back. Layout choices do not start recording. Adjust transcript size in Appearance and soften artwork with the background blur control.
 
 In **Appearance**, **Dim behind conversations** fades the artwork evenly across the chat, including when you scroll back.
+With **Motion** on, animated backgrounds keep moving on battery power. Canvas artwork uses a lower frame rate to save power. System Reduce Motion still takes precedence.
 **Background blur** softens the whole scene behind messages independently of dimming. Set it to **0 px** to keep the artwork sharp.
 
 Use **Find in conversation** (⌘F or Ctrl+F, also under **View options**) for the request outline. Jump to a request, step back or forward, or mark the selected request with the bookmark button. Stars are local to this workspace and chat. Scrolling up pauses automatic following; use the down arrow to return to the latest reply. In long finished answers, use the chevrons to collapse individual sections. Find still searches the original message.
 
-Hover over a message or tab to its actions. Expand an attachment for its staging details or a command receipt for its output. A past check receipt isn't a fresh verification. During [voice mode](voice.md), the input history shows recent levels, not a recording. Draft words can change before sending. The microphone and end controls stay in the dock.
+In Desktop, **Related** links requests with distinctive words in common. **Pause display** holds the incoming reply without stopping generation. Resume to catch up in place, or use **New text** to jump to the end. Completion releases the pause.
+
+Long answers with enough supporting paragraphs offer three reading depths. **Essential** shows excerpts including the opening, section leads and ending. **Conversational** adds supporting paragraphs. **In depth** shows the original answer and is the default. Expand a gap in place to see the omitted paragraphs. These are excerpts, not summaries: check the full text for qualifications. Copy and Find still use the original.
+
+Hover over a message or tab to its actions. Expand an attachment for its staging details or a command for its output. A past check result isn't a fresh verification. During [voice mode](voice.md), the input history shows recent levels, not a recording. Draft words can change before sending. The microphone and end controls stay in the dock.
 
 ## Plan and delegate
 
@@ -51,6 +58,10 @@ Ask Dial to delegate a clearly bounded task when it can run independently, such 
 test investigation. Open `/workers` to inspect the worker's progress, and review its result before
 accepting it. See [Subagents](subagents.md) for worker controls and limits.
 
+In Desktop, workers awaiting approval appear first. Match the tool-call ID to the request in the conversation. The role limits what a worker may do; it does not authorize a call. Running chats have their own **Show more** control, separate from recent history.
+
+The title menu, sidebar chat menu and command palette share the current chat’s available actions. If a transcript image or video fails to load, use **Retry**. An interactive example still arriving shows a preparation message instead of incomplete source.
+
 ## Steer
 
 While Dial works, type a correction or another request. Follow the input's busy choices to
@@ -61,16 +72,25 @@ open or a draft in the composer, the first press closes the panel or clears the 
 ## Review
 
 Name the check that would show the goal is met, and inspect the results on the delivered changes.
-`/checks` lists the project's check plan; seeing a check listed does not mean it ran.
+`/checks` lists the project's check plan and suggests test, lint and type-check commands the project
+already declares; seeing a check listed does not mean it ran. `/checks test <name>` runs one now,
+`/checks add` saves it, and `/checks edit` changes it in place.
 
 After an edit, read the compact turn report before accepting the patch. It names changed paths
 and shows whether the recorded checks passed, failed, or no longer cover the latest edit.
 Unverified means Dial has no verdict it can rely on. **Ctrl+O** expands the evidence and tool
 output. Unfinished tasks and effects outside `/undo` remain visible; plain answers stay quiet.
 
+Desktop counts **Reused** separately from new passes. It means a previous result still applies, not that the check ran again. **Unknown** means a verdict was not recorded; **Not run** means the check was skipped.
+
 Use `/review uncommitted` for an AI review or `/review files` to inspect checkpointed changes
 yourself. Read failures and stale-check notices before treating work as done. A current check is
 not necessarily a passing check; inspect the expanded report for the recorded results.
+In Desktop, **Changes → Review with AI** is separate from **Commit…**, which shows the staged
+paths before you confirm. In Files, **Try again** retries a failed folder or file read.
+
+In the prompt, select the **Pasted text** chip to highlight a multiline or long paste for editing.
+The text stays in the prompt. After sending, recognized file mentions open in Files.
 
 In Desktop, expand a changed-file count or deferred completion in the chat to read the
 original notice. Chat search reveals matching text even when the notice is collapsed.
@@ -78,7 +98,7 @@ original notice. Chat search reveals matching text even when the notice is colla
 In Desktop, expand **Turn results** while a reply is running to read earlier results in
 the same chat. These are recorded outcomes, not fresh checks. Wait for the reply to
 finish before comparing or restoring checkpoint files. **Recorded details** expands the
-full receipt behind the highlights. In **Checkpoint review**, choose a filename to see
+full record behind the highlights. In **Checkpoint review**, choose a filename to see
 its changes; each row shows the folder beside the name and the full path on hover.
 
 ## Undo
@@ -105,10 +125,14 @@ its unfinished tasks. Tell Dial what to retry or change rather than starting ove
 
 In Desktop, **Types** and **Identities** are below **Chats**, just above **Recently Deleted** when it has entries.
 
+Choose **Open chat inbox** in the command palette or **Inbox** in the chat search filter. Waiting chats appear first, then failed and completed chats, regardless of pins and folders. In the search field, **Esc** clears any search text first, then the filter.
+
 ## Settings and models
 
 Use `/settings` for preferences and the command palette (**Alt+K** or **F1**) to discover actions.
 Use `/models` for model selection, roles, downloads, favorites, and filters—all in one panel.
+In narrow Desktop windows, swipe the Settings page list sideways or Tab through it to reach more pages.
+In Desktop Settings, Tab enters a group of choices at the selected option. Use the arrow keys to change the selection, or Home and End to jump to the first and last options. On **Your image…**, press Enter or Space to open the file picker.
 Keep permission and sandbox choices appropriate to the project, and read approval prompts
 before allowing risky actions.
 

@@ -395,4 +395,59 @@ class VisionMetalHooks(unittest.TestCase):
                 finally:runner.stop_and_join()
 
 
+class GatedThinkingSteeringTests(unittest.TestCase):
+    def test_gate_ignores_first_pivot_ramps_on_wandering_and_zeroes_outside_thinking(self):
+        import dial_steering
+        gate = dial_steering.GatedThinkingSteering(max_strength=1.0, min_pivots=2, ramp_pivots=2)
+        gate.reset(thinking=True)
+        self.assertEqual(gate.observe("Checking the code. ", True), 0.0)
+        self.assertEqual(gate.observe("Wait, let me check. ", True), 0.0)
+        self.assertEqual(gate.pivots, 1)
+        self.assertAlmostEqual(gate.observe("Actually, ", True), 0.5)
+        self.assertAlmostEqual(gate.observe("let me write the draft again. ", True), 1.0)
+        self.assertEqual(gate.observe("Final answer", False), 0.0)
+        self.assertEqual(gate.strength, 0.0)
+
+    def test_load_falls_back_to_mlx_lm_with_qwen4_remapping_when_vlm_rejects_model_type(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'config.json').write_text(json.dumps({'model_type': 'qwen4_moe', 'vision_config': {'depth': 2}}))
+            fake_model = SimpleNamespace(tag='loaded-via-lm')
+            fake_tok = SimpleNamespace(tag='tok')
+            fake_vlm = ModuleType('mlx_vlm')
+            fake_vlm.load = lambda *a, **kw: (_ for _ in ()).throw(ValueError('Model type qwen4_moe not supported.'))
+            fake_lm_utils = ModuleType('mlx_lm.utils')
+            fake_lm_utils.MODEL_REMAPPING = {}
+            fake_tok_utils = ModuleType('mlx_lm.tokenizer_utils')
+            fake_tok_utils.load = lambda *a, **kw: fake_tok
+            fake_lm = ModuleType('mlx_lm')
+            fake_lm.load = lambda *a, **kw: (fake_model, fake_tok)
+            fake_lm.utils = fake_lm_utils
+            with patch.dict('sys.modules', {
+                'mlx_vlm': fake_vlm,
+                'mlx_lm': fake_lm,
+                'mlx_lm.utils': fake_lm_utils,
+                'mlx_lm.tokenizer_utils': fake_tok_utils,
+            }):
+                model, tok = s.load({'model': str(root)})
+            self.assertIs(model, fake_model)
+            self.assertIs(tok, fake_tok)
+            self.assertEqual(fake_lm_utils.MODEL_REMAPPING['qwen4_moe'], 'qwen4_exp')
+
+    def test_load_does_not_swallow_unrelated_vlm_value_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'config.json').write_text(json.dumps({'model_type': 'gemma4', 'vision_config': {'depth': 2}}))
+            fake_vlm = ModuleType('mlx_vlm')
+            fake_vlm.load = lambda *a, **kw: (_ for _ in ()).throw(ValueError('corrupt safetensors header'))
+            fake_tok_utils = ModuleType('mlx_lm.tokenizer_utils')
+            fake_tok_utils.load = lambda *a, **kw: None
+            with patch.dict('sys.modules', {
+                'mlx_vlm': fake_vlm,
+                'mlx_lm.tokenizer_utils': fake_tok_utils,
+            }):
+                with self.assertRaisesRegex(ValueError, 'corrupt safetensors'):
+                    s.load({'model': str(root)})
+
+
 if __name__=='__main__':unittest.main()

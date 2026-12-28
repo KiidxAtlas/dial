@@ -1970,8 +1970,13 @@ fn partial_arguments_stay_bounded_and_empty_ids_are_ignored() {
 fn reveal_steps_land_on_grapheme_boundaries_and_hold_back_the_newest() {
     let text = "e\u{301}xyzabcdefghijkl\u{1F468}\u{200D}\u{1F469}z";
     let start = Instant::now();
-    let mut reveal = Transcript::reveal_step(text, None, start);
-    assert_eq!(reveal.cut, 0, "a new reveal starts empty");
+    let opened = Transcript::reveal_step(text, None, start);
+    assert_eq!(
+        opened.cut,
+        text.len() - 1,
+        "a new reveal opens with everything but the newest grapheme"
+    );
+    let mut reveal = reveal_at(0, start);
     let mut cuts = Vec::new();
     for frame in 1..200 {
         reveal = Transcript::reveal_step(
@@ -2013,15 +2018,19 @@ fn reveal_pace_follows_time_not_call_count_and_smooths_bursts() {
     let start = Instant::now();
     let mut text = "word ".repeat(10);
     let mut reveal = Transcript::reveal_step(&text, None, start);
+    // The first words received show at once; only the newest grapheme waits.
+    let opening = reveal.cut;
+    assert_eq!(opening, text.len() - 1);
+    text.push_str(&"word ".repeat(10));
     // Repeated calls at one instant (a burst of deltas) reveal nothing more.
     for _ in 0..50 {
         reveal = Transcript::reveal_step(&text, Some(reveal), start);
     }
-    assert_eq!(reveal.cut, 0);
+    assert_eq!(reveal.cut, opening);
     // The network delivers 40 characters every fourth 40 ms frame (250 per second on average).
     // Once the pace settles, every frame reveals a similar amount instead of jumping on arrival.
     let mut steps = Vec::new();
-    let mut previous = 0;
+    let mut previous = opening;
     for frame in 1..=100u64 {
         if frame % 4 == 0 {
             text.push_str(&"word ".repeat(8));
@@ -2058,17 +2067,25 @@ fn smooth_reveal_shows_a_growing_prefix_and_flushes_at_turn_end() {
     env.ui.smooth_reveal = true;
     let ctx = env.ctx();
     let answer = "The quick brown fox jumps over the lazy dog, again and again.";
+    let (opening, rest) = answer.split_at("The quick ".len());
     for shared in [false, true] {
         let tree = crate::runtime::Tree::default();
         let body = shared.then(|| tree.start("assistant", "assistant", None));
         let mut t = Transcript::new();
-        if let Some(body) = &body {
-            body.append(answer);
-            t.bind_prose(body);
-        } else {
-            t.assistant_delta(answer);
-        }
         let start = Instant::now();
+        for (part, first) in [(opening, true), (rest, false)] {
+            if let Some(body) = &body {
+                body.append(part);
+                t.bind_prose(body);
+            } else {
+                t.assistant_delta(part);
+            }
+            if first {
+                t.advance_reveal_at(&env.ui, start);
+                let shown = text_of(&t.live(80, &ctx, 100).1);
+                assert!(shown.contains("The quick"), "first words wait: {shown}");
+            }
+        }
         let mut frame = 0u64;
         let mut tick = |t: &mut Transcript, frames: u64| {
             for _ in 0..frames {

@@ -650,3 +650,126 @@ fn public_edit_offers_only_selected_mode_while_accepting_every_edit_method() {
         }
     }
 }
+
+#[test]
+fn patch_text_accepts_a_path_only_when_it_names_the_same_single_file() {
+    const HASHLINE: &str = "[a.rs#1234]\nPUT 1.=1:\n+new";
+    const TWO_FILES: &str = "[a.rs#1234]\nPUT 1.=1:\n+new\n[b.rs#1234]\nPUT 1.=1:\n+new";
+    const APPLY_PATCH: &str =
+        "*** Begin Patch\n*** Update File: a.rs\n@@\n-old\n+new\n*** End Patch\n";
+    for offered in [EditMode::Hashline, EditMode::Replace] {
+        let mut schemas = vec![editing::schema(offered)];
+        project(&mut schemas);
+        for (input, key, path, accepted) in [
+            (HASHLINE, "path", "a.rs", true),
+            (HASHLINE, "path", "./a.rs", true),
+            (HASHLINE, "file_path", "a.rs", true),
+            (APPLY_PATCH, "path", "a.rs", true),
+            (HASHLINE, "path", "b.rs", false),
+            (APPLY_PATCH, "path", "b.rs", false),
+            (TWO_FILES, "path", "a.rs", false),
+        ] {
+            let mut arguments = json!({"action":"modify","input":input});
+            arguments[key] = json!(path);
+            let mut routed = call("edit", arguments);
+            let result = decode(&mut routed, &schemas);
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "{offered:?} {key}={path} {input:?}: {result:?}"
+            );
+            if accepted {
+                assert_eq!(routed.arguments, json!({"input":input}));
+            }
+        }
+        // A conflicting grammar is still refused rather than half applied.
+        let mut mixed = call(
+            "edit",
+            json!({"action":"modify","input":HASHLINE,"path":"a.rs","old_string":"x","new_string":"y"}),
+        );
+        assert!(decode(&mut mixed, &schemas).is_err());
+    }
+}
+
+#[test]
+fn a_shell_check_sent_as_verify_becomes_the_acceptance_check() {
+    let check = json!({"name":"unittest","command":"python3 test_calc.py -v"});
+    let edit = json!({"action":"modify","input":"[a.rs#1234]\nPUT 1.=1:\n+new"});
+    let replace = json!({"action":"modify","path":"a.rs","old_string":"x","new_string":"y"});
+    let with = |base: &Value, verify: Value| {
+        let mut arguments = base.clone();
+        arguments["verify"] = verify;
+        arguments
+    };
+    for offered in [EditMode::Hashline, EditMode::Replace] {
+        let mut schemas = vec![editing::schema(offered)];
+        project(&mut schemas);
+        for base in [&edit, &replace] {
+            for (verify, name, targets) in [
+                (check.clone(), "unittest", None),
+                (json!([check]), "unittest", None),
+                (
+                    json!({"name":"unittest","command":"python3 test_calc.py -v","allow_syntax_errors":false}),
+                    "unittest",
+                    None,
+                ),
+                (json!({"command":"python3 test_calc.py -v"}), "check", None),
+                (
+                    json!(["test_a.py", check]),
+                    "unittest",
+                    Some(json!(["test_a.py"])),
+                ),
+            ] {
+                let mut routed = call("edit", with(base, verify.clone()));
+                decode(&mut routed, &schemas).unwrap_or_else(|e| panic!("{verify}: {e}"));
+                assert_eq!(
+                    routed.arguments["acceptance"],
+                    json!({"name":name,"command":"python3 test_calc.py -v"}),
+                    "{verify}"
+                );
+                assert_eq!(routed.arguments.get("verify"), targets.as_ref(), "{verify}");
+            }
+            for verify in [
+                json!({"name":"no command"}),
+                json!({"command":"  "}),
+                json!({"command":"true","cwd":"/"}),
+                json!({"command":"true","allow_syntax_errors":true}),
+                json!([check, check]),
+            ] {
+                let mut routed = call("edit", with(base, verify.clone()));
+                assert!(decode(&mut routed, &schemas).is_err(), "{verify}");
+            }
+            let mut both = with(base, check.clone());
+            both["acceptance"] = json!({"name":"other","command":"false"});
+            assert!(decode(&mut call("edit", both), &schemas).is_err());
+        }
+    }
+    // A call without `action`, and `write`, are normalized against the native schema instead.
+    let write = crate::tools::schemas(&["write"], EditMode::Hashline)
+        .unwrap()
+        .remove(0);
+    for (name, schema, base) in [
+        (
+            "edit",
+            editing::schema(EditMode::Hashline),
+            json!({"input":"[a.rs#1234]\nPUT 1.=1:\n+new"}),
+        ),
+        ("write", write, json!({"path":"a.rs","content":"x"})),
+    ] {
+        let mut arguments = with(&base, check.clone());
+        crate::agent::run::tool_compat::normalize(
+            name,
+            &schema["function"]["parameters"],
+            &mut arguments,
+        );
+        assert_eq!(arguments["acceptance"], check, "{name}");
+        assert!(arguments.get("verify").is_none(), "{name}");
+    }
+    // Plain test names keep their meaning.
+    let mut schemas = vec![editing::schema(EditMode::Hashline)];
+    project(&mut schemas);
+    let mut names = call("edit", with(&edit, json!(["test_a.py"])));
+    decode(&mut names, &schemas).unwrap();
+    assert_eq!(names.arguments["verify"], json!(["test_a.py"]));
+    assert!(names.arguments.get("acceptance").is_none());
+}

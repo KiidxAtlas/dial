@@ -1151,7 +1151,14 @@ pub fn commit_review(root: &Path) -> Result<CommitReview, String> {
 
 /// Lock Git's real index across the recheck and commit. Git and its usual hooks work against
 /// our copy; successful hook/index updates are published atomically just as Git publishes them.
-pub fn commit(root: &Path, message: &str, reviewed: &CommitReview) -> Result<String, String> {
+/// `bypass_hooks` is the engine's `git.bypass_hooks`: hooks are skipped, configured signing is kept,
+/// as for every other commit the user starts.
+pub fn commit(
+    root: &Path,
+    message: &str,
+    reviewed: &CommitReview,
+    bypass_hooks: bool,
+) -> Result<String, String> {
     let message = message.trim();
     if message.is_empty() {
         return Err("Write a commit message first".into());
@@ -1180,7 +1187,15 @@ pub fn commit(root: &Path, message: &str, reviewed: &CommitReview) -> Result<Str
         return Err("The staged changes or branch changed. Review the staged files again.".into());
     }
     fs::copy(index, &lock).map_err(|e| format!("Could not copy the Git index: {e}"))?;
-    let mut command = git_command(root, &["commit", "--quiet", "--file=-"]);
+    let mut args = Vec::new();
+    if bypass_hooks {
+        args.extend(dial_core::platform::git::hooks_off_args());
+    }
+    args.extend(["commit", "--quiet", "--cleanup=strip", "--file=-"]);
+    if bypass_hooks {
+        args.push("--no-verify");
+    }
+    let mut command = git_command(root, &args);
     command.env("GIT_INDEX_FILE", lock.as_os_str());
     let output = with_input(&mut command, message.as_bytes().to_vec())
         .map_err(|e| format!("Could not run git: {e}"))?;

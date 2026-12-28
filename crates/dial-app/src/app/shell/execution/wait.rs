@@ -87,7 +87,7 @@ impl Shell {
                     WaitFlow::Continue => {}
                     WaitFlow::Cancel => {
                         self.note(
-                            "Cancelled",
+                            "Stopped",
                             "Stopped waiting for local compute: an improvement or training job holds it exclusively.",
                         );
                         return Ok(false);

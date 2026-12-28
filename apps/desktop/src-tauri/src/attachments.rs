@@ -78,9 +78,7 @@ pub fn read_image(path: &Path) -> Result<ImageFile, String> {
 
 pub(crate) const MAX_TRANSCRIPT_VIDEO_BYTES: u64 = 32 * 1024 * 1024;
 
-/// Return bounded bytes for the webview's media decoder, never HTML or a file URL.
-pub(crate) fn read_transcript_video(path: &Path) -> Result<String, String> {
-    use std::io::Read as _;
+pub(crate) fn transcript_video_type(path: &Path) -> Result<&'static str, String> {
     let extension = path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -92,6 +90,14 @@ pub(crate) fn read_transcript_video(path: &Path) -> Result<String, String> {
         _ => return Err("Unsupported video type".into()),
     };
     validate_path(path)?;
+    if path.metadata().map_err(|e| e.to_string())?.len() > MAX_TRANSCRIPT_VIDEO_BYTES {
+        return Err("Video previews are limited to 32 MiB".into());
+    }
+    Ok(mime)
+}
+
+fn video_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|file| {
@@ -102,6 +108,28 @@ pub(crate) fn read_transcript_video(path: &Path) -> Result<String, String> {
     if bytes.len() as u64 > MAX_TRANSCRIPT_VIDEO_BYTES {
         return Err("Video previews are limited to 32 MiB".into());
     }
+    Ok(bytes)
+}
+
+pub(crate) fn save_transcript_video(source: &Path, dest: &Path) -> Result<(), String> {
+    transcript_video_type(source)?;
+    let ext = source.extension().ok_or("Missing video extension")?;
+    if !dest
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    {
+        return Err(format!(
+            "Save this video as a .{} file",
+            ext.to_string_lossy()
+        ));
+    }
+    save_media(dest, &video_bytes(source)?)
+}
+
+/// Return bounded bytes for the webview's media decoder, never HTML or a file URL.
+pub(crate) fn read_transcript_video(path: &Path) -> Result<String, String> {
+    let mime = transcript_video_type(path)?;
+    let bytes = video_bytes(path)?;
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
@@ -179,6 +207,11 @@ pub fn save_image(path: &Path, data: &str) -> Result<(), String> {
             kind.to_ascii_uppercase()
         ));
     }
+    save_media(path, &bytes)
+}
+
+fn save_media(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let name = path.display();
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -187,7 +220,7 @@ pub fn save_image(path: &Path, data: &str) -> Result<(), String> {
         .prefix(".dial-save-")
         .tempfile_in(dir)
         .map_err(|e| format!("Could not save {name}: {e}"))?;
-    std::io::Write::write_all(&mut file, &bytes)
+    std::io::Write::write_all(&mut file, bytes)
         .map_err(|e| format!("Could not save {name}: {e}"))?;
     file.persist(path)
         .map_err(|e| format!("Could not save {name}: {}", e.error))?;

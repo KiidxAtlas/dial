@@ -66,7 +66,7 @@ enum Response {
     Window(DesktopWindow),
     WindowSnapshot(DesktopWindowSnapshot),
     Capture(DesktopCapture),
-    ReplayPixels(image::RgbaImage),
+    ReplayPixels(Option<image::RgbaImage>),
     Observation(DesktopObservation),
     Applications(Vec<Application>),
     Application(Application),
@@ -109,6 +109,7 @@ enum Request {
     },
     ReplayPixels {
         caps: CaptureCaps,
+        interval: std::time::Duration,
         reply: Reply,
     },
     CaptureRegion {
@@ -334,7 +335,7 @@ impl Request {
         )
     }
 
-    #[cfg(dial_desktop_macos)]
+    #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
     fn foreground_input(&self, token: &OperationToken) -> bool {
         let (target, mode) = match self {
             Self::MenuSelect {
@@ -737,7 +738,7 @@ impl Worker {
             .is_mutation()
             .then(|| InputLease::acquire(token))
             .transpose()?;
-        #[cfg(dial_desktop_macos)]
+        #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
         let foreground = match &lease {
             Some(lease) if request.foreground_input(token) => lease.foreground(token)?,
             _ => None,
@@ -753,14 +754,41 @@ impl Worker {
         let previous_frame = request
             .frame_target()
             .and_then(|target| self.frames.remove(target.key()));
+        let overlay_active = request.is_mutation();
+        if overlay_active {
+            crate::computer::system1::emit_global_overlay(
+                crate::computer::system1::DesktopOverlayState {
+                    mode: crate::computer::system1::OverlayMode::Acting,
+                    status_text: Some("Dial · Performing desktop action".into()),
+                    can_interrupt: true,
+                    ..crate::computer::system1::DesktopOverlayState::default()
+                },
+            );
+        }
         let result = self.process(request, token);
         // Finish any in-flight interruption before the final token check.
-        #[cfg(dial_desktop_macos)]
+        #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
         drop(foreground);
         let result = result.and_then(|response| {
             token.check()?;
             Ok(response)
         });
+        if overlay_active {
+            let cancelled = result
+                .as_ref()
+                .err()
+                .is_some_and(|err| err.code == error::ErrorCode::Cancelled);
+            crate::computer::system1::emit_global_overlay(if cancelled {
+                crate::computer::system1::DesktopOverlayState {
+                    mode: crate::computer::system1::OverlayMode::YieldedToUser,
+                    status_text: Some("Yielded to user".into()),
+                    can_interrupt: false,
+                    ..crate::computer::system1::DesktopOverlayState::default()
+                }
+            } else {
+                crate::computer::system1::DesktopOverlayState::default()
+            });
+        }
         if result.is_err()
             && let Some(target) = request.frame_target()
         {
@@ -793,13 +821,15 @@ impl Worker {
                 Ok(Response::WindowSnapshot(self.backend()?.window_snapshot()?))
             }
             Request::Capture { target, caps, .. } => self.capture_full(target, caps, None, token),
-            Request::ReplayPixels { caps, .. } => {
+            Request::ReplayPixels { caps, interval, .. } => {
                 // Replay needs no input geometry, layout snapshot or lossless PNG export.
-                let (pixels, _) = self.backend()?.capture(&Target::Desktop, caps, None)?;
+                let pixels = self.backend()?.replay_pixels(caps, *interval)?;
                 token.check()?;
-                Ok(Response::ReplayPixels(frame::apply_image_caps(
-                    pixels, caps,
-                )?))
+                Ok(Response::ReplayPixels(
+                    pixels
+                        .map(|pixels| frame::apply_image_caps(pixels, caps))
+                        .transpose()?,
+                ))
             }
             Request::Observe {
                 target,
@@ -1873,8 +1903,17 @@ impl DesktopSession {
         self.core.cancellation.retire();
     }
 
-    pub(super) fn replay_pixels(&self, caps: CaptureCaps) -> CoreResult<image::RgbaImage> {
-        match self.run(|reply| Request::ReplayPixels { caps, reply })? {
+    /// The desktop picture for replay, or `None` when nothing was drawn since the last call.
+    pub(super) fn replay_pixels(
+        &self,
+        caps: CaptureCaps,
+        interval: std::time::Duration,
+    ) -> CoreResult<Option<image::RgbaImage>> {
+        match self.run(|reply| Request::ReplayPixels {
+            caps,
+            interval,
+            reply,
+        })? {
             Response::ReplayPixels(image) => Ok(image),
             _ => unexpected(),
         }

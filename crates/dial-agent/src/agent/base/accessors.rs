@@ -274,6 +274,14 @@ impl<'a> Agent<'a> {
         backend.warm_local_server(interrupt)
     }
 
+    /// Open the next hosted request's connection in the background; see
+    /// [`crate::llm::provider::Backend::warm_connection`].
+    pub fn warm_connection(&self) {
+        if let Some(backend) = &self.backend {
+            backend.warm_connection();
+        }
+    }
+
     /// Unload any Dial-managed local server that has been idle for at least `max_idle` (skipping
     /// while child jobs are running). Returns `true` when at least one server was released.
     pub fn release_idle_local_models(&mut self, max_idle: std::time::Duration) -> bool {
@@ -616,13 +624,20 @@ impl<'a> Agent<'a> {
             .map(projected_names)
             .unwrap_or_default()
     }
+    /// Tool definitions as the provider last received them; see [`Backend::tool_schema_report`].
+    pub fn tool_schema_report(&self, tool: Option<&str>) -> Result<String> {
+        self.backend
+            .as_ref()
+            .context("No tool schemas are available: send a message first")?
+            .tool_schema_report(tool)
+    }
     pub fn available_tool_names(&self) -> Vec<String> {
         let names = self.public_catalog_candidates();
         self.public_tool_schemas(&names)
             .map(projected_names)
             .unwrap_or_default()
     }
-    fn public_tool_schemas(&self, names: &[String]) -> Result<Vec<Value>> {
+    pub(in crate::agent) fn public_tool_schemas(&self, names: &[String]) -> Result<Vec<Value>> {
         let mut schemas = self.schemas(names)?;
         use crate::agent::run::public_tools;
         public_tools::project_with(

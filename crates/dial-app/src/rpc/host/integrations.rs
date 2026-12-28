@@ -107,6 +107,100 @@ pub(in crate::rpc) fn worktrees(root: &Path) -> Result<Value> {
     Ok(json!({"repository": true, "worktrees": rows}))
 }
 
+/// Params of `create_worktree`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateWorktree {
+    #[serde(default)]
+    branch: String,
+    #[serde(default)]
+    carry_changes: bool,
+    confirm: bool,
+}
+
+/// `create_worktree`: a new branch and folder beside the repository. Unlike `/wt create`, no session
+/// moves and the source checkout is never cleaned; repository hooks and filters never run.
+pub(in crate::rpc) fn create_worktree(layout: &Layout, params: &Value) -> Result<Value> {
+    let args: CreateWorktree = crate::rpc::decode_params(params)?;
+    if !args.confirm {
+        return Err(coded(
+            ErrorCode::Refused,
+            "create_worktree needs confirm: true",
+        ));
+    }
+    let root = &layout.project_root;
+    let refused = |error: String| coded(ErrorCode::Refused, error);
+    git::check_worktree_source(root).map_err(refused)?;
+    let plan = git::plan_worktree(root, &args.branch).map_err(refused)?;
+    std::fs::create_dir(&plan.path)?;
+    let placed = Layout::with_user_dir(&plan.path, layout.user_dir.clone())
+        .and_then(|placed| placed.ensure_project_outside_storage());
+    let created = match placed {
+        Ok(()) if args.carry_changes => {
+            git::worktree_add_guarded_carry(root, &plan.path, &plan.branch)
+        }
+        Ok(()) => git::worktree_add_clean(root, &plan.path, &plan.branch).map(|()| false),
+        Err(error) => Err(error.to_string()),
+    };
+    let carried = created.map_err(|error| {
+        // Deletes only a folder that is still empty; a partial checkout stays for inspection.
+        let _ = std::fs::remove_dir(&plan.path);
+        refused(error)
+    })?;
+    Ok(json!({"path": plan.path, "branch": plan.branch, "carried_changes": carried}))
+}
+
+/// Params of `remove_worktree`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveWorktree {
+    path: String,
+    confirm: bool,
+}
+
+/// `remove_worktree`: deletes a linked worktree's folder, never its branch, and only when it holds
+/// no changed, untracked or ignored files. `attached` are the folders this session works in.
+pub(in crate::rpc) fn remove_worktree(
+    layout: &Layout,
+    attached: &[std::path::PathBuf],
+    params: &Value,
+) -> Result<Value> {
+    let args: RemoveWorktree = crate::rpc::decode_params(params)?;
+    if !args.confirm {
+        return Err(coded(
+            ErrorCode::Refused,
+            "remove_worktree needs confirm: true",
+        ));
+    }
+    if !Path::new(&args.path).is_absolute() {
+        return Err(invalid("remove_worktree requires an absolute path"));
+    }
+    let root = &layout.project_root;
+    let refused = |error: String| coded(ErrorCode::Refused, error);
+    let tree = git::removable_worktree(root, &args.path).map_err(refused)?;
+    if tree.locked {
+        return Err(refused(
+            "the worktree is locked; unlock it with git first".into(),
+        ));
+    }
+    let real = dunce_canonical(&tree.path);
+    if attached
+        .iter()
+        .any(|dir| dunce_canonical(dir).starts_with(&real))
+    {
+        return Err(refused(
+            "this session works in that folder; remove it from the session's folders first".into(),
+        ));
+    }
+    if crate::storage::coordination::in_use(layout, &tree.path)? {
+        return Err(refused(
+            "a Dial session is running in that worktree; close it first".into(),
+        ));
+    }
+    git::worktree_remove_clean(root, &tree.path).map_err(refused)?;
+    Ok(json!({"path": tree.path, "branch": tree.branch, "removed": true}))
+}
+
 fn dunce_canonical(path: &Path) -> std::path::PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
@@ -409,37 +503,25 @@ pub(in crate::rpc) fn doctor(
     let mut runtimes = std::collections::BTreeMap::new();
     let mut missing = 0usize;
     for row in rows {
-        let installed = matches!(row.status, crate::setup::deps::Status::Ready);
-        if !installed {
-            missing += 1;
-        }
-        let setup_blocker = crate::setup::deps::recipe(row.id).map(|recipe| {
-            if installed {
-                String::new()
-            } else {
-                crate::setup::deps::plan::setup_blocker(recipe, &env).unwrap_or_default()
+        use crate::setup::deps::Status;
+        let capability = crate::setup::deps::plan::capability_json(&row, &env);
+        let runtime_status = match row.status {
+            Status::Ready => dial_protocol::CapabilityStatus::available(row.detail.clone()),
+            Status::Unavailable => dial_protocol::CapabilityStatus::unsupported(row.detail.clone()),
+            Status::Missing => {
+                missing += 1;
+                let remediation = capability["setupBlocker"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&row.detail);
+                dial_protocol::CapabilityStatus::requires_setup(row.detail.clone(), remediation)
             }
-        });
-        let runtime_status = if installed {
-            dial_protocol::CapabilityStatus::available(row.detail.clone())
-        } else {
-            let remediation = setup_blocker
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&row.detail);
-            dial_protocol::CapabilityStatus::requires_setup(row.detail.clone(), remediation)
         };
         runtimes.insert(row.id.to_owned(), runtime_status);
-        if !installed && !all {
+        if row.status != Status::Ready && !all {
             continue;
         }
-        capabilities.push(json!({
-            "id": row.id,
-            "name": row.title,
-            "installed": installed,
-            "path": installed.then_some(row.detail),
-            "setupBlocker": setup_blocker,
-        }));
+        capabilities.push(capability);
     }
     let model_capabilities = config.and_then(|cfg| {
         let name = cfg.model_profile.as_deref()?;
@@ -459,7 +541,7 @@ pub(in crate::rpc) fn doctor(
     let mut notes = Vec::new();
     if !all && missing > 0 {
         notes.push(format!(
-            "Not installed: {missing} optional capabilit{}; `dial doctor --all` lists them with their setup commands.",
+            "Not set up: {missing} optional capabilit{}; `dial doctor --all` lists them with their setup commands.",
             if missing == 1 { "y" } else { "ies" }
         ));
     }
@@ -473,15 +555,70 @@ pub(in crate::rpc) fn doctor(
             .map(|line| line.trim_end().to_owned())
             .filter(|line| !line.is_empty()),
     );
+    let none = std::collections::BTreeMap::new();
+    let debuggers = crate::tools::code::dap::project_debuggers(
+        config.map_or(&none, |config| &config.dap),
+        &layout.project_root,
+    );
     Ok(json!({
         "capabilities": capabilities,
         "notes": notes,
+        "debuggers": debuggers,
         "resolved": resolved,
     }))
 }
 
+/// `diagnostic_report`: the redacted text of `/debug report`.
+pub(in crate::rpc) fn diagnostic_report(
+    layout: &Layout,
+    config: &Result<Config>,
+    params: &Value,
+) -> Result<Value> {
+    object(params, "diagnostic_report")?;
+    Ok(json!({"text": crate::support_report::text(layout, config)}))
+}
+
+/// `use_executable`: save (or, with a null `path`, forget) an existing executable for a local model
+/// server, as `/setup <id> use <path>` does. Checking it runs the program, so it needs `confirm`.
+pub(in crate::rpc) fn use_executable(layout: &Layout, params: &Value) -> Result<Value> {
+    use crate::setup::deps::{self, run};
+    super::check_keys(params, &["id", "path", "confirm"], "use_executable")?;
+    if params["confirm"] != true {
+        return Err(invalid(
+            "use_executable runs the chosen program to check it; ask the user, then send it again with confirm: true",
+        ));
+    }
+    let id = params["id"]
+        .as_str()
+        .ok_or_else(|| invalid("params.id must name a capability"))?;
+    let path = match params.get("path") {
+        Some(Value::Null) => None,
+        Some(Value::String(path)) => Some(Path::new(path)),
+        _ => {
+            return Err(invalid(
+                "params.path must be a full path, or null to stop using one",
+            ));
+        }
+    };
+    if deps::recipe(id).is_none() {
+        return Err(coded(
+            ErrorCode::NotFound,
+            format!("unknown capability {id}"),
+        ));
+    }
+    if !run::takes_executable(id) {
+        return Err(invalid(
+            "this capability does not take an existing executable",
+        ));
+    }
+    let env = deps::Env::for_layout(layout);
+    let detail = run::choose_executable(&env, id, path)
+        .map_err(|error| coded(ErrorCode::Failed, format!("{error:#}")))?;
+    Ok(json!({"detail": detail}))
+}
+
 /// `commit_preview`: generate a commit message preview for the staged changes without creating a
-/// commit (`dial commit --dry-run --json`).
+/// commit (`dial commit --dry-run --no-changelog --json`).
 pub(in crate::rpc) fn commit_preview(
     layout: &Layout,
     config: &Config,
@@ -497,7 +634,10 @@ pub(in crate::rpc) fn commit_preview(
             ));
         }
     };
-    let mut args = vec!["--dry-run".to_owned(), "--json".to_owned()];
+    // The preview only describes what is staged; changelog entries would be neither shown nor saved.
+    let mut args = ["--dry-run", "--no-changelog", "--json"]
+        .map(str::to_owned)
+        .to_vec();
     if let Some(m) = model {
         args.push("--model".to_owned());
         args.push(m);

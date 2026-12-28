@@ -3,6 +3,7 @@ use super::{coded, decode_params};
 use crate::agent::Runtime;
 use crate::config::types::Config;
 use crate::learn::{auto, compute, improve};
+use crate::platform::lock::HeldLock;
 use crate::storage::store::Store;
 use anyhow::Result;
 use dial_protocol::ErrorCode;
@@ -269,19 +270,12 @@ pub(in crate::rpc) fn action(
         }
         Change::Evaluate { candidate, .. } => {
             let control = auto::lock_file(&config.state_dir.join("control.lock"))?;
-            control
-                .try_lock()
-                .map_err(std::io::Error::from)
-                .map_err(|error| {
-                    if error.kind() == std::io::ErrorKind::WouldBlock {
-                        coded(
-                            ErrorCode::Busy,
-                            "another improvement operation owns the version store",
-                        )
-                    } else {
-                        error.into()
-                    }
-                })?;
+            let _control = HeldLock::try_acquire(control)?.ok_or_else(|| {
+                coded(
+                    ErrorCode::Busy,
+                    "another improvement operation owns the version store",
+                )
+            })?;
             let store = Store::open(
                 &config.state_dir,
                 &config.model,

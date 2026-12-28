@@ -164,12 +164,17 @@ backtracking wildcard, so repeated goal prefixes in supplied conversation text d
 stall the offline harness. `test_smoke.py` covers both goal preservation and this input.
 
 Local benchmark workspaces and reports live in `benchmarks/`, outside Cargo's disposable
-`target/`. See [the local workspace map](../benchmarks/README.md). Downloaded datasets,
+`target/`. Downloaded datasets,
 environments, binaries and private traces stay ignored by Git and Docker; committed tooling
 and fixture inputs remain in `examples/benchmarks/`. Historical records retain their original
 paths and bytes: resolve a recorded `target/harbor-*` path under `benchmarks/harbor-*` instead.
 
 **Invalid runs.** A benchmark run in which no case shows any model activity (for example, every case fails immediately with an agent error before a model request) is reported as an invalid run and fails the command, instead of being reported as a 0 score. The JSON report records the reason in `invalid_run`, and each case keeps its `evidence.agent_error_detail`; fix the setup problem before comparing results.
+
+**Failure text.** `evidence.tool_error_details` holds the error text of up to 16 failed tool calls per case,
+and `evidence.failed_response` holds the final reply of a case that did not pass. Each text is limited to
+2 KiB and recognized secrets are redacted, but it can still quote file contents, paths or arguments.
+Check a report before sharing it.
 
 ## Harbor pilot diagnostic records
 
@@ -417,7 +422,9 @@ Each JSON line covers one case and profile. Compare outcome and recovery first, 
 time and tokens, repeated 7-word sequences, identical tool calls, and unfinished responses.
 Repetition share measures repeated wording within a response, not reasoning correctness or loops
 across responses. Loop notices and reasoning recoveries measure what Dial reported, not every
-loop that happened. If supported by the executable, `DIAL_EXPERIMENT_NOVELTY_SHADOW=1` records
+loop that happened. `loop_hits` counts the main agent's stops by kind, from the typed `loop_stop`
+detail on the notice; stops inside workers are not included. Reports made before this detail existed
+can show 0 although Dial stopped replies. If supported by the executable, `DIAL_EXPERIMENT_NOVELTY_SHADOW=1` records
 novelty hits without using them to interrupt generation; `null` means not recorded, not zero hits.
 Likewise, unavailable usage and duplicate-call counts remain `null`; use the coverage flags before
 comparing counts. Duplicate calls and announced actions are review signals, not automatic failures.
@@ -497,6 +504,38 @@ policies with focused harness regressions, not a purported live escalation score
 session recovery and concurrent edits are covered separately by terminal/transaction regressions.
 Provider runs may consume quota. Report infrastructure failures separately, and never infer
 model quality, dollar cost, or a provider cache hit from a scripted run or a missing usage counter.
+
+### Finding out why a model loops
+
+Dial saves every reply it stops for repeating itself (see Loop recovery in
+[the agent loop](agent-loop.md)). The notice's `loop_stop` detail gives the file. Inspect one without
+contacting a model:
+
+```sh
+cargo run --locked -p dial-llm --example loop_probe -- RECORD.json
+```
+
+A benchmark case runs in a temporary home that is deleted afterwards. To keep its records, set
+`DIAL_BENCHMARK_KEEP_SESSIONS=<dir>`. Each case's session journal is copied to
+`<dir>/<case>-<time>/`, and its loop records to `loops/` inside that directory.
+
+Inspecting a record is deterministic: the same record always gives the same stop, the place where the repeated
+text first appears, the settings that were sent and the messages just before the reply. It shows what
+happened, not why.
+
+To test a cause, replay the request with one thing changed at a time:
+
+```sh
+cargo run --locked -p dial-llm --example loop_probe -- RECORD.json \
+  --url http://127.0.0.1:1234/v1 --trials 10 --vary baseline,effort=none,no-notices
+```
+
+Variants are `baseline`, `effort=LEVEL`, `temperature=N`, `no-notices` (without Dial's own advice),
+`no-history` (only the system messages and the latest request) and `no-tools`. Tool calls are never
+executed. The request, including file contents, is sent to the URL you name. Only chat-completions
+requests can be replayed, without an API key. A server can answer an identical request differently
+even at temperature 0 with a fixed seed, so compare loop rates and their intervals, not single
+replays. If the baseline never loops, the record does not reproduce the problem.
 
 ### Interrupted machine runs
 
@@ -1032,6 +1071,9 @@ from `dial`:
   `ablate-lean_local` and `ablate-local_profile` turn off or change features that ship on.
   `ablate-local_profile` sets `assistance.local.enabled = false`; see the local profile in `agent-loop.md`.
   Compare `dial` (hashline), `ablate-edit_mode` (replace) and `edit-apply_patch` for editing.
+- `enable-local_guards` sets `assistance.local.guards = true`, which ships off. It only changes local models.
+- `ablate-local_simple` sets `assistance.local.simple = false`: the longer prompt and full tool definitions for
+  local models.
 - `enable-coding_core` sets `assistance.coding_core`: with stable discovery available,
   offer the coding loop first and defer helpers to discovery. A shell with only the run
   action accepts an omitted selector. Tool permissions still apply.
@@ -1584,6 +1626,54 @@ available); offline fixture checks do not establish better local-model task succ
 The scripted `offline_compare.py` harness is a transport and wrapper regression tool. Its tool
 scripts are not a model benchmark and its results must not be reported as model quality.
 
+### `make bench`
+
+Pick a model and benchmark the `dial` on your `PATH`. Nothing is built, so run `make update` first
+to measure your latest changes (`make build` alone does not update the `dial` on `PATH`).
+
+```sh
+make bench                                          # choose from a list
+make bench MODEL=lm-studio/qwen/qwen4-35b-a3b       # skip the list
+make bench REPS=1 SUITES=local                      # shorter run
+make bench DRY_RUN=1                                # choose and plan; run and load nothing
+make bench BASELINE=benchmarks/results/<earlier>    # compare with an earlier run
+```
+
+The list comes from `dial models` and starts with models on this machine; type part of a name to
+search the cloud models too. Cloud models use your account's quota or credits. `MODEL` accepts
+`provider/model`, a model ID or part of a name. A cloud model must be named in full or chosen from the
+list. An unclear name opens the list, or without a terminal prints the matches and exits.
+
+If LM Studio has not loaded the chosen model, `make bench` loads it with the shared 32768-token
+context and unloads it afterwards. Models that were already loaded stay loaded; the summary names
+them because they can slow the run.
+
+The run measures a private copy of the installed `dial`, so installing a new build meanwhile does not
+affect it. Suites default to `local,efficiency` with the limits in `bench_targets.SHARED_LIMITS`, so
+runs on different models are comparable. There is no minimum score: a finished run is `completed`
+however many cases pass, and the command fails only on an error, an invalid run or a `BASELINE`
+regression. `examples/benchmarks/bench.py` does the selection;
+`bench_suite.py` runs the suites.
+
+Each run gets its own folder, `benchmarks/results/<time>-<provider>-<model>/` (ignored by Git):
+
+| File | Contents |
+| --- | --- |
+| `summary.md`, `summary.json` | Correctness, completion, time, tokens, cost, requests, tool calls and errors per suite, plus the Dial version and binary hash. |
+| `metrics.csv` | One row per case attempt with every recorded metric. Nested metrics use dotted names (`stall.model_ms`); lists are saved as counts. A blank cell means not reported, not zero. |
+| `<suite>/report.json`, `<suite>/run.log` | The full report, including tool traces and per-turn detail, and the console output. |
+
+The last line of the results, in the terminal and in `summary.md`, totals all suites:
+
+```text
+Total: 33 passed, 9 failed · 18m 42s · 1,321,154 tokens · 190 requests
+```
+
+Time is the sum of the case times. If some cases did not report complete token usage, the line says
+`at least` and how many. `summary.json` has the same numbers under `totals`.
+
+Offline contract: `python3 -m unittest discover -s examples/benchmarks -p 'test_bench.py'`.
+
 ### One-command suite report
 
 `make bench-suite` runs the existing suites against one Dial build and writes one report. It is a
@@ -1636,7 +1726,7 @@ into the output with the model and repetitions filled in; the source files are n
 Output goes to `$(CARGO_TARGET_DIR)/benchmarks/suite-<timestamp>/`: the effective
 `profiles.toml`/`headline-profiles.toml`, one directory per suite with its raw `report.json` and
 `run.log` (Harbor: `harbor/job.json`, `jobs/`, `run.log`, `diagnostics.json`, `build.log`), then
-`summary.json` and `summary.md`. Per suite and configuration the summary records checked
+`summary.json`, `summary.md` and `metrics.csv` ([one row per case attempt](#make-bench)). Per suite and configuration the summary records checked
 correctness (independently checked successes / outcome-checked cases, as in `compare.py`),
 completion (cases whose agent finished its last turn without an agent error), summed and median
 case time, tokens, requests, tool calls and tool errors, invalid-run reasons, the baseline
@@ -1762,6 +1852,9 @@ measured reason), or **remove**. Record the run files next to the verdict.
 | `experimental.dependency_dispatch` | `true` | unmeasured against `false`; shipped on |
 | `experimental.edit_bisection_runs` | `0` | unmeasured |
 | `experimental.fault_witness` | `false` | unmeasured |
+| `experimental.hesitation_loop_guard` | `false` | unmeasured |
+| `experimental.hesitation_loop_pivots` | `10` | unmeasured; needs `hesitation_loop_guard` |
+| `experimental.horizon_kv` | `false` | unmeasured; Apple Silicon MLX-LM only, needs `horizonkv` in Dial's Python runtime |
 | `experimental.local_recovery_advisor` | `true` | unmeasured in a matched Harbor comparison |
 | `experimental.mutation_runs` | `0` | unmeasured |
 | `experimental.outcome_gradient_rounds` | `0` | unmeasured |
@@ -1785,7 +1878,7 @@ snapshot and emit contracts but currently reject checkpoint/resume flags. Compar
 incompatible recorded source/suite contracts. Scripted regressions establish harness behavior;
 real-model quality and performance require matched provider runs.
 
-The [bounded hosted harness study](plans/hosted-harness-study.md) records 48 measured
+The bounded hosted harness study records 48 measured
 Claude Sonnet 4.6 subscription trials across lifecycle, representative-task and compaction
 profiles. It retains failures and unknown invoice costs, makes no default promotion, and
 separates the measured executable from the subsequent offline-tested recovery-guidance fix.

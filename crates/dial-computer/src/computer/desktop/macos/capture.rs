@@ -1,7 +1,11 @@
 mod screen_capture_kit;
 pub(crate) use screen_capture_kit::{classify_sound, spawn_audio};
 
-use std::ptr;
+use std::{
+    cell::Cell,
+    ptr,
+    time::{Duration, Instant},
+};
 
 use image::{Rgba, RgbaImage, imageops::FilterType};
 use objc2_app_kit::NSWorkspace;
@@ -35,7 +39,15 @@ unsafe extern "C" {
     fn CGRequestScreenCaptureAccess() -> bool;
 }
 
-thread_local! { static REPLAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// How long replay reuses its display choice and permission check. Both ask other processes, and
+/// replay would otherwise repeat them for every frame.
+const REPLAY_RECHECK: Duration = Duration::from_secs(1);
+
+thread_local! {
+    static REPLAY: Cell<bool> = const { Cell::new(false) };
+    /// When this replay worker last saw the permission granted.
+    static REPLAY_GRANTED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
 
 pub(crate) fn mark_replay_worker() {
     REPLAY.set(true);
@@ -53,13 +65,23 @@ pub(crate) fn capture_permission() -> bool {
 /// the app restarts.
 pub(super) fn require_capture_permission() -> CoreResult<()> {
     static REQUESTED: std::sync::Once = std::sync::Once::new();
-    if capture_permission() {
-        return Ok(());
-    }
     if REPLAY.get() {
+        if REPLAY_GRANTED
+            .get()
+            .is_some_and(|at| at.elapsed() < REPLAY_RECHECK)
+        {
+            return Ok(());
+        }
+        if capture_permission() {
+            REPLAY_GRANTED.set(Some(Instant::now()));
+            return Ok(());
+        }
         return Err(DesktopError::permission_denied(
             "macOS Screen Recording permission is not granted",
         ));
+    }
+    if capture_permission() {
+        return Ok(());
     }
     REQUESTED.call_once(|| {
         // SAFETY: Argument-free TCC request; macOS shows its prompt at most once
@@ -78,11 +100,16 @@ pub(super) fn capture_available() -> bool {
 #[derive(Debug, Clone)]
 pub(super) struct MacCapture {
     selector: DisplaySelector,
+    /// The displays replay last chose, and when.
+    replay: Option<(Instant, Vec<DesktopDisplay>)>,
 }
 
 impl MacCapture {
     pub(super) const fn new(selector: DisplaySelector) -> Self {
-        Self { selector }
+        Self {
+            selector,
+            replay: None,
+        }
     }
 
     #[allow(
@@ -166,31 +193,50 @@ impl MacCapture {
         &self,
         selector: &DisplaySelector,
     ) -> CoreResult<(RgbaImage, FrameGeometry)> {
+        let displays = self.select_displays(selector)?;
+        let captures = screen_capture_kit::capture(display_requests(&displays, None)?)?;
+        Self::assemble(displays, captures)
+    }
+
+    /// The replay picture, or `None` when no display has drawn since the previous call.
+    pub(super) fn replay(&mut self, interval: Duration) -> CoreResult<Option<RgbaImage>> {
+        let displays = match self.replay.take() {
+            Some((at, displays)) if at.elapsed() < REPLAY_RECHECK => {
+                self.replay = Some((at, displays.clone()));
+                displays
+            }
+            _ => {
+                let displays = self.select_displays(&self.selector)?;
+                self.replay = Some((Instant::now(), displays.clone()));
+                displays
+            }
+        };
+        // A single replay display needs no native-resolution compositing. Cap it
+        // before it crosses the helper pipe.
+        let max_edge = (displays.len() == 1).then_some(crate::tools::fs::system::screen::MAX_EDGE);
+        let polled = display_requests(&displays, max_edge)
+            .and_then(|requests| screen_capture_kit::poll_replay(requests, interval));
+        if polled.is_err() {
+            self.replay = None;
+        }
+        polled?
+            .map(|captures| Self::assemble(displays, captures).map(|(image, _)| image))
+            .transpose()
+    }
+
+    fn select_displays(&self, selector: &DisplaySelector) -> CoreResult<Vec<DesktopDisplay>> {
         let focused = if matches!(selector, DisplaySelector::Active) {
             self.windows()?.into_iter().find(|window| window.focused)
         } else {
             None
         };
-        let displays = selector.select(self.displays()?, focused.as_ref())?;
-        // A single replay display needs no native-resolution compositing. Cap it
-        // before it crosses the helper pipe; leave interactive captures untouched.
-        let max_edge = (REPLAY.get() && displays.len() == 1)
-            .then_some(crate::tools::fs::system::screen::MAX_EDGE);
-        let requests = displays
-            .iter()
-            .map(|display| {
-                let id = display
-                    .id
-                    .parse::<u32>()
-                    .map_err(|_| DesktopError::invalid_target("invalid macOS display id"))?;
-                Ok(CaptureRequest {
-                    target: CaptureTarget::Display(id),
-                    max_edge,
-                    bounds: capture_bounds(display.x, display.y, display.width, display.height),
-                })
-            })
-            .collect::<CoreResult<Vec<_>>>()?;
-        let captures = screen_capture_kit::capture(requests)?;
+        selector.select(self.displays()?, focused.as_ref())
+    }
+
+    fn assemble(
+        displays: Vec<DesktopDisplay>,
+        captures: Vec<screen_capture_kit::Captured>,
+    ) -> CoreResult<(RgbaImage, FrameGeometry)> {
         let mut regions = Vec::with_capacity(displays.len());
         let mut render_scale = 1.0f64;
         for (display, capture) in displays.into_iter().zip(captures) {
@@ -270,6 +316,26 @@ impl MacCapture {
         let geometry = FrameGeometry::for_displays(&metadata);
         Ok((composite, geometry))
     }
+}
+
+fn display_requests(
+    displays: &[DesktopDisplay],
+    max_edge: Option<u32>,
+) -> CoreResult<Vec<CaptureRequest>> {
+    displays
+        .iter()
+        .map(|display| {
+            let id = display
+                .id
+                .parse::<u32>()
+                .map_err(|_| DesktopError::invalid_target("invalid macOS display id"))?;
+            Ok(CaptureRequest {
+                target: CaptureTarget::Display(id),
+                max_edge,
+                bounds: capture_bounds(display.x, display.y, display.width, display.height),
+            })
+        })
+        .collect()
 }
 
 /// Reads the active displays. Runs on any thread, including several at once.

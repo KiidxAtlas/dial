@@ -2,8 +2,10 @@
 // Per-model settings, opened from the model picker. The engine supplies the rows, says which can
 // take effect and validates each edit; this only draws them, with a real control for every kind.
 import { computed, nextTick, onMounted, ref, useId } from "vue";
+import LoadingRows from "./LoadingRows.vue";
 import type { OpenSnapshot } from "../types";
-import { engineCall, readable } from "../engineTools";
+import { applySettingsChange, engineCall, readable } from "../engineTools";
+import { providerName } from "../modelName";
 import Icon from "./Icon.vue";
 import SChips from "./settings/SChips.vue";
 import SCombo from "./settings/SCombo.vue";
@@ -13,7 +15,7 @@ import SSwitch from "./settings/SSwitch.vue";
 
 type Row = {
   path: string; label: string; section: string; help: string;
-  kind: "number" | "choice" | "toggle" | "switch" | "text" | "list" | "arguments";
+  kind: "number" | "choice" | "toggle" | "switch" | "text" | "block" | "list" | "arguments";
   options: string[]; optional: boolean; value: string | null;
   range: { min: number; max: number; step: number; integer: boolean } | null;
   unsupported: string | null; needs: string | null;
@@ -32,8 +34,10 @@ const errors = ref<Record<string, string>>({});
 const status = ref("");
 const opened = ref(new Set<string>());
 const argument = ref({ name: "", value: "" });
+/** The long-text row being edited. Only Save sends it. */
+const draft = ref<{ path: string; text: string } | null>(null);
 
-const EVERYDAY = ["Reasoning", "Length", "Sampling"];
+const EVERYDAY = ["Reasoning", "Length", "Sampling", "Instructions"];
 const EFFORTS = "capabilities.reasoning_efforts";
 const WORDS: Record<string, string> = {
   xhigh: "Extra high",
@@ -127,8 +131,8 @@ let unapplied = false;
 const same = (a: string | null, b: string | null) =>
   a === b || (a !== null && b !== null && a.trim() !== "" && Number(a) === Number(b));
 
-function save(path: string, text: string | null) {
-  const value = text?.trim() ? text.trim() : null;
+function save(path: string, text: string | null, exact = false) {
+  const value = text?.trim() ? (exact ? text : text.trim()) : null;
   const row = rows.value.find((r) => r.path === path);
   if (row && same(value, row.value)) return;
   if (row) row.value = value;
@@ -155,14 +159,15 @@ async function commit(path: string, value: string | null, label: string, where: 
     const now = rows.value.find((r) => r.path === path)?.value ?? null;
     status.value = !saved ? `${label} was not saved.`
       : where === "global" && value !== null && !same(now, value)
-        ? `${label} saved for all projects, but this project keeps its own value.`
+        ? `${label} saved everywhere, but this project keeps its own value.`
         : `${label} saved.`;
     if (!unapplied) return;
-    // A running turn picks the change up when it ends.
-    if (props.snap.turnRunning) {
-      if (saved) status.value += " It applies after the current turn.";
-    } else await engineCall("apply_settings", {}, root);
-    unapplied = false;
+    const outcome = await applySettingsChange(props.snap);
+    if (outcome === "unconfirmed") status.value = `${label} saved, but could not be applied yet.`;
+    else {
+      unapplied = false;
+      if (outcome === "queued" && saved) status.value += " It applies after the current turn.";
+    }
   } catch (e) {
     status.value = saved ? `${label} saved, but could not be applied yet: ${readable(e)}` : readable(e);
   }
@@ -184,6 +189,37 @@ function saveNumber(row: Row, event: Event) {
   }
   delete errors.value[row.path];
   save(row.path, text);
+}
+
+async function edit(row: Row) {
+  draft.value = { path: row.path, text: row.value ?? "" };
+  delete errors.value[row.path];
+  await nextTick();
+  document.getElementById(rowId(row.path))?.querySelector("textarea")?.focus();
+}
+async function closeDraft(path: string) {
+  draft.value = null;
+  await nextTick();
+  document.getElementById(rowId(path))?.querySelector<HTMLElement>(".edit")?.focus();
+}
+/** Keeps the text open when the engine refuses it, so nothing typed is lost. */
+async function saveDraft(row: Row) {
+  const mine = draft.value;
+  if (!mine) return;
+  save(row.path, mine.text, true);
+  await queue;
+  if (!errors.value[row.path] && draft.value === mine) await closeDraft(row.path);
+}
+function resetRow(row: Row) {
+  if (draft.value?.path === row.path) draft.value = null;
+  save(row.path, null);
+}
+/** Escape leaves the text editor first, and never throws away changed text. */
+function escape() {
+  const row = rows.value.find((r) => r.path === draft.value?.path);
+  if (!row || !draft.value) emit("close");
+  else if (draft.value.text === (row.value ?? "")) void closeDraft(row.path);
+  else status.value = `Save or cancel your changes to ${row.label} first.`;
 }
 
 function addArgument(row: Row) {
@@ -214,11 +250,11 @@ onMounted(async () => {
 </script>
 
 <template>
-  <dialog ref="dialog" class="model-settings" :aria-labelledby="uid" @click.stop @cancel.prevent="emit('close')" @keydown.esc.stop.prevent="emit('close')">
+  <dialog ref="dialog" class="model-settings" :aria-labelledby="uid" @click.stop @cancel.prevent="escape" @keydown.esc.stop.prevent="escape">
     <header>
       <div>
         <h2 :id="uid">{{ label }}</h2>
-        <p>{{ provider }}/{{ modelId }}</p>
+        <p :title="`${provider}/${modelId}`">{{ providerName(provider) }}</p>
       </div>
       <button class="close" aria-label="Close model settings" @click="emit('close')"><Icon name="cross" :size="16" /></button>
     </header>
@@ -226,11 +262,11 @@ onMounted(async () => {
       <input v-model="query" class="s-input find" type="search" aria-label="Find a setting" placeholder="Find a setting" spellcheck="false" />
       <div class="scope">
         <span>Save for</span>
-        <SSegmented v-model="scope" label="Save for" :options="[{ value: 'global', label: 'All projects' }, { value: 'project', label: 'This project' }]" />
+        <SSegmented v-model="scope" label="Save for" :options="[{ value: 'global', label: 'Everywhere' }, { value: 'project', label: 'This project' }]" />
       </div>
     </div>
     <div class="body">
-      <p v-if="loading" class="note" role="status">Loading settings…</p>
+      <LoadingRows v-if="loading" label="Loading settings" :rows="5" />
       <p v-else-if="loadError" class="note error" role="alert">{{ loadError }}</p>
       <p v-else-if="!groups.length" class="note">No setting matches “{{ query }}”.</p>
       <section v-for="group in groups" :key="group.title" class="s-group" :aria-label="group.title">
@@ -247,8 +283,8 @@ onMounted(async () => {
             v-for="row in group.rows" :id="rowId(row.path)" :key="row.path"
             :label="row.kind === 'arguments' ? 'Add a template argument' : row.label" :description="describe(row)" :modified="modified(row)"
             :reset-title="modified(row) ? `Reset ${row.label}` : undefined"
-            :stacked="row.kind === 'list' || row.kind === 'arguments'"
-            @reset="save(row.path, null)"
+            :stacked="row.kind === 'list' || row.kind === 'arguments' || draft?.path === row.path"
+            @reset="resetRow(row)"
           >
             <template #below-text>
               <button v-if="row.needs" class="s-link go" @click="goTo(row.needs)">Go to {{ nameOf(row.needs) }}</button>
@@ -274,6 +310,16 @@ onMounted(async () => {
                   </button>
                 </div>
               </div>
+              <template v-else-if="row.kind === 'block'">
+                <form v-if="draft?.path === row.path" class="long" @submit.prevent="saveDraft(row)">
+                  <textarea v-model="draft.text" class="s-input" :aria-label="row.label" :aria-invalid="!!errors[row.path]" rows="6" />
+                  <div class="actions">
+                    <button class="add" type="button" @click="closeDraft(row.path)">Cancel</button>
+                    <button class="add" type="submit">Save</button>
+                  </div>
+                </form>
+                <button v-else class="add edit" :aria-label="`Edit ${row.label}`" @click="edit(row)">{{ row.value === null ? "Add" : "Edit" }}</button>
+              </template>
               <form v-else-if="row.kind === 'arguments'" class="argument" @submit.prevent="addArgument(row)">
                 <input v-model="argument.name" class="s-input" aria-label="Argument name" placeholder="Name" spellcheck="false" />
                 <input v-model="argument.value" class="s-input" aria-label="Argument value" placeholder="Value" spellcheck="false" />
@@ -293,9 +339,9 @@ onMounted(async () => {
 <style scoped>
 .model-settings { position: fixed; inset: 0; margin: auto; width: min(720px, calc(100vw - 32px)); height: min(760px, calc(100dvh - 48px)); padding: 0; border: 1px solid var(--border); border-radius: 16px; background: var(--raised); color: var(--text); box-shadow: var(--shadow-pop); }
 .model-settings[open] { display: flex; flex-direction: column; }
-.model-settings::backdrop { background: var(--scrim, rgb(8 10 12 / 58%)); }
+.model-settings::backdrop { background: var(--scrim); }
 header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-sm); padding: var(--space-lg) var(--space-lg) var(--space-md); }
-h2 { margin: 0; font-size: 16px; }
+h2 { margin: 0; font-size: var(--text-lg); }
 header p { margin: var(--space-xxs) 0 0; font-size: var(--text-xs); color: var(--text-muted); overflow-wrap: anywhere; }
 .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); padding: 0 var(--space-lg) var(--space-md); border-bottom: 1px solid var(--border); }
 .find { flex: 1 1 180px; max-width: 280px; }
@@ -310,11 +356,14 @@ h3 { margin: 0 0 var(--space-sm); font-size: var(--text-sm); font-weight: 600; c
 .number[aria-invalid="true"] { border-color: var(--danger); }
 .list { width: 100%; }
 .suggest { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin-top: var(--space-sm); }
-.suggest button { display: inline-flex; align-items: center; gap: var(--space-xxs); height: 24px; padding: 0 var(--space-sm); border: 1px dashed var(--border-strong); border-radius: 6px; font-size: 12px; color: var(--text-muted); }
+.suggest button { display: inline-flex; align-items: center; gap: var(--space-xxs); height: 24px; padding: 0 var(--space-sm); border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); font-size: var(--text-xs); color: var(--text-muted); }
 .suggest button:hover { background: var(--hover); color: var(--text); }
 .argument { display: flex; gap: var(--space-sm); width: 100%; }
 .argument input { flex: 1; }
-.add { padding: 0 var(--space-md); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-size: var(--text-sm); }
+.long { width: 100%; }
+.long textarea { display: block; width: 100%; height: auto; padding: var(--space-sm); line-height: 1.5; resize: vertical; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-sm); margin-top: var(--space-sm); }
+.add { min-height: 28px; padding: 0 var(--space-md); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-size: var(--text-sm); }
 .add:hover { background: var(--hover); }
 .note { margin: 0; font-size: var(--text-sm); color: var(--text-muted); }
 .status { padding: var(--space-sm) var(--space-lg); border-top: 1px solid var(--border); }

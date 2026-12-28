@@ -1,3 +1,4 @@
+import { statusText } from '../../activityWatch';
 import type { CollabDelegation, CollabDelegationLiveness } from '../../types';
 
 export function needsYou(item: CollabDelegation) {
@@ -12,11 +13,10 @@ export function finished(state: string) {
   return ['done', 'failed', 'cancelled'].includes(state);
 }
 
-export const stateLabel: Record<string, string> = {
-  queued: 'Queued', running: 'Running', needs_approval: 'Needs approval',
-  needs_answer: 'Needs answer', done: 'Done', failed: 'Failed', idle: 'Stalled',
-  stopping: 'Stopping', cancelled: 'Cancelled', unknown: 'Unknown',
-};
+/** A board state in the app's shared status words. An idle job is unfinished work that went quiet. */
+export function stateText(state: string): string {
+  return state === 'idle' ? 'Stalled' : statusText(state);
+}
 
 /** The colour family of a state chip; the label always carries the meaning as text too. */
 export function stateTone(state: string): 'attention' | 'active' | 'success' | 'danger' | 'neutral' {

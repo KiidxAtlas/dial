@@ -8,6 +8,8 @@ fn capability_denials_are_recognized_in_prose_only() {
         "I don't have a tool for debugging Python.",
         "I’m unable to open a browser here.",
         "Running curses programs is not possible for me without a TTY!",
+        "I don't have access to your GitHub account.",
+        "I lack the ability to open a GUI.",
     ] {
         assert!(denies_capability(denial), "{denial}");
     }
@@ -18,6 +20,10 @@ fn capability_denials_are_recognized_in_prose_only() {
         // Prose about the project, not about the agent's own abilities.
         "This env var is not available in the test environment.",
         "Running curses programs is not possible without a TTY!",
+        // Reflection on the agent itself is an answer, not a missing tool.
+        "**I don't have privileged access to my own states**, so I can't settle it.",
+        "I cannot assign a probability to that, and this guide does not either.",
+        "I can't tell whether neural networks feel anything.",
     ] {
         assert!(!denies_capability(answer), "{answer}");
     }

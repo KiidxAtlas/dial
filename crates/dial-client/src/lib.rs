@@ -101,7 +101,7 @@ pub struct Launch {
     program: PathBuf,
     args: Vec<OsString>,
     current_dir: Option<PathBuf>,
-    env: Vec<(OsString, OsString)>,
+    env: Vec<(OsString, Option<OsString>)>,
     diagnostics: Diagnostics,
     interactive: bool,
     tree_events: bool,
@@ -162,7 +162,14 @@ impl Launch {
     /// Set one environment variable for the engine process.
     #[must_use]
     pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
-        self.env.push((key.into(), value.into()));
+        self.env.push((key.into(), Some(value.into())));
+        self
+    }
+
+    /// Prevent an inherited variable from reaching the engine. Later calls to `env` win.
+    #[must_use]
+    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
+        self.env.push((key.into(), None));
         self
     }
 
@@ -234,7 +241,10 @@ impl Launch {
             command.current_dir(dir);
         }
         for (key, value) in &self.env {
-            command.env(key, value);
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            };
         }
         command
     }
@@ -1015,6 +1025,13 @@ impl Client {
             .collect()
     }
 
+    /// Whether the bounded writer queue has a free slot, so a caller with a backlog can hold its
+    /// next request instead of having it refused. `true` once closed: the request then reports
+    /// the disconnect. A request over the queue's byte budget can still be refused.
+    pub fn has_request_slot(&self) -> bool {
+        self.stdin.as_ref().is_none_or(SyncSender::has_slot)
+    }
+
     /// Queue a request without waiting for transport I/O. Its reply arrives as a [`Message::Response`].
     ///
     /// # Errors
@@ -1420,6 +1437,27 @@ impl Client {
     /// As [`Client::call`]; an unknown job fails with code `not_found`.
     pub fn stop_job(&mut self, name: &str, timeout: Duration) -> Result<Value, ClientError> {
         self.call("stop_job", json!({"name": name}), timeout)
+    }
+
+    /// Type `text` into one running terminal job, then Enter when `enter` is set. `instance` is
+    /// the value [`Client::list_jobs`] returned, so a job reusing the name never receives it.
+    ///
+    /// # Errors
+    /// As [`Client::call`]; codes are `not_found` (no such job), `conflict` (another instance),
+    /// `refused` (not a terminal job) and `not_pending` (no longer running).
+    pub fn send_job_input(
+        &mut self,
+        name: &str,
+        instance: &str,
+        text: &str,
+        enter: bool,
+        timeout: Duration,
+    ) -> Result<Value, ClientError> {
+        self.call(
+            "send_job_input",
+            json!({"name": name, "instance": instance, "text": text, "enter": enter}),
+            timeout,
+        )
     }
 
     /// The protocol's JSON Schema, for generating client types in other languages.

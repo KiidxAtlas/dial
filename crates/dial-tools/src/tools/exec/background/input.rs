@@ -119,6 +119,11 @@ impl Input {
         })
     }
 
+    /// Whether input can still be sent. A slot held by a writer or closer counts as open.
+    pub(super) fn is_open(&self) -> bool {
+        self.handle.try_lock().is_none_or(|slot| slot.is_some())
+    }
+
     fn interrupted(
         &self,
         end: Option<Instant>,

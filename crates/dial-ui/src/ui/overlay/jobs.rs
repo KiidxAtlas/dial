@@ -49,14 +49,15 @@ pub enum JobLifecycle {
 }
 
 impl JobLifecycle {
+    /// The same words as `StateMark::word`, capitalized: a cancelled job reads "Stopped".
     pub fn label(self) -> &'static str {
         match self {
             Self::Running => "Running",
             Self::StopRequested => "Stop requested",
-            Self::Cancelled => "Cancelled",
+            Self::Cancelled => "Stopped",
             Self::Failed => "Failed",
             Self::Stopped => "Stopped",
-            Self::Completed => "Completed",
+            Self::Completed => "Done",
             Self::Unknown => "Unknown",
         }
     }
@@ -214,7 +215,7 @@ impl JobsOverlay {
     }
 
     pub fn handle(&mut self, event: &Event, keys: &Keymap) -> OverlayEvent {
-        if self.attached.is_none() && self.panel_keys.handle_key(event, false) {
+        if self.attached.is_none() && self.panel_keys.handle_key(event, keys, false) {
             return OverlayEvent::None;
         }
         if let Some(name) = self.attached.clone() {
@@ -224,7 +225,14 @@ impl JobsOverlay {
                 .any(|job| job.name == name && job.running && job.terminal);
             return match event {
                 Event::Key(key) if pressed(key) => {
-                    if is_detach(key) || (!interactive && keys.matches(Action::SelectCancel, key)) {
+                    if is_detach(key)
+                        || (!interactive
+                            && crate::ui::overlay::panel_keys::matches(
+                                keys,
+                                Action::SelectCancel,
+                                key,
+                            ))
+                    {
                         self.attached = None;
                         self.screen.clear();
                         self.terminal = None;
@@ -281,7 +289,7 @@ impl JobsOverlay {
         if !pressed(key) {
             return OverlayEvent::None;
         }
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             return OverlayEvent::Close;
         }
         let last = self.jobs.len().saturating_sub(1);
@@ -550,7 +558,7 @@ impl JobsOverlay {
         }
         if self.jobs.is_empty() {
             for line in text::wrap_words(
-                "No background processes yet. Servers, watchers and other long-running commands the agent starts appear here. To start one, Esc and ask, e.g. \"run the dev server in the background\".",
+                "No background processes yet. Servers, watchers and other long-running commands the agent starts appear here. To start one, close this panel and ask, e.g. \"run the dev server in the background\".",
                 w.saturating_sub(2).max(1),
             ) {
                 out.push(filled(

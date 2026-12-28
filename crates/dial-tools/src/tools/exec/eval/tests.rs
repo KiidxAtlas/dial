@@ -338,6 +338,11 @@ fn eval_schema_and_launchers_show_only_selected_languages() {
         assert_eq!(text.contains("synchronous"), py);
         assert_eq!(text.contains("Embedded JS"), js);
         assert!(text.contains("Reuse variables and results"));
+        assert!(text.contains(NO_SUBPROCESS_GUIDANCE), "{text}");
+        // Cells cannot launch utilities, so neither text may recommend them.
+        for offered in [&text, &guidance] {
+            assert!(!offered.contains("installed utilities"), "{offered}");
+        }
     }
 }
 

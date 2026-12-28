@@ -360,7 +360,7 @@ fn run(ctx: &ToolContext, args: Args, cancel: &AtomicBool) -> Result<ToolOutput>
         source: parents[0].clone(), location: Location::Whole,
         method: if interpreted { Method::ModelInterpretation } else if matches!(args.action, Action::Ocr) { Method::Ocr } else { Method::Calculation },
         producer: "dial/visual-v1".into(), kind: if interpreted || matches!(args.action, Action::Ocr) { EvidenceKind::Inference } else { EvidenceKind::Observation },
-        summary: "Bounded canonical frame investigation; interpretation explicitly attributed".into(),
+        summary: "Image inspection; interpretations are labelled as such".into(),
         representation: Representation::of_bytes("application/json", text.as_bytes()),
         limitations: vec!["Pixel geometry is measured; OCR, labels and relations remain fallible interpretations. No semantic verification or source freshness claim.".into()],
         context: EvidenceContext { parents, ..Default::default() },

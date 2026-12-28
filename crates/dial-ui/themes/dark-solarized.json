@@ -22,21 +22,21 @@
     "green": "#859900"
   },
   "colors": {
-    "accent": "blue",
+    "accent": "#4da0da",
     "border": "base01",
     "borderAccent": "cyan",
     "borderMuted": "base02",
     "success": "green",
     "error": "red",
     "warning": "yellow",
-    "muted": "base01",
+    "muted": "#8d9ca1",
     "dim": "base00",
     "text": "",
     "thinkingText": {
       "fg": "base01",
       "italic": true
     },
-    "selectedBg": "base02",
+    "selectedBg": "#06313b",
     "userBg": "base02",
     "userText": "",
     "toolPendingBg": "base03",
@@ -67,7 +67,7 @@
     "mdBullet": "yellow",
     "diffAdded": "green",
     "diffRemoved": "red",
-    "diffContext": "base01",
+    "diffContext": "#64787f",
     "syntax.comment": "base01",
     "syntax.keyword": "green",
     "syntax.function": "blue",

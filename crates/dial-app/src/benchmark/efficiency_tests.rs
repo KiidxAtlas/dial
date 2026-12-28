@@ -61,6 +61,8 @@ fn case(passed: bool, outcome_checks: usize, tokens: u64) -> CaseResult {
             unavailable_check_indices: vec![],
             contract_sha256: String::new(),
             agent_error_detail: None,
+            failed_response: None,
+            tool_error_details: vec![],
         }),
     }
 }

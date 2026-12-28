@@ -69,64 +69,35 @@ fn type_review_defers_delivery_once_even_after_generic_output_examination() {
 }
 
 #[test]
-fn unattended_edits_prompt_once_then_disclose_a_missing_check() {
+fn unattended_edits_without_a_check_finish_without_being_sent_back() {
     use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
     for checked in [false, true] {
         with_agent("[compaction]\nenabled=false", |agent| {
             agent.modes.launch.unattended = true;
-            let decide = |agent: &mut crate::agent::Agent<'_>, outcome| {
-                agent.completion_decision(
-                    outcome,
-                    ReplyChannel::Explicit,
-                    &mut crate::agent::NullUi,
-                )
-            };
-            assert!(matches!(
-                decide(agent, TurnOutcome::Answered),
-                Decision::Accept(_)
-            ));
             agent.step_checks.mutations = 1;
-            assert!(matches!(
-                decide(agent, TurnOutcome::Blocked),
-                Decision::Accept(_)
-            ));
-            let Decision::Continue(note) = decide(agent, TurnOutcome::Completed) else {
-                panic!("unchecked delivery skipped review");
-            };
-            assert!(note.contains("independently"), "{note}");
             if checked {
                 agent.step_checks.shell_check_passed = Some(agent.step_checks.revision());
             }
-            let result = decide(agent, TurnOutcome::Completed);
-            if checked {
-                assert!(matches!(result, Decision::Accept(TurnOutcome::Completed)));
-                let evidence = agent.completion_evidence(TurnOutcome::Completed);
-                assert_eq!(evidence["verification_coverage"], "observed_checks_passed");
-                assert_eq!(evidence["checks"]["current_shell_pass"], true);
-                agent.step_checks.mutations += 1;
-                let evidence = agent.completion_evidence(TurnOutcome::Incomplete);
-                assert_eq!(evidence["checks"]["current_shell_pass"], false);
-                assert!(matches!(
-                    decide(agent, TurnOutcome::Answered),
-                    Decision::Accept(TurnOutcome::Answered)
-                ));
-                assert_eq!(agent.disclosed_gaps().len(), 1);
-            } else {
-                assert!(matches!(result, Decision::Accept(TurnOutcome::Completed)));
-                assert!(agent.unrun_verification_note().contains(NO_FINAL_CHECK));
-                let evidence = agent.completion_evidence(TurnOutcome::Completed);
-                assert_eq!(evidence["verification_coverage"], "not_observed");
-                agent.step_checks.inspection = Some((
-                    agent.step_checks.revision(),
-                    crate::agent::verify::checks::Inspection::SavedOutput,
-                ));
-                assert!(matches!(
-                    decide(agent, TurnOutcome::Completed),
-                    Decision::Accept(_)
-                ));
-                assert!(!agent.disclosed_gaps().is_empty());
-                assert!(agent.unrun_verification_note().is_empty());
-            }
+            assert!(matches!(
+                agent.completion_decision(
+                    TurnOutcome::Completed,
+                    ReplyChannel::Explicit,
+                    &mut crate::agent::NullUi,
+                ),
+                Decision::Accept(TurnOutcome::Completed)
+            ));
+            assert!(agent.unrun_verification_note().is_empty());
+            // The record still separates an observed check from the model's own statement.
+            let evidence = agent.completion_evidence(TurnOutcome::Completed);
+            assert_eq!(
+                evidence["verification_coverage"],
+                if checked {
+                    "observed_checks_passed"
+                } else {
+                    "not_observed"
+                }
+            );
+            assert_eq!(evidence["checks"]["current_shell_pass"], checked);
         });
     }
 }
@@ -144,7 +115,6 @@ fn a_failed_latest_check_still_withholds_unattended_completion() {
                 &mut crate::agent::NullUi,
             )
         };
-        assert!(matches!(decide(agent), Decision::Continue(_)));
         let run = |agent: &mut crate::agent::Agent<'_>, passed| {
             let revision = agent.step_checks.revision();
             agent
@@ -153,6 +123,9 @@ fn a_failed_latest_check_still_withholds_unattended_completion() {
                 .push(("./check.sh".into(), passed, revision));
         };
         run(agent, false);
+        assert!(
+            matches!(decide(agent), Decision::Continue(note) if note.contains("latest check failed"))
+        );
         // Neither inspecting the result nor editing after the failure answers it.
         agent.step_checks.inspection = Some((
             agent.step_checks.revision(),
@@ -166,7 +139,6 @@ fn a_failed_latest_check_still_withholds_unattended_completion() {
         run(agent, true);
         agent.step_checks.mutations += 1;
         assert!(matches!(decide(agent), Decision::Accept(_)));
-        assert_eq!(agent.disclosed_gaps().len(), 1);
     });
 }
 
@@ -607,8 +579,48 @@ fn unattended_completion_after_a_stopped_shell_job_is_deferred_once() {
     });
 }
 
+/// Fresh advice after the first reminder reaches every model except a local one, which is only
+/// reminded again about unfinished plan work.
 #[test]
-fn unattended_completion_on_a_check_that_never_read_the_named_input_is_deferred_once() {
+fn a_local_model_gets_one_advice_reminder_per_turn() {
+    use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
+    for local in [true, false] {
+        let overlay = format!(
+            "model='fixture'\n[compaction]\nenabled=false\n[assistance.local]\nenabled={local}"
+        );
+        with_agent(&overlay, |agent| {
+            assert_eq!(agent.local_profile_active(), local);
+            agent.modes.launch.unattended = true;
+            let decide = |agent: &mut crate::agent::Agent<'_>| {
+                agent.step_checks.stopped_shell_job = Some("python3 -m http.server &".into());
+                agent.completion_decision(
+                    TurnOutcome::Completed,
+                    ReplyChannel::Explicit,
+                    &mut crate::agent::NullUi,
+                )
+            };
+            assert!(
+                matches!(decide(agent), Decision::Continue(_)),
+                "local={local}"
+            );
+            assert_eq!(
+                matches!(decide(agent), Decision::Accept(_)),
+                local,
+                "local={local}"
+            );
+            agent.todo = todo();
+            assert!(
+                matches!(decide(agent), Decision::Continue(_)),
+                "open plan work, local={local}"
+            );
+        });
+    }
+}
+
+/// By default the model decides how to confirm a result. The strict setting asks for a check that
+/// reads the named input.
+#[test]
+fn only_strict_evidence_defers_a_result_whose_named_input_was_never_read() {
     use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
     let shape = "python3 -c \"import csv; assert len(list(csv.reader(open('summary.csv')))) == 4\"";
     let recount = "test \"$(grep -c '\\[ERROR\\]' logs/day.log)\" = \"$(sed -n 2p summary.csv)\"";
@@ -644,25 +656,20 @@ fn unattended_completion_on_a_check_that_never_read_the_named_input_is_deferred_
             &mut crate::agent::NullUi,
         )
     };
-    with_agent("[compaction]\nenabled=false", |agent| {
-        agent.modes.launch.unattended = true;
-        agent.step_checks.effects.uncheckpointed_shell_commands = 1;
-        assert!(matches!(decide(agent), Decision::Accept(_)));
-    });
-    with_agent("[compaction]\nenabled=false", |agent| {
-        prepared(agent, shape);
-        agent.modes.launch.unattended = true;
-        agent.step_checks.shell_check_runs.clear();
-        agent.step_checks.shell_check_passed = None;
-        let Decision::Continue(reason) = decide(agent) else {
-            panic!("expected an unread input reminder");
-        };
-        assert!(reason.contains("[word]"), "{reason}");
-        assert!(!reason.contains("Next attempt"));
-        assert!(matches!(decide(agent), Decision::Accept(_)));
-        assert!(agent.unrun_verification_note().contains(NO_FINAL_CHECK));
-    });
-    with_agent("[compaction]\nenabled=false", |agent| {
+    let strict = "[compaction]\nenabled=false\n[verification]\ncompletion_evidence=true";
+    for check in [None, Some(shape)] {
+        with_agent("[compaction]\nenabled=false", |agent| {
+            prepared(agent, shape);
+            agent.modes.launch.unattended = true;
+            if check.is_none() {
+                agent.step_checks.shell_check_runs.clear();
+                agent.step_checks.shell_check_passed = None;
+            }
+            assert!(matches!(decide(agent), Decision::Accept(_)), "{check:?}");
+            assert!(agent.unrun_verification_note().is_empty());
+        });
+    }
+    with_agent(strict, |agent| {
         prepared(agent, shape);
         // Attended runs keep the user as the judge.
         assert!(matches!(decide(agent), Decision::Accept(_)));
@@ -674,9 +681,9 @@ fn unattended_completion_on_a_check_that_never_read_the_named_input_is_deferred_
             ),
             _ => panic!("expected one deferral"),
         }
-        // Dial cannot tell an unread input from a read it did not recognize, so it says so.
-        assert!(matches!(decide(agent), Decision::Accept(_)));
-        assert!(agent.unrun_verification_note().contains(UNREAD_INPUT));
+        assert!(
+            matches!(decide(agent), Decision::Incomplete(reason) if reason.contains(UNREAD_INPUT))
+        );
         agent
             .step_checks
             .visited_paths
@@ -684,13 +691,13 @@ fn unattended_completion_on_a_check_that_never_read_the_named_input_is_deferred_
         assert!(matches!(decide(agent), Decision::Accept(_)));
     });
     // A check that reads the input is the evidence the deferral asks for.
-    with_agent("[compaction]\nenabled=false", |agent| {
+    with_agent(strict, |agent| {
         prepared(agent, recount);
         agent.modes.launch.unattended = true;
         assert!(matches!(decide(agent), Decision::Accept(_)));
     });
     // An earlier check that read the input does not cover a later revision of the deliverable.
-    with_agent("[compaction]\nenabled=false", |agent| {
+    with_agent(strict, |agent| {
         prepared(agent, recount);
         agent.modes.launch.unattended = true;
         agent.step_checks.effects.uncheckpointed_shell_commands += 1;
@@ -704,86 +711,30 @@ fn unattended_completion_on_a_check_that_never_read_the_named_input_is_deferred_
     });
 }
 
-/// Eval writes bypass checkpoints like opaque shell commands do. Neither reading the input nor
-/// displaying the result may skip the one request to compare them.
+/// Without local guards a failed check still marks the turn incomplete, but never sends it back.
 #[test]
-fn a_derived_result_gets_one_request_to_compare_it_with_its_source() {
-    use crate::agent::run::tool_exposure::default_offer_tests::with_review_disabled;
-    use crate::agent::verify::checks::Inspection;
-    let decide = |agent: &mut crate::agent::Agent<'_>| {
-        agent.completion_decision(
-            TurnOutcome::Completed,
-            ReplyChannel::Explicit,
-            &mut crate::agent::NullUi,
-        )
-    };
-    for (extension, inspection, compared) in [
-        (true, Inspection::InputOnly, false),
-        (false, Inspection::InputOnly, false),
-        (true, Inspection::SavedOutput, false),
-        (false, Inspection::SavedOutput, false),
-        (true, Inspection::InputOnly, true),
-    ] {
-        with_review_disabled("", |agent| {
-            let root = agent.workspace.root().to_path_buf();
-            std::fs::create_dir(root.join("records")).unwrap();
-            std::fs::write(root.join("records/part.csv"), "state,note\nopen,closed\n").unwrap();
-            agent.modes.launch.unattended = true;
-            agent
-                .session
-                .set_control_state(json!({
-                    "current_instruction": "Count closed items from ./records into totals.csv."
-                }))
-                .unwrap();
-            agent.capture_requested_inputs();
-            std::fs::write(root.join("totals.csv"), "1\n").unwrap();
-            if extension {
-                agent.step_checks.effects.uncheckpointed_extension_calls = 1;
-            } else {
-                agent.step_checks.effects.uncheckpointed_shell_commands = 1;
-            }
-            assert_eq!(agent.evidence_files(), ["totals.csv"]);
-            let revision = agent.step_checks.revision();
-            agent.step_checks.inspected_inputs.insert("records".into());
-            agent.step_checks.inspection = Some((revision, inspection));
-            agent.step_checks.once.unattended_check_hint_sent = true;
-            if compared {
-                let check =
-                    r#"test "$(grep -c '^closed,' records/part.csv)" = "$(cat totals.csv)""#;
-                agent.step_checks.shell_check_passed = Some(revision);
-                agent
-                    .step_checks
-                    .shell_check_runs
-                    .push((check.into(), true, revision));
-                assert!(matches!(decide(agent), Decision::Accept(_)));
-                return;
-            }
-            let Decision::Continue(note) = decide(agent) else {
-                panic!("expected one request to compare the result");
-            };
-            for expected in ["near miss", "totals.csv", "records"] {
-                assert!(note.contains(expected), "{note}");
-            }
-            // Asked once; after that the default policy accepts and discloses the gap.
-            assert!(matches!(decide(agent), Decision::Accept(_)));
-            assert!(agent.step_checks.accepted_evidence_gap.is_some());
-        });
-    }
-}
-
-/// Editing the named file itself derives nothing, so inspecting it still settles the reminder.
-#[test]
-fn an_edited_input_is_not_its_own_source() {
-    use crate::agent::run::tool_exposure::default_offer_tests::with_review_disabled;
-    with_review_disabled("", |agent| {
-        std::fs::write(agent.workspace.root().join("data.csv"), "a\n").unwrap();
+fn unguarded_completion_reports_a_failed_check_without_a_reminder() {
+    use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
+    let overlay = "[compaction]\nenabled=false\n[assistance.local]\nguards=false";
+    with_agent(overlay, |agent| {
         agent.modes.launch.unattended = true;
-        agent
-            .session
-            .set_control_state(json!({"current_instruction": "Sort data.csv in place."}))
-            .unwrap();
-        agent.capture_requested_inputs();
-        agent.step_checks.effects.uncheckpointed_extension_calls = 1;
-        assert!(agent.derived_result_inputs().is_empty());
+        agent.step_checks.mutations = 1;
+        for (passed, accepted) in [(false, false), (true, true)] {
+            let revision = agent.step_checks.revision();
+            agent
+                .step_checks
+                .shell_check_runs
+                .push(("./check.sh".into(), passed, revision));
+            let decision = agent.completion_decision(
+                TurnOutcome::Completed,
+                ReplyChannel::Explicit,
+                &mut crate::agent::NullUi,
+            );
+            match decision {
+                Decision::Accept(_) => assert!(accepted),
+                Decision::Incomplete(_) => assert!(!accepted),
+                _ => panic!("an unguarded answer must never be sent back"),
+            }
+        }
     });
 }

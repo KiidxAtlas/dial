@@ -134,7 +134,7 @@ const reading = computed(() => {
   color: var(--text);
 }
 .stepper button:disabled {
-  opacity: 0.35;
+  opacity: var(--disabled);
 }
 input {
   width: 76px;
@@ -148,7 +148,7 @@ input {
 }
 .unit {
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
   white-space: nowrap;
 }

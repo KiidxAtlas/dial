@@ -6,6 +6,7 @@ import {
   activeIdentitySummary,
   createIdentity,
   identitiesForProject,
+  identityResources,
   identitySwitchedByAgent,
   openIdentityEditor,
   setActiveIdentity,
@@ -76,15 +77,6 @@ async function submitCreate() {
   }
 }
 
-function summaryLine(item: IdentitySummary): string {
-  const parts: string[] = [];
-  if (item.hasAgentsMd) parts.push("AGENTS.md");
-  if (item.fileCount) parts.push(`${item.fileCount} ${item.fileCount === 1 ? "file" : "files"}`);
-  if (item.linkCount) parts.push(`${item.linkCount} ${item.linkCount === 1 ? "link" : "links"}`);
-  if (item.docCount) parts.push(`${item.docCount} ${item.docCount === 1 ? "doc" : "docs"}`);
-  return parts.join(" · ") || item.description || "Empty Identity";
-}
-
 function onOutside(event: MouseEvent) {
   if (root.value && !root.value.contains(event.target as Node)) {
     open.value = false;
@@ -118,7 +110,7 @@ watch(open, (isOpen, _, cleanup) => {
       class="pill-btn"
       :class="{ on: !!active }"
       :style="active ? { '--id-accent': active.accent || 'var(--accent)' } : undefined"
-      :title="active ? `Active Identity: ${active.name} — click to switch or edit` : 'Switch agent Identity for this session'"
+      :title="active ? `Active Identity: ${active.name} — click to switch or edit` : 'Switch agent Identity for this chat'"
       :aria-label="`${active ? `Identity: ${active.name}` : 'Identity: Default Dial'}${switchedByAgent ? ' — changed by agent' : ''}`"
       aria-haspopup="menu"
       :aria-expanded="open"
@@ -134,7 +126,7 @@ watch(open, (isOpen, _, cleanup) => {
     <Transition name="pop">
       <div v-if="open" class="popover" role="menu" aria-label="Choose Identity">
         <div class="pop-head">
-          <span>{{ switchedByAgent ? 'Session Identity · Changed by agent' : 'Session Identity' }}</span>
+          <span>{{ switchedByAgent ? 'Chat Identity · Changed by agent' : 'Chat Identity' }}</span>
           <button
             v-if="active"
             type="button"
@@ -181,7 +173,7 @@ watch(open, (isOpen, _, cleanup) => {
               <span class="opt-glyph">{{ item.icon || "✦" }}</span>
               <span class="opt-body">
                 <span class="opt-name truncate">{{ item.name }}</span>
-                <span class="opt-sub truncate">{{ summaryLine(item) }}</span>
+                <span class="opt-sub truncate">{{ identityResources(item) || item.description || "Empty Identity" }}</span>
               </span>
               <Icon v-if="active?.id === item.id" name="check" :size="13" class="check" />
             </button>
@@ -253,7 +245,7 @@ watch(open, (isOpen, _, cleanup) => {
 }
 .glyph {
   flex: none;
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1;
   color: color-mix(in srgb, var(--id-accent, var(--accent)), var(--ink) var(--glyph-shade));
 }
@@ -281,13 +273,13 @@ watch(open, (isOpen, _, cleanup) => {
   align-items: center;
   justify-content: space-between;
   padding: var(--space-sm) var(--space-md) var(--space-xs-sm);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--text-faint);
   border-bottom: 1px solid var(--border);
 }
 .head-link {
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
   color: var(--accent);
 }
@@ -309,7 +301,7 @@ watch(open, (isOpen, _, cleanup) => {
 .opt-row {
   display: flex;
   align-items: center;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   transition: background var(--dur-fast) var(--ease);
 }
 .opt-row:hover { background: var(--hover); }
@@ -323,7 +315,7 @@ watch(open, (isOpen, _, cleanup) => {
   align-items: center;
   gap: var(--space-sm);
   padding: var(--space-xs-sm) var(--space-sm);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   text-align: left;
   color: var(--text);
 }
@@ -337,8 +329,8 @@ watch(open, (isOpen, _, cleanup) => {
   height: 22px;
   display: grid;
   place-items: center;
-  border-radius: 6px;
-  font-size: 13px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-base);
   color: var(--id-accent, var(--accent));
   background: color-mix(in srgb, var(--id-accent, var(--accent)) 14%, transparent);
 }
@@ -354,12 +346,12 @@ watch(open, (isOpen, _, cleanup) => {
   gap: 1px;
 }
 .opt-name {
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   font-weight: 500;
   color: var(--text);
 }
 .opt-sub {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--text-faint);
 }
 .check {
@@ -373,7 +365,7 @@ watch(open, (isOpen, _, cleanup) => {
   width: 26px;
   height: 26px;
   margin-right: var(--space-xs);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--text-faint);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
@@ -393,8 +385,8 @@ watch(open, (isOpen, _, cleanup) => {
   gap: 7px;
   height: 30px;
   padding: 0 var(--space-sm);
-  border-radius: 7px;
-  font-size: 12.5px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
   color: var(--text-muted);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
@@ -410,11 +402,11 @@ watch(open, (isOpen, _, cleanup) => {
   min-width: 0;
   height: 28px;
   padding: 0 var(--space-sm);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--bg);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   outline: none;
 }
 .create-input:focus { border-color: var(--accent); }
@@ -422,11 +414,11 @@ watch(open, (isOpen, _, cleanup) => {
   flex: none;
   height: 28px;
   padding: 0 var(--space-sm-md);
-  border-radius: 6px;
-  font-size: 12px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
   font-weight: 500;
   background: var(--accent);
   color: var(--on-accent);
 }
-.create-go:disabled { opacity: 0.45; }
+.create-go:disabled { opacity: var(--disabled); }
 </style>

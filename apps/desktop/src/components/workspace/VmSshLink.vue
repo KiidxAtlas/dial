@@ -60,7 +60,7 @@ const listId = computed(() => `vm-ssh-hosts-${props.vmId.replace(/[^A-Za-z0-9_-]
         <button type="button" class="btn btn-primary" :disabled="!canSetup" @click="setup">
           {{ busy ? "Setting up SSH…" : link ? "Set up SSH again" : "Set up SSH" }}
         </button>
-        <button v-if="busy && connected" type="button" class="btn btn-secondary" @click="emit('cancel')">Cancel</button>
+        <button v-if="busy && connected" type="button" class="btn btn-secondary" @click="emit('cancel')">Stop</button>
       </div>
       <label class="check">
         <input v-model="terminalOpen" type="checkbox" :disabled="busy" />

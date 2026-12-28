@@ -3,18 +3,22 @@
 Optional features (voice, language servers, the JavaScript and browser runtimes, embeddings) need
 outside software. Dial sets it up on request, never at startup.
 
-In Desktop, **Settings → Health & setup** checks the optional capability catalog automatically. Use
+In Desktop, **Settings → Updates → Health & setup** checks the optional capability catalog automatically. Use
 **Review setup** for a single capability or review the available setups together. Dial shows the
 installer, destination and prerequisites before you confirm, then installs, saves any settings and
 checks what is ready. If a step fails, later installs in the batch are skipped. Items that need a
-manual prerequisite show what to do first. Recording attachments also offer to set up their missing
+manual prerequisite show what to do first and are counted next to the batch button, which leaves them
+out. Capabilities that cannot run on this computer, such as MLX on Linux, are listed separately under
+**Not available on this computer**. Recording attachments also offer to set up their missing
 local tools together; you can skip setup and still send the message.
 
 During setup, follow the current tool and phase. Where the downloader reports a size, Dial shows
 bytes and, for known totals, a percentage per transfer. Other installers can show only activity.
 Wait for the readiness check before using the tool. After a failure, review the plan again to retry.
 The Model library tracks the selected download separately from helper setup; use **Cancel** on
-an active model download to stop it. In the App panel, **Show log** retains guest setup output
+an active model download to stop it. Engine, embedding and capability setups in Desktop also have
+**Cancel**. If a setup has to be stopped before it can clean up, Dial says that an installer it
+started may still be running. In the App panel, **Show log** retains guest setup output
 after the active meter closes.
 
 When a browser, language server, debugger or local image tool needs a managed component,
@@ -27,8 +31,8 @@ the reported prerequisite before retrying the tool.
 First launch offers **Hosted provider** and **Local model** explicitly. Hosted opens the existing
 Providers panel for sign-in/API keys; Local opens Models for a running endpoint or downloaded model.
 Esc backs out of a panel to the path choice. Esc or **Skip for now** at the choice opens Dial without
-a model: the shell, settings and commands work, and sending a prompt says to pick a model with
-`/model` or set up a provider with `/providers`. The same applies when a previously configured model
+a model: the shell, settings and commands work, and sending a prompt says to choose a model with
+`/model` or connect a provider with `/providers`. The same applies when a previously configured model
 cannot be loaded at startup; the failure is shown, and later setting changes do not ask again for that
 session. Browsing is not permission to install software, download weights, or send an inference request.
 Provider/model panels may discover endpoint metadata using their existing catalog checks.
@@ -42,8 +46,10 @@ listening on Apple Silicon, it instead suggests the largest MLX coding model in 
 recommend` list (7B and up) that fits physical memory, and highlights **Local model**. That is an
 estimate by RAM tier, not a measurement, and nothing downloads until you confirm in **Get models**.
 
-Interactive **`/doctor`** leads with core model readiness, then optional capabilities. It distinguishes
-configuration, cached/unknown endpoint metadata, and session-only response evidence. Open Models to
+Interactive **`/setup`** is the place to start: its first row, **Check that everything works**, opens
+**`/doctor`**, and the rest add or sign in to something. `/doctor` checks the selected model in order:
+model, provider and sign-in, a test reply, then a test of tool use. It distinguishes configuration,
+cached/unknown endpoint metadata, and session-only response evidence. Open Models to
 change the selection or Providers to inspect the credential source and check metadata. A configured
 model or successful catalog response is **not** proof that inference works.
 
@@ -90,9 +96,11 @@ queue requests. Passing this small protocol check is not a coding-quality or uni
   **Cancel** is selected by default; choose **Install and save settings** explicitly to start
   the background job. Esc, Ctrl+C, or Cancel before installation changes nothing. Browsing
   never downloads software or models. Provider selection opens the existing Providers panel.
-- **Text and direct commands**: `/setup list` lists installed and missing capabilities as text.
-  `/doctor` opens core readiness followed by the same optional-capability diagnostics.
+- **Text and direct commands**: `/setup list` lists installed, missing and unavailable capabilities as text.
+  `/doctor` checks the selected model; **Add an optional capability** there returns to `/setup`.
   `/setup <id>` still only previews; `/setup <id> yes` explicitly runs it.
+  `/setup <id> use <path>` checks and saves a local model server you already have
+  (see [Reusing installed tools](#reusing-installed-tools)).
   `/setup embeddings` still prints the model catalog; `/setup embeddings:<model>` previews,
   and `/setup embeddings:<model> yes` pulls and assigns that model. Custom Ollama model names
   remain supported through these direct commands. `/setup grounding` and
@@ -105,6 +113,9 @@ queue requests. Passing this small protocol check is not a coding-quality or uni
   still needs, and each backend's readiness). Select a backend without the TUI with
   `dial config set memory.backend <off|provenance|semantic|local|sharpshooter|hindsight>`.
   `dial doctor --fix <id>` previews and ends with the exact `--yes` command that runs it.
+  `Ctrl-C` cancels a running setup; press it again to quit at once.
+  `dial doctor --fix <id> --use <path>` checks and saves a local model server you already have, and
+  `--use-default` forgets it.
 
 ## Reusing installed tools
 
@@ -114,6 +125,16 @@ installation can still take precedence. Otherwise setup looks for an executable 
 system directories, including `/opt/homebrew/bin` and `/usr/local/bin` on macOS. Don't put
 project-local tools on the host search path. Use an explicit program setting for a custom
 launcher. Fix or unset a broken local-server override rather than installing another copy.
+
+`dial doctor` and Desktop's **Health & setup** also list the debuggers for the languages found in
+this project. Each one is ready or shows one next step. `--json` returns them as `debuggers`.
+
+To use your own build of a local model server (llama.cpp, stable-diffusion.cpp, vLLM and similar),
+run `/setup <id> use <full path>`, for example `/setup llama-cpp use /opt/llama/llama-server`. Dial
+runs the program to check that it answers, then saves the choice for every project; servers started
+afterwards use it, with no restart. `/setup <id> use default` forgets it. If the chosen program later
+stops working, setup reports it instead of switching to another copy. The server's `DIAL_*` variable
+still takes precedence. RPC clients call `use_executable`.
 
 Setup checks Node.js 22+ and Bun 1.3.14+ before counting them as ready. The model downloader
 can reuse Python with the pinned `huggingface_hub==2.4.0` imports in isolated mode; Desktop's
@@ -179,6 +200,8 @@ Package-manager installs use their normal locations, not the project or Dial sto
 `npm install --global` respects npm's configured prefix, `uv tool install` respects uv's tool
 directories, `go install` respects `GOBIN`/`GOPATH`, rustup uses the selected Rust toolchain,
 and Homebrew uses its own prefix. Dial does not override these destinations or use sudo.
+If npm is not on `PATH`, npm-based servers use the npm from Dial's own Node.js instead, setting up
+Node.js first if needed, and install into Dial's tools directory.
 When Homebrew isn't available, LuaLS, ZLS, Marksman, TexLab, Gleam and helm-ls can use
 checksum-verified releases under Dial's tools directory on supported platforms. ZLS works
 best with a matching Zig version. JDT LS and ElixirLS also need their language runtimes.
@@ -187,7 +210,16 @@ profile; native Windows users need a Linux environment for nixd. Setup explains 
 targets. Existing installations remain usable and are not moved.
 
 Local model runtime (`dial setup -m`) and Hindsight are manual: Dial shows the hint, not an install.
-Ollama uses Homebrew when present and otherwise points to https://ollama.com/download.
+Ollama uses Homebrew when present. Without it, macOS, Windows and glibc Linux get a pinned,
+checksum-verified download into Dial's tools directory. It is about 1.8 GB on Linux and Windows x64
+because it includes GPU libraries. musl Linux points to https://ollama.com/download.
+
+FFmpeg also uses Homebrew when present. Without it, macOS, Linux and Windows (x64 and arm64) get
+pinned, checksum-verified `ffmpeg` and `ffprobe` builds in Dial's tools directory. FFmpeg publishes source
+code only, so these are static GPL builds from the
+[ffmpeg-static](https://github.com/eugeneware/ffmpeg-static) project, or
+[BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) for Windows on Arm, and their FFmpeg version differs by
+platform. They change only with a Dial update. A copy on `PATH` is used first.
 
 The guide does not offer installation for already-installed capabilities or for blocked/manual
 recipes; it displays the existing status or prerequisite instructions instead. Embedding setup

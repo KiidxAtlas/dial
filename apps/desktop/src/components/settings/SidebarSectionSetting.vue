@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { sidebarSections, type SidebarSection } from "../../sidebarSections";
+import { localComparison } from "./rowComparison";
+import { PAGE_SAVES } from "../../settingScope";
+import { SIDEBAR_DEFAULTS, sidebarSections, type SidebarSection } from "../../sidebarSections";
 import SGroup from "./SGroup.vue";
 import SRow from "./SRow.vue";
 import SSwitch from "./SSwitch.vue";
@@ -9,7 +11,9 @@ defineProps<{ section: SidebarSection; name: string }>();
 
 <template>
   <SGroup title="Sidebar">
-    <SRow :label="`Show ${name} in sidebar`" description="Applies to every project on this computer. Hiding it doesn’t change your data or settings.">
+    <SRow :label="`Show ${name} in sidebar`"
+      v-bind="localComparison(sidebarSections[section], SIDEBAR_DEFAULTS[section], v => sidebarSections[section] = v)"
+      :badge="PAGE_SAVES.computer" description="Hiding it doesn’t change your data or settings.">
       <SSwitch v-model="sidebarSections[section]" :label="`Show ${name} in sidebar`" />
     </SRow>
   </SGroup>

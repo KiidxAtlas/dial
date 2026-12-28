@@ -264,7 +264,7 @@ impl PathBrowser {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('e') {
             return BrowseStep::Type;
         }
-        if keys.matches(Action::SelectCancel, key) {
+        if crate::ui::overlay::panel_keys::matches(keys, Action::SelectCancel, key) {
             if filter_empty {
                 return BrowseStep::Cancel;
             }
