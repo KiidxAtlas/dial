@@ -65,6 +65,15 @@ fn risky_wiring_is_drawn_with_warnings() {
         five.len() == 1 && five[0].contains("level shifter"),
         "{five:?}"
     );
+    // The second 5 V pin of a header is the same supply.
+    let second = warnings(
+        "esp32c3-devkitm",
+        &[("HC-SR04 VCC", "5V_2"), ("GND", "GND")],
+    );
+    assert!(
+        second.len() == 1 && second[0].contains("level shifter"),
+        "{second:?}"
+    );
     let floating = warnings("uno", &[("LED", "D9"), ("Buzzer", "D9")]);
     assert!(floating[0].contains("2 connections") && floating[1].contains("ground"));
     // A short guide cannot say that a pin does not exist.

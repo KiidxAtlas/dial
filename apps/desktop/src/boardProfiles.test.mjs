@@ -52,6 +52,8 @@ test('detects a board from USB facts, and the boot log wins over a guess', () =>
   const usb = (kind, product = null) => ({ kind, product, usb_id: null });
   assert.equal(detectBoard(usb('Flipper Zero', 'Flipper Ana7one')).id, 'flipper');
   assert.equal(detectBoard(usb('Raspberry Pi RP2040/RP2350', 'Pico W')).id, 'pico');
+  assert.deepEqual(detectBoard(usb('Raspberry Pi RP2040/RP2350', 'Pico')).candidates, ['tiny2040'], 'firmware built for a Pico also runs on a Tiny 2040');
+  assert.equal(detectBoard(usb('Raspberry Pi RP2040/RP2350', 'Tiny 2040')).id, 'tiny2040');
   assert.equal(detectBoard(usb('Raspberry Pi RP2040/RP2350')).id, null);
   const native = detectBoard(usb('Espressif ESP32 (native USB)', 'USB JTAG/serial debug unit'));
   assert.equal(native.id, null);

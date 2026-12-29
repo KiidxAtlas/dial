@@ -4,9 +4,11 @@ const targets = [
   ['esp32c3', 'ESP32-C3 DevKitM-1', 'esp32-c3-devkitm-1', 'espressif32'],
   ['esp32s3', 'ESP32-S3 DevKitC-1', 'esp32-s3-devkitc-1', 'espressif32'],
   ['uno', 'Arduino Uno R3', 'uno', 'atmelavr'],
-  ['uno', 'Arduino Nano (ATmega328P, new bootloader)', 'nanoatmega328new', 'atmelavr'],
+  ['nano', 'Arduino Nano (ATmega328P, new bootloader)', 'nanoatmega328new', 'atmelavr'],
   ['mega2560', 'Arduino Mega 2560', 'megaatmega2560', 'atmelavr'],
   ['leonardo', 'Arduino Leonardo', 'leonardo', 'atmelavr'],
+  ['nodemcu', 'NodeMCU ESP8266', 'nodemcuv2', 'espressif8266'],
+  ['d1mini', 'Wemos D1 mini', 'd1_mini', 'espressif8266'],
   ['pico', 'Raspberry Pi Pico', 'pico', 'raspberrypi'],
 ];
 

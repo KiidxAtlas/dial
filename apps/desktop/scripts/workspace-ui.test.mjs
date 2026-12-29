@@ -247,9 +247,9 @@ test(`${name}: Activity folds completed coordination but retains failures and di
 test(`${name}: a console snapshot stays still while the board keeps sending`, async t => {
   const page = await scenario(t, 1000);
   await page.evaluate(async () => (await import('/src/workspace.ts')).showPanel('boards'));
-  await page.getByRole('option', { name: /Demo sensor/ }).click();
-  await page.getByRole('button', { name: /^Advanced/ }).click();
+  await page.getByRole('group', { name: 'Serial devices' }).getByRole('button', { name: /Demo sensor/ }).click();
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('tab', { name: 'Console' }).click();
   const freeze = page.getByRole('button', { name: 'Freeze text' });
   await freeze.waitFor();
   await page.evaluate(() => window.__preview.boardSay('first reading\n'));
@@ -263,10 +263,9 @@ test(`${name}: a console snapshot stays still while the board keeps sending`, as
   await page.getByRole('button', { name: 'Resume live' }).press('Enter');
   await freeze.press('Enter');
   assert.match(await snapshot.inputValue(), /second reading/);
-  await page.getByTitle('Choose a device', { exact: true }).click();
-  await page.getByRole('option', { name: /usbmodem2101/ }).click();
+  await page.getByRole('group', { name: 'Serial devices' }).getByRole('button', { name: /usbmodem2101/ }).click();
   await page.getByRole('button', { name: 'Switch console here' }).click();
-  await page.getByRole('button', { name: 'Disconnect', exact: true }).waitFor();
+  await page.getByRole('group', { name: 'Serial devices' }).getByText(/^Live · .*usbmodem2101/).waitFor();
   await page.evaluate(() => window.__preview.boardSay('other device\n'));
   await freeze.click();
   assert.match(await snapshot.inputValue(), /other device/);

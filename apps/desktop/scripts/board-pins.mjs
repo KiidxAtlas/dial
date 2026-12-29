@@ -4,14 +4,12 @@
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { PROFILES } from '../src/boardProfiles.ts';
-import models from '../src/boardCatalog.json' with { type: 'json' };
 
 export function boardPins() {
-  const partial = new Set(models.map(m => m.id));
   const boards = PROFILES.map(p => ({
     id: p.id, name: p.name, logic: p.logic, baud: p.baud, note: p.pinNote,
-    // Catalog models list only the pins their recipes use.
-    complete: !partial.has(p.id),
+    // False when the profile leaves out usable pins.
+    complete: !p.partial,
     pins: p.pins.map(({ id, label, kind, functions, note }) => ({ id, label, kind, functions, note })),
   }));
   return JSON.stringify(boards, null, 1) + '\n';
