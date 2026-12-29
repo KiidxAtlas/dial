@@ -404,8 +404,7 @@ async function boards(page, empty = false) {
     if (blank) window.__preview.boardFiles = {};
     (await import('/src/workspace.ts')).showPanel('boards');
   }, empty);
-  await page.getByRole('option', { name: /Demo sensor/ }).click();
-  await page.getByRole('button', { name: /^Advanced/ }).click();
+  await page.getByRole('group', { name: 'Serial devices' }).getByRole('button', { name: /Demo sensor/ }).click();
   await page.getByRole('tab', { name: 'Code' }).click();
   return page.getByRole('region', { name: 'Firmware project' });
 }
@@ -414,7 +413,7 @@ test(`${browserName}: boards starter saves edits and requires explicit upload`, 
   const page = await browser.newPage();
   try {
     const project = await boards(page, true);
-    await project.locator('select').selectOption({ index: 8 });
+    await project.locator('select').selectOption({ label: 'Raspberry Pi Pico · PlatformIO' });
     await project.getByText('Create project').click();
     const editor = project.getByLabel('Edit src/main.cpp');
     assert.match(await editor.inputValue(), /Serial.begin\(115200\)/);
@@ -451,13 +450,10 @@ test(`${browserName}: boards keep the console in view and return to it after an 
   const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
   try {
     const project = await boards(page);
-    const who = page.locator('.boards .who'), devices = page.getByRole('listbox', { name: 'Serial devices' });
-    assert.equal(await devices.count(), 0, 'choosing a device folds the list');
-    await who.click();
-    await devices.getByRole('option', { name: /Demo sensor/ }).press('Escape');
-    assert.equal(await devices.count(), 0);
-    assert.equal(await who.evaluate(e => e === document.activeElement), true);
+    const devices = page.getByRole('group', { name: 'Serial devices' });
+    assert.equal(await devices.getByRole('button', { name: /Flipper Zero/ }).isVisible(), true, 'other boards stay one click away');
     await page.getByRole('button', { name: 'Connect', exact: true }).click();
+    await page.getByRole('tab', { name: 'Console' }).click();
     const line = page.getByRole('textbox', { name: 'Line to send' });
     await line.waitFor();
     const inside = await page.locator('.boards').evaluate(e => {
@@ -471,6 +467,228 @@ test(`${browserName}: boards keep the console in view and return to it after an 
     await project.getByText('Upload to board').click();
     await project.getByText('Confirm upload').click();
     await page.getByRole('tabpanel', { name: 'Console' }).waitFor();
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: a board shows its pins when plugged in, and one click switches or names it`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+  page.setDefaultTimeout(6000);
+  const shot = name => process.env.BOARD_SHOTS && page.waitForTimeout(400).then(() => page.screenshot({ path: `${process.env.BOARD_SHOTS}/${name}.png` }));
+  const open = async () => {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.topbar').waitFor();
+    await page.evaluate(async () => {
+      const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+      window.plugged = [];
+      ipc.invoke = async (cmd, args) => {
+        const result = await invoke(cmd, args);
+        return cmd === 'board_ports' ? result.filter(p => window.plugged.some(name => p.path.includes(name))) : result;
+      };
+      (await import('/src/workspace.ts')).showPanel('boards');
+    });
+  };
+  const plug = (...names) => page.evaluate(names => { window.plugged = names; }, names);
+  try {
+    await open();
+    await page.getByText('Plug in a board').waitFor();
+    await shot('layout-empty');
+    const devices = page.getByRole('group', { name: 'Serial devices' }), pins = page.getByRole('region', { name: 'Pins and wiring' });
+    const row = name => devices.getByRole('button', { name });
+    const selected = () => devices.locator('[aria-pressed="true"] strong').innerText();
+    await plug('flip');
+    await row(/Flipper Zero/).waitFor();
+    assert.equal(await selected(), 'Flipper Zero');
+    await pins.getByRole('button', { name: /A7$/ }).first().waitFor();
+    await plug('flip', 'demo');
+    await row(/Demo sensor/).waitFor();
+    assert.equal(await selected(), 'Flipper Zero', 'a second board never takes over from one that is plugged in');
+    await row(/Demo sensor/).click();
+    await shot('layout-unknown');
+    await page.getByRole('group', { name: 'Likely boards' }).getByRole('button', { name: 'Raspberry Pi Pico' }).click();
+    await pins.getByRole('button', { name: 'GP15', exact: true }).waitFor();
+    assert.equal(await selected(), 'Raspberry Pi Pico');
+    await pins.getByRole('button', { name: 'GP0', exact: true }).click();
+    const detail = pins.getByRole('article');
+    assert.equal(await detail.evaluate(e => e.getBoundingClientRect().bottom <= e.closest('.pane').getBoundingClientRect().bottom + 1), true, 'a pin explains itself without scrolling');
+    await shot('layout-board');
+    await plug('flip');
+    await devices.getByText(/Unplugged ·/).waitFor();
+    assert.equal(await pins.getByRole('button', { name: 'GP15', exact: true }).isVisible(), true, 'pins stay up while wiring an unplugged board');
+    assert.equal(await page.getByRole('button', { name: 'Connect', exact: true }).count(), 0);
+    await open();
+    await row(/Raspberry Pi Pico/).waitFor();
+    assert.equal(await selected(), 'Raspberry Pi Pico', 'the board used last is selected again');
+    await page.setViewportSize({ width: 760, height: 700 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await shot('layout-narrow-dark');
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: a sensor or display is drawn wired to the chosen board`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1000, height: 1000 } });
+  page.setDefaultTimeout(6000);
+  const shot = name => process.env.BOARD_SHOTS && page.waitForTimeout(400).then(() => page.screenshot({ path: `${process.env.BOARD_SHOTS}/${name}.png` }));
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.topbar').waitFor();
+    await page.evaluate(async () => {
+      const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+      ipc.invoke = async (cmd, args) => cmd === 'board_ports' ? [] : invoke(cmd, args);
+      (await import('/src/workspace.ts')).showPanel('boards');
+    });
+    const pins = page.getByRole('region', { name: 'Pins and wiring' }), type = page.getByLabel('Look up a board');
+    const show = pins.getByLabel('Wiring to show'), wires = pins.getByRole('list', { name: 'Wires' });
+    await type.selectOption({ label: 'ESP32' });
+    await page.getByRole('button', { name: 'ESP32-DevKitC V4' }).click();
+    await pins.getByRole('button', { name: 'GPIO21', exact: true }).waitFor();
+    await shot('devkitc');
+    await show.selectOption({ label: 'OLED 0.96″ (SSD1306)' });
+    await wires.getByText('GPIO21 → SDA').waitFor();
+    await wires.getByText('GPIO22 → SCL').waitFor();
+    await shot('part-oled');
+    await pins.getByRole('button', { name: 'SDA', exact: true }).click();
+    await pins.getByRole('article').getByText('I²C data').waitFor();
+    await show.selectOption({ label: 'Ultrasonic distance (HC-SR04)' });
+    await wires.getByText('1 kΩ and 2 kΩ divider').waitFor();
+    await shot('part-divider');
+    await pins.getByRole('button', { name: /^Ask Dial to write/ }).click();
+    assert.match(await page.getByRole('textbox', { name: 'Prompt' }).inputValue(), /ESP32-DevKitC V4[^]*HC-SR04[^]*ECHO → GPIO\d+ through 1 kΩ and 2 kΩ divider/);
+    await type.selectOption({ label: 'Arduino Uno' });
+    await show.selectOption({ label: 'microSD card (3.3 V module)' });
+    await wires.getByText('D13 → CLK').waitFor();
+    await page.setViewportSize({ width: 760, height: 1000 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await shot('part-uno-narrow-dark');
+    await type.selectOption({ label: 'NodeMCU (ESP8266)' });
+    await show.selectOption({ label: 'Colour TFT (ST7789)' });
+    await shot('part-nodemcu-tft');
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: a board wired through another is drawn with it, and one menu holds the rest`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 960 } });
+  page.setDefaultTimeout(6000);
+  const shot = name => process.env.BOARD_SHOTS && page.waitForTimeout(400).then(() => page.screenshot({ path: `${process.env.BOARD_SHOTS}/${name}.png` }));
+  const open = async () => {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    await page.locator('.topbar').waitFor();
+    await page.evaluate(async () => {
+      const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc), p = window.__preview;
+      const pico = { path: '/dev/cu.usbmodem2101', transport: 'usb', product: 'Pico', manufacturer: 'Raspberry Pi', serial_number: 'DF61', usb_id: '2e8a:000a', kind: 'Raspberry Pi RP2040/RP2350', hint: null };
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'board_ports') return [pico];
+        if (cmd !== 'board_connect') return invoke(cmd, args);
+        p.emit('board-serial', { kind: 'opened', id: 7, path: args.path, baud: args.baud });
+        p.emit('board-serial', { kind: 'data', id: 7, bytes: [...new TextEncoder().encode('temp=21.5\r\ntemp=21.7\r\n')] });
+        return 7;
+      };
+      (await import('/src/workspace.ts')).showPanel('boards');
+    });
+  };
+  const devices = page.getByRole('group', { name: 'Serial devices' }), pins = page.getByRole('region', { name: 'Pins and wiring' });
+  const menu = async (...names) => {
+    await devices.getByRole('button', { name: 'More for this board' }).click();
+    for (const name of names) await page.locator('.context-menu').getByText(name, { exact: true }).click();
+  };
+  try {
+    await open();
+    await page.getByRole('button', { name: 'It’s a Pimoroni Tiny 2040' }).click();
+    assert.equal(await devices.locator('[aria-pressed="true"] strong').innerText(), 'Pimoroni Tiny 2040');
+    assert.equal(await pins.getByRole('button', { name: 'GP15', exact: true }).count(), 0);
+    await shot('tiny');
+    await pins.getByLabel('Wiring to show').selectOption({ label: 'ESP32-CAM' });
+    const wires = pins.getByRole('list', { name: 'Wires between the boards' });
+    assert.deepEqual(await wires.locator('code').allInnerTexts(), ['VBUS → 5V', 'GND → GND', 'GP0 → U0R', 'GP1 → U0T', 'IO0 – GND']);
+    await pins.getByRole('group', { name: 'ESP32-CAM', exact: true }).getByRole('button', { name: 'U0R' }).press('Enter');
+    await pins.getByRole('article').getByText('ESP32-CAM: U0R · GPIO3').waitFor();
+    await shot('linked');
+    await open();
+    await devices.getByRole('button', { name: /ESP32-CAM/ }).click();
+    await wires.waitFor();
+    await pins.getByRole('button', { name: 'Ask Dial to program the ESP32-CAM' }).click();
+    assert.match(await page.getByRole('textbox', { name: 'Prompt' }).inputValue(), /GP0 → GPIO3 \(U0R\)[^]*GPIO0 \(IO0\) joined to GND/);
+    await devices.getByRole('button', { name: 'Connect', exact: true }).click();
+    await page.getByRole('region', { name: 'Live from the board' }).getByText('21.7', { exact: true }).waitFor();
+    await devices.getByRole('button', { name: 'Disconnect', exact: true }).waitFor();
+    assert.equal(await devices.getByRole('button', { name: 'Upload', exact: true }).count(), 0, 'uploading would replace the program linking the two boards');
+    await shot('linked-live');
+    await menu('Show output as hex');
+    await devices.getByRole('button', { name: 'More for this board' }).click();
+    await page.locator('.context-menu').getByText('Show output as text').waitFor();
+    await shot('menu');
+    await page.keyboard.press('Escape');
+    await menu('Upload to the Pimoroni Tiny 2040…');
+    await page.getByText('Confirm upload').waitFor();
+    assert.equal(await page.evaluate(() => window.__preview.calls.includes('board_upload')), false, 'the button only opens the review');
+    await page.evaluate(() => window.__preview.emit('board-serial', { kind: 'data', id: 7, bytes: [...new TextEncoder().encode("Guru Meditation Error: Core 0 panic'ed (LoadProhibited)\r\n")] }));
+    await devices.getByRole('button', { name: 'Fix this crash' }).waitFor();
+    await menu('Disconnect');
+    await devices.getByRole('button', { name: 'Connect', exact: true }).waitFor();
+    await page.getByRole('tab', { name: 'Board' }).click();
+    await page.setViewportSize({ width: 760, height: 900 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await shot('linked-narrow-dark');
+    await menu('Board type', 'Raspberry Pi Pico');
+    assert.equal(await devices.locator('[aria-pressed="true"] strong').innerText(), 'Raspberry Pi Pico');
+    await pins.getByRole('button', { name: 'Not wired to it' }).click();
+    assert.equal(await devices.getByRole('button', { name: /ESP32-CAM/ }).count(), 0);
+    await pins.getByRole('button', { name: 'GP15', exact: true }).waitFor();
+    await devices.getByRole('button', { name: 'Connect', exact: true }).click();
+    await devices.getByRole('button', { name: 'Upload', exact: true }).click();
+    await page.getByText('Confirm upload').waitFor();
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: a silent or garbled board explains itself beside the console`, async () => {
+  const page = await browser.newPage({ viewport: { width: 1000, height: 760 } });
+  try {
+    await boards(page);
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc), p = window.__preview;
+      let id = 100;
+      window.sent = []; window.rates = [];
+      window.say = bytes => p.emit('board-serial', { kind: 'data', id, bytes });
+      ipc.invoke = async (cmd, args) => {
+        if (cmd === 'board_write') { window.sent.push(...args.data); return null; }
+        if (cmd !== 'board_connect') return invoke(cmd, args);
+        window.rates.push(args.baud);
+        p.emit('board-serial', { kind: 'opened', id: ++id, path: args.path, baud: args.baud });
+        return id;
+      };
+    });
+    await page.getByRole('button', { name: 'Connect', exact: true }).click();
+    await page.getByRole('tab', { name: 'Console' }).click();
+    const panel = page.getByRole('tabpanel', { name: 'Console' });
+    await panel.getByText('Connected, but nothing has arrived').waitFor({ timeout: 10000 });
+    if (process.env.BOARD_SHOTS) await page.screenshot({ path: `${process.env.BOARD_SHOTS}/silent.png` });
+    await panel.getByRole('button', { name: 'Send Enter' }).click();
+    assert.deepEqual(await page.evaluate(() => window.sent), [13]);
+    await page.evaluate(() => window.say(Array(60).fill(0xff)));
+    await panel.getByText('This does not look like text').waitFor();
+    assert.equal(await panel.getByText('Connected, but nothing has arrived').count(), 0);
+    await panel.getByRole('button', { name: 'Try 9600' }).click();
+    await page.waitForFunction(() => window.rates.length === 2);
+    assert.equal(await page.evaluate(() => window.rates[1]), 9600);
+    assert.equal(await panel.getByLabel('Baud rate').inputValue(), '9600');
+    await panel.getByText('This does not look like text').waitFor({ state: 'detached' });
+    await page.evaluate(() => window.say([...new TextEncoder().encode('sensor ready\r\n')]));
+    await panel.getByRole('button', { name: 'Find', exact: true }).click();
+    const find = panel.getByLabel('Find in console');
+    await find.fill('absent');
+    await find.press('Enter');
+    await panel.getByText('No matches').waitFor();
+    await find.fill('sensor');
+    await find.press('Enter');
+    assert.equal(await panel.getByText('No matches').count(), 0);
+    if (process.env.BOARD_SHOTS) await page.screenshot({ path: `${process.env.BOARD_SHOTS}/console.png` });
+    if (process.env.BOARD_SHOTS) {
+      await page.setViewportSize({ width: 760, height: 640 });
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${process.env.BOARD_SHOTS}/console-narrow-dark.png` });
+    }
+    await find.press('Escape');
+    assert.equal(await find.count(), 0);
   } finally { await page.close(); }
 });
 
@@ -497,7 +715,7 @@ test(`${browserName}: boards keep Dial's results without opening the panel, and 
     await work.getByRole('listitem').filter({ hasText: 'never printed “ready”' }).getByText('Failed').waitFor();
     await work.getByRole('button', { name: 'Clear Dial’s steps' }).click();
     assert.equal(await work.count(), 0);
-    await page.getByRole('option', { name: /Demo sensor/ }).click();
+    await page.getByRole('group', { name: 'Serial devices' }).getByRole('button', { name: /Demo sensor/ }).click();
     await page.getByLabel('What do you want to make?').fill('A plant monitor');
     if (process.env.BOARD_SHOTS) await page.screenshot({ path: `${process.env.BOARD_SHOTS}/goal.png` });
     await page.getByRole('button', { name: 'Plan it with Dial' }).click();
@@ -511,13 +729,14 @@ test(`${browserName}: a board crash opens its source line and stays dismissed wh
   try {
     await boards(page);
     await page.getByRole('button', { name: 'Connect', exact: true }).click();
+    await page.getByRole('tab', { name: 'Console' }).click();
     const crash = page.getByRole('article', { name: 'Board crash' });
     const panic = () => page.evaluate(() => window.__preview.boardSay("Guru Meditation Error: Core  0 panic'ed (Load access fault).\r\nMEPC : 0x42000010\r\n"));
     await page.waitForFunction(() => window.__preview.boardSay);
     await panic();
     await crash.getByText(/Load access fault/).waitFor();
     if (process.env.BOARD_SHOTS) await page.screenshot({ path: `${process.env.BOARD_SHOTS}/crash.png` });
-    await crash.getByText('Ask Dial to fix it').click();
+    await page.getByRole('button', { name: 'Fix this crash' }).click();
     assert.match(await page.locator('.composer textarea, .composer [contenteditable]').first().evaluate(e => e.value ?? e.textContent), /read_sensor at src\/main\.cpp:10/);
     await crash.getByRole('button', { name: 'Dismiss crash' }).click();
     const calls = () => page.evaluate(() => window.__preview.calls.filter(c => c === 'board_crash').length);

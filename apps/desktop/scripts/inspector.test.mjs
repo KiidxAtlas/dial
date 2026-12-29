@@ -86,13 +86,13 @@ test(`${browserName}: an ambiguous board unplug keeps frozen output without swit
   });
   await select('More panels');
   await page.getByRole('menuitem', { name: 'Boards' }).press('Enter');
-  const port = panel.getByRole('option', { name: /usbmodem-demo/ });
+  const port = panel.getByRole('group', { name: 'Serial devices' }).getByRole('button', { name: /usbmodem-demo/ });
   await port.waitFor();
   assert.ok(await port.locator('small').evaluate(el => el.scrollWidth <= el.clientWidth));
   await port.press('Enter');
-  await panel.getByRole('button', { name: /^Advanced/ }).press('Enter');
   await select('Connect');
-  await panel.getByRole('button', { name: 'Disconnect' }).waitFor();
+  await panel.getByRole('button', { name: 'Upload', exact: true }).waitFor();
+  await panel.getByRole('tab', { name: 'Console' }).press('Enter');
   await page.evaluate(() => window.__preview.boardSay('first sample\r\n'));
   await select('Freeze text');
   const frozen = panel.getByLabel('Frozen console text');
@@ -182,11 +182,12 @@ test(`${browserName}: minimum inspector fits long plan paths and all board tools
   await fits(panel.getByRole('listitem'));
   await select('More panels');
   await page.getByRole('menuitem', { name: 'Boards' }).press('Enter');
-  await panel.getByRole('button', { name: /^Advanced/ }).press('Enter');
   const tools = panel.getByRole('tablist', { name: 'Board tools' });
   await fits(tools);
-  await tools.getByRole('tab', { name: 'Capture' }).press('Enter');
-  await panel.getByRole('tabpanel', { name: 'Capture' }).waitFor();
+  for (const name of ['Code', 'Console', 'Board']) {
+    await tools.getByRole('tab', { name }).press('Enter');
+    await fits(panel.getByRole('tabpanel', { name, exact: true }));
+  }
 });
 
 test(`${browserName}: background browser page can retry a failed reveal without navigating again`, async t => {

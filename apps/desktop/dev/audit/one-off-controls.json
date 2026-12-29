@@ -41,7 +41,7 @@
   "components/workspace/BoardProject.vue": {"buttons": 16, "selects": 2, "checkboxes": 0},
   "components/workspace/BoardSteps.vue": {"buttons": 1, "selects": 0, "checkboxes": 0},
   "components/workspace/BoardUsb.vue": {"buttons": 4, "selects": 0, "checkboxes": 0},
-  "components/workspace/BoardsPane.vue": {"buttons": 18, "selects": 9, "checkboxes": 1},
+  "components/workspace/BoardsPane.vue": {"buttons": 6, "selects": 6, "checkboxes": 1},
   "components/workspace/BrowserPane.vue": {"buttons": 0, "selects": 0, "checkboxes": 1},
   "components/workspace/GuestStart.vue": {"buttons": 0, "selects": 0, "checkboxes": 1},
   "components/workspace/TerminalPane.vue": {"buttons": 1, "selects": 0, "checkboxes": 0},

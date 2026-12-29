@@ -17,6 +17,15 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+## [0.4.15] - 2026-12-29
+
+### Changed
+
+- Desktop: the Boards panel gives each plugged-in board one line at the top, with one button for the next step and one menu for the rest. The selected board is drawn straight away with each pin’s functions beside it, its wires on it and its latest output below; wiring cards in the chat use the same drawing. **Board**, **Console** and **Code** replace the older tabs and the Advanced step. A board you just plugged in, or used last, is selected for you; an unrecognised one offers its likely types as buttons.
+- Desktop: Boards adds the Pimoroni Tiny 2040 and ESP32-CAM pinouts, and draws a board that is wired through another one with the wires between them.
+- Desktop: Boards draws 26 boards with every pin in its real place, up from 4, including common ESP32, ESP8266, XIAO, Arduino and STM32 boards. **Show** also wires 39 parts to the chosen board’s own pins: OLED and colour displays, sensors, motors, sound, storage and radios. It marks where a resistor divider or level shifter is needed.
+- Desktop: the serial console explains a silent board, a likely wrong baud rate, an ESP chip in flashing mode and power loss, and adds **Find**, copying and line times. A busy port now says what to close.
+
 ### Fixed
 
 - Desktop keeps animated chat backgrounds moving on battery power when Motion is enabled, while respecting system Reduce Motion.
@@ -4599,7 +4608,7 @@ Historical source-version milestone: no matching local release tag is available.
 - Live steering prioritized and repeated agent work guarded (`ac4fb95`).
 - Clippy autofixes applied (`21c514c`).
 
-[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.14...HEAD
+[Unreleased]: https://github.com/KiidxAtlas/dial/compare/v0.4.15...HEAD
 [0.3.4]: https://github.com/KiidxAtlas/dial/tree/v0.3.4
 [0.3.3]: https://github.com/KiidxAtlas/dial/tree/v0.3.3
 [0.3.2]: https://github.com/KiidxAtlas/dial/tree/v0.3.2
@@ -4670,3 +4679,4 @@ Historical source-version milestone: no matching local release tag is available.
 [0.4.12]: https://github.com/KiidxAtlas/dial/tree/v0.4.12
 [0.4.13]: https://github.com/KiidxAtlas/dial/tree/v0.4.13
 [0.4.14]: https://github.com/KiidxAtlas/dial/tree/v0.4.14
+[0.4.15]: https://github.com/KiidxAtlas/dial/tree/v0.4.15

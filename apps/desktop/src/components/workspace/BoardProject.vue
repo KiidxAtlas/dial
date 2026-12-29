@@ -181,6 +181,11 @@ async function saveCommands(own: boolean) {
   } catch (e) { error.value = String(e); }
 }
 
+/** The panel's main button leads here; the review below still asks before anything is written. */
+const hasUpload = computed(() => !!project.value?.toolchain && !project.value.python && !!project.value.commands.upload);
+const canUpload = computed(() => hasUpload.value && !busy.value && !changed.value && !(usesPort.value && !props.port));
+defineExpose({ hasUpload, canUpload, askUpload: () => { if (canUpload.value) review.value = 'upload'; } });
+
 onMounted(async () => {
   void load();
   try {

@@ -1,8 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { boardDetails, boardKey, boardName, cleanLog, findBoard, firmwareLog, hexRows, parseHex, serialSettings } from './boardConsole.ts';
+import { profile } from './boardProfiles.ts';
+import { linkPrompt, boardDetails, boardKey, boardName, cleanLog, findBoard, firmwareLog, hexRows, lineStamper, parseHex, serialHealth, serialSettings } from './boardConsole.ts';
 
 const board = (over) => ({ path: '/dev/cu.x', transport: 'usb', product: null, manufacturer: null, serial_number: null, usb_id: null, kind: null, hint: null, ...over });
+
+test('Espressif built-in USB is named as a board, and its real USB maker stays in the details', () => {
+  const b = board({ product: 'USB JTAG/serial debug unit', manufacturer: 'Espressif', kind: 'Espressif ESP32 (native USB)' });
+  assert.equal(boardName(b), 'ESP32 board');
+  assert.match(boardDetails(b), /Espressif/);
+});
+
+test('programming a linked board asks first and spells out each wire and the jumper', () => {
+  const text = linkPrompt(profile('tiny2040'), profile('esp32cam'), '/dev/cu.x');
+  for (const part of ['through my Pimoroni Tiny 2040 on /dev/cu.x', '- VBUS → 5V', '- GND → GND', '- GP0 → GPIO3 (U0R)', '- GP1 → GPIO1 (U0T)', 'GPIO0 (IO0) joined to GND while it resets', 'ask me before you replace the program']) assert.ok(text.includes(part), part);
+  assert.doesNotMatch(linkPrompt(profile('bridge'), profile('esp32cam'), ''), /5 V power/);
+});
 
 test('a returning board follows its serial, not an unrelated device reusing the port', () => {
   const original = board({ usb_id: '1234:5678', serial_number: 'A' });
@@ -62,6 +75,29 @@ test('hex rows show sixteen bytes with their printable text', () => {
 
 test('log text drops colour codes and control characters but keeps lines and tabs', () => {
   assert.equal(cleanLog('\x1b[0;32mI (31) boot: ok\x1b[0m\r\n>>> \x07a\tb\rc\x1b]0;title\x07'), 'I (31) boot: ok\n>>> a\tb\nc');
+});
+
+test('serial health explains silence, wrong speed, flashing mode and power loss, but not normal output', () => {
+  const kind = (over) => serialHealth({ heard: true, seconds: 60, raw: '', hex: false, ...over })?.kind;
+  assert.equal(kind({ heard: false, seconds: 4 }), undefined);
+  assert.equal(kind({ heard: false, seconds: 5 }), 'silent');
+  const garbage = '\ufffd\x00x\ufffd~\x1e'.repeat(10);
+  assert.equal(kind({ raw: garbage }), 'garbled');
+  assert.equal(kind({ raw: garbage, hex: true }), undefined);
+  assert.equal(kind({ raw: '\ufffd\x00' }), undefined, 'a little line noise is not a wrong speed');
+  assert.equal(kind({ raw: garbage.repeat(3) + 'temp=21.4 hum=40\r\n'.repeat(30) }), undefined, 'recovered output');
+  assert.equal(kind({ raw: '\x1b[0;32mI (31) boot: ok\x1b[0m\r\n'.repeat(5) + 'température 21°\r\n' }), undefined);
+  assert.equal(kind({ raw: 'rst:0x1 (POWERON_RESET)\r\nwaiting for download\r\n' }), 'flashing');
+  assert.equal(kind({ raw: 'waiting for download\r\nhello, uptime 12 ms\r\n' }), undefined);
+  assert.equal(kind({ raw: 'Brownout detector was triggered\r\n' }), 'brownout');
+});
+
+test('timestamps mark each line once, even when a line arrives in pieces', () => {
+  const stamp = lineStamper(), at = new Date(2026, 0, 2, 3, 4, 5, 6);
+  const show = text => new TextDecoder().decode(stamp(new TextEncoder().encode(text), at)).replaceAll('\x1b[2m03:04:05.006\x1b[22m ', '@');
+  assert.equal(show('a'), '@a');
+  assert.equal(show('é\r\nb\n\n'), 'é\r\n@b\n\n');
+  assert.equal(show('c'), '@c');
 });
 
 test('firmware output batches bursts, flushes the final partial batch and discards reset jobs', t => {

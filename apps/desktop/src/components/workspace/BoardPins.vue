@@ -1,167 +1,144 @@
 <script setup lang="ts">
-// A board's pins as it is laid out, what each can do, and step-by-step wiring for first
-// projects: choosing a project lights up the pins it uses.
+// The board as it is laid out, what each pin can do, and the wiring to show on it: Dial's plan, a
+// second board, a sensor or display, or a first project.
 import { computed, ref, watch } from 'vue';
-import { dualRows, pinCommand, recipeRoles, type Pin, type Profile, type Recipe } from '../../boardProfiles';
+import { pinCommand, recipeRoles, type Pin, type Profile } from '../../boardProfiles';
+import { PARTS, partGroups, partProfile, partWires, wirePart } from '../../boardParts';
+import { linkPrompt } from '../../boardConsole';
 import { addToPrompt } from '../../workspace';
 import type { BoardWiring } from '../../types';
+import BoardDrawing from '../board/BoardDrawing.vue';
+import BoardLink from '../board/BoardLink.vue';
 
-const props = defineProps<{ profile: Profile; device: string; live: boolean; reply: string; wiring?: BoardWiring | null }>();
-const emit = defineEmits<{ send: [lines: string[]] }>();
-const picked = ref<Pin | null>(null), recipe = ref<Recipe | null>(null);
+const props = defineProps<{ profile: Profile; guest: Profile | null; /** Boards that can be wired to this one. */ guests: Profile[]; device: string; port: string; live: boolean; reply: string; wiring?: BoardWiring | null; /** The wire of `wiring` being placed. */ at?: number }>();
+const emit = defineEmits<{ send: [lines: string[]]; link: [id: string] }>();
+const picked = ref<{ board: Profile; pin: Pin } | null>(null);
 /** What was last sent from here; the board's answer shows under it. */
 const sent = ref('');
-watch(() => props.profile.id, () => { picked.value = null; recipe.value = null; sent.value = ''; });
+/** The wiring the user asked for; null follows what is going on. */
+const asked = ref<string | null>(null);
+watch([() => props.profile.id, () => props.guest?.id, () => props.wiring], ([, now], [, old]) => { picked.value = null; asked.value = now && now !== old ? 'link' : null; sent.value = ''; });
 watch(() => props.live, on => { if (!on) sent.value = ''; });
+const view = computed({ get: () => asked.value ?? (props.wiring ? 'plan' : props.guest ? 'link' : 'pins'), set: v => {
+  if (v.startsWith('board:')) { emit('link', v.slice(6)); v = 'link'; }
+  asked.value = v; picked.value = null;
+} });
+defineExpose({ showLink: () => { view.value = 'link'; } });
+const parts = computed(() => partGroups(props.profile));
+/** The part being wired, with the pins this board gives it. */
+const part = computed(() => {
+  const found = PARTS.find(p => `part:${p.id}` === view.value), wiring = found && wirePart(props.profile, found);
+  return wiring ? { board: partProfile(found, props.profile), recipe: wiring, wires: partWires(found, wiring) } : null;
+});
+const recipe = computed(() => part.value?.recipe ?? props.profile.recipes.find(r => `recipe:${r.id}` === view.value) ?? null);
+const wires = computed(() => view.value === 'plan' ? props.wiring?.wires : recipe.value?.wires);
+const roles = computed(() => recipeRoles(wires.value ? { wires: wires.value.map(w => ({ part: w.part, pin: w.pin })) } : null));
 const answer = computed(() => sent.value ? props.reply.split('\n').map(l => l.trimEnd()).filter(Boolean).slice(-5).join('\n') : '');
 function transmit(lines: string[]) { sent.value = lines.join(' · '); emit('send', lines); }
 
-/** Dial's wiring lights up its pins; choosing a project from the list lights that one up instead. */
-watch(() => props.wiring, () => { picked.value = null; recipe.value = null; });
-const roles = computed(() => recipeRoles(recipe.value ?? (props.wiring && { wires: props.wiring.wires.map(w => ({ part: w.part, pin: w.pin })) })));
-const supply = computed(() => props.profile.pins.filter(p => p.number === undefined));
-const numbered = computed(() => props.profile.pins.filter(p => p.number !== undefined));
-const rows = computed(() => dualRows(props.profile.pins));
 const byId = (id: string) => props.profile.pins.find(p => p.id === id);
 const KIND = { power: 'Power', ground: 'Ground', io: 'Free to use', caution: 'Use with care', reserved: 'Taken by the board' } as const;
-const canDrive = computed(() => !!props.profile.pinCommands && props.live && !!picked.value && (picked.value.kind === 'io' || picked.value.kind === 'caution'));
-const board = computed(() => props.device && props.device !== props.profile.name ? `${props.profile.name} (${props.device})` : props.profile.name);
+const canDrive = computed(() => !!props.profile.pinCommands && props.live && picked.value?.board === props.profile && ['io', 'caution'].includes(picked.value.pin.kind));
+const boardLabel = computed(() => props.device && props.device !== props.profile.name ? `${props.profile.name} (${props.device})` : props.profile.name);
 
-function pick(pin: Pin) { picked.value = picked.value?.id === pin.id ? null : pin; }
-function choose(r: Recipe) { recipe.value = recipe.value?.id === r.id ? null : r; picked.value = null; }
-function drive(template: string) { if (picked.value) transmit(pinCommand(template, picked.value)); }
-const pinName = (id: string) => { const p = byId(id); return p ? (p.number !== undefined && props.profile.layout !== 'list' ? `${p.label} (pin ${p.number})` : p.label === p.id ? p.label : `${p.label} · ${p.id}`) : id; };
+function pick(board: Profile, pin: Pin) { picked.value = picked.value?.board === board && picked.value.pin.id === pin.id ? null : { board, pin }; }
+function drive(template: string) { if (picked.value) transmit(pinCommand(template, picked.value.pin)); }
+const pinName = (pin: Pin, board: Profile) => pin.number !== undefined && board.layout !== 'list' ? `${pin.label} (pin ${pin.number})` : pin.label === pin.id || /^\d+$/.test(pin.label) ? pin.id : `${pin.label} · ${pin.id}`;
+const wirePin = (id: string) => { const p = byId(id); return p ? pinName(p, props.profile) : id; };
 function askPin() {
   const p = picked.value;
-  if (p) addToPrompt(`On my ${board.value}, what can I connect to ${pinName(p.id)} (${p.functions.join(', ')}) and how? Logic level: ${props.profile.logic}.`);
+  if (p) addToPrompt(`On my ${p.board === props.profile ? boardLabel.value : p.board.name}, what can I connect to ${pinName(p.pin, p.board)} (${p.pin.functions.join(', ')}) and how? Logic level: ${p.board.logic}.`);
 }
-function askRecipe(r: Recipe) {
-  const wiring = r.wires.map(w => `- ${w.part} → ${pinName(w.pin)}${w.via ? ` through ${w.via}` : ''}`).join('\n');
-  addToPrompt(`Write code for my ${board.value} to ${r.goal}. It is wired like this:\n${wiring}\nThen build it, put it on the board with the board tools, and check the console.`);
+function askRecipe() {
+  const r = recipe.value;
+  if (!r) return;
+  const wiring = r.wires.map(w => `- ${w.part} → ${wirePin(w.pin)}${w.via ? ` through ${w.via}` : ''}`).join('\n');
+  addToPrompt(`Write code for my ${boardLabel.value} to ${r.goal}. It is wired like this:\n${wiring}\nThen build it, put it on the board with the board tools, and check the console.`);
 }
 </script>
 
 <template>
   <section class="pins" aria-label="Pins and wiring">
-    <div class="legend" aria-hidden="true">
-      <span v-for="(label, kind) in KIND" :key="kind" :class="kind"><i />{{ label }}</span>
-    </div>
-    <p class="note">{{ profile.pinNote }} Logic level: <strong>{{ profile.logic }}</strong>.</p>
+    <label class="show"><span>Show</span>
+      <select v-model="view" class="s-select" aria-label="Wiring to show">
+        <option value="pins">All pins</option>
+        <option v-if="wiring" value="plan">Dial’s wiring: {{ wiring.title }}</option>
+        <option v-if="guest" value="link">Wiring to the {{ guest.name }}</option>
+        <optgroup v-if="profile.recipes.length" label="First projects">
+          <option v-for="r in profile.recipes" :key="r.id" :value="`recipe:${r.id}`">{{ r.title }}</option>
+        </optgroup>
+        <optgroup v-for="[group, list] in parts" :key="group" :label="group">
+          <option v-for="p in list" :key="p.id" :value="`part:${p.id}`">{{ p.name }}</option>
+        </optgroup>
+        <optgroup v-if="guests.length" label="Wire another board to it">
+          <option v-for="g in guests.filter(x => x !== guest)" :key="g.id" :value="`board:${g.id}`">{{ g.name }}</option>
+        </optgroup>
+      </select>
+    </label>
 
-    <ol v-if="profile.layout === 'row'" class="header-row" aria-label="Pin header">
-      <li v-for="p in profile.pins" :key="p.id">
-        <button class="pin" :class="[p.kind, { on: picked?.id === p.id, used: roles.has(p.id) }]" :aria-pressed="picked?.id === p.id" :title="p.functions.join(', ')" @click="pick(p)">
-          <small>{{ p.number }}</small><strong>{{ p.label }}</strong>
-        </button>
-      </li>
-    </ol>
-
-    <div v-else-if="profile.layout === 'dual'" class="dual" role="group" aria-label="Pin header">
-      <div class="usb" aria-hidden="true">USB</div>
-      <template v-for="[left, right] in rows" :key="left.id">
-        <small class="num">{{ left.number }}</small>
-        <button class="pin wide" :class="[left.kind, { on: picked?.id === left.id, used: roles.has(left.id) }]" :aria-pressed="picked?.id === left.id" @click="pick(left)"><strong>{{ left.label }}</strong><em v-if="roles.has(left.id)">{{ roles.get(left.id) }}</em></button>
-        <span class="pcb" aria-hidden="true" />
-        <button v-if="right" class="pin wide" :class="[right.kind, { on: picked?.id === right.id, used: roles.has(right.id) }]" :aria-pressed="picked?.id === right.id" @click="pick(right)"><strong>{{ right.label }}</strong><em v-if="roles.has(right.id)">{{ roles.get(right.id) }}</em></button>
-        <span v-else />
-        <small class="num">{{ right?.number }}</small>
-      </template>
-    </div>
-
-    <template v-else>
-      <div class="group" role="group" aria-label="Power and control pins">
-        <button v-for="p in supply" :key="p.id" class="pin" :class="[p.kind, { on: picked?.id === p.id, used: roles.has(p.id) }]" :aria-pressed="picked?.id === p.id" :title="p.functions.join(', ')" @click="pick(p)"><strong>{{ p.label }}</strong></button>
-      </div>
-      <div v-if="numbered.length" class="group gpio" role="group" aria-label="GPIO pins">
-        <button v-for="p in numbered" :key="p.id" class="pin" :class="[p.kind, { on: picked?.id === p.id, used: roles.has(p.id) }]" :aria-pressed="picked?.id === p.id" :title="p.functions.join(', ')" @click="pick(p)"><strong>{{ p.label }}</strong></button>
-      </div>
-    </template>
+    <BoardLink v-if="view === 'link' && guest" :host="profile" :guest="guest" :picked="picked" @pick="pick" />
+    <BoardLink v-else-if="part" :key="part.board.id" :host="profile" :guest="part.board" :part="part.wires" :picked="picked" @pick="pick" />
+    <BoardDrawing v-else :board="profile" :wires="wires" :at="view === 'plan' ? at : undefined" :picked="picked?.pin.id" interactive @pick="pick(profile, $event)" />
+    <div v-if="view !== 'plan'" class="legend" aria-hidden="true"><span v-for="(label, kind) in KIND" :key="kind" :class="kind"><i />{{ label }}</span></div>
+    <slot />
 
     <article v-if="picked" class="detail" aria-live="polite">
-      <header><strong>{{ pinName(picked.id) }}</strong><span class="tag" :class="picked.kind">{{ KIND[picked.kind] }}</span></header>
-      <ul class="chips"><li v-for="f in picked.functions" :key="f">{{ f }}</li></ul>
-      <p v-if="picked.note">{{ picked.note }}</p>
-      <p v-if="roles.has(picked.id)">In this project: <strong>{{ roles.get(picked.id) }}</strong></p>
+      <header><strong>{{ view === 'link' || picked.board !== profile ? `${picked.board.name}: ` : '' }}{{ pinName(picked.pin, picked.board) }}</strong><span class="tag" :class="picked.pin.kind">{{ KIND[picked.pin.kind] }}</span></header>
+      <ul class="chips"><li v-for="f in picked.pin.functions" :key="f">{{ f }}</li></ul>
+      <p v-if="picked.pin.note">{{ picked.pin.note }}</p>
+      <p v-if="view !== 'link' && picked.board === profile && roles.has(picked.pin.id)">Goes to: <strong>{{ roles.get(picked.pin.id) }}</strong></p>
       <div class="actions">
         <template v-if="canDrive && profile.pinCommands">
           <button @click="drive(profile.pinCommands.read)">Read level</button>
           <button @click="drive(profile.pinCommands.high)">Set high</button>
           <button @click="drive(profile.pinCommands.low)">Set low</button>
         </template>
-        <button @click="askPin">Ask Dial about this pin</button>
+        <button v-if="picked.board === profile || view === 'link'" @click="askPin">Ask Dial about this pin</button>
       </div>
-      <small v-if="profile.pinCommands && !live">Connect the console to read and set this pin from here.</small>
+      <small v-if="profile.pinCommands && picked.board === profile && !live">Connect to read and set this pin from here.</small>
     </article>
-    <small v-else class="hint">Click a pin for what it can do.</small>
     <div v-if="answer" class="reply" aria-live="polite"><small>Sent <code>{{ sent }}</code> · the board answered:</small><pre>{{ answer }}</pre></div>
 
-    <h4>What to connect</h4>
-    <ul class="recipes">
-      <li v-for="r in profile.recipes" :key="r.id" :class="{ open: recipe?.id === r.id }">
-        <button class="recipe" :aria-expanded="recipe?.id === r.id" @click="choose(r)"><strong>{{ r.title }}</strong><small>{{ r.parts }}</small></button>
-        <div v-if="recipe?.id === r.id" class="steps">
-          <table>
-            <thead><tr><th>Part</th><th>Board pin</th></tr></thead>
-            <tbody>
-              <tr v-for="w in r.wires" :key="w.part + w.pin">
-                <td>{{ w.part }}<small v-if="w.via"> via {{ w.via }}</small></td>
-                <td><button class="pin inline" :class="byId(w.pin)?.kind" @click="picked = byId(w.pin) ?? null">{{ pinName(w.pin) }}</button></td>
-              </tr>
-            </tbody>
-          </table>
-          <ol><li v-for="s in r.steps" :key="s">{{ s }}</li></ol>
-          <div class="actions">
-            <template v-if="r.try">
-              <button v-for="(t, i) in r.try" :key="t" :disabled="!live" :title="live ? t.replace(/\r/g, ' · ') : 'Connect the console first'" @click="transmit(t.split('\r'))">{{ r.try.length > 1 ? (i ? 'Undo' : 'Try it') : 'Try it' }}</button>
-            </template>
-            <button class="primary" @click="askRecipe(r)">Ask Dial to write it</button>
-          </div>
-        </div>
-      </li>
-    </ul>
+    <div v-if="view === 'link' && guest" class="steps">
+      <p>Unplug the USB cable before changing wires. If the {{ guest.name }} has its own power, leave the 5 V wire off.</p>
+      <div class="actions"><button class="btn btn-primary" @click="addToPrompt(linkPrompt(profile, guest, port))">Ask Dial to program the {{ guest.name }}</button><button class="btn btn-secondary" @click="emit('link', '')">Not wired to it</button></div>
+    </div>
+    <div v-else-if="recipe" class="steps">
+      <strong>You need: {{ recipe.parts }}</strong>
+      <ul v-if="!part" class="wires" aria-label="Wires"><li v-for="w in recipe.wires" :key="w.part + w.pin"><span>{{ w.part }}<template v-if="w.via"> via {{ w.via }}</template></span><code>{{ wirePin(w.pin) }}</code></li></ul>
+      <ol><li v-for="s in recipe.steps" :key="s">{{ s }}</li></ol>
+      <div class="actions">
+        <template v-if="recipe.try">
+          <button v-for="(t, i) in recipe.try" :key="t" :disabled="!live" :title="live ? t.replace(/\r/g, ' · ') : 'Connect the console first'" @click="transmit(t.split('\r'))">{{ i ? 'Undo' : 'Try it' }}</button>
+        </template>
+        <button class="primary" @click="askRecipe">Ask Dial to write it</button>
+      </div>
+    </div>
+    <p v-if="part" class="note">Unplug the board before wiring. Dial cannot tell what is connected: check each printed name, because modules differ in pin order.</p>
+    <p class="note">{{ profile.pinNote }} Logic level: <strong>{{ profile.logic }}</strong>.</p>
   </section>
 </template>
 
 <style scoped>
-.pins { display: grid; gap: var(--space-sm-md); min-width: 0; }
-h4, p { margin: 0; } h4 { font-size: var(--text-base); margin-top: var(--space-xs); }
-p, small { color: var(--text-muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
-button { background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); padding: 5px 9px; font: inherit; font-size: 12px; cursor: pointer; }
+/* A column, not a grid: a sticky grid item could not leave its own row. */
+.pins { display: flex; flex-direction: column; gap: var(--space-sm-md); min-width: 0; }
+p { margin: 0; } p, small { color: var(--text-muted); font-size: var(--text-xs); line-height: 1.45; overflow-wrap: anywhere; }
+.show { display: flex; align-items: center; gap: var(--space-sm); font-size: var(--text-xs); color: var(--text-muted); } .show select { flex: 1; min-width: 0; }
+button { background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); padding: var(--space-xs) var(--space-sm-md); font: inherit; font-size: var(--text-xs); cursor: pointer; }
 button:disabled { opacity: .55; cursor: default; } .primary { background: var(--active); }
 .legend { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-sm-md); font-size: var(--text-xs); color: var(--text-muted); }
-.legend span { display: inline-flex; align-items: center; gap: var(--space-xs); } .legend i { width: 8px; height: 8px; border-radius: 2px; background: var(--k); }
-.power { --k: var(--danger); } .ground { --k: var(--text-faint); } .io { --k: var(--teal); } .caution { --k: var(--warning); } .reserved { --k: var(--border-strong); }
-.pin { display: grid; justify-items: center; gap: 0; padding: var(--space-xs) var(--space-xxs); min-width: 0; border-color: var(--border); border-bottom: 3px solid var(--k); font-family: var(--font-mono, monospace); }
-.pin strong { font-size: var(--text-xs); font-weight: 600; } .pin small { font-size: 10px; line-height: 1.1; color: var(--text-faint); }
-.pin.reserved strong { color: var(--text-faint); }
-.pin.on { outline: 2px solid var(--accent); outline-offset: 1px; }
-.pin.used { background: color-mix(in srgb, var(--k) 22%, var(--surface)); border-color: var(--k); }
-.header-row { list-style: none; margin: 0; padding: var(--space-xs-sm); display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: var(--space-xs); background: var(--bubble); border-radius: var(--radius-sm); }
-.header-row .pin { width: 100%; }
-.group { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: var(--space-xs); }
-.dual { display: grid; grid-template-columns: 20px minmax(0, 1fr) 26px minmax(0, 1fr) 20px; gap: 3px 4px; align-items: center; }
-.dual .usb { grid-column: 1 / -1; justify-self: center; font-size: 10px; color: var(--text-faint); border: 1px solid var(--border-strong); border-bottom: 0; border-radius: 4px 4px 0 0; padding: 1px 10px; }
-.dual .pcb { align-self: stretch; background: var(--bubble); margin: -2px 0; }
-.dual .num { font-size: 10px; text-align: center; color: var(--text-faint); }
-.pin.wide { display: flex; justify-content: space-between; gap: var(--space-xs-sm); padding: 3px 7px; min-height: 24px; align-items: center; }
-.pin.wide em { font: 10px/1.2 var(--font-ui); font-style: normal; color: var(--text); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.detail { display: grid; gap: 7px; padding: var(--space-sm-md); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); }
+.legend span { display: inline-flex; align-items: center; gap: var(--space-xs); } .legend i { width: 8px; height: 8px; border-radius: 50%; background: var(--k); }
+.power { --k: var(--danger); } .ground { --k: var(--text-muted); } .io { --k: var(--teal); } .caution { --k: var(--warning); } .reserved { --k: var(--text-faint); } .legend .reserved i { background: none; box-shadow: inset 0 0 0 1.5px var(--k); }
+/* Stays in view beside the picked pin, however tall the board is. */
+.detail { position: sticky; bottom: 0; z-index: 1; display: grid; gap: var(--space-xs-sm); padding: var(--space-sm-md); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); }
 .detail header { display: flex; justify-content: space-between; align-items: center; gap: var(--space-sm); } .detail strong { font-size: var(--text-base); }
-.tag { font-size: var(--text-xs); color: var(--text-muted); display: inline-flex; align-items: center; gap: 5px; } .tag::before { content: ''; width: 8px; height: 8px; border-radius: 2px; background: var(--k); }
+.tag { flex: none; font-size: var(--text-xs); color: var(--text-muted); display: inline-flex; align-items: center; gap: var(--space-xs); } .tag::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--k); }
 .chips { display: flex; flex-wrap: wrap; gap: var(--space-xs); list-style: none; margin: 0; padding: 0; }
-.chips li { font-size: var(--text-xs); padding: 2px 7px; border-radius: 999px; background: var(--bubble); color: var(--text-muted); }
+.chips li { font-size: var(--text-xs); padding: var(--space-xxs) var(--space-sm); border-radius: 999px; background: var(--bubble); color: var(--text-muted); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); }
-.hint { font-style: italic; }
-.recipes { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-xs-sm); }
-.recipes > li { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; } .recipes > li.open { border-color: var(--border-strong); }
-.recipe { display: grid; gap: 1px; width: 100%; text-align: left; border: 0; border-radius: 0; padding: var(--space-sm) var(--space-sm-md); background: transparent; }
-.recipe strong { font-size: var(--text-sm); } .recipe:hover { background: var(--hover); }
-.steps { display: grid; gap: var(--space-sm); padding: 0 var(--space-sm-md) var(--space-sm-md); }
-table { border-collapse: collapse; font-size: 12px; width: 100%; }
-th { text-align: left; font-weight: 500; color: var(--text-faint); font-size: var(--text-xs); padding: var(--space-xxs) 0; }
-td { padding: 3px 6px 3px 0; border-top: 1px solid var(--border); vertical-align: middle; overflow-wrap: anywhere; }
-.pin.inline { display: inline-block; padding: 1px 6px; font-size: var(--text-xs); }
-ol { margin: 0; padding-left: 18px; font-size: 12px; color: var(--text-muted); display: grid; gap: 3px; line-height: 1.45; }
-.reply { display: grid; gap: var(--space-xs); } .reply code { font-family: var(--font-mono, monospace); }
+.steps { display: grid; gap: var(--space-sm); font-size: var(--text-sm); }
+.wires { margin: 0; padding: 0; list-style: none; font-size: var(--text-xs); } .wires li { display: flex; justify-content: space-between; gap: var(--space-sm); padding: var(--space-xs) 0; border-top: 1px solid var(--border); } code { font-family: var(--font-mono, monospace); }
+ol { margin: 0; padding-left: var(--space-lg); font-size: var(--text-xs); color: var(--text-muted); display: grid; gap: var(--space-xxs); line-height: 1.45; }
+.reply { display: grid; gap: var(--space-xs); }
 .reply pre { margin: 0; padding: var(--space-sm); border-radius: var(--radius-sm); background: var(--bubble); font: var(--text-xs)/1.45 var(--font-mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow: auto; }
 </style>

@@ -7,10 +7,10 @@ import { wiredMessage, type BoardEntry } from '../../boardProgress';
 import { addToPrompt, showPanel } from '../../workspace';
 import Icon from '../Icon.vue';
 import BoardCrash from '../workspace/BoardCrash.vue';
-import BoardPicture from './BoardPicture.vue';
+import BoardDrawing from './BoardDrawing.vue';
 import BoardReadings from './BoardReadings.vue';
 
-/** `current`: the newest board card, the only one still worth acting on. `panel`: drawn in the Boards panel. */
+/** `current`: the newest board card, the only one still worth acting on. `panel`: in the Boards panel, whose own drawing shows the wires. */
 const props = defineProps<{ entry: BoardEntry; current: boolean; wired: boolean; running: boolean; panel?: boolean }>();
 const card = computed(() => props.entry.board);
 const plan = computed(() => card.value.kind === 'wiring' ? card.value.plan : null);
@@ -19,7 +19,6 @@ const spec = computed(() => profile(plan.value?.board));
 const total = computed(() => plan.value?.wires.length ?? 0);
 const at = computed({ get: () => Math.min(wiresDone.get(props.entry.key) ?? 0, total.value), set: n => { wiresDone.set(props.entry.key, n); } });
 const wire = computed(() => plan.value?.wires[at.value] ?? null);
-const pin = computed(() => spec.value?.pins.find(p => p.id === wire.value?.pin) ?? null);
 const pinName = (id: string) => {
   const p = spec.value?.pins.find(x => x.id === id);
   if (!p) return id;
@@ -63,9 +62,8 @@ const broken = computed(() => ['failed', 'crashed', 'unverified'].includes(state
       <p v-if="at === 0" class="first">Unplug the board before you start.</p>
       <ul v-if="plan.warnings.length" class="warnings" aria-label="Before you connect"><li v-for="w in plan.warnings" :key="w">{{ w }}</li></ul>
       <template v-if="wire">
-        <BoardPicture :board="spec" :wires="plan.wires" :at="at" />
+        <BoardDrawing v-if="spec && !panel" :board="spec" :wires="plan.wires" :at="at" />
         <p class="do">Connect <strong>{{ wire.part }}</strong> to <strong>{{ pinName(wire.pin) }}</strong><template v-if="wire.via"> through a <strong>{{ wire.via }}</strong></template></p>
-        <small v-if="spec && spec.layout === 'list'">Look for {{ pin?.label ?? wire.pin }} printed on your {{ spec.name }}; its position differs between makers.</small>
       </template>
       <p v-else class="do">Check each wire once more, then plug the board back in.</p>
       <ul v-if="plan.steps.length" class="notes"><li v-for="s in plan.steps" :key="s">{{ s }}</li></ul>
@@ -102,7 +100,7 @@ const broken = computed(() => ['failed', 'crashed', 'unverified'].includes(state
 header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
 header strong { display: flex; align-items: center; gap: var(--space-sm); font-size: var(--text-base); color: var(--text-strong); overflow-wrap: anywhere; } header strong > :first-child:is(svg, i) { flex: none; color: var(--tone); }
 p, small { margin: 0; font-size: 12px; line-height: 1.45; color: var(--text-muted); overflow-wrap: anywhere; } header small { flex: none; }
-.do { font-size: var(--text-base); color: var(--text); text-align: center; } .first { font-weight: 600; color: var(--text); } .do ~ small { text-align: center; }
+.do { font-size: var(--text-base); color: var(--text); text-align: center; } .first { font-weight: 600; color: var(--text); }
 progress { appearance: none; width: 100%; height: 4px; border: 0; border-radius: 2px; overflow: hidden; background: var(--bubble); } progress::-webkit-progress-bar { background: var(--bubble); } progress::-webkit-progress-value { background: var(--accent); transition: width var(--dur-slow) var(--ease); }
 .warnings { margin: 0; padding: var(--space-sm) var(--space-sm) var(--space-sm) 24px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--warning) 12%, transparent); font-size: 12px; line-height: 1.45; }
 .notes { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.45; color: var(--text-muted); }

@@ -282,6 +282,22 @@ fn builder(
         .timeout(Duration::from_millis(100)))
 }
 
+/// Why a port that is still listed would not open, and what to do about it.
+fn open_error(error: &serialport::Error) -> String {
+    use serialport::ErrorKind as Kind;
+    let help = match error.kind {
+        // serialport reports a busy port as `NoDevice` (and Windows' "access denied" too).
+        Kind::NoDevice => {
+            "Another program may be using it. Close other serial monitors or uploads, or replug the board, then connect again"
+        }
+        Kind::Io(ErrorKind::PermissionDenied) if cfg!(target_os = "linux") => {
+            "Your user may not open serial ports. Add it to the port's group (usually dialout or uucp), then sign in again"
+        }
+        _ => return format!("Could not open port: {error}"),
+    };
+    format!("Could not open port. {help}. ({error})")
+}
+
 fn open_port(
     path: &str,
     baud: u32,
@@ -305,7 +321,7 @@ fn open_port(
         match builder.clone().open() {
             Ok(port) => return Ok((port, device)),
             Err(_) if tries < 3 => tries += 1,
-            Err(e) => return Err(format!("Could not open port: {e}")),
+            Err(e) => return Err(open_error(&e)),
         }
         std::thread::sleep(Duration::from_millis(150));
     }
@@ -796,6 +812,14 @@ mod tests {
             assert!(encode(invalid, "lf").is_err());
         }
         assert!(encode("ok", "unknown").is_err());
+    }
+    #[test]
+    fn a_busy_port_says_what_to_do_and_other_failures_keep_their_reason() {
+        use serialport::{Error, ErrorKind as Kind};
+        let busy = open_error(&Error::new(Kind::NoDevice, "Device or resource busy"));
+        assert!(busy.contains("Another program") && busy.contains("resource busy"));
+        let other = open_error(&Error::new(Kind::InvalidInput, "bad speed"));
+        assert_eq!(other, "Could not open port: bad speed");
     }
     /// Hardware smoke check; scanning must not open or reset the attached board.
     #[test]

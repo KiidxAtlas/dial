@@ -966,6 +966,741 @@
   ]
  },
  {
+  "id": "esp32s2",
+  "name": "ESP32-S2",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Numbers are the chip’s GPIO numbers; dev boards print them beside the pins (“5”, “IO5” or “GPIO5”).",
+  "complete": true,
+  "pins": [
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V supply out"
+    ],
+    "note": "Powers sensors and modules. About 500 mA total for the whole board, radio included."
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a GPIO pin: they are 3.3 V only."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground."
+   },
+   {
+    "id": "EN",
+    "label": "EN",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip. The RST button does this."
+   },
+   {
+    "id": "GPIO0",
+    "label": "0",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode; this is the BOOT button. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO1",
+    "label": "1",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO2",
+    "label": "2",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO3",
+    "label": "3",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH2)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO4",
+    "label": "4",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO5",
+    "label": "5",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO6",
+    "label": "6",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH5)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO7",
+    "label": "7",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH6)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO8",
+    "label": "8",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH7)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO9",
+    "label": "9",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH8)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO10",
+    "label": "10",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH9)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO11",
+    "label": "11",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO12",
+    "label": "12",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO13",
+    "label": "13",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH2)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO14",
+    "label": "14",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO15",
+    "label": "15",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO16",
+    "label": "16",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH5)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO17",
+    "label": "17",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH6)",
+     "Analog out (DAC1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO18",
+    "label": "18",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH7)",
+     "Analog out (DAC2)",
+     "RGB LED (DevKitM-1)",
+     "Digital in/out"
+    ],
+    "note": "On the DevKitM-1 this drives an addressable WS2812 LED."
+   },
+   {
+    "id": "GPIO19",
+    "label": "19",
+    "kind": "reserved",
+    "functions": [
+     "Analog in (ADC2_CH8)",
+     "USB D−"
+    ],
+    "note": "Wired to the USB port; using it as GPIO cuts the USB console."
+   },
+   {
+    "id": "GPIO20",
+    "label": "20",
+    "kind": "reserved",
+    "functions": [
+     "Analog in (ADC2_CH9)",
+     "USB D+"
+    ],
+    "note": "Wired to the USB port; using it as GPIO cuts the USB console."
+   },
+   {
+    "id": "GPIO21",
+    "label": "21",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO26",
+    "label": "26",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO27",
+    "label": "27",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO28",
+    "label": "28",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO29",
+    "label": "29",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO30",
+    "label": "30",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO31",
+    "label": "31",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO32",
+    "label": "32",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO33",
+    "label": "33",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO34",
+    "label": "34",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO35",
+    "label": "35",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO36",
+    "label": "36",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO37",
+    "label": "37",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO38",
+    "label": "38",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO39",
+    "label": "39",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO40",
+    "label": "40",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO41",
+    "label": "41",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO42",
+    "label": "42",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO43",
+    "label": "43",
+    "kind": "caution",
+    "functions": [
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO44",
+    "label": "44",
+    "kind": "caution",
+    "functions": [
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO45",
+    "label": "45",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO46",
+    "label": "46",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Input only",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   }
+  ]
+ },
+ {
+  "id": "esp32h2",
+  "name": "ESP32-H2",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Numbers are the chip’s GPIO numbers; dev boards print them beside the pins (“10”, “IO10” or “GPIO10”).",
+  "complete": true,
+  "pins": [
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V supply out"
+    ],
+    "note": "Powers sensors and modules. About 500 mA total for the whole board, radio included."
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a GPIO pin: they are 3.3 V only."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground."
+   },
+   {
+    "id": "EN",
+    "label": "EN",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip. The RST button does this."
+   },
+   {
+    "id": "GPIO0",
+    "label": "0",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO1",
+    "label": "1",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO2",
+    "label": "2",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC1_CH1)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO3",
+    "label": "3",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC1_CH2)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO4",
+    "label": "4",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO5",
+    "label": "5",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO6",
+    "label": "6",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out, PWM"
+    ],
+    "note": "Not led out on chips with built-in flash."
+   },
+   {
+    "id": "GPIO7",
+    "label": "7",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out, PWM"
+    ],
+    "note": "Not led out on chips with built-in flash."
+   },
+   {
+    "id": "GPIO8",
+    "label": "8",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "RGB LED (DevKitM-1)",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up. On DevKitM-1 boards this drives an addressable WS2812 LED."
+   },
+   {
+    "id": "GPIO9",
+    "label": "9",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode; this is the BOOT button. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO10",
+    "label": "10",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO11",
+    "label": "11",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO12",
+    "label": "12",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO13",
+    "label": "13",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO14",
+    "label": "14",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO15",
+    "label": "15",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO16",
+    "label": "16",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO17",
+    "label": "17",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO18",
+    "label": "18",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO19",
+    "label": "19",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO20",
+    "label": "20",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO21",
+    "label": "21",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO22",
+    "label": "22",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO23",
+    "label": "23",
+    "kind": "caution",
+    "functions": [
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO24",
+    "label": "24",
+    "kind": "caution",
+    "functions": [
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO25",
+    "label": "25",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO26",
+    "label": "26",
+    "kind": "reserved",
+    "functions": [
+     "USB D−"
+    ],
+    "note": "Wired to the USB port; using it as GPIO cuts the USB console."
+   },
+   {
+    "id": "GPIO27",
+    "label": "27",
+    "kind": "reserved",
+    "functions": [
+     "USB D+"
+    ],
+    "note": "Wired to the USB port; using it as GPIO cuts the USB console."
+   }
+  ]
+ },
+ {
   "id": "esp32",
   "name": "ESP32",
   "logic": "3.3 V (not 5 V tolerant)",
@@ -1313,6 +2048,4385 @@
      "Digital in/out"
     ],
     "note": "Input only, with no internal pull-up or pull-down."
+   }
+  ]
+ },
+ {
+  "id": "esp32cam",
+  "name": "ESP32-CAM",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the camera facing you and the 5V pin at the top left. Check the printed names: some copies differ.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V in"
+    ],
+    "note": "The reliable way to power this board."
+   },
+   {
+    "id": "GND2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "All three GND pins are the same ground."
+   },
+   {
+    "id": "GPIO12",
+    "label": "IO12",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "Strapping pin",
+     "SD data 2"
+    ],
+    "note": "Must be low at reset, or the board may not start."
+   },
+   {
+    "id": "GPIO13",
+    "label": "IO13",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "SD data 3"
+    ],
+    "note": "Free when the microSD card is not used."
+   },
+   {
+    "id": "GPIO15",
+    "label": "IO15",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "Strapping pin",
+     "SD command"
+    ],
+    "note": "Read at reset. Shared with the microSD card."
+   },
+   {
+    "id": "GPIO14",
+    "label": "IO14",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "SD clock"
+    ],
+    "note": "Free when the microSD card is not used."
+   },
+   {
+    "id": "GPIO2",
+    "label": "IO2",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "Strapping pin",
+     "SD data 0"
+    ],
+    "note": "Must be low or unconnected while flashing. Shared with the microSD card."
+   },
+   {
+    "id": "GPIO4",
+    "label": "IO4",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "Flash LED",
+     "SD data 1"
+    ],
+    "note": "Drives the bright white LED on the board."
+   },
+   {
+    "id": "GND9",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "All three GND pins are the same ground."
+   },
+   {
+    "id": "GPIO1",
+    "label": "U0T",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "UART0 TX"
+    ],
+    "note": "Printed U0T. Sends the boot log: connect it to the other board’s RX."
+   },
+   {
+    "id": "GPIO3",
+    "label": "U0R",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "UART0 RX"
+    ],
+    "note": "Printed U0R. Receives uploads: connect it to the other board’s TX."
+   },
+   {
+    "id": "VCC",
+    "label": "VCC",
+    "kind": "caution",
+    "functions": [
+     "Supply out"
+    ],
+    "note": "An output, 3.3 V or 5 V depending on a solder jumper. Never power the board here."
+   },
+   {
+    "id": "GND13",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "All three GND pins are the same ground."
+   },
+   {
+    "id": "GPIO0",
+    "label": "IO0",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "Boot mode",
+     "Camera clock"
+    ],
+    "note": "Join it to GND at reset to accept an upload. Leave it open to run."
+   },
+   {
+    "id": "GPIO16",
+    "label": "IO16",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "UART2 RX"
+    ],
+    "note": "Used by the PSRAM on most of these boards."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V"
+    ],
+    "note": "Often too weak to run the board from. Use 5V for power."
+   }
+  ]
+ },
+ {
+  "id": "esp32-devkitc",
+  "name": "ESP32-DevKitC V4",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the bottom and the chip facing you. ADC2 pins cannot read analog values while Wi-Fi is on; use ADC1 pins for sensors.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "EN",
+    "label": "EN",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "GPIO36",
+    "label": "VP",
+    "kind": "io",
+    "functions": [
+     "GPIO36",
+     "Analog in (ADC1_CH0)",
+     "Input only",
+     "Digital in/out"
+    ],
+    "note": "Input only, with no internal pull-up or pull-down."
+   },
+   {
+    "id": "GPIO39",
+    "label": "VN",
+    "kind": "io",
+    "functions": [
+     "GPIO39",
+     "Analog in (ADC1_CH3)",
+     "Input only",
+     "Digital in/out"
+    ],
+    "note": "Input only, with no internal pull-up or pull-down."
+   },
+   {
+    "id": "GPIO34",
+    "label": "34",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH6)",
+     "Input only",
+     "Digital in/out"
+    ],
+    "note": "Input only, with no internal pull-up or pull-down."
+   },
+   {
+    "id": "GPIO35",
+    "label": "35",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH7)",
+     "Input only",
+     "Digital in/out"
+    ],
+    "note": "Input only, with no internal pull-up or pull-down."
+   },
+   {
+    "id": "GPIO32",
+    "label": "32",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO33",
+    "label": "33",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH5)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO25",
+    "label": "25",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH8)",
+     "Analog out (DAC1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO26",
+    "label": "26",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH9)",
+     "Analog out (DAC2)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO27",
+    "label": "27",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH7)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO14",
+    "label": "14",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH6)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO12",
+    "label": "12",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC2_CH5)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO13",
+    "label": "13",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO9",
+    "label": "D2",
+    "kind": "reserved",
+    "functions": [
+     "GPIO9",
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO10",
+    "label": "D3",
+    "kind": "reserved",
+    "functions": [
+     "GPIO10",
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO11",
+    "label": "CMD",
+    "kind": "reserved",
+    "functions": [
+     "GPIO11",
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GND_2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO23",
+    "label": "23",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO22",
+    "label": "22",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO1",
+    "label": "TX",
+    "kind": "caution",
+    "functions": [
+     "GPIO1",
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO3",
+    "label": "RX",
+    "kind": "caution",
+    "functions": [
+     "GPIO3",
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO21",
+    "label": "21",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GND_3",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO19",
+    "label": "19",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO18",
+    "label": "18",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO5",
+    "label": "5",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO17",
+    "label": "17",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out, PWM"
+    ],
+    "note": "Used by PSRAM on WROVER modules; free on WROOM."
+   },
+   {
+    "id": "GPIO16",
+    "label": "16",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out, PWM"
+    ],
+    "note": "Used by PSRAM on WROVER modules; free on WROOM."
+   },
+   {
+    "id": "GPIO4",
+    "label": "4",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO0",
+    "label": "0",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC2_CH1)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode; this is the BOOT button. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO2",
+    "label": "2",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC2_CH2)",
+     "Strapping pin",
+     "Onboard LED on many dev boards",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO15",
+    "label": "15",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC2_CH3)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO8",
+    "label": "D1",
+    "kind": "reserved",
+    "functions": [
+     "GPIO8",
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO7",
+    "label": "D0",
+    "kind": "reserved",
+    "functions": [
+     "GPIO7",
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO6",
+    "label": "CLK",
+    "kind": "reserved",
+    "functions": [
+     "GPIO6",
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   }
+  ]
+ },
+ {
+  "id": "esp32-devkit-v1",
+  "name": "ESP32 DevKit V1 (30 pins)",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Count the pins: this one has 15 on each side. Published pinouts disagree on the order of VP and VN, so follow the printed names. ADC2 pins cannot read analog values while Wi-Fi is on; use ADC1 pins for sensors.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "EN",
+    "label": "EN",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "GPIO36",
+    "label": "VP",
+    "kind": "io",
+    "functions": [
+     "GPIO36",
+     "Analog in (ADC1_CH0)",
+     "Input only",
+     "Digital in/out"
+    ],
+    "note": "Input only, with no internal pull-up or pull-down."
+   },
+   {
+    "id": "GPIO39",
+    "label": "VN",
+    "kind": "io",
+    "functions": [
+     "GPIO39",
+     "Analog in (ADC1_CH3)",
+     "Input only",
+     "Digital in/out"
+    ],
+    "note": "Input only, with no internal pull-up or pull-down."
+   },
+   {
+    "id": "GPIO34",
+    "label": "D34",
+    "kind": "io",
+    "functions": [
+     "GPIO34",
+     "Analog in (ADC1_CH6)",
+     "Input only",
+     "Digital in/out"
+    ],
+    "note": "Input only, with no internal pull-up or pull-down."
+   },
+   {
+    "id": "GPIO35",
+    "label": "D35",
+    "kind": "io",
+    "functions": [
+     "GPIO35",
+     "Analog in (ADC1_CH7)",
+     "Input only",
+     "Digital in/out"
+    ],
+    "note": "Input only, with no internal pull-up or pull-down."
+   },
+   {
+    "id": "GPIO32",
+    "label": "D32",
+    "kind": "io",
+    "functions": [
+     "GPIO32",
+     "Analog in (ADC1_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO33",
+    "label": "D33",
+    "kind": "io",
+    "functions": [
+     "GPIO33",
+     "Analog in (ADC1_CH5)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO25",
+    "label": "D25",
+    "kind": "io",
+    "functions": [
+     "GPIO25",
+     "Analog in (ADC2_CH8)",
+     "Analog out (DAC1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO26",
+    "label": "D26",
+    "kind": "io",
+    "functions": [
+     "GPIO26",
+     "Analog in (ADC2_CH9)",
+     "Analog out (DAC2)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO27",
+    "label": "D27",
+    "kind": "io",
+    "functions": [
+     "GPIO27",
+     "Analog in (ADC2_CH7)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO14",
+    "label": "D14",
+    "kind": "io",
+    "functions": [
+     "GPIO14",
+     "Analog in (ADC2_CH6)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO12",
+    "label": "D12",
+    "kind": "caution",
+    "functions": [
+     "GPIO12",
+     "Analog in (ADC2_CH5)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO13",
+    "label": "D13",
+    "kind": "io",
+    "functions": [
+     "GPIO13",
+     "Analog in (ADC2_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "5V",
+    "label": "VIN",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GPIO23",
+    "label": "D23",
+    "kind": "io",
+    "functions": [
+     "GPIO23",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO22",
+    "label": "D22",
+    "kind": "io",
+    "functions": [
+     "GPIO22",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO1",
+    "label": "TX0",
+    "kind": "caution",
+    "functions": [
+     "GPIO1",
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO3",
+    "label": "RX0",
+    "kind": "caution",
+    "functions": [
+     "GPIO3",
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO21",
+    "label": "D21",
+    "kind": "io",
+    "functions": [
+     "GPIO21",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO19",
+    "label": "D19",
+    "kind": "io",
+    "functions": [
+     "GPIO19",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO18",
+    "label": "D18",
+    "kind": "io",
+    "functions": [
+     "GPIO18",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO5",
+    "label": "D5",
+    "kind": "caution",
+    "functions": [
+     "GPIO5",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO17",
+    "label": "TX2",
+    "kind": "caution",
+    "functions": [
+     "GPIO17",
+     "Digital in/out, PWM"
+    ],
+    "note": "Used by PSRAM on WROVER modules; free on WROOM."
+   },
+   {
+    "id": "GPIO16",
+    "label": "RX2",
+    "kind": "caution",
+    "functions": [
+     "GPIO16",
+     "Digital in/out, PWM"
+    ],
+    "note": "Used by PSRAM on WROVER modules; free on WROOM."
+   },
+   {
+    "id": "GPIO4",
+    "label": "D4",
+    "kind": "io",
+    "functions": [
+     "GPIO4",
+     "Analog in (ADC2_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO2",
+    "label": "D2",
+    "kind": "caution",
+    "functions": [
+     "GPIO2",
+     "Analog in (ADC2_CH2)",
+     "Strapping pin",
+     "Onboard LED on many dev boards",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO15",
+    "label": "D15",
+    "kind": "caution",
+    "functions": [
+     "GPIO15",
+     "Analog in (ADC2_CH3)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GND_2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   }
+  ]
+ },
+ {
+  "id": "lolin32-lite",
+  "name": "Wemos LOLIN32 Lite",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the bottom and the chip facing you. ADC2 pins cannot read analog values while Wi-Fi is on; use ADC1 pins for sensors.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "GPIO36",
+    "label": "VP",
+    "kind": "io",
+    "functions": [
+     "GPIO36",
+     "Analog in (ADC1_CH0)",
+     "Input only",
+     "Digital in/out"
+    ],
+    "note": "Input only, with no internal pull-up or pull-down."
+   },
+   {
+    "id": "GPIO39",
+    "label": "VN",
+    "kind": "io",
+    "functions": [
+     "GPIO39",
+     "Analog in (ADC1_CH3)",
+     "Input only",
+     "Digital in/out"
+    ],
+    "note": "Input only, with no internal pull-up or pull-down."
+   },
+   {
+    "id": "EN",
+    "label": "EN",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "GPIO34",
+    "label": "34",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH6)",
+     "Input only",
+     "Digital in/out"
+    ],
+    "note": "Input only, with no internal pull-up or pull-down."
+   },
+   {
+    "id": "GPIO35",
+    "label": "35",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH7)",
+     "Input only",
+     "Digital in/out"
+    ],
+    "note": "Input only, with no internal pull-up or pull-down."
+   },
+   {
+    "id": "GPIO32",
+    "label": "32",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO33",
+    "label": "33",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH5)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO25",
+    "label": "25",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH8)",
+     "Analog out (DAC1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO26",
+    "label": "26",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH9)",
+     "Analog out (DAC2)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO27",
+    "label": "27",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH7)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO14",
+    "label": "14",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH6)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO12",
+    "label": "12",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC2_CH5)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GPIO22",
+    "label": "22",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO19",
+    "label": "19",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO23",
+    "label": "23",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO18",
+    "label": "18",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO5",
+    "label": "5",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO17",
+    "label": "17",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out, PWM"
+    ],
+    "note": "Used by PSRAM on WROVER modules; free on WROOM."
+   },
+   {
+    "id": "GPIO16",
+    "label": "16",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out, PWM"
+    ],
+    "note": "Used by PSRAM on WROVER modules; free on WROOM."
+   },
+   {
+    "id": "GPIO4",
+    "label": "4",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO0",
+    "label": "0",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC2_CH1)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode; this is the BOOT button. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO2",
+    "label": "2",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC2_CH2)",
+     "Strapping pin",
+     "Onboard LED on many dev boards",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO15",
+    "label": "15",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC2_CH3)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO13",
+    "label": "13",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH4)",
+     "Digital in/out"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "esp32s3-devkitc",
+  "name": "ESP32-S3-DevKitC-1",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the bottom and the chip facing you. ADC2 pins cannot read analog values while Wi-Fi is on; use ADC1 pins for sensors.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "3V3_2",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "RST",
+    "label": "RST",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "GPIO4",
+    "label": "4",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO5",
+    "label": "5",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO6",
+    "label": "6",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH5)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO7",
+    "label": "7",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH6)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO15",
+    "label": "15",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO16",
+    "label": "16",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH5)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO17",
+    "label": "17",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH6)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO18",
+    "label": "18",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH7)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO8",
+    "label": "8",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH7)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO3",
+    "label": "3",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC1_CH2)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO46",
+    "label": "46",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO9",
+    "label": "9",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH8)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO10",
+    "label": "10",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH9)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO11",
+    "label": "11",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO12",
+    "label": "12",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO13",
+    "label": "13",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH2)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO14",
+    "label": "14",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GND_2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO43",
+    "label": "TX",
+    "kind": "caution",
+    "functions": [
+     "GPIO43",
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO44",
+    "label": "RX",
+    "kind": "caution",
+    "functions": [
+     "GPIO44",
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO1",
+    "label": "1",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO2",
+    "label": "2",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO42",
+    "label": "42",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO41",
+    "label": "41",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO40",
+    "label": "40",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO39",
+    "label": "39",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO38",
+    "label": "38",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO37",
+    "label": "37",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out, PWM"
+    ],
+    "note": "Used by octal flash or PSRAM on ESP32-S3R8 modules; avoid on those."
+   },
+   {
+    "id": "GPIO36",
+    "label": "36",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out, PWM"
+    ],
+    "note": "Used by octal flash or PSRAM on ESP32-S3R8 modules; avoid on those."
+   },
+   {
+    "id": "GPIO35",
+    "label": "35",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out, PWM"
+    ],
+    "note": "Used by octal flash or PSRAM on ESP32-S3R8 modules; avoid on those."
+   },
+   {
+    "id": "GPIO0",
+    "label": "0",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode; this is the BOOT button. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO45",
+    "label": "45",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO48",
+    "label": "48",
+    "kind": "io",
+    "functions": [
+     "RGB LED (DevKitC-1 v1.0)",
+     "Digital in/out"
+    ],
+    "note": "Addressable WS2812 LED on DevKitC-1 v1.0; v1.1 boards moved it to GPIO38."
+   },
+   {
+    "id": "GPIO47",
+    "label": "47",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO21",
+    "label": "21",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO20",
+    "label": "20",
+    "kind": "reserved",
+    "functions": [
+     "Analog in (ADC2_CH9)",
+     "USB D+"
+    ],
+    "note": "Wired to the USB port; using it as GPIO cuts the USB console."
+   },
+   {
+    "id": "GPIO19",
+    "label": "19",
+    "kind": "reserved",
+    "functions": [
+     "Analog in (ADC2_CH8)",
+     "USB D−"
+    ],
+    "note": "Wired to the USB port; using it as GPIO cuts the USB console."
+   },
+   {
+    "id": "GND_3",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GND_4",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   }
+  ]
+ },
+ {
+  "id": "xiao-esp32s3",
+  "name": "Seeed XIAO ESP32-S3",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the top and the chip facing you. The board prints D0–D10 on the back; code usually uses the GPIO number. ADC2 pins cannot read analog values while Wi-Fi is on; use ADC1 pins for sensors.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "GPIO1",
+    "label": "D0",
+    "kind": "io",
+    "functions": [
+     "GPIO1",
+     "Analog in (ADC1_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO2",
+    "label": "D1",
+    "kind": "io",
+    "functions": [
+     "GPIO2",
+     "Analog in (ADC1_CH1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO3",
+    "label": "D2",
+    "kind": "caution",
+    "functions": [
+     "GPIO3",
+     "Analog in (ADC1_CH2)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO4",
+    "label": "D3",
+    "kind": "io",
+    "functions": [
+     "GPIO4",
+     "Analog in (ADC1_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO5",
+    "label": "D4",
+    "kind": "io",
+    "functions": [
+     "GPIO5",
+     "Analog in (ADC1_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO6",
+    "label": "D5",
+    "kind": "io",
+    "functions": [
+     "GPIO6",
+     "Analog in (ADC1_CH5)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO43",
+    "label": "D6",
+    "kind": "caution",
+    "functions": [
+     "GPIO43",
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GPIO9",
+    "label": "D10",
+    "kind": "io",
+    "functions": [
+     "GPIO9",
+     "Analog in (ADC1_CH8)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO8",
+    "label": "D9",
+    "kind": "io",
+    "functions": [
+     "GPIO8",
+     "Analog in (ADC1_CH7)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO7",
+    "label": "D8",
+    "kind": "io",
+    "functions": [
+     "GPIO7",
+     "Analog in (ADC1_CH6)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO44",
+    "label": "D7",
+    "kind": "caution",
+    "functions": [
+     "GPIO44",
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   }
+  ]
+ },
+ {
+  "id": "nano-esp32",
+  "name": "Arduino Nano ESP32",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Arduino sketches use the printed names (D2, A0); other tools use the GPIO number. ADC2 pins cannot read analog values while Wi-Fi is on; use ADC1 pins for sensors.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "GPIO48",
+    "label": "D13",
+    "kind": "io",
+    "functions": [
+     "GPIO48",
+     "Onboard LED",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GPIO46",
+    "label": "B0",
+    "kind": "caution",
+    "functions": [
+     "GPIO46",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO1",
+    "label": "A0",
+    "kind": "io",
+    "functions": [
+     "GPIO1",
+     "Analog in (ADC1_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO2",
+    "label": "A1",
+    "kind": "io",
+    "functions": [
+     "GPIO2",
+     "Analog in (ADC1_CH1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO3",
+    "label": "A2",
+    "kind": "caution",
+    "functions": [
+     "GPIO3",
+     "Analog in (ADC1_CH2)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO4",
+    "label": "A3",
+    "kind": "io",
+    "functions": [
+     "GPIO4",
+     "Analog in (ADC1_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO11",
+    "label": "A4",
+    "kind": "io",
+    "functions": [
+     "GPIO11",
+     "Analog in (ADC2_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO12",
+    "label": "A5",
+    "kind": "io",
+    "functions": [
+     "GPIO12",
+     "Analog in (ADC2_CH1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO13",
+    "label": "A6",
+    "kind": "io",
+    "functions": [
+     "GPIO13",
+     "Analog in (ADC2_CH2)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO14",
+    "label": "A7",
+    "kind": "io",
+    "functions": [
+     "GPIO14",
+     "Analog in (ADC2_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "5V",
+    "label": "VBUS",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GPIO0",
+    "label": "B1",
+    "kind": "caution",
+    "functions": [
+     "GPIO0",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode; this is the BOOT button. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "VIN",
+    "label": "VIN",
+    "kind": "power",
+    "functions": [
+     "Supply in"
+    ],
+    "note": "For a separate supply, usually 7–12 V; check this board’s limit. Leave it alone when powered over USB."
+   },
+   {
+    "id": "GPIO47",
+    "label": "D12",
+    "kind": "io",
+    "functions": [
+     "GPIO47",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO38",
+    "label": "D11",
+    "kind": "io",
+    "functions": [
+     "GPIO38",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO21",
+    "label": "D10",
+    "kind": "io",
+    "functions": [
+     "GPIO21",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO18",
+    "label": "D9",
+    "kind": "io",
+    "functions": [
+     "GPIO18",
+     "Analog in (ADC2_CH7)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO17",
+    "label": "D8",
+    "kind": "io",
+    "functions": [
+     "GPIO17",
+     "Analog in (ADC2_CH6)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO10",
+    "label": "D7",
+    "kind": "io",
+    "functions": [
+     "GPIO10",
+     "Analog in (ADC1_CH9)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO9",
+    "label": "D6",
+    "kind": "io",
+    "functions": [
+     "GPIO9",
+     "Analog in (ADC1_CH8)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO8",
+    "label": "D5",
+    "kind": "io",
+    "functions": [
+     "GPIO8",
+     "Analog in (ADC1_CH7)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO7",
+    "label": "D4",
+    "kind": "io",
+    "functions": [
+     "GPIO7",
+     "Analog in (ADC1_CH6)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO6",
+    "label": "D3",
+    "kind": "io",
+    "functions": [
+     "GPIO6",
+     "Analog in (ADC1_CH5)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO5",
+    "label": "D2",
+    "kind": "io",
+    "functions": [
+     "GPIO5",
+     "Analog in (ADC1_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GND_2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "RST",
+    "label": "RST",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "GPIO44",
+    "label": "RX0",
+    "kind": "caution",
+    "functions": [
+     "GPIO44",
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO43",
+    "label": "TX1",
+    "kind": "caution",
+    "functions": [
+     "GPIO43",
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   }
+  ]
+ },
+ {
+  "id": "esp32s2-devkitm",
+  "name": "ESP32-S2-DevKitM-1",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the bottom and the chip facing you. ADC2 pins cannot read analog values while Wi-Fi is on; use ADC1 pins for sensors.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GPIO0",
+    "label": "0",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode; this is the BOOT button. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO1",
+    "label": "1",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO2",
+    "label": "2",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO3",
+    "label": "3",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH2)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO4",
+    "label": "4",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO5",
+    "label": "5",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO6",
+    "label": "6",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH5)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO7",
+    "label": "7",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH6)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO8",
+    "label": "8",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH7)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO9",
+    "label": "9",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH8)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO10",
+    "label": "10",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH9)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO11",
+    "label": "11",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO12",
+    "label": "12",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO13",
+    "label": "13",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH2)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO14",
+    "label": "14",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO15",
+    "label": "15",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO16",
+    "label": "16",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH5)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO17",
+    "label": "17",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH6)",
+     "Analog out (DAC1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GND_2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "RST",
+    "label": "RST",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "GPIO46",
+    "label": "46",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Input only",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO45",
+    "label": "45",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO44",
+    "label": "RX",
+    "kind": "caution",
+    "functions": [
+     "GPIO44",
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO43",
+    "label": "TX",
+    "kind": "caution",
+    "functions": [
+     "GPIO43",
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO42",
+    "label": "42",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO41",
+    "label": "41",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO40",
+    "label": "40",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO39",
+    "label": "39",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO38",
+    "label": "38",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO37",
+    "label": "37",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO36",
+    "label": "36",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO35",
+    "label": "35",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO34",
+    "label": "34",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO33",
+    "label": "33",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO26",
+    "label": "26",
+    "kind": "reserved",
+    "functions": [
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO21",
+    "label": "21",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO20",
+    "label": "20",
+    "kind": "reserved",
+    "functions": [
+     "Analog in (ADC2_CH9)",
+     "USB D+"
+    ],
+    "note": "Wired to the USB port; using it as GPIO cuts the USB console."
+   },
+   {
+    "id": "GPIO19",
+    "label": "19",
+    "kind": "reserved",
+    "functions": [
+     "Analog in (ADC2_CH8)",
+     "USB D−"
+    ],
+    "note": "Wired to the USB port; using it as GPIO cuts the USB console."
+   },
+   {
+    "id": "GPIO18",
+    "label": "18",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH7)",
+     "Analog out (DAC2)",
+     "RGB LED (DevKitM-1)",
+     "Digital in/out"
+    ],
+    "note": "On the DevKitM-1 this drives an addressable WS2812 LED."
+   }
+  ]
+ },
+ {
+  "id": "esp32c3-devkitm",
+  "name": "ESP32-C3-DevKitM-1",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the bottom and the chip facing you.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "3V3_2",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GPIO2",
+    "label": "2",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC1_CH2)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO3",
+    "label": "3",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GND_2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "RST",
+    "label": "RST",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "GND_3",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO0",
+    "label": "0",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO1",
+    "label": "1",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO10",
+    "label": "10",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GND_4",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "5V_2",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GND_5",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GND_6",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO21",
+    "label": "TX",
+    "kind": "caution",
+    "functions": [
+     "GPIO21",
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO20",
+    "label": "RX",
+    "kind": "caution",
+    "functions": [
+     "GPIO20",
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GND_7",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO9",
+    "label": "9",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode; this is the BOOT button. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO8",
+    "label": "8",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "RGB LED (DevKitM-1)",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up. On DevKitM-1 boards this drives an addressable WS2812 LED."
+   },
+   {
+    "id": "GND_8",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO7",
+    "label": "7",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO6",
+    "label": "6",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO5",
+    "label": "5",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH0)",
+     "Digital in/out"
+    ],
+    "note": "ADC2 is unreliable while Wi-Fi is on; prefer GPIO0–4 for analog."
+   },
+   {
+    "id": "GPIO4",
+    "label": "4",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GND_9",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO18",
+    "label": "18",
+    "kind": "reserved",
+    "functions": [
+     "USB D−"
+    ],
+    "note": "Wired to the USB port; using it as GPIO cuts the USB console."
+   },
+   {
+    "id": "GPIO19",
+    "label": "19",
+    "kind": "reserved",
+    "functions": [
+     "USB D+"
+    ],
+    "note": "Wired to the USB port; using it as GPIO cuts the USB console."
+   },
+   {
+    "id": "GND_10",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   }
+  ]
+ },
+ {
+  "id": "esp32c3-supermini",
+  "name": "ESP32-C3 SuperMini",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the top and the chip facing you.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "GPIO5",
+    "label": "5",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC2_CH0)",
+     "Digital in/out"
+    ],
+    "note": "ADC2 is unreliable while Wi-Fi is on; prefer GPIO0–4 for analog."
+   },
+   {
+    "id": "GPIO6",
+    "label": "6",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO7",
+    "label": "7",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO8",
+    "label": "8",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Onboard LED",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up. On most copies a low level lights the blue LED."
+   },
+   {
+    "id": "GPIO9",
+    "label": "9",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode; this is the BOOT button. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO10",
+    "label": "10",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO20",
+    "label": "RX",
+    "kind": "caution",
+    "functions": [
+     "GPIO20",
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO21",
+    "label": "TX",
+    "kind": "caution",
+    "functions": [
+     "GPIO21",
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GPIO4",
+    "label": "4",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO3",
+    "label": "3",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO2",
+    "label": "2",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC1_CH2)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO1",
+    "label": "1",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO0",
+    "label": "0",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH0)",
+     "Digital in/out"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "xiao-esp32c3",
+  "name": "Seeed XIAO ESP32-C3",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the top and the chip facing you. The board prints D0–D10 on the back; code usually uses the GPIO number.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "GPIO2",
+    "label": "D0",
+    "kind": "caution",
+    "functions": [
+     "GPIO2",
+     "Analog in (ADC1_CH2)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO3",
+    "label": "D1",
+    "kind": "io",
+    "functions": [
+     "GPIO3",
+     "Analog in (ADC1_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO4",
+    "label": "D2",
+    "kind": "io",
+    "functions": [
+     "GPIO4",
+     "Analog in (ADC1_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO5",
+    "label": "D3",
+    "kind": "io",
+    "functions": [
+     "GPIO5",
+     "Analog in (ADC2_CH0)",
+     "Digital in/out"
+    ],
+    "note": "ADC2 is unreliable while Wi-Fi is on; prefer GPIO0–4 for analog."
+   },
+   {
+    "id": "GPIO6",
+    "label": "D4",
+    "kind": "io",
+    "functions": [
+     "GPIO6",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO7",
+    "label": "D5",
+    "kind": "io",
+    "functions": [
+     "GPIO7",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO21",
+    "label": "D6",
+    "kind": "caution",
+    "functions": [
+     "GPIO21",
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GPIO10",
+    "label": "D10",
+    "kind": "io",
+    "functions": [
+     "GPIO10",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO9",
+    "label": "D9",
+    "kind": "caution",
+    "functions": [
+     "GPIO9",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode; this is the BOOT button. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO8",
+    "label": "D8",
+    "kind": "caution",
+    "functions": [
+     "GPIO8",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO20",
+    "label": "D7",
+    "kind": "caution",
+    "functions": [
+     "GPIO20",
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   }
+  ]
+ },
+ {
+  "id": "esp32c6-devkitc",
+  "name": "ESP32-C6-DevKitC-1",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the bottom and the chip facing you.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "RST",
+    "label": "RST",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "GPIO4",
+    "label": "4",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC1_CH4)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO5",
+    "label": "5",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC1_CH5)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO6",
+    "label": "6",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH6)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO7",
+    "label": "7",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO0",
+    "label": "0",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO1",
+    "label": "1",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO8",
+    "label": "8",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "RGB LED (DevKitC-1)",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up. The DevKitC-1’s RGB LED is an addressable WS2812: it needs the led_strip driver, not a plain high/low."
+   },
+   {
+    "id": "GPIO10",
+    "label": "10",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out, PWM"
+    ],
+    "note": "Not led out on chips with built-in flash (ESP32-C6FH4/FH8)."
+   },
+   {
+    "id": "GPIO11",
+    "label": "11",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out, PWM"
+    ],
+    "note": "Not led out on chips with built-in flash (ESP32-C6FH4/FH8)."
+   },
+   {
+    "id": "GPIO2",
+    "label": "2",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH2)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO3",
+    "label": "3",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "NC",
+    "label": "NC",
+    "kind": "reserved",
+    "functions": [
+     "Not connected"
+    ],
+    "note": "Leave it unconnected."
+   },
+   {
+    "id": "GND_2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO16",
+    "label": "TX",
+    "kind": "caution",
+    "functions": [
+     "GPIO16",
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO17",
+    "label": "RX",
+    "kind": "caution",
+    "functions": [
+     "GPIO17",
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO15",
+    "label": "15",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO23",
+    "label": "23",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO22",
+    "label": "22",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO21",
+    "label": "21",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO20",
+    "label": "20",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO19",
+    "label": "19",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO18",
+    "label": "18",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO9",
+    "label": "9",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode; this is the BOOT button. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GND_3",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO13",
+    "label": "13",
+    "kind": "reserved",
+    "functions": [
+     "USB D+"
+    ],
+    "note": "Wired to the USB port; using it as GPIO cuts the USB console."
+   },
+   {
+    "id": "GPIO12",
+    "label": "12",
+    "kind": "reserved",
+    "functions": [
+     "USB D−"
+    ],
+    "note": "Wired to the USB port; using it as GPIO cuts the USB console."
+   },
+   {
+    "id": "GND_4",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "NC_2",
+    "label": "NC",
+    "kind": "reserved",
+    "functions": [
+     "Not connected"
+    ],
+    "note": "Leave it unconnected."
+   }
+  ]
+ },
+ {
+  "id": "xiao-esp32c6",
+  "name": "Seeed XIAO ESP32-C6",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the top and the chip facing you. The board prints D0–D10 on the back; code usually uses the GPIO number.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "GPIO0",
+    "label": "D0",
+    "kind": "io",
+    "functions": [
+     "GPIO0",
+     "Analog in (ADC1_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO1",
+    "label": "D1",
+    "kind": "io",
+    "functions": [
+     "GPIO1",
+     "Analog in (ADC1_CH1)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO2",
+    "label": "D2",
+    "kind": "io",
+    "functions": [
+     "GPIO2",
+     "Analog in (ADC1_CH2)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO21",
+    "label": "D3",
+    "kind": "io",
+    "functions": [
+     "GPIO21",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO22",
+    "label": "D4",
+    "kind": "io",
+    "functions": [
+     "GPIO22",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO23",
+    "label": "D5",
+    "kind": "io",
+    "functions": [
+     "GPIO23",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO16",
+    "label": "D6",
+    "kind": "caution",
+    "functions": [
+     "GPIO16",
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GPIO18",
+    "label": "D10",
+    "kind": "io",
+    "functions": [
+     "GPIO18",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO20",
+    "label": "D9",
+    "kind": "io",
+    "functions": [
+     "GPIO20",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO19",
+    "label": "D8",
+    "kind": "io",
+    "functions": [
+     "GPIO19",
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO17",
+    "label": "D7",
+    "kind": "caution",
+    "functions": [
+     "GPIO17",
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   }
+  ]
+ },
+ {
+  "id": "esp32h2-devkitm",
+  "name": "ESP32-H2-DevKitM-1",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the bottom and the chip facing you.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "RST",
+    "label": "RST",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "GPIO0",
+    "label": "0",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO1",
+    "label": "1",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO2",
+    "label": "2",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC1_CH1)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO3",
+    "label": "3",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC1_CH2)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO13",
+    "label": "13",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ],
+    "note": "Shared with an optional 32 kHz crystal."
+   },
+   {
+    "id": "GPIO14",
+    "label": "14",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ],
+    "note": "Shared with an optional 32 kHz crystal."
+   },
+   {
+    "id": "GPIO4",
+    "label": "4",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO5",
+    "label": "5",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "NC",
+    "label": "NC",
+    "kind": "reserved",
+    "functions": [
+     "Not connected"
+    ],
+    "note": "Leave it unconnected."
+   },
+   {
+    "id": "VBAT",
+    "label": "VBAT",
+    "kind": "caution",
+    "functions": [
+     "Backup supply"
+    ],
+    "note": "Keeps the clock running from a battery. Most projects leave it unconnected."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GND_2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GND_3",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO24",
+    "label": "TX",
+    "kind": "caution",
+    "functions": [
+     "GPIO24",
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO23",
+    "label": "RX",
+    "kind": "caution",
+    "functions": [
+     "GPIO23",
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO10",
+    "label": "10",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO11",
+    "label": "11",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO25",
+    "label": "25",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO12",
+    "label": "12",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO8",
+    "label": "8",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "RGB LED (DevKitM-1)",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up. On DevKitM-1 boards this drives an addressable WS2812 LED."
+   },
+   {
+    "id": "GPIO22",
+    "label": "22",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GND_4",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO9",
+    "label": "9",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode; this is the BOOT button. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GND_5",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO27",
+    "label": "27",
+    "kind": "reserved",
+    "functions": [
+     "USB D+"
+    ],
+    "note": "Wired to the USB port; using it as GPIO cuts the USB console."
+   },
+   {
+    "id": "GPIO26",
+    "label": "26",
+    "kind": "reserved",
+    "functions": [
+     "USB D−"
+    ],
+    "note": "Wired to the USB port; using it as GPIO cuts the USB console."
+   },
+   {
+    "id": "GND_6",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   }
+  ]
+ },
+ {
+  "id": "esp32h2-supermini",
+  "name": "ESP32-H2 SuperMini",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the top and the chip facing you.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "GPIO24",
+    "label": "TX",
+    "kind": "caution",
+    "functions": [
+     "GPIO24",
+     "UART0 TX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO23",
+    "label": "RX",
+    "kind": "caution",
+    "functions": [
+     "GPIO23",
+     "UART0 RX",
+     "Digital in/out"
+    ],
+    "note": "Carries the boot log and console on boards without native USB."
+   },
+   {
+    "id": "GPIO0",
+    "label": "0",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO1",
+    "label": "1",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH0)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO2",
+    "label": "2",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC1_CH1)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO3",
+    "label": "3",
+    "kind": "caution",
+    "functions": [
+     "Analog in (ADC1_CH2)",
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "GPIO4",
+    "label": "4",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH3)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO5",
+    "label": "5",
+    "kind": "io",
+    "functions": [
+     "Analog in (ADC1_CH4)",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "GPIO8",
+    "label": "8",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "RGB LED",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GPIO14",
+    "label": "14",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO13",
+    "label": "13",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO12",
+    "label": "12",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO11",
+    "label": "11",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO10",
+    "label": "10",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM"
+    ]
+   },
+   {
+    "id": "GPIO9",
+    "label": "9",
+    "kind": "caution",
+    "functions": [
+     "Strapping pin",
+     "Digital in/out"
+    ],
+    "note": "Read at reset to pick the boot mode; this is the BOOT button. Fine for outputs, but keep anything that pulls it high or low off it at power-up."
+   }
+  ]
+ },
+ {
+  "id": "nodemcu",
+  "name": "NodeMCU (ESP8266)",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "The wider V3 copies print VU and G in place of the two pins marked NC. The printed D numbers are not GPIO numbers: D1 is GPIO5.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "A0",
+    "label": "A0",
+    "kind": "io",
+    "functions": [
+     "Analog in"
+    ],
+    "note": "The only analog input. The bare chip takes 1 V at most; these boards divide 3.3 V down to that."
+   },
+   {
+    "id": "NC",
+    "label": "NC",
+    "kind": "reserved",
+    "functions": [
+     "Not connected"
+    ],
+    "note": "Leave it unconnected."
+   },
+   {
+    "id": "NC_2",
+    "label": "NC",
+    "kind": "reserved",
+    "functions": [
+     "Not connected"
+    ],
+    "note": "Leave it unconnected."
+   },
+   {
+    "id": "GPIO10",
+    "label": "SD3",
+    "kind": "reserved",
+    "functions": [
+     "GPIO10",
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO9",
+    "label": "SD2",
+    "kind": "reserved",
+    "functions": [
+     "GPIO9",
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO8",
+    "label": "SD1",
+    "kind": "reserved",
+    "functions": [
+     "GPIO8",
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO11",
+    "label": "CMD",
+    "kind": "reserved",
+    "functions": [
+     "GPIO11",
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO7",
+    "label": "SD0",
+    "kind": "reserved",
+    "functions": [
+     "GPIO7",
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GPIO6",
+    "label": "CLK",
+    "kind": "reserved",
+    "functions": [
+     "GPIO6",
+     "SPI flash"
+    ],
+    "note": "Connected to the flash memory. Do not use."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "EN",
+    "label": "EN",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "RST",
+    "label": "RST",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "GND_2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "5V",
+    "label": "VIN",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GPIO16",
+    "label": "D0",
+    "kind": "caution",
+    "functions": [
+     "GPIO16",
+     "Digital in/out",
+     "Deep-sleep wake"
+    ],
+    "note": "No interrupts, I²C or pull-up. Wire it to RST only to wake from deep sleep."
+   },
+   {
+    "id": "GPIO5",
+    "label": "D1",
+    "kind": "io",
+    "functions": [
+     "GPIO5",
+     "Digital in/out",
+     "I²C SCL (default)"
+    ]
+   },
+   {
+    "id": "GPIO4",
+    "label": "D2",
+    "kind": "io",
+    "functions": [
+     "GPIO4",
+     "Digital in/out",
+     "I²C SDA (default)"
+    ]
+   },
+   {
+    "id": "GPIO0",
+    "label": "D3",
+    "kind": "caution",
+    "functions": [
+     "GPIO0",
+     "Digital in/out",
+     "Boot mode",
+     "FLASH button"
+    ],
+    "note": "Must not be low at reset, or the board waits for an upload."
+   },
+   {
+    "id": "GPIO2",
+    "label": "D4",
+    "kind": "caution",
+    "functions": [
+     "GPIO2",
+     "Digital in/out",
+     "Boot mode",
+     "Onboard LED"
+    ],
+    "note": "Must not be low at reset. A low level lights the LED."
+   },
+   {
+    "id": "3V3_2",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GND_3",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GPIO14",
+    "label": "D5",
+    "kind": "io",
+    "functions": [
+     "GPIO14",
+     "Digital in/out",
+     "SPI SCK"
+    ]
+   },
+   {
+    "id": "GPIO12",
+    "label": "D6",
+    "kind": "io",
+    "functions": [
+     "GPIO12",
+     "Digital in/out",
+     "SPI MISO"
+    ]
+   },
+   {
+    "id": "GPIO13",
+    "label": "D7",
+    "kind": "io",
+    "functions": [
+     "GPIO13",
+     "Digital in/out",
+     "SPI MOSI"
+    ]
+   },
+   {
+    "id": "GPIO15",
+    "label": "D8",
+    "kind": "caution",
+    "functions": [
+     "GPIO15",
+     "Digital in/out",
+     "Boot mode",
+     "SPI CS"
+    ],
+    "note": "Must be low at reset. Keep pull-ups off it."
+   },
+   {
+    "id": "GPIO3",
+    "label": "RX",
+    "kind": "caution",
+    "functions": [
+     "GPIO3",
+     "Digital in/out",
+     "UART0 RX"
+    ],
+    "note": "Shared with USB serial."
+   },
+   {
+    "id": "GPIO1",
+    "label": "TX",
+    "kind": "caution",
+    "functions": [
+     "GPIO1",
+     "Digital in/out",
+     "UART0 TX"
+    ],
+    "note": "Shared with USB serial."
+   },
+   {
+    "id": "GND_4",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "3V3_3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   }
+  ]
+ },
+ {
+  "id": "d1mini",
+  "name": "Wemos D1 mini (ESP8266)",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the bottom and the chip facing you. The printed D numbers are not GPIO numbers: D1 is GPIO5.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "RST",
+    "label": "RST",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "A0",
+    "label": "A0",
+    "kind": "io",
+    "functions": [
+     "Analog in"
+    ],
+    "note": "The only analog input. The bare chip takes 1 V at most; these boards divide 3.3 V down to that."
+   },
+   {
+    "id": "GPIO16",
+    "label": "D0",
+    "kind": "caution",
+    "functions": [
+     "GPIO16",
+     "Digital in/out",
+     "Deep-sleep wake"
+    ],
+    "note": "No interrupts, I²C or pull-up. Wire it to RST only to wake from deep sleep."
+   },
+   {
+    "id": "GPIO14",
+    "label": "D5",
+    "kind": "io",
+    "functions": [
+     "GPIO14",
+     "Digital in/out",
+     "SPI SCK"
+    ]
+   },
+   {
+    "id": "GPIO12",
+    "label": "D6",
+    "kind": "io",
+    "functions": [
+     "GPIO12",
+     "Digital in/out",
+     "SPI MISO"
+    ]
+   },
+   {
+    "id": "GPIO13",
+    "label": "D7",
+    "kind": "io",
+    "functions": [
+     "GPIO13",
+     "Digital in/out",
+     "SPI MOSI"
+    ]
+   },
+   {
+    "id": "GPIO15",
+    "label": "D8",
+    "kind": "caution",
+    "functions": [
+     "GPIO15",
+     "Digital in/out",
+     "Boot mode",
+     "SPI CS"
+    ],
+    "note": "Must be low at reset. Keep pull-ups off it."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GPIO1",
+    "label": "TX",
+    "kind": "caution",
+    "functions": [
+     "GPIO1",
+     "Digital in/out",
+     "UART0 TX"
+    ],
+    "note": "Shared with USB serial."
+   },
+   {
+    "id": "GPIO3",
+    "label": "RX",
+    "kind": "caution",
+    "functions": [
+     "GPIO3",
+     "Digital in/out",
+     "UART0 RX"
+    ],
+    "note": "Shared with USB serial."
+   },
+   {
+    "id": "GPIO5",
+    "label": "D1",
+    "kind": "io",
+    "functions": [
+     "GPIO5",
+     "Digital in/out",
+     "I²C SCL (default)"
+    ]
+   },
+   {
+    "id": "GPIO4",
+    "label": "D2",
+    "kind": "io",
+    "functions": [
+     "GPIO4",
+     "Digital in/out",
+     "I²C SDA (default)"
+    ]
+   },
+   {
+    "id": "GPIO0",
+    "label": "D3",
+    "kind": "caution",
+    "functions": [
+     "GPIO0",
+     "Digital in/out",
+     "Boot mode",
+     "FLASH button"
+    ],
+    "note": "Must not be low at reset, or the board waits for an upload."
+   },
+   {
+    "id": "GPIO2",
+    "label": "D4",
+    "kind": "caution",
+    "functions": [
+     "GPIO2",
+     "Digital in/out",
+     "Boot mode",
+     "Onboard LED"
+    ],
+    "note": "Must not be low at reset. A low level lights the LED."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
    }
   ]
  },
@@ -1888,41 +7002,24 @@
   ]
  },
  {
-  "id": "uno",
-  "name": "Arduino Uno / Nano",
-  "logic": "5 V",
-  "baud": 9600,
-  "note": "Labels match the board’s silkscreen. Other Arduino boards (Mega, Leonardo, Nano ESP32) have different pins.",
+  "id": "tiny2040",
+  "name": "Pimoroni Tiny 2040",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the top and the chip facing you. The board prints short names: 5V is VBUS, 3V is 3V3, A0–A3 are GP26–GP29 and 0–7 are GP0–GP7.",
   "complete": true,
   "pins": [
    {
-    "id": "5V",
-    "label": "5V",
+    "id": "VBUS",
+    "label": "VBUS",
     "kind": "power",
     "functions": [
-     "5 V out"
+     "5 V from USB"
     ],
-    "note": "About 400 mA from USB."
+    "note": "Printed 5V. Never connect it to a GPIO."
    },
    {
-    "id": "3V3",
-    "label": "3.3V",
-    "kind": "power",
-    "functions": [
-     "3.3 V out"
-    ],
-    "note": "Only about 50 mA."
-   },
-   {
-    "id": "VIN",
-    "label": "VIN",
-    "kind": "power",
-    "functions": [
-     "7–12 V in"
-    ]
-   },
-   {
-    "id": "GND",
+    "id": "GND2",
     "label": "GND",
     "kind": "ground",
     "functions": [
@@ -1930,13 +7027,459 @@
     ]
    },
    {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Printed 3V. Up to 300 mA, including the board itself."
+   },
+   {
+    "id": "GP29",
+    "label": "GP29",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM",
+     "Analog in (ADC3)",
+     "I²C0 SCL"
+    ]
+   },
+   {
+    "id": "GP28",
+    "label": "GP28",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM",
+     "Analog in (ADC2)"
+    ]
+   },
+   {
+    "id": "GP27",
+    "label": "GP27",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM",
+     "Analog in (ADC1)",
+     "I²C1 SCL"
+    ]
+   },
+   {
+    "id": "GP26",
+    "label": "GP26",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM",
+     "Analog in (ADC0)",
+     "I²C1 SDA"
+    ]
+   },
+   {
+    "id": "GND8",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ]
+   },
+   {
+    "id": "GP7",
+    "label": "GP7",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM",
+     "I²C1 SCL",
+     "SPI0 TX"
+    ]
+   },
+   {
+    "id": "GP6",
+    "label": "GP6",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM",
+     "I²C1 SDA",
+     "SPI0 SCK"
+    ]
+   },
+   {
+    "id": "GP5",
+    "label": "GP5",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM",
+     "UART1 RX",
+     "I²C0 SCL (default)",
+     "SPI0 CS"
+    ]
+   },
+   {
+    "id": "GP4",
+    "label": "GP4",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM",
+     "UART1 TX",
+     "I²C0 SDA (default)",
+     "SPI0 RX"
+    ]
+   },
+   {
+    "id": "GP3",
+    "label": "GP3",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM",
+     "I²C1 SCL",
+     "SPI0 TX"
+    ]
+   },
+   {
+    "id": "GP2",
+    "label": "GP2",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM",
+     "I²C1 SDA",
+     "SPI0 SCK"
+    ]
+   },
+   {
+    "id": "GP1",
+    "label": "GP1",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM",
+     "UART0 RX",
+     "I²C0 SCL",
+     "SPI0 CS"
+    ]
+   },
+   {
+    "id": "GP0",
+    "label": "GP0",
+    "kind": "io",
+    "functions": [
+     "Digital in/out, PWM",
+     "UART0 TX",
+     "I²C0 SDA",
+     "SPI0 RX"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "xiao-rp2040",
+  "name": "Seeed XIAO RP2040",
+  "logic": "3.3 V (not 5 V tolerant)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the top and the chip facing you. The board prints D0–D10 on the back; code usually uses the GPIO number.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "GP26",
+    "label": "D0",
+    "kind": "io",
+    "functions": [
+     "GP26",
+     "Digital in/out, PWM",
+     "Analog in (ADC0)",
+     "I²C1 SDA"
+    ]
+   },
+   {
+    "id": "GP27",
+    "label": "D1",
+    "kind": "io",
+    "functions": [
+     "GP27",
+     "Digital in/out, PWM",
+     "Analog in (ADC1)",
+     "I²C1 SCL"
+    ]
+   },
+   {
+    "id": "GP28",
+    "label": "D2",
+    "kind": "io",
+    "functions": [
+     "GP28",
+     "Digital in/out, PWM",
+     "Analog in (ADC2)"
+    ]
+   },
+   {
+    "id": "GP29",
+    "label": "D3",
+    "kind": "io",
+    "functions": [
+     "GP29",
+     "Digital in/out, PWM",
+     "Analog in (ADC3)",
+     "I²C0 SCL"
+    ]
+   },
+   {
+    "id": "GP6",
+    "label": "D4",
+    "kind": "io",
+    "functions": [
+     "GP6",
+     "Digital in/out, PWM",
+     "I²C1 SDA",
+     "SPI0 SCK"
+    ]
+   },
+   {
+    "id": "GP7",
+    "label": "D5",
+    "kind": "io",
+    "functions": [
+     "GP7",
+     "Digital in/out, PWM",
+     "I²C1 SCL",
+     "SPI0 TX"
+    ]
+   },
+   {
+    "id": "GP0",
+    "label": "D6",
+    "kind": "io",
+    "functions": [
+     "GP0",
+     "Digital in/out, PWM",
+     "UART0 TX",
+     "I²C0 SDA",
+     "SPI0 RX"
+    ]
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GP3",
+    "label": "D10",
+    "kind": "io",
+    "functions": [
+     "GP3",
+     "Digital in/out, PWM",
+     "I²C1 SCL",
+     "SPI0 TX"
+    ]
+   },
+   {
+    "id": "GP4",
+    "label": "D9",
+    "kind": "io",
+    "functions": [
+     "GP4",
+     "Digital in/out, PWM",
+     "UART1 TX",
+     "I²C0 SDA (default)",
+     "SPI0 RX"
+    ]
+   },
+   {
+    "id": "GP2",
+    "label": "D8",
+    "kind": "io",
+    "functions": [
+     "GP2",
+     "Digital in/out, PWM",
+     "I²C1 SDA",
+     "SPI0 SCK"
+    ]
+   },
+   {
+    "id": "GP1",
+    "label": "D7",
+    "kind": "io",
+    "functions": [
+     "GP1",
+     "Digital in/out, PWM",
+     "UART0 RX",
+     "I²C0 SCL",
+     "SPI0 CS"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "uno",
+  "name": "Arduino Uno",
+  "logic": "5 V",
+  "baud": 9600,
+  "note": "Hold it with the USB port at the top and the chip facing you. The board prints 13 for D13. Boards with a different chip in the same shape can differ, such as the Nano ESP32 at 3.3 V.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "NC",
+    "label": "NC",
+    "kind": "reserved",
+    "functions": [
+     "Not connected"
+    ],
+    "note": "Leave it unconnected."
+   },
+   {
+    "id": "IOREF",
+    "label": "IOREF",
+    "kind": "reserved",
+    "functions": [
+     "I/O voltage for shields"
+    ]
+   },
+   {
     "id": "RESET",
     "label": "RESET",
     "kind": "caution",
     "functions": [
-     "Reset"
+     "Chip enable / reset"
     ],
-    "note": "Pull low to reset."
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GND_2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "VIN",
+    "label": "VIN",
+    "kind": "power",
+    "functions": [
+     "Supply in"
+    ],
+    "note": "For a separate supply, usually 7–12 V; check this board’s limit. Leave it alone when powered over USB."
+   },
+   {
+    "id": "A0",
+    "label": "A0",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A1",
+    "label": "A1",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A2",
+    "label": "A2",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A3",
+    "label": "A3",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A4",
+    "label": "A4",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out",
+     "I²C SDA"
+    ]
+   },
+   {
+    "id": "A5",
+    "label": "A5",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out",
+     "I²C SCL"
+    ]
+   },
+   {
+    "id": "SCL",
+    "label": "SCL",
+    "kind": "io",
+    "functions": [
+     "I²C SCL"
+    ],
+    "note": "The same wire as A5."
+   },
+   {
+    "id": "SDA",
+    "label": "SDA",
+    "kind": "io",
+    "functions": [
+     "I²C SDA"
+    ],
+    "note": "The same wire as A4."
    },
    {
     "id": "AREF",
@@ -1947,103 +7490,31 @@
     ]
    },
    {
-    "id": "D0",
-    "label": "D0",
-    "kind": "caution",
+    "id": "GND_3",
+    "label": "GND",
+    "kind": "ground",
     "functions": [
-     "Digital in/out",
-     "UART RX"
+     "Ground"
     ],
-    "note": "Shared with USB serial: anything wired here can break uploads."
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
    },
    {
-    "id": "D1",
-    "label": "D1",
-    "kind": "caution",
-    "functions": [
-     "Digital in/out",
-     "UART TX"
-    ],
-    "note": "Shared with USB serial: anything wired here can break uploads."
-   },
-   {
-    "id": "D2",
-    "label": "D2",
+    "id": "D13",
+    "label": "D13",
     "kind": "io",
     "functions": [
      "Digital in/out",
-     "Interrupt"
+     "SPI SCK",
+     "Onboard LED"
     ]
    },
    {
-    "id": "D3",
-    "label": "D3",
+    "id": "D12",
+    "label": "D12",
     "kind": "io",
     "functions": [
      "Digital in/out",
-     "PWM",
-     "Interrupt"
-    ]
-   },
-   {
-    "id": "D4",
-    "label": "D4",
-    "kind": "io",
-    "functions": [
-     "Digital in/out"
-    ]
-   },
-   {
-    "id": "D5",
-    "label": "D5",
-    "kind": "io",
-    "functions": [
-     "Digital in/out",
-     "PWM"
-    ]
-   },
-   {
-    "id": "D6",
-    "label": "D6",
-    "kind": "io",
-    "functions": [
-     "Digital in/out",
-     "PWM"
-    ]
-   },
-   {
-    "id": "D7",
-    "label": "D7",
-    "kind": "io",
-    "functions": [
-     "Digital in/out"
-    ]
-   },
-   {
-    "id": "D8",
-    "label": "D8",
-    "kind": "io",
-    "functions": [
-     "Digital in/out"
-    ]
-   },
-   {
-    "id": "D9",
-    "label": "D9",
-    "kind": "io",
-    "functions": [
-     "Digital in/out",
-     "PWM"
-    ]
-   },
-   {
-    "id": "D10",
-    "label": "D10",
-    "kind": "io",
-    "functions": [
-     "Digital in/out",
-     "PWM",
-     "SPI SS"
+     "SPI MISO"
     ]
    },
    {
@@ -2057,14 +7528,115 @@
     ]
    },
    {
-    "id": "D12",
-    "label": "D12",
+    "id": "D10",
+    "label": "D10",
     "kind": "io",
     "functions": [
      "Digital in/out",
-     "SPI MISO"
+     "PWM",
+     "SPI SS"
     ]
    },
+   {
+    "id": "D9",
+    "label": "D9",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D8",
+    "label": "D8",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "D7",
+    "label": "D7",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "D6",
+    "label": "D6",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D5",
+    "label": "D5",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D4",
+    "label": "D4",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "D3",
+    "label": "D3",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM",
+     "Interrupt"
+    ]
+   },
+   {
+    "id": "D2",
+    "label": "D2",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "Interrupt"
+    ]
+   },
+   {
+    "id": "D1",
+    "label": "D1",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "UART TX"
+    ],
+    "note": "Shared with USB serial: anything wired here can break uploads."
+   },
+   {
+    "id": "D0",
+    "label": "D0",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "UART RX"
+    ],
+    "note": "Shared with USB serial: anything wired here can break uploads."
+   }
+  ]
+ },
+ {
+  "id": "nano",
+  "name": "Arduino Nano",
+  "logic": "5 V",
+  "baud": 9600,
+  "note": "Hold it with the USB port at the top and the chip facing you. The board prints 13 for D13. Boards with a different chip in the same shape can differ, such as the Nano ESP32 at 3.3 V.",
+  "complete": true,
+  "pins": [
    {
     "id": "D13",
     "label": "D13",
@@ -2073,6 +7645,23 @@
      "Digital in/out",
      "SPI SCK",
      "Onboard LED"
+    ]
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "AREF",
+    "label": "AREF",
+    "kind": "reserved",
+    "functions": [
+     "Analog reference"
     ]
    },
    {
@@ -2130,6 +7719,197 @@
      "Digital in/out",
      "I²C SCL"
     ]
+   },
+   {
+    "id": "A6",
+    "label": "A6",
+    "kind": "io",
+    "functions": [
+     "Analog in"
+    ],
+    "note": "Analog input only."
+   },
+   {
+    "id": "A7",
+    "label": "A7",
+    "kind": "io",
+    "functions": [
+     "Analog in"
+    ],
+    "note": "Analog input only."
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "RESET",
+    "label": "RESET",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "VIN",
+    "label": "VIN",
+    "kind": "power",
+    "functions": [
+     "Supply in"
+    ],
+    "note": "For a separate supply, usually 7–12 V; check this board’s limit. Leave it alone when powered over USB."
+   },
+   {
+    "id": "D12",
+    "label": "D12",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "SPI MISO"
+    ]
+   },
+   {
+    "id": "D11",
+    "label": "D11",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM",
+     "SPI MOSI"
+    ]
+   },
+   {
+    "id": "D10",
+    "label": "D10",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM",
+     "SPI SS"
+    ]
+   },
+   {
+    "id": "D9",
+    "label": "D9",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D8",
+    "label": "D8",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "D7",
+    "label": "D7",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "D6",
+    "label": "D6",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D5",
+    "label": "D5",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D4",
+    "label": "D4",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "D3",
+    "label": "D3",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM",
+     "Interrupt"
+    ]
+   },
+   {
+    "id": "D2",
+    "label": "D2",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "Interrupt"
+    ]
+   },
+   {
+    "id": "GND_2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "RESET_2",
+    "label": "RESET",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "D0",
+    "label": "D0",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "UART RX"
+    ],
+    "note": "Shared with USB serial: anything wired here can break uploads."
+   },
+   {
+    "id": "D1",
+    "label": "D1",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "UART TX"
+    ],
+    "note": "Shared with USB serial: anything wired here can break uploads."
    }
   ]
  },
@@ -2138,16 +7918,52 @@
   "name": "Arduino Mega 2560",
   "logic": "5 V",
   "baud": 9600,
-  "note": "Selected header pins for these projects, not the entire board. Match the printed labels; the I²C recipe uses header pins, not a separate connector.",
+  "note": "Hold it with the USB port at the top and the chip facing you. The board prints 13 for D13. Pins 22 to 53, which include SPI, are in the double row at the far end and are not drawn.",
   "complete": false,
   "pins": [
+   {
+    "id": "NC",
+    "label": "NC",
+    "kind": "reserved",
+    "functions": [
+     "Not connected"
+    ],
+    "note": "Leave it unconnected."
+   },
+   {
+    "id": "IOREF",
+    "label": "IOREF",
+    "kind": "reserved",
+    "functions": [
+     "I/O voltage for shields"
+    ]
+   },
+   {
+    "id": "RESET",
+    "label": "RESET",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
    {
     "id": "5V",
     "label": "5V",
     "kind": "power",
     "functions": [
-     "5 V supply"
-    ]
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
    },
    {
     "id": "GND",
@@ -2155,30 +7971,411 @@
     "kind": "ground",
     "functions": [
      "Ground"
-    ]
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GND_2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "VIN",
+    "label": "VIN",
+    "kind": "power",
+    "functions": [
+     "Supply in"
+    ],
+    "note": "For a separate supply, usually 7–12 V; check this board’s limit. Leave it alone when powered over USB."
    },
    {
     "id": "A0",
     "label": "A0",
     "kind": "io",
     "functions": [
-     "Analog input"
+     "Analog in",
+     "Digital in/out"
     ]
    },
    {
-    "id": "20",
-    "label": "20",
+    "id": "A1",
+    "label": "A1",
     "kind": "io",
     "functions": [
-     "I²C data (SDA)"
+     "Analog in",
+     "Digital in/out"
     ]
    },
    {
-    "id": "21",
-    "label": "21",
+    "id": "A2",
+    "label": "A2",
     "kind": "io",
     "functions": [
-     "I²C clock (SCL)"
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A3",
+    "label": "A3",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A4",
+    "label": "A4",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A5",
+    "label": "A5",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A6",
+    "label": "A6",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A7",
+    "label": "A7",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A8",
+    "label": "A8",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A9",
+    "label": "A9",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A10",
+    "label": "A10",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A11",
+    "label": "A11",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A12",
+    "label": "A12",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A13",
+    "label": "A13",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A14",
+    "label": "A14",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "A15",
+    "label": "A15",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "SCL",
+    "label": "SCL",
+    "kind": "io",
+    "functions": [
+     "I²C SCL"
+    ],
+    "note": "The same wire as D21."
+   },
+   {
+    "id": "SDA",
+    "label": "SDA",
+    "kind": "io",
+    "functions": [
+     "I²C SDA"
+    ],
+    "note": "The same wire as D20."
+   },
+   {
+    "id": "AREF",
+    "label": "AREF",
+    "kind": "reserved",
+    "functions": [
+     "Analog reference"
+    ]
+   },
+   {
+    "id": "GND_3",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "D13",
+    "label": "D13",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM",
+     "Onboard LED"
+    ]
+   },
+   {
+    "id": "D12",
+    "label": "D12",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D11",
+    "label": "D11",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D10",
+    "label": "D10",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D9",
+    "label": "D9",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D8",
+    "label": "D8",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D7",
+    "label": "D7",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D6",
+    "label": "D6",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D5",
+    "label": "D5",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D4",
+    "label": "D4",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM"
+    ]
+   },
+   {
+    "id": "D3",
+    "label": "D3",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM",
+     "Interrupt"
+    ]
+   },
+   {
+    "id": "D2",
+    "label": "D2",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "PWM",
+     "Interrupt"
+    ]
+   },
+   {
+    "id": "D1",
+    "label": "D1",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "UART TX"
+    ],
+    "note": "Shared with USB serial: anything wired here can break uploads."
+   },
+   {
+    "id": "D0",
+    "label": "D0",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "UART RX"
+    ],
+    "note": "Shared with USB serial: anything wired here can break uploads."
+   },
+   {
+    "id": "D14",
+    "label": "D14",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "UART3 TX"
+    ]
+   },
+   {
+    "id": "D15",
+    "label": "D15",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "UART3 RX"
+    ]
+   },
+   {
+    "id": "D16",
+    "label": "D16",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "UART2 TX"
+    ]
+   },
+   {
+    "id": "D17",
+    "label": "D17",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "UART2 RX"
+    ]
+   },
+   {
+    "id": "D18",
+    "label": "D18",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "UART1 TX",
+     "Interrupt"
+    ]
+   },
+   {
+    "id": "D19",
+    "label": "D19",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "UART1 RX",
+     "Interrupt"
+    ]
+   },
+   {
+    "id": "D20",
+    "label": "D20",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "I²C SDA",
+     "Interrupt"
+    ]
+   },
+   {
+    "id": "D21",
+    "label": "D21",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "I²C SCL",
+     "Interrupt"
     ]
    }
   ]
@@ -2730,6 +8927,762 @@
     "functions": [
      "I²C clock (SCL)"
     ]
+   }
+  ]
+ },
+ {
+  "id": "blackpill",
+  "name": "STM32 Black Pill (F401/F411)",
+  "logic": "3.3 V (not 5 V tolerant on every pin)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the bottom and the chip facing you. The board prints short names: A0 is PA0, B6 is PB6.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "VBAT",
+    "label": "VBAT",
+    "kind": "caution",
+    "functions": [
+     "Backup supply"
+    ],
+    "note": "Keeps the clock running from a battery. Most projects leave it unconnected."
+   },
+   {
+    "id": "PC13",
+    "label": "C13",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "Onboard LED"
+    ],
+    "note": "A low level lights the LED. It can only sink a little current."
+   },
+   {
+    "id": "PC14",
+    "label": "C14",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "32 kHz crystal"
+    ],
+    "note": "Used by the clock crystal."
+   },
+   {
+    "id": "PC15",
+    "label": "C15",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "32 kHz crystal"
+    ],
+    "note": "Used by the clock crystal."
+   },
+   {
+    "id": "RST",
+    "label": "RST",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "PA0",
+    "label": "A0",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PA1",
+    "label": "A1",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PA2",
+    "label": "A2",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out",
+     "UART2 TX"
+    ]
+   },
+   {
+    "id": "PA3",
+    "label": "A3",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out",
+     "UART2 RX"
+    ]
+   },
+   {
+    "id": "PA4",
+    "label": "A4",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out",
+     "SPI1 CS"
+    ]
+   },
+   {
+    "id": "PA5",
+    "label": "A5",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out",
+     "SPI1 SCK"
+    ]
+   },
+   {
+    "id": "PA6",
+    "label": "A6",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out",
+     "SPI1 MISO"
+    ]
+   },
+   {
+    "id": "PA7",
+    "label": "A7",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out",
+     "SPI1 MOSI"
+    ]
+   },
+   {
+    "id": "PB0",
+    "label": "B0",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PB1",
+    "label": "B1",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PB2",
+    "label": "B2",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "Boot mode (BOOT1)"
+    ],
+    "note": "Read at reset with BOOT0."
+   },
+   {
+    "id": "PB10",
+    "label": "B10",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "3V3_2",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GND_2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "5V_2",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "PB9",
+    "label": "B9",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PB8",
+    "label": "B8",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PB7",
+    "label": "B7",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "I²C1 SDA"
+    ]
+   },
+   {
+    "id": "PB6",
+    "label": "B6",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "I²C1 SCL"
+    ]
+   },
+   {
+    "id": "PB5",
+    "label": "B5",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PB4",
+    "label": "B4",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "JTAG"
+    ],
+    "note": "A debug pin after reset; free once JTAG is turned off."
+   },
+   {
+    "id": "PB3",
+    "label": "B3",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "JTAG"
+    ],
+    "note": "A debug pin after reset; free once JTAG is turned off."
+   },
+   {
+    "id": "PA15",
+    "label": "A15",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "JTAG"
+    ],
+    "note": "A debug pin after reset; free once JTAG is turned off."
+   },
+   {
+    "id": "PA12",
+    "label": "A12",
+    "kind": "reserved",
+    "functions": [
+     "Digital in/out",
+     "USB D+"
+    ],
+    "note": "Wired to the USB port."
+   },
+   {
+    "id": "PA11",
+    "label": "A11",
+    "kind": "reserved",
+    "functions": [
+     "Digital in/out",
+     "USB D−"
+    ],
+    "note": "Wired to the USB port."
+   },
+   {
+    "id": "PA10",
+    "label": "A10",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "UART1 RX"
+    ]
+   },
+   {
+    "id": "PA9",
+    "label": "A9",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "UART1 TX"
+    ]
+   },
+   {
+    "id": "PA8",
+    "label": "A8",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PB15",
+    "label": "B15",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "SPI2 MOSI"
+    ]
+   },
+   {
+    "id": "PB14",
+    "label": "B14",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "SPI2 MISO"
+    ]
+   },
+   {
+    "id": "PB13",
+    "label": "B13",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "SPI2 SCK"
+    ]
+   },
+   {
+    "id": "PB12",
+    "label": "B12",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "bluepill",
+  "name": "STM32 Blue Pill (F103)",
+  "logic": "3.3 V (not 5 V tolerant on every pin)",
+  "baud": 115200,
+  "note": "Hold it with the USB port at the top and the chip facing you. The board prints short names: A0 is PA0, B6 is PB6.",
+  "complete": true,
+  "pins": [
+   {
+    "id": "PB12",
+    "label": "B12",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PB13",
+    "label": "B13",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "SPI2 SCK"
+    ]
+   },
+   {
+    "id": "PB14",
+    "label": "B14",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "SPI2 MISO"
+    ]
+   },
+   {
+    "id": "PB15",
+    "label": "B15",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "SPI2 MOSI"
+    ]
+   },
+   {
+    "id": "PA8",
+    "label": "A8",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PA9",
+    "label": "A9",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "UART1 TX"
+    ]
+   },
+   {
+    "id": "PA10",
+    "label": "A10",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "UART1 RX"
+    ]
+   },
+   {
+    "id": "PA11",
+    "label": "A11",
+    "kind": "reserved",
+    "functions": [
+     "Digital in/out",
+     "USB D−"
+    ],
+    "note": "Wired to the USB port."
+   },
+   {
+    "id": "PA12",
+    "label": "A12",
+    "kind": "reserved",
+    "functions": [
+     "Digital in/out",
+     "USB D+"
+    ],
+    "note": "Wired to the USB port."
+   },
+   {
+    "id": "PA15",
+    "label": "A15",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "JTAG"
+    ],
+    "note": "A debug pin after reset; free once JTAG is turned off."
+   },
+   {
+    "id": "PB3",
+    "label": "B3",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "JTAG"
+    ],
+    "note": "A debug pin after reset; free once JTAG is turned off."
+   },
+   {
+    "id": "PB4",
+    "label": "B4",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "JTAG"
+    ],
+    "note": "A debug pin after reset; free once JTAG is turned off."
+   },
+   {
+    "id": "PB5",
+    "label": "B5",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PB6",
+    "label": "B6",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "I²C1 SCL"
+    ]
+   },
+   {
+    "id": "PB7",
+    "label": "B7",
+    "kind": "io",
+    "functions": [
+     "Digital in/out",
+     "I²C1 SDA"
+    ]
+   },
+   {
+    "id": "PB8",
+    "label": "B8",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PB9",
+    "label": "B9",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "5V",
+    "label": "5V",
+    "kind": "power",
+    "functions": [
+     "5 V from USB"
+    ],
+    "note": "Straight from USB. Never connect it to a 3.3 V signal pin."
+   },
+   {
+    "id": "GND",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "3V3",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "GND_2",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "GND_3",
+    "label": "GND",
+    "kind": "ground",
+    "functions": [
+     "Ground"
+    ],
+    "note": "Every part you connect needs a wire to ground. All GND pins are the same."
+   },
+   {
+    "id": "3V3_2",
+    "label": "3V3",
+    "kind": "power",
+    "functions": [
+     "3.3 V out"
+    ],
+    "note": "Powers sensors and modules; the board itself shares its limit."
+   },
+   {
+    "id": "RST",
+    "label": "RST",
+    "kind": "caution",
+    "functions": [
+     "Chip enable / reset"
+    ],
+    "note": "Pulling it low resets the chip."
+   },
+   {
+    "id": "PB11",
+    "label": "B11",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PB10",
+    "label": "B10",
+    "kind": "io",
+    "functions": [
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PB1",
+    "label": "B1",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PB0",
+    "label": "B0",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PA7",
+    "label": "A7",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out",
+     "SPI1 MOSI"
+    ]
+   },
+   {
+    "id": "PA6",
+    "label": "A6",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out",
+     "SPI1 MISO"
+    ]
+   },
+   {
+    "id": "PA5",
+    "label": "A5",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out",
+     "SPI1 SCK"
+    ]
+   },
+   {
+    "id": "PA4",
+    "label": "A4",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out",
+     "SPI1 CS"
+    ]
+   },
+   {
+    "id": "PA3",
+    "label": "A3",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out",
+     "UART2 RX"
+    ]
+   },
+   {
+    "id": "PA2",
+    "label": "A2",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out",
+     "UART2 TX"
+    ]
+   },
+   {
+    "id": "PA1",
+    "label": "A1",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PA0",
+    "label": "A0",
+    "kind": "io",
+    "functions": [
+     "Analog in",
+     "Digital in/out"
+    ]
+   },
+   {
+    "id": "PC15",
+    "label": "C15",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "32 kHz crystal"
+    ],
+    "note": "Used by the clock crystal."
+   },
+   {
+    "id": "PC14",
+    "label": "C14",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "32 kHz crystal"
+    ],
+    "note": "Used by the clock crystal."
+   },
+   {
+    "id": "PC13",
+    "label": "C13",
+    "kind": "caution",
+    "functions": [
+     "Digital in/out",
+     "Onboard LED"
+    ],
+    "note": "A low level lights the LED. It can only sink a little current."
+   },
+   {
+    "id": "VBAT",
+    "label": "VBAT",
+    "kind": "caution",
+    "functions": [
+     "Backup supply"
+    ],
+    "note": "Keeps the clock running from a battery. Most projects leave it unconnected."
    }
   ]
  },

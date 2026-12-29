@@ -13,7 +13,7 @@
     "11": "ToolRow ActivityOutcome",
     "12": "ToolRun CommandLens CommandFailure",
     "13": "TurnSummary FileChips",
-    "14": "board/BoardCard board/BoardPicture board/BoardReadings WorkingIndicator LiveTimeline PlanCard GoalPill LoopStatus ActivityWatch JobDiscovery",
+    "14": "board/BoardBody board/BoardCard board/BoardDrawing board/BoardLink board/BoardReadings WorkingIndicator LiveTimeline PlanCard GoalPill LoopStatus ActivityWatch JobDiscovery",
     "15": "ReceivedRow",
     "16": "Timeline Reveal SelectionActions FindText WorkNotice",
     "17": "Composer ComposerApproval ComposerAttachments ComposerQueue ComposerToolbar AttachmentChip ContextMeter ModelPicker ModelSettings ApprovalMenu ModesMenu CommandPanel ModelReadiness AnthropicBilling HorizonKvSetup",
@@ -56,7 +56,7 @@
     "component": ["components/ChatApp.vue"]
   },
   "sources": {
-    "menu": "imageActions.ts projects.ts savedTypes.ts sessionActions.ts components/Composer.vue components/ComposerToolbar.vue components/ContextMenu.vue components/GoalPill.vue components/Inspector.vue components/InspectorChanges.vue components/SidebarProject.vue components/useSidebarSelection.ts components/TopBar.vue components/Welcome.vue components/identities/SidebarIdentities.vue components/timeline/AssistantRow.vue components/types/SidebarTypes.vue components/workspace/AppPane.vue components/workspace/BrowserPane.vue components/workspace/DiffPane.vue components/workspace/FilesPane.vue features/companion/CompanionChatControls.vue",
+    "menu": "imageActions.ts projects.ts savedTypes.ts sessionActions.ts components/Composer.vue components/ComposerToolbar.vue components/ContextMenu.vue components/GoalPill.vue components/Inspector.vue components/InspectorChanges.vue components/SidebarProject.vue components/useSidebarSelection.ts components/TopBar.vue components/Welcome.vue components/identities/SidebarIdentities.vue components/timeline/AssistantRow.vue components/types/SidebarTypes.vue components/workspace/AppPane.vue components/workspace/BoardsPane.vue components/workspace/BrowserPane.vue components/workspace/DiffPane.vue components/workspace/FilesPane.vue features/companion/CompanionChatControls.vue",
     "event": "abort beforeinput blur change click ended error focus focusin fullscreenchange input keydown keyup load message mousedown pagehide paste pointercancel pointerdown pointermove pointerup resize scroll selectionchange storage touchmove visibilitychange wheel",
     "listen": "menu-command dial-link voice-island app_runner_import app_runner app_runner_reveal app_runner_host collab-widget-closed snapshot capture-privacy toast attach-session workspace-changed notification-open browser agent-browser identity-preferences-changed identity-delete-request identities-changed type-generation types-changed type-open agent-board scheduler board-job board-serial",
     "devicePreference": "dial.appearance dial.recentModels dial.workedModels dial.modelPickerSort dial.boards.preferences dial.vm.preferences dial.sidebar-sections dial.terminal dial.types-model dial.layout dial.workspace",

@@ -11,7 +11,7 @@ const lines = computed(() => boardLive.text.slice(-2000).split('\n').map(l => l.
 
 <template>
   <section v-if="boardLive.path" class="live" aria-label="Live from the board">
-    <small><i aria-hidden="true" />Live from {{ boardLive.path.replace('/dev/', '') }}</small>
+    <header><small><i aria-hidden="true" />Live from {{ boardLive.path.replace('/dev/', '') }}</small><slot /></header>
     <div v-if="signals.length" class="signals">
       <figure v-for="s in signals" :key="s.name">
         <figcaption>{{ s.name }}</figcaption><strong>{{ s.last }}</strong>
@@ -25,6 +25,7 @@ const lines = computed(() => boardLive.text.slice(-2000).split('\n').map(l => l.
 </template>
 
 <style scoped>
+header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
 .live { display: grid; gap: var(--space-sm); min-width: 0; }
 small, p { margin: 0; font-size: 12px; color: var(--text-muted); }
 i { display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--success); }

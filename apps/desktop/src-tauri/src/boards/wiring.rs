@@ -200,7 +200,8 @@ pub fn plan(
             }
             Kind::Ground => grounded = true,
             Kind::Power => {
-                let five = matches!(pin.id.as_str(), "5V" | "VBUS");
+                // A header with several 5 V pins numbers the later ones, as in `5V_2`.
+                let five = pin.id == "VBUS" || pin.id == "5V" || pin.id.starts_with("5V_");
                 if five && guide.logic.contains("not 5 V tolerant") {
                     warnings.push(format!(
                         "{} runs on 5 V, but the board's signal pins take 3.3 V at most. Use a level shifter on any signal it sends back at 5 V.",
