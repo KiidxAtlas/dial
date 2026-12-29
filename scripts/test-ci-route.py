@@ -70,8 +70,12 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(diff_scope(mixed), 'full')
         for diff, scope in ((css, 'desktop-css'), (sdk, 'sdk-python')):
             with mock.patch('ci_route.tested_diff', return_value=diff):
-                self.assertEqual(route('pull_request', '', ''), scope)
-                self.assertEqual(route('push', '', ''), 'full')
+                # CI sets GITHUB_HEAD_REF to the real branch, which changes the route on release PRs.
+                with mock.patch.dict(os.environ, {'GITHUB_HEAD_REF': 'feature'}):
+                    self.assertEqual(route('pull_request', '', ''), scope)
+                    self.assertEqual(route('push', '', ''), 'full')
+                with mock.patch.dict(os.environ, {'GITHUB_HEAD_REF': 'release/next'}):
+                    self.assertEqual(route('pull_request', '', ''), 'full')
 
     def test_docker_routes_source_context_and_compose_independently(self):
         compose = change(b'docker-compose.sandbox.yml')
