@@ -1,6 +1,6 @@
 # Maintainer: KiidxAtlas
 pkgname=dial-bin
-pkgver=0.4.14
+pkgver=0.4.15
 pkgrel=1
 pkgdesc="Coding agent for the terminal with undo, test evidence and an optional OS sandbox; runs local or hosted models"
 arch=('x86_64' 'aarch64')
@@ -13,8 +13,8 @@ provides=('dial')
 conflicts=('dial')
 source_x86_64=("https://github.com/KiidxAtlas/dial/releases/download/v${pkgver}/dial-v${pkgver}-x86_64-unknown-linux-gnu.tar.gz")
 source_aarch64=("https://github.com/KiidxAtlas/dial/releases/download/v${pkgver}/dial-v${pkgver}-aarch64-unknown-linux-gnu.tar.gz")
-sha256sums_x86_64=('5516f48087f002f164a7d252860a6a24d3f8dfa02a6d49f0616df9a4e8782f90')
-sha256sums_aarch64=('5f639a325132d6870bce20dc868732592757210474f307930c3273ccad17f58a')
+sha256sums_x86_64=('33bd33edb9f0c1fd68cae9cb590f80d43616dcf1828143c7930eb367b7ec5b1c')
+sha256sums_aarch64=('6a9c124aadcd67c0bbde2f9e9e8579e60e5557ba9e00460316a41bcf39ccb9b1')
 
 package() {
   cd "dial-v${pkgver}-${CARCH}-unknown-linux-gnu"
