@@ -164,6 +164,25 @@ See [Windows setup](docs/windows.md#run-an-unreleased-checkout) or the
 | 🔌 [Editor integration (RPC/ACP)](docs/rpc-and-acp.md) | Drive Dial from your editor or scripts |
 | 📚 [All documentation](docs/README.md) | Everything else |
 
+## Sponsor
+
+<div align="center">
+<table>
+<tr>
+<td align="center" width="860">
+<br>
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_7f089d2aedc3e55e6cde05e93cbc747f>)
+
+<sub>**Use it in Dial:** open **Settings → Web search** and add your Exa key, or run `dial auth key set`. By default, web search then tries Exa first.</sub>
+
+</td>
+</tr>
+</table>
+</div>
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
