@@ -22,7 +22,7 @@ During automatic migration Dial validates the merged settings, locks the saved l
 rechecks both inputs. If either changed it leaves the newer files alone until a later load.
 It does not create an extra copy of credentials or automatically restore previous permissions.
 
-In Desktop **Settings → Overview**, **Recent settings changes** shows confirmed settings-row
+In Desktop **Settings → Home**, **Recent settings changes** shows confirmed settings-row
 writes in this chat and engine from the window’s last 30 entries. This in-memory list omits
 redacted settings. Undo is limited to supported toggle or number changes with a known saved
 layer. It asks first, refreshes and checks the current value. Undoing a new project override
@@ -158,17 +158,18 @@ Desktop shows the same settings beside its own controls, so some tabs have anoth
 
 | Terminal tab | Desktop page |
 | --- | --- |
-| Common | Overview |
-| Appearance | Interface → Appearance, Notifications or Voice |
-| Keys | Appearance → Keyboard |
-| Model | Model settings |
-| Connections | Hooks & SSH |
-| Safety | Tools → Permissions; serial ports are under Boards & VMs |
-| Tools | Tools; screen replay is under Privacy |
-| Learning | Memory → Learning |
-| Experimental | Advanced |
+| Common | Home |
+| Appearance | Appearance, Notifications or Voice |
+| Keys | Keyboard & input |
+| Model | Advanced → Model tuning |
+| Connections | Advanced → Hooks & SSH; provider sign-in and keys are under Models & providers |
+| Safety | Safety & permissions; serial ports are under Boards & VMs |
+| Tools | Advanced → Tools; web search has its own page and screen replay is under Privacy |
+| Learning | Advanced → Learning |
+| Experimental | Advanced → Experimental |
+| Advanced | Advanced → Runtime |
 
-Memory and Advanced keep their names.
+Memory keeps its name.
 
 Reordering changes only presentation: configuration keys, files and saved overrides are untouched.
 
@@ -353,7 +354,7 @@ Supported declarations are `responses` (the selected model calls the hosted `ima
 
 Desktop uses the cached model catalog for chat, decision, embedding and image choices. Selecting a compatible model saves the route without running inference or spending credits on a test. Refresh the list to discover new models. A listing does not guarantee provider access; errors can still occur on first use.
 
-Choose a generator under **Settings → Model settings → Images**, **Roles**, or **Local models**. Vision input alone does not qualify a model, and local checkpoints still need their components and runtime.
+Choose a generator under **Settings → Model tuning → Image generation**, **Roles**, or **Local models**. Vision input alone does not qualify a model, and local checkpoints still need their components and runtime.
 
 Explicit `[image]` overrides take precedence over all automatic routing. `base_url` (default `https://api.openai.com/v1`), `model` (default `gpt-image-1`) and `timeout_secs` (default `900`, `0` disables; slow local diffusion models can need several minutes per image) configure the dedicated Images API. `api_key_env` names its credential variable; when unset, Dial uses the provider's standard variable or a saved `/providers` key. Changing `base_url` or `model`, or setting `api_key_env`, always uses these settings as written. An assigned image role never falls back to another model on a configuration error.
 
@@ -478,7 +479,7 @@ my screen when that error sound played?” Choosing a question adds text to the 
 attaching a recording or sending anything. The **Hearing** section shows which model would
 receive a confirmed sound clip. A local-network endpoint may be on another device. Remote
 models receive clips off-device, and a remote conversation model can receive transcripts or
-the Hearing model’s description even if the sound was processed locally. Attaching and sending
+the Listen model’s description even if the sound was processed locally. Attaching and sending
 a replay shares sound or a transcript separately from a confirmed sound lookup.
 
 Capture needs screen recording permission. On macOS, the first capture asks for it once. Replay
@@ -685,6 +686,15 @@ mode = "hint"             # hint (default): run it and add a one-line pointer | 
 [tools.lint]              # operator tools: trusted programs, not sandboxed
 program = "/usr/local/bin/mylint"
 timeout_secs = 1800       # default; a longer call is stopped. 0 disables
+[habits]                  # optional working habits in the built-in prompt; see agent-loop.md
+regression_tests = false  # true adds a regression test with each bug fix
+update_docs = true
+comment_style = true
+exhaustive_checks = true
+data_checks = true
+progress_updates = true   # attended sessions only
+cite_evidence = true
+
 [task]
 prefer_subagents = false  # default: coupled work and focused testing inline; true prefers specialists
 [subagents]               # custom scouts: extra instructions, selected with task agent = "security"
@@ -694,7 +704,7 @@ search_url = "https://search.example/api?q={query}"   # optional; default is Duc
 search_api_key_env = "SEARCH_KEY"                    # optional bearer token variable
 search_provider = "auto"                             # auto | brave | tavily | exa | serper | kagi | jina | perplexity
                                                      # | google | bing | searxng | firecrawl | parallel | zai | xai
-                                                     # | duckduckgo | startpage | mojeek | ecosia (keys come from *_API_KEY env vars)
+                                                     # | duckduckgo | startpage | mojeek | ecosia (keys: Settings > Web search, `dial auth key set` or *_API_KEY env vars)
 [lsp.rust]                                           # override or add a language server
 program = "/opt/homebrew/bin/rust-analyzer"
 extensions = ["rs"]

@@ -1,6 +1,6 @@
 # Provider and model catalog
 
-In Desktop, **Settings → Providers & accounts → Connected providers** lists signed-in accounts and saved catalog API keys. **Manage** opens that provider's controls without changing credentials. Use **Test connection** in an open project to check access. **Add provider** connects an account, API key, local server (Ollama or LM Studio), custom endpoint or CLI. Saved custom endpoints are listed in their own section.
+In Desktop, **Settings → Models & providers → Connected providers** lists signed-in accounts and saved catalog API keys. **Manage** opens that provider's controls without changing credentials. Use **Test connection** in an open project to check access. **Add a provider** is one searchable list; each entry offers sign-in, an API key or both. **Other ways to connect** covers a local server (Ollama or LM Studio), custom endpoint or CLI. Saved custom endpoints are listed in their own section.
 
 Dial bundles the provider registry and model pricing/capability cards in `crates/dial-llm/src/llm/auth_state/catalog/` (`providers.json` and `models.json`). Each file's `source` header identifies the bundle. Third-party attribution for the catalog data is in `THIRD_PARTY_NOTICES` at the repository root.
 
@@ -151,7 +151,7 @@ Open `/providers`, select **Anthropic**, choose **Sign in with Claude subscripti
 authorization in your browser. Select **Use sign-in or subscription** to pin that route, or
 **Use API key** to keep the subscription signed in while using API billing.
 
-In Desktop, with an Anthropic model active, open the composer’s model picker, choose **Claude
+In Desktop, with an Anthropic model active, open the composer’s model picker, expand **Current**, choose **Claude
 Subscription** or **Anthropic API Key** under **Billing**, then **Save**. The label shows whether
 this changes Anthropic for this project or all projects, including role models. **Auto** prefers
 subscription sign-in when available. The selector is for the official endpoint only.
@@ -293,11 +293,11 @@ TypeSafe System One is a judgment-only backend, not a chat provider. Assign it t
 
 #### Browse inference engines
 
-In Desktop, open **Settings → Local models → Inference engines**. Search by name or format (for example, `GGUF`). Choose **Download** or **Build** and review the setup prompt. Installing an engine does not download a model or switch your conversation. Use the dropdown beside a compatible local model in the model picker to select its engine.
+In Desktop, open **Settings → Models & providers → Local models → More → Inference engines**. Search by name or format (for example, `GGUF`). Choose **Download** or **Build** and review the setup prompt. Installing an engine does not download a model or switch your conversation. To select the engine for a compatible local model, open its settings (gear) in the model picker and use **Runs with**.
 
 #### Muse Inference
 
-**Download in Desktop:** Open **Settings → Local models → Language models**, leave the format filter on **All**, search for `Glimmer` or `Muse Inference`, and click **Download**. Dial asks separately before installing the runtime (0.1.0rc5 with managed Python 3.12) and pulling Glimmer 1.5 text weights (16–18 GB). Already-installed components are skipped. The pull changes the Muse CLI’s default model, not the current Dial conversation.
+**Download in Desktop:** Open **Settings → Models & providers → Local models → Chat models**, leave the format filter on **Any format**, search for `Glimmer` or `Muse Inference`, and click **Download**. Dial asks separately before installing the runtime (0.1.0rc5 with managed Python 3.12) and pulling Glimmer 1.5 text weights (16–18 GB). Already-installed components are skipped. The pull changes the Muse CLI’s default model, not the current Dial conversation.
 
 If an older Dial reports `Revision Not Found` for Glimmer 1.5, update Dial and retry **Download**. Dial supplies a corrected snapshot to Muse for this pull only. Existing complete exports remain usable without downloading them again.
 

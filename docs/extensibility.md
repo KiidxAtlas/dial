@@ -110,7 +110,7 @@ Installed/imported MCP command displays omit arguments and remote URLs because e
 
 ## Skill catalog
 
-In Desktop, open **Settings → Skills → Browse catalog**. Filter by skill, publisher, or task. **Install** shows the package source and project before downloading. After confirmation, Dial installs the package for that project. Installed packages are managed separately on the same page. In the terminal, the **Skills** tab of `/extensions` uses the same catalog and installs to user scope.
+In Desktop, open **Settings → Skills → Browse catalog**. Filter by skill, publisher, or task. **Install** shows the package source before downloading. After confirmation, Dial installs the package for the open project, or for every project when none is open. Added packages are managed on the same page. In the terminal, the **Skills** tab of `/extensions` uses the same catalog and installs to user scope.
 
 Dial ships a curated starter list from [Anthropic](https://github.com/anthropics/skills), [OpenAI](https://github.com/openai/skills), and [Vercel](https://github.com/vercel-labs/agent-skills). Browsing the bundled entries does not contact those repositories. Browsing also reads any indexes configured in `skills.registries`; use **Refresh** to fetch those indexes again. Neither browsing nor installing runs skill scripts. Review third-party skills and their licenses before using them.
 
