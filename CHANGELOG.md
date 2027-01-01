@@ -17,7 +17,7 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
-## [0.4.16] - 2026-12-31
+## [0.4.16] - 2027-01-01
 
 ### Changed
 
