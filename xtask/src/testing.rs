@@ -134,33 +134,33 @@ fn dial_binary_path(root: &Path, profile: &str) -> PathBuf {
     target_dir(root).join(profile_dir(profile)).join(exe)
 }
 
+/// Builds and checks the host through the helper the Makefile uses. On macOS it returns a copy that
+/// Cargo does not replace, so tests with short deadlines never pay for a first launch.
 fn ensure_embedded_host(root: &Path, profile: &str) -> Result<PathBuf> {
-    let mut build = Command::new(cargo_bin());
-    build.current_dir(root).args([
-        "build",
-        "--locked",
-        "--profile",
-        profile,
-        "-p",
-        "dial",
-        "--bin",
-        "dial",
-    ]);
-    run_cmd(&mut build, &format!("build dial embedded host ({profile})"))?;
-    let bin = dial_binary_path(root, profile);
+    println!("==> build dial embedded host ({profile})");
+    let python = detect_python();
+    let output = Command::new(&python)
+        .current_dir(root)
+        .arg("scripts/embedded-host.py")
+        .args(["--cargo", &cargo_bin(), "--profile", profile, "--"])
+        .args([
+            &python,
+            "-c",
+            "import os; print(os.environ['DIAL_EMBEDDED_SHELL_HOST'])",
+        ])
+        .stderr(Stdio::inherit())
+        .output()
+        .context("preparing the dial embedded host")?;
+    let stdout = String::from_utf8(output.stdout).context("embedded host path is not UTF-8")?;
+    print!("{stdout}");
+    if !output.status.success() {
+        bail!("preparing the dial embedded host failed: {}", output.status);
+    }
+    let bin = PathBuf::from(stdout.lines().last().unwrap_or_default());
     if !bin.is_file() {
         bail!("expected built dial host binary at {}", bin.display());
     }
-    launch_host_once(&bin)?;
     Ok(bin)
-}
-
-/// macOS takes seconds to start a newly linked executable for the first time. Spend that here, not
-/// inside the short deadlines of whichever tests happen to launch the host first.
-fn launch_host_once(host: &Path) -> Result<()> {
-    let mut version = Command::new(host);
-    version.arg("--version");
-    run_cmd(&mut version, "launch dial embedded host")
 }
 
 fn collect_files_with_suffix(dir: &Path, suffix: &str) -> Result<Vec<PathBuf>> {
@@ -305,19 +305,6 @@ pub fn run_logic(root: &Path, args: &[String]) -> Result<()> {
             ensure_embedded_host(root, profile)?
         };
         if nextest_available {
-            // The workspace build can relink the host, so finish it before launching the host.
-            let mut build = Command::new(cargo_bin());
-            build.current_dir(root).args([
-                "nextest",
-                "run",
-                "--locked",
-                "--workspace",
-                "--no-run",
-                "--cargo-profile",
-                profile,
-            ]);
-            run_cmd(&mut build, "build workspace tests")?;
-            launch_host_once(&host)?;
             let mut nextest = Command::new(cargo_bin());
             nextest
                 .current_dir(root)
