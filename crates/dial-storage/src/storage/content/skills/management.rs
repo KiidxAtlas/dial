@@ -32,6 +32,7 @@ fn preferences(layout: &Layout, scope: Scope) -> Result<BTreeMap<String, bool>> 
 pub fn installed(layout: &Layout) -> Result<Vec<(Skill, bool)>> {
     let mut enabled = preferences(layout, Scope::User)?;
     enabled.extend(preferences(layout, Scope::Project)?);
+    let disabled_roots = packages::disabled_by_default_roots(layout);
     let mut skills = discover_all(layout);
     for skill in crate::storage::memory_backend::managed_skills(layout)? {
         if let Err(index) = skills.binary_search_by(|authored| authored.name.cmp(&skill.name)) {
@@ -41,7 +42,10 @@ pub fn installed(layout: &Layout) -> Result<Vec<(Skill, bool)>> {
     Ok(skills
         .into_iter()
         .map(|skill| {
-            let active = enabled.get(&skill.name).copied().unwrap_or(true);
+            let default_on = !disabled_roots
+                .iter()
+                .any(|root| skill.path.starts_with(root));
+            let active = enabled.get(&skill.name).copied().unwrap_or(default_on);
             (skill, active)
         })
         .collect())
@@ -67,7 +71,7 @@ pub fn set_enabled(layout: &Layout, name: &str, enabled: bool, scope: Scope) -> 
     settings_store::write_private(&path, &bytes)
 }
 
-pub const HELP: &str = "Skills: /skills list | sources | enable <name> [--user] | disable <name> [--user] | import <path> [--user] [--dry-run] [--update] | install <git-url>[@ref][#path] | install <registry>/<skill>[@ref] [--user] | update [name] | remove <name> | installed | search <query>";
+pub const HELP: &str = "Skills: /skills list | sources | enable <name> [--user] | disable <name> [--user] | import <path> [--user] [--dry-run] [--update] | install <git-url>[@ref][#path] [--disabled] | install <registry>/<skill>[@ref] [--user] [--disabled] | update [name] | remove <name> | installed | search <query>";
 
 /// The `/skills` listing: installed skills, then the slash-command syntax.
 pub fn list(layout: &Layout) -> Result<String> {
@@ -173,12 +177,14 @@ pub fn command(
     let mut scope = Scope::Project;
     let mut dry_run = false;
     let mut update = false;
+    let mut disabled = false;
     let mut positional = Vec::new();
     for word in words {
         match word.as_str() {
             "--user" => scope = Scope::User,
             "--dry-run" if action == "import" => dry_run = true,
             "--update" if action == "import" => update = true,
+            "--disabled" if action == "install" => disabled = true,
             flag if flag.starts_with("--") => anyhow::bail!("unknown option {flag:?}. {HELP}"),
             _ => positional.push(word),
         }
@@ -200,7 +206,9 @@ pub fn command(
             };
             Ok(import::run(layout, &path, scope, dry_run, update)?.join("\n"))
         }
-        ("install", [spec]) => packages::install(layout, registries, scope, spec, cancel, progress),
+        ("install", [spec]) => {
+            packages::install(layout, registries, scope, spec, disabled, cancel, progress)
+        }
         ("update", []) => packages::update(layout, None, cancel, progress),
         ("update", [name]) => packages::update(layout, Some(name), cancel, progress),
         ("remove", [name]) => packages::remove(layout, name),

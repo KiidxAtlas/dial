@@ -21,9 +21,9 @@ use super::source::Source;
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_SEARCH_DEPTH: usize = 6;
 const MAX_TREE_DEPTH: usize = 12;
-pub(super) const MAX_PACKAGE_SKILLS: usize = 256;
-pub(super) const MAX_PACKAGE_FILES: usize = 2000;
-pub(super) const MAX_PACKAGE_BYTES: u64 = 32 * 1024 * 1024;
+pub(super) const MAX_PACKAGE_SKILLS: usize = 2048;
+pub(super) const MAX_PACKAGE_FILES: usize = 20_000;
+pub(super) const MAX_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// A fetched repository. The directory is deleted when this value drops.

@@ -190,8 +190,11 @@ impl Session {
         match turn_file_changes(message) {
             Some(receipt) => {
                 let mut payload = json!({"role":"dial_turn_files", "file_changes":receipt});
-                if message["turn_summary"]["changeset"].is_object() {
-                    payload["changeset"] = message["turn_summary"]["changeset"].clone();
+                if let Some(changeset) = control_entry_field(message, "turn_summary")
+                    .and_then(|summary| summary.get("changeset"))
+                    .filter(|changeset| changeset.is_object())
+                {
+                    payload["changeset"] = changeset.clone();
                 }
                 std::borrow::Cow::Owned(payload)
             }

@@ -52,11 +52,16 @@ fn client_file_receipts_survive_reload_and_follow_the_active_branch() {
     for path in ["first", "second"] {
         session.append(user(path)).unwrap();
         session
-            .settle_turn(json!({"file_changes":{"paths":[path],"incomplete":null}}))
+            .settle_turn(json!({"file_changes":{"paths":[path],"incomplete":null},
+                "changeset":{"checkpoint_turn":7,"summary":{"checks_passed":1}}}))
             .unwrap();
         let delta = session.client_message_delta(&mut cursor);
         assert_eq!(delta.messages.len(), 2);
         assert_eq!(delta.messages[1]["file_changes"]["paths"], json!([path]));
+        assert_eq!(
+            delta.messages[1]["changeset"],
+            json!({"checkpoint_turn":7,"summary":{"checks_passed":1}})
+        );
     }
     assert_eq!(session.archived_messages().len(), 2);
     let path = session.path().unwrap().to_owned();

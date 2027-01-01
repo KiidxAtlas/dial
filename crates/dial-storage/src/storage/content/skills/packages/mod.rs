@@ -36,6 +36,8 @@ pub struct Package {
     pub commit: String,
     pub integrity: String,
     pub skills: Vec<String>,
+    /// When true, skills in this package start disabled until explicitly enabled in preferences.
+    pub disabled_by_default: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -57,6 +59,8 @@ struct LockEntry {
     commit: String,
     integrity: String,
     skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    disabled_by_default: bool,
 }
 
 /// Both lock files, for discovery cache invalidation.
@@ -154,6 +158,7 @@ pub fn list_packages(layout: &Layout) -> Result<Vec<Package>> {
                 commit: entry.commit,
                 integrity: entry.integrity,
                 skills: entry.skills,
+                disabled_by_default: entry.disabled_by_default,
             });
         }
     }
@@ -170,6 +175,16 @@ pub fn roots(layout: &Layout) -> Vec<(Scope, PathBuf)> {
         .filter_map(|package| {
             stored_dir(layout, &package.integrity).map(|dir| (package.scope, dir))
         })
+        .collect()
+}
+
+/// Stored skill roots for packages installed turned off by default.
+pub fn disabled_by_default_roots(layout: &Layout) -> Vec<PathBuf> {
+    list_packages(layout)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|package| package.disabled_by_default)
+        .filter_map(|package| stored_dir(layout, &package.integrity))
         .collect()
 }
 
@@ -429,6 +444,7 @@ pub fn install(
     registries: &BTreeMap<String, String>,
     scope: Scope,
     spec: &str,
+    disabled_by_default: bool,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String> {
@@ -453,11 +469,17 @@ pub fn install(
             commit: checkout.commit.clone(),
             integrity: stored.integrity.clone(),
             skills: stored.skills.clone(),
+            disabled_by_default,
         },
     );
     save_lock(layout, scope, &lock)?;
+    let status = if disabled_by_default {
+        "\nSkills were added turned off; turn on the ones you want."
+    } else {
+        ""
+    };
     Ok(format!(
-        "Installed {} ({}) at {} into {} scope.\nSkills: {}\nNo install scripts were run.",
+        "Installed {} ({}) at {} into {} scope.\nSkills: {}{status}\nNo install scripts were run.",
         plan.name,
         plan.label,
         short(&checkout.commit),
@@ -514,6 +536,7 @@ fn same_entry(entry: &LockEntry, package: &Package) -> bool {
         && entry.commit == package.commit
         && entry.integrity == package.integrity
         && entry.skills == package.skills
+        && entry.disabled_by_default == package.disabled_by_default
 }
 
 fn update_one(
