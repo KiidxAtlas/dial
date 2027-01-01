@@ -40,6 +40,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Check that the release runs the same build step
+        env:
+          PYTHONUTF8: '1'
+        run: python apps/desktop/scripts/test-release-policy.py
+
       # Must match desktop-release.yml exactly; test-release-policy.py compares the two.
       # build.sh runs both tools and encodes and decodes a clip before it succeeds.
       - name: Build bundled media tools with Visual Studio
