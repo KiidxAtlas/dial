@@ -77,11 +77,12 @@ pub(in crate::rpc) fn typed_ui_events() -> Vec<Value> {
             };
             ui.usage_with_timing(Some(10), Some(12), 0.5, reply.inference_timing());
             ui.efficiency(&json!({}));
+            ui.result_review(&json!({"status":"no_error_found"}));
             ui.session_review("fixture", &json!({}));
             ui.check_passed_with_delivery(&|| 2);
         },
     );
-    (0..7)
+    (0..8)
         .map(|_| {
             let frame = reader.recv_timeout(std::time::Duration::ZERO).unwrap();
             serde_json::from_slice(&frame).unwrap()
@@ -2607,6 +2608,38 @@ fn goal_edits_acquire_local_compute_only_when_they_produce_a_prompt() {
             },
         );
     }
+}
+
+#[test]
+fn model_edits_never_silently_skip_requested_preparation() {
+    with_runtime(
+        |_| {},
+        |runtime| {
+            runtime.acp = false;
+            let before = runtime.agent.session().control_state();
+            for (method, value) in [
+                ("set_model", json!("true")),
+                ("set_model_selection", Value::Null),
+            ] {
+                let err = runtime
+                    .handle_request(&json!({
+                        "method":method,
+                        "params":{
+                            "session_id":runtime.agent.session().id(),"level":"default",
+                            "provider":"mlx","model_id":"test","prepare_local_model":value
+                        }
+                    }))
+                    .unwrap_err();
+                assert_eq!(
+                    err.downcast_ref::<RequestError>().unwrap().code,
+                    ErrorCode::InvalidParams,
+                    "{method}: {err}"
+                );
+                assert_eq!(runtime.agent.session().control_state(), before);
+                assert!(runtime.compute.is_none());
+            }
+        },
+    );
 }
 
 #[test]

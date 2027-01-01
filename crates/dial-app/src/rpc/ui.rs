@@ -94,6 +94,30 @@ pub(super) struct RpcUi {
 }
 
 impl RpcUi {
+    fn emit_tool_call(&mut self, call_id: &str, name: &str, summary: &str, args: Option<&Value>) {
+        if let Some(stream) = &self.voice_stream {
+            stream.step(name, summary);
+        }
+        let mut event = json!({
+            "event": "tool_call",
+            "call_id": call_id,
+            "name": name,
+            "summary": summary,
+            "operation": running_operation(name),
+        });
+        // Controller-issued checks have no streamed model argument deltas.
+        if call_id.starts_with("focused-check:")
+            && let Some(args) = args
+        {
+            let mut arguments = args.clone();
+            if let Some(object) = arguments.as_object_mut() {
+                object.remove("_dial_check");
+            }
+            event["arguments"] = arguments;
+        }
+        self.out.emit(event);
+    }
+
     pub(super) fn publish_live_feed(&self, publish: impl FnOnce(&Layout, &str) -> Result<()>) {
         if let Some((layout, session)) = &self.live_feed
             && let Err(error) = publish(layout, session)
@@ -318,16 +342,10 @@ impl Ui for RpcUi {
         }));
     }
     fn tool_call_with_id(&mut self, call_id: &str, name: &str, summary: &str) {
-        if let Some(stream) = &self.voice_stream {
-            stream.step(name, summary);
-        }
-        self.out.emit(json!({
-            "event": "tool_call",
-            "call_id": call_id,
-            "name": name,
-            "summary": summary,
-            "operation": running_operation(name),
-        }));
+        self.emit_tool_call(call_id, name, summary, None);
+    }
+    fn tool_call_with_args(&mut self, call_id: &str, name: &str, summary: &str, args: &Value) {
+        self.emit_tool_call(call_id, name, summary, Some(args));
     }
     fn tool_result(&mut self, name: &str, output: &ToolOutput) {
         self.publish_live_feed(|layout, session| {
@@ -468,6 +486,14 @@ impl Ui for RpcUi {
         self.out.emit(
             dial_protocol::events::RpcEvent::Efficiency {
                 report: report.clone(),
+            }
+            .to_value(),
+        );
+    }
+    fn result_review(&mut self, record: &Value) {
+        self.out.emit(
+            dial_protocol::events::RpcEvent::ResultReview {
+                review: record.clone(),
             }
             .to_value(),
         );

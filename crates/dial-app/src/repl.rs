@@ -503,14 +503,26 @@ impl PrintUi {
             call["seconds"] = seconds.into();
         }
     }
-    fn tool_call_with_id(&mut self, call_id: &str, name: &str, summary: &str) {
+    fn tool_call_with_id(
+        &mut self,
+        call_id: &str,
+        name: &str,
+        summary: &str,
+        arguments: Option<&serde_json::Value>,
+    ) {
         if self.format != OutputFormat::Text {
             self.calls.push(serde_json::json!({"call_id":call_id,"name":name,"summary":summary,"is_error":false,"seconds":0.0}));
         }
         if self.format == OutputFormat::Text {
             self.terminal.tool_call(name, summary);
         }
-        self.event(|| serde_json::json!({"type":"tool_call","call_id":call_id,"name":name,"summary":summary}));
+        self.event(|| {
+            let mut event = serde_json::json!({"type":"tool_call","call_id":call_id,"name":name,"summary":summary});
+            if let Some(args) = arguments {
+                event["arguments"] = args.clone();
+            }
+            event
+        });
     }
     fn notice(&mut self, message: &str) {
         if self.format == OutputFormat::Text {

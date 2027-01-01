@@ -284,3 +284,40 @@ fn mcp_logout_needs_a_server_and_reports_whether_a_grant_was_removed() {
         json!({"server":"docs","removed":false})
     );
 }
+
+#[test]
+fn a_search_service_key_is_listed_saved_and_removed_without_reading_the_configuration() {
+    let home = tempfile::tempdir().unwrap();
+    let unread = || bail!("configuration read");
+    let row = || {
+        providers(home.path(), None)["search_keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["service"] == "exa")
+            .unwrap()
+            .clone()
+    };
+    let before = row();
+    assert_eq!(before["provider"], "api-key:search:exa");
+    assert_eq!(before["variable"], "EXA_API_KEY");
+    assert_eq!(before["key_saved"], false);
+
+    let endpoint = key_endpoint("api-key:search:exa", unread).unwrap();
+    assert_eq!(endpoint.base_url, "https://api.exa.ai/search");
+    assert!(key_endpoint("api-key:search:unknown", unread).is_err());
+    catalog::save_credential(home.path(), &endpoint.base_url, "exa-secret").unwrap();
+    assert_eq!(row()["key_saved"], true);
+    let listing = providers(home.path(), None);
+    assert_eq!(listing["search_order"][0], "exa");
+    assert!(!listing.to_string().contains("exa-secret"));
+
+    remove_api_key(
+        &AuthState::default(),
+        home.path(),
+        unread,
+        &json!({"provider":"api-key:search:exa","confirm":true}),
+    )
+    .unwrap();
+    assert_eq!(row()["key_saved"], false);
+}

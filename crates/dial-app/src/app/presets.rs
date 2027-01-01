@@ -1,4 +1,4 @@
-//! Named model presets (`model_presets.<name>`): a saved Roles tab, the Conversation model and every
+//! Named model presets (`model_presets.<name>`): a saved Roles tab, the Main model and every
 //! helper role with its thinking level. The Roles tab's preset rows and `/modelpreset` both create,
 //! update, apply, rename and delete presets through these owners; neither writes presets itself.
 

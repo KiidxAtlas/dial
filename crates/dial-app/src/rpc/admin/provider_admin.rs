@@ -19,6 +19,8 @@ use std::{
     time::Duration,
 };
 
+mod user_tools;
+
 const METHODS: &[&str] = &[
     "hello",
     "shutdown",
@@ -31,8 +33,8 @@ const METHODS: &[&str] = &[
     "remove_api_key",
 ];
 
-/// Custom endpoints without a project: only the user-level `providers` table can be read or
-/// changed here, and `list_models` only refreshes (a connection test).
+/// Settings without a project: only the user-level `providers` table, the default model and added
+/// connectors (see [`user_tools`]) can be reached here, and `list_models` only refreshes (a connection test).
 const ENDPOINT_METHODS: &[&str] = &[
     "get_settings",
     "set_setting",
@@ -94,7 +96,9 @@ fn endpoint_request(
         .strip_prefix("providers.")
         .is_some_and(|id| !id.is_empty());
     if !(endpoint || method == "get_settings" && key == "providers") {
-        return Err(refuse("provider setup only changes providers.<id>"));
+        return Err(refuse(
+            "provider setup only changes providers.<id>, mcp.<name> and the default model",
+        ));
     }
     if super::settings::scope(params)? != Scope::Global {
         return Err(refuse("open the project to change its own endpoints"));
@@ -161,11 +165,17 @@ fn serve(cwd: &Path, workspace: bool, generation: bool) -> Result<()> {
             "text_generation",
         )
     } else {
-        let extra = if endpoints { ENDPOINT_METHODS } else { &[] };
-        ([METHODS, extra].concat(), "provider_admin")
+        let (settings, tools) = if endpoints {
+            (ENDPOINT_METHODS, user_tools::METHODS)
+        } else {
+            (&[][..], &[][..])
+        };
+        ([METHODS, settings, tools].concat(), "provider_admin")
     };
     let mut job = super::text_generation::Job::default();
     let scanning = Arc::new(AtomicBool::new(false));
+    // Made on first use: most setup connections only sign in.
+    let mut tools: Option<user_tools::UserTools> = None;
     out.emit(json!({
         "event":"ready",
         "protocol_version": super::PROTOCOL_VERSION,
@@ -218,6 +228,25 @@ fn serve(cwd: &Path, workspace: bool, generation: bool) -> Result<()> {
                 }
                 "generate_text" if generation => {
                     if let Err(error) = job.start(&out, id, params, load_config) {
+                        out.result(id, Err(error));
+                    }
+                }
+                method
+                    if endpoints
+                        && (user_tools::METHODS.contains(&method)
+                            || user_tools::owns_setting(method, params)) =>
+                {
+                    let answer = match &tools {
+                        Some(_) => Ok(()),
+                        None => user_tools::UserTools::new(&layout.user_dir)
+                            .map(|made| tools = Some(made)),
+                    }
+                    .and_then(|()| {
+                        tools.as_ref().map_or(Ok(()), |tools| {
+                            tools.request(&state, &out, method, id, params)
+                        })
+                    });
+                    if let Err(error) = answer {
                         out.result(id, Err(error));
                     }
                 }

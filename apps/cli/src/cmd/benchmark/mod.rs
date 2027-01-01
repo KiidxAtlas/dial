@@ -395,6 +395,7 @@ fn shipped_overrides(shipped: &Config) -> (AssistanceOverrides, EfficiencyOverri
             bash_hints: Some(shipped.bash_interceptor.enabled),
         },
         EfficiencyOverrides {
+            compact_requests: Some(shipped.efficiency.compact_requests),
             tool_preview_bytes: Some(shipped.efficiency.tool_preview_bytes),
             history_token_cap: Some(shipped.efficiency.history_token_cap),
             compaction_enabled: Some(shipped.compaction.enabled),
@@ -908,6 +909,9 @@ fn apply_assistance(config: &mut Config, overrides: &AssistanceOverrides) {
 
 /// Applies per-configuration context-economy overrides on top of the user's config; unset fields keep it.
 fn apply_efficiency(config: &mut Config, overrides: &EfficiencyOverrides) {
+    if let Some(compact) = overrides.compact_requests {
+        config.efficiency.compact_requests = compact;
+    }
     if let Some(bytes) = overrides.tool_preview_bytes {
         config.efficiency.tool_preview_bytes = bytes;
     }
@@ -1068,6 +1072,7 @@ fn assistance_settings(config: &Config) -> serde_json::Value {
 /// Effective context-economy values recorded per configuration, after overrides and defaults.
 fn efficiency_settings(config: &Config) -> serde_json::Value {
     json!({
+        "compact_requests": config.efficiency.compact_requests,
         "tool_preview_bytes": config.efficiency.tool_preview_bytes,
         "history_token_cap": config.efficiency.history_token_cap,
         "compaction_enabled": config.compaction.enabled,

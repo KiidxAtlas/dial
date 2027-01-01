@@ -1380,7 +1380,16 @@ impl ActorRuntime<'_> {
                 .map_err(|error| coded(ErrorCode::Refused, error))?;
         }
         let prepare_local_model = matches!(method, "set_model" | "set_model_selection")
-            && params["prepare_local_model"] == true;
+            && match params.get("prepare_local_model") {
+                None => false,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => {
+                    return Err(coded(
+                        ErrorCode::InvalidParams,
+                        "prepare_local_model must be a boolean",
+                    ));
+                }
+            };
         if prepare_local_model && params["provider"] != "mlx" {
             return Err(coded(
                 ErrorCode::InvalidParams,

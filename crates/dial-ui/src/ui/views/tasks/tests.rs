@@ -166,7 +166,7 @@ fn long_cards_collapse_to_the_change_unless_expanded() {
     assert_eq!(
         text,
         [
-            "    … 1 more",
+            "    … 2 more",
             "  ✓ t19",
             "  ✓ t20",
             "  ● t21",
@@ -176,7 +176,7 @@ fn long_cards_collapse_to_the_change_unless_expanded() {
     );
     assert_eq!(
         card_rows(&changes(&before, &after), 60, &theme, true).len(),
-        13
+        14
     );
 }
 

@@ -1058,6 +1058,8 @@ impl AssistanceOverrides {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct EfficiencyOverrides {
+    /// Opt into compact built-in guidance and retained shell previews for this comparison.
+    pub compact_requests: Option<bool>,
     /// Maps to `efficiency.tool_preview_bytes`: 0 or 1024..=16384.
     pub tool_preview_bytes: Option<usize>,
     /// Maps to `efficiency.history_token_cap`: 0 or 8192..=2_000_000.

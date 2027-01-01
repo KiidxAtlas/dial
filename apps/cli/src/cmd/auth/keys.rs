@@ -11,6 +11,7 @@ use dial::llm::{
     catalog::{self, KeyEndpoint},
     provider,
 };
+use dial::tools::net::web;
 use std::{
     io::{self, Write as _},
     sync::atomic::AtomicBool,
@@ -24,6 +25,7 @@ fn endpoints(layout: &Layout) -> Result<Vec<KeyEndpoint>> {
             label: row.label.clone(),
             base_url: row.base_url.clone(),
         })
+        .chain(web::SEARCH_KEYS.iter().map(web::SearchKey::endpoint))
         .chain(catalog::configured_key_endpoints(&config))
         .filter(|row| {
             !row.base_url.contains('#') && provider::endpoint_url(&row.base_url, true).is_ok()

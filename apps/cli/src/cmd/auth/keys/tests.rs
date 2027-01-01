@@ -82,3 +82,21 @@ fn optional_verification_saves_nothing_when_unverifiable_or_unlisted() {
     assert!(verifiable(&router(catalog::OPENROUTER_BASE_URL)));
     assert!(!verifiable(&router("https://proxy.invalid/api/v1")));
 }
+
+#[test]
+fn search_services_are_offered_and_save_without_verification() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::with_user_dir(project.path(), home.path().into()).unwrap();
+    let rows = endpoints(&layout).unwrap();
+    for key in &web::SEARCH_KEYS {
+        assert!(rows.contains(&key.endpoint()), "{}", key.name());
+    }
+    let exa = rows.iter().find(|row| row.id == "search:exa").unwrap();
+    assert!(!verifiable(exa));
+    let token = SecretToken::new("synthetic-search".into());
+    apply(&layout, exa, Some(&token)).unwrap();
+    assert!(catalog::stored_credential_urls(&layout.user_dir).contains(&exa.base_url));
+    apply(&layout, exa, None).unwrap();
+    assert!(catalog::stored_credential_urls(&layout.user_dir).is_empty());
+}

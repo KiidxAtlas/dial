@@ -24,7 +24,7 @@ impl PrintUi {
                 str("delta"),
             ),
             "tool_call" => match call_id {
-                Some(id) => self.tool_call_with_id(id, name, str("summary")),
+                Some(id) => self.tool_call_with_id(id, name, str("summary"), body.get("arguments")),
                 None => self.tool_call(name, str("summary")),
             },
             "tool_output" => self.tool_output_event(call_id, name, str("delta")),
@@ -56,6 +56,9 @@ impl PrintUi {
                 self.usage_breakdown = json!({"total":body["total"],"turn":body["turn"]})
             }
             "efficiency" => self.efficiency(&body["report"]),
+            "result_review" => {
+                self.event(|| json!({"type":"result_review","review":body["review"]}))
+            }
             "policy_explanation" => self.render_policy_explanation(
                 str("call_id"),
                 str("tool"),

@@ -533,13 +533,13 @@ fn turn_drafter_row_follows_the_turn_optimizer_setting() {
     assert_eq!(o.visible_roles().len(), ROLES.len() - 1);
     // The roles are followed by the "save as preset" row (no presets saved yet).
     assert_eq!(o.list_len(), ROLES.len());
-    assert!(!draw(&mut o, &rig, 130, 40).contains(TURN_DRAFTER));
+    assert!(!draw(&mut o, &rig, 130, 40).contains(role_label(TURN_DRAFTER)));
     config.experimental.turn_optimizer = true;
     o.set_roles(config.role_statuses());
     assert_eq!(o.visible_roles().len(), ROLES.len());
     o.cursor = ROLES.len() - 1;
     let shown = draw(&mut o, &rig, 130, 40);
-    assert!(shown.contains(TURN_DRAFTER), "{shown}");
+    assert!(shown.contains(role_label(TURN_DRAFTER)), "{shown}");
     assert!(shown.contains("follows main"), "{shown}");
 }
 
@@ -1137,10 +1137,7 @@ fn detail_lines_name_context_state_and_roles_using_the_model() {
     );
     let mut o = ModelOverlay::new(Some(discovery()), roles, Scope::Global);
     let shown = draw(&mut o, &rig, 130, 30);
-    assert!(
-        shown.contains("assigned to: Conversation (main), Advisor (coach)"),
-        "{shown}"
-    );
+    assert!(shown.contains("assigned to: Main, Coach"), "{shown}");
     send(&mut o, &rig, key(KeyCode::Down));
     let shown = draw(&mut o, &rig, 130, 30);
     assert!(
@@ -1314,8 +1311,8 @@ fn ctrl_a_opens_the_role_chooser_and_assigns_that_role() {
     let shown = draw(&mut o, &rig, 120, 30);
     assert!(
         shown.contains("ASSIGN LM-STUDIO/QWEN-WARM TO:")
-            && shown.contains("Fast helpers")
-            && shown.contains("Decisions"),
+            && shown.contains("Small")
+            && shown.contains("Decision"),
         "{shown}"
     );
     for removed in ["planner", "judge", "grounding", "image_embedding"] {
@@ -1350,7 +1347,7 @@ fn roles_view_lists_roles_picks_models_and_clears() {
         "{shown}"
     );
     assert!(
-        shown.contains("Advisor") && shown.contains("Decisions") && !shown.contains("planner"),
+        shown.contains("Coach") && shown.contains("Decision") && !shown.contains("planner"),
         "every role must be listed: {shown}"
     );
     send(&mut o, &rig, key(KeyCode::Down));
@@ -2235,14 +2232,17 @@ fn compact_roles_prioritize_assignments_and_keep_the_full_effect_in_details() {
     let shown = draw(&mut o, &rig, 60, 20);
     let row = shown
         .lines()
-        .find(|line| line.contains("Conversation") && line.contains("ollama/llama3"));
+        .find(|line| line.contains("Main") && line.contains("ollama/llama3"));
     assert!(
         row.is_some() && shown.contains("Assign: session + user default"),
         "{shown}"
     );
     assert!(shown.contains("details") && !shown.contains("Enter picks the model"));
     send(&mut o, &rig, shifted_function(12));
-    assert!(draw(&mut o, &rig, 60, 20).contains("project overrides cleared"));
+    // The sentence wraps at this width, so compare it without line breaks.
+    let details = draw(&mut o, &rig, 60, 20);
+    let details = details.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(details.contains("project overrides cleared"), "{details}");
 }
 
 #[test]
@@ -2744,7 +2744,7 @@ fn detail_focus_has_a_terminal_safe_key_and_never_navigates_or_assigns_models() 
             send(&mut o, &rig, key(code));
             assert_eq!(o.cursor, 0);
         }
-        assert!(draw(&mut o, &rig, w, h).contains("Enter: Conversation"));
+        assert!(draw(&mut o, &rig, w, h).contains("Enter: Main"));
         assert_handled(&mut o, &rig, key(KeyCode::Esc));
         send(&mut o, &rig, key(KeyCode::Down));
         assert_eq!(o.cursor, 1, "Escape restores model-list navigation");
@@ -2924,7 +2924,7 @@ fn picking_a_model_with_thinking_levels_asks_for_the_level_first() {
         OverlayEvent::None
     ));
     let shown = draw(&mut o, &rig, 130, 30);
-    assert!(shown.contains("Claude Haiku (Task workers)"), "{shown}");
+    assert!(shown.contains("Claude Haiku (Task)"), "{shown}");
     assert!(shown.contains("default"), "{shown}");
     send(&mut o, &rig, key(KeyCode::Down));
     match send(&mut o, &rig, key(KeyCode::Enter)) {
