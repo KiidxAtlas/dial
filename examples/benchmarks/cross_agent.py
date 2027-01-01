@@ -29,6 +29,8 @@ import time
 import tomllib
 from pathlib import Path
 
+from tool_origins import dial_origin, origin_counts
+
 PORTABLE_CHECKS = {"file_exists", "file_contains", "file_equals", "command", "response_equals"}
 CHECK_TIMEOUT_SECS = 120
 TOKEN_FIELDS = ("input_total", "uncached_input", "cache_read", "cache_write", "output")
@@ -45,8 +47,9 @@ DYNAMIC_MAPS = frozenset({"requests_by_phase", "prefix_invalidations", "recovery
                           "interventions", "read_reuse"})
 # First-result timestamps are observations relative to each turn's start, not additive counters.
 PER_TURN_FIELDS = frozenset({"first_tool_result_ms", "first_workspace_change_result_ms"})
+REPLY_COUNTERS = ("observed_reply_text_bytes", "observed_tool_argument_bytes")
 PROJECTION_COUNTERS = ("requests", "requests_before_first_workspace_change_result", "stable_message_bytes",
-                       "changed_message_bytes", "observed_reply_text_bytes", "observed_tool_argument_bytes")
+                       "changed_message_bytes", *REPLY_COUNTERS)
 UNKNOWN = object()
 SKIP = object()
 STDERR_EXCERPT_CHARS = 800
@@ -288,6 +291,37 @@ def projection_totals(trials):
     return totals
 
 
+def counter(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def sum_known(values):
+    """A missing observation invalidates this counter, not the other generation counters."""
+    total = 0
+    for value in values:
+        if value is None:
+            return None
+        total += value
+    return total
+
+
+def text_bytes(text):
+    try:
+        return len(text.encode("utf-8")) if isinstance(text, str) else None
+    except UnicodeEncodeError:
+        return None
+
+
+def argument_bytes(arguments):
+    # Match Dial's compact JSON measurement of decoded arguments, not the original wire encoding.
+    if not isinstance(arguments, dict):
+        return None
+    try:
+        return text_bytes(json.dumps(arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
+    except ValueError:
+        return None
+
+
 def parse_dial_json(stdout, *, require_cache_usage=False):
     """Read the terminal result from `dial -p` JSON or stream-JSON; ignore diagnostic events."""
     usage = empty_usage()
@@ -315,6 +349,8 @@ def parse_dial_json(stdout, *, require_cache_usage=False):
     # Dial's `input` already includes cached prompt tokens.
     usage["uncached_input"] = max(usage["input_total"] - cache_read - cache_write, 0)
     calls = result.get("tool_calls") or []
+    if isinstance(result.get("tool_calls"), list):
+        usage.update(origin_counts(dial_origin(call.get("call_id")) for call in calls))
     for call in calls:
         count_tool(usage, call.get("name") or "?")
     usage["tool_errors"] = sum(1 for call in calls if call.get("is_error"))
@@ -327,19 +363,28 @@ def parse_dial_json(stdout, *, require_cache_usage=False):
     usage["models"] = sorted(by_model)
     # Kept beside the usage record so `add_usage` never mixes it into token totals.
     usage["efficiency"] = parse_efficiency(result)
+    projection = usage["efficiency"]["projection_bytes"]
+    projection = projection if isinstance(projection, dict) else {}
+    # Dial's ledger includes reasoning=0 even when the provider never reported reasoning.
+    covered = (usage["usage_complete"] and usage["requests"] and
+               counter(total.get("reasoning_reported_responses")) == usage["requests"])
+    usage["generation"] = {
+        **{key: counter(projection.get(key)) for key in REPLY_COUNTERS},
+        "final_text_bytes": text_bytes(result.get("text")),
+        "observed_thinking_bytes": None,
+        "reasoning_tokens": counter(total.get("reasoning")) if covered else None,
+    }
     return result.get("text"), usage
 
 
-def message_text(message):
-    content = message.get("content")
-    if isinstance(content, str):
-        return content
-    return "".join(part.get("text", "") for part in content or [] if part.get("type") == "text")
-
-
 def parse_omp_json(stdout):
-    """`omp -p --mode json`: one JSON event per line; usage is reported per assistant message."""
+    """Pi/OMP JSONL: count only assistant message_end, not deltas, execution events or transcript copies.
+    Decoded sizes describe observed content only. Never infer reasoning tokens from bytes or add them to output.
+    """
+    replies, arguments, thinking, reasoning = [], [], [], []
+    assistant_ids, executions = set(), []
     usage = empty_usage()
+    final_bytes = None
     final_text = None
     models = set()
     for line in stdout.splitlines():
@@ -363,16 +408,62 @@ def parse_omp_json(stdout):
                 usage["output"] += reported.get("output", 0)
             if message.get("provider") and message.get("model"):
                 models.add(f"{message['provider']}/{message['model']}")
-            text = message_text(message)
+            reasoning.append(counter((reported or {}).get("reasoningTokens")))
+            # A later tool-only or malformed reply must not turn progress prose into
+            # a measured final answer. Preserve the scorer's last nonblank text.
+            final_bytes = None
+            content = message.get("content")
+            if isinstance(content, str):
+                content = [{"type": "text", "text": content}]
+            if not isinstance(content, list):
+                replies.append(None)
+                arguments.append(None)
+                thinking.append(None)
+                continue
+            parts = []
+            complete_text = True
+            for block in content:
+                if not isinstance(block, dict):
+                    replies.append(None)
+                    arguments.append(None)
+                    thinking.append(None)
+                    complete_text = False
+                elif block.get("type") == "text":
+                    value = block.get("text")
+                    replies.append(text_bytes(value))
+                    if isinstance(value, str):
+                        parts.append(value)
+                    else:
+                        complete_text = False
+                elif block.get("type") == "toolCall":
+                    if isinstance(block.get("id"), str) and block["id"]:
+                        assistant_ids.add(block["id"])
+                    arguments.append(argument_bytes(block.get("arguments")))
+                elif block.get("type") == "thinking":
+                    thinking.append(None if block.get("redacted") else text_bytes(block.get("thinking")))
+            text = "".join(parts)
             if text.strip():
                 final_text = text
+                if complete_text:
+                    final_bytes = text_bytes(text)
         elif kind == "tool_execution_end":
+            executions.append(event.get("toolCallId"))
             count_tool(usage, event.get("toolName") or "?")
             usage["tool_errors"] += bool(event.get("isError"))
     usage["input_total"] = usage["uncached_input"] + usage["cache_read"] + usage["cache_write"]
     usage["models"] = sorted(models)
     if usage["requests"] == 0:
         usage["usage_complete"] = False
+    else:
+        usage.update(origin_counts("model" if isinstance(key, str) and key in assistant_ids else "unknown"
+                                   for key in executions))
+        usage["generation"] = {
+            "observed_reply_text_bytes": sum_known(replies),
+            "observed_tool_argument_bytes": sum_known(arguments),
+            "final_text_bytes": final_bytes,
+            "observed_thinking_bytes": sum_known(thinking) if thinking else None,
+            "reasoning_tokens": sum_known(reasoning),
+        }
     return final_text, usage
 
 
@@ -525,6 +616,8 @@ def add_usage(total, part, agent):
     before = set(total.get("known_fields", MEASUREMENT_FIELDS if total["usage_complete"] else []))
     known = set(part.get("known_fields", MEASUREMENT_FIELDS if part["usage_complete"] else []))
     total["known_fields"] = sorted(before & known)
+    for field in ("model_tool_calls", "automatic_tool_calls"):
+        total[field] = sum_known((total.get(field, 0), part.get(field)))
     for field in (*TOKEN_FIELDS, "requests", "tool_calls", "tool_errors"):
         total[field] = (total[field] + part[field]
                         if total[field] is not None and part[field] is not None else None)
@@ -698,6 +791,10 @@ def run_trial(agent, case, suite_root, repetition, work_root, values, timeout, k
         checks.append({"index": len(checks), "kind": "registry_discovery_trace",
                        "result": trace_check["result"]})
     scored = [c for c in checks if c["result"] != "not_portable"]
+    # Generation diagnostics are independent of token accounting. Keep partial observations per turn.
+    generations = [turn.get("usage", {}).get("generation") for turn in turns]
+    if not agent_error and usage["usage_complete"] and generations and all(generations):
+        usage["generation"] = {field: sum_known(g.get(field) for g in generations) for field in generations[0]}
     record = {
         "agent": agent["name"], "case": case["id"], "repetition": repetition,
         "categories": case.get("categories", []),
@@ -782,6 +879,8 @@ def summarize(trials, agents):
             "median_requests": median([t["usage"]["requests"] for t in complete]),
             "total_tool_calls": (sum(t["usage"]["tool_calls"] for t in own)
                                  if all(t["usage"]["tool_calls"] is not None for t in own) else None),
+            "total_model_tool_calls": sum_known(t["usage"].get("model_tool_calls") for t in own),
+            "total_automatic_tool_calls": sum_known(t["usage"].get("automatic_tool_calls") for t in own),
             "total_tool_errors": (sum(t["usage"]["tool_errors"] for t in own)
                                   if all(t["usage"]["tool_errors"] is not None for t in own) else None),
             "total_delegations": sum(t["usage"]["delegations"] for t in own),
@@ -818,12 +917,14 @@ def table(summary, by_case, agents):
             ("median output tok", "median_output_tokens", lambda v: f"{v:,.0f}"),
             ("median requests", "median_requests", lambda v: f"{v:g}"),
             ("tool calls (total)", "total_tool_calls", str),
+            ("model tool calls", "total_model_tool_calls", str),
+            ("automatic tool calls", "total_automatic_tool_calls", str),
             ("delegated calls (total)", "total_delegations", str),
             ("tool errors (total)", "total_tool_errors", str),
             ("trials with efficiency", "efficiency_known_trials", str)]
     lines.append("")
     for label, key, fmt in rows:
-        cells = [summary[n][key] for n in names]
+        cells = [summary[n].get(key) for n in names]
         lines.append(label.ljust(36) + "".join(("n/a" if v is None else fmt(v)).rjust(12) for v in cells))
     return "\n".join(lines)
 
