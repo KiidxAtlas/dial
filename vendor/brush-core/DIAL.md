@@ -34,6 +34,13 @@ Local changes (drop this copy once upstream ships equivalent behaviour):
 - Loops yield cooperatively (`src/interp.rs`: `for`, `while`/`until` and arithmetic `for` call
   `tokio::task::coop::consume_budget` each iteration). Without it a background loop of builtins
   (`while :; do :; done &`) never returns `Pending`, so the job's kill request is never observed.
+- Compound commands and functions that are pipeline stages, and `<(…)`/`>(…)` bodies, run at the
+  same time as the rest of the pipeline (`src/commands.rs` `spawn_in_subshell`, used by
+  `src/interp.rs`; `src/results.rs` `StartedTask` carries a cancel handle). Upstream ran a compound
+  stage to completion before starting its reader, so `for f in *; do cat "$f"; done | grep -c x`
+  hung once the output exceeded the pipe's capacity. Stages run on Tokio's blocking pool because
+  builtins block on pipes. `exit` in a stage no longer leaves the parent shell, and a builtin's
+  broken pipe ends its subshell, as SIGPIPE does in Bash.
 - `/dev/tcp/HOST/PORT` and `/dev/udp/HOST/PORT` redirections (`src/devnet.rs`, hooked from
   `Shell::open_file` in `src/shell/fs.rs`; `src/openfiles.rs` `OpenFile::into_child_stdio`, used by
   `src/commands.rs`). Each resolved address is tried in turn; errors read as Bash's. Unix turns the

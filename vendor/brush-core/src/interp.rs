@@ -673,6 +673,17 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                     }
                 }
 
+                // The stages of a pipeline run at the same time; waiting here would leave the
+                // reader of this stage's output unstarted and block once the pipe is full.
+                if let commands::ShellForCommand::OwnedShell { target, .. } = pipeline_context.shell
+                {
+                    return Ok(commands::spawn_in_subshell(
+                        *target,
+                        params,
+                        compound.clone(),
+                    ));
+                }
+
                 Ok(compound
                     .execute(&mut pipeline_context.shell, &params)
                     .await?
@@ -1972,7 +1983,7 @@ fn setup_process_substitution(
 ) -> Result<(ShellFd, OpenFile), error::Error> {
     // TODO(execute): Don't execute synchronously!
     // Execute in a subshell.
-    let mut subshell = shell.clone();
+    let subshell = shell.clone();
 
     // Set up execution parameters for the child execution.
     let mut child_params = params.clone();
@@ -1995,13 +2006,10 @@ fn setup_process_substitution(
 
     // Asynchronously spawn off the subshell; we intentionally don't block on its
     // completion.
-    let subshell_cmd = subshell_cmd.to_owned();
+    let running = commands::spawn_in_subshell(subshell, child_params, subshell_cmd.list.clone());
+    // Holds the subshell until it ends or the runtime shuts down; its result is ignored.
     tokio::spawn(async move {
-        // Intentionally ignore the result of the subshell command.
-        let _ = subshell_cmd
-            .list
-            .execute(&mut subshell, &child_params)
-            .await;
+        let _ = running.wait().await;
     });
 
     // Starting at 63 (a.k.a. 64-1)--and decrementing--look for an

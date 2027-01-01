@@ -247,8 +247,12 @@ pub enum ExecutionSpawnResult {
     Completed(ExecutionResult),
     /// Indicates that a process was started and had not yet completed.
     StartedProcess(processes::ChildProcess),
-    /// Indicates that a task was started to handle the execution asynchronously.
-    StartedTask(tokio::task::JoinHandle<Result<ExecutionResult, error::Error>>),
+    /// Indicates that a task was started to handle the execution asynchronously. Dropping the
+    /// sender, if any, cancels the task at its next suspension point.
+    StartedTask(
+        tokio::task::JoinHandle<Result<ExecutionResult, error::Error>>,
+        Option<tokio::sync::oneshot::Sender<()>>,
+    ),
 }
 
 impl From<ExecutionResult> for ExecutionSpawnResult {
@@ -272,7 +276,7 @@ impl ExecutionSpawnResult {
                 }
             }
             Self::Completed(result) => ExecutionWaitResult::Completed(result),
-            Self::StartedTask(join_handle) => {
+            Self::StartedTask(join_handle, _cancel_on_drop) => {
                 let result = join_handle.await?;
                 ExecutionWaitResult::Completed(result?)
             }
@@ -285,7 +289,7 @@ impl ExecutionSpawnResult {
         let result = match self {
             Self::StartedProcess(child) => ExecutionWaitResult::Stopped(child),
             Self::Completed(result) => ExecutionWaitResult::Completed(result),
-            Self::StartedTask(join_handle) => {
+            Self::StartedTask(join_handle, _cancel_on_drop) => {
                 // TODO(jobs): This isn't right.
                 let result = join_handle.await?;
                 ExecutionWaitResult::Completed(result?)
