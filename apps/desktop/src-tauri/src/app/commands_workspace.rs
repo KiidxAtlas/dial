@@ -531,14 +531,12 @@ pub(super) async fn open_external_file(
     main_only(&webview, "open files")?;
     tauri::async_runtime::spawn_blocking(move || {
         let file = files::openable_external(&path)?;
-        if file.is_file() {
-            if let Some(line) = line {
-                if let Ok(uri) = files::vscode_line_uri(&file, line) {
-                    if tauri_plugin_opener::open_url(uri, None::<&str>).is_ok() {
-                        return Ok(());
-                    }
-                }
-            }
+        if file.is_file()
+            && let Some(line) = line
+            && let Ok(uri) = files::vscode_line_uri(&file, line)
+            && tauri_plugin_opener::open_url(uri, None::<&str>).is_ok()
+        {
+            return Ok(());
         }
         tauri_plugin_opener::open_path(&file, None::<&str>)
             .map_err(|e| format!("Could not open {path}: {e}"))
