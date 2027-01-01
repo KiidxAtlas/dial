@@ -50,6 +50,17 @@ class ReleasePolicyTests(unittest.TestCase):
         ]:
             self.assertIn(target, workflow, f"missing release target {target}")
 
+    def test_media_check_runs_the_release_build_step(self):
+        workflows = Path(__file__).resolve().parents[3] / '.github/workflows'
+        steps = []
+        for name in ['desktop-release.yml', 'desktop-media.yml']:
+            _, found, rest = (workflows / name).read_text().partition(
+                '      - name: Build bundled media tools with Visual Studio\n')
+            self.assertTrue(found, f'{name} has no Windows media step')
+            steps.append(rest.split('\n\n', 1)[0].rstrip())
+        self.assertIn('packaging/media/build.sh', steps[0])
+        self.assertEqual(*steps)
+
     def test_desktop_release_does_not_replace_cli_latest(self):
         workflow = (Path(__file__).resolve().parents[3] / '.github/workflows/desktop-release.yml').read_text()
         self.assertIn('tag=desktop-v$tag', workflow)

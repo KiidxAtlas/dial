@@ -23,6 +23,9 @@ case "$target" in
     flags+=(--enable-cross-compile --target-os=darwin --arch="${target%%-*}" --cc="clang -arch $arch" --enable-videotoolbox --enable-audiotoolbox --enable-zlib) ;;
   *windows-msvc)
     suffix=.exe
+    # The make on GitHub's Windows PATH is MinGW's. It starts sh through a Windows command line, which
+    # halves the backslashes in FFmpeg's dependency rule. FFmpeg's MSVC build needs MSYS2's own make.
+    pacman -S --needed --noconfirm --noprogressbar make
     flags+=(--toolchain=msvc --arch="${target%%-*}" --disable-asm --enable-mediafoundation) ;;
   *linux-gnu) flags+=(--enable-zlib) ;;
   *) exit 1 ;;

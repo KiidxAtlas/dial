@@ -17,6 +17,10 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+### Fixed
+
+- Dial Desktop release builds can compile the bundled FFmpeg and ffprobe on Windows x64 and Arm64. This build failure kept Desktop 0.4.16 from being published. Pull requests that change the media build now run it on both.
+
 ## [0.4.16] - 2027-01-01
 
 ### Changed

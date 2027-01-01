@@ -1,0 +1,52 @@
+# Builds the FFmpeg and ffprobe that Dial Desktop bundles on Windows, before a release tag depends
+# on them. It reads no secrets and uploads nothing.
+name: Desktop Media Tools
+
+on:
+  pull_request:
+    paths:
+      - apps/desktop/packaging/media/**
+      - .github/workflows/desktop-release.yml
+      - .github/workflows/desktop-media.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-media-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Build media tools (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      # Keep runners and targets identical to desktop-release.yml.
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # Must match desktop-release.yml exactly; test-release-policy.py compares the two.
+      # build.sh runs both tools and encodes and decodes a clip before it succeeds.
+      - name: Build bundled media tools with Visual Studio
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VS=%%i"
+          call "%VS%\Common7\Tools\VsDevCmd.bat" -arch=${{ startsWith(matrix.target, 'aarch64') && 'arm64' || 'amd64' }} || exit /b 1
+          set "MSYS2_PATH_TYPE=inherit"
+          C:\msys64\usr\bin\bash.exe -lc "cd '%GITHUB_WORKSPACE%' && bash apps/desktop/packaging/media/build.sh apps/desktop/src-tauri/binaries/media '${{ matrix.target }}'"
