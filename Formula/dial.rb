@@ -1,25 +1,25 @@
 class Dial < Formula
   desc "Local-first coding agent harness"
   homepage "https://github.com/KiidxAtlas/dial"
-  version "0.4.14"
+  version "0.4.16"
   on_macos do
     on_arm do
       url "https://github.com/KiidxAtlas/dial/releases/download/v#{version}/dial-v#{version}-aarch64-apple-darwin.tar.gz"
-      sha256 "08e6e7724d765f96ca178b31a398076d5add4f343d89fd13cf6c124027b00182"
+      sha256 "53fbe04fd2d095381d26142e67a6581429c3bf05098e2708d79ed1bd2818775e"
     end
     on_intel do
       url "https://github.com/KiidxAtlas/dial/releases/download/v#{version}/dial-v#{version}-x86_64-apple-darwin.tar.gz"
-      sha256 "798149d2e4d0b2a2d395b5979d9e8fb6d61024cde758ef2eed090263acee79f0"
+      sha256 "f1c0ab3efc42a46f8b910a27d53a786aa29df0ccbf62b7be3a8e819c465fe04a"
     end
   end
   on_linux do
     on_arm do
       url "https://github.com/KiidxAtlas/dial/releases/download/v#{version}/dial-v#{version}-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "5f639a325132d6870bce20dc868732592757210474f307930c3273ccad17f58a"
+      sha256 "8617c36dd12588736e7036ef9144e6ff4e66771e6b821626d5de14c721cd8924"
     end
     on_intel do
       url "https://github.com/KiidxAtlas/dial/releases/download/v#{version}/dial-v#{version}-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "5516f48087f002f164a7d252860a6a24d3f8dfa02a6d49f0616df9a4e8782f90"
+      sha256 "b49aeb1c1bbfbfe8524f39ac63fe07c4d75163b977e816e71a1fab54f395bc84"
     end
   end
 
