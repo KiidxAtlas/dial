@@ -193,3 +193,56 @@ fn reaping_the_leader_first_stops_the_rest_of_its_group() {
     // Dropping after the reap never signals the (now reusable) group ID again.
     drop(group);
 }
+
+/// `timeout` and job-control shells move their child to a new process group in the same session.
+#[test]
+fn interruption_stops_descendants_in_other_groups_but_not_other_sessions() {
+    let script =
+        |call: &str| format!("perl -MPOSIX -e '{call}; $|=1; print \"$$\\n\"; sleep 30' & wait");
+    for (call, survives) in [("setpgid(0,0)", false), ("setsid()", true)] {
+        for owner in ["runner", "group"] {
+            let mut member = None;
+            let mut seen = |bytes: &[u8]| {
+                let pid = String::from_utf8_lossy(bytes).trim().parse().unwrap();
+                member = crate::platform::procinfo::ProcId::of(pid);
+            };
+            if owner == "runner" {
+                let cancel = AtomicBool::new(false);
+                let done = run(
+                    sh(&script(call)),
+                    None,
+                    Duration::from_secs(10),
+                    100,
+                    &cancel,
+                    &mut |stream, bytes| {
+                        assert_eq!(stream, Stream::Stdout);
+                        seen(bytes);
+                        cancel.store(true, Ordering::Release);
+                    },
+                )
+                .unwrap();
+                assert!(done.cancelled);
+            } else {
+                use std::io::BufRead;
+                let mut command = sh(&script(call));
+                command.stdout(Stdio::piped());
+                let child = crate::platform::process::spawn_group(&mut command).unwrap();
+                let mut group = ProcessGroup::new(child);
+                let mut line = String::new();
+                std::io::BufReader::new(group.take_stdout().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                seen(line.as_bytes());
+                group.terminate();
+            }
+            let member = member.expect("live descendant");
+            let deadline = Instant::now() + Duration::from_secs(if survives { 1 } else { 5 });
+            while member.alive() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let alive = member.alive();
+            member.signal(crate::platform::procinfo::SIGKILL);
+            assert_eq!(alive, survives, "{call} under {owner}");
+        }
+    }
+}

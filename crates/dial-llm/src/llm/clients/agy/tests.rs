@@ -250,6 +250,71 @@ fn tool_updates_become_one_row_that_settles_once() {
 }
 
 #[test]
+fn web_search_tool_updates_extract_structured_search_evidence() {
+    let mut tools = Vec::new();
+    let start = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "ws1",
+        "title": "Search the web",
+        "kind": "search",
+        "status": "pending",
+        "rawInput": {"query": "Rust workspace layering"}
+    });
+    let started = render::tool_update(&mut tools, &start).unwrap();
+    assert_eq!(started.name, "web_search");
+    assert_eq!(started.arguments["query"], "Rust workspace layering");
+    assert!(started.result.is_none());
+
+    let done = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "ws1",
+        "status": "completed",
+        "content": [{
+            "type": "content",
+            "content": {
+                "type": "text",
+                "text": "The search for \"Rust workspace layering\" returned the following summary:\nStrict crate layering prevents cyclic dependencies.\n\nSources:\n[1] [doc.rust-lang.org](https://doc.rust-lang.org/book/)\n[2] [rust-lang.github.io](https://rust-lang.github.io/api-guidelines/)\n[3] [bad](javascript:alert(1))\n"
+            }
+        }]
+    });
+    let settled = render::tool_update(&mut tools, &done).unwrap();
+    let data = settled.result.as_ref().unwrap().data.as_ref().unwrap();
+    assert_eq!(data["provider"], "antigravity");
+    assert_eq!(data["cached"], false);
+    assert_eq!(data["intent"], "research");
+    assert_eq!(
+        data["results"],
+        json!([
+            {
+                "title": "doc.rust-lang.org",
+                "url": "https://doc.rust-lang.org/book/",
+                "snippet": "Strict crate layering prevents cyclic dependencies."
+            },
+            {
+                "title": "rust-lang.github.io",
+                "url": "https://rust-lang.github.io/api-guidelines/",
+                "snippet": "Strict crate layering prevents cyclic dependencies."
+            }
+        ])
+    );
+    assert_eq!(settled.record()["data"], *data);
+
+    // Local code search with locations or path keys must remain `grep`, not `web_search`.
+    let local_grep = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "g1",
+        "title": "Search files",
+        "kind": "search",
+        "status": "completed",
+        "locations": [{"path": "/w/src"}],
+        "rawInput": {"query": "ProviderTool", "path": "/w/src"}
+    });
+    let grep = render::tool_update(&mut tools, &local_grep).unwrap();
+    assert_eq!(grep.name, "grep");
+    assert!(grep.result.unwrap().data.is_none());
+}
+
+#[test]
 fn finished_turn_records_its_tools_on_the_assistant_message() {
     let mut tools = Vec::new();
     render::tool_update(

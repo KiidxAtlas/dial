@@ -151,6 +151,13 @@ fn startup_diagnostic(error: &anyhow::Error, stderr: &str, program: &std::ffi::O
             "{error:#}; server executable: {program}; server stderr (last {ERROR_TAIL_BYTES} bytes):\n{stderr}"
         )
     };
+    if stderr.lines().any(|line| {
+        line.contains("Unsupported model type:")
+            || (line.contains("Model type ") && line.contains(" not supported"))
+    }) && (stderr.contains("mlx_vlm") || stderr.contains("mlx_lm"))
+    {
+        message.insert_str(0, "Dial’s MLX runtime does not support this model architecture. If it works in LM Studio, start its local server and select the model under LM Studio instead of On-device. No new download is needed.\n");
+    }
     if stderr.contains("unknown model architecture") {
         message.push_str("\nThe selected llama.cpp runtime does not support this GGUF architecture. Upgrade to a llama-server build with support for this architecture (the latest package-manager release may still be too old). Set DIAL_LLAMA_SERVER to that executable, or load the model in a compatible LM Studio runtime and select the LM Studio provider. Changing sampling or context settings cannot add architecture support.");
     }
@@ -1086,14 +1093,29 @@ fn sglang_args(
     Ok(args)
 }
 
-/// Extract the first usable model id from an OpenAI-compatible `GET /v1/models` body.
-fn first_served_model_id(body: &serde_json::Value) -> Option<String> {
-    body.get("data")?
-        .as_array()?
-        .iter()
-        .filter_map(|row| row.get("id").and_then(serde_json::Value::as_str))
-        .find(|id| !id.is_empty())
-        .map(str::to_owned)
+/// A single-model server may assign its own alias. Never infer a route from list order.
+fn served_model_id(body: &serde_json::Value, requested: &str) -> Result<Option<String>> {
+    let mut ids = body["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["id"].as_str())
+        .filter(|id| !id.trim().is_empty());
+    let Some(first) = ids.next() else {
+        return Ok(None);
+    };
+    let mut ambiguous = false;
+    for id in std::iter::once(first).chain(ids) {
+        if id == requested {
+            return Ok(Some(id.to_owned()));
+        }
+        ambiguous |= id != first;
+    }
+    ensure!(
+        !ambiguous,
+        "local server advertised multiple models without the requested id {requested:?}; refusing to guess"
+    );
+    Ok(Some(first.to_owned()))
 }
 
 fn launch(
@@ -1619,7 +1641,8 @@ fn wait_ready(
 ) -> Result<Option<String>> {
     let models_url = format!("{base_url}/v1/models");
     let mut last_probe = "no health response yet".to_string();
-    let mut discovered_model: Option<String> = None;
+    // With an empty listing keep using the same id for warmup and conversation.
+    let mut discovered_model = model.discover_id.then(|| model.fallback.to_owned());
     loop {
         if interrupt
             .as_ref()
@@ -1644,8 +1667,9 @@ fn wait_ready(
                 if model.discover_id
                     && let Ok(text) = response.body_mut().read_to_string()
                     && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
+                    && let Some(id) = served_model_id(&value, model.fallback)?
                 {
-                    discovered_model = first_served_model_id(&value);
+                    discovered_model = Some(id);
                 }
                 break;
             }

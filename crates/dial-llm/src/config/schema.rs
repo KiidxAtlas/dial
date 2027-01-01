@@ -140,14 +140,14 @@ const SHAPE: EnumValues = &[("band", "Band"), ("box", "Box"), ("line", "Line")];
 pub const COMPANION_ROLE: &str = "companion";
 pub(crate) const COMPANION_MODEL: (&str, &str) = (
     COMPANION_ROLE,
-    "Companion conversation and routing; delegated work uses Task workers",
+    "Companion conversation and routing; delegated work uses Task",
 );
 
 const MODEL_ROLES: EnumValues = &[
     ("main", "Main"),
     ("small", "Small"),
     ("task", "Task"),
-    (COMPANION_ROLE, "Companion conversation"),
+    (COMPANION_ROLE, "Companion"),
     ("coach", "Coach"),
     ("tester", "Tester"),
     ("memory", "Memory"),
@@ -684,6 +684,7 @@ const GROUPS: &[&[SettingDef]] = &[
     web::DECLARATIONS,
     tools::INTEGRATIONS,
     model::EFFICIENCY,
+    model::HABITS,
     tools::EVAL,
     experimental::OUTPUT_EFFORT,
     compaction::ARGUMENT_PROJECTION,
@@ -937,6 +938,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "Requests",
             "Roles & Sampling",
             "Compaction",
+            "Working habits",
             "Project understanding",
             "Cache warming",
             "Local worker",

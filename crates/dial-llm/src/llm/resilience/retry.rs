@@ -479,13 +479,13 @@ pub(crate) fn decide(
         ErrorClass::RateLimited { retry_after } => ("rate limited", hinted.max(*retry_after)),
         ErrorClass::QuotaExhausted { reset_at } if policy.wait_for_quota_reset => {
             let until_reset = reset_at.and_then(|at| at.duration_since(SystemTime::now()).ok());
-            match until_reset.or(hinted) {
+            match until_reset.max(hinted) {
                 Some(wait) if wait <= policy.max_delay => {
                     ("usage quota exhausted; waiting for its reset", Some(wait))
                 }
                 Some(wait) => {
                     return Decision::Stop(Some(format!(
-                        "usage quota resets in {}s, beyond retry.max_delay_secs ({}s)",
+                        "usage quota retry requires {}s, beyond retry.max_delay_secs ({}s)",
                         wait.as_secs(),
                         policy.max_delay.as_secs()
                     )));

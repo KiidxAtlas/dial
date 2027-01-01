@@ -123,8 +123,8 @@ pub struct WebConfig {
     pub reader_chain: Vec<String>,
     /// Allow the `jina` reader, which sends the page URL to r.jina.ai. Off by default.
     pub jina_reader: bool,
-    /// Search backend: `auto` (default; empty also means auto) tries every provider whose
-    /// environment key is set, then the keyless DuckDuckGo, Startpage, Mojeek and Ecosia, falling
+    /// Search backend: `auto` (default; empty also means auto) tries every provider with a
+    /// saved or environment key, then the keyless DuckDuckGo, Startpage, Mojeek and Ecosia, falling
     /// through on failure. Or name one: brave, tavily, exa, serper, kagi, jina, perplexity, google,
     /// bing, searxng, firecrawl, parallel, zai, xai, duckduckgo, startpage, mojeek, ecosia.
     /// Ignored when `search_url` is set.
@@ -142,7 +142,7 @@ impl Default for WebConfig {
             search_api_key_env: None,
             reader_chain: Vec::new(),
             jina_reader: false,
-            search_provider: String::new(),
+            search_provider: "auto".into(),
         }
     }
 }

@@ -7,6 +7,34 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Descendants of an interrupted command that a signal to its process group would miss.
+struct Regrouped(#[cfg(unix)] Vec<crate::platform::procinfo::ProcId>);
+impl Regrouped {
+    /// Empty once `leader` has exited: a command that ended by itself keeps what it left running.
+    #[cfg(unix)]
+    fn of(leader: &Child) -> Self {
+        Self(match crate::platform::process::exited(leader) {
+            Ok(false) => crate::platform::tree_usage::regrouped_descendants(leader.id()),
+            _ => Vec::new(),
+        })
+    }
+    /// The Job Object already contains every descendant.
+    #[cfg(windows)]
+    fn of(_: &Child) -> Self {
+        Self()
+    }
+    #[cfg(unix)]
+    fn stop(&self, force: bool) {
+        let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+        for process in &self.0 {
+            // A group leader's whole group is signalled, including members forked since the scan.
+            let _ = process.signal_group(signal) || process.signal(signal);
+        }
+    }
+    #[cfg(windows)]
+    fn stop(&self, _force: bool) {}
+}
+
 /// Kills the whole process group on drop so nothing outlives its owning operation.
 pub struct ProcessGroup {
     child: Child,
@@ -56,9 +84,12 @@ impl ProcessGroup {
     }
     pub fn terminate(&mut self) {
         if !self.terminated {
+            let regrouped = Regrouped::of(&self.child);
             let _ = crate::platform::process::terminate_group(self.child.id());
+            regrouped.stop(false);
             let _ = crate::platform::process::wait_exited(&self.child, Duration::from_millis(100));
             let _ = crate::platform::process::kill_group(self.child.id());
+            regrouped.stop(true);
             self.terminated = true;
         }
     }
@@ -289,8 +320,10 @@ struct OwnedChild {
 }
 impl OwnedChild {
     fn kill(&mut self) {
+        let regrouped = Regrouped::of(&self.child);
         let _ = crate::platform::process::kill_group(self.child.id());
         let _ = self.child.kill();
+        regrouped.stop(true);
     }
     /// Kills the group, then signals it again once the leader has exited but is still unreaped
     /// (its PID, and so the group, stays reserved). A descendant forked while the first

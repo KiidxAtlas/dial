@@ -7,6 +7,15 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, sync::Arc};
 
+/// Compact JSON value sizes of the full logical prompt (even on a chained delta).
+/// System messages embedded in history count there, not as a separate system field.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct PromptBytes {
+    pub system_bytes: usize,
+    pub tool_schema_bytes: usize,
+    pub history_bytes: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Observation {
     pub boundary: &'static str,
@@ -18,6 +27,7 @@ pub struct Observation {
     /// Sent as a delta over `previous_response_id`; prompt parts still describe the full prompt.
     pub chained: bool,
     pub payload_bytes: usize,
+    pub sections: PromptBytes,
     pub payload_sha256: String,
     pub common_prompt_bytes: usize,
     pub prompt_bytes: usize,
@@ -101,6 +111,7 @@ impl Tracker {
         // Preserve provider-specific message/block order. Fixed system and tools precede history.
         let body = body.get("request").unwrap_or(body);
         let mut parts = Vec::new();
+        let mut sections = PromptBytes::default();
         for key in [
             "instructions",
             "system",
@@ -115,9 +126,19 @@ impl Tracker {
                 .as_array()
                 .map(|a| a.iter().collect())
                 .unwrap_or_else(|| vec![value]);
+            let section = match key {
+                "tools" => &mut sections.tool_schema_bytes,
+                "messages" | "input" | "contents" => &mut sections.history_bytes,
+                _ => &mut sections.system_bytes,
+            };
+            if value.is_array() {
+                *section += 2 + values.len().saturating_sub(1); // brackets and separators
+            }
             for value in values {
                 let mut encoded =
                     serde_json::to_vec(&(key, value)).expect("JSON value serialization");
+                // Reuse the fingerprint serialization, removing just `["key",` and `]`.
+                *section += encoded.len() - (key.len() + 5);
                 if key == "system" {
                     reset_attestation(&mut encoded);
                 }
@@ -152,6 +173,7 @@ impl Tracker {
             route: self.route,
             chained,
             payload_bytes: bytes.len(),
+            sections,
             payload_sha256: dial_core::sha256_hex(bytes),
             common_prompt_bytes: parts[..common].iter().map(|p| p.2).sum(),
             prompt_bytes: parts.iter().map(|p| p.2).sum(),

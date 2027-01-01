@@ -309,6 +309,24 @@ pub(super) static MODEL: &[SettingDef] = &[
 
 pub(super) static EFFICIENCY: &[SettingDef] = &[
     field!(
+        efficiency.compact_requests,
+        MO,
+        "Roles & Sampling",
+        "Compact requests",
+        "With efficiency enabled, shorten tool help and show 4 KiB previews of successful archived shell output on hosted routes (16 KiB for diffs and file contents). Does not limit reasoning or answer length.",
+        Kind::Bool,
+        true
+    ),
+    field!(
+        efficiency.minimal_unattended,
+        MO,
+        "Roles & Sampling",
+        "Minimal unattended profile",
+        "Use short guidance and defer Eval to discovery for unattended compact requests with the standard tool offer. Keeps verification, permissions and budgets unchanged.",
+        Kind::Bool,
+        true
+    ),
+    field!(
         efficiency.preserve_task_inputs,
         MO,
         "Roles & Sampling",
@@ -337,4 +355,70 @@ pub(super) static EFFICIENCY: &[SettingDef] = &[
     ),
 ];
 
-pub(super) static GROUPS: &[&[SettingDef]] = &[MODEL, EFFICIENCY];
+pub(super) static HABITS: &[SettingDef] = &[
+    field!(
+        habits.regression_tests,
+        MO,
+        "Working habits",
+        "Regression tests",
+        "Add a regression test with each bug fix. When off, Dial still adds tests if you ask or the project already keeps them.",
+        Kind::Bool,
+        true
+    ),
+    field!(
+        habits.update_docs,
+        MO,
+        "Working habits",
+        "Update docs",
+        "Update documentation affected by a change.",
+        Kind::Bool,
+        true
+    ),
+    field!(
+        habits.comment_style,
+        MO,
+        "Working habits",
+        "Comment style",
+        "Use clear names, comment only what is not obvious and fix comments a change makes stale. Also applies to workers that edit files.",
+        Kind::Bool,
+        true
+    ),
+    field!(
+        habits.exhaustive_checks,
+        MO,
+        "Working habits",
+        "Exhaustive checks",
+        "When asked for every case, list the candidates systematically and check for omissions and extras.",
+        Kind::Bool,
+        true
+    ),
+    field!(
+        habits.data_checks,
+        MO,
+        "Working habits",
+        "Data checks",
+        "Compare computed values with their source and test near misses when plausible rules disagree.",
+        Kind::Bool,
+        true
+    ),
+    field!(
+        habits.progress_updates,
+        MO,
+        "Working habits",
+        "Progress updates",
+        "Report key findings, decisions, blockers and delays while working. When off, Dial updates only if you ask or it is blocked. Does not apply to unattended runs.",
+        Kind::Bool,
+        true
+    ),
+    field!(
+        habits.cite_evidence,
+        MO,
+        "Working habits",
+        "Cite evidence",
+        "Include file and line references in answers. When off, Dial still reports what it checked and anything that failed or is unverified.",
+        Kind::Bool,
+        true
+    ),
+];
+
+pub(super) static GROUPS: &[&[SettingDef]] = &[MODEL, EFFICIENCY, HABITS];

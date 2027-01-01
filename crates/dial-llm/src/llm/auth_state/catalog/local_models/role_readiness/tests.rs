@@ -106,3 +106,52 @@ fn incomplete_image_checkpoint_remains_visible_only_in_inventory() {
     assert!(candidates().is_empty());
     assert_eq!(super::super::local_models(cache.path(), None).len(), 1);
 }
+
+#[test]
+fn mlx_preflight_uses_checkpoint_type_and_selected_server_without_importing_code() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("qwen4_moe");
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("chat_template.jinja"), "{{ messages }}").unwrap();
+    let site = root.path().join("lib/python3.13/site-packages");
+    let models = site.join("mlx_lm/models");
+    fs::create_dir_all(&models).unwrap();
+    fs::write(models.join("qwen4_exp.py"), "").unwrap();
+    let check = |config: &str| {
+        fs::write(path.join("config.json"), config).unwrap();
+        mlx_chat(Some(root.path()), &path)
+    };
+    for kind in ["qwen4_exp", "qwen4_moe"] {
+        assert_eq!(
+            check(&format!(r#"{{"model_type":"{kind}"}}"#)),
+            declared_ready()
+        );
+    }
+    assert_eq!(mlx_chat(None, &path).state, ReadinessState::Unverified);
+    for config in [
+        r#"{"model_type":"qwen4_moe","model_file":"custom.py"}"#,
+        r#"{"model_type":"qwen4_exp","auto_map":{"AutoModel":"custom.Model"}}"#,
+        r#"{"text_config":{"model_type":"qwen4_exp"}}"#,
+        r#"{"model_type":"../private"}"#,
+    ] {
+        let status = check(config);
+        assert_eq!(status.state, ReadinessState::Unverified, "{config}");
+        assert!(!status.detail.unwrap().contains("private"));
+    }
+    let unknown = check(r#"{"model_type":"looped_qwen"}"#);
+    assert_eq!(unknown.state, ReadinessState::Unverified);
+    assert_eq!(
+        unknown.reason_code.as_deref(),
+        Some("mlx_architecture_unverified")
+    );
+    assert!(unknown.detail.unwrap().contains("looped_qwen"));
+
+    let vision = r#"{"model_type":"qwen4_moe","vision_config":{}}"#;
+    assert_eq!(check(vision).state, ReadinessState::NeedsSetup);
+    let module = site.join("mlx_vlm/models/qwen4_exp");
+    fs::create_dir_all(&module).unwrap();
+    fs::write(module.join("__init__.py"), "").unwrap();
+    let status = check(vision);
+    assert_eq!(status.state, ReadinessState::Unverified);
+    assert_eq!(status.reason_code.as_deref(), Some("probe_required"));
+}

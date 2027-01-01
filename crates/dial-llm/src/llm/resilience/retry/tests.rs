@@ -197,6 +197,16 @@ fn quota_exhaustion_fails_fast_unless_waiting_is_opted_in() {
     assert!(
         matches!(decide(&class, None, 1, false, &waiting), Decision::Retry { delay, .. } if delay >= Duration::from_secs(29))
     );
+    let longer_hint = Duration::from_secs(60);
+    assert!(matches!(
+        decide(&class, Some(longer_hint), 1, false, &waiting),
+        Decision::Retry { delay, .. } if delay == longer_hint
+    ));
+    waiting.max_delay = Duration::from_secs(45);
+    assert!(matches!(
+        decide(&class, Some(longer_hint), 1, false, &waiting),
+        Decision::Stop(Some(_))
+    ));
     waiting.max_delay = Duration::from_secs(10);
     assert!(matches!(
         decide(&class, None, 1, false, &waiting),

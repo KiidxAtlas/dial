@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// A named model preset: role assignments, optional vision/checkpoint selections and thinking.
-/// `main` (with its `thinking` level) restores the Conversation model; `roles` holds the helper
+/// `main` (with its `thinking` level) restores the Main model; `roles` holds the helper
 /// roles, each with its own optional `thinking`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

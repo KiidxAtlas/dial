@@ -161,7 +161,7 @@ fn native_anthropic_stalls_and_ping_only_streams_retry() {
         assert!(
             notices
                 .iter()
-                .any(|n| n.contains("before message start") && n.contains("ping received")),
+                .any(|n| n.contains("before message start") && n.contains("keep-alive received")),
             "{notices:?}"
         );
         assert_eq!(server.requests().len(), 2);
@@ -196,8 +196,12 @@ fn native_anthropic_keepalives_hold_a_started_message_past_the_idle_limit() {
     // acknowledges the previous event: scheduler delays and TCP packet coalescing must not compete
     // with a 200 ms wall-clock idle deadline.
     let idle = Duration::from_millis(200);
-    // Pings right after message_start, and pings while a tool call is open.
-    for prefix in [1, 11] {
+    // Pings right after message_start, pings while a tool call is open, and the empty thinking
+    // deltas that replace pings during long thinking.
+    let ping = json!({"type":"ping"});
+    let thinking = json!({"type":"content_block_delta","index":0,
+        "delta":{"type":"thinking_delta","thinking":""}});
+    for (prefix, keepalive) in [(1, &ping), (11, &ping), (4, &thinking)] {
         let (clock, progress) = llm::cancel::TestClock::new();
         let (send, pieces) = std::sync::mpsc::channel();
         let server = fake::serve(vec![Script::SseControlled(pieces)]);
@@ -238,7 +242,8 @@ fn native_anthropic_keepalives_hold_a_started_message_past_the_idle_limit() {
             );
             for _ in 0..pings {
                 clock.advance(step);
-                send.send(anthropic_sse(&[json!({"type":"ping"})])).unwrap();
+                send.send(anthropic_sse(std::slice::from_ref(keepalive)))
+                    .unwrap();
                 acknowledge();
             }
             // Pings are not guaranteed to repeat: one may be followed by a long silence.
@@ -276,11 +281,6 @@ fn native_anthropic_noop_events_cannot_keep_a_failed_tool_round_waiting() {
             8,
             json!({"type":"content_block_delta","index":1,
             "delta":{"type":"text_delta","text":""}}),
-        ),
-        (
-            4,
-            json!({"type":"content_block_delta","index":0,
-            "delta":{"type":"thinking_delta","thinking":""}}),
         ),
         (
             4,

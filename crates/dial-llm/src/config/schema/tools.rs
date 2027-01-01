@@ -223,6 +223,14 @@ pub(super) static SANDBOX_AND_EDITING: &[SettingDef] = &[
         Kind::Table,
     ),
     field!(
+        skills.max_hints,
+        TO,
+        "Skills",
+        "Max skill hints",
+        "Most enabled skills named in the Skill hint line added to a user message. Set to 0 to disable skill hints.",
+        numeric!(Int, 0..=10, step = 1),
+    ),
+    field!(
         context_files.extra,
         TO,
         "Context",
@@ -511,7 +519,7 @@ pub(super) static INTEGRATIONS: &[SettingDef] = &[
         TO,
         "Verification",
         "Review computed results in unattended runs",
-        "On by default. When an unattended run computes a result from named record files and only its own checks passed, send one extra request without tools or prior reasoning to the session's model, asking whether the code misread the input. It includes sample lines from those files. A finding goes back to the agent to test. Independent of verification.review. Costs one model request plus any work on a finding; the review is the model's judgment, not proof.",
+        "Off by default. When an unattended run computes a result from named record files and only its own checks passed, send one extra request without tools or prior reasoning to the session's model, asking whether the code misread the input. It includes sample lines from those files. A finding goes back to the agent to test. Independent of verification.review. Costs one model request plus any work on a finding; the review is the model's judgment, not proof.",
         Kind::Bool,
     ),
     def!(

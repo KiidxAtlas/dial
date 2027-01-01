@@ -1783,7 +1783,7 @@ impl Config {
     }
 
     /// Role that performs semantic auto-retain: the `memory` role when assigned, otherwise the
-    /// `small` (Fast helpers) role. Never the main conversation model; `None` pauses auto-retain.
+    /// `small` role. Never the main conversation model; `None` pauses auto-retain.
     pub fn auto_retain_role(&self) -> Option<&'static str> {
         ["memory", "small"]
             .into_iter()

@@ -70,7 +70,11 @@ pub(crate) struct GgufShard {
 
 impl GgufShard {
     pub(crate) fn parse(path: &str) -> Option<Self> {
-        let stem = path.strip_suffix(".gguf")?;
+        Self::parse_stem(path.strip_suffix(".gguf")?)
+    }
+
+    /// GGUF and safetensors use the same numbered `-00001-of-00002` suffix.
+    pub(crate) fn parse_stem(stem: &str) -> Option<Self> {
         let (head, total) = stem.rsplit_once("-of-")?;
         let (prefix, index) = head.rsplit_once('-')?;
         let digits = |text: &str| text.len() == 5 && text.bytes().all(|b| b.is_ascii_digit());

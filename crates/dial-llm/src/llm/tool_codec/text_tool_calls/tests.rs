@@ -15,7 +15,7 @@ fn reply(text: &str) -> Reply {
 fn reasoning_only(reasoning: &str) -> Reply {
     let mut r = reply("");
     r.reasoning = reasoning.into();
-    apply_from_reasoning(&mut r);
+    apply_from_reasoning(&mut r, &[]);
     r
 }
 
@@ -28,7 +28,7 @@ fn structured_calls_win_over_text() {
         arguments: json!({}),
         malformed_arguments: false,
     });
-    apply(&mut r);
+    apply(&mut r, &[]);
     assert_eq!(r.tool_calls.len(), 1);
     assert!(r.text.contains("<tool_call>"));
 }
@@ -70,7 +70,7 @@ fn reasoning_calls_never_override_answer_text_or_structured_calls() {
     let call = "<tool_call>{\"name\":\"a\",\"arguments\":{}}</tool_call>";
     let mut with_text = reply("Here is the answer.");
     with_text.reasoning = call.into();
-    apply_from_reasoning(&mut with_text);
+    apply_from_reasoning(&mut with_text, &[]);
     assert!(with_text.tool_calls.is_empty());
     let mut structured = reply("");
     structured.reasoning = call.into();
@@ -80,7 +80,7 @@ fn reasoning_calls_never_override_answer_text_or_structured_calls() {
         arguments: json!({}),
         malformed_arguments: false,
     }];
-    apply_from_reasoning(&mut structured);
+    apply_from_reasoning(&mut structured, &[]);
     assert_eq!(structured.tool_calls.len(), 1);
     assert_eq!(structured.tool_calls[0].name, "b");
 }

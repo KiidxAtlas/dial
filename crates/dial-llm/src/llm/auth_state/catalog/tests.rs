@@ -1264,6 +1264,54 @@ fn local_resolution_uses_complete_snapshot_without_main_ref() {
 }
 
 #[test]
+fn local_inventory_requires_all_unindexed_weight_shards() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    fs::write(path.join("config.json"), "{}").unwrap();
+    let present = || super::local_models::local_weights_present(path);
+    fs::write(path.join("model-00001-of-00002.safetensors"), "one").unwrap();
+    assert!(!present());
+    let second = path.join("model-00002-of-00002.safetensors");
+    fs::write(&second, "").unwrap();
+    assert!(!present());
+    fs::write(&second, "two").unwrap();
+    assert!(present());
+}
+
+#[test]
+fn local_inventory_does_not_resolve_different_artifacts_by_store_order() {
+    let cache = tempfile::tempdir().unwrap();
+    let studio = tempfile::tempdir().unwrap();
+    let hf = cache.path().join("models--org--chat/snapshots/rev");
+    let lm = studio.path().join("org/chat");
+    for path in [&hf, &lm] {
+        fs::create_dir_all(path).unwrap();
+    }
+    fs::write(hf.join("config.json"), "{}").unwrap();
+    fs::write(hf.join("model.safetensors"), "weights").unwrap();
+    let quant = lm.join("chat-Q4.gguf");
+    fs::write(&quant, b"GGUF weights").unwrap();
+    let mut entries = local_models(cache.path(), None);
+    entries.extend(lmstudio_gguf_models(studio.path()));
+    entries.extend(lmstudio_gguf_models(studio.path()));
+    super::local_models::deduplicate_artifacts(&mut entries);
+    assert_eq!(entries.len(), 2);
+    let resolve =
+        |name: &str| resolve_local_model_in(name, Some(cache.path()), Some(studio.path()));
+    assert!(
+        resolve("org/chat")
+            .unwrap_err()
+            .to_string()
+            .contains("multiple installed variants")
+    );
+    assert_eq!(Path::new(&resolve(quant.to_str().unwrap()).unwrap()), quant);
+    assert_eq!(
+        Path::new(&resolve(hf.to_str().unwrap()).unwrap()),
+        fs::canonicalize(hf).unwrap()
+    );
+}
+
+#[test]
 fn resolution_inspects_only_the_requested_label() {
     let cache = tempfile::tempdir().unwrap();
     for name in ["models--org--wanted", "models--org--other"] {

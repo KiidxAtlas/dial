@@ -73,14 +73,11 @@ impl GgufLoader {
         use crate::llm::local_format::LocalFormat;
         let choices = LocalEngine::choices(LocalFormat::Gguf, engines);
         if engine == LocalEngine::Auto {
-            if engines == GgufEngines::AtomicOnly {
-                // Atomic is the only loader for this architecture, so Auto uses it. Whether it
-                // is installed is reported by `program`, never replaced by another runtime.
-                anyhow::ensure!(
-                    choices.contains(&LocalEngine::Atomic),
+            if engines != GgufEngines::Unknown {
+                let selected = LocalEngine::default_for(LocalFormat::Gguf, engines).ok_or_else(|| anyhow::anyhow!(
                     "No supported local engine for this GGUF on this platform. It requires Atomic Engine on Apple Silicon; choose another GGUF or a hosted endpoint."
-                );
-                return Ok(Self::Atomic);
+                ))?;
+                return Self::for_engines(engines, selected);
             }
             // Keep the historical automatic path for unrecognized architectures.
             return Ok(Self::LlamaCpp);

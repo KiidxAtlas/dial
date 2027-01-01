@@ -110,7 +110,8 @@ pub enum Exposure {
     Plain,
     /// Anthropic Messages on `api.anthropic.com` for Claude 4.5 or later: deferred
     /// tools carry `defer_loading: true`, and a tool result that references them returns
-    /// `tool_reference` blocks, which the API expands inline without touching the cached prefix.
+    /// `tool_reference` blocks, which the API expands itself. The request prefix stays the same,
+    /// but the provider's cache still misses once per load (see `docs/llm-transport.md`).
     /// Uncallable tools stay in `tools` and the harness refuses their calls.
     Deferred,
     /// OpenAI Responses on `api.openai.com`: every non-deferred tool is sent and

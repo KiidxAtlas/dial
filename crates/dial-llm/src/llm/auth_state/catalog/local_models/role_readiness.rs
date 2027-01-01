@@ -2,8 +2,8 @@
 //! operation is labelled separately from successful inference.
 
 use super::{
-    can_run_mlx_embedding, chat_template, local_weights_present, lora_support, python_package,
-    snapshot,
+    can_run_mlx_embedding, chat_template, config_uses_mlx_vlm, local_weights_present,
+    python_package, read_json, snapshot,
 };
 use crate::config::types::Config;
 use crate::llm::catalog::readiness::{Evidence, Readiness, ReadinessState, Role, RoleReadiness};
@@ -53,7 +53,7 @@ fn unknown_kind() -> Readiness {
     )
 }
 
-fn probe_required(evidence: Evidence, detail: &str) -> Readiness {
+fn probe_required(evidence: Evidence, detail: impl Into<String>) -> Readiness {
     Readiness::new(ReadinessState::Unverified, evidence).reason("probe_required", detail)
 }
 
@@ -244,29 +244,84 @@ fn chat(
                 ),
             );
         }
-        if engine == LocalEngine::Mlx
-            && let Some(venv) = managed_python_venv(config)
-        {
-            let vlm = super::uses_mlx_vlm(path);
-            let package = if vlm { "mlx_vlm" } else { "mlx_lm" };
-            let Some(package) = python_package(&venv, package) else {
-                return missing(
-                    "chat_runtime_missing",
-                    "The selected MLX server package is not installed in Dial's Python environment. Repair it with /setup mlx-runtime.",
-                );
-            };
-            if !vlm
-                && lora_support(Some(&package.join("models")), path) == Some(true)
-                && chat_template(path).is_some_and(|s| !s.trim().is_empty())
-            {
-                return declared_ready();
-            }
+        if engine == LocalEngine::Mlx {
+            return mlx_chat(managed_python_venv(config).as_deref(), path);
         }
     }
     probe_required(
         Evidence::Runtime,
         "Verify that the installed runtime can load this checkpoint, apply its chat template, and return text.",
     )
+}
+
+fn mlx_chat(venv: Option<&Path>, path: &Path) -> Readiness {
+    let Some(config) = read_json(&path.join("config.json")) else {
+        return probe_required(
+            Evidence::Metadata,
+            "Cannot read the MLX checkpoint configuration. Check config.json before verifying chat.",
+        );
+    };
+    let vlm = config_uses_mlx_vlm(&config);
+    let runtime = if vlm { "mlx_vlm" } else { "mlx_lm" };
+    let Some(venv) = venv else {
+        return probe_required(
+            Evidence::Runtime,
+            format!(
+                "Verify that the configured Python environment has {runtime} and can load this checkpoint."
+            ),
+        );
+    };
+    let Some(package) = python_package(venv, runtime) else {
+        return missing(
+            "chat_runtime_missing",
+            format!(
+                "{runtime} is not installed in Dial's Python environment. Repair it with /setup mlx-runtime."
+            ),
+        );
+    };
+    // A custom loader can supersede even a recognized model_type. Never inspect
+    // checkpoint-supplied code or infer chat support from the text tower alone.
+    if !config["model_file"].is_null() || !config["auto_map"].is_null() {
+        return probe_required(
+            Evidence::Metadata,
+            "This checkpoint declares custom code. Review its source before loading or select a standard MLX checkpoint.",
+        );
+    }
+    let Some(kind) = config["model_type"].as_str().filter(|kind| {
+        (1..=128).contains(&kind.len())
+            && kind.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }) else {
+        return probe_required(
+            Evidence::Metadata,
+            "Check the top-level model_type in config.json and verify chat with the selected MLX runtime.",
+        );
+    };
+    let models = package.join("models");
+    let installed = |name: &str| {
+        models.join(format!("{name}.py")).is_file()
+            || models.join(name).join("__init__.py").is_file()
+    };
+    // Dial's install_mlx_compat handles this alias for both servers. Other
+    // aliases may be resolved dynamically; missing files are not a refusal.
+    if !(installed(kind) || (kind == "qwen4_moe" && installed("qwen4_exp"))) {
+        return Readiness::new(ReadinessState::Unverified, Evidence::Runtime).reason(
+            "mlx_architecture_unverified",
+            format!("No matching module for {kind} was found in {runtime}. Verify chat to check for a runtime alias. If unsupported, update via /setup mlx-runtime or serve through LM Studio."),
+        );
+    }
+    if chat_template(path).is_none_or(|s| s.trim().is_empty()) {
+        return probe_required(
+            Evidence::Metadata,
+            "No chat template was found. Verify that the runtime provides one or select an instruct checkpoint.",
+        );
+    }
+    if vlm {
+        return probe_required(
+            Evidence::Runtime,
+            "Verify that MLX-VLM can load the vision and text components and return text.",
+        );
+    }
+    declared_ready()
 }
 
 #[cfg(test)]

@@ -1,5 +1,33 @@
 use super::*;
 use serde_json::json;
+
+#[test]
+fn provider_sections_measure_values_without_fingerprint_framing() {
+    let body = json!({"system":"fixed\nα", "tools":[], "messages":[
+        {"role":"user","content":"hello"},
+        {"role":"assistant","content":[{"type":"text","text":"private"}]}
+    ]});
+    let mut tracker = Tracker::default();
+    let bytes = serde_json::to_vec(&body).unwrap();
+    tracker.observe(&bytes, None, false, "http");
+    let observation = tracker.latest().unwrap();
+    assert_eq!(observation.payload_bytes, bytes.len());
+    assert_eq!(
+        observation.sections.system_bytes,
+        json_bytes(&body["system"])
+    );
+    assert_eq!(observation.sections.tool_schema_bytes, 2);
+    assert_eq!(
+        observation.sections.history_bytes,
+        json_bytes(&body["messages"])
+    );
+    assert!(
+        !serde_json::to_string(&observation)
+            .unwrap()
+            .contains("private")
+    );
+}
+
 #[test]
 fn wire_changes_include_images_tools_and_signed_bytes_without_retaining_content() {
     let mut tracker = Tracker::default();
@@ -53,6 +81,7 @@ fn transport_switch_and_chained_delta_keep_the_full_prompt_comparison() {
     let chained = tracker.latest().unwrap();
     assert_eq!((chained.invalidation, chained.chained), ("none", true));
     assert!(chained.payload_bytes < chained.prompt_bytes);
+    assert_eq!(chained.sections.history_bytes, json_bytes(&body["input"]));
     body["input"]
         .as_array_mut()
         .unwrap()
