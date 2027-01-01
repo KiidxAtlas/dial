@@ -404,11 +404,16 @@ fn stopping_a_listed_server_ends_its_command_and_refuses_a_stale_row() {
         .unwrap()
         .port();
     // `set -m` gives the inner command its own group, as Dial's shell has.
-    let script = format!(
-        "set -m; sh -c 'python3 -m http.server {port} --bind 127.0.0.1; true' & wait; sleep 30"
-    );
+    let script = format!("set -m; sh -c 'python3 -c \"$SERVER\" {port}; true' & wait; sleep 30");
     let mut engine = std::process::Command::new("bash")
         .args(["-c", &script])
+        // `python3 -m http.server` looks up the host name before it listens, which can take many
+        // seconds on a machine without reverse DNS for loopback.
+        .env(
+            "SERVER",
+            "import http.server, socketserver, sys; socketserver.TCPServer(('127.0.0.1', \
+             int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()",
+        )
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .process_group(0)

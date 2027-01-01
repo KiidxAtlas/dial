@@ -2,6 +2,7 @@
 // Brand-new installs are skipped and recorded so they are not prompted later in the same campaign.
 
 import { reactive } from "vue";
+import { showToast } from "./bridge";
 
 export const DISCORD_INVITE_URL = "https://discord.gg/t5eNPAugBa";
 export const FEEDBACK_CAMPAIGN = "v0.4.16";
@@ -44,7 +45,7 @@ export interface FeedbackEligibilityInput {
 
 export const feedbackPrompt = reactive({
   open: false,
-  /** True when opened from Settings rather than the automatic post-update prompt. */
+  /** True when opened from Settings rather than the post-update notice. */
   manual: false,
 });
 
@@ -133,12 +134,18 @@ export function closeFeedbackPrompt() {
   feedbackPrompt.manual = false;
 }
 
-/** Check once on startup and open the dialog if this is an upgraded existing user. */
+/** How long the post-update notice stays; **Send feedback…** in Settings remains afterwards. */
+const FEEDBACK_NOTICE_MS = 20_000;
+
+/** Check once on startup and offer the form to an upgraded existing user, without covering the chat. */
 export function maybeShowFeedbackPrompt(input: Omit<FeedbackEligibilityInput, "storage">): FeedbackPromptDecision {
   const decision = evaluateFeedbackPrompt({ ...input, storage: browserStorage() });
   if (decision === "show") {
-    feedbackPrompt.manual = false;
-    feedbackPrompt.open = true;
+    markFeedbackPromptHandled();
+    showToast("How is Dial working for you?", {
+      action: { label: "Give feedback", run: () => openFeedbackPrompt(false) },
+      ms: FEEDBACK_NOTICE_MS,
+    });
   }
   return decision;
 }

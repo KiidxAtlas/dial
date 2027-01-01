@@ -148,7 +148,7 @@
 
     await send('Answer despite a refusal');
     await wait('the provider error', () => contains('scripted refusal') && !stop());
-    await click('button.retry');
+    await click('.error-actions button', 'Try again');
     await wait('the retried answer', () => contains('Answered after a retry.') && !stop());
     await phase('retried');
 
@@ -280,7 +280,7 @@
     await phase('after-allow');
     const summary = await wait('turn summary for one changed file', () =>
       [...document.querySelectorAll('.turn-summary button.what')]
-        .find(button => visible(button) && button.getAttribute('aria-label').startsWith('1 file changed · ')));
+        .find(button => visible(button) && button.getAttribute('aria-label').startsWith('Details: 1 file changed · ')));
     if (summary.getAttribute('aria-expanded') !== 'true') summary.click();
     const receipts = document.getElementById(summary.getAttribute('aria-controls'));
     const results = await wait('Recorded results & checkpoints', () => {

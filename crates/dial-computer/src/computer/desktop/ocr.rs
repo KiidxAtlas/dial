@@ -6,11 +6,14 @@
 //! - **Linux:** `tesseract` CLI (`tesseract <png> stdout tsv`).
 
 use image::RgbaImage;
+#[cfg(any(dial_desktop_macos, dial_desktop_windows, test))]
 use serde::Deserialize;
 
+#[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux, test))]
+use super::types::OcrLine;
 use super::{
     error::{CoreResult, DesktopError},
-    types::{OcrLine, OcrResult},
+    types::OcrResult,
 };
 
 /// Recognizes text and clickable bounding boxes in `image` (in `image` pixel coordinates).
@@ -47,12 +50,14 @@ pub(crate) fn recognize(image: &RgbaImage) -> CoreResult<OcrResult> {
     }
 }
 
+#[cfg(any(dial_desktop_macos, test))]
 #[derive(Deserialize)]
 struct NormalizedOcrOutput {
     engine: String,
     lines: Vec<NormalizedOcrLine>,
 }
 
+#[cfg(any(dial_desktop_macos, test))]
 #[derive(Deserialize)]
 struct NormalizedOcrLine {
     text: String,

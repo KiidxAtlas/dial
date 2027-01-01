@@ -285,6 +285,7 @@ impl Tabs {
 pub struct Browser {
     tabs: Mutex<Tabs>,
     /// Serializes temporary viewport resizes during `browser_screenshot`.
+    #[cfg(any(target_os = "macos", windows))]
     capture_lock: Mutex<()>,
     /// Pages finished loading so far; the agent's tools wait for it to move.
     loads: AtomicU64,

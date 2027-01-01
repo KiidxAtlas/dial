@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, ref, shallowRef, watch } from "vue";
 import { useDocumentVisible } from "../documentVisible";
 import { conversationFindOpen } from "../commands";
 import { focusComposer, runItemKey, ui } from "../ui";
@@ -123,11 +123,16 @@ watch(display, ({ tail, rows }, previous) => {
     unread.value = true;
   }
 });
-/** Keep the column from getting shorter during a selection. When a turn ends its progress row goes
- *  away; near the end the browser would then clamp the scroll position and move the selected text. */
+/** Keep the conversation from getting shorter during a selection. When a turn ends its progress row
+ *  goes away, and the floating prompt box can lose rows; near the end the browser would then clamp
+ *  the scroll position and move the selected text. */
 function holdExtent(el: HTMLElement | null, hold: boolean) {
   const column = el?.querySelector<HTMLElement>(':scope > .column');
-  if (column) column.style.minHeight = hold ? `${column.getBoundingClientRect().height}px` : '';
+  if (!el || !column) return;
+  column.style.minHeight = hold ? `${column.getBoundingClientRect().height}px` : '';
+  // The room reserved for the prompt box may still grow with it (see `dock-float` in App.vue).
+  const reserved = hold ? parseFloat(getComputedStyle(el).paddingBottom) : 0;
+  el.style.paddingBottom = reserved > 0 ? `max(${reserved}px, var(--dock-h, 0px))` : '';
 }
 function selectionChanged() {
   const selection = window.getSelection();
@@ -149,6 +154,8 @@ function selectionChanged() {
   const row = el.querySelector(`[data-entry="${index}"]`);
   if (row && selection.getRangeAt(0).intersectsNode(row)) heldReply.value = { index, entry: tail };
 }
+// The chat can still grow after the selection starts, so keep its latest height before each change.
+onBeforeUpdate(() => { if (selecting.value) holdExtent(scroller.value, true); });
 watch(() => !pinned.value || selecting.value || conversationFindOpen.value, active => emit('reading', active));
 const searchInput = ref<HTMLInputElement | null>(null);
 const query = ref("");

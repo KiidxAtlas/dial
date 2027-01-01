@@ -92,6 +92,62 @@ test(`${browserName}: selecting the live reply survives streaming, completion an
   await view.getByText('Later 99', { exact: true }).waitFor();
 });
 
+test(`${browserName}: selected text stays put when the chat grows and then the turn ends`, async t => {
+  const page = await preview(t);
+  const turn = (running, extra = []) => page.evaluate(([running, extra]) => window.__preview.patch({
+    turnRunning: running, entriesFrom: 0, entriesTail: [
+      ...Array.from({ length: 30 }, (_, i) => ({ kind: 'user', text: `Question ${i}`, images: 0 })),
+      { kind: 'assistant', text: 'Selected line', reasoning: '', streaming: running }, ...extra,
+    ],
+  }), [running, extra]);
+  const later = Array.from({ length: 6 }, (_, i) => ({ kind: 'user', text: `Later ${i}`, images: 0 }));
+  await turn(true);
+  const view = page.locator('.scroller'), line = view.locator('[data-entry="30"] .prose p');
+  await line.waitFor();
+  await line.evaluate(el => getSelection().selectAllChildren(el));
+  await turn(true, later);
+  await view.getByText('Later 5', { exact: true }).waitFor();
+  // Read near the new end, where a shorter column would clamp the scroll position.
+  await view.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const top = () => line.evaluate(el => el.getBoundingClientRect().top);
+  const before = await top();
+  await turn(false, later.slice(0, 3));
+  await view.getByText('Later 5', { exact: true }).waitFor({ state: 'detached' });
+  assert.ok(Math.abs(await top() - before) <= 1, `moved ${await top() - before}px`);
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await page.waitForFunction(() => !document.querySelector('.scroller > .column').style.minHeight);
+});
+
+test(`${browserName}: selected text stays put when the prompt box gets shorter`, async t => {
+  const page = await preview(t);
+  await page.evaluate(() => window.__preview.patch({ turnRunning: false, entriesFrom: 0, entriesTail: [
+    ...Array.from({ length: 30 }, (_, i) => ({ kind: 'user', text: `Question ${i}`, images: 0 })),
+    { kind: 'assistant', text: 'Selected line', reasoning: '', streaming: false },
+  ] }));
+  const view = page.locator('.scroller'), line = view.locator('[data-entry="30"] .prose p');
+  await line.waitFor();
+  const padding = () => view.evaluate(el => parseFloat(getComputedStyle(el).paddingBottom));
+  const resize = height => page.locator('.composer').evaluate((el, height) => { el.style.minHeight = height; }, height);
+  const settle = () => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
+  const short = await padding();
+  await resize(`${short + 80}px`);
+  await settle();
+  assert.ok(await padding() > short, 'the chat reserves room for the taller prompt box');
+  await view.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await settle();
+  await line.evaluate(el => getSelection().selectAllChildren(el));
+  await settle();
+  const top = () => line.evaluate(el => el.getBoundingClientRect().top);
+  const before = await top();
+  await resize('');
+  await settle();
+  assert.ok(Math.abs(await top() - before) <= 1, `moved ${await top() - before}px`);
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await settle();
+  assert.equal(await padding(), short);
+});
+
 test(`${browserName}: a unique transcript jump is consumed, saves reading position and keeps the outline bounded`, async t => {
   const page = await preview(t);
   const find = await page.evaluate(async () => {

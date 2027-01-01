@@ -118,6 +118,27 @@ test('waits on older versions and preview mode', async (t) => {
   assert.equal(storage.getItem(mod.FEEDBACK_SEEN_KEY), null);
 });
 
+test('offers the form once in a notice without opening it over the chat', async (t) => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false } });
+  t.after(() => vite.close());
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { value: createMemoryStorage(), configurable: true });
+  t.after(() => original ? Object.defineProperty(globalThis, 'localStorage', original) : delete globalThis.localStorage);
+  const mod = await vite.ssrLoadModule('/src/feedbackPrompt.ts');
+  const { runToastAction, toasts } = await vite.ssrLoadModule('/src/bridge.ts');
+  const upgraded = { appVersion: '0.4.16', isPreview: false, hasOpenWorkspace: true, recentProjectCount: 0 };
+
+  assert.equal(mod.maybeShowFeedbackPrompt(upgraded), 'show');
+  assert.equal(mod.feedbackPrompt.open, false);
+  assert.equal(toasts.value.length, 1);
+  assert.equal(mod.maybeShowFeedbackPrompt(upgraded), 'already-handled');
+  assert.equal(toasts.value.length, 1);
+
+  runToastAction(toasts.value[0].id);
+  assert.equal(mod.feedbackPrompt.open, true);
+  assert.equal(mod.feedbackPrompt.manual, false);
+});
+
 test('formatFeedbackForClipboard formats readable text with Discord fallback', async (t) => {
   const mod = await loadModule(t);
   const text = mod.formatFeedbackForClipboard({

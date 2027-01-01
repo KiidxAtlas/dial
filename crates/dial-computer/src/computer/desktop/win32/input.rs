@@ -669,10 +669,10 @@ mod background {
                 button,
                 modifiers,
             } => {
-                let (target, location) = client_target(root, x, y)?;
+                let (target, location) = child_at(root, x, y)?;
                 ensure_delivery(id, target, kind)?;
-                let (down, _, _, flag) = button_messages(button);
-                let flags = modifier_flags(modifiers) | flag;
+                let (down, _, _, flag) = mouse_messages(button);
+                let flags = mouse_flags(modifiers) | flag;
                 post(target, down, flags, location)
             }
             PointerEvent::MouseUp {
@@ -681,10 +681,10 @@ mod background {
                 button,
                 modifiers,
             } => {
-                let (target, location) = client_target(root, x, y)?;
+                let (target, location) = child_at(root, x, y)?;
                 ensure_delivery(id, target, kind)?;
-                let (_, up, _, _) = button_messages(button);
-                let flags = modifier_flags(modifiers);
+                let (_, up, _, _) = mouse_messages(button);
+                let flags = mouse_flags(modifiers);
                 post(target, up, flags, location)
             }
         }
@@ -958,6 +958,21 @@ mod background {
         )
     }
 
+    /// Posts one key transition to the focused control, leaving the key held or released.
+    pub(super) fn key_state(id: &str, key: KeyName, down: bool) -> CoreResult<()> {
+        control::check()?;
+        let root = hwnd(id)?;
+        let kind = if key.is_modifier() {
+            EventKind::KeyCombo
+        } else {
+            EventKind::Keystroke
+        };
+        ensure_delivery(id, root, kind)?;
+        let mut emitter = KeyEmitter::focused(root)?;
+        ensure_delivery(id, emitter.hwnd, kind)?;
+        emitter.key(key, down)
+    }
+
     pub(super) fn type_text(id: &str, text: &str) -> CoreResult<()> {
         control::check()?;
         let root = hwnd(id)?;
@@ -1014,8 +1029,8 @@ mod foreground {
     };
 
     use super::{
-        CoreResult, DesktopError, KeyName, Modifiers, MouseButton, PointerEvent, background,
-        control,
+        CoreResult, DesktopError, KeyName, Modifiers, MouseButton, NativeBatchOutcome,
+        NativeBatchStep, PointerEvent, background, capture, control, newly_opened_dialogs,
     };
     use crate::computer::desktop::win32::{
         delivery::{TextUnit, text_units},
@@ -1942,31 +1957,14 @@ pub(super) fn key_state(
     };
     match target {
         Target::Desktop | Target::Display(_) => {
-            global.key(enigo_key(key)?, direction).map_err(enigo_error)
+            global.key(key.to_enigo(), direction).map_err(enigo_error)
         }
         Target::Window(id) if mode == DeliveryMode::Background => {
-            let hwnd = background::hwnd(id)?;
-            background::ensure_integrity(id, hwnd)?;
-            let vk = background::virtual_key(key)?;
-            let msg = if down {
-                windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN
-            } else {
-                windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYUP
-            };
-            // SAFETY: hwnd was validated.
-            let ok = unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(hwnd, msg, vk as usize, 0)
-            };
-            if ok == 0 {
-                return Err(DesktopError::input_failed(format!(
-                    "posting key state failed for window '{id}'"
-                )));
-            }
-            Ok(())
+            background::key_state(id, key, down)
         }
         Target::Window(id) => {
             let _ = id;
-            global.key(enigo_key(key)?, direction).map_err(enigo_error)
+            global.key(key.to_enigo(), direction).map_err(enigo_error)
         }
     }
 }
