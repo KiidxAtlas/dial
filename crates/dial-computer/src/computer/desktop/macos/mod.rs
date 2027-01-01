@@ -5,6 +5,7 @@ pub(crate) use capture::{
 };
 mod date;
 mod input;
+mod native_helper;
 mod process;
 mod skylight;
 mod spaces;

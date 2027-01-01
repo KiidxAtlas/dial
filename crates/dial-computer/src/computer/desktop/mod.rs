@@ -18,8 +18,6 @@ pub(crate) use macos::classify_sound as macos_sound_classifier;
 #[cfg(dial_desktop_macos)]
 pub(crate) use macos::spawn_audio as macos_audio_helper;
 mod menus;
-#[cfg(dial_desktop_macos)]
-mod native_helper;
 pub(crate) mod ocr;
 pub mod types;
 #[cfg(dial_desktop_windows)]

@@ -1,13 +1,13 @@
 //! Small, public-API-backed handlers for common documentation and discussion sites.
 //! All requests use the guarded client; failure falls back to ordinary page fetching.
-use super::fetch::Client;
+use super::super::fetch::Client;
 use serde_json::Value;
 
 const JSON: &str = "application/json";
 
 /// Return a readable API representation for supported URLs, or `None` when the URL is not handled.
 pub fn handle(url: &str, client: &Client) -> Option<String> {
-    let parsed = super::fetch::parse_url(url).ok()?;
+    let parsed = super::super::fetch::parse_url(url).ok()?;
     let host = parsed.host()?.to_ascii_lowercase();
     let path = parsed.path();
     let api = if host == "github.com" {

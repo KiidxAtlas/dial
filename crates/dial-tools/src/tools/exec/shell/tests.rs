@@ -3218,13 +3218,15 @@ fn lookup_commands_end_with_working_replacement_calls() {
     );
     assert!(found.text.contains("fn two() {}"), "{}", found.text);
 
-    // A shell session may be in another directory, and a check stays free of advice.
-    for (key, value) in [("session", json!("s")), ("check", json!(true))] {
-        let mut args = json!({"command": "cat src/a.rs | cut -c1-80"});
-        args[key] = value;
-        let out = bash_tool(&ws, &args, 15).unwrap();
-        assert!(!out.text.contains("[hint]"), "{key}: {}", out.text);
-    }
+    // A shell session may be in another directory, so it keeps the general line without calls.
+    let command = "cat src/a.rs | cut -c1-80";
+    let out = bash_tool(&ws, &json!({"command": command, "session": "s"}), 15).unwrap();
+    let line = out.text.lines().last().unwrap();
+    assert!(line.starts_with("[hint] Use `read`"), "{}", out.text);
+    assert!(!line.contains("src/a.rs"), "{line}");
+    // A check stays free of advice.
+    let out = bash_tool(&ws, &json!({"command": command, "check": true}), 15).unwrap();
+    assert!(!out.text.contains("[hint]"), "{}", out.text);
 
     let command = "cat src/a.rs | head -20";
     let mut out = bash_tool(&ws, &json!({ "command": command }), 15).unwrap();

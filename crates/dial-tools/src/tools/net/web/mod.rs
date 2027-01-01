@@ -9,7 +9,6 @@
 //!   a private address is therefore not reachable either.
 //! * Everything returned is wrapped as untrusted web content and bounded in size.
 
-mod alternates;
 mod cache;
 mod content;
 mod documents;
@@ -25,7 +24,6 @@ mod readiness;
 mod search;
 mod search_providers;
 pub use search_providers::{SEARCH_KEYS, SearchKey, auto_order as auto_search_order};
-mod sites;
 mod strategy;
 use strategy::Intent;
 

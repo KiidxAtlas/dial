@@ -25,7 +25,7 @@ use crate::computer::desktop::{
     control,
     error::{CoreResult, DesktopError},
     frame::MAX_COMPOSITE_PIXELS,
-    native_helper::HelperDirectory,
+    macos::native_helper::HelperDirectory,
 };
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);

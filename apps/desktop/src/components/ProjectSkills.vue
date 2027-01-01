@@ -245,12 +245,9 @@ async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage,
         <button class="btn btn-secondary" :disabled="!installSpec.trim() || !!busy || loading">{{ busy === "install" ? "Installing…" : "Install" }}</button>
         <button type="button" class="btn btn-secondary" :disabled="!!busy || loading" @click="changeSkill('import')">{{ busy === "import" ? "Importing…" : "Import folder…" }}</button>
       </form>
-      <div class="s-row">
-        <label class="check-row">
-          <input v-model="installDisabled" type="checkbox" :disabled="!!busy || loading" />
-          <span>Add skills turned off (browse and enable individually)</span>
-        </label>
-      </div>
+      <SRow label="Add skills turned off" description="Browse them first, then turn on the ones you want.">
+        <SSwitch v-model="installDisabled" label="Add skills turned off" :disabled="!!busy || loading" />
+      </SRow>
     </SGroup>
     <SGroup title="Skill hints">
       <SRow
@@ -280,5 +277,4 @@ async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage,
 <style scoped src="./projectPage.css"></style>
 <style scoped>
 .filter { width: 200px; }
-.check-row { display: inline-flex; align-items: center; gap: 8px; color: var(--fg-2); font-size: var(--fs-sm); cursor: pointer; }
 </style>
