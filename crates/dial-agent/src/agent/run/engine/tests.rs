@@ -2402,6 +2402,68 @@ fn process_error(message: &str, code: i32) -> ToolOutput {
 }
 
 #[test]
+fn negative_probes_keep_nonzero_status_without_failure_coaching() {
+    use crate::agent::behavior::failure_guidance::{ResultKind, result_kind};
+    use crate::runtime::execution::{Completeness, OutputIntegrity};
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path()).unwrap();
+    for (command, check, bytes, kind) in [
+        (
+            "grep -q 'two words' file",
+            false,
+            0,
+            ResultKind::NegativeDiscovery,
+        ),
+        ("rg needle file", false, 0, ResultKind::NegativeDiscovery),
+        ("command -v absent", false, 0, ResultKind::NegativeDiscovery),
+        ("test -d missing", false, 0, ResultKind::NegativeDiscovery),
+        ("test -d missing", true, 0, ResultKind::FailedVerification),
+        ("grep word file", false, 20, ResultKind::ExecutionError),
+        (
+            "grep word file 2>/dev/null",
+            false,
+            0,
+            ResultKind::ExecutionError,
+        ),
+        (
+            "broken | grep word file",
+            false,
+            0,
+            ResultKind::ExecutionError,
+        ),
+        (
+            "test -f missing; exit 1",
+            false,
+            0,
+            ResultKind::ExecutionError,
+        ),
+    ] {
+        let mut call = failing("bash");
+        call.arguments = serde_json::json!({"command":command,"check":check});
+        let mut output =
+            process_error("[exit code: 1]", 1).with_output_integrity(OutputIntegrity {
+                capture: Completeness::Complete,
+                original_bytes: Some(bytes),
+                ..Default::default()
+            });
+        let mut engine = Engine::default();
+        engine.settle(&ws, &call, &mut output, Default::default(), |_| false);
+        assert_eq!(result_kind(&call, &output, false), kind, "{command}");
+        assert!(output.is_error && output.text.contains("[exit code: 1]"));
+        let negative = kind == ResultKind::NegativeDiscovery;
+        assert_eq!(output.text.contains("Probe returned false"), negative);
+        assert_eq!(output.text.contains(RETRY_BARRIER_NOTICE), !negative);
+        assert_eq!(output.text.contains("<dial-notice"), !negative);
+        assert_eq!(
+            result_kind(&call, &output, true),
+            ResultKind::FailedVerification
+        );
+        output.execution.effects = Effects::Unknown;
+        assert_eq!(result_kind(&call, &output, false), ResultKind::Uncertain);
+    }
+}
+
+#[test]
 fn failure_evidence_install_pivots_once_across_targets_and_masked_exits() {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::new(dir.path()).unwrap();

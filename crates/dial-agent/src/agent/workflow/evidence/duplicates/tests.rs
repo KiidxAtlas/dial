@@ -24,6 +24,76 @@ fn project_early(messages: &[Value], memo: &mut Supersession) -> Vec<Value> {
 }
 
 #[test]
+fn retained_failure_keeps_diagnostic_context_and_freezes_only_new_previews() {
+    let suffix = "context\nTraceback (most recent call last):\n  File x.py\nValueError: bad input\n[exit code: 1]\n[elapsed 0.4s]";
+    let original = json!({
+        "role":"tool", "tool_call_id":"failed", "is_error":true,
+        "content":format!("start\n{}{suffix}", "🐚progress\n".repeat(800)),
+        "dial_effects":"known", "dial_execution_status":"error",
+        "dial_evidence":{"artifact":"artifact://full","error_class":"nonzero_exit","is_error":true},
+        "dial_recovery":{"retry":"after_correction","status":"error","committed_paths":0,"effects":"known"},
+        "dial_execution":{"effects":"known","changed_paths":[],
+            "output":{"capture":"complete","retention":"complete","presentation":"complete"},
+            "process":{"started":true,"exit_code":1,"timed_out":false,"cancelled":false,"output_complete":true}}
+    });
+    let history = [original.clone()];
+    let mut memo = Supersession::default();
+    let preview = project_early(&history, &mut memo);
+    let text = preview[0]["content"].as_str().unwrap();
+    assert!(text.starts_with("start\n") && text.ends_with(suffix));
+    assert!(text.contains("artifact://full") && text.len() < 2500);
+    assert!(
+        text.len() < 1100,
+        "keep a bounded lead-in: {} bytes",
+        text.len()
+    );
+    assert!(!memo.holds_full("failed"));
+    let mut replay = history.clone();
+    project_request(&mut replay, &mut memo, &calm(), false);
+    assert_eq!(preview, replay);
+    let mut disabled = Supersession::default();
+    project_request(&mut history.clone(), &mut disabled, &calm(), false);
+    assert_eq!(
+        project_early(&history, &mut disabled)[0]["content"],
+        original["content"]
+    );
+    for (path, value) in [
+        ("/dial_execution/output/retention", json!("partial")),
+        ("/dial_execution/output/presentation", json!("partial")),
+        ("/dial_execution/process/timed_out", json!(true)),
+        ("/dial_execution/changed_paths", json!(["file"])),
+        ("/dial_evidence/artifact", Value::Null),
+        ("/dial_effects", json!("unknown")),
+        ("/content", json!("no diagnostic\n".repeat(500))),
+    ] {
+        let mut changed = original.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        let actual = project_early(&[changed.clone()], &mut Supersession::default());
+        assert_eq!(actual[0]["content"], changed["content"], "{path}");
+    }
+}
+
+#[test]
+fn timing_only_repeat_keeps_new_elapsed_and_changed_output_stays_visible() {
+    let mut history = exchange("first", "grep");
+    history.extend(exchange("repeat", "grep"));
+    for (i, elapsed) in [(1, "0.3"), (3, "0.5")] {
+        history[i]["content"] = json!(format!("{}\n[elapsed {elapsed}s]", "result".repeat(200)));
+    }
+    let distinct = project_early(&history, &mut Supersession::default());
+    assert_eq!(distinct[3]["content"], history[3]["content"]);
+    history[3]["dial_evidence"]["artifact"] = json!("artifact://first");
+    let projected = project_early(&history, &mut Supersession::default());
+    let result = projected[3]["content"].as_str().unwrap();
+    assert!(result.contains("Exact repeat of first") && result.ends_with("[elapsed 0.5s]"));
+    history[3]["content"] = json!(format!("{}changed\n[elapsed 0.5s]", "result".repeat(200)));
+    assert_eq!(
+        project_early(&history, &mut Supersession::default())[3]["content"],
+        history[3]["content"]
+    );
+}
+
+#[test]
 fn repeated_command_coaching_shrinks_only_for_new_typed_failures() {
     use crate::agent::{behavior::failure_guidance, run::engine::RETRY_BARRIER_NOTICE};
     let failure = |id: &str| {
@@ -54,6 +124,13 @@ fn repeated_command_coaching_shrinks_only_for_new_typed_failures() {
     assert!(short.contains("effects possible") && short.contains("arguments or inputs change"));
     assert!(estimate(&projected[1]) < estimate(&history[1]));
     assert_eq!(history[1], failure("two"));
+    let mut timed = history.clone();
+    timed[1]["content"] = json!(format!(
+        "{}\n[elapsed 2s]",
+        history[1]["content"].as_str().unwrap()
+    ));
+    let result = project_early(&timed, &mut Supersession::default());
+    assert_eq!(result[1]["content"], format!("{short}\n[elapsed 2s]"));
     let mut replay = history.clone();
     project_request(&mut replay, &mut memo, &calm(), false);
     assert_eq!(replay, projected);
@@ -143,6 +220,7 @@ fn medium_repeat_with_long_provider_id_still_saves_a_quarter_kib() {
     let pointer = projected[3]["content"].as_str().unwrap();
     assert!(pointer.len() <= 256 && pointer.contains(&id) && pointer.contains(&uri));
     assert!(pointer.contains("not verification"));
+    assert!(pointer.len() <= 192);
 }
 
 #[test]
@@ -201,6 +279,35 @@ fn growing_grep_page_preserves_new_witnesses_and_trailing_rows() {
     history.rotate_left(2);
     let shorter = project_early(&history, &mut Supersession::default());
     assert_eq!(shorter[3], crate::llm::messages::canonical(&history[3]));
+}
+
+#[test]
+fn successive_grep_deltas_share_the_full_anchor_without_chaining() {
+    let mut history = Vec::new();
+    let mut memo = Supersession::default();
+    let mut sent = Vec::new();
+    for id in ["first", "second", "third"] {
+        let mut pair = exchange(id, "grep");
+        let fresh = format!("[b#{id}]\nb:2:{id}\n[coverage: complete]");
+        pair[1]["content"] = json!(format!("[a#ABCD]\na:1:{}\n{fresh}", "needle".repeat(1000)));
+        history.extend(pair);
+        let projected = project_early(&history, &mut memo);
+        assert_eq!(&projected[..sent.len()], sent);
+        if id != "first" {
+            let text = projected.last().unwrap()["content"].as_str().unwrap();
+            assert!(
+                text.starts_with("[Same grep as first;"),
+                "{id}: {} bytes",
+                text.len()
+            );
+            assert!(text.contains(&format!("artifact://{id}")) && text.ends_with(&fresh));
+            let full = history.last().unwrap()["content"].as_str().unwrap().len();
+            eprintln!("{id} grep: {full} -> {} bytes", text.len());
+            assert!(text.len() + 5800 < full);
+        }
+        assert_eq!(project_early(&history, &mut memo), projected);
+        sent = projected;
+    }
 }
 
 #[test]

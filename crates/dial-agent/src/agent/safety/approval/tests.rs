@@ -1157,3 +1157,22 @@ fn an_ampersand_inside_a_heredoc_body_is_data_not_an_async_job() {
     assert!(starts_async_job("cat > a <<EOF\n&\nEOF\nsleep 30 &"));
     assert!(!starts_async_job("grep x <<< \"a & b\""));
 }
+
+#[test]
+fn only_an_unqualified_wait_after_launch_in_the_same_shell_joins_all_jobs() {
+    for command in ["worker & wait; echo ok", "(a & b & wait)", "a &\nwait\n"] {
+        assert!(!leaves_async_job(command), "{command}");
+    }
+    for command in [
+        "wait; server &",
+        "server & echo wait",
+        "server & # wait",
+        "server & probe & wait $!",
+        "server & probe & wait -n",
+        "server & codes=$(probe & wait)",
+        "(server &) ; wait",
+        "server & cat <<EOF\nwait\nEOF",
+    ] {
+        assert!(leaves_async_job(command), "{command}");
+    }
+}

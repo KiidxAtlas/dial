@@ -124,6 +124,7 @@ pub(in crate::agent) fn deliverable_blocker(coverage: &Value, working: &Value) -
 struct Criteria {
     output: Option<usize>,
     constraints: Vec<usize>,
+    uncertainty: Option<usize>,
 }
 
 fn criteria(request: &str) -> Criteria {
@@ -139,6 +140,16 @@ fn criteria(request: &str) -> Criteria {
             continue;
         }
         let line = line.trim_start_matches(['-', '+', '*', '#', ' ']);
+        if result.uncertainty.is_none()
+            && line.split(|ch: char| !ch.is_alphabetic()).any(|word| {
+                matches!(
+                    word.to_ascii_lowercase().as_str(),
+                    "uncertain" | "unsure" | "suspect" | "possibly" | "unclear" | "defects"
+                )
+            })
+        {
+            result.uncertainty = Some(index + 1);
+        }
         if result.output.is_none() && super::targets::names_data_output(line) {
             result.output = Some(index + 1);
         }
@@ -156,6 +167,26 @@ fn criteria(request: &str) -> Criteria {
     result
 }
 
+/// Point at the user's own discriminating cases without quoting input, inventing
+/// obligations, or turning a model-authored check into independent acceptance.
+pub(in crate::agent) fn task_check_plan(request: &str) -> Option<String> {
+    let hints = criteria(request);
+    let mut targets = Vec::new();
+    if !hints.constraints.is_empty() {
+        targets.push(format!("constraints {:?}", hints.constraints));
+    }
+    if let Some(line) = hints.uncertainty {
+        targets.push(format!("possible defect or uncertainty [{line}]"));
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Check targets (request lines): {}. When testing, isolate the disputed rule with a tiny counterexample. Assert the intermediate result against an independent expectation, not just final success.",
+        targets.join("; ")
+    ))
+}
+
 /// Reference the admitted request by line, not by replaying its contents as guidance.
 pub(in crate::agent) fn artifact_plan(request: &str) -> Option<String> {
     let criteria = criteria(request);
@@ -164,6 +195,91 @@ pub(in crate::agent) fn artifact_plan(request: &str) -> Option<String> {
     Some(format!(
         "Artifact check plan: output candidate at request line {output}; constraint hints {constraints:?}. Before writing, derive expected results independently from the full request. Build one small executable check: run the intended consumer on the saved file with a valid case and a one-condition near miss together where applicable. Assert exact type, order and values; fail nonzero with AssertionError: input, expected, actual. Correct the first mismatch and rerun unchanged. Once required checks pass on current inputs, finish without redundant probes."
     ))
+}
+
+/// Surface a counterexample to treating successful component flags as joint success.
+/// Only report observations: a flag may be intentionally false, and a column sum
+/// need not include all terms of the intended total. Never promote tool text to advice.
+pub(in crate::agent) fn joint_result(output: &str) -> Option<String> {
+    let text = output[..output.floor_char_boundary(output.len().min(64 * 1024))].trim_start();
+    if !text.starts_with('{') {
+        return None;
+    }
+    // Commands may print diagnostics after the report.
+    let report = serde_json::Deserializer::from_str(text)
+        .into_iter::<Value>()
+        .next()?
+        .ok()?;
+    let summary = report.get("summary").unwrap_or(&report).as_object()?;
+    if !summary.iter().any(|(key, value)| {
+        value == false
+            && matches!(
+                key.rsplit('_').next(),
+                Some("ok" | "passed" | "success" | "valid" | "feasible")
+            )
+    }) {
+        return None;
+    }
+    let mut tables = report
+        .as_object()?
+        .values()
+        .filter_map(Value::as_array)
+        .filter(|rows| rows.len() >= 2 && rows[0].is_object());
+    let rows = tables.next()?;
+    if tables.next().is_some() {
+        return None;
+    }
+    let columns = rows[0].as_object()?;
+    let flags: Vec<_> = columns
+        .iter()
+        .filter(|(_, value)| value.is_boolean())
+        .map(|(key, _)| key)
+        .collect();
+    if columns.len() > 64
+        || summary.len() > 64
+        || flags.len() < 2
+        || rows
+            .iter()
+            .any(|row| flags.iter().any(|key| !row[*key].is_boolean()))
+    {
+        return None;
+    }
+    let (index, failed) = rows.iter().enumerate().find_map(|(index, row)| {
+        let failed = flags.iter().filter(|key| row[**key] == false).count();
+        (0 < failed && failed < flags.len()).then_some((index, failed))
+    })?;
+    let sums: Vec<_> = columns
+        .keys()
+        .filter_map(|key| {
+            let sum = rows
+                .iter()
+                .try_fold(0.0, |sum, row| Some(sum + row[key].as_f64()?))?;
+            Some((key.rsplit('_').next()?, sum))
+        })
+        .collect();
+    let totals = summary
+        .iter()
+        .filter(|(key, value)| {
+            key.starts_with("total_")
+                && value.as_f64().is_some_and(|total| {
+                    total != 0.0
+                        && sums.iter().any(|(suffix, sum)| {
+                            key.rsplit('_').next() == Some(*suffix) && (sum - total).abs() < 1e-8
+                        })
+                })
+        })
+        .count();
+    let mut note = format!(
+        "Shell JSON: aggregate flag false; row {} has {failed} of {} boolean flags false.",
+        index + 1,
+        flags.len()
+    );
+    if totals > 0 {
+        note.push_str(&format!(
+            " {totals} total(s) match plain column sums; additional terms not established."
+        ));
+    }
+    Some(note)
 }
 
 #[cfg(test)]

@@ -601,6 +601,7 @@ impl<'a> Agent<'a> {
             portable_callback_intercepted: false,
             edit_preview_intercepted: false,
             pending_batch_approvals: Vec::new(),
+            ask_before_web: false,
             pending_check: None,
             verify_batch: Default::default(),
             cur_step: 0,
@@ -696,9 +697,14 @@ impl<'a> Agent<'a> {
         }
     }
 
-    /// Deterministic pointer to enabled skills whose names or descriptions match the user's words.
+    /// Pointer to up to `self.config.skills.max_hints` enabled skills for the user's message.
+    /// Returns `None` when `skillful` is disabled or `skills.max_hints` is `0`.
+    /// When decision advice is enabled and a decision model is assigned, iteratively picks up to
+    /// `max_hints` skills (with a `none` stop choice) via the single-choice judgment API;
+    /// otherwise falls back to deterministic word-overlap matching.
     pub(in crate::agent) fn skill_hint(&self, user_text: &str) -> Option<String> {
-        if self.modes.skillful == Some(false) {
+        let max_hints = self.config.skills.max_hints;
+        if self.modes.skillful == Some(false) || max_hints == 0 {
             return None;
         }
         let layout = self.layout.as_ref()?;
@@ -707,7 +713,30 @@ impl<'a> Agent<'a> {
             .into_iter()
             .filter(|skill| self.modes.launch.skill_visible(&skill.name))
             .collect();
-        skills::match_hint(&visible, user_text, matches!(loader, SkillLoader::Direct))
+        let skill_offered = matches!(loader, SkillLoader::Direct);
+        if let Some(picked) = self.decision_skill_names(&visible, user_text, max_hints) {
+            let names: Vec<&str> = picked.iter().map(String::as_str).collect();
+            return skills::format_hint(&names, skill_offered);
+        }
+        skills::match_hint_limit(&visible, user_text, skill_offered, max_hints)
+    }
+
+    fn decision_skill_names(
+        &self,
+        visible: &[skills::Skill],
+        user_text: &str,
+        max_hints: usize,
+    ) -> Option<Vec<String>> {
+        if !self.config.decision_advice
+            || self.hermetic
+            || self.auth_config.role_selection("decision").is_none()
+            || !crate::judgment::eligible_context(user_text)
+        {
+            return None;
+        }
+        pick_top_skills(visible, user_text, max_hints, |question| {
+            self.decision_advice(question)
+        })
     }
 
     pub(in crate::agent) fn rebuild_system(&mut self) {
@@ -783,7 +812,11 @@ impl<'a> Agent<'a> {
         };
         // A window-overflow fallback needs the lean instructions as well as lean schemas.
         let lean = self.lean_tools || self.lean_local() || self.local_escalated();
-        let simple = self.simple_local();
+        // A restricted profile can opt into minimal guidance without a discovery tool.
+        let shell_only = self.compact_task() && policy_tools.as_slice() == ["bash"];
+        let simple = self.simple_local()
+            || self.minimal_unattended()
+            || (shell_only && self.config.efficiency.minimal_unattended);
         let loadable_signatures = if lean && !self.lean_tools && !simple {
             self.loadable_signatures(&discoverable)
         } else {
@@ -831,7 +864,12 @@ impl<'a> Agent<'a> {
                             {
                                 runtimes.push_str(&shell_languages);
                             }
-                            runtimes.push_str(&tools::fs::system::session_inventory().compact());
+                            let inventory = tools::fs::system::session_inventory();
+                            if shell_only {
+                                runtimes.push_str(&inventory.compact_machine());
+                            } else {
+                                runtimes.push_str(&inventory.compact());
+                            }
                         } else {
                             runtimes.push_str(&shell_languages);
                         }
@@ -861,29 +899,24 @@ impl<'a> Agent<'a> {
                     }
                     let eval_in_policy = policy_tools.iter().any(|tool| tool == "eval");
                     // The short local prompt leaves eval's launcher notes to its loaded definition.
-                    if !self.hermetic && !simple && self.tool_eligible("eval") {
+                    // A compact task run does the same for an eval it has not loaded.
+                    let eval_on_demand = self.compact_task() && !eval_in_policy;
+                    if !self.hermetic && !simple && !eval_on_demand && self.tool_eligible("eval") {
                         runtimes.push_str(&tools::exec::eval::runtime_guidance(
                             self.workspace.root(),
                             self.config,
                         ));
                         if eval_in_policy {
-                            runtimes.push_str("- For repeated analysis, load inputs once in persistent Eval. Reuse variables while inputs are unchanged; batch hypotheses and check saved results. Use shell for required external consumers.\n");
-                        }
-                        if eval_in_policy && self.config.eval.portable_helpers {
                             use crate::config::tools::eval::EvalLanguage;
-                            let (prefix, generator, syntax) =
-                                match self.config.eval.default_language {
-                                    EvalLanguage::Python => ("", "gen", "Synchronous; no await."),
-                                    EvalLanguage::JavaScript => {
-                                        ("await ", "{gen}", "Use dial.gen generators.")
-                                    }
-                                    EvalLanguage::Both => (
-                                        "",
-                                        "gen",
-                                        "Python: synchronous. JS: await and pass {gen}.",
-                                    ),
-                                };
-                            runtimes.push_str(&format!("- Counterexample search in eval: keep one checker; batch variants in `{prefix}dial.cases(name, boolPredicate, yesList, noList[, readReceipt])`. Change only the candidate. `{prefix}dial.search(prop, {generator})`, `{prefix}dial.compare(f, ref, {generator})`. {syntax} Replay `{prefix}dial.regression(boolInvariant, examples, {generator})` via `{prefix}result['test'](name)` after repair. `{prefix}dial.contrast(name,path,accepts,nearMissText)` tests a near miss.\n"));
+                            let helpers = if !self.config.eval.portable_helpers {
+                                ""
+                            } else if self.config.eval.default_language == EvalLanguage::JavaScript
+                            {
+                                " with `await dial.cases(name, predicate, yes, no)` or `await dial.search(prop, {gen})`"
+                            } else {
+                                " with `dial.cases(name, predicate, yes, no)` or `dial.search(prop, gen)`"
+                            };
+                            runtimes.push_str(&format!("- Eval: reuse unchanged inputs; batch cases{helpers} and check saved results.\n"));
                         }
                     }
                     runtimes
@@ -921,6 +954,8 @@ impl<'a> Agent<'a> {
                 lean,
                 context_overflow: self.lean_tools,
                 concise_guidance: self.config.efficiency.enabled && !self.hermetic,
+                compact_task: self.compact_task(),
+                habits: self.config.habits,
                 prefer_subagents: self.config.task.prefer_subagents,
                 one_call: self.local_one_call(),
                 simple,
@@ -1074,7 +1109,7 @@ impl<'a> Agent<'a> {
             }
             if let Some(servers) = self.ext.mcp_connecting() {
                 lines.push(format!(
-                    "MCP connecting: {}. `tools` action=discover and `mcp` action=list wait for this inventory.",
+                    "MCP connecting: {}. Built-in tools are ready now. A capability search with `tools` action=discover and `mcp` action=list wait for this inventory.",
                     servers.join(", ")
                 ));
             }
@@ -1153,6 +1188,84 @@ impl<'a> Agent<'a> {
         ui.diagnostic(&format!("now running accepted version v{} (selected for this task from measured evaluation results)", self.version.id));
         Ok(())
     }
+}
+
+/// Most characters of each skill description sent as decision criteria.
+const SKILL_DECISION_CRITERION_CHARS: usize = 240;
+
+fn skill_criterion(description: &str) -> String {
+    let compact: String = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = compact.chars();
+    let head: String = chars
+        .by_ref()
+        .take(SKILL_DECISION_CRITERION_CHARS)
+        .collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+/// Iteratively select up to `max_picks` relevant skills using the single-choice judgment API.
+/// Returns `None` only when the first decision call fails (so callers fall back to word overlap);
+/// returns `Some(vec![])` when the decision model explicitly chooses no skill.
+fn pick_top_skills(
+    visible: &[skills::Skill],
+    user_text: &str,
+    max_picks: usize,
+    mut ask: impl FnMut(&crate::judgment::Question<'_>) -> Option<String>,
+) -> Option<Vec<String>> {
+    if visible.is_empty() || max_picks == 0 {
+        return None;
+    }
+    let none_choice = if !visible.iter().any(|skill| skill.name == "none") {
+        "none"
+    } else if !visible.iter().any(|skill| skill.name == "no_skill") {
+        "no_skill"
+    } else {
+        "__none__"
+    };
+    let mut remaining: Vec<(&str, String)> = visible
+        .iter()
+        .map(|skill| (skill.name.as_str(), skill_criterion(&skill.description)))
+        .collect();
+    let mut picked = Vec::with_capacity(max_picks.min(remaining.len()));
+    for round in 0..max_picks {
+        if remaining.is_empty() {
+            break;
+        }
+        let mut choices: Vec<&str> = remaining.iter().map(|(name, _)| *name).collect();
+        choices.push(none_choice);
+        let mut criteria: Vec<&str> = remaining.iter().map(|(_, desc)| desc.as_str()).collect();
+        criteria.push("No additional skill clearly applies to this request.");
+        let question = if round == 0 {
+            "Which skill best applies to the user's request? Pick none if no skill clearly helps."
+        } else {
+            "Which remaining skill also clearly applies to the user's request? Pick none if no additional skill helps."
+        };
+        let Some(choice) = ask(&crate::judgment::Question {
+            question,
+            choices: &choices,
+            criteria: &criteria,
+            context: user_text,
+        }) else {
+            return if picked.is_empty() {
+                None
+            } else {
+                Some(picked)
+            };
+        };
+        if choice == none_choice {
+            break;
+        }
+        let Some(index) = remaining.iter().position(|(name, _)| *name == choice) else {
+            break;
+        };
+        picked.push(choice);
+        remaining.remove(index);
+    }
+    Some(picked)
 }
 
 #[cfg(test)]

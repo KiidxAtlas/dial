@@ -503,6 +503,9 @@ impl Ui for StateUi<'_> {
     fn efficiency(&mut self, report: &Value) {
         self.inner.efficiency(report)
     }
+    fn result_review(&mut self, record: &Value) {
+        self.inner.result_review(record)
+    }
     fn session_review(&mut self, session_id: &str, report: &Value) {
         self.inner.session_review(session_id, report)
     }

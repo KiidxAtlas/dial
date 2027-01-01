@@ -718,13 +718,12 @@ impl RepeatGuard {
         if call.name == "todo"
             && crate::agent::workflow::todo::requested_op(&call.arguments) == Some("done")
         {
-            let index = call
-                .arguments
-                .get("index")
-                .or_else(|| call.arguments.get("task"));
+            let target = ["match", "title", "index", "task"]
+                .iter()
+                .find_map(|key| call.arguments.get(*key));
             return format!(
                 "todo\u{0}done\u{0}{}",
-                index.unwrap_or(&serde_json::Value::Null)
+                target.unwrap_or(&serde_json::Value::Null)
             );
         }
         // Rewording task descriptions cannot fix a plan containing precompleted investigations.

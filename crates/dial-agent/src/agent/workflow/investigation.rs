@@ -214,6 +214,25 @@ fn source_header(line: &str) -> Option<&str> {
 /// Inclusive source-line run a read result showed.
 type Run = (u32, u32);
 
+fn complete_row(line: &str) -> Option<u32> {
+    if line.ends_with("…[truncated]") || line.ends_with("…[line truncated]") {
+        return None;
+    }
+    line.split_once(':')?.0.parse().ok()
+}
+
+/// Prefer the longest visible witness so overlapping reads need fewer citations.
+fn visible_run<'a>(
+    known: &'a [(Run, String)],
+    next: u32,
+    visible: &impl Fn(&str) -> bool,
+) -> Option<&'a (Run, String)> {
+    known
+        .iter()
+        .filter(|((from, to), id)| *from <= next && next <= *to && visible(id))
+        .max_by_key(|((_, to), _)| *to)
+}
+
 /// The line runs each `[path#TAG]` section of a read result showed. Empty when the result is not
 /// made of anchored rows, or when any section shows none (e.g. a per-path error), so that such a
 /// result is never replaced by a pointer.
@@ -224,14 +243,7 @@ fn shown_runs(text: &str) -> Vec<(&str, Vec<Run>)> {
             sections.push((header, Vec::new()));
             continue;
         }
-        // Clipped source rows cannot cover a later complete read of the same line.
-        if line.ends_with("…[truncated]") || line.ends_with("…[line truncated]") {
-            continue;
-        }
-        let Some(number) = line
-            .split_once(':')
-            .and_then(|(digits, _)| digits.parse::<u32>().ok())
-        else {
+        let Some(number) = complete_row(line) else {
             continue;
         };
         let Some((_, runs)) = sections.last_mut() else {
@@ -335,12 +347,12 @@ fn coverage_runs(text: &str) -> Vec<(String, Vec<Run>)> {
         .collect()
 }
 
-/// Turn-local source rows returned by reads, edits and opt-in discovery previews.
-/// Fresh rereads reuse only unchanged ranges whose earlier result remains visible in full.
+/// Turn-local source rows from native reads (including verified command views), edits,
+/// discovery previews and byte-matched Eval output. Explicit fresh reads bypass reuse.
 #[derive(Default)]
 pub(in crate::agent) struct ReturnedReads {
     seen: std::collections::HashMap<String, (u64, String)>,
-    /// Line runs shown in full by earlier reads, per `path#TAG`, with the call that returned them.
+    /// Line runs shown in full by earlier calls, keyed by anchored header or Eval path and digest.
     shown: std::collections::HashMap<String, Vec<(Run, String)>>,
     native: ReadReuse,
 }
@@ -385,6 +397,10 @@ impl ReturnedReads {
         still_full: impl Fn(&str) -> bool,
     ) -> Option<String> {
         if reusable_output(output) {
+            if call.name == "eval" {
+                self.remember_eval(call, output);
+                return None;
+            }
             return self.pointer(call, &output.text, false, still_full);
         }
         // A native byte budget may omit whole rows without clipping those shown. Keep
@@ -400,6 +416,119 @@ impl ReturnedReads {
             self.native.remember(call, &output.text);
         }
         None
+    }
+
+    /// Callback reads are private to the interpreter unless a whole file actually reaches
+    /// the model. Index only exact matches; never parse interpreter output as anchored rows.
+    fn remember_eval(&mut self, call: &ToolCall, output: &ToolOutput) {
+        if output.execution.eval_reads.is_empty() {
+            return;
+        }
+        let Some(body) = output
+            .data
+            .as_ref()
+            .filter(|data| data.to_string() == output.text)
+        else {
+            return;
+        };
+        for field in ["stdout", "value"] {
+            let Some(text) = body[field].as_str() else {
+                continue;
+            };
+            for content in std::iter::once(text).chain(text.strip_suffix('\n')) {
+                if content.is_empty() || content.contains(['\r', '\0']) {
+                    continue;
+                }
+                let digest = dial_core::sha256_hex(content);
+                for (path, revision) in &output.execution.eval_reads {
+                    if *revision == digest {
+                        self.remember(
+                            vec![(
+                                format!("\0eval:{path}@{digest}"),
+                                vec![(1, content.lines().count() as u32)],
+                            )],
+                            &call.id,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Only for sections returned by the verified native shell renderer, never raw stdout.
+    pub fn printed_section(
+        &mut self,
+        call: &ToolCall,
+        text: &str,
+        visible: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let sections = coverage_runs(text);
+        if let Some(pointer) = self.row_pointer(text, &sections, &visible) {
+            return Some(pointer);
+        }
+        if let Some(mut view) = self.native.fold_rows(text, &visible, |_, _, _| {}) {
+            // The section publisher restores the final newline when present.
+            if text.ends_with('\n') {
+                view.pop();
+            }
+            // Only the rows left in the view can anchor a later read.
+            self.remember(coverage_runs(&view), &call.id);
+            self.native.remember(call, &view);
+            return Some(view);
+        }
+        self.remember(sections, &call.id);
+        self.native.remember(call, text);
+        None
+    }
+
+    fn row_pointer(
+        &self,
+        text: &str,
+        sections: &[(String, Vec<Run>)],
+        visible: &impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        if !text.lines().all(|line| {
+            line.is_empty()
+                || source_header(line).is_some()
+                || line.starts_with("[Source raw SHA256:")
+                || line.starts_with("[lines ")
+                || line
+                    .split_once(':')
+                    .is_some_and(|(number, _)| number.parse::<u32>().is_ok())
+        }) || text.contains("…[truncated]")
+            || text.contains("…[line truncated]")
+        {
+            return None;
+        }
+        let ids = if let Some(ids) = self.covering(sections, visible) {
+            ids
+        } else {
+            // Eval did not show an edit header. Keep the real read's header and row range.
+            let [(key, runs)] = sections else { return None };
+            let [(first, last)] = runs.as_slice() else {
+                return None;
+            };
+            let (header, digest) = key.rsplit_once('@')?;
+            let (path, _) = header.rsplit_once('#')?;
+            let ids = self.covering(
+                &[(format!("\0eval:{path}@{digest}"), runs.clone())],
+                visible,
+            )?;
+            let pointer = format!(
+                "{UNCHANGED_READ} Rows {first}-{last} in full file shown by Eval {}. Read with fresh=true for numbered rows.\n[{header}]",
+                ids.join(", ")
+            );
+            return (pointer.len() < text.len()).then_some(pointer);
+        };
+        Self::pointer_text(text, &ids)
+    }
+
+    fn pointer_text(text: &str, ids: &[String]) -> Option<String> {
+        let pointer = format!(
+            "{UNCHANGED_READ} Fresh read succeeded; same rows in still-visible tool call {}. Reuse them.",
+            ids.join(", ")
+        );
+        (pointer.len() < text.len()).then_some(pointer)
     }
 
     /// Pointer text to send instead of `text`, or None when the full result must be sent (and is recorded).
@@ -433,34 +562,15 @@ impl ReturnedReads {
             .join("\0");
         let key = observation_key(call, text);
         let sections = coverage_runs(text);
-        let ids = if read_requires_render(&call.arguments) {
-            None
-        } else if let Some((previous, id)) = self.seen.get(&target)
-            && *previous == key
-            && still_full(id)
-        {
-            Some(vec![id.clone()])
-        } else if text.lines().all(|line| {
-            line.is_empty()
-                || source_header(line).is_some()
-                || line.starts_with("[Source raw SHA256:")
-                || line.starts_with("[lines ")
-                || line
-                    .split_once(':')
-                    .is_some_and(|(number, _)| number.parse::<u32>().is_ok())
-        }) {
-            self.covering(&sections, &still_full)
-        } else {
-            // New supplemental text (e.g. a per-target error) is not covered by old rows.
-            None
-        };
-        if let Some(ids) = ids {
-            let pointer = format!(
-                "{UNCHANGED_READ} Fresh read succeeded; same rows in still-visible tool call {}. Reuse them.",
-                ids.join(", ")
-            );
-            // Reusing a tiny range must not cost more bytes than returning that range.
-            if pointer.len() < text.len() {
+        if !read_requires_render(&call.arguments) {
+            if let Some((previous, id)) = self.seen.get(&target)
+                && *previous == key
+                && still_full(id)
+                && let Some(pointer) = Self::pointer_text(text, std::slice::from_ref(id))
+            {
+                return Some(pointer);
+            }
+            if let Some(pointer) = self.row_pointer(text, &sections, &still_full) {
                 return Some(pointer);
             }
         }
@@ -501,12 +611,7 @@ impl ReturnedReads {
             for &(first, last) in runs {
                 let mut next = first;
                 loop {
-                    // Adjacent/overlapping earlier reads can jointly cover this run. Choose the
-                    // furthest visible end so the pointer needs as few earlier calls as possible.
-                    let ((_, to), id) = known
-                        .iter()
-                        .filter(|((from, to), id)| *from <= next && next <= *to && still_full(id))
-                        .max_by_key(|((_, to), _)| *to)?;
+                    let ((_, to), id) = visible_run(known, next, still_full)?;
                     if !ids.contains(id) {
                         ids.push(id.clone());
                     }
@@ -522,7 +627,7 @@ impl ReturnedReads {
 }
 
 /// Visible, complete source rows, indexed by canonical display path and full raw-file SHA-256.
-/// No shell results, short tags, missing rows or hidden/pruned results confer coverage.
+/// No raw shell output, short tags, missing rows or hidden/pruned results confer coverage.
 #[derive(Clone, Default)]
 pub(in crate::agent) struct ReadReuse {
     files: std::collections::BTreeMap<(String, String), Vec<(Run, String)>>,
@@ -542,26 +647,12 @@ impl ReadReuse {
 
     fn remember(&mut self, call: &ToolCall, text: &str) {
         for (header, runs) in shown_runs(text) {
-            let Some((path, _)) = header.rsplit_once('#') else {
-                continue;
-            };
-            let marker = format!("[{header}]\n[Source raw SHA256:");
-            let Some(revision) = text
+            let marker = format!("[{header}]\n");
+            let Some((path, revision)) = text
                 .split_once(&marker)
-                .and_then(|(_, rest)| rest.split_once(']').map(|(digest, _)| digest))
+                .and_then(|(_, rest)| section_revision(header, rest.lines().next()?))
             else {
                 continue;
-            };
-            if revision.len() != 64 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
-                continue;
-            }
-            let path = if path.starts_with('"') {
-                let Ok(path) = serde_json::from_str::<String>(path) else {
-                    continue;
-                };
-                path
-            } else {
-                path.to_owned()
             };
             let key = (path, revision.to_owned());
             if self.files.len() >= ReturnedReads::MAX_FILES && !self.files.contains_key(&key) {
@@ -573,6 +664,85 @@ impl ReadReuse {
                 known.drain(..known.len() - ReturnedReads::MAX_RUNS_PER_FILE);
             }
         }
+    }
+
+    /// Only fold complete numbered rows in revision-bound native sections. Keep navigation,
+    /// edit headers and new rows verbatim, and never replace a run with a longer citation.
+    fn fold_rows(
+        &self,
+        text: &str,
+        visible: &impl Fn(&str) -> bool,
+        mut cite: impl FnMut(&str, Run, &str),
+    ) -> Option<String> {
+        let mut view = String::with_capacity(text.len());
+        let mut path = String::new();
+        let mut known: &[(Run, String)] = &[];
+        let mut lines = text.split_inclusive('\n').peekable();
+        let number = |line: &str| complete_row(line.trim_end_matches(['\r', '\n']));
+        while let Some(line) = lines.next() {
+            if let Some(header) = source_header(line.trim_end()) {
+                let (name, revision) = section_revision(header, lines.peek()?.trim_end())?;
+                path = name;
+                known = self
+                    .files
+                    .get(&(path.clone(), revision.to_owned()))
+                    .map_or(&[], Vec::as_slice);
+            }
+            let Some((start, ((_, end), id))) =
+                number(line).and_then(|n| visible_run(known, n, visible).map(|run| (n, run)))
+            else {
+                view.push_str(line);
+                continue;
+            };
+            let offset = view.len();
+            view.push_str(line);
+            let mut last = start;
+            while last < *end && lines.peek().and_then(|line| number(line)) == Some(last + 1) {
+                view.push_str(lines.next()?);
+                last += 1;
+            }
+            let newline = if view.ends_with('\n') { "\n" } else { "" };
+            let note = format!("[Rows {start}-{last} already visible in {id}]{newline}");
+            if note.len() < view.len() - offset {
+                cite(&path, (start, last), id);
+                view.truncate(offset);
+                view.push_str(&note);
+            }
+        }
+        if view.len() >= text.len() {
+            return None;
+        }
+        Some(view)
+    }
+
+    /// Whole-file reads may be summarized or paged, so only fold after the native renderer
+    /// has chosen the representation and restored edit witnesses. Its coverage stays intact.
+    fn fold_rendered(&self, mut output: ToolOutput) -> ToolOutput {
+        use serde_json::json;
+        if !reusable_output(&output) {
+            return output;
+        }
+        let Some(data) = output.data.as_mut() else {
+            return output;
+        };
+        let numbered = |receipt: &serde_json::Value| {
+            receipt["status"] == "complete" && receipt["source_sha256"].is_string()
+        };
+        if !numbered(&data["read_coverage"])
+            && !data["targets"].as_array().is_some_and(|targets| {
+                !targets.is_empty() && targets.iter().all(|target| numbered(&target["coverage"]))
+            })
+        {
+            return output;
+        }
+        let mut covered = Vec::new();
+        if let Some(view) = self.fold_rows(&output.text, &|_| true, |path, range, id| {
+            covered.push(json!({"path":path,"range":range,"call_id":id}));
+        }) {
+            output.text = view;
+            data["read_reuse"] = json!({"covered":covered,"fully_reused":false});
+        }
+        output
     }
 
     /// Execute an already-admitted native read, replacing covered ranges with evidence links.
@@ -597,12 +767,12 @@ impl ReadReuse {
         {
             return self
                 .execute_paths(workspace, args, &mut read)
-                .unwrap_or_else(|| read(args));
+                .unwrap_or_else(|| self.fold_rendered(read(args)));
         }
         let Some(selection) = workspace.native_read_selection(args) else {
             return self
                 .delta(workspace, args, &mut read)
-                .unwrap_or_else(|| read(args));
+                .unwrap_or_else(|| self.fold_rendered(read(args)));
         };
         let Some(known) = self
             .files
@@ -660,9 +830,9 @@ impl ReadReuse {
         let pointer = format!(
             "{UNCHANGED_READ} Source SHA-256 revalidated; requested rows are already in visible tool call(s) {ids}. No native read executed; reuse that evidence."
         );
-        // Reusing tiny rows must not cost more than returning them. The native read always emits
-        // its revision header and the requested source rows, a lower bound on its rendered size.
-        let header = format!("[Source raw SHA256:{}]\n", selection.revision).len();
+        // Reusing tiny rows must not cost more than returning them. The requested source rows and
+        // any revision header the model sees are a lower bound on the native read's visible size.
+        let header = visible_revision_bytes(workspace, &selection.revision);
         if fully_reused
             && workspace
                 .resolve_read_target(&selection.path)
@@ -1036,7 +1206,7 @@ impl ReadReuse {
                     narrowed_path,
                 } => {
                     if unchanged_only {
-                        let header = format!("[Source raw SHA256:{revision}]\n").len();
+                        let header = visible_revision_bytes(workspace, &revision);
                         let source = workspace
                             .resolve_read_target(&path)
                             .ok()
@@ -1144,7 +1314,8 @@ impl ReadReuse {
         for (path, expected) in &expected_revisions {
             if revisions.get(path.as_str()).copied() != Some(expected.as_str()) {
                 // An external edit raced or the shared budget omitted a narrowed section.
-                return None;
+                // Retry the original batch intact, bypassing post-render folding too.
+                return Some(read(args));
             }
         }
         if !reuse_notes.is_empty() {
@@ -1183,31 +1354,37 @@ fn section_revisions(text: &str) -> std::collections::HashMap<String, &str> {
         let Some(header) = source_header(line) else {
             continue;
         };
-        let Some((raw_path, _)) = header.rsplit_once('#') else {
-            continue;
-        };
-        let Some(next) = lines.peek().copied() else {
-            break;
-        };
-        let Some(rev) = next
-            .strip_prefix("[Source raw SHA256:")
-            .and_then(|rest| rest.strip_suffix(']'))
-            .filter(|rev| rev.len() == 64 && rev.bytes().all(|b| b.is_ascii_hexdigit()))
-        else {
+        let Some((path, rev)) = lines.peek().and_then(|line| section_revision(header, line)) else {
             continue;
         };
         lines.next();
-        let path = if raw_path.starts_with('"') {
-            let Ok(decoded) = serde_json::from_str::<String>(raw_path) else {
-                continue;
-            };
-            decoded
-        } else {
-            raw_path.to_owned()
-        };
         out.insert(path, rev);
     }
     out
+}
+
+fn section_revision<'a>(header: &str, line: &'a str) -> Option<(String, &'a str)> {
+    let (path, _) = header.rsplit_once('#')?;
+    let revision = line
+        .strip_prefix("[Source raw SHA256:")?
+        .strip_suffix(']')
+        .filter(|rev| rev.len() == 64 && rev.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let path = if path.starts_with('"') {
+        serde_json::from_str(path).ok()?
+    } else {
+        path.to_owned()
+    };
+    Some((path, revision))
+}
+
+/// Bytes the model sees of a read's revision header: none under hashline editing, where
+/// `window::file_handles` leaves it out of the model's copy.
+fn visible_revision_bytes(workspace: &crate::tools::Workspace, revision: &str) -> usize {
+    if workspace.edit_mode() == crate::config::types::EditMode::Hashline {
+        0
+    } else {
+        format!("[Source raw SHA256:{revision}]\n").len()
+    }
 }
 
 /// Bytes of the requested 1-based inclusive line ranges in `source`.

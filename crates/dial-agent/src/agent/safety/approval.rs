@@ -603,25 +603,57 @@ pub(in crate::agent) fn final_pipe_filter(command: &str) -> Option<&'static str>
 /// Whether a command starts an asynchronous job with a bare `&` (not `&&`, `2>&1` or `&>`).
 /// Here-document bodies are data, not commands, so an `&` inside one does not count.
 pub(in crate::agent) fn starts_async_job(command: &str) -> bool {
-    let command = without_heredoc_bodies(command);
-    let command = command.as_str();
-    let Some(tokens) = shell::scan(command) else {
-        return false;
-    };
-    let text = |token: &shell::Token| &command[token.span.clone()];
-    tokens.iter().enumerate().any(|(index, token)| {
-        matches!(token.kind, shell::Kind::Operator(shell::Operator::Other))
-            && text(token) == "&"
-            && index > 0
-            && !matches!(text(&tokens[index - 1]), ">" | "<")
-            && tokens.get(index + 1).is_none_or(|next| text(next) != ">")
-    })
+    !matches!(async_jobs(command), AsyncJobs::None)
 }
 
-/// Whether a command leaves a `&` job running at its end: it starts one and never `wait`s.
-/// `cmd & … wait` keeps its jobs inside the call on purpose.
 pub(in crate::agent) fn leaves_async_job(command: &str) -> bool {
-    starts_async_job(command) && !command.split_whitespace().any(|word| word == "wait")
+    matches!(async_jobs(command), AsyncJobs::Outstanding)
+}
+
+enum AsyncJobs {
+    None,
+    Joined,
+    Outstanding,
+}
+
+/// A bare `wait` joins preceding jobs in its shell only. In particular, a fanout
+/// inside `$(... & ...; wait)` cannot join a service started by the parent.
+fn async_jobs(command: &str) -> AsyncJobs {
+    let command = without_heredoc_bodies(command);
+    let Some(tokens) = shell::scan(&command) else {
+        return AsyncJobs::None;
+    };
+    let text = |token: &shell::Token| &command[token.span.clone()];
+    let mut parents = Vec::new();
+    let mut pending = false;
+    let mut started = false;
+    for (index, token) in tokens.iter().enumerate() {
+        let previous = index.checked_sub(1).map(|i| text(&tokens[i]));
+        let next = tokens.get(index + 1).map(text);
+        match text(token) {
+            "(" => parents.push(std::mem::take(&mut pending)),
+            ")" if pending => return AsyncJobs::Outstanding,
+            ")" => pending = parents.pop().unwrap_or_default(),
+            "&" if index > 0 && !matches!(previous, Some(">" | "<")) && next != Some(">") => {
+                pending = true;
+                started = true;
+            }
+            "wait"
+                if matches!(previous, Some("&" | ";" | "\n"))
+                    && matches!(next, None | Some(";" | "\n" | ")")) =>
+            {
+                pending = false;
+            }
+            _ => {}
+        }
+    }
+    if pending || parents.contains(&true) {
+        AsyncJobs::Outstanding
+    } else if started {
+        AsyncJobs::Joined
+    } else {
+        AsyncJobs::None
+    }
 }
 
 /// `command` with each here-document body (the lines after a `<<WORD` up to the line holding

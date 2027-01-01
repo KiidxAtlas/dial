@@ -167,6 +167,23 @@ fn the_same_failing_call_is_flagged_on_its_third_repeat_only() {
 }
 
 #[test]
+fn failed_step_closures_are_counted_per_named_step() {
+    let mut guard = RepeatGuard::default();
+    let done = |step: &str, finding: &str| {
+        call(
+            "todo",
+            json!({"op": "done", "match": step, "finding": finding}),
+        )
+    };
+    assert!(guard.observe(&done("docs", "a"), true).is_none());
+    assert!(guard.observe(&done("ship", "a"), true).is_none());
+    assert!(guard.observe(&done("docs", "b"), true).is_none());
+    assert!(guard.observe(&done("ship", "b"), true).is_none());
+    // Rewording the claim still counts against the same step.
+    assert!(guard.observe(&done("docs", "c"), true).is_some());
+}
+
+#[test]
 fn identical_failures_escalate_at_each_multiple_without_ending_the_turn() {
     let mut guard = RepeatGuard::default();
     let same = call("bash", json!({"command":"false"}));

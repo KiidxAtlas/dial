@@ -351,6 +351,9 @@ struct StepChecks {
     shell_check_covers: Option<(Vec<String>, verify::inputs::Snapshot)>,
     /// Reason the latest passing foreground `bash check:true` call on a revision did not earn credit.
     shell_check_rejected: Option<(verify::evidence::Revision, &'static str)>,
+    /// How many `shell_check_runs` preceded the latest check that exited 0 in a form that earns no
+    /// credit but showed no failure. A failure before it no longer blocks; completion discloses it.
+    ambiguous_pass_after: Option<usize>,
     /// A foreground validation attempt exited 127. Never itself evidence of a code defect.
     validation_launch_gap: bool,
     /// A validation attempt could not start its directly invoked runner.
@@ -362,6 +365,8 @@ struct StepChecks {
     /// `bash` calls marked `check` that ran to an exit this turn, as `(command, passed, revision)`,
     /// so the turn report lists them beside focused checks.
     shell_check_runs: Vec<(String, bool, verify::evidence::Revision)>,
+    /// The last counted shell check timed out rather than returning a verdict.
+    shell_check_timed_out: bool,
     /// The fresh-context review of this turn's computed result.
     result_review: verify::result_review::ResultReview,
     /// Passed `bash` checks `verify` can rerun by name. Unlike acceptance helpers they are never
@@ -598,6 +603,8 @@ pub struct Agent<'a> {
     edit_preview_intercepted: bool,
     /// Round-local exact one-shot choices, never permission rules.
     pending_batch_approvals: Vec<(ToolCall, bool)>,
+    /// Narrow direct web approvals during a research round. Never grants access.
+    ask_before_web: bool,
     pending_check: Option<verify::checks::PendingCheck>,
     /// `edit`/`write` `verify` entries of the current assistant batch.
     verify_batch: verify::verify_tool::VerifyBatch,

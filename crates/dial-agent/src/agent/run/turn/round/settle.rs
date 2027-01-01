@@ -278,6 +278,9 @@ impl Agent<'_> {
         let shell_check = is_check
             .then(|| self.settle_shell_check(turn, call, &mut output, check_failed))
             .flatten();
+        if tool_seconds >= 30.0 && matches!(shell_check, Some(ShellCheck::Uncounted)) {
+            output.text.push_str(&format!("\n[Check cost] {tool_seconds:.0}s elapsed. The aggregate exit cannot verify this run. Isolate the missing assertion in a focused check rather than repeating the entire workload."));
+        }
         check_ran |= shell_check.is_some();
         let shell_check_run = shell_check.and_then(ShellCheck::verdict);
         let shell_check_passed = shell_check_run == Some(true);
@@ -294,14 +297,16 @@ impl Agent<'_> {
                 crate::agent::run::outcome_gradient::failing_tests(&output.text),
             );
         }
-        outcome.observed_check_failure |= check_failed;
-        self.step_checks.reproduced |= check_failed;
+        let attributed_failure = check_failed
+            && !crate::agent::behavior::failure_guidance::ambiguous_check_failure(call, &output);
+        outcome.observed_check_failure |= attributed_failure;
+        self.step_checks.reproduced |= attributed_failure;
         if self.config.experimental.outcome_gradient_rounds > 0
             && (is_check || call.name == crate::agent::verify::verify_tool::NAME)
         {
             outcome.checked = true;
             let failing = crate::agent::run::outcome_gradient::failing_tests(&output.text);
-            if failing.is_empty() && check_failed {
+            if failing.is_empty() && attributed_failure {
                 outcome.unnamed_failures += 1;
             }
             outcome.failing_tests.extend(failing);
@@ -337,6 +342,17 @@ impl Agent<'_> {
         let repro_advice = self
             .settle_tool_mutation(call, &mut output)
             .filter(|_| guards);
+        if guards
+            && foreground_bash
+            && !output.is_error
+            && self.compact_task()
+            && self.config.verification.enabled
+            && self.config.efficiency.small_case_guard
+            && let Some(note) = crate::agent::verify::requirements::joint_result(&output.text)
+        {
+            turn.notices
+                .push_advisory(crate::agent::run::guidance::Priority::Review, note);
+        }
         let attached_verify = matches!(call.name.as_str(), "edit" | "write")
             .then(|| crate::agent::verify::verify_tool::post_mutation_verify(&output))
             .flatten();
@@ -500,11 +516,19 @@ impl Agent<'_> {
         }
         // Warn immediately when an unattended run launches a session-scoped background job so the
         // model does not spend minutes configuring state inside a process Dial will kill on exit.
-        if let Some(note) = unattended_session_job_note(self.modes.launch.unattended, call, &output)
-        {
+        if let Some(note) = unattended_session_job_note(
+            self.modes.launch.unattended && !self.modes.launch.shared_unattended,
+            call,
+            &output,
+            || self.job_control_available(),
+        ) {
             output.text.push_str(&note);
         }
         if let Some(passed) = shell_check_run {
+            self.step_checks.shell_check_timed_out = !passed
+                && output
+                    .process_outcome()
+                    .is_some_and(|process| process.timed_out);
             let command = call.arguments["command"]
                 .as_str()
                 .unwrap_or(&call.name)
@@ -603,9 +627,6 @@ impl Agent<'_> {
                 .data
                 .as_ref()
                 .is_some_and(|data| data["background_job"].is_string())
-            && output
-                .text
-                .contains(crate::tools::exec::shell::BG_LOAD_HINT)
             && self.load_bg_for_background_job()
         {
             let hint = crate::tools::exec::shell::BG_OFFERED_HINT;
@@ -613,7 +634,13 @@ impl Agent<'_> {
                 .text
                 .replacen(crate::tools::exec::shell::BG_LOAD_HINT, hint, 1);
         }
-        let full_ids = self.full_result_ids();
+        // Whole-file reads (which may produce summaries) settle after rendering. They can
+        // cite verified source sections even though the original stdout was not shown.
+        let full_ids = if call.name == "read" {
+            self.visible_read_ids()
+        } else {
+            self.full_result_ids()
+        };
         let (duplicate, repeat_advice, recovery_stop) = engine.settle(
             &self.workspace,
             call,
@@ -907,6 +934,11 @@ impl Agent<'_> {
         }
         Ok(SettledCall {
             call,
+            result_kind: crate::agent::behavior::failure_guidance::result_kind(
+                call,
+                &output,
+                check_failed,
+            ),
             output,
             image,
             tool_seconds,
@@ -1007,11 +1039,17 @@ impl Agent<'_> {
         let verdict = if masked_pass {
             self.step_checks.shell_check_rejected =
                 Some((self.step_checks.revision(), "masked_pass"));
-            output
-                .text
-                .push_str(&crate::agent::verify::checks::masked_check_note(
-                    command.unwrap_or_default(),
-                ));
+            let command = command.unwrap_or_default();
+            let note = if crate::agent::verify::checks::no_sign_of_failure(command, &output.text)
+                && crate::agent::run::outcome_gradient::failing_tests(&output.text).is_empty()
+            {
+                self.step_checks.ambiguous_pass_after =
+                    Some(self.step_checks.shell_check_runs.len());
+                crate::agent::verify::checks::ambiguous_pass_note(command)
+            } else {
+                crate::agent::verify::checks::masked_check_note(command)
+            };
+            output.text.push_str(&note);
             ShellCheck::Uncounted
         } else if passed
             && let Some(note) = crate::agent::verify::checks::uncounted_pass_note(
@@ -1030,7 +1068,7 @@ impl Agent<'_> {
             self.step_checks.shell_check_rejected =
                 Some((self.step_checks.revision(), "input_only_check"));
             output.text.push_str(
-                "\n[Dial check] Only the input was checked. Compare it with the saved result.",
+                "\n[Dial check] Exit 0, not counted: I recognized the input but couldn't link the assertion to the requested output. Name the output path or module directly and assert its result against an independent expectation.",
             );
             ShellCheck::Uncounted
         } else if passed {
@@ -1134,11 +1172,12 @@ pub(in crate::agent) fn unattended_session_job_note(
     unattended: bool,
     call: &ToolCall,
     output: &ToolOutput,
+    job_control: impl FnOnce() -> bool,
 ) -> Option<String> {
     if !unattended || output.is_error {
         return None;
     }
-    let job_id = if call.name == "bash" {
+    let job_id = if call.name == "bash" && call.arguments["background"] == true {
         output
             .data
             .as_ref()
@@ -1154,6 +1193,11 @@ pub(in crate::agent) fn unattended_session_job_note(
     } else {
         None
     }?;
+    if !job_control() {
+        return Some(format!(
+            "\n[Dial] `{job_id}` is session-only. Durable job control is unavailable here. Verify this instance and stop it before completion."
+        ));
+    }
     Some(format!(
         "\n[Dial] Session job `{job_id}` stops when this unattended run exits. If the task needs it to stay running afterwards, use `jobs` action=kill name={job_id}, then action=start persist=true name=<name> (without `ready`), and verify it."
     ))

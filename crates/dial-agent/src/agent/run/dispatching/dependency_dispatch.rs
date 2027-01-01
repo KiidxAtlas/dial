@@ -607,7 +607,7 @@ impl BatchPrerequisites {
         output: &ToolOutput,
         registry: &crate::tools::integrations::ext::Registry,
     ) {
-        let resources = footprint_for(workspace, mode, registry, call);
+        let resources = prerequisite_footprint(workspace, mode, registry, call);
         if output.is_error
             && output.execution.status != Some(tools::ToolStatus::Skipped)
             && call.name == "bg"
@@ -666,7 +666,7 @@ impl BatchPrerequisites {
         {
             return None;
         }
-        let resources = footprint_for(workspace, mode, registry, call);
+        let resources = prerequisite_footprint(workspace, mode, registry, call);
         let (name, _) =
             self.failed
                 .iter()
@@ -696,6 +696,21 @@ impl BatchPrerequisites {
             .find(|failed| *failed == name)
             .map(String::as_str)
     }
+}
+
+/// What a call concerns when deciding whether it depends on a failed sibling. A mistyped directory
+/// must not turn one failed `edit` into an unknown that blocks edits to other files.
+fn prerequisite_footprint(
+    workspace: &Workspace,
+    mode: crate::config::types::EditMode,
+    registry: &crate::tools::integrations::ext::Registry,
+    call: &ToolCall,
+) -> Option<Footprint> {
+    footprint_for(workspace, mode, registry, call).or_else(|| {
+        (call.name == "edit")
+            .then(|| tools::surface::resources::edit_targets(workspace, mode, &call.arguments))
+            .flatten()
+    })
 }
 
 fn skipped(text: String) -> ToolOutput {

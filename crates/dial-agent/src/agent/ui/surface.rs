@@ -136,6 +136,9 @@ pub trait Ui {
         self.usage(prompt, output, seconds);
     }
     fn efficiency(&mut self, _report: &Value) {}
+    /// One finished result review: its request, reply and usage. It runs outside the conversation,
+    /// so this is the only record of what it read and answered. Advice, never a verified finding.
+    fn result_review(&mut self, _record: &Value) {}
     fn session_review(&mut self, _session_id: &str, _report: &Value) {}
     /// A check just executed and received a passing verification verdict (not cached evidence).
     fn check_passed(&mut self) {}

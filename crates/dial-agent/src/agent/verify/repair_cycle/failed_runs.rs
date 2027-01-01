@@ -84,12 +84,27 @@ impl FailedRuns {
     }
 }
 
+/// Byte offsets where `text` mentions the file `name` itself, not a longer name containing it
+/// (`check_run.py` or `run.py.bak` for `run.py`).
+fn mentions<'t>(text: &'t str, name: &'t str) -> impl Iterator<Item = usize> + 't {
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+    text.match_indices(name)
+        .map(|(at, _)| at)
+        .filter(move |at| {
+            let before = text[..*at].chars().next_back();
+            let mut after = text[at + name.len()..].chars();
+            let extended = match after.next() {
+                Some('.') => after.next().is_some_and(word),
+                next => next.is_some_and(word),
+            };
+            !before.is_some_and(|c| word(c) || c == '.') && !extended
+        })
+}
+
 /// Who ran `name` in this call, or `None` when the call did not name the file. For bash this is
 /// the program word directly before the file's first mention (`python3 main.py.c` → `python3`).
 fn consumer(run: &Run<'_>, name: &str) -> Option<String> {
-    if !run.source.contains(name) {
-        return None;
-    }
+    mentions(run.source, name).next()?;
     match run.tool {
         "eval" => Some(format!("eval:{}", run.language.unwrap_or("py"))),
         "bash" => {
@@ -98,7 +113,9 @@ fn consumer(run: &Run<'_>, name: &str) -> Option<String> {
                 .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
                 .filter(|word| !word.is_empty())
                 .collect();
-            let at = words.iter().position(|word| word.contains(name))?;
+            let at = words
+                .iter()
+                .position(|word| mentions(word, name).next().is_some())?;
             let program = words[..at]
                 .iter()
                 .rev()
@@ -117,15 +134,13 @@ fn consumer(run: &Run<'_>, name: &str) -> Option<String> {
 fn diagnostic_naming(output: &str, name: &str) -> Option<String> {
     let lines: Vec<&str> = output.lines().map(str::trim).collect();
     let located = lines.iter().position(|line| {
-        let quoted = format!("{name}\", line ");
-        let colon = format!("{name}:");
-        line.contains(&quoted)
-            || line.match_indices(&colon).any(|(at, _)| {
-                line[at + colon.len()..]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_digit())
-            })
+        mentions(line, name).any(|at| {
+            let rest = &line[at + name.len()..];
+            rest.starts_with("\", line ")
+                || rest
+                    .strip_prefix(':')
+                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        })
     })?;
     // The error message follows the location (Python prints it last).
     let message = lines[located..].iter().find(|line| {

@@ -32,6 +32,10 @@ impl Agent<'_> {
             context.push_str("\n\nConversation history switched branches without restoring files. Earlier edits and check results are historical. Inspect the current workspace before relying on them.");
         }
         if matches!(origin, TurnOrigin::User) {
+            if let Some(hint) = self.web_task_guidance() {
+                context.push_str("\n\n");
+                context.push_str(hint);
+            }
             // Goal commands submit their original text, not a rendered harness prompt.
             // Keep mode guidance in ambient context so drafting and provenance see only
             // the admitted user input, including literal XML characters.
@@ -73,6 +77,10 @@ impl Agent<'_> {
         {
             context.push_str("\n\n");
             context.push_str(saved);
+            if origin == TurnOrigin::User && self.revalidate_web_memory(saved) {
+                context.push_str("\n\n");
+                context.push_str(crate::agent::prompts::recovery::WEB_REVALIDATE);
+            }
         }
         if let Some(memory) = &self.memory_runtime {
             let authority = memory_authority(&self.session, 0);

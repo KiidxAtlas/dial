@@ -5,7 +5,24 @@ use std::sync::atomic::AtomicBool;
 /// unreachable endpoint; these tests inspect the offer and prompt only, so no request is made.
 pub(crate) fn with_default_agent<T>(overlay: &str, f: impl FnOnce(&mut Agent<'_>) -> T) -> T {
     crate::llm::fake::raise_fd_limit();
-    let temp = tempfile::tempdir().unwrap();
+    // A checkout-local TMPDIR would inject its project instructions and auto-offer Git.
+    // Do not change process-wide environment variables in parallel tests.
+    let mut root = std::env::temp_dir().canonicalize().unwrap();
+    if root.ancestors().any(|dir| {
+        [".git", ".jj", "AGENTS.md", "CLAUDE.md"]
+            .iter()
+            .any(|marker| dir.join(marker).exists())
+    }) {
+        #[cfg(unix)]
+        {
+            root = "/tmp".into();
+        }
+        #[cfg(windows)]
+        {
+            root = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Temp");
+        }
+    }
+    let temp = tempfile::tempdir_in(root).unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
     let layout =
@@ -428,7 +445,10 @@ fn default_offer_defers_overlapping_specialists_but_lists_them_as_loadable() {
                 "peers" => "agent.peer_list",
                 other => other,
             };
-            assert!(names.split(", ").any(|name| name == public), "{prompt}");
+            assert!(
+                listed_names(names).iter().any(|name| name == public),
+                "{prompt}"
+            );
         }
         // Serialized default schema size, before (deferred tools offered) and after.
         let mut before = offered.clone();
@@ -1924,4 +1944,20 @@ fn launch_text_for_local_models_applies_only_on_the_lean_profile() {
         let full = text(&overlay);
         assert!(full.contains("FULL GUIDE") && !full.contains("SHORT GUIDE"));
     }
+}
+
+/// The exact names a `Names:` line lists, with `group.{a,b}` written out.
+pub(super) fn listed_names(line: &str) -> Vec<String> {
+    line.split(", ")
+        .flat_map(|entry| match entry.split_once(".{") {
+            Some((group, rest)) => rest
+                .split('}')
+                .next()
+                .unwrap_or_default()
+                .split(',')
+                .map(|operation| format!("{group}.{operation}"))
+                .collect(),
+            None => vec![entry.split(" (").next().unwrap_or_default().to_owned()],
+        })
+        .collect()
 }

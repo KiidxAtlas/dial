@@ -501,3 +501,32 @@ fn nested_go_modules_run_the_owning_package_without_cached_results() {
         "the outer module must not override the nearest module"
     );
 }
+
+#[test]
+fn a_node_name_filter_needs_a_result_from_a_test_not_its_file() {
+    let command = "node --test --test-name-pattern 'adds' 't/a.test.js' 't/b.test.js'";
+    for matched in [
+        "✔ adds (0.2ms)\n✔ t/b.test.js (51ms)\nℹ tests 2\nℹ pass 2",
+        "▶ calc\n  ✔ adds (0.2ms)\n✔ calc (1ms)",
+        "TAP version 13\n# Subtest: adds\nok 1 - adds\n",
+    ] {
+        assert!(!unmatched_node_filter(command, matched), "{matched}");
+    }
+    for unmatched in [
+        "✔ t/a.test.js (51ms)\n✔ t/b.test.js (50ms)\nℹ tests 2\nℹ pass 2",
+        "✔ /work/t/a.test.js (51ms)",
+        "✔ t\\a.test.js (51ms)",
+        "# Subtest: t/a.test.js\nok 1 - t/a.test.js\n# pass 1",
+        "ok 1 - adds # SKIP",
+        "",
+    ] {
+        assert!(unmatched_node_filter(command, unmatched), "{unmatched}");
+    }
+    // Without a filter, a script that only exits zero is a passing test file.
+    assert!(!unmatched_node_filter(
+        "node --test 't/a.test.js'",
+        "✔ t/a.test.js (51ms)"
+    ));
+    assert!(zero_tests("ℹ tests 0\nℹ pass 0"));
+    assert!(!zero_tests("ℹ tests 0\nℹ tests 3"));
+}

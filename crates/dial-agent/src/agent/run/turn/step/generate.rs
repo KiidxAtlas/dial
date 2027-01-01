@@ -337,7 +337,7 @@ impl Agent<'_> {
                 )
                 // Coverage visible when the request was sent; settled reads cannot change it.
                 .with_reuse({
-                    let full_ids = self.full_result_ids();
+                    let full_ids = self.visible_read_ids();
                     engine.reusable_reads(|id| full_ids.contains(id))
                 })
                 .with_wire_tools(provider_request.tools.clone())

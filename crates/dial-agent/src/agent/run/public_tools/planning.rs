@@ -114,11 +114,9 @@ fn normalize_edit_shape(shape: &mut Value) {
         .as_object_mut()
         .expect("native edit fields");
     // The field constraints are unchanged; the grouped description carries shared advice.
-    fields["verify"]["description"] =
-        json!("Run tests after this edit. Pass test files or file::test names.");
-    fields["acceptance"]["description"] = json!(
-        "Run a shell check after this edit. Exit nonzero on failure. Shell approval rules apply."
-    );
+    fields["verify"]["description"] = json!("Post-edit tests: files or file::test names.");
+    fields["acceptance"]["description"] =
+        json!("Post-edit shell check; fail nonzero. Shell approvals apply.");
     fields["allow_syntax_errors"]
         .as_object_mut()
         .expect("syntax flag")

@@ -274,6 +274,170 @@ pub(in crate::agent) fn is_retry_barrier(output: &ToolOutput) -> bool {
         && ToolStatus::from_output(output) == ToolStatus::Blocked
 }
 
+fn shell_check(call: &ToolCall) -> bool {
+    call.name == "bash"
+        && (call.arguments["check"] == true
+            || call.id.starts_with("focused-check:")
+            || call.arguments["command"]
+                .as_str()
+                .is_some_and(crate::agent::memory::selfplay::is_check_command))
+}
+
+/// Preserve the failing shell receipt, but don't attribute a mixed script's aggregate
+/// exit to the check without an independent code failure diagnostic.
+pub(in crate::agent) fn ambiguous_check_failure(call: &ToolCall, output: &ToolOutput) -> bool {
+    shell_failure_context(call, output).is_some()
+}
+
+/// Diagnose the wrapper, not the success of any earlier command. Missing imports can
+/// be project-local too, so this never changes a focused check's authoritative verdict.
+fn shell_failure_context(
+    call: &ToolCall,
+    output: &ToolOutput,
+) -> Option<(&'static str, &'static str)> {
+    use crate::agent::verify::{
+        checks::{TrailingInspection, failure_in_output, trailing_inspection},
+        verification::{CheckStatus, classification_text, classify_output},
+    };
+    if call.name != "bash" || call.id.starts_with("focused-check:") {
+        return None;
+    }
+    let process = output.execution.process.as_ref()?;
+    if !process.completed_failure() || matches!(process.exit_code, Some(126 | 127)) {
+        return None;
+    }
+    let command = call.arguments["command"].as_str()?;
+    let text = classification_text(output, None)?;
+    let missing = text.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix("Can't locate ")
+            .is_some_and(|rest| rest.contains(".pm in @INC"))
+    });
+    let inspection = trailing_inspection(command);
+    if (!missing && inspection.is_none())
+        || classify_output(None, output, false) != CheckStatus::FailedUnknownCause
+        || failure_in_output(&text)
+    {
+        return None;
+    }
+    if missing {
+        return Some(("verification_environment", policy::VERIFICATION_ENVIRONMENT));
+    }
+    match inspection? {
+        TrailingInspection::Search if process.exit_code == Some(1) => {
+            Some(("trailing_search_no_match", policy::VERIFICATION_AMBIGUOUS))
+        }
+        _ if shell_check(call) => Some(("verification_ambiguous", policy::VERIFICATION_AMBIGUOUS)),
+        _ => None,
+    }
+}
+
+/// A secondary interpretation, never a change to exit status, permissions or check credit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::agent) enum ResultKind {
+    Success,
+    NegativeDiscovery,
+    FailedVerification,
+    ExecutionError,
+    Uncertain,
+}
+
+pub(in crate::agent) fn result_kind(
+    call: &ToolCall,
+    output: &ToolOutput,
+    check_failed: bool,
+) -> ResultKind {
+    use crate::runtime::execution::Completeness;
+    let status = ToolStatus::from_output(output);
+    if output.execution.effects == Effects::Unknown {
+        return ResultKind::Uncertain;
+    }
+    // The dispatcher already accepts some silent misses (e.g. test -f). Keep their
+    // raw success flag but distinguish them from ordinary successes in traces.
+    let accepted_miss = status == ToolStatus::Ok
+        && call.name == "bash"
+        && output
+            .data
+            .as_ref()
+            .is_some_and(|d| d["nothing_found"] == true);
+    if status == ToolStatus::Ok && !accepted_miss {
+        return if check_failed {
+            ResultKind::FailedVerification
+        } else {
+            ResultKind::Success
+        };
+    }
+    if status != ToolStatus::Error && !accepted_miss {
+        return ResultKind::Uncertain;
+    }
+    if call.name == "verify"
+        && crate::telemetry::error_class(&call.name, status, output) == Some("check_failed")
+    {
+        return ResultKind::FailedVerification;
+    }
+    let Some(process) = &output.execution.process else {
+        return ResultKind::ExecutionError;
+    };
+    if !process.started {
+        return ResultKind::ExecutionError;
+    }
+    if !process.completed_failure() {
+        return ResultKind::Uncertain;
+    }
+    if matches!(process.exit_code, Some(126 | 127)) {
+        return ResultKind::ExecutionError;
+    }
+    if ambiguous_check_failure(call, output) {
+        return ResultKind::Uncertain;
+    }
+    if check_failed || shell_check(call) {
+        return ResultKind::FailedVerification;
+    }
+    if call.name == "bash"
+        && process.exit_code == Some(1)
+        && call.arguments["background"] != true
+        && call.arguments["pty"] != true
+        && !call.malformed_arguments
+        && output.execution.changed_paths.is_empty()
+        && output
+            .execution
+            .output
+            .as_ref()
+            .is_some_and(|o| o.capture == Completeness::Complete && o.original_bytes == Some(0))
+        && call.arguments.get("expected_exit_codes").is_none()
+        && call.arguments.get("check_paths").is_none()
+        && let Some(words) = call.arguments["command"]
+            .as_str()
+            .and_then(crate::agent::safety::approval::shell_words)
+    {
+        // Only a single literal argv. No redirects hiding errors, pipelines, or compound probes.
+        let negative = match words.as_slice() {
+            [cmd, flag, name] if cmd == "command" && flag == "-v" => {
+                !name.starts_with('-') && !name.is_empty()
+            }
+            [cmd, flag, path] if cmd == "test" => {
+                matches!(flag.as_str(), "-e" | "-d" | "-f" | "-x") && !path.is_empty()
+            }
+            [cmd, args @ ..] if matches!(cmd.as_str(), "grep" | "rg") => {
+                let mut operands = args
+                    .iter()
+                    .skip_while(|a| matches!(a.as_str(), "-q" | "-F" | "-i" | "-n" | "-E"));
+                matches!((operands.next(), operands.next(), operands.next()), (Some(pattern), Some(file), None) if !pattern.starts_with('-') && !file.starts_with('-'))
+            }
+            _ => false,
+        };
+        if negative {
+            return ResultKind::NegativeDiscovery;
+        }
+    }
+    if accepted_miss {
+        ResultKind::Uncertain
+    } else {
+        ResultKind::ExecutionError
+    }
+}
+
 pub(in crate::agent) fn classify(
     call: &ToolCall,
     output: &ToolOutput,
@@ -299,12 +463,10 @@ pub(in crate::agent) fn classify(
         ToolStatus::Ok => return None,
         ToolStatus::Error => {}
     }
-    if call.name == "bash"
-        && (call.id.starts_with("focused-check:")
-            || call.arguments["command"]
-                .as_str()
-                .is_some_and(crate::agent::memory::selfplay::is_check_command))
-    {
+    if let Some(context) = shell_failure_context(call, output) {
+        return Some(context);
+    }
+    if shell_check(call) {
         use crate::agent::verify::verification::{CheckStatus, FocusedCheck, classify_output};
         let check = call
             .id
@@ -739,13 +901,56 @@ fn fixed_sleep_secs(command: &str) -> Option<u64> {
         .max()
 }
 
-/// A command that starts a process outside its own process group (`setsid`, `disown`), so it
-/// survives the call untracked by Dial. Quoted text and here-document words count too; the
-/// notice only describes what such a process does.
+/// A command that invokes `setsid` or `disown` in command position (including behind transparent
+/// wrappers such as `nohup` or `env`), so it may leave a process outside Dial's process group.
+/// Lookups and arguments such as `which nohup setsid` or `command -v setsid` do not match.
 pub(in crate::agent) fn detaches(command: &str) -> bool {
     command
-        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
-        .any(|word| matches!(word, "setsid" | "disown") || word.ends_with("/setsid"))
+        .split([';', '&', '|', '(', ')', '\n'])
+        .any(|segment| {
+            let mut words = segment.split_whitespace().peekable();
+            while let Some(word) = words.next() {
+                if is_env_assignment(word) {
+                    continue;
+                }
+                let base = word.rsplit('/').next().unwrap_or(word);
+                if matches!(base, "setsid" | "disown") {
+                    return true;
+                }
+                match base {
+                    "nohup" | "exec" | "time" => continue,
+                    "env" | "sudo" => {
+                        while words
+                            .peek()
+                            .is_some_and(|w| w.starts_with('-') || is_env_assignment(w))
+                        {
+                            words.next();
+                        }
+                        continue;
+                    }
+                    "command" => {
+                        // `command -v`/`-V` is a lookup, not an execution.
+                        if words.peek().is_some_and(|w| w.starts_with('-')) {
+                            return false;
+                        }
+                        continue;
+                    }
+                    _ => return false,
+                }
+            }
+            false
+        })
+}
+
+fn is_env_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// A cell error from the process-fork fence: Python's `PermissionError` raised while forking or

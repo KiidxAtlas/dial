@@ -24,6 +24,7 @@ pub struct Supersession {
     argument_boundary: u64,
     seen_results: HashSet<String>,
     short_advice: HashMap<String, String>,
+    failure_previews: HashMap<String, [u8; 32]>,
     duplicates: HashMap<String, duplicates::Projection>,
 }
 
@@ -33,6 +34,7 @@ impl Supersession {
         !self.replaced.contains(id)
             && !self.pruned.contains(id)
             && !self.resolved.contains_key(id)
+            && !self.failure_previews.contains_key(id)
             && !self.duplicates.contains_key(id)
     }
 
@@ -83,7 +85,8 @@ pub(in crate::agent) fn project(messages: &mut [Value], memo: &mut Supersession,
 ///    result repeats becomes a short placeholder,
 ///    but only while the text after it is small (`warm_tokens`) or the context is under `pressure`. Replacing a
 ///    read buried under a long warm suffix would force that whole suffix to be prefilled again for little saving.
-///    Mutations and unresolved errors stay verbatim. Resolved read-only failures keep their identity,
+///    Mutations and unresolved errors aren't discarded. New retained command failures may show
+///    a diagnostic preview. Resolved read-only failures keep their identity,
 ///    outcome and original artifact pointer; placeholders never change once written.
 pub(in crate::agent) fn project_request(
     messages: &mut [Value],
@@ -435,24 +438,27 @@ fn read_reuse_anchors(messages: &[Value], memo: &Supersession) -> HashSet<String
         let Some(text) = message["content"].as_str() else {
             continue;
         };
-        if let Some(rest) = text.strip_prefix("[Unchanged read] ") {
-            if let Some(after) =
-                rest.strip_prefix("Fresh read succeeded; same rows in still-visible tool call ")
-                && let Some((call_id, _)) = after.split_once(". ")
-                && !call_id.is_empty()
-            {
-                out.insert(call_id.to_owned());
-            } else if let Some(after) = rest.strip_prefix(
-                "Source SHA-256 revalidated; requested rows are already in visible tool call(s) ",
-            ) && let Some((ids, _)) = after.split_once(". ")
-            {
-                for call_id in ids.split(", ").filter(|s| !s.is_empty()) {
-                    out.insert(call_id.to_owned());
-                }
-            }
-        }
         for line in text.lines() {
-            let Some(mut rest) = line.strip_prefix("[Read delta] ") else {
+            if let Some(rest) = line.strip_prefix("[Unchanged read] ")
+                && let Some(after) = rest
+                    .strip_prefix("Fresh read succeeded; same rows in still-visible tool call ")
+                    .or_else(|| rest.strip_prefix("Source SHA-256 revalidated; requested rows are already in visible tool call(s) "))
+                && let Some((ids, _)) = after.split_once(". ")
+            {
+                out.extend(ids.split(", ").filter(|id| !id.is_empty()).map(str::to_owned));
+            }
+            if let Some(rows) = line
+                .strip_prefix("[Rows ")
+                .and_then(|s| s.strip_suffix(']'))
+                && let Some((_, id)) = rows.split_once(" already visible in ")
+                && !id.is_empty()
+            {
+                out.insert(id.to_owned());
+            }
+            let Some(mut rest) = line
+                .strip_prefix("[Read delta] ")
+                .or_else(|| line.strip_prefix("[Read reuse] "))
+            else {
                 continue;
             };
             while let Some(pos) = rest.find("(call ") {
@@ -604,11 +610,19 @@ fn prune(
     }
 }
 
-/// The one placeholder for a pruned result. Eligibility, net-savings measurement and the applied text all go
-/// through `pruned_form`, so a pointer is never counted toward a batch that would not actually be written.
+/// The one placeholder for a pruned result with a retained artifact. Eligibility, net-savings
+/// measurement and the applied text all go through `pruned_form`, so a pointer is never counted
+/// toward a batch that would not actually be written.
 fn prune_pointer(tool: &str, bytes: usize, artifact: &str) -> String {
     format!(
         "[Older {tool} result omitted to save context ({bytes} bytes). Full output: {artifact}; retrieve with read]"
+    )
+}
+
+/// Placeholder for a large read-only observation that was kept inline without a saved artifact.
+fn prune_rerun_pointer(tool: &str, bytes: usize) -> String {
+    format!(
+        "[Older {tool} result omitted to save context ({bytes} bytes); re-run {tool} if needed]"
     )
 }
 
@@ -618,11 +632,14 @@ fn pruned_form(message: &Value, calls: &HashMap<String, Value>) -> Option<Value>
     if message["role"] != "tool" || !successful(message) {
         return None;
     }
-    let artifact = message["dial_evidence"]["artifact"].as_str()?;
     let tool = calls.get(&result_id(message))?[0].as_str()?;
     let bytes = message["content"].as_str().map_or(0, str::len);
+    let placeholder = match message["dial_evidence"]["artifact"].as_str() {
+        Some(artifact) => prune_pointer(tool, bytes, artifact),
+        None => prune_rerun_pointer(tool, bytes),
+    };
     let mut pruned = message.clone();
-    pruned["content"] = json!(prune_pointer(tool, bytes, artifact));
+    pruned["content"] = json!(placeholder);
     if let Some(object) = pruned.as_object_mut() {
         object.remove("dial_images");
     }

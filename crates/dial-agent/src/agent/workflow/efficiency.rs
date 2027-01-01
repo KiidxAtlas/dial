@@ -1,4 +1,4 @@
-//! Provider-neutral request economy measurements. Bytes are projections, never billed tokens.
+//! Request economy measurements. Projections and final provider bytes are not billed tokens.
 use crate::agent::window::context_meter::{RequestOverhead, TokenEstimates};
 use crate::agent::workflow::evidence::DraftProjection;
 use crate::{config::types::EfficiencyConfig, tools};
@@ -7,9 +7,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod commands;
-pub(in crate::agent) use commands::broad_check;
-pub(in crate::agent) use commands::compact_command;
-pub(in crate::agent) use commands::whole_test_run;
+pub(in crate::agent) use commands::{
+    broad_check, compact_command, successful_command, whole_test_run,
+};
 
 /// Bounded controller-observed call identities, not evidence freshness or model comprehension.
 #[derive(Default, Serialize, Deserialize)]
@@ -226,6 +226,15 @@ impl Scheduling {
     }
 }
 
+/// Only size data from the final attempt of a decoded generation, never its body or digest.
+#[derive(Serialize)]
+struct ProviderBytes {
+    payload_bytes: usize,
+    chained: bool,
+    #[serde(flatten)]
+    sections: crate::llm::wire::PromptBytes,
+}
+
 /// Prepared requests, before provider hooks. Keep totals even past the detail cap.
 const REQUEST_DETAIL_LIMIT: usize = 64;
 
@@ -246,6 +255,8 @@ struct RequestBytes {
     artifact_guidance: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     visible_result_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_bytes: Option<ProviderBytes>,
 }
 
 #[derive(Default, Serialize)]
@@ -270,6 +281,8 @@ pub(in crate::agent) struct Metrics {
     pub requests: u64,
     prepared_requests: Vec<RequestBytes>,
     omitted_prepared_requests: u64,
+    provider_observations: u64,
+    provider_payload_bytes: u64,
     system_bytes_by_band: BTreeMap<crate::llm::prompt::Band, u64>,
     pub lightweight_requests: u64,
     /// Observed controller phases, not a judgment that a request was avoidable.
@@ -440,6 +453,7 @@ impl Metrics {
                 guidance_priority: overhead.guidance_priority,
                 artifact_guidance: overhead.artifact_guidance,
                 visible_result_bytes: None,
+                provider_bytes: None,
             });
         } else {
             self.omitted_prepared_requests += 1;
@@ -479,6 +493,19 @@ impl Metrics {
     /// Decoded replies observed at the generation event; excludes hidden reasoning and errors
     /// without a decoded reply. Arguments are serialized JSON bytes, not raw provider output.
     pub fn generation(&mut self, reply: &crate::llm::Reply) {
+        if let Some(wire) = &reply.wire {
+            self.provider_observations += 1;
+            self.provider_payload_bytes += wire.payload_bytes as u64;
+            if self.omitted_prepared_requests == 0
+                && let Some(request) = self.prepared_requests.last_mut()
+            {
+                request.provider_bytes = Some(ProviderBytes {
+                    payload_bytes: wire.payload_bytes,
+                    chained: wire.chained,
+                    sections: wire.sections,
+                });
+            }
+        }
         self.observed_reply_text_bytes += reply.text.len() as u64;
         self.observed_tool_argument_bytes += reply
             .tool_calls
@@ -775,32 +802,64 @@ pub(in crate::agent) fn preview_limit(
 /// keeping per-step prefill fast while preserving lossless `artifact://` retrieval via `read`.
 pub(in crate::agent) const LOCAL_TOOL_PREVIEW_BYTES: usize = 16 * 1024;
 
-/// Publication-time cap for successful, retained `bash` output on hosted efficiency-enabled runs.
-/// Across 85 retained benchmark executions, 423/424 results fit under 8 KiB while the single
-/// 16.5 KiB outlier shell dump replayed into 4 requests (~33 KiB exposure). Errors, non-zero
-/// exits, incomplete captures, unretained outputs, and `read`/`edit`/`write` stay uncapped.
+/// Automatic hosted caps for successful shell dumps with complete retained evidence.
 pub(in crate::agent) const HOSTED_SHELL_PREVIEW_BYTES: usize = 8 * 1024;
+const COMPACT_SHELL_PREVIEW_BYTES: usize = 4 * 1024;
+const COMPACT_SOURCE_PREVIEW_BYTES: usize = 16 * 1024;
+use tools::exec::shell::SOURCE_SHELL_PREVIEW_BYTES;
+pub(in crate::agent) use tools::exec::shell::prints_source;
 
-/// Same as [`preview_limit`], additionally capping non-error, non-mutation retained outputs to
-/// [`LOCAL_TOOL_PREVIEW_BYTES`] on local routes, and capping retained successful `bash` output to
-/// [`HOSTED_SHELL_PREVIEW_BYTES`] on hosted efficiency-enabled routes.
+pub(in crate::agent) enum PreviewRoute<'a> {
+    Local,
+    Hermetic,
+    /// The validated shell output selection, if any.
+    Hosted(Option<&'a Value>),
+    /// As `Hosted`, for a command that [`prints_source`].
+    HostedSource(Option<&'a Value>),
+}
+
+/// Apply the route's automatic cap only when the full result can be recovered.
 pub(in crate::agent) fn local_preview_limit(
     config: &EfficiencyConfig,
     window: u32,
     tool: &str,
     failed: bool,
     retained: bool,
-    local: bool,
+    route: PreviewRoute<'_>,
 ) -> usize {
     let base = preview_limit(config, window, tool, failed, retained);
     if failed || !retained {
         return base;
     }
-    if !local {
-        if config.enabled && tool == "bash" {
-            return base.min(HOSTED_SHELL_PREVIEW_BYTES);
+    if !matches!(route, PreviewRoute::Local) {
+        if !config.enabled || tool != "bash" {
+            return base;
         }
-        return base;
+        let (selection, compact_cap, cap) = match route {
+            PreviewRoute::Hosted(selection) => (
+                Some(selection),
+                COMPACT_SHELL_PREVIEW_BYTES,
+                HOSTED_SHELL_PREVIEW_BYTES,
+            ),
+            PreviewRoute::HostedSource(selection) => (
+                Some(selection),
+                COMPACT_SOURCE_PREVIEW_BYTES,
+                SOURCE_SHELL_PREVIEW_BYTES,
+            ),
+            _ => (None, HOSTED_SHELL_PREVIEW_BYTES, HOSTED_SHELL_PREVIEW_BYTES),
+        };
+        if let Some(selection) = selection
+            && config.compact_requests
+        {
+            // Explicit budgets replace the automatic cap. The shell already bounded a
+            // head/tail/pattern selection; don't clip it twice. Model limits still apply.
+            return if config.tool_preview_bytes != 0 || selection.is_some_and(Value::is_object) {
+                base
+            } else {
+                base.min(compact_cap)
+            };
+        }
+        return base.min(cap);
     }
     if crate::tools::surface::families::is_file_edit(tool)
         || matches!(
@@ -843,9 +902,11 @@ pub(in crate::agent) fn visible_result(
 /// investigation advice that refers to the retained result. An unclipped result carries no link.
 pub(in crate::agent) fn evidence_link(body: &mut String, uri: &str, dropped: bool) {
     if dropped || body.starts_with("[Investigation check") {
-        body.push_str(&format!(
-            "\n[Complete tool evidence: {uri}; retrieve with read]"
-        ));
+        let link = format!("[Complete tool evidence: {uri}; retrieve with read]");
+        if !body.contains(&link) {
+            body.push('\n');
+            body.push_str(&link);
+        }
     }
 }
 

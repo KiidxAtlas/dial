@@ -126,6 +126,13 @@ fn a_failed_latest_check_still_withholds_unattended_completion() {
         assert!(
             matches!(decide(agent), Decision::Continue(note) if note.contains("latest check failed"))
         );
+        agent.step_checks.shell_check_timed_out = true;
+        agent.step_checks.shell_check_rejected =
+            Some((agent.step_checks.revision(), "input_only_check"));
+        assert!(matches!(decide(agent), Decision::Incomplete(note)
+            if note.contains("timed out") && note.contains("Assert the produced result")));
+        agent.step_checks.shell_check_timed_out = false;
+        agent.step_checks.shell_check_rejected = None;
         // Neither inspecting the result nor editing after the failure answers it.
         agent.step_checks.inspection = Some((
             agent.step_checks.revision(),
@@ -135,6 +142,21 @@ fn a_failed_latest_check_still_withholds_unattended_completion() {
         agent.step_checks.mutations += 1;
         assert!(matches!(decide(agent), Decision::Incomplete(_)));
         assert!(agent.disclosed_gaps().is_empty());
+        // A later zero exit without a sign of failure is disclosed, until another check fails.
+        agent.step_checks.ambiguous_pass_after = Some(agent.step_checks.shell_check_runs.len());
+        assert!(matches!(decide(agent), Decision::Accept(_)));
+        assert!(
+            agent
+                .disclosed_gaps()
+                .iter()
+                .any(|gap| gap.contains(super::AMBIGUOUS_AFTER_FAILURE))
+        );
+        assert_eq!(
+            agent.completion_evidence(TurnOutcome::Completed)["checks"]["current_shell_pass"],
+            false
+        );
+        run(agent, false);
+        assert!(matches!(decide(agent), Decision::Incomplete(_)));
         // A later pass resolves the failure even when a further edit makes that pass stale.
         run(agent, true);
         agent.step_checks.mutations += 1;

@@ -5,7 +5,8 @@
 //! the active task starts the earliest ready one, so the list always says what the agent is doing
 //! now and the common step ("done, next") is a single call. Tasks may carry a phase label that
 //! groups them in the rendered list. The list is session state; `snapshot`/`restore` persist it.
-//! Resolved work does not pile up: every mutation prunes closed tasks beyond a short recent tail.
+//! Resolved work does not pile up: a replan, or outgrowing the task cap, archives closed tasks beyond
+//! a short recent tail. Status updates never renumber the list.
 use crate::runtime::tool_output::ToolOutput;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ pub const MAX_FINDING_CHARS: usize = 4_000;
 pub const MAX_REASON_CHARS: usize = 4_000;
 const MAX_LATE_FINDINGS: usize = 8;
 
-/// How many completed or abandoned tasks stay listed as context; older closed tasks are pruned.
+/// How many completed or abandoned tasks archiving leaves as context. See [`archive_closed`].
 pub const KEEP_CLOSED: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,7 +282,11 @@ fn check_tasks(tasks: &[Task]) -> Result<(), String> {
 }
 
 const OPS_HINT: &str = "Use one call such as {\"op\":\"set\",\"tasks\":[{\"content\":\"...\"}]}, {\"op\":\"done\"}, or {\"op\":\"view\"}.";
-const TOP_KEYS: &[&str] = &["op", "tasks", "index", "reason", "finding", "evidence"];
+const TOP_KEYS: &[&str] = &[
+    "op", "tasks", "index", "match", "reason", "finding", "evidence",
+];
+/// Ops that act on one existing task, so `index` or `match` selects it.
+const TARGET_OPS: &[&str] = &["start", "done", "drop", "block", "record_finding"];
 const ITEM_KEYS: &[&str] = &[
     "content",
     "status",
@@ -358,39 +363,49 @@ fn parse_items(args: &Value, op: &str, mut inherited: Option<String>) -> Result<
     Ok(tasks)
 }
 
-/// The 0-based slot `index` names, or the active task when `index` is absent and `active` allows it.
-fn target(args: &Value, tasks: &[Task], op: &str, active: bool) -> Result<usize, String> {
-    if let Some(needle) = args
-        .get("match")
-        .or_else(|| args.get("title"))
-        .and_then(Value::as_str)
+/// The 0-based slot whose content contains `match`. Among several hits, the only one `op` can act
+/// on wins: a completed task for `record_finding`, an open task otherwise.
+fn matched(value: &Value, tasks: &[Task], op: &str) -> Result<usize, String> {
+    let needle = value
+        .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let lower = needle.to_ascii_lowercase();
-        let matches: Vec<usize> = tasks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.content.to_ascii_lowercase().contains(&lower))
-            .map(|(i, _)| i)
-            .collect();
-        if matches.len() == 1 {
-            return Ok(matches[0]);
-        }
-        let open_matches: Vec<usize> = matches
-            .iter()
-            .copied()
-            .filter(|&i| tasks[i].status.is_open())
-            .collect();
-        if open_matches.len() == 1 {
-            return Ok(open_matches[0]);
-        }
-        if matches.is_empty() {
-            return Err(format!("no task matches {needle:?}"));
-        }
-        return Err(format!(
+        .filter(|needle| !needle.is_empty())
+        .ok_or("\"match\" must be a non-empty string from the task's content")?;
+    let lower = needle.to_lowercase();
+    let hits: Vec<usize> = (0..tasks.len())
+        .filter(|&i| tasks[i].content.to_lowercase().contains(&lower))
+        .collect();
+    let eligible: Vec<usize> = hits
+        .iter()
+        .copied()
+        .filter(|&i| match op {
+            "record_finding" => tasks[i].status == Status::Completed,
+            _ => tasks[i].status.is_open(),
+        })
+        .collect();
+    match (hits.as_slice(), eligible.as_slice()) {
+        ([slot], _) | (_, [slot]) => Ok(*slot),
+        ([], _) => Err(format!("no task matches {needle:?}")),
+        _ => Err(format!(
             "multiple tasks match {needle:?}; specify a more specific substring or 1-based \"index\""
-        ));
+        )),
+    }
+}
+
+/// The 0-based slot `match` or `index` names, or the active task when both are absent and `active`
+/// allows it. A selector that is present but unusable never falls back to the active task.
+fn target(args: &Value, tasks: &[Task], op: &str, active: bool) -> Result<usize, String> {
+    if let Some(value) = args.get("match") {
+        let slot = matched(value, tasks, op)?;
+        if let Some(index) = args.get("index").filter(|index| !index.is_null())
+            && index.as_u64() != Some(slot as u64 + 1)
+        {
+            return Err(format!(
+                "\"match\" names task {} but \"index\" is {index}; send only one",
+                slot + 1
+            ));
+        }
+        return Ok(slot);
     }
     match args.get("index") {
         None | Some(Value::Null) if active => {
@@ -706,19 +721,19 @@ impl TodoList {
                 late.validate()?;
             }
         }
+        // Not archived here: resuming must keep the numbers the recorded history cites.
         check_dependencies(&tasks)?;
-        prune_closed(&mut tasks);
         check_tasks(&tasks)?;
         self.tasks = tasks;
         Ok(())
     }
 
     /// Accept the lenient shapes models send: `findings` is `finding`, `task` is `index`,
-    /// `done: true` is `op: done`, and a missing `op` is inferred from `tasks`. A `note` becomes
-    /// the `finding` of done or the `reason` of drop/block. Other stray keys (a top-level
-    /// `status`/`phase`, unknown task fields) change nothing the op does, so they are dropped and
-    /// named in the returned notes rather than failing the call. Only `done: true` beside a
-    /// different op is refused: the two requests contradict each other.
+    /// `title` is `match`, `done: true` is `op: done`, and a missing `op` is inferred from
+    /// `tasks`. A `note` becomes the `finding` of done or the `reason` of drop/block. Other stray
+    /// keys (a top-level `status`/`phase`, unknown task fields) change nothing the op does, so they
+    /// are dropped and named in the returned notes rather than failing the call. Only `done: true`
+    /// beside a different op is refused: the two requests contradict each other.
     pub(in crate::agent) fn normalize_arguments(
         args: &Value,
         plan_empty: bool,
@@ -771,9 +786,16 @@ impl TodoList {
             };
             map.entry(slot.to_string()).or_insert(note);
         }
+        let targeted = op.as_deref().is_some_and(|op| TARGET_OPS.contains(&op));
+        if targeted
+            && !map.contains_key("match")
+            && let Some(title) = map.remove("title")
+        {
+            map.insert("match".to_string(), title);
+        }
         let mut ignored: Vec<String> = Vec::new();
         map.retain(|key, _| {
-            let keep = TOP_KEYS.contains(&key.as_str());
+            let keep = TOP_KEYS.contains(&key.as_str()) && (key != "match" || targeted);
             if !keep {
                 ignored.push(key.clone());
             }
@@ -806,7 +828,7 @@ impl TodoList {
             Vec::new()
         } else {
             vec![format!(
-                "Ignored {} (not todo fields; allowed: op, tasks, index, reason, finding, evidence).",
+                "Ignored {} (not used by this op; allowed: op, tasks, index, match, reason, finding, evidence; index and match select a task for start, done, drop, block and record_finding).",
                 ignored.join(", ")
             )]
         };
@@ -872,9 +894,13 @@ impl TodoList {
                 return output;
             }
         };
-        // Prune before the cap check so accumulated closed work cannot crowd out new tasks; the
-        // summary below renders the pruned list, keeping the numbering the model will cite next.
-        let archived = prune_closed(&mut next);
+        // Archive before the cap check so accumulated closed work cannot crowd out new tasks; the
+        // summary below renders the archived list, keeping the numbering the model will cite next.
+        let archived = if op == "set" || next.len() > MAX_TASKS {
+            archive_closed(&mut next)
+        } else {
+            Vec::new()
+        };
         if let Err(error) = check_tasks(&next) {
             return fail(error);
         }
@@ -1028,7 +1054,7 @@ impl TodoList {
                 ))
             }
             "start" => {
-                let slot = match args.get("index") {
+                let slot = match args.get("match").or_else(|| args.get("index")) {
                     None | Some(Value::Null) => {
                         tasks.iter().position(|t| t.ready(tasks)).ok_or_else(|| {
                             "no ready pending task to start; give op \"start\" an \"index\""
@@ -1198,7 +1224,10 @@ fn retain_steps(tasks: &mut Vec<Task>, keep: impl FnMut(&Task) -> bool) -> Vec<S
 /// Drop the oldest closed tasks once more than [`KEEP_CLOSED`] are listed, so resolved work makes
 /// room for what is current. Open tasks are never touched; the newest closed tasks stay visible.
 /// Returns the content of each dropped task, oldest first.
-fn prune_closed(tasks: &mut Vec<Task>) -> Vec<String> {
+///
+/// This renumbers the list, so it runs only on a replan or past [`MAX_TASKS`]. Status updates must
+/// not call it: several sent together cite the numbers shown before the first one ran.
+fn archive_closed(tasks: &mut Vec<Task>) -> Vec<String> {
     let closed = tasks.iter().filter(|t| !t.status.is_open()).count();
     if closed <= KEEP_CLOSED {
         return Vec::new();

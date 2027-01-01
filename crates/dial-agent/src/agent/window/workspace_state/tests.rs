@@ -118,7 +118,9 @@ fn collab_context_stands_alone_without_ui_focus() {
     };
     let notice = format_client_context(&ctx, "Let's work on the release").unwrap();
     assert!(notice.contains("warm, curious, candid"));
-    assert!(notice.contains("build on rough ideas"));
+    assert!(notice.contains("draw out rough ideas before planning them"));
+    assert!(notice.contains("drifting from why they started"));
+    assert!(notice.contains("Push back once with reasons, then it's their call"));
     assert!(notice.contains("saved conversation"));
     assert!(notice.contains("`remember` at project scope"));
     assert!(notice.contains("Never invent shared history"));

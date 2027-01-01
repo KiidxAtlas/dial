@@ -1,4 +1,5 @@
 use super::*;
+use PreviewRoute::{Hosted, Local};
 
 #[test]
 fn scheduling_records_sizes_barriers_and_delivered_worker_metrics_once() {
@@ -398,11 +399,43 @@ fn request_detail_is_bounded_without_losing_totals() {
     for i in 0..=REQUEST_DETAIL_LIMIT {
         overhead.history_bytes = i;
         metrics.request(&overhead, false, Phase::Verification);
+        if i == 0 || i == REQUEST_DETAIL_LIMIT {
+            metrics.generation(&crate::llm::Reply {
+                wire: Some(crate::llm::wire::Observation {
+                    boundary: "final_provider_wire",
+                    transport: "http",
+                    route: None,
+                    chained: false,
+                    payload_bytes: 123 + i,
+                    sections: crate::llm::wire::PromptBytes {
+                        system_bytes: 23,
+                        tool_schema_bytes: 22,
+                        history_bytes: 15,
+                    },
+                    payload_sha256: "not exposed".into(),
+                    common_prompt_bytes: 0,
+                    prompt_bytes: 60,
+                    invalidation: "initial",
+                    changed_part: None,
+                }),
+                ..Default::default()
+            });
+        }
     }
     let report = serde_json::to_value(metrics).unwrap();
     let rows = report["prepared_requests"].as_array().unwrap();
     assert_eq!(rows.len(), REQUEST_DETAIL_LIMIT);
     assert_eq!(report["omitted_prepared_requests"], 1);
+    assert_eq!(report["provider_observations"], 2);
+    assert_eq!(report["provider_payload_bytes"], 246 + REQUEST_DETAIL_LIMIT);
+    assert_eq!(
+        rows[0]["provider_bytes"],
+        serde_json::json!({
+            "payload_bytes":123, "chained":false, "system_bytes":23,
+            "tool_schema_bytes":22, "history_bytes":15
+        })
+    );
+    assert!(rows.last().unwrap().get("provider_bytes").is_none());
     assert_eq!(
         report["superseded_draft_projections"],
         REQUEST_DETAIL_LIMIT + 1
@@ -649,16 +682,16 @@ fn local_preview_limit_caps_retained_reads_and_shell_outputs_while_exempting_err
     let config = EfficiencyConfig::default();
     // Hosted route keeps the full read window.
     assert_eq!(
-        local_preview_limit(&config, 128_000, "read", false, true, false),
+        local_preview_limit(&config, 128_000, "read", false, true, Hosted(None)),
         preview_limit(&config, 128_000, "read", false, true)
     );
     // Local route caps retained read and bash outputs to 16 KiB.
     assert_eq!(
-        local_preview_limit(&config, 128_000, "read", false, true, true),
+        local_preview_limit(&config, 128_000, "read", false, true, Local),
         LOCAL_TOOL_PREVIEW_BYTES
     );
     assert!(
-        local_preview_limit(&config, 128_000, "bash", false, true, true)
+        local_preview_limit(&config, 128_000, "bash", false, true, Local)
             <= LOCAL_TOOL_PREVIEW_BYTES
     );
     // Errors, edits, and unretained outputs are never clipped by the local cap.
@@ -670,26 +703,78 @@ fn local_preview_limit_caps_retained_reads_and_shell_outputs_while_exempting_err
         ("read", false, false),
     ] {
         assert_eq!(
-            local_preview_limit(&config, 128_000, tool, failed, retained, true),
+            local_preview_limit(&config, 128_000, tool, failed, retained, Local),
             preview_limit(&config, 128_000, tool, failed, retained)
         );
     }
 }
 
 #[test]
+fn compact_shell_preview_preserves_explicit_selections_and_other_routes() {
+    use serde_json::json;
+    let mut config = EfficiencyConfig {
+        compact_requests: true,
+        ..Default::default()
+    };
+    let limit = |config: &EfficiencyConfig, route| {
+        local_preview_limit(config, 200_000, "bash", false, true, route)
+    };
+    let selected = json!({"pattern":"failed", "context":2});
+    assert_eq!(
+        limit(&config, Hosted(Some(&selected))),
+        preview_limit(&config, 200_000, "bash", false, true)
+    );
+    assert_eq!(
+        limit(&config, Hosted(Some(&Value::Null))),
+        COMPACT_SHELL_PREVIEW_BYTES
+    );
+    assert_eq!(limit(&config, Local), LOCAL_TOOL_PREVIEW_BYTES);
+    assert_eq!(
+        limit(&config, PreviewRoute::Hermetic),
+        HOSTED_SHELL_PREVIEW_BYTES
+    );
+    config.tool_preview_bytes = 1024;
+    assert_eq!(limit(&config, Hosted(Some(&selected))), 1024);
+    config.enabled = false;
+    assert_eq!(
+        limit(&config, Hosted(None)),
+        preview_limit(&config, 200_000, "bash", false, true)
+    );
+}
+
+#[test]
 fn hosted_shell_preview_cap_replays_outlier_dump_without_losing_recovery_link() {
     let config = EfficiencyConfig::default();
+    let non_compact = EfficiencyConfig {
+        compact_requests: false,
+        ..EfficiencyConfig::default()
+    };
     let disabled = EfficiencyConfig {
         enabled: false,
         ..EfficiencyConfig::default()
     };
     assert_eq!(
-        local_preview_limit(&config, 200_000, "bash", false, true, false),
+        local_preview_limit(&config, 200_000, "bash", false, true, Hosted(None)),
+        COMPACT_SHELL_PREVIEW_BYTES
+    );
+    assert_eq!(
+        local_preview_limit(&non_compact, 200_000, "bash", false, true, Hosted(None)),
         HOSTED_SHELL_PREVIEW_BYTES
     );
+    for tool_preview_bytes in [1024, 12 * 1024] {
+        let configured = EfficiencyConfig {
+            compact_requests: true,
+            tool_preview_bytes,
+            ..EfficiencyConfig::default()
+        };
+        assert_eq!(
+            local_preview_limit(&configured, 200_000, "bash", false, true, Hosted(None)),
+            tool_preview_bytes
+        );
+    }
     // Disabled efficiency, errors, unretained output, and non-bash tools stay uncapped.
     assert_eq!(
-        local_preview_limit(&disabled, 200_000, "bash", false, true, false),
+        local_preview_limit(&disabled, 200_000, "bash", false, true, Hosted(None)),
         preview_limit(&disabled, 200_000, "bash", false, true)
     );
     for (tool, failed, retained) in [
@@ -699,7 +784,7 @@ fn hosted_shell_preview_cap_replays_outlier_dump_without_losing_recovery_link() 
         ("grep", false, true),
     ] {
         assert_eq!(
-            local_preview_limit(&config, 200_000, tool, failed, retained, false),
+            local_preview_limit(&config, 200_000, tool, failed, retained, Hosted(None)),
             preview_limit(&config, 200_000, tool, failed, retained)
         );
     }
@@ -708,19 +793,113 @@ fn hosted_shell_preview_cap_replays_outlier_dump_without_losing_recovery_link() 
     dump.push_str(&"x".repeat(16_461));
     dump.push_str("\nTAIL_SUMMARY: OK\n");
     assert_eq!(dump.len(), 16_492);
-    let limit = local_preview_limit(&config, 200_000, "bash", false, true, false);
-    let (mut body, dropped) = visible_result(&dump, limit, None);
-    assert!(dropped);
-    evidence_link(&mut body, "artifact://deadbeef", dropped);
-    assert!(body.contains("HEADER_START"));
-    assert!(body.contains("TAIL_SUMMARY: OK"));
-    assert!(body.contains("[Complete tool evidence: artifact://deadbeef; retrieve with read]"));
-    assert!(body.len() < dump.len() / 2 + 256, "len={}", body.len());
+    for (compact_requests, expected) in [(false, 8192), (true, 4096)] {
+        let config = EfficiencyConfig {
+            compact_requests,
+            ..Default::default()
+        };
+        let limit = local_preview_limit(&config, 200_000, "bash", false, true, Hosted(None));
+        assert_eq!(limit, expected);
+        let (mut body, dropped) = visible_result(&dump, limit, None);
+        assert!(dropped);
+        evidence_link(&mut body, "artifact://deadbeef", dropped);
+        assert!(body.contains("HEADER_START"));
+        assert!(body.contains("TAIL_SUMMARY: OK"));
+        assert!(body.contains("[Complete tool evidence: artifact://deadbeef; retrieve with read]"));
+        eprintln!(
+            "compact={compact_requests}: {} -> {} bytes",
+            dump.len(),
+            body.len()
+        );
+        assert!(body.len() < expected + 256, "len={}", body.len());
+    }
 
     // Normal 5,042 B read result is untouched.
     let read_body = "r".repeat(5_042);
-    let read_limit = local_preview_limit(&config, 200_000, "read", false, true, false);
+    let read_limit = local_preview_limit(&config, 200_000, "read", false, true, Hosted(None));
     let (shown, read_dropped) = visible_result(&read_body, read_limit, None);
     assert!(!read_dropped);
     assert_eq!(shown.len(), 5_042);
+}
+
+#[test]
+fn printed_diffs_and_files_get_the_larger_shell_preview() {
+    for command in [
+        "git diff",
+        "git -C repo --no-pager show abc:src/a.py",
+        "git status && git diff HEAD~1 | head -200",
+        "cat src/a.py src/b.py",
+        "sed -n 1,200p src/a.py",
+    ] {
+        assert!(prints_source(command), "{command}");
+    }
+    for command in [
+        "cat > a.py <<'EOF'\nx\nEOF",
+        "cat log | python3 count.py",
+        "git diff > change.patch",
+        "git log --stat",
+        "cargo build",
+        "echo git diff",
+    ] {
+        assert!(!prints_source(command), "{command}");
+    }
+    for compact_requests in [false, true] {
+        let config = EfficiencyConfig {
+            compact_requests,
+            ..Default::default()
+        };
+        let selection = serde_json::json!({"head": 120});
+        let limit =
+            |failed, route| local_preview_limit(&config, 200_000, "bash", failed, true, route);
+        let source = PreviewRoute::HostedSource(None);
+        let source_limit = limit(false, source);
+        if compact_requests {
+            assert_eq!(source_limit, 16 * 1024);
+            let base = preview_limit(&config, 200_000, "bash", false, true);
+            assert!(base > source_limit);
+            assert_eq!(
+                limit(false, PreviewRoute::HostedSource(Some(&selection))),
+                base
+            );
+            let explicit = EfficiencyConfig {
+                tool_preview_bytes: 20 * 1024,
+                ..config.clone()
+            };
+            assert_eq!(
+                local_preview_limit(
+                    &explicit,
+                    200_000,
+                    "bash",
+                    false,
+                    true,
+                    PreviewRoute::HostedSource(None)
+                ),
+                20 * 1024
+            );
+        } else {
+            assert!(source_limit > 24 * 1024 && source_limit <= 32 * 1024);
+        }
+        for (window, explicit, expected) in [(16_384, 0, 8192), (200_000, 6000, 6000)] {
+            let configured = EfficiencyConfig {
+                tool_preview_bytes: explicit,
+                ..config.clone()
+            };
+            assert_eq!(
+                local_preview_limit(
+                    &configured,
+                    window,
+                    "bash",
+                    false,
+                    true,
+                    PreviewRoute::HostedSource(None)
+                ),
+                expected
+            );
+        }
+        assert!(limit(false, Hosted(None)) <= HOSTED_SHELL_PREVIEW_BYTES);
+        assert_eq!(
+            limit(true, PreviewRoute::HostedSource(None)),
+            limit(true, Hosted(None))
+        );
+    }
 }

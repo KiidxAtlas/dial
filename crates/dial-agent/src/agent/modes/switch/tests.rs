@@ -391,13 +391,11 @@ os.execv(os.path.join(root, 'fake-python'), ['fake-python', '--model=' + model, 
     .unwrap();
     let journal = session.path().unwrap().to_owned();
     agent.session = session;
-    let process = |model: &ModelSelection| {
-        let info: serde_json::Value = serde_json::from_slice(
-            &fs::read(PathBuf::from(&model.model).join("info.json")).unwrap(),
-        )
-        .unwrap();
-        info["pid"].as_i64().unwrap() as i32
+    let info = |model: &ModelSelection| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(PathBuf::from(&model.model).join("info.json")).unwrap())
+            .unwrap()
     };
+    let process = |model: &ModelSelection| info(model)["pid"].as_i64().unwrap() as i32;
     let assert_prior = |agent: &Agent, control: &serde_json::Value| {
         assert_eq!(agent.effective_config().model, old.model);
         assert_eq!(
@@ -416,6 +414,39 @@ os.execv(os.path.join(root, 'fake-python'), ['fake-python', '--model=' + model, 
         .unwrap();
     let first = ProcId::of(process(&old)).unwrap();
     let control = agent.session.control_state();
+    // Reselecting a warmed route must neither start another process nor run a second probe.
+    agent
+        .switch_model_with_preparation(&old, None, false, true, None)
+        .unwrap();
+    assert_eq!(process(&old), first.pid);
+    assert_eq!(info(&old)["requests"].as_array().unwrap().len(), 1);
+    assert!(agent.session.messages().is_empty());
+
+    // Cancellation also applies on the resident fast path and before evicting a live model.
+    agent.interrupt.store(true, Ordering::SeqCst);
+    for (target, effort) in [(&old, None), (&new, Some(ReasoningEffort::High))] {
+        let error = agent
+            .switch_model_with_preparation(target, effort, false, true, None)
+            .unwrap_err();
+        assert!(error.is::<crate::llm::Interrupted>(), "{error:#}");
+        assert_prior(&agent, &control);
+        assert!(agent.local_model_resident() && first.alive());
+    }
+    agent.interrupt.store(false, Ordering::SeqCst);
+
+    let external = ModelSelection {
+        provider: "ollama".into(),
+        model: "local-test".into(),
+        base_url: Some("http://127.0.0.1:11434/v1".into()),
+        protocol: Some(ApiProtocol::ChatCompletions),
+        ..Default::default()
+    };
+    agent
+        .switch_model_with_preparation(&external, None, false, true, None)
+        .unwrap_err();
+    assert_prior(&agent, &control);
+    assert!(agent.local_model_resident() && first.alive());
+
     let error = agent
         .switch_model_with_preparation(&failing, Some(ReasoningEffort::High), false, true, None)
         .unwrap_err();

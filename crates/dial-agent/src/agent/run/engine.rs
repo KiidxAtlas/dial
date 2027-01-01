@@ -264,8 +264,26 @@ impl Engine {
     pub fn reusable_reads(&self, visible: impl Fn(&str) -> bool) -> investigation::ReadReuse {
         self.returned_reads.reusable(visible)
     }
+
+    pub fn printed_section(
+        &mut self,
+        call: &ToolCall,
+        text: &str,
+        visible: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        self.returned_reads.printed_section(call, text, visible)
+    }
+
     pub fn research_cue(&self, capped: bool) -> Option<serde_json::Value> {
         self.research.cue(capped)
+    }
+
+    pub fn set_web_mode(&mut self, mode: Option<crate::agent::behavior::research::WebMode>) {
+        self.research.set_web_mode(mode);
+    }
+
+    pub fn web_cue(&self, available: impl FnOnce() -> bool) -> Option<serde_json::Value> {
+        self.research.web_cue(available)
     }
 
     pub fn note_research_reply(
@@ -597,13 +615,23 @@ impl Engine {
             tool,
         } = settlement;
         self.review_facts = (false, false);
-        self.after_tool_error |= output.is_error;
+        let negative_probe = !contract_failed
+            && !check_failed
+            && output.is_error
+            && crate::agent::behavior::failure_guidance::result_kind(call, output, check_failed)
+                == crate::agent::behavior::failure_guidance::ResultKind::NegativeDiscovery;
+        self.after_tool_error |= output.is_error && !negative_probe;
         self.progress.observe_barrier(
             crate::agent::behavior::failure_guidance::is_retry_barrier(output)
                 .then(|| process_identity(call).unwrap_or_else(|| failed_identity(call))),
         );
         let original_diagnostic: String = output.text.chars().take(1600).collect();
-        let classified = if self.guards_off {
+        let classified = if negative_probe && !self.guards_off {
+            output
+                .text
+                .push_str("\n[Probe returned false (exit 1); not verification.]");
+            None
+        } else if self.guards_off {
             None
         } else if contract_failed && outcome::effects(output) != Effects::Unknown {
             Some(
@@ -617,9 +645,10 @@ impl Engine {
             crate::agent::behavior::failure_guidance::classify(call, output)
         };
         let status = crate::runtime::execution::ToolStatus::from_output(output);
-        let shell_tree = (status.failed() && output.execution.preflight_input.is_none())
-            .then(|| crate::agent::verify::shared_runs::shell_tree(workspace, call))
-            .flatten();
+        let shell_tree =
+            (status.failed() && !negative_probe && output.execution.preflight_input.is_none())
+                .then(|| crate::agent::verify::shared_runs::shell_tree(workspace, call))
+                .flatten();
         let obstacle = if matches!(classified, Some(("tool_failure", _)))
             && output.execution.changed_paths.is_empty()
         {
@@ -654,6 +683,7 @@ impl Engine {
                 }
                 streak.obstacle = subject;
                 if verification_code_failure {
+                    self.research.failed_check();
                     // Red test runs during normal edit/test iteration do not escalate failure streaks.
                     streak.count = 1;
                 } else {
@@ -743,7 +773,7 @@ impl Engine {
             });
         if self.guards_off {
             // Nothing is withheld, so there is no barrier to record or release.
-        } else if status.failed() && !witnessed {
+        } else if status.failed() && !witnessed && !negative_probe {
             let identity = output
                 .execution
                 .process

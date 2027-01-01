@@ -27,7 +27,7 @@ fn agent<'a>(config: &'a Config, workspace: &std::path::Path) -> Agent<'a> {
 }
 
 #[test]
-fn only_manageable_shell_checks_get_an_earlier_implicit_handoff() {
+fn implicit_handoff_respects_job_control_and_unattended_deadlines() {
     use serde_json::json;
 
     let mut shell = Config::default().shell;
@@ -58,16 +58,19 @@ fn only_manageable_shell_checks_get_an_earlier_implicit_handoff() {
             true,
             300,
         ),
+        ("unattended build", "bash", json!({}), false, true, true, 60),
+        ("unattended timeout", "bash", timed, false, true, true, 600),
+        ("unattended eval", "eval", json!({}), false, true, true, 300),
+        ("no job control", "bash", json!({}), false, true, false, 300),
         (
-            "unattended build",
+            "short timeout",
             "bash",
-            json!({}),
+            json!({"timeout":5}),
             false,
             true,
             true,
             300,
         ),
-        ("unattended timeout", "bash", timed, false, true, true, 600),
     ] {
         assert_eq!(
             super::auto_background_secs(&shell, name, &args, foreground, unattended, || jobs),
@@ -82,6 +85,11 @@ fn only_manageable_shell_checks_get_an_earlier_implicit_handoff() {
             super::auto_background_secs(&shell, "bash", &check, false, true, || true),
             expected,
             "timeout={timeout} configured={configured}"
+        );
+        assert_eq!(
+            super::auto_background_secs(&shell, "bash", &json!({}), false, true, || true),
+            expected,
+            "ordinary shell: timeout={timeout} configured={configured}"
         );
     }
 }

@@ -17,8 +17,8 @@ fn read_needs_media_controller(
         })
 }
 
-/// Handoff threshold in attended sessions when `shell.auto_background_secs` is unset.
-const ATTENDED_AUTO_BACKGROUND_SECS: u64 = 60;
+/// Default handoff for manageable commands without an unattended timeout override.
+const AUTO_BACKGROUND_SECS: u64 = 60;
 /// How long an `until_exit` wait may hold back another job's result or a message.
 const EXIT_WAIT_HOLD: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 
@@ -39,14 +39,18 @@ fn auto_background_secs(
     // Explicit checks yield sooner; without job control nothing could follow the handoff.
     // Lowering the threshold for a requested timeout would turn a hard deadline into a handoff.
     let manageable = args["background"].is_null() && can_manage_jobs();
-    if manageable && name == "bash" && args["check"] == true && args["timeout"].is_null() {
-        return shell.bash_timeout_secs.min(30);
+    if manageable && name == "bash" && args["timeout"].is_null() {
+        if args["check"] == true {
+            return shell.bash_timeout_secs.min(30);
+        }
+        if unattended {
+            return shell.bash_timeout_secs.min(AUTO_BACKGROUND_SECS);
+        }
     }
-    // Someone is watching: hand long work over so the model carries on while it runs.
     if manageable && !unattended {
-        return ATTENDED_AUTO_BACKGROUND_SECS;
+        return AUTO_BACKGROUND_SECS;
     }
-    // Unattended runs keep the result in the call up to the command's own timeout.
+    // Keep explicit unattended deadlines and non-shell tool policies intact.
     let requested = args["timeout"].as_u64().unwrap_or_default();
     match shell.bash_timeout_secs {
         0 => 0,
@@ -199,16 +203,10 @@ impl Agent<'_> {
                 &result,
                 Some(output),
             ) {
-                match self
-                    .workspace
-                    .resolve(path.to_string_lossy().as_ref())
-                    .map_err(anyhow::Error::msg)
-                    .and_then(|absolute| {
-                        let relative = absolute
-                            .strip_prefix(self.workspace.root())
-                            .context("image resolves outside the project")?;
-                        crate::llm::images::attachment(self.workspace.root(), relative)
-                    }) {
+                match crate::agent::run::settlement::workspace_image(
+                    &self.workspace,
+                    path.to_string_lossy().as_ref(),
+                ) {
                     Ok(reference) => ui.generated_image(&reference),
                     Err(error) => ui.notice(&format!("Image preview unavailable: {error:#}")),
                 }

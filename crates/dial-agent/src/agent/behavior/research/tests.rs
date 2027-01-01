@@ -9,6 +9,38 @@ fn call(id: usize, name: &str) -> ToolCall {
         malformed_arguments: false,
     }
 }
+
+#[test]
+fn research_search_limits_apply_to_direct_attempts_and_not_local_work() {
+    assert!(SearchBudget::requested("ordinary chat").is_none());
+    for (mode, count) in [
+        ("Quick", 1),
+        ("Deep Research", 4),
+        ("Research & Build", 3),
+        ("Follow", 1),
+    ] {
+        let mut budget = SearchBudget::requested(&format!("[Dial Research: {mode}] task")).unwrap();
+        let mut search = call(1, "web_search");
+        if count == 1 {
+            for args in [
+                json!({"intent":"research"}),
+                json!({"per_domain":true}),
+                json!({"fetch_top":1}),
+            ] {
+                search.arguments = args;
+                assert!(budget.refuse(&search).is_some());
+            }
+            assert!(budget.refuse(&call(2, "web_fetch")).is_some());
+        }
+        search.arguments = json!({"query":"docs"});
+        for _ in 0..count {
+            assert!(budget.refuse(&search).is_none());
+        }
+        assert!(budget.refuse(&search).is_some());
+        assert!(budget.refuse(&call(3, "read")).is_none());
+    }
+}
+
 fn observations(research: &mut Research, rounds: u32, batch: usize) {
     let start = research.rounds;
     for round in start..start + rounds {
@@ -104,6 +136,157 @@ fn lookup(id: usize, name: &str, arguments: Value) -> ToolCall {
         name: name.into(),
         arguments,
         malformed_arguments: false,
+    }
+}
+
+#[test]
+fn web_synthesis_follows_success_once_without_consuming_observation_pacing() {
+    let mut research = Research::default();
+    for intent in ["research", "debug", "recent", "similar"] {
+        let search = lookup(1, "web_search", json!({"intent": intent}));
+        research.observe(&search, &ToolOutput::err("offline"), false);
+        assert!(research.web_cue(|| true).is_none());
+        research.observe(&search, &ToolOutput::ok("evidence".into()), false);
+        let cue = research.web_cue(|| false).unwrap();
+        assert_ne!(cue, research.web_cue(|| true).unwrap());
+        research.confirm_cue(&[]);
+        assert!(research.web_cue(|| false).is_some());
+        research.confirm_cue(&[cue]);
+        research.observe(&search, &ToolOutput::ok("more evidence".into()), false);
+        assert!(research.web_cue(|| true).is_none());
+        observations(&mut research, LEAN_CUE_ROUNDS, 1);
+        assert!(research.cue(true).is_some());
+        research.observe(&call(2, "edit"), &ToolOutput::ok("applied".into()), true);
+        research.round();
+    }
+}
+
+#[test]
+fn web_depth_uses_structured_excerpts_without_repeating_untrusted_data() {
+    let search = lookup(1, "web_search", json!({"intent":"research"}));
+    for (other, snippet, narrow) in [
+        ("https://www.first.example/b", "excerpt", true),
+        ("https://second.example", "  ", true),
+        ("file:///tmp/input", "excerpt", true),
+        ("https://second.example", "excerpt", false),
+    ] {
+        let mut research = Research::default();
+        let receipt = ToolOutput::structured(json!({"results":[
+            {"url":"https://first.example/a", "snippet":"untrusted-marker"},
+            {"url":other, "snippet":snippet}
+        ]}));
+        research.observe(&search, &receipt, false);
+        let cue = research.web_cue(|| true).unwrap();
+        assert_eq!(
+            cue != research.web_cue(|| false).unwrap(),
+            narrow,
+            "{other}"
+        );
+        assert!(!cue.to_string().contains("untrusted-marker"));
+    }
+}
+
+#[test]
+fn project_guidance_survives_batched_searches_without_echoing_packages() {
+    let mut research = Research::default();
+    let output = ToolOutput::structured(json!({"results":[]}));
+    let quick = lookup(1, "web_search", json!({"intent":"quick"}));
+    research.observe(&quick, &output, false);
+    assert!(research.web_cue(|| true).is_none());
+    let docs = lookup(2, "web_search", json!({"intent":"docs"}));
+    research.observe(&docs, &output, false);
+    let generic = research.web_cue(|| false).unwrap();
+    let project = lookup(3, "web_search", json!({"package":"project-marker"}));
+    research.observe(&project, &output, false);
+    research.observe(&docs, &output, false);
+    let scoped = research.web_cue(|| false).unwrap();
+    assert_ne!(generic, scoped);
+    assert!(!scoped.to_string().contains("project-marker"));
+}
+
+#[test]
+fn web_mode_advisories_count_actual_searches_across_edits_and_finish_once() {
+    for (name, limit) in [
+        ("Quick", 1),
+        ("Auto", 2),
+        ("Follow", 1),
+        ("Research & Build", 3),
+        ("Deep Research", 4),
+    ] {
+        let mut research = Research::default();
+        research.set_web_mode(WebMode::requested(&format!(
+            "[Dial Research: {name}]\nInvestigate"
+        )));
+        for i in 1..=limit {
+            let receipt = ToolOutput::structured(json!({"results":[
+                {"url":format!("https://source.example/{i}"), "snippet":"passage"}
+            ]}));
+            research.observe(&lookup(i, "web_search", json!({})), &receipt, false);
+            assert_eq!(research.web == WebPhase::Stop, i == limit, "{name} {i}");
+            let cue = research.web_cue(|| true).unwrap();
+            research.confirm_cue(&[]);
+            assert_eq!(research.web_cue(|| true), Some(cue.clone()));
+            research.confirm_cue(&[cue]);
+            research.observe(&call(0, "edit"), &ToolOutput::ok("edited".into()), true);
+            assert!(research.web_cue(|| true).is_none());
+        }
+        research.observe(&call(0, "web_search"), &ToolOutput::err("offline"), false);
+        assert!(research.web_cue(|| true).is_none());
+    }
+}
+
+#[test]
+fn single_lookup_overrides_parallel_mode_in_the_directive_not_the_topic() {
+    let limit = "At most one web_search call, intent=quick, no fetch_top.";
+    for label in ["Research & Build", "Deep Research"] {
+        let prefix = format!("[Dial Research: {label}]");
+        assert!(WebMode::requested(&format!("{prefix} {limit}")) == Some(WebMode::Quick));
+        assert_ne!(
+            WebMode::requested(&format!("{prefix}\n{limit}"))
+                .unwrap()
+                .limit(),
+            1
+        );
+    }
+}
+
+#[test]
+fn web_research_compares_parallel_coverage_and_stops_on_repeated_pages_or_failure() {
+    let search = lookup(1, "web_search", json!({"intent":"research"}));
+    for failed in [false, true] {
+        let mut research = Research::default();
+        research.set_web_mode(Some(WebMode::Deep));
+        let reply = |host: &str, branch: &str| {
+            ToolOutput::structured(json!({"results":[
+                {"url":format!("https://{host}.example/#section"), "snippet":"private-marker", "origin":{"branch":branch, "cached":true}}
+            ]}))
+        };
+        research.observe(&search, &reply("one", "primary"), false);
+        research.observe(
+            &search,
+            &ToolOutput::structured(json!({"results":[
+                {"url":"https://two.example/", "snippet":"lead", "origin":{"branch":"primary"}},
+                {"url":"https://three.example/", "snippet":"lead", "origin":{"branch":"primary"}}
+            ]})),
+            false,
+        );
+        assert_ne!(research.web_cue(|| true), research.web_cue(|| false));
+        let mut varied = Research::default();
+        varied.set_web_mode(Some(WebMode::Deep));
+        varied.observe(&search, &reply("one", "primary"), false);
+        varied.observe(&search, &reply("two", "counterevidence"), false);
+        assert_eq!(varied.web_cue(|| true), varied.web_cue(|| false));
+        let last = if failed {
+            ToolOutput::err("private-marker")
+        } else {
+            ToolOutput::structured(
+                json!({"results":[{"url":"https://one.example/#other", "snippet":"passage"}]}),
+            )
+        };
+        research.observe(&search, &last, false);
+        assert!(research.web == WebPhase::Stop);
+        let cue = research.web_cue(|| true).unwrap();
+        assert!(!cue.to_string().contains("private-marker"));
     }
 }
 
@@ -238,4 +421,27 @@ fn advisory_routes_get_one_late_cue_without_retriggering() {
     research.confirm_cue(&[cue]);
     observations(&mut research, ADVISORY_ROUNDS, 1);
     assert!(research.cue(false).is_none());
+}
+
+#[test]
+fn failed_build_checks_can_pivot_after_research_but_not_beyond_the_search_limit() {
+    let mut research = Research::default();
+    research.set_web_mode(Some(WebMode::Build));
+    for i in 1..=3 {
+        research.observe(
+            &call(i, "web_search"),
+            &ToolOutput::structured(json!({"results":[
+                {"url":format!("https://example.org/{i}"), "snippet":"passage"}
+            ]})),
+            false,
+        );
+        research.confirm_cue(&[research.web_cue(|| true).unwrap()]);
+        research.failed_check();
+        research.observe(&call(i, "edit"), &ToolOutput::ok("changed".into()), true);
+        research.failed_check();
+        assert!(research.web_cue(|| true).is_none());
+        research.failed_check();
+        assert!(research.web_cue(|| false).is_none());
+        assert_eq!(research.web_cue(|| true).is_some(), i < 3);
+    }
 }

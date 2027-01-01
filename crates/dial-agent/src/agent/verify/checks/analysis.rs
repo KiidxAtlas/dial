@@ -299,6 +299,9 @@ pub(in crate::agent) fn unread_input_without_check_reason(inputs: &[String]) -> 
 /// Appended when an aggregate zero exit cannot establish that the check passed. The note names
 /// the construct that hid a failure and one fix, so the next attempt is accepted.
 pub(in crate::agent) fn masked_check_note(command: &str) -> String {
+    if exit_status_unreadable(command) {
+        return "\n[Dial check] Dial could not parse this command, so its zero exit is not recorded as a passing check. If its output shows the check passed, no rerun is needed.".into();
+    }
     let fix = masked_check_reason(command)
         .unwrap_or("run the check alone so its exit status is observable");
     format!("\n[Dial check] Not counted as a passing check: {fix}")
@@ -311,7 +314,7 @@ pub(in crate::agent) fn masked_check_reason(command: &str) -> Option<&'static st
             "it ends with a display command, so its zero exit is the display's. End with the check, start with `set -e`, or guard steps with `|| exit 1`."
         }
         Mask::Negated => {
-            "`!` negates exit codes, so a crash counts as a pass. To assert absence, use `if grep -q X f; then exit 1; fi` or pipe to `awk '/pattern/{exit 1}'` (not `grep -c`, which exits 1 on zero matches)."
+            "`!` negates exit codes, so a crash counts as a pass. Only `!` before one plain `grep`, `git grep` or `test` counts. To assert absence in other output, use `if grep -q X f; then exit 1; fi` or pipe to `awk '/pattern/{exit 1}'` (not `grep -c`, which exits 1 on zero matches)."
         }
         Mask::Or => {
             "`||` can mask a failing check (`|| true`, `|| echo`). Use `|| exit 1` (or `|| { echo why; exit 1; }`) instead."
@@ -327,6 +330,48 @@ pub(in crate::agent) fn masked_check_reason(command: &str) -> Option<&'static st
             "the pipeline can mask failure; run the check alone or lead with `set -o pipefail;` (set directory via `cwd`)."
         }
     })
+}
+
+/// Whether Dial could not read `command`, as opposed to seeing a construct that discards a failure
+/// (`|| true`, `| tail`, a check whose failure does not stop the script).
+pub(in crate::agent) fn exit_status_unreadable(command: &str) -> bool {
+    super::masking::masking(command) == Some(super::masking::Mask::Unparsed)
+}
+
+/// Whether a masked zero exit leaves no sign of failure: Dial could not parse the command, or its
+/// checks print their failures ([`masking::failure_would_print`]) and the output shows none. It is
+/// still not a pass.
+///
+/// [`masking::failure_would_print`]: super::masking::failure_would_print
+pub(in crate::agent) fn no_sign_of_failure(command: &str, output: &str) -> bool {
+    (exit_status_unreadable(command) || super::masking::failure_would_print(command))
+        && !failure_in_output(output)
+}
+
+pub(in crate::agent) fn failure_in_output(output: &str) -> bool {
+    use std::sync::LazyLock;
+    static FAILURE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?m)Traceback \(|\b\w*(Error|Exception)\b\s*(:|$)|\berror(:|\[)|^\s*(FAILED|FAIL|not ok)\b",
+            r"|\b[1-9]\d* (failed|failures?|errors?)\b|\b[Aa]ssertion failed\b|\bpanicked at\b",
+            // `diff` and `cmp`.
+            r"|^\d+(,\d+)?[acd]\d+|^@@ |^[<>] |^Only in |\bdiffer\b|\bEOF on\b",
+            r"|No such file or directory|command not found|\bomitted\b",
+        ))
+        .expect("static pattern")
+    });
+    FAILURE.is_match(output)
+}
+
+/// The note for [`no_sign_of_failure`]: no credit, and no reason to spend another request.
+pub(in crate::agent) fn ambiguous_pass_note(command: &str) -> String {
+    if exit_status_unreadable(command) {
+        return masked_check_note(command);
+    }
+    format!(
+        "{} The output shows no failure, so no rerun is needed.",
+        masked_check_note(command)
+    )
 }
 
 /// Whether a zero exit from `command` could hide a failed check (see [`masking`]).

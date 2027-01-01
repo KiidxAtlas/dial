@@ -37,6 +37,131 @@ fn thinking_reply(n: usize) -> Script {
     ])
 }
 
+/// Measure the serialized Messages request, including cache markers and any deferred tools.
+/// Token usage in a scripted response is synthetic and cannot measure the prompt.
+fn unattended_request(minimal: bool, task: &str) -> Value {
+    unattended_with_profile(minimal, task, "")
+}
+
+fn unattended_with_profile(minimal: bool, task: &str, profile: &str) -> Value {
+    use crate::agent::run::tool_exposure::default_offer_tests::with_default_agent;
+
+    let server = fake::serve(vec![thinking_reply(0)]);
+    let _first_party = crate::llm::anthropic::test_first_party(&server.url);
+    let model = "claude-sonnet-5-6";
+    with_default_agent(
+        &format!(
+            "provider='anthropic'\nmodel='claude-sonnet-5-6'\n{profile}\n\
+         [efficiency]\nenabled=true\ncompact_requests=true\nminimal_unattended={minimal}\n\
+         [habits]\nregression_tests=false\nupdate_docs=false\ncomment_style=false\n\
+         exhaustive_checks=false\ndata_checks=false\nprogress_updates=false\ncite_evidence=false"
+        ),
+        |agent| {
+            agent.backend = Some(Backend::new(
+                ProviderKind::AnthropicEndpoint {
+                    base_url: format!("{}/v1", server.url),
+                    model: model.into(),
+                    api_key: Some("test".into()),
+                },
+                std::path::PathBuf::new(),
+                5,
+            ));
+            agent.modes.launch.unattended = true;
+            agent.rebuild_system();
+            agent.turn(task, &mut NullUi).unwrap();
+        },
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    fake::body(&requests[0])
+}
+
+#[test]
+fn compact_anthropic_first_request_budget() {
+    let body = unattended_request(false, "Fix the parser.");
+    let tools = body["tools"].as_array().unwrap();
+    let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let system = body["system"].to_string().len();
+    let schemas = body["tools"].to_string().len();
+    let total = body.to_string().len();
+    eprintln!("Messages bytes: system={system} schemas={schemas} total={total}");
+    let policy = body["system"].to_string();
+    for rule in [
+        "representative",
+        "output fields",
+        "own scratch",
+        "preserve exit status",
+    ] {
+        assert!(policy.contains(rule), "missing {rule}");
+    }
+    assert_eq!(names, ["edit", "eval", "read", "shell", "tools", "write"]);
+    assert!(tools.iter().all(|tool| tool["defer_loading"] != true));
+    assert!(system > 100 && system <= 4300);
+    assert!(schemas <= 6200 && total <= 10500);
+}
+
+#[test]
+fn minimal_unattended_wire_comparison() {
+    let task = "Fix the parser.";
+    let compact = unattended_request(false, task);
+    let minimal = unattended_request(true, task);
+    let names: Vec<_> = minimal["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["edit", "read", "shell", "tools", "write"]);
+    let policy = minimal["system"].to_string();
+    for rule in [
+        "sandbox",
+        "unrelated user changes",
+        "representative",
+        "action=load",
+    ] {
+        assert!(policy.contains(rule), "missing {rule}");
+    }
+    for key in ["system", "tools"] {
+        let before = compact[key].to_string().len();
+        let after = minimal[key].to_string().len();
+        eprintln!("{key}: {before} -> {after} bytes");
+        assert!(after < before);
+    }
+    assert_eq!(minimal["messages"], compact["messages"]);
+}
+
+#[test]
+fn minimal_bash_only_guidance_matches_wire_offer() {
+    let body = unattended_with_profile(
+        true,
+        "Fix the parser.\nIt must reject truncated input.",
+        "model_profile='only'\n[model_profiles.only]\nprovider='anthropic'\nmodel='claude-sonnet-5-6'\ntools=['bash']\n[model_profiles.only.capabilities]\ntools=true\nreasoning='anthropic-adaptive'\nreasoning_efforts=['low']",
+    );
+    assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(body["tools"][0]["name"], "shell");
+    let policy = body["system"].to_string();
+    for absent in ["`shell`", "`edit`", "`read`", "@fN", "sys://", "`write`"] {
+        assert!(!policy.contains(absent), "unexpected {absent}");
+    }
+    for rule in ["not the code or its comments", "sandbox", "set -e"] {
+        assert!(policy.contains(rule), "missing {rule}");
+    }
+    assert!(!body["messages"].to_string().contains("Check targets"));
+}
+
+#[test]
+fn unattended_check_targets_reach_the_wire_once() {
+    let task = "Fix the parser.\nIt must reject truncated input.\nUnsure about EOF.";
+    let body = unattended_request(false, task);
+    let messages = body["messages"].to_string();
+    assert_eq!(messages.matches("constraints [2]").count(), 1);
+    assert_eq!(messages.matches("uncertainty [3]").count(), 1);
+    assert_eq!(messages.matches("reject truncated input").count(), 1);
+    let minimal = unattended_request(true, task)["messages"].to_string();
+    assert!(!minimal.contains("Check targets"));
+    assert_eq!(minimal.matches("reject truncated input").count(), 1);
+}
+
 /// The history the provider received: wire messages without cache breakpoints, which move
 /// between requests and are not part of the conversation; a string content is its text block.
 fn wire_history(body: &Value) -> Chat {

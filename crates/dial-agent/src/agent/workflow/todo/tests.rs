@@ -141,9 +141,9 @@ fn replanning_keeps_an_open_linked_step_after_its_parent_is_pruned() {
         let out = list.call(&json!({"op":"append","tasks":[{"content":format!("Resolved {n}"),"status":"completed"}]}));
         assert!(!out.is_error, "{}", out.text);
     }
-    assert_eq!(list.tasks()[0].content, "Update pickup");
     let out = set(&mut list, json!([{"content":"Verify"}]));
     assert!(!out.is_error, "{}", out.text);
+    assert_eq!(list.tasks()[0].content, "Update pickup");
     assert_eq!(list.snapshot()[0]["id"], id);
     assert_eq!(list.tasks()[0].status, Status::InProgress);
 }
@@ -178,7 +178,7 @@ fn pruning_and_replanning_cannot_satisfy_an_abandoned_linked_prerequisite() {
     assert_eq!(list.tasks()[1].status, Status::Pending);
     assert!(list.runnable_steps().is_empty());
     assert!(!list.call(&json!({"op":"done","index":1})).is_error);
-    assert_eq!(list.runnable_steps(), ["1. Update pickup"]);
+    assert_eq!(list.runnable_steps(), ["2. Update pickup"]);
 }
 
 #[test]
@@ -498,7 +498,7 @@ fn closing_the_active_task_starts_the_next_pending_one() {
 }
 
 #[test]
-fn closed_tasks_are_pruned_to_a_recent_tail() {
+fn replanning_archives_old_closed_tasks_but_closing_a_step_does_not() {
     let mut list = TodoList::new();
     set(
         &mut list,
@@ -517,19 +517,24 @@ fn closed_tasks_are_pruned_to_a_recent_tail() {
     );
     assert_eq!(list.progress(), (3, 4));
 
-    // Closing the last task keeps it listed as the newest closed one and says what was archived.
+    // Closing a step keeps every number; the next replan archives and says what it dropped.
     let out = list.call(&json!({"op": "done"}));
+    assert!(out.text.starts_with("Completed 4. t5.\n"), "{}", out.text);
+    assert_eq!(list.render(), "[x] 1. t2\n[x] 2. t3\n[x] 3. t4\n[x] 4. t5");
+    assert!(!list.has_open());
+    let out = set(&mut list, json!([{"content": "t6"}]));
     assert!(
-        out.text.starts_with("Completed 4. t5. Archived 1 oldest closed task(s) from the list (t2); remaining tasks are renumbered.\n"),
+        out.text.contains(
+            "Archived 1 oldest closed task(s) from the list (t2); remaining tasks are renumbered."
+        ),
         "{}",
         out.text
     );
-    assert_eq!(list.render(), "[x] 1. t3\n[x] 2. t4\n[x] 3. t5");
-    assert!(!list.has_open());
+    assert_eq!(list.render(), "[x] 1. t3\n[x] 2. t4\n[x] 3. t5\n[~] 4. t6");
 }
 
 #[test]
-fn pruning_keeps_the_findings_tail_and_resumes_clean() {
+fn focus_keeps_the_findings_tail_and_resuming_keeps_numbers() {
     let mut list = TodoList::new();
     set(
         &mut list,
@@ -554,8 +559,8 @@ fn pruning_keeps_the_findings_tail_and_resumes_clean() {
             .iter()
             .map(|t| t.content.as_str())
             .collect::<Vec<_>>(),
-        ["q2", "q3", "q4", "step"],
-        "the oldest closed question is pruned once four are closed"
+        ["q1", "q2", "q3", "q4", "step"],
+        "closing questions never renumbers the list"
     );
     let focus = list.focus().unwrap();
     assert!(
@@ -564,7 +569,7 @@ fn pruning_keeps_the_findings_tail_and_resumes_clean() {
     );
     assert!(!focus.contains("a1"), "{focus}");
 
-    // A resumed snapshot loads pruned the same way.
+    // A resumed snapshot keeps the numbers its recorded history cites.
     let mut resumed = TodoList::new();
     resumed
         .restore(&json!([
@@ -581,7 +586,7 @@ fn pruning_keeps_the_findings_tail_and_resumes_clean() {
             .iter()
             .map(|t| t.content.as_str())
             .collect::<Vec<_>>(),
-        ["c2", "c3", "c4", "open"]
+        ["c1", "c2", "c3", "c4", "open"]
     );
 }
 
@@ -1104,4 +1109,140 @@ fn dependencies_track_renumbering_replan_and_instruction_scope() {
     assert!(!out.is_error, "{}", out.text);
     assert_eq!(resumed.tasks()[3].depends_on, Some(vec![5]));
     assert_eq!(resumed.tasks()[4].status, Status::InProgress);
+}
+
+#[test]
+fn a_batch_of_updates_hits_the_tasks_numbered_when_it_was_written() {
+    let plan: Vec<_> = (1..=9)
+        .map(|n| json!({"content": format!("t{n}"), "depends_on": []}))
+        .collect();
+    let mut list = TodoList::new();
+    set(&mut list, json!(plan));
+    for index in [2, 3, 5, 6, 8, 9] {
+        let out = list.call(&json!({"op": "done", "index": index}));
+        assert!(
+            out.text
+                .starts_with(&format!("Completed {index}. t{index}.")),
+            "{}",
+            out.text
+        );
+    }
+    let open: Vec<_> = list.open_tasks().map(|t| t.content.as_str()).collect();
+    assert_eq!(open, ["t1", "t4", "t7"]);
+}
+
+#[test]
+fn outgrowing_the_cap_archives_closed_tasks() {
+    let plan: Vec<_> = (1..=MAX_TASKS)
+        .map(|n| json!({"content": format!("t{n}"), "depends_on": []}))
+        .collect();
+    let mut list = TodoList::new();
+    set(&mut list, json!(plan));
+    for index in 1..=KEEP_CLOSED + 1 {
+        assert!(!list.call(&json!({"op": "done", "index": index})).is_error);
+    }
+    assert_eq!(list.tasks().len(), MAX_TASKS);
+    let out = list.call(&json!({"op": "append", "tasks": [{"content": "extra"}]}));
+    assert!(
+        !out.is_error
+            && out
+                .text
+                .contains("Archived 1 oldest closed task(s) from the list (t1)"),
+        "{}",
+        out.text
+    );
+    assert_eq!(list.tasks().len(), MAX_TASKS);
+}
+
+#[test]
+fn match_selects_the_task_and_never_falls_back_to_the_active_one() {
+    let plan = json!([
+        {"content": "Fix parser"},
+        {"content": "Write DOCS"},
+        {"content": "Review docs"},
+        {"content": "Ship"}
+    ]);
+    let fresh = || {
+        let mut list = TodoList::new();
+        set(&mut list, plan.clone());
+        list
+    };
+    for (args, slot, status) in [
+        (
+            json!({"op": "done", "match": "write docs"}),
+            1,
+            Status::Completed,
+        ),
+        (json!({"op": "done", "title": "Ship"}), 3, Status::Completed),
+        (
+            json!({"op": "done", "match": "ship", "index": 4}),
+            3,
+            Status::Completed,
+        ),
+        (json!({"op": "drop", "match": "ship"}), 3, Status::Abandoned),
+        (
+            json!({"op": "block", "match": "ship", "reason": "no key"}),
+            3,
+            Status::Blocked,
+        ),
+        (
+            json!({"op": "start", "match": "ship"}),
+            3,
+            Status::InProgress,
+        ),
+    ] {
+        let mut list = fresh();
+        let out = list.call(&args);
+        assert!(!out.is_error, "{args}: {}", out.text);
+        assert!(!out.text.contains("Ignored"), "{args}: {}", out.text);
+        assert_eq!(list.tasks()[slot].status, status, "{args}");
+        if args["op"] != "start" {
+            assert_eq!(list.tasks()[0].status, Status::InProgress, "{args}");
+        }
+    }
+    for (args, error) in [
+        (
+            json!({"op": "done", "match": "docs"}),
+            "multiple tasks match",
+        ),
+        (json!({"op": "done", "match": "absent"}), "no task matches"),
+        (json!({"op": "done", "match": " "}), "non-empty string"),
+        (json!({"op": "done", "match": 2}), "non-empty string"),
+        (
+            json!({"op": "done", "match": "ship", "index": 1}),
+            "send only one",
+        ),
+        (json!({"op": "start", "match": "absent"}), "no task matches"),
+    ] {
+        let mut list = fresh();
+        let before = list.clone();
+        let out = list.call(&args);
+        assert!(
+            out.is_error && out.text.contains(error),
+            "{args}: {}",
+            out.text
+        );
+        assert_eq!(list, before, "{args}");
+    }
+    // A closed twin does not make an open task ambiguous, and record_finding wants the closed one.
+    let mut list = fresh();
+    list.call(&json!({"op": "done", "index": 2}));
+    let out = list.call(
+        &json!({"op": "record_finding", "match": "docs", "finding": "late",
+        "evidence": ["a.rs:1"], "tasks": [{"content": "Amend"}]}),
+    );
+    assert!(
+        out.text.starts_with("Recorded a late finding on task 2"),
+        "{}",
+        out.text
+    );
+    let out = list.call(&json!({"op": "done", "match": "docs"}));
+    assert!(
+        out.text.starts_with("Completed 3. Review docs."),
+        "{}",
+        out.text
+    );
+    // An op that selects nothing still names a stray match instead of silently dropping it.
+    let out = list.call(&json!({"op": "append", "match": "x", "tasks": [{"content": "More"}]}));
+    assert!(out.text.starts_with("Ignored match"), "{}", out.text);
 }

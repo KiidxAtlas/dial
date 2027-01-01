@@ -186,6 +186,11 @@ impl<'a> Agent<'a> {
     /// First-request offer under `assistance.local.simple`; the rest is loadable.
     const SIMPLE_TOOLS: [&str; 6] = ["tool_search", "read", "edit", "write", "grep", "bash"];
 
+    /// First-request offer of an unattended compact run: find, change and check files, and
+    /// compute. `shell` covers text search, so `search` loads on demand with the rest.
+    const COMPACT_TASK_TOOLS: [&str; 6] = ["tool_search", "read", "edit", "write", "bash", "eval"];
+    const MINIMAL_TASK_TOOLS: [&str; 5] = ["tool_search", "read", "edit", "write", "bash"];
+
     /// Tools kept when `lean_tools` narrows the offer after a context overflow and `tool_search`
     /// remains available to restore anything else on demand.
     fn keep_on_overflow(name: &str) -> bool {
@@ -291,6 +296,13 @@ impl<'a> Agent<'a> {
     /// An opt-in spoken-reply offer, still gated by the model profile and tool policy.
     pub(in crate::agent) fn can_offer_live_speech(&self) -> bool {
         self.tool_eligible("tts") && self.catalog_owners().iter().any(|name| name == "tts")
+    }
+
+    /// Whether an exact `name` may still come from an MCP server that is connecting.
+    pub(in crate::agent) fn awaits_mcp(&self, name: &str) -> bool {
+        self.ext.mcp_connecting().is_some()
+            && !self.ext.contains(controller_name(name))
+            && !super::public_tools::is_builtin_name(name)
     }
 
     /// Capability eligibility is independent of whether a tool's schema is loaded yet.
@@ -453,7 +465,7 @@ impl Agent<'_> {
         if requested
             .iter()
             .chain(unload)
-            .any(|name| !self.ext.contains(name) && self.ext.mcp_connecting().is_some())
+            .any(|name| self.awaits_mcp(name))
         {
             self.ext.adopt_mcp(true);
         }
@@ -581,10 +593,11 @@ impl Agent<'_> {
     /// and a call to an uncallable tool is refused as before.
     ///
     /// - `Deferred` (first-party Anthropic): the stable core is sent loaded, callable or not.
-    ///   Every other eligible catalog tool, offered tool or tool referenced by a kept loading
-    ///   result is sent with `defer_loading`, so a `tool_load` changes no definition: its result
-    ///   returns `tool_reference` blocks instead. An offered tool without a kept reference (a
-    ///   mode tool, a controller load, a compacted result) is sent loaded so it stays visible.
+    ///   Compact unattended requests add only offered tools and those referenced by retained
+    ///   load results. Other runs also send the eligible catalog to keep definitions stable
+    ///   across loads. A retained load uses `tool_reference` blocks and `defer_loading`;
+    ///   an offered tool without a reference (mode tool, controller load, compacted result)
+    ///   is sent loaded so it stays visible.
     /// - `AllowedTools` (OpenAI Responses): the full offer plus the mode tools; narrowing and mode
     ///   state change only `tool_choice`.
     /// - Under context-overflow recovery, use exactly the accounted, callable schemas; expanding
@@ -662,11 +675,13 @@ impl Agent<'_> {
             .collect();
         let mut names: BTreeSet<String> = core.clone();
         names.extend(offered.keys().cloned());
-        names.extend(
-            self.catalog()
-                .into_iter()
-                .filter(|name| self.tool_eligible(name)),
-        );
+        if !self.compact_task() {
+            names.extend(
+                self.catalog()
+                    .into_iter()
+                    .filter(|name| self.tool_eligible(name)),
+            );
+        }
         names.extend(pending.iter().flat_map(|(_, names)| names.iter().cloned()));
         let surface: Vec<(String, Value)> = names
             .into_iter()
@@ -1345,6 +1360,10 @@ impl Agent<'_> {
             &Self::SIMPLE_TOOLS
         } else if discovery && self.lean_local() {
             &Self::LEAN_TOOLS
+        } else if discovery && self.minimal_unattended() {
+            &Self::MINIMAL_TASK_TOOLS
+        } else if discovery && self.compact_task() {
+            &Self::COMPACT_TASK_TOOLS
         } else {
             Self::CORE_TOOLS
         };
@@ -1481,6 +1500,25 @@ impl Agent<'_> {
         }
     }
 
+    pub(in crate::agent) fn compact_requests(&self) -> bool {
+        self.config.efficiency.enabled && self.config.efficiency.compact_requests && !self.hermetic
+    }
+
+    /// A compact request in an unattended run, which also gets the shortest offer.
+    pub(in crate::agent) fn compact_task(&self) -> bool {
+        self.compact_requests() && self.modes.launch.unattended
+    }
+
+    pub(in crate::agent) fn minimal_unattended(&self) -> bool {
+        self.config.efficiency.minimal_unattended
+            && self.compact_task()
+            && self.stable_tool_offer()
+            && !self.config.assistance.coding_core
+            && !self.lean_local()
+            && self.tool_eligible("tool_search")
+            && self.catalog().iter().any(|name| name == "tool_search")
+    }
+
     /// Schemas offered to the model: every parameter with its name, type, enum and required
     /// status, but without per-parameter explanations for Dial-owned tools. The explanations
     /// return in the error of a call whose arguments do not fit ([`Self::parameter_help`]).
@@ -1504,25 +1542,52 @@ impl Agent<'_> {
             &mut schemas,
             self.config,
             &self.ext,
-            self.compact_search_schema_parameters(),
-            Some(&self.enabled_tools),
+            self.compact_search_schema_parameters() || self.compact_requests(),
+            // Keep compact catalog entries identical before and after a load. A first
+            // argument error still supplies full parameter help for the selected tool.
+            (!self.compact_requests()).then_some(&self.enabled_tools),
         );
+        if self.compact_task() {
+            // Keep the verification hints on first use; full parameter help still returns
+            // on errors. Only shorten descriptions already present on native tools.
+            for schema in &mut schemas {
+                let Some(name) = schema["function"]["name"].as_str() else {
+                    continue;
+                };
+                if name != "bash" || self.is_foreign_tool(name) {
+                    continue;
+                }
+                let props = &mut schema["function"]["parameters"]["properties"];
+                for (key, text) in [
+                    ("check", "Foreground: assert, fail nonzero"),
+                    ("check_paths", "Files credited on pass"),
+                ] {
+                    if props[key]["description"].is_string() {
+                        props[key]["description"] = json!(text);
+                    }
+                }
+            }
+        }
         if self.config.efficiency.enabled
             && !self.hermetic
             && self.edit_mode() == crate::config::types::EditMode::Hashline
         {
+            let short = self.modes.launch.unattended || self.compact_requests();
             for schema in &mut schemas {
                 let description = match schema["function"]["name"].as_str() {
-                    Some("read")
-                        if self.modes.launch.unattended
-                            && !foreign_tool("read", self.config, &self.ext) =>
-                    {
-                        "Files/dirs, up to 16 paths. 48 KiB; page offset/limit. :outline :sym=NAME :50-100 :bytes=O+N :raw :table :img. [PATH#TAG] LINE:TEXT; rereads diff."
+                    Some("read") if short && !foreign_tool("read", self.config, &self.ext) => {
+                        "Batch up to 16 paths. Large files: :outline or :sym=NAME then :50-100. Page offset/limit. :bytes=O+N :raw :table :img. [PATH#TAG] LINE:TEXT; rereads diff."
                     }
-                    Some("edit")
-                        if self.modes.launch.unattended
-                            && !foreign_tool("edit", self.config, &self.ext) =>
-                    {
+                    Some("edit") if short && !foreign_tool("edit", self.config, &self.ext) => {
+                        // The grammar already introduces the patch input. Keep acceptance
+                        // and verification help, plus full parameter help on invalid calls.
+                        if self.compact_requests()
+                            && let Some(input) =
+                                schema["function"]["parameters"]["properties"]["input"]
+                                    .as_object_mut()
+                        {
+                            input.remove("description");
+                        }
                         "[PATH#TAG] per file; reread on conflict. PUT N.=M: replace 1-based inclusive; CUT N.=M deletes. PUT <N: before; PUT >N: after; PUT >$: end. PUT N*: replace block; PUT >N*: append after. Move: CUT 3.=5 @tmp then PUT >9 @tmp. Prefix rows with +.\n[src/main.rs#3FA9]\nPUT 4.=4:\n+    let total = a + b;"
                     }
                     Some("read") if !foreign_tool("read", self.config, &self.ext) => {
@@ -1539,8 +1604,9 @@ impl Agent<'_> {
         Ok(schemas)
     }
 
-    /// Offered size of one schema for the core budget, with or without the `bash` note that `bg`
-    /// is loadable: whether that note applies depends on the budget decision itself.
+    /// Reserve the normal offer size even in compact mode: saving description bytes must not
+    /// admit extra tools, change routing or displace recovery. The `bash` note depends on
+    /// whether `bg` fits, so count it both ways.
     fn budgeted_schema_bytes(&self, name: &str, bg_note: bool) -> Option<usize> {
         let mut schemas = self
             .full_schemas_with(&[name.to_owned()], Some(bg_note))
@@ -1552,8 +1618,7 @@ impl Agent<'_> {
             self.compact_search_schema_parameters(),
             None,
         );
-        // Hosted admission counts what the model receives so retired prompt text cannot
-        // crowd out delegation. Keep the existing compact-route reservations.
+        // Keep the existing compact-route reservations.
         schemas.pop().map(|schema| {
             let reserved = if self.local_one_call() || self.hosted_route() {
                 0
@@ -1685,7 +1750,13 @@ impl Agent<'_> {
                             None => schema,
                         }
                     },
-                n if config::tools::BUILTIN.contains(&n) => tools::schemas(&[n], mode)?.remove(0),
+                n if config::tools::BUILTIN.contains(&n) => {
+                    let mut schema = tools::schemas(&[n], mode)?.remove(0);
+                    if n == "bash" {
+                        tools::exec::shell::hide_unavailable_parameters(&mut schema, &self.config.shell);
+                    }
+                    schema
+                }
                 n if self.ext.contains(n) => self.ext.get(n).map(|tool| tool.schema()).context("extension tool vanished")?,
                 "experience" => crate::agent::model::assistance::schema(),
                 "edit_preview" => crate::tools::edit::preview::schema(),
@@ -1754,7 +1825,13 @@ impl Agent<'_> {
                         "Write whole files: path + content/source, or files for a local UTF-8 batch (1 MiB/file, 8 MiB total). Read existing files first; use edit for small changes. Artifacts need SHA-256.".to_owned(),
                     ),
                     "bash" => Some(format!(
-                        "Use `cwd`, not `cd`. Tests: set check:true; exit nonzero on mismatch. {}",
+                        "{} {}",
+                        // Budget probes pass an explicit bg_note; reserve the normal description.
+                        if self.compact_task() && bg_note.is_none() {
+                            "Use cwd, not cd. Checks: check:true, fail nonzero."
+                        } else {
+                            "Use `cwd`, not `cd`. Tests: set check:true; exit nonzero on mismatch."
+                        },
                         if cfg!(windows) {
                             "Windows sandbox: dev uses Low integrity; strict or no-network uses an AppContainer."
                         } else {
@@ -1942,6 +2019,21 @@ impl Agent<'_> {
             .full_tool_result_ids()
             .into_iter()
             .filter(|id| self.superseded.holds_full(id))
+            .collect()
+    }
+
+    /// Replacing stdout with verified native sections makes the *command* presentation
+    /// partial. Only the read reuse index can cite those sections, not the original stdout.
+    pub(in crate::agent) fn visible_read_ids(&self) -> std::collections::HashSet<&str> {
+        self.session
+            .active_stored_messages()
+            .filter_map(|message| {
+                let id = message["tool_call_id"].as_str()?;
+                ((message["dial_execution"]["output"]["presentation"] != "partial"
+                    || message["dial_evidence"]["native_sections"] == true)
+                    && self.superseded.holds_full(id))
+                .then_some(id)
+            })
             .collect()
     }
 
@@ -2207,7 +2299,7 @@ const COMPACT_SEARCH_DESCRIBED_PARAMETER_TOOLS: &[&str] =
 const PARAMETER_DESCRIPTION_WORDS: usize = 15;
 
 /// Offer Dial-owned schemas lean: every parameter keeps its name, type, enum, bounds and required
-/// status; [`DESCRIBED_PARAMETER_TOOLS`] and explicitly loaded specialists keep a short explanation
+/// status; [`DESCRIBED_PARAMETER_TOOLS`] and, outside compact mode, pins keep a short explanation
 /// of each top-level parameter ([`short_parameter_description`]). An option's compatibility rules
 /// therefore belong in the first sentence of its source description. Shared by the parent loop and
 /// subagents; the complete explanations return in argument errors ([`parameter_help`]). Contract

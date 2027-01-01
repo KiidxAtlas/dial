@@ -682,6 +682,17 @@ fn assembled_delegation_requests_deduplicate_background_without_losing_contracts
                 .as_str()
                 .is_some_and(|s| s.contains(CODE_COMMENTS))
         }));
+        let mut plain = config.clone();
+        plain.habits.comment_style = false;
+        let plain_env = Env {
+            config: &plain,
+            ..env
+        };
+        assert!(
+            !serde_json::to_string(&initial_messages(plain_env, job, &names))
+                .unwrap()
+                .contains(CODE_COMMENTS.trim())
+        );
         let tools = schemas(env, &names).unwrap();
         let capture = json!({"messages":messages,"tools":tools});
         let text = capture.to_string();

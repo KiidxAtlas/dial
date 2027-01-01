@@ -22,12 +22,21 @@ fn detached_launch_clears_stopped_shell_job_and_unattended_session_job_warns_imm
     };
 
     let mut slot = None;
+    // A successful verification fanout joins its own jobs, not an earlier service.
+    let probe = call(
+        "bash",
+        json!({"check":true, "command":"codes=$(for i in $(seq 30); do curl -s localhost & done; wait); exit $fail"}),
+    );
+    track_stopped_shell_job(&mut slot, &probe, &started());
+    assert_eq!(slot, None);
     // Plain `&` sets the stopped-job slot.
     track_stopped_shell_job(
         &mut slot,
         &call("bash", json!({"command": "python3 server.py &"})),
         &started(),
     );
+    assert!(slot.as_deref().is_some_and(|s| s.contains("server.py")));
+    track_stopped_shell_job(&mut slot, &probe, &started());
     assert!(slot.as_deref().is_some_and(|s| s.contains("server.py")));
     // A subsequent `setsid ... &` clears it and does not re-arm it.
     track_stopped_shell_job(
@@ -47,6 +56,7 @@ fn detached_launch_clears_stopped_shell_job_and_unattended_session_job_warns_imm
         true,
         &call("bash", json!({"command": "qemu ...", "background": true})),
         &bash_bg,
+        || true,
     )
     .expect("unattended bash background:true should warn");
     assert!(
@@ -58,6 +68,24 @@ fn detached_launch_clears_stopped_shell_job_and_unattended_session_job_warns_imm
             false,
             &call("bash", json!({"command": "qemu ...", "background": true})),
             &bash_bg,
+            || true,
+        )
+        .is_none()
+    );
+    let shell_only = unattended_session_job_note(
+        true,
+        &call("bash", json!({"command":"server", "background":true})),
+        &bash_bg,
+        || false,
+    )
+    .unwrap();
+    assert!(shell_only.contains("session-only") && !shell_only.contains("persist=true"));
+    assert!(
+        unattended_session_job_note(
+            true,
+            &call("bash", json!({"command":"build"})),
+            &bash_bg,
+            || false,
         )
         .is_none()
     );
@@ -69,6 +97,7 @@ fn detached_launch_clears_stopped_shell_job_and_unattended_session_job_warns_imm
             true,
             &call("bg", json!({"action": "start", "command": "srv"})),
             &bg_start,
+            || true,
         )
         .is_some()
     );
@@ -80,6 +109,7 @@ fn detached_launch_clears_stopped_shell_job_and_unattended_session_job_warns_imm
                 json!({"action": "start", "persist": true, "name": "svc", "command": "srv"})
             ),
             &bg_start,
+            || true,
         )
         .is_none()
     );

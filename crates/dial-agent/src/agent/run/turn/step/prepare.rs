@@ -135,24 +135,34 @@ impl Agent<'_> {
                 }
             }
         }
-        let artifact_note = if guards
+        let check_note = if guards
             && step == 0
-            && backend.local_inference()
-            && self.adaptive_artifact_checks()
+            && !self.plan_mode
+            && self.config.verification.enabled
             && turn
                 .names
                 .iter()
                 .any(|name| matches!(name.as_str(), "bash" | "eval" | "verify"))
-            && let Some(plan) = request_control["current_instruction"]
-                .as_str()
-                .and_then(crate::agent::verify::requirements::artifact_plan)
-        {
+            && let Some(request) = request_control["current_instruction"].as_str()
+            && let Some((kind, plan)) =
+                if backend.local_inference() && self.adaptive_artifact_checks() {
+                    crate::agent::verify::requirements::artifact_plan(request)
+                        .map(|plan| ("artifact_plan", plan))
+                } else if self.compact_task()
+                    && !self.config.efficiency.minimal_unattended
+                    && self.config.efficiency.small_case_guard
+                {
+                    crate::agent::verify::requirements::task_check_plan(request)
+                        .map(|plan| ("task_check_plan", plan))
+                } else {
+                    None
+                } {
             let note = crate::agent::run::guidance::note(
                 crate::agent::run::guidance::Priority::Review,
                 plan,
             );
             messages.push(note.clone());
-            Some(note)
+            Some((kind, note))
         } else {
             None
         };
@@ -217,12 +227,33 @@ impl Agent<'_> {
         // Lifecycle hooks' `additional_context` is delivered once, like background notices.
         turn.notices.extend(self.take_hook_context());
         turn.notices.extend(self.poll_coordination(ui));
-        // One scan for external changes to witnessed files, with or without coordination.
+        // One scan for changes to witnessed files, with or without coordination.
         if !self.hermetic {
-            let changed = self.workspace.changed_observations();
-            if !changed.is_empty() {
-                use crate::agent::prompts::recovery::{notice, quoted};
-                let data = quoted(&json!(changed).to_string());
+            use crate::agent::prompts::recovery::{notice, quoted};
+            let mut attempted = Vec::new();
+            let mut unknown = Vec::new();
+            for change in self.workspace.changed_observations_with_context() {
+                if change.eval_write_attempt {
+                    attempted.push(change.path);
+                } else {
+                    unknown.push(change.path);
+                }
+            }
+            if !attempted.is_empty() {
+                let data = quoted(&json!(attempted).to_string());
+                turn.notices.push_protocol(notice(
+                    "eval_file_changes",
+                    &format!(
+                        "Changed files match the end of a Python cell reporting write attempts. Concurrent edits remain possible. Inspect unexpected changes or stale anchors, not intended changes alone.\n{data}"
+                    ),
+                ));
+                ui.notice(&format!(
+                    "Files changed after Eval write attempts: {}",
+                    attempted.join(", ")
+                ));
+            }
+            if !unknown.is_empty() {
+                let data = quoted(&json!(unknown).to_string());
                 turn.notices.push_protocol(notice(
                     "external_file_changes",
                     &format!(
@@ -231,13 +262,17 @@ impl Agent<'_> {
                 ));
                 ui.notice(&format!(
                     "Previously read files changed on disk: {}",
-                    changed.join(", ")
+                    unknown.join(", ")
                 ));
             }
         }
         turn.notices.extend(self.take_monitor_context());
         let research_cue = guards
-            .then(|| engine.research_cue(research_capped))
+            .then(|| {
+                engine
+                    .web_cue(|| self.web_research_available(&turn.names))
+                    .or_else(|| engine.research_cue(research_capped))
+            })
             .flatten();
         let mut repeat_streak = None;
         let mut repetition_event = None;
@@ -435,9 +470,9 @@ impl Agent<'_> {
             crate::agent::window::context_meter::overhead(&request, &accounting);
         request_overhead.draft_projection = draft_projection;
         request_overhead.guidance_priority = turn.notices.guidance_priority();
-        request_overhead.artifact_guidance = artifact_note
-            .filter(|note| !dropped.contains(note))
-            .map(|_| "artifact_plan");
+        request_overhead.artifact_guidance = check_note
+            .filter(|(_, note)| !dropped.contains(note))
+            .map(|(kind, _)| kind);
         self.context_meter
             .record_breakdown(std::mem::take(&mut request_overhead.breakdown));
         let request_context = self

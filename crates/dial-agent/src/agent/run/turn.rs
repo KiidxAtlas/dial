@@ -72,6 +72,7 @@ struct ToolOutcome {
 /// Everything one parent turn carries from one engine tick to the next.
 pub(in crate::agent) struct TurnState<'a> {
     user_goal: &'a str,
+    search_budget: Option<crate::agent::behavior::research::SearchBudget>,
     harness: crate::config::Harness,
     adapter: Option<PathBuf>,
     cancel: crate::runtime::cancellation::TurnCancellation,
@@ -445,6 +446,7 @@ impl Agent<'_> {
         }
         Ok(TurnState {
             user_goal,
+            search_budget: crate::agent::behavior::research::SearchBudget::requested(user_goal),
             harness,
             adapter,
             cancel,

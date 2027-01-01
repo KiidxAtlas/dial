@@ -200,9 +200,10 @@ fn child_repeated_reads_reuse_evidence_and_stop_before_exhausting_steps() {
     );
     let mut e = env(&main.url, "auto");
     with_subagent_role(&mut e, &side.url);
+    // Long enough that a pointer is shorter than the rows; a smaller repeat is simply returned.
     std::fs::write(
         e.project.path().join("marker.txt"),
-        "ORIGINAL_EVIDENCE\ntwo\n",
+        format!("ORIGINAL_EVIDENCE\n{}\n", "two ".repeat(25)),
     )
     .unwrap();
     run_turn(&e, &mut Recorder::default());

@@ -157,12 +157,66 @@ pub(in crate::agent) fn expand(workspace: &Workspace, call: &mut ToolCall) -> Re
     map_paths(&call.name, &mut args, &mut |path| {
         workspace.expand_file_handle(path)
     })?;
+    if call.name == "edit"
+        && let Some(input) = args["input"].as_str()
+        && let Some(corrected) = correct_edit_headers(workspace, input)
+    {
+        args["input"] = json!(corrected);
+    }
     call.arguments = args;
     Ok(())
 }
 
+/// Repair `[PATH#TAG]` headers that repeat or omit leading directories of the file the tag was
+/// issued for. Running with [`expand`] means approval, hooks and dispatch all see the real path.
+/// A patch that moves files is left alone: its destination may carry the same mistake.
+fn correct_edit_headers(workspace: &Workspace, input: &str) -> Option<String> {
+    if input
+        .lines()
+        .any(|line| line.starts_with("*** ") || line.trim_start().starts_with("MV "))
+    {
+        return None;
+    }
+    let mut changed = false;
+    let corrected = input
+        .split_inclusive('\n')
+        .map(|line| {
+            let header = line.trim_end();
+            let fixed = header
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+                .and_then(|inner| inner.rsplit_once('#'))
+                .and_then(|(path, tag)| {
+                    let path = workspace.witnessed_edit_path(&decoded_path(path).ok()?, tag)?;
+                    Some(format!("[{}#{tag}]", displayed_path(path)))
+                });
+            match fixed {
+                Some(fixed) => {
+                    changed = true;
+                    format!("{fixed}{}", &line[header.len()..])
+                }
+                None => line.to_owned(),
+            }
+        })
+        .collect();
+    changed.then_some(corrected)
+}
+
 /// Change only protocol path rows, never read source rows or matched source text.
 pub(in crate::agent) fn model_result(workspace: &Workspace, call: &ToolCall, text: &str) -> String {
+    project_result(workspace, call, text, true)
+}
+
+/// [`model_result`] for models that are not given handles: only the header cleanup.
+pub(in crate::agent) fn model_result_without_handles(
+    workspace: &Workspace,
+    call: &ToolCall,
+    text: &str,
+) -> String {
+    project_result(workspace, call, text, false)
+}
+
+fn project_result(workspace: &Workspace, call: &ToolCall, text: &str, handles: bool) -> String {
     let name = call.name.as_str();
     let raw = call.arguments["path"]
         .as_str()
@@ -186,8 +240,16 @@ pub(in crate::agent) fn model_result(workspace: &Workspace, call: &ToolCall, tex
     let mut result = String::with_capacity(text.len());
     let mut labeled = std::collections::HashSet::new();
     let mut had_header = false;
+    // Hashline anchors name the version by tag, so the full digest after a header is only for
+    // Dial, which reads it from the canonical content. The other grammars pass it back as
+    // `expected_sha256`.
+    let drop_revisions = workspace.edit_mode() == crate::config::types::EditMode::Hashline;
+    let mut after_header = false;
     for line in text.split_inclusive('\n') {
         let body = line.strip_suffix('\n').unwrap_or(line);
+        if std::mem::take(&mut after_header) && drop_revisions && is_revision(body) {
+            continue;
+        }
         let replacement = if let Some(inner) =
             body.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
             && let Some((path, tag)) = inner.rsplit_once('#')
@@ -195,10 +257,14 @@ pub(in crate::agent) fn model_result(workspace: &Workspace, call: &ToolCall, tex
             && tag.bytes().all(|b| b.is_ascii_hexdigit())
         {
             had_header = true;
+            after_header = true;
             decoded_path(path)
                 .ok()
+                .filter(|_| handles)
                 .and_then(|path| workspace.file_handle(&path).ok())
                 .map(|handle| format!("[{handle}#{tag}]"))
+        } else if !handles {
+            None
         } else if name == "glob" && !body.trim().is_empty() && !body.starts_with('[') {
             // Only listed paths are labeled; a blank separator line would otherwise resolve to
             // the workspace root and render as an empty `@fN()` label.
@@ -246,7 +312,7 @@ pub(in crate::agent) fn model_result(workspace: &Workspace, call: &ToolCall, tex
     }
     // Replace-mode reads have numbered rows but no hashline header. Introduce references
     // separately, without rewriting source rows or guessing where selectors end.
-    if name == "read" && !had_header {
+    if handles && name == "read" && !had_header {
         let labels: Vec<_> = call.arguments["path"]
             .as_str()
             .into_iter()
@@ -270,6 +336,12 @@ pub(in crate::agent) fn model_result(workspace: &Workspace, call: &ToolCall, tex
         }
     }
     result
+}
+
+fn is_revision(line: &str) -> bool {
+    line.strip_prefix("[Source raw SHA256:")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Freeze call projection when recording the assistant message, not while previewing a request.

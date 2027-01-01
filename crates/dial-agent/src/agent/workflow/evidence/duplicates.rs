@@ -101,8 +101,67 @@ fn changed_rows(first: &str, old: &str, text: &str, artifact: &str) -> Option<St
     before.next().is_none().then_some(output)
 }
 
-// Different commands can fail with different diagnostics but identical generic coaching.
-// Shorten only that fixed suffix on newly appended results, never the execution evidence.
+// Only shorten the lead-in to a recognized failure. Preserve the entire diagnostic and
+// everything after it, including stack frames, source witnesses and controller notices.
+fn failure_preview(message: &Value, text: &str) -> Option<String> {
+    const HEAD: usize = 320;
+    const BEFORE: usize = 256;
+    let execution = &message["dial_execution"];
+    let process = &execution["process"];
+    let output = &execution["output"];
+    if text.len() < 3072
+        || message["is_error"] != true
+        || message["dial_execution_status"] != "error"
+        || message.get("dial_provider_content").is_some()
+        || message.get("dial_images").is_some()
+        || message.get("dial_media").is_some()
+        || process["started"] != true
+        || process["exit_code"].as_i64()? <= 0
+        || !process["signal"].is_null()
+        || process["cancelled"] != false
+        || process["timed_out"] != false
+        || process["output_complete"] != true
+        || output["capture"] != "complete"
+        || output["retention"] != "complete"
+        || output["presentation"] != "complete"
+        || !execution["changed_paths"].as_array()?.is_empty()
+    {
+        return None;
+    }
+    let artifact = message["dial_evidence"]["artifact"].as_str()?;
+    if !artifact.starts_with("artifact://") {
+        return None;
+    }
+    let mut offset: usize = 0;
+    let mut head = 0;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("[exit code:") || line.starts_with("<dial-notice") {
+            break;
+        }
+        if crate::tools::code::diagnostics::is_diagnostic(line.trim_end()) {
+            let end = text.floor_char_boundary(offset.saturating_sub(BEFORE));
+            let tail = text[..end].rfind('\n')? + 1;
+            if tail <= head + 1024 {
+                return None;
+            }
+            let preview = format!(
+                "{}[Failure: {} bytes omitted; full: {artifact}]\n{}",
+                &text[..head],
+                tail - head,
+                &text[tail..]
+            );
+            return (preview.len() + 1024 <= text.len()).then_some(preview);
+        }
+        offset += line.len();
+        if head < HEAD {
+            head = offset;
+        }
+    }
+    None
+}
+
+// Apply previews and shorten repeated coaching only on newly appended failures.
+// Replay the same decision on subsequent requests, including when efficiency is disabled.
 fn project_advice(messages: &mut [Value], memo: &mut Supersession, enabled: bool) {
     use crate::agent::{prompts::recovery::TOOL_FAILURE, run::engine::RETRY_BARRIER_NOTICE};
 
@@ -130,7 +189,21 @@ fn project_advice(messages: &mut [Value], memo: &mut Supersession, enabled: bool
         let Some(text) = message["content"].as_str() else {
             continue;
         };
-        let Some(before) = text
+        let fresh = enabled && !memo.seen_results.contains(id);
+        if (fresh || memo.failure_previews.contains_key(id))
+            && let Some(preview) = failure_preview(message, text)
+        {
+            let digest = identity(&Value::Null, message);
+            if fresh || memo.failure_previews.get(id) == Some(&digest) {
+                memo.failure_previews.insert(id.to_owned(), digest);
+                message["content"] = json!(preview);
+            }
+        }
+        let id = message["tool_call_id"].as_str().unwrap();
+        let text = message["content"].as_str().unwrap();
+        let body = crate::agent::safety::guard::without_elapsed(text);
+        let elapsed = &text[body.len()..];
+        let Some(before) = body
             .strip_suffix(RETRY_BARRIER_NOTICE)
             .and_then(|s| s.strip_suffix("</dial-notice>"))
             .and_then(|s| s.strip_suffix(TOOL_FAILURE))
@@ -143,7 +216,7 @@ fn project_advice(messages: &mut [Value], memo: &mut Supersession, enabled: bool
         }) {
             continue;
         }
-        let fresh = enabled && seen && !memo.seen_results.contains(id);
+        let fresh = fresh && seen;
         if !fresh && !memo.short_advice.contains_key(id) {
             seen = true;
             continue;
@@ -154,7 +227,7 @@ fn project_advice(messages: &mut [Value], memo: &mut Supersession, enabled: bool
         }
         if memo.short_advice.get(id) == Some(&fingerprint) {
             message["content"] = json!(format!(
-                "{before}Exact retry withheld until arguments or inputs change.</dial-notice>"
+                "{before}Retry blocked until arguments or inputs change.</dial-notice>{elapsed}"
             ));
         } else {
             seen = true;
@@ -163,7 +236,7 @@ fn project_advice(messages: &mut [Value], memo: &mut Supersession, enabled: bool
 }
 
 pub(super) fn project_duplicates(messages: &mut [Value], memo: &mut Supersession, enabled: bool) {
-    if enabled || !memo.short_advice.is_empty() {
+    if enabled || !memo.short_advice.is_empty() || !memo.failure_previews.is_empty() {
         project_advice(messages, memo, enabled);
     }
     if !enabled && memo.duplicates.is_empty() {
@@ -236,10 +309,7 @@ pub(super) fn project_duplicates(messages: &mut [Value], memo: &mut Supersession
             if !valid_anchor || saved.identity != identity(call, message) {
                 memo.duplicates.remove(id);
             } else {
-                // A delta cannot anchor another delta.
-                if saved.delta {
-                    retained.remove(call);
-                }
+                // Replay never promotes a delta to an anchor. Keep the last full result.
                 continue;
             }
         }
@@ -268,10 +338,17 @@ pub(super) fn project_duplicates(messages: &mut [Value], memo: &mut Supersession
         if recovered.contains(artifact) {
             continue;
         }
-        let exact = old == text;
+        let body = crate::agent::safety::guard::without_elapsed(text);
+        let exact = old == text
+            || (body.len() >= MIN_EXACT_BYTES
+            // Same retained bytes, not just similar-looking elapsed footers.
+            && prior["dial_evidence"]["artifact"] == artifact
+            && body == crate::agent::safety::guard::without_elapsed(old)
+            && old.len() > body.len() && text.len() > body.len());
         let replacement = if exact {
             format!(
-                "[Exact repeat of {first} (same arguments and output; not verification). Read {artifact} for full result.]"
+                "[Exact repeat of {first}; not verification. {artifact}]{}",
+                &text[body.len()..]
             )
         } else if call[0] == "grep"
             && old.len().min(text.len()) >= MIN_DELTA_BYTES
@@ -293,11 +370,9 @@ pub(super) fn project_duplicates(messages: &mut [Value], memo: &mut Supersession
                     anchor_identity: identity(call, prior),
                 },
             );
-            if exact {
-                retained.insert(call, (first, prior));
-            } else {
-                retained.remove(call);
-            }
+            // Each new page must be independently readable against the same full page,
+            // not against an intervening delta. Replay above preserves this choice.
+            retained.insert(call, (first, prior));
         }
     }
 }

@@ -156,7 +156,12 @@ fn recovery_consumes_prefetched_reads_without_relabeling_or_shifting_results() {
         ),
     ]);
     let e = env(&server.url, "auto");
-    std::fs::write(e.project.path().join("marker.txt"), "ORIGINAL_SOURCE\n").unwrap();
+    // Long enough that a pointer is shorter than the rows; a smaller repeat is simply returned.
+    std::fs::write(
+        e.project.path().join("marker.txt"),
+        format!("ORIGINAL_SOURCE\n{}\n", "note ".repeat(50)),
+    )
+    .unwrap();
     std::fs::write(e.project.path().join("another.txt"), "ANOTHER_SOURCE\n").unwrap();
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
     assert_eq!(

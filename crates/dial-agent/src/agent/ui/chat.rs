@@ -973,7 +973,7 @@ pub(in crate::agent) fn chat_attempt_with_ui(
                     if let Some(result) = &tool.result {
                         let output = ToolOutput {
                             execution: Default::default(),
-                            data: None,
+                            data: result.data.clone(),
                             text: result.text.clone(),
                             is_error: result.is_error,
                         };

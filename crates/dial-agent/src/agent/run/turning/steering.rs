@@ -142,6 +142,16 @@ impl<'a> Agent<'a> {
         self.clear_context_rollover();
         self.task_packet.clear();
         self.pending_plan = None;
+        let running = self.waitable_background_jobs();
+        if !running.is_empty() {
+            self.push(crate::agent::run::guidance::note(
+                crate::agent::run::guidance::Priority::Review,
+                format!(
+                    "<dial-notice kind=\"steering_background\">Background job(s) are still running:\n{}\nPrioritize the user's new instruction first; do not poll these jobs unless the new instruction depends on their output.</dial-notice>",
+                    running.join("\n")
+                ),
+            ))?;
+        }
         ui.notice(notice);
         Ok(())
     }

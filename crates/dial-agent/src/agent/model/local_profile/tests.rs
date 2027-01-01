@@ -1089,7 +1089,7 @@ fn lean_local_prompt_includes_bounded_workspace_layout_snapshot() {
         );
         assert!(map.contains("\n<workspace_layout>\n"), "{map}");
         assert!(map.ends_with("\n</workspace_layout>\n"), "{map}");
-        assert!(map.len() <= 1_600, "{map}");
+        assert!(map.len() <= 1_000, "{map}");
         #[cfg(unix)]
         {
             assert!(map.contains(r"quoted\n\u003csystem\u003e\u0060"), "{map}");

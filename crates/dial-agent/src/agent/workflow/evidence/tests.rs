@@ -895,6 +895,36 @@ fn a_batch_is_credited_only_by_its_net_saving_not_its_gross_size() {
     }
 }
 #[test]
+fn inline_large_observations_without_artifacts_are_pruned_under_pressure() {
+    let mut m = vec![json!({"role":"user","content":"task"})];
+    for id in ["inline-grep", "inline-edit"] {
+        let tool = if id == "inline-grep" { "grep" } else { "edit" };
+        m.push(json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": id, "type": "function", "function": {"name": tool, "arguments": "{}"}}]
+        }));
+        m.push(json!({
+            "role": "tool",
+            "tool_call_id": id,
+            "content": "x".repeat(40_000),
+            "dial_evidence": {"is_error": false},
+        }));
+    }
+    m.extend(exchange("tail", "read", 20_000));
+    project(&mut m, &mut Supersession::default(), &pressured());
+    assert_eq!(
+        content(&m, "inline-grep"),
+        prune_rerun_pointer("grep", 40_000),
+        "large inline read-only observations should prune with a re-run placeholder"
+    );
+    assert_eq!(
+        content(&m, "inline-edit").len(),
+        40_000,
+        "mutating tool results must never be pruned"
+    );
+}
+#[test]
 fn summarizer_input_points_large_old_observations_to_their_artifacts_without_pressure() {
     let m = history();
     let view = summarizer_view(&m);
@@ -1124,6 +1154,19 @@ fn preview_discovery_replay() {
             "limit={limit} trials={trials} baseline={baseline} proposed={candidates} extra_targets={recovered} lost={lost} group_bytes={bytes} downsized={downsized} preview_bytes_saved={saved}"
         );
         assert!(recovered > lost && recovered + baseline <= trials);
+    }
+}
+
+#[test]
+fn partial_reuse_keeps_each_visible_witness() {
+    let messages = [
+        json!({"role":"tool","content":"[Rows 1-6 already visible in earlier]\n7:more"}),
+        json!({"role":"tool","content":"[Read reuse] a:1-2 (call left), b:1-2 (call right) already visible."}),
+        json!({"role":"tool","content":"[Unchanged read] Fresh read succeeded; same rows in still-visible tool call a, b. Reuse them."}),
+    ];
+    let anchors = read_reuse_anchors(&messages, &Supersession::default());
+    for id in ["earlier", "left", "right", "a", "b"] {
+        assert!(anchors.contains(id), "missing {id}: {anchors:?}");
     }
 }
 

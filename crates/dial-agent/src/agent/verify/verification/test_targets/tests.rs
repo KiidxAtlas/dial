@@ -283,3 +283,100 @@ fn directory_and_nested_ts_targets_resolve_without_falling_back_to_bash() {
     let ts = entry(root.path(), "standalone.test.ts").unwrap();
     assert_eq!(ts.command, "node --test 'standalone.test.ts'");
 }
+
+#[test]
+fn node_name_filters_precede_the_files_they_apply_to() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("t")).unwrap();
+    for file in ["t/a.test.js", "t/b.test.js"] {
+        std::fs::write(root.path().join(file), "").unwrap();
+    }
+    for (target, command) in [
+        (
+            "t/a.test.js::adds one",
+            "node --test --test-name-pattern 'adds one' 't/a.test.js'",
+        ),
+        (
+            "t::adds",
+            "node --test --test-name-pattern 'adds' 't/a.test.js' 't/b.test.js'",
+        ),
+    ] {
+        assert_eq!(entry(root.path(), target).unwrap().command, command);
+    }
+}
+
+fn write(root: &Path, file: &str) {
+    let path = root.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "").unwrap();
+}
+
+#[test]
+fn directory_targets_run_every_test_or_are_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    // More files, and deeper ones, than a truncating walk would find.
+    for n in 0..70 {
+        write(root, &format!("many/f{n:02}.test.js"));
+    }
+    write(root, "many/1/2/3/4/5/6/7/8/deep.test.js");
+    let command = entry(root, "many").unwrap().command;
+    assert_eq!(command.matches(".test.js'").count(), 71, "{command}");
+    assert_eq!(command, entry(root, "many").unwrap().command);
+
+    let refused = |target: &str, reason: &str| {
+        let error = entry(root, target).unwrap_err();
+        assert!(error.contains(reason), "{target}: {error}");
+    };
+    write(root, "jsx/a.test.js");
+    write(root, "jsx/b.test.tsx");
+    refused("jsx", "b.test.tsx");
+    write(root, "mixed/a.test.js");
+    write(root, "mixed/test_b.py");
+    refused("mixed", "separate runners");
+    for n in 0..300 {
+        write(root, &format!("huge/{}{n}.test.js", "x".repeat(100)));
+    }
+    refused("huge", "300 test files");
+}
+
+#[test]
+fn unittest_directories_refuse_files_that_discovery_skips() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root, "tests/test_a.py");
+    write(root, "tests/sub/__init__.py");
+    write(root, "tests/sub/test_b.py");
+    let command = entry(root, "tests::adds").unwrap().command;
+    assert!(
+        command.ends_with("-m unittest discover -s 'tests' -k 'adds'"),
+        "{command}"
+    );
+    for skipped in ["tests/calc_test.py", "tests/plain/test_c.py"] {
+        write(root, skipped);
+        let error = entry(root, "tests").unwrap_err();
+        let file = Path::new(skipped).file_name().unwrap().to_str().unwrap();
+        assert!(error.contains(file), "{error}");
+        std::fs::remove_file(root.join(skipped)).unwrap();
+    }
+}
+
+#[test]
+fn go_directories_include_nested_packages_and_leave_other_suites_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root, "go.mod");
+    write(root, "calc/calc_test.go");
+    assert_eq!(
+        entry(root, "calc").unwrap().command,
+        "go test -count=1 './calc'"
+    );
+    write(root, "calc/deep/deep_test.go");
+    assert_eq!(
+        entry(root, "calc::TestDiv").unwrap().command,
+        "go test -count=1 './calc/...' -run '^TestDiv$'"
+    );
+    write(root, "scripts/test_tool.py");
+    let command = entry(root, "scripts").unwrap().command;
+    assert!(command.contains("unittest discover"), "{command}");
+}

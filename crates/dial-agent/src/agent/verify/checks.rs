@@ -17,6 +17,14 @@ fn focused_check_call(check: &verify::verification::FocusedCheck) -> ToolCall {
     }
 }
 
+// The repair ledger keys checks by name; the event stream identifies individual attempts.
+fn check_attempt(check: &verify::verification::FocusedCheck) -> ToolCall {
+    let mut call = focused_check_call(check);
+    call.id
+        .push_str(&format!(":{:032x}", rand::random::<u128>()));
+    call
+}
+
 /// Keep advisory guidance separate from the check output used for classification.
 pub(super) fn check_recovery(
     status: verify::verification::CheckStatus,
@@ -259,9 +267,10 @@ impl CheckInputError {
     }
 }
 
-/// One configured check started in the background, with the facts its settlement needs.
+/// One check attempt, with the facts its settlement needs.
 struct PendingRun {
     check: verify::verification::FocusedCheck,
+    call: ToolCall,
     inputs: Result<Option<verify::inputs::Snapshot>, CheckInputError>,
     revision: verify::evidence::Revision,
     started: Instant,
@@ -986,6 +995,10 @@ impl<'a> Agent<'a> {
             || !(MIN_BYTES..=MAX_BYTES).contains(&command.len())
             || !self.config.verification.enabled
             || !self.tool_eligible(verify::verify_tool::NAME)
+            || !self
+                .catalog()
+                .iter()
+                .any(|name| name == verify::verify_tool::NAME)
             || self.step_checks.saved_checks.len() >= MAX_SAVED
             || self.model_check(command)
             || self
@@ -1045,6 +1058,9 @@ impl<'a> Agent<'a> {
         let mut display = call.arguments.clone();
         display["_dial_check"] = json!(check.name);
         ui.tool_call_with_args(&call.id, "bash", &title, &display);
+        if self.interrupt.load(Ordering::SeqCst) {
+            return Some(crate::agent::run::dispatch::interrupted_tool());
+        }
         // Hermetic evaluation runs keep their trusted, non-prompting policy; explicit deny rules still hold.
         let approval = if self.plan_mode {
             crate::config::types::Approval::Readonly
@@ -1120,7 +1136,7 @@ impl<'a> Agent<'a> {
         ui: &mut dyn Ui,
     ) -> ToolOutput {
         self.drain_background_check(ui, true);
-        let call = focused_check_call(check);
+        let call = check_attempt(check);
         let inputs_before = self.capture_check_inputs(check);
         let revision_before = self.step_checks.revision();
         let coverage = (self.config.experimental.changed_line_coverage
@@ -1151,8 +1167,14 @@ impl<'a> Agent<'a> {
             .as_ref()
             .and_then(|(probe, _)| probe.report(&check.name));
         drop(coverage);
-        let mut output =
-            self.settle_focused_check(check, inputs_before, revision_before, started, output, ui);
+        let run = PendingRun {
+            check: check.clone(),
+            call,
+            inputs: inputs_before,
+            revision: revision_before,
+            started,
+        };
+        let mut output = self.settle_focused_check(&run, output, ui);
         if let Some(line) = coverage_line
             && self.step_checks.evidence.latest_status(&check.command)
                 == Some(verify::verification::CheckStatus::Passed)
@@ -1198,7 +1220,7 @@ impl<'a> Agent<'a> {
             {
                 break;
             }
-            let mut call = focused_check_call(check);
+            let mut call = check_attempt(check);
             // Explicit zero-only exit semantics preserve the normal verdict and tell the bash
             // runner not to hand a still-running inspection to bg on timeout or steering.
             // Bash refuses that field on a declared check; an admitted inspection writes nothing, so
@@ -1238,15 +1260,20 @@ impl<'a> Agent<'a> {
         let mut calls = Vec::new();
         let mut entries = Vec::new();
         for (check, call, inputs) in candidates {
-            let refused = if self.interrupt.load(Ordering::SeqCst) {
-                Some(crate::agent::run::dispatch::interrupted_tool())
-            } else {
-                self.focused_check_refusal(check, &call, ui)
-            };
+            let refused = self.focused_check_refusal(check, &call, ui);
             if refused.is_none() {
-                calls.push(call);
+                calls.push(call.clone());
             }
-            entries.push((check, inputs, Instant::now(), refused));
+            entries.push((
+                PendingRun {
+                    check: check.clone(),
+                    call,
+                    inputs: Ok(Some(inputs)),
+                    revision,
+                    started: Instant::now(),
+                },
+                refused,
+            ));
         }
         let mut ran = if calls.is_empty() {
             Vec::new()
@@ -1255,20 +1282,13 @@ impl<'a> Agent<'a> {
                 .unwrap_or_default()
         }
         .into_iter();
-        for (check, inputs, started, refused) in entries {
+        for (run, refused) in entries {
             let output = refused
                 .or_else(|| ran.next().map(|(output, _)| output))
                 .unwrap_or_else(|| {
                     ToolOutput::err("focused verification worker returned no completion")
                 });
-            results.push_back(self.settle_focused_check(
-                check,
-                Ok(Some(inputs)),
-                revision,
-                started,
-                output,
-                ui,
-            ));
+            results.push_back(self.settle_focused_check(&run, output, ui));
         }
         results
     }
@@ -1315,23 +1335,22 @@ impl<'a> Agent<'a> {
 
     fn settle_focused_check(
         &mut self,
-        check: &verify::verification::FocusedCheck,
-        inputs_before: Result<Option<verify::inputs::Snapshot>, CheckInputError>,
-        revision_before: verify::evidence::Revision,
-        started: Instant,
+        run: &PendingRun,
         mut output: ToolOutput,
         ui: &mut dyn Ui,
     ) -> ToolOutput {
+        let check = &run.check;
+        let revision_before = run.revision;
+        let inputs_before = &run.inputs;
         // The command is the operator's or controller's, not a shell line the model wrote.
         crate::tools::exec::shell::strip_advisory_hint(
             &self.workspace,
             &check.command,
             &mut output,
         );
-        let args = json!({"command":check.command,"timeout":check.timeout_secs});
-        let call_id = format!("focused-check:{}", check.name);
+        let call = &run.call;
         let inputs_after = self.capture_check_inputs(check);
-        let freshness_problem = match (&inputs_before, &inputs_after) {
+        let freshness_problem = match (inputs_before, &inputs_after) {
             (Err(reason), _) => Some(format!("{} before execution", reason.reason())),
             (_, Err(reason)) => Some(format!("{} after execution", reason.reason())),
             (before, after) if before != after => Some(
@@ -1351,21 +1370,33 @@ impl<'a> Agent<'a> {
             output = output.with_status(crate::tools::ToolStatus::Error);
             output.text.push_str(&format!("\n[Verification unverified: {reason}. No pass or code-failure repair credit. Resolve the input-capture prerequisite before rerunning the same check; exit status alone does not establish freshness.]"));
         }
-        if !matches!(&inputs_before, Ok(Some(_)))
+        if !matches!(inputs_before, Ok(Some(_)))
             && output.process_outcome().is_some_and(|p| p.started)
         {
             // Even harness-launched commands without a complete contract may change hidden inputs.
             self.step_checks.evidence.invalidate_inputs();
         }
-        ui.tool_timing(&call_id, "bash", started.elapsed().as_secs_f64());
-        ui.tool_result_with_id(&call_id, "bash", &output);
+        let seconds = run.started.elapsed().as_secs_f64();
+        ui.tool_timing(&call.id, &call.name, seconds);
+        // Automatic checks have no provider transcript pair. Persist the unprojected result
+        // alongside the declared arguments, without introducing synthetic messages.
+        if self.session.owns_journal() {
+            let kind = crate::agent::behavior::failure_guidance::result_kind(call, &output, false);
+            let record = json!({"call_id":call.id,"name":call.name,"arguments":call.arguments,
+                "content":output.text,"is_error":output.is_error,"seconds":seconds,
+                "data":output.data,"dial_evidence":{"result_kind":kind}});
+            match self.session.append_custom_entry("focused_check_v1", record) {
+                Ok(commit) => {
+                    if let Some(error) = commit.durability_error {
+                        ui.diagnostic(&format!("Focused check recorded but sync failed: {error}"));
+                    }
+                }
+                Err(error) => ui.diagnostic(&format!("Focused check not saved: {error:#}")),
+            }
+        }
+        ui.tool_result_with_id(&call.id, &call.name, &output);
         self.note_verification_verdict(
-            &ToolCall {
-                id: format!("focused-check:{}", check.name),
-                name: "bash".into(),
-                arguments: args,
-                malformed_arguments: false,
-            },
+            &focused_check_call(check),
             &output,
             CheckReceiptSource::FocusedCheck,
             ui,
@@ -1376,7 +1407,7 @@ impl<'a> Agent<'a> {
             && let Ok(Some(before)) = inputs_before
             && inputs_after == Ok(Some(before.clone()))
         {
-            self.step_checks.evidence.bind_inputs(check, before);
+            self.step_checks.evidence.bind_inputs(check, before.clone());
         }
         self.step_checks.check_failures.insert(
             check.command.clone(),
@@ -1436,14 +1467,7 @@ impl<'a> Agent<'a> {
             let command = &run.check.command;
             let before = self.step_checks.evidence.latest_status(command);
             let failed_before = self.step_checks.check_failures.get(command).cloned();
-            self.settle_focused_check(
-                &run.check,
-                run.inputs,
-                run.revision,
-                run.started,
-                output,
-                ui,
-            );
+            self.settle_focused_check(&run, output, ui);
             let failed_now = self.step_checks.check_failures.get(command);
             if let Some(status) = self.step_checks.evidence.latest_status(command)
                 && let Some(change) = background_change(
@@ -1511,13 +1535,13 @@ impl<'a> Agent<'a> {
             .collect();
         let mut runs = Vec::new();
         for (check, inputs) in candidates {
-            let call_id = format!("focused-check:{}", check.name);
-            let args = json!({"command":check.command,"timeout":check.timeout_secs});
+            let mut call = check_attempt(&check);
+            call.arguments = json!({"command":check.command,"timeout":check.timeout_secs});
             ui.tool_call_with_args(
-                &call_id,
+                &call.id,
                 "bash",
                 &format!("Verify {} (background)", check.name),
-                &args,
+                &call.arguments,
             );
             let gate = crate::agent::safety::approval::authorize_automatic_check(
                 self.approval(),
@@ -1531,20 +1555,20 @@ impl<'a> Agent<'a> {
                 ui,
                 Some(self.interrupt.as_ref()),
             );
-            let started = Instant::now();
-            let revision = self.step_checks.revision();
+            let run = PendingRun {
+                check,
+                call,
+                inputs: Ok(Some(inputs)),
+                revision: self.step_checks.revision(),
+                started: Instant::now(),
+            };
             match gate {
                 Err(denial) => {
-                    let output =
-                        crate::agent::safety::approval::denied_check_output(&check.name, &denial);
-                    self.settle_focused_check(
-                        &check,
-                        Ok(Some(inputs)),
-                        revision,
-                        started,
-                        output,
-                        ui,
+                    let output = crate::agent::safety::approval::denied_check_output(
+                        &run.check.name,
+                        &denial,
                     );
+                    self.settle_focused_check(&run, output, ui);
                     continue;
                 }
                 Ok(persist) => {
@@ -1555,12 +1579,7 @@ impl<'a> Agent<'a> {
                     }
                 }
             }
-            runs.push(PendingRun {
-                check,
-                inputs: Ok(Some(inputs)),
-                revision,
-                started,
-            });
+            runs.push(run);
         }
         if runs.is_empty() {
             return;
@@ -1573,10 +1592,7 @@ impl<'a> Agent<'a> {
         let registry = self.ext.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
-        let commands: Vec<Value> = runs
-            .iter()
-            .map(|run| json!({"command":run.check.command,"timeout":run.check.timeout_secs}))
-            .collect();
+        let commands: Vec<Value> = runs.iter().map(|run| run.call.arguments.clone()).collect();
         let worker = std::thread::Builder::new()
             .name("dial-focused-check".into())
             .spawn(move || {
@@ -1637,10 +1653,7 @@ impl<'a> Agent<'a> {
             Err(error) => {
                 for run in runs {
                     self.settle_focused_check(
-                        &run.check,
-                        run.inputs,
-                        run.revision,
-                        run.started,
+                        &run,
                         ToolOutput::err(format!("starting focused verification: {error}")),
                         ui,
                     );
@@ -2481,6 +2494,12 @@ impl<'a> Agent<'a> {
         }
         let awaited = self.completion_blocking_background_jobs();
         if !awaited.is_empty() {
+            if !self.job_control_available() {
+                return Err(ValidationBlocker::Prerequisite(format!(
+                    "cannot complete while background jobs are running:\n{}\nDurable job control is unavailable. Wait for finite work to exit or stop the background process directly, then try again.",
+                    awaited.join("\n")
+                )));
+            }
             return Err(ValidationBlocker::Prerequisite(format!(
                 "cannot complete while background jobs are running:\n{}\nUse `jobs` action=wait or action=kill, then try again.",
                 awaited.join("\n")
@@ -2490,6 +2509,12 @@ impl<'a> Agent<'a> {
         // would let the answer describe a service that is gone before anyone can use it.
         let exit_bound = self.exit_bound_session_jobs();
         if !exit_bound.is_empty() {
+            if !self.job_control_available() {
+                return Err(ValidationBlocker::Prerequisite(format!(
+                    "cannot complete while session jobs are running:\n{}\nDurable job control is unavailable. Wait for finite work to exit or stop your session service after testing it.",
+                    exit_bound.join("\n")
+                )));
+            }
             return Err(ValidationBlocker::Prerequisite(format!(
                 "cannot complete while session jobs are running in an unattended run:\n{}\nDial kills these jobs when this run exits. If the task needs one afterwards, use `jobs` action=kill, then action=start persist=true name=<name> (without ready) and confirm it serves. Otherwise stop it. Then try again.",
                 exit_bound.join("\n")
@@ -3116,6 +3141,47 @@ impl<'a> Agent<'a> {
             && self.shell_check_source(call) == Some(CheckReceiptSource::ExplicitBashCheck)
             && !runs_tests(command)
             && self.output_paths_named(command).is_empty()
+            && !self.asserts_requested_module(call)
+    }
+
+    // A requested package directory is also indexed as an input. Only bind a
+    // literal module invocation whose own exit status is explicitly compared.
+    fn asserts_requested_module(&self, call: &ToolCall) -> bool {
+        let command = call.arguments["command"].as_str().unwrap_or_default();
+        let Some(probe) = crate::tools::exec::bash_interceptor::asserted_status_probe(command)
+        else {
+            return false;
+        };
+        if call.arguments["cwd"].as_str().is_some_and(|cwd| cwd != ".")
+            || command.split([';', '\n']).any(|line| {
+                let mut words = line.split_whitespace();
+                words.next() == Some("cd")
+                    && (words
+                        .next()
+                        .is_none_or(|dir| Path::new(dir) != self.workspace.root())
+                        || words.next().is_some())
+            })
+        {
+            return false;
+        }
+        let mut words = probe.split_whitespace();
+        let (Some("python" | "python3"), Some("-m"), Some(module)) =
+            (words.next(), words.next(), words.next())
+        else {
+            return false;
+        };
+        if !module
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            || !self.step_checks.requested_inputs.contains_key(module)
+            || words
+                .any(|arg| matches!(arg.trim_matches(['\'', '"']), "--help" | "-h" | "--version"))
+        {
+            return false;
+        }
+        self.workspace
+            .resolve_read(&format!("{module}/__main__.py"))
+            .is_ok_and(|path| path.is_file())
     }
 
     /// Only read-only shell probes may establish inspection by command text. Eval has
@@ -3236,13 +3302,20 @@ impl<'a> Agent<'a> {
                 .collect();
     }
 
-    /// Whether the most recent declared check failed, with no later pass to answer it.
+    /// Whether the most recent declared check failed, with no later pass to answer it. A later zero
+    /// exit without a sign of failure is not a pass, but leaves no failure to block on either.
     pub(in crate::agent) fn latest_check_failed(&self) -> bool {
-        self.step_checks
-            .shell_check_runs
-            .last()
-            .is_some_and(|(_, passed, _)| !passed)
+        let runs = &self.step_checks.shell_check_runs;
+        (runs.last().is_some_and(|(_, passed, _)| !passed) && !self.failure_answered_ambiguously())
             || self.step_checks.eval_checks.latest_failed()
+    }
+
+    /// Whether the latest recorded check failed and a later one exited 0 in an uncounted form that
+    /// showed no failure. Completion then discloses it instead of asking for another run.
+    pub(in crate::agent) fn failure_answered_ambiguously(&self) -> bool {
+        let runs = &self.step_checks.shell_check_runs;
+        runs.last().is_some_and(|(_, passed, _)| !passed)
+            && self.step_checks.ambiguous_pass_after == Some(runs.len())
     }
 
     /// An output-only shell check may stand after the reminder if the input was observed
@@ -3436,6 +3509,39 @@ impl<'a> Agent<'a> {
         gate
     }
 
+    /// Only for implicit completion checks, after refreshing declared inputs. Explicit
+    /// requests still run normally. A reproduction or acceptance helper can advance the
+    /// revision before ordinary checks, so keep the whole batch in that case.
+    pub(in crate::agent) fn omit_current_passes(
+        &mut self,
+        checks: &mut Vec<verify::verification::FocusedCheck>,
+        ui: &mut dyn Ui,
+    ) {
+        if self.pending_check.is_some() {
+            // run_checks would join this worker anyway. Settle it before selection
+            // so a pending check doesn't invalidate every unrelated current pass.
+            self.drain_background_check(ui, true);
+            self.refresh_check_inputs();
+        }
+        if checks.iter().any(|c| self.model_check(&c.command)) {
+            return;
+        }
+        let revision = self.step_checks.revision();
+        checks.retain(|check| {
+            self.step_checks
+                .evidence
+                .current_status(&check.command, revision)
+                != "passed"
+                || (self.config.verification.inputs.contains_key(&check.name)
+                    && !self.step_checks.evidence.has_inputs(&check.command))
+                || self
+                    .step_checks
+                    .failed_checks
+                    .iter()
+                    .any(|failed| failed.command == check.command)
+        });
+    }
+
     /// The completion gate's evidence question. `unverified` is the still-unverified set after any
     /// run this call made; `blocking` is an undisclosed failure on the current revision, which keeps
     /// the answer blocked even when another applicable check passed.
@@ -3449,7 +3555,9 @@ impl<'a> Agent<'a> {
             return gate;
         }
         let mut checks = self.current_focused_checks();
-        if !first_attempt {
+        if first_attempt {
+            self.omit_current_passes(&mut checks, ui);
+        } else {
             // The model may have spent its reminder on an open task, before we could run any
             // checks. Run missing checks and refresh stale passes, but do not retry failures,
             // refusals or cancellations just because the model tried to finish again.
@@ -3735,12 +3843,13 @@ pub(in crate::agent) const UNATTENDED_CHECK_HINT: &str = "[Dial] Check the final
 mod analysis;
 pub(in crate::agent::verify) use analysis::without_displayed_text;
 pub(in crate::agent) use analysis::{
-    asserts_on_mismatch, exit_status_masked, masked_check_note, masked_check_reason, names_path,
-    names_word, runs_tests, uncounted_pass_note, unread_input_reason,
-    unread_input_without_check_reason,
+    ambiguous_pass_note, asserts_on_mismatch, exit_status_masked, failure_in_output,
+    masked_check_note, masked_check_reason, names_path, names_word, no_sign_of_failure, runs_tests,
+    uncounted_pass_note, unread_input_reason, unread_input_without_check_reason,
 };
 
 mod masking;
+pub(in crate::agent) use masking::{TrailingInspection, trailing_inspection};
 
 #[cfg(test)]
 mod tests;

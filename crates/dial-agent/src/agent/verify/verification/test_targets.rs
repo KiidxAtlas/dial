@@ -9,7 +9,7 @@ use super::{
     javascript_test_runner, normalize, owning_package, owning_target, pytest_configured,
     python_owner, rust_selection, scoped_python, shell_quote,
 };
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 const MAX_ENTRY_BYTES: usize = 4096;
 const JAVASCRIPT_EXTENSIONS: [&str; 8] = ["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"];
@@ -17,10 +17,11 @@ const JAVASCRIPT_EXTENSIONS: [&str; 8] = ["js", "jsx", "ts", "tsx", "mjs", "cjs"
 const NAME_PREFIX: &str = "verify: ";
 /// Marks a plain script whose exit status is its only evidence.
 const EXIT_ONLY_SUFFIX: &str = " (exit status only)";
-/// Cap on files expanded for a directory `node --test` target.
-const MAX_DIR_TEST_FILES: usize = 64;
-const MAX_DIR_WALK_DEPTH: usize = 6;
-const MAX_DIR_WALK_DIRS: usize = 256;
+/// Bounds on finding the tests of a directory target. Passing either refuses the target: running
+/// the part that was found would be credited as the whole directory.
+const MAX_DIR_WALK_DIRS: usize = 4096;
+/// `node --test` takes every file as an argument; Windows limits a command line to 32 KiB.
+const MAX_DIR_TEST_ARGUMENT_BYTES: usize = 24 * 1024;
 /// Project-level verification checks selectable as `<kind>` or `<dir>:<kind>`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ProjectCheck {
@@ -212,7 +213,7 @@ pub fn target_check(
 
 /// `path` relative to the workspace `root`. Absolute paths are accepted when they lie under the
 /// root as given or as canonicalized (e.g. `/app/x.py` with root `/app`); `..` never is.
-fn workspace_relative(root: &Path, path: &Path) -> Result<std::path::PathBuf, String> {
+fn workspace_relative(root: &Path, path: &Path) -> Result<PathBuf, String> {
     let relative = if path.is_absolute() {
         let canonical = root.canonicalize().ok();
         let stripped = path
@@ -361,16 +362,28 @@ fn javascript_check(root: &Path, path: &Path, selector: Option<&str>) -> Result<
     }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     if matches!(ext, "js" | "mjs" | "cjs" | "ts" | "mts" | "cts") {
-        let mut command = format!("node --test {}", shell_quote(&path.to_string_lossy()));
-        if let Some(selector) = selector {
-            command.push_str(&format!(" --test-name-pattern {}", shell_quote(selector)));
-        }
-        return Ok(command);
+        return Ok(node_test_command(
+            &shell_quote(&path.to_string_lossy()),
+            selector,
+        ));
     }
     Err(format!(
         "no installed jest or vitest `test` script covers `{}`; use `shell` action=run instead",
         path.display()
     ))
+}
+
+/// Node reads options only before the first file; a later one becomes an argument of the test
+/// script. [`super::unmatched_node_filter`] recognizes the filtered form.
+fn node_test_command(quoted_files: &str, selector: Option<&str>) -> String {
+    match selector {
+        Some(selector) => format!(
+            "{}{} {quoted_files}",
+            super::NODE_FILTERED,
+            shell_quote(selector)
+        ),
+        None => format!("node --test {quoted_files}"),
+    }
 }
 
 /// Prefix `command` with `cd <rel> &&` when `dir` is a subdirectory of `root`.
@@ -387,7 +400,7 @@ fn in_dir(root: &Path, dir: &Path, command: &str) -> String {
 fn nearest_javascript_runner(
     root: &Path,
     path: &Path,
-) -> Option<(std::path::PathBuf, (&'static str, String))> {
+) -> Option<(PathBuf, (&'static str, String))> {
     let full = root.join(path);
     let mut dir = if full.is_dir() {
         full.as_path()
@@ -428,25 +441,42 @@ fn directory_check(
         }
         return Ok(check(in_dir(root, &dir, &cmd)));
     }
-    if let Some((_, mut cmd)) = go_test_command(root, &path.join("_")) {
+    let tests = collect_dir_tests(root, path)?;
+    let languages: Vec<&str> = [
+        ("Go", !tests.go.is_empty()),
+        ("JavaScript/TypeScript", !tests.js.is_empty()),
+        ("Python", !tests.py.is_empty()),
+    ]
+    .into_iter()
+    .filter_map(|(language, found)| found.then_some(language))
+    .collect();
+    if languages.len() > 1 {
+        return Err(format!(
+            "directory `{}` holds {} tests, which need separate runners; name each suite's directory or files as its own target",
+            path.display(),
+            languages.join(" and ")
+        ));
+    }
+    if !tests.go.is_empty() {
+        let (_, mut cmd) = go_test_command(root, &path.join("_"))
+            .ok_or_else(|| format!("no owning Go module was found for `{}`", path.display()))?;
+        // The generated command ends in the directory's own package, quoted. Cover the packages
+        // below it too.
+        if tests.go.iter().any(|file| file.parent() != Some(path)) {
+            if !cmd.ends_with('\'') {
+                return Err(format!(
+                    "`{}` cannot be named as a Go package tree",
+                    path.display()
+                ));
+            }
+            cmd.insert_str(cmd.len() - 1, "/...");
+        }
         if let Some(selector) = selector {
             cmd.push_str(&format!(" -run {}", shell_quote(&format!("^{selector}$"))));
         }
         return Ok(check(cmd));
     }
-    let mut js_tests = Vec::new();
-    let mut has_py_tests = false;
-    let mut visited_dirs = 0usize;
-    collect_dir_tests(
-        root,
-        &dir,
-        0,
-        &mut visited_dirs,
-        &mut js_tests,
-        &mut has_py_tests,
-    );
-    js_tests.sort();
-    if !js_tests.is_empty() {
+    if !tests.js.is_empty() {
         if let Some((owner, (runner, invocation))) = nearest_javascript_runner(root, path) {
             let rel = dir.strip_prefix(&owner).unwrap_or(path);
             let mut cmd = match runner {
@@ -461,26 +491,34 @@ fn directory_check(
             }
             return Ok(check(in_dir(root, &owner, &cmd)));
         }
-        let node_files: Vec<String> = js_tests
-            .into_iter()
-            .filter(|p| {
-                matches!(
-                    p.extension().and_then(|e| e.to_str()),
-                    Some("js" | "mjs" | "cjs" | "ts" | "mts" | "cts")
-                )
-            })
-            .take(MAX_DIR_TEST_FILES)
-            .map(|p| shell_quote(&p.to_string_lossy()))
-            .collect();
-        if !node_files.is_empty() {
-            let mut cmd = format!("node --test {}", node_files.join(" "));
-            if let Some(selector) = selector {
-                cmd.push_str(&format!(" --test-name-pattern {}", shell_quote(selector)));
-            }
-            return Ok(check(cmd));
+        if let Some(jsx) = tests.js.iter().find(|file| {
+            matches!(
+                file.extension().and_then(|e| e.to_str()),
+                Some("jsx" | "tsx")
+            )
+        }) {
+            return Err(format!(
+                "no installed jest or vitest `test` script covers `{}`, and `node --test` cannot run `{}`; name the other test files, or install the project's runner",
+                path.display(),
+                jsx.display()
+            ));
         }
+        let files = tests
+            .js
+            .iter()
+            .map(|file| shell_quote(&file.to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if files.len() > MAX_DIR_TEST_ARGUMENT_BYTES {
+            return Err(format!(
+                "directory `{}` holds {} test files, too many for one `node --test` command; name its subdirectories as separate targets",
+                path.display(),
+                tests.js.len()
+            ));
+        }
+        return Ok(check(node_test_command(&files, selector)));
     }
-    if has_py_tests {
+    if !tests.py.is_empty() {
         let owner = python_owner(root, path);
         let rel = dir.strip_prefix(&owner).unwrap_or(path);
         let interpreter = scoped_python(root, &owner, python, override_argv);
@@ -494,10 +532,24 @@ fn directory_check(
             }
             return Ok(check(cmd));
         }
-        let cmd = format!(
+        if let Some(missed) = tests
+            .py
+            .iter()
+            .find(|file| !unittest_discovers(root, path, file))
+        {
+            return Err(format!(
+                "`unittest discover` would skip `{}` in `{}` (it needs a `test*.py` name and an `__init__.py` in every folder below the target); name that file as its own target",
+                missed.display(),
+                path.display()
+            ));
+        }
+        let mut cmd = format!(
             "{interpreter} -m unittest discover -s {}",
             shell_quote(&rel.to_string_lossy())
         );
+        if let Some(selector) = selector {
+            cmd.push_str(&format!(" -k {}", shell_quote(selector)));
+        }
         return Ok(check(cmd));
     }
     Err(format!(
@@ -507,65 +559,93 @@ fn directory_check(
     ))
 }
 
-/// Recursively collect JS/TS and Python test files under `dir` within bounded depth/directory caps.
-fn collect_dir_tests(
-    root: &Path,
-    dir: &Path,
-    depth: usize,
-    visited_dirs: &mut usize,
-    js_tests: &mut Vec<std::path::PathBuf>,
-    has_py_tests: &mut bool,
-) {
-    if depth > MAX_DIR_WALK_DEPTH || *visited_dirs >= MAX_DIR_WALK_DIRS {
-        return;
-    }
-    *visited_dirs += 1;
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+/// Whether `python -m unittest discover -s <dir>` loads `file`, found somewhere below `dir`.
+fn unittest_discovers(root: &Path, dir: &Path, file: &Path) -> bool {
+    file.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("test"))
+        && file
+            .ancestors()
+            .skip(1)
+            .take_while(|parent| *parent != dir)
+            .all(|parent| root.join(parent).join("__init__.py").is_file())
+}
+
+/// Test files below a directory target, as sorted workspace-relative paths.
+#[derive(Default)]
+struct DirTests {
+    go: Vec<PathBuf>,
+    js: Vec<PathBuf>,
+    py: Vec<PathBuf>,
+}
+
+/// Every test file below `path`, or why the list would be incomplete. Dependency and build
+/// folders hold no project tests and are skipped.
+fn collect_dir_tests(root: &Path, path: &Path) -> Result<DirTests, String> {
+    let incomplete = |reason: String| {
+        format!(
+            "cannot list every test in directory `{}` ({reason}); name a narrower directory or test files",
+            path.display()
+        )
     };
-    let mut subdirs = Vec::new();
-    for item in entries.flatten() {
-        let p = item.path();
-        let name = item.file_name();
-        let name = name.to_str().unwrap_or("");
-        if p.is_dir() {
-            if !matches!(
-                name,
-                ".git"
-                    | "node_modules"
-                    | "target"
-                    | ".venv"
-                    | "venv"
-                    | "dist"
-                    | "build"
-                    | "__pycache__"
-                    | ".tmp"
-            ) {
-                subdirs.push(p);
+    let mut tests = DirTests::default();
+    let mut pending = vec![path.to_path_buf()];
+    // Symlinked folders are followed, so guard against cycles.
+    let mut visited = std::collections::HashSet::new();
+    while let Some(dir) = pending.pop() {
+        let unreadable = |error: std::io::Error| incomplete(format!("{}: {error}", dir.display()));
+        let full = root.join(&dir);
+        if !visited.insert(full.canonicalize().map_err(unreadable)?) {
+            continue;
+        }
+        if visited.len() > MAX_DIR_WALK_DIRS {
+            return Err(incomplete(format!("over {MAX_DIR_WALK_DIRS} folders")));
+        }
+        for item in std::fs::read_dir(&full).map_err(unreadable)? {
+            let name = item.map_err(unreadable)?.file_name();
+            let relative = dir.join(&name);
+            let name = name.to_string_lossy();
+            let Ok(kind) = std::fs::metadata(root.join(&relative)) else {
+                // A dangling link is not a test.
+                continue;
+            };
+            if kind.is_dir() {
+                if !matches!(
+                    name.as_ref(),
+                    ".git"
+                        | "node_modules"
+                        | "target"
+                        | ".venv"
+                        | "venv"
+                        | "dist"
+                        | "build"
+                        | "__pycache__"
+                        | ".tmp"
+                ) {
+                    pending.push(relative);
+                }
+                continue;
             }
-            continue;
-        }
-        if !p.is_file() {
-            continue;
-        }
-        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if ext == "py" && (name.starts_with("test_") || name.ends_with("_test.py")) {
-            *has_py_tests = true;
-        } else if JAVASCRIPT_EXTENSIONS.contains(&ext)
-            && (name.contains(".test.") || name.contains(".spec."))
-            && js_tests.len() < MAX_DIR_TEST_FILES
-            && let Ok(rel) = p.strip_prefix(root)
-        {
-            js_tests.push(rel.to_path_buf());
+            if !kind.is_file() {
+                continue;
+            }
+            let extension = relative.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if name.ends_with("_test.go") {
+                tests.go.push(relative);
+            } else if extension == "py" && (name.starts_with("test_") || name.ends_with("_test.py"))
+            {
+                tests.py.push(relative);
+            } else if JAVASCRIPT_EXTENSIONS.contains(&extension)
+                && (name.contains(".test.") || name.contains(".spec."))
+            {
+                tests.js.push(relative);
+            }
         }
     }
-    subdirs.sort();
-    for sub in subdirs {
-        if *visited_dirs >= MAX_DIR_WALK_DIRS {
-            break;
-        }
-        collect_dir_tests(root, &sub, depth + 1, visited_dirs, js_tests, has_py_tests);
+    for files in [&mut tests.go, &mut tests.js, &mut tests.py] {
+        files.sort();
     }
+    Ok(tests)
 }
 
 /// Project-level check (`clippy`, `fmt`, `lint`, `typecheck`, `check`, `build`, `test`) at `dir_opt`.
