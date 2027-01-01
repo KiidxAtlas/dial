@@ -79,6 +79,15 @@ pub struct DesktopCapture {
     pub displays: Vec<DesktopDisplay>,
     pub backend: String,
     pub display_server: Option<String>,
+    /// Whether pixels changed compared to the previous capture of this target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<bool>,
+    /// Fraction of pixels changed compared to the previous capture (`0.0..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_ratio: Option<f64>,
+    /// Fast 64-bit pixel fingerprint for change detection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +184,153 @@ pub struct HoldOptions {
     pub takeover: Option<bool>,
 }
 
+/// One step in a native single-lease input batch (`DesktopSession::batch`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum BatchStep {
+    Click {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        button: Option<String>,
+        #[serde(default)]
+        count: Option<u32>,
+        #[serde(default)]
+        modifiers: Option<Vec<String>>,
+    },
+    DoubleClick {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        button: Option<String>,
+        #[serde(default)]
+        modifiers: Option<Vec<String>>,
+    },
+    Type {
+        text: String,
+    },
+    Press {
+        keys: Vec<String>,
+    },
+    Scroll {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        dx: f64,
+        #[serde(default)]
+        dy: f64,
+    },
+    Wait {
+        ms: u64,
+    },
+}
+
+/// Options controlling a native `DesktopSession::batch` call.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchOptions {
+    pub takeover: Option<bool>,
+    pub stop_on_dialog: Option<bool>,
+}
+
+/// Outcome of a native `DesktopSession::batch` call.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchResult {
+    pub completed: usize,
+    pub total: usize,
+    pub stopped_for_dialog: bool,
+    pub dialogs: Vec<DesktopWindow>,
+}
+
+/// Lightweight pixel-diff summary returned by `DesktopSession::capture_diff`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameDiffResult {
+    /// Whether the frame differs from the previous capture of the same target.
+    pub changed: bool,
+    /// Fraction of pixels whose RGBA delta exceeded the noise threshold (`0.0..=1.0`).
+    pub change_ratio: f64,
+    /// Bounding box of changed pixels in capture coordinates, when `changed` is true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_region: Option<CaptureRegion>,
+    pub width: u32,
+    pub height: u32,
+    /// Fast 64-bit perceptual/pixel fingerprint of this frame.
+    pub fingerprint: String,
+}
+
+/// A visually detected high-contrast UI region used as a Set-of-Mark fallback
+/// when an application's accessibility tree is sparse (e.g. canvas/WebGL/PDF/VMs).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualRegion {
+    pub id: String,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub cx: u32,
+    pub cy: u32,
+}
+
+/// Optional position and size updates for a top-level window in global logical
+/// desktop coordinates. Omitted fields keep their current values.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowBounds {
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+/// Standard top-level window lifecycle and state transitions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WindowAction {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+/// One line of text recognized by native screen OCR, in capture pixel coordinates.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrLine {
+    pub text: String,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub cx: u32,
+    pub cy: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
+}
+
+/// Text and clickable line bounding boxes extracted from a captured frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrResult {
+    pub text: String,
+    pub lines: Vec<OcrLine>,
+    pub width: u32,
+    pub height: u32,
+    pub engine: String,
+}
+
+/// PNG-encoded image read from the system clipboard.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardImage {
+    #[serde(serialize_with = "serialize_base64")]
+    pub data: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopControlState {
@@ -237,6 +393,10 @@ pub struct AxSnapshot {
     pub text: String,
     pub node_count: u32,
     pub truncated: bool,
+    /// Visual high-contrast regions detected as a fallback when `annotate: true`
+    /// is requested on a sparse AX surface (e.g. canvas, WebGL, PDF, VM).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_regions: Option<Vec<VisualRegion>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -246,6 +406,10 @@ pub struct AxSnapshotOptions {
     pub max_depth: Option<u32>,
     pub max_nodes: Option<u32>,
     pub all: Option<bool>,
+    /// When set on `observe`, draw Set-of-Mark bounding boxes and ref labels
+    /// for interactive accessibility elements onto the captured screenshot.
+    #[serde(default)]
+    pub annotate: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -368,6 +532,30 @@ impl DisplaySelector {
         }
         Ok(displays)
     }
+}
+
+/// Filters out untitled, non-focused auxiliary sibling windows (such as
+/// Chromium, Electron, or Tauri compositor/helper surfaces) when the same PID
+/// already exposes at least one titled window. Apps whose only windows are
+/// untitled (for example on macOS without Screen Recording) remain intact.
+#[cfg(any(test, dial_desktop_macos, dial_desktop_windows))]
+pub(crate) fn filter_auxiliary_untitled(
+    windows: Vec<DesktopWindow>,
+    focused_id: Option<&str>,
+) -> Vec<DesktopWindow> {
+    let titled_pids: std::collections::HashSet<u32> = windows
+        .iter()
+        .filter_map(|window| (!window.title.is_empty()).then_some(window.pid?))
+        .collect();
+    windows
+        .into_iter()
+        .filter(|window| {
+            !window.title.is_empty()
+                || window.focused
+                || focused_id.is_some_and(|id| window.id == id)
+                || !window.pid.is_some_and(|pid| titled_pids.contains(&pid))
+        })
+        .collect()
 }
 
 #[cfg(test)]

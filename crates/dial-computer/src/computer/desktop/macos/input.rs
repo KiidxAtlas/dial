@@ -10,9 +10,12 @@ use objc2_core_graphics::{
 
 use super::{ax, capture::MacCapture, process, skylight};
 use crate::computer::desktop::{
-    backend::{DeliveryMode, Modifiers, MouseButton, PointerEvent},
+    backend::{
+        DeliveryMode, Modifiers, MouseButton, NativeBatchOutcome, NativeBatchStep, PointerEvent,
+        newly_opened_dialogs,
+    },
     control,
-    error::{CoreResult, DesktopError},
+    error::{CoreResult, DesktopError, ErrorCode},
     keys::KeyName,
     types::{DesktopWindow, Target},
 };
@@ -165,6 +168,50 @@ impl MacInput {
 }
 
 impl MacInput {
+    pub(super) fn cursor_position() -> CoreResult<crate::computer::desktop::types::DesktopPoint> {
+        let event = CGEvent::new(None)
+            .ok_or_else(|| DesktopError::input_failed("failed to query Quartz cursor location"))?;
+        let loc = CGEvent::location(Some(&event));
+        Ok(crate::computer::desktop::types::DesktopPoint { x: loc.x, y: loc.y })
+    }
+
+    pub(super) fn key_state(
+        &self,
+        target: &Target,
+        key: KeyName,
+        down: bool,
+        mode: DeliveryMode,
+        capture: &MacCapture,
+    ) -> CoreResult<()> {
+        let code = key_code(key)?;
+        let source = event_source(self.source_state)?;
+        let event = CGEvent::new_keyboard_event(Some(&source), code, down).ok_or_else(|| {
+            DesktopError::input_failed("failed to create a Quartz keyboard event")
+        })?;
+        CGEvent::set_flags(Some(&event), CGEventFlags::empty());
+        match target {
+            Target::Desktop | Target::Display(_) => post_global(&event),
+            Target::Window(id) => {
+                let window = capture.window(id)?;
+                let (pid, wid) = window_identity(&window)?;
+                match mode {
+                    DeliveryMode::Background => {
+                        ensure_sole_keyboard_destination(pid, wid)?;
+                        skylight::with_background_guard(pid, || {
+                            skylight::with_focus_without_raise(pid, wid, || {
+                                skylight::post_keyboard(pid, &event)
+                            })
+                        })
+                    }
+                    DeliveryMode::Foreground => skylight::with_foreground(pid, wid, |activated| {
+                        control::wait(first_key_settle(activated))?;
+                        post_takeover_key(pid, wid, &event)
+                    }),
+                }
+            }
+        }
+    }
+
     pub(super) fn hold_keys(
         &self,
         target: &Target,
@@ -213,6 +260,146 @@ impl MacInput {
                 }
             }
         }
+    }
+
+    /// Executes a foreground window batch under a single `with_foreground`
+    /// focus lease and single cursor restoration, eliminating per-step focus
+    /// flicker.
+    pub(super) fn foreground_batch(
+        &self,
+        id: &str,
+        steps: &[NativeBatchStep],
+        stop_on_dialog: bool,
+        capture: &MacCapture,
+    ) -> CoreResult<NativeBatchOutcome> {
+        let source = event_source(self.source_state)?;
+        let window = capture.window(id)?;
+        let (pid, wid) = window_identity(&window)?;
+        let screen_sharing = process::is_screen_sharing(pid);
+        // Pre-validate keycodes and Screen Sharing text before stealing focus.
+        for step in steps {
+            match step {
+                NativeBatchStep::KeyChord(keys) => {
+                    for &key in keys {
+                        key_code(key)?;
+                    }
+                }
+                NativeBatchStep::TypeText(text) if screen_sharing => {
+                    physical_transitions(text)?;
+                }
+                _ => {}
+            }
+        }
+        let prior_dialogs = if stop_on_dialog {
+            window.pid.map(|u32_pid| {
+                let ids: std::collections::HashSet<String> = capture
+                    .windows()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|w| w.pid == Some(u32_pid) && w.id != window.id)
+                    .map(|w| w.id)
+                    .collect();
+                (u32_pid, ids)
+            })
+        } else {
+            None
+        };
+        let has_pointer = steps.iter().any(NativeBatchStep::is_pointer);
+        let mut batch_outcome = None;
+        let mut run = || {
+            skylight::with_foreground(pid, wid, |activated| {
+                let activity = control::user_activity();
+                let mut occluder = None;
+                let mut key_settled = false;
+                let mut completed = 0usize;
+                let mut opened_dialogs = Vec::new();
+                let step_result: CoreResult<()> = (|| {
+                    for step in steps {
+                        control::check()?;
+                        match step {
+                            NativeBatchStep::Pointer(event) => {
+                                uncover(&window, pid, wid, event, &mut occluder)?;
+                                skylight::require_front_window(pid, wid)?;
+                                match event {
+                                    PointerEvent::Scroll { x, y, dx, dy } => {
+                                        let side = primer_side(&window, *x);
+                                        global_scroll(&source, *x, *y, *dx, *dy, side, || {
+                                            skylight::require_front_window(pid, wid)
+                                        })?;
+                                    }
+                                    event => global_pointer(&source, event.clone(), false)?,
+                                }
+                            }
+                            NativeBatchStep::TypeText(text) => {
+                                if !key_settled {
+                                    control::wait(first_key_settle(activated))?;
+                                    key_settled = true;
+                                }
+                                if screen_sharing {
+                                    let transitions = physical_transitions(text)?;
+                                    skylight::require_front_window(pid, wid)?;
+                                    post_bare_keys(&transitions)?;
+                                } else {
+                                    type_text(&source, text, |event| {
+                                        post_takeover_key(pid, wid, event)
+                                    })?;
+                                }
+                            }
+                            NativeBatchStep::KeyChord(keys) => {
+                                if !key_settled {
+                                    control::wait(first_key_settle(activated))?;
+                                    key_settled = true;
+                                }
+                                key_chord(&source, keys, |event| {
+                                    post_takeover_key(pid, wid, event)
+                                })?;
+                            }
+                            NativeBatchStep::Wait(duration) => {
+                                control::wait(*duration)?;
+                            }
+                        }
+                        completed += 1;
+                        if !step.is_wait()
+                            && let Some((u32_pid, prior)) = &prior_dialogs
+                            && let Ok(windows) = capture.windows()
+                        {
+                            let opened = newly_opened_dialogs(windows, &window.id, *u32_pid, prior);
+                            if !opened.is_empty() {
+                                opened_dialogs = opened;
+                                break;
+                            }
+                        }
+                    }
+                    Ok(())
+                })();
+                if step_result.is_ok() {
+                    batch_outcome = Some(NativeBatchOutcome {
+                        completed,
+                        dialogs: opened_dialogs,
+                    });
+                }
+                let Some(occluder) = occluder else {
+                    return step_result;
+                };
+                let cleanup = if control::user_activity() == activity
+                    && skylight::is_front_window(pid, wid)
+                {
+                    control::cleanup(|| ax::raise_window_id(occluder.pid, occluder.window))
+                } else {
+                    Ok(())
+                };
+                skylight::after_cleanup(step_result, cleanup)
+            })
+        };
+        if has_pointer {
+            preserving_cursor(&source, run)?;
+        } else {
+            run()?;
+        }
+        Ok(batch_outcome.unwrap_or(NativeBatchOutcome {
+            completed: 0,
+            dialogs: Vec::new(),
+        }))
     }
 }
 
@@ -297,6 +484,8 @@ const fn pointer_kind(event: &PointerEvent) -> &'static str {
         PointerEvent::Drag { .. } => "drag",
         PointerEvent::Hold { .. } => "mouse hold",
         PointerEvent::Scroll { .. } => "scroll",
+        PointerEvent::MouseDown { .. } => "mouse down",
+        PointerEvent::MouseUp { .. } => "mouse up",
     }
 }
 
@@ -315,7 +504,9 @@ fn background_guard(
     };
     let kind = pointer_kind(event);
     match event {
-        PointerEvent::Hold { .. } => {
+        PointerEvent::Hold { .. }
+        | PointerEvent::MouseDown { .. }
+        | PointerEvent::MouseUp { .. } => {
             return refuse("cannot establish reliable background held-button capture on macOS");
         }
         PointerEvent::Drag { .. } => {
@@ -509,13 +700,14 @@ fn background_pointer(route: BackgroundRoute<'_>, event: PointerEvent) -> CoreRe
         } => background_button_click(route, x, y, button, count),
         PointerEvent::Move { x, y } => post_hover(route, x, y, click_group_id()),
         PointerEvent::Scroll { x, y, dx, dy } => background_scroll(route, x, y, dx, dy),
-        PointerEvent::Drag { .. } | PointerEvent::Hold { .. } => {
-            Err(DesktopError::background_unavailable(format!(
-                "window {} cannot receive a background drag on macOS; retry with takeover:true or \
+        PointerEvent::Drag { .. }
+        | PointerEvent::Hold { .. }
+        | PointerEvent::MouseDown { .. }
+        | PointerEvent::MouseUp { .. } => Err(DesktopError::background_unavailable(format!(
+            "window {} cannot receive a background drag/press on macOS; retry with takeover:true or \
 				 use ax actions",
-                route.wid
-            )))
-        }
+            route.wid
+        ))),
     }
 }
 
@@ -1019,6 +1211,12 @@ fn with_held_keys(
             .and_then(|()| post_key(source, key, true, modifier_flags(active), &mut post))
             .and_then(|()| control::wait(KEY_GAP))
         {
+            // BackgroundUnavailable refuses before posting anything; do not
+            // release a key that was never sent and trigger a second error.
+            if error.code == ErrorCode::BackgroundUnavailable {
+                update_modifier(&mut active, key, false);
+                pressed -= 1;
+            }
             result = Err(error);
             break;
         }
@@ -1301,6 +1499,8 @@ fn event_points(window: &DesktopWindow, event: &PointerEvent) -> [Option<(f64, f
     match event {
         PointerEvent::Click { x, y, .. }
         | PointerEvent::Hold { x, y, .. }
+        | PointerEvent::MouseDown { x, y, .. }
+        | PointerEvent::MouseUp { x, y, .. }
         | PointerEvent::Move { x, y } => [Some((*x, *y)), None],
         PointerEvent::Scroll { x, y, .. } => [
             Some((primer_side(window, *x).mul_add(PRIMER_OFFSETS[0], *x), *y)),
@@ -1546,6 +1746,30 @@ fn global_pointer(
         // The desktop root has no window to stay inside; approach from the left.
         PointerEvent::Scroll { x, y, dx, dy } => {
             global_scroll(source, x, y, dx, dy, -1.0, || Ok(()))
+        }
+        PointerEvent::MouseDown {
+            x,
+            y,
+            button,
+            modifiers,
+        } => {
+            let point = point(x, y)?;
+            let (cg_button, down, _, _, number) = button_types(button);
+            warp_pointer(point)?;
+            let flags = modifier_flags(modifiers);
+            post_global_mouse(source, down, cg_button, point, 1, number, flags)
+        }
+        PointerEvent::MouseUp {
+            x,
+            y,
+            button,
+            modifiers,
+        } => {
+            let point = point(x, y)?;
+            let (cg_button, _, up, _, number) = button_types(button);
+            warp_pointer(point)?;
+            let flags = modifier_flags(modifiers);
+            post_global_mouse(source, up, cg_button, point, 1, number, flags)
         }
     }
 }

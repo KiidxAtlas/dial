@@ -89,3 +89,27 @@ fn computer_active_default_selects_largest_focused_window_intersection_with_prim
             .is_err()
     );
 }
+
+#[test]
+fn computer_filter_auxiliary_untitled_hides_ghost_siblings_across_platforms() {
+    let make = |id: &str, pid: u32, title: &str, focused: bool| DesktopWindow {
+        id: id.into(),
+        title: title.into(),
+        app: "Browser".into(),
+        pid: Some(pid),
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+        focused,
+    };
+    let windows = vec![
+        make("1", 10, "GitHub", false),
+        make("2", 10, "", false),
+        make("3", 10, "", true),
+        make("4", 20, "", false),
+    ];
+    let filtered = filter_auxiliary_untitled(windows, None);
+    let ids: Vec<&str> = filtered.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(ids, vec!["1", "3", "4"]);
+}

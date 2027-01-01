@@ -37,3 +37,14 @@ fn computer_duplicate_names_and_bundle_id_copies_require_path() {
     assert!(resolve(&apps, "same").is_err());
     assert_eq!(resolve(&apps, "/B.app").unwrap().unwrap().path, "/B.app");
 }
+
+#[test]
+fn validate_open_url_allows_web_and_mailto_and_rejects_unsafe_schemes() {
+    assert!(validate_open_url("https://example.com/path?q=1").is_ok());
+    assert!(validate_open_url("http://localhost:8080").is_ok());
+    assert!(validate_open_url("mailto:user@example.com").is_ok());
+    assert!(validate_open_url("").is_err());
+    assert!(validate_open_url("file:///etc/passwd").is_err());
+    assert!(validate_open_url("javascript:alert(1)").is_err());
+    assert!(validate_open_url("https://example.com\nfoo").is_err());
+}

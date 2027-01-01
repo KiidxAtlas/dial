@@ -63,6 +63,7 @@ fn build_darwin_capture_helper() {
         .args(["-framework", "AVFoundation"])
         .args(["-framework", "ScreenCaptureKit"])
         .args(["-framework", "SoundAnalysis"])
+        .args(["-framework", "Vision"])
         .args(["-framework", "CoreGraphics"])
         .args(["-framework", "CoreMedia"])
         .args(["-framework", "CoreVideo"]);

@@ -118,6 +118,18 @@ fn pointer_mapping_propagates_coordinate_errors_and_stops_at_invalid_drag_point(
             dx: 0.0,
             dy: 1.0,
         },
+        PointerEvent::MouseDown {
+            x: 1.0,
+            y: 2.0,
+            button: MouseButton::Left,
+            modifiers: Modifiers::default(),
+        },
+        PointerEvent::MouseUp {
+            x: 1.0,
+            y: 2.0,
+            button: MouseButton::Right,
+            modifiers: Modifiers::default(),
+        },
     ];
     for event in events {
         let error = event

@@ -1,5 +1,5 @@
 mod screen_capture_kit;
-pub(crate) use screen_capture_kit::{classify_sound, spawn_audio};
+pub(crate) use screen_capture_kit::{classify_sound, ocr_png, spawn_audio};
 
 use std::{
     cell::Cell,
@@ -15,8 +15,8 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::{
     CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
-    kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowName, kCGWindowNumber, kCGWindowOwnerName,
-    kCGWindowOwnerPID, kCGWindowSharingState,
+    kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowName,
+    kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID, kCGWindowSharingState,
 };
 use screen_capture_kit::{CaptureRequest, CaptureTarget};
 use xcap::Monitor;
@@ -32,6 +32,9 @@ use super::{
 
 const MAX_LISTED_WINDOWS: usize = 48;
 const MIN_WINDOW_EDGE: u32 = 16;
+/// `kCGDockWindowLevel` (20) and above are system chrome (Dock, menu bar,
+/// status items, overlays), not application windows.
+const MAX_ENUMERATED_WINDOW_LAYER: i64 = 19;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -398,8 +401,11 @@ type WindowDictionary = CFDictionary<CFString, CFType>;
 
 /// Reads each window from one immutable Quartz snapshot; individual xcap
 /// property getters would re-enumerate the whole desktop for every field.
+///
+/// Window enumeration does not capture pixels, so it does not require Screen
+/// Recording permission (without it Quartz simply omits titles for other apps).
+/// Pixel capture paths enforce `require_capture_permission()` directly.
 fn window_snapshot(target: Option<u32>) -> CoreResult<DesktopWindowSnapshot> {
-    require_capture_permission()?;
     let options = if target.is_some() {
         CGWindowListOption::OptionIncludingWindow
     } else {
@@ -413,12 +419,13 @@ fn window_snapshot(target: Option<u32>) -> CoreResult<DesktopWindowSnapshot> {
     let active_pid = NSWorkspace::sharedWorkspace()
         .frontmostApplication()
         .and_then(|app| u32::try_from(app.processIdentifier()).ok());
-    // SAFETY: This copy-rule snapshot remains alive and is never mutated.
-    let metadata = unsafe { snapshot.iter_unchecked() }.filter_map(window_metadata);
-    let (mut listing, active) = collect_windows(metadata, target, active_pid);
     let focused = active_pid
         .and_then(|pid| libc::pid_t::try_from(pid).ok())
         .and_then(ax::focused_window_id);
+    // SAFETY: This copy-rule snapshot remains alive and is never mutated.
+    let metadata = unsafe { snapshot.iter_unchecked() }
+        .filter_map(|dictionary| window_metadata(dictionary, target.is_some()));
+    let (mut listing, active) = collect_windows(metadata, target, active_pid, focused);
     // A targeted snapshot cannot infer front-to-back ordering of sibling
     // windows when AX cannot identify the application's focused window.
     let focused = if target.is_some() {
@@ -442,11 +449,24 @@ fn collect_windows(
     metadata: impl IntoIterator<Item = (u32, DesktopWindow)>,
     target: Option<u32>,
     active_pid: Option<u32>,
+    focused_id: Option<u32>,
 ) -> (DesktopWindowSnapshot, Vec<u32>) {
+    let entries: Vec<(u32, DesktopWindow)> = if target.is_none() {
+        let focused_str = focused_id.map(|id| id.to_string());
+        super::super::types::filter_auxiliary_untitled(
+            metadata.into_iter().map(|(_, window)| window).collect(),
+            focused_str.as_deref(),
+        )
+        .into_iter()
+        .filter_map(|window| window.id.parse::<u32>().ok().map(|id| (id, window)))
+        .collect()
+    } else {
+        metadata.into_iter().collect()
+    };
     let mut windows = Vec::new();
     let mut active = Vec::new();
     let mut truncated = false;
-    for (id, window) in metadata {
+    for (id, window) in entries {
         if target.is_some_and(|target| target != id) {
             continue;
         }
@@ -483,6 +503,14 @@ fn window_number(dictionary: &WindowDictionary, key: &CFString) -> Option<i64> {
         .then_some(value)
 }
 
+fn window_float(dictionary: &WindowDictionary, key: &CFString) -> Option<f64> {
+    let number = window_value(dictionary, key)?.downcast_ref::<CFNumber>()?;
+    let mut value = 0.0f64;
+    // SAFETY: The output is writable storage for the requested 64-bit float.
+    unsafe { number.value(CFNumberType::Float64Type, ptr::from_mut(&mut value).cast()) }
+        .then_some(value)
+}
+
 fn window_string(dictionary: &WindowDictionary, key: &CFString) -> String {
     window_value(dictionary, key)
         .and_then(CFType::downcast_ref::<CFString>)
@@ -490,7 +518,10 @@ fn window_string(dictionary: &WindowDictionary, key: &CFString) -> String {
         .unwrap_or_default()
 }
 
-fn window_metadata(dictionary: &WindowDictionary) -> Option<(u32, DesktopWindow)> {
+fn window_metadata(
+    dictionary: &WindowDictionary,
+    explicit_target: bool,
+) -> Option<(u32, DesktopWindow)> {
     // SAFETY: The CoreGraphics key constants are process-lived. Typed
     // downcasts below reject absent or malformed window metadata.
     unsafe {
@@ -498,6 +529,14 @@ fn window_metadata(dictionary: &WindowDictionary) -> Option<(u32, DesktopWindow)
             .downcast_ref::<CFBoolean>()?
             .value();
         if !onscreen || window_number(dictionary, kCGWindowSharingState)? == 0 {
+            return None;
+        }
+        if window_float(dictionary, kCGWindowAlpha).is_some_and(|alpha| alpha <= 0.0) {
+            return None;
+        }
+        if let Some(layer) = window_number(dictionary, kCGWindowLayer)
+            && (layer < 0 || (!explicit_target && layer > MAX_ENUMERATED_WINDOW_LAYER))
+        {
             return None;
         }
         let id = u32::try_from(window_number(dictionary, kCGWindowNumber)?).ok()?;

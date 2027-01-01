@@ -64,6 +64,27 @@ fn computer_partial_held_key_delivery_still_releases_every_attempted_key() {
 }
 
 #[test]
+fn computer_background_unavailable_keyboard_refusal_does_not_emit_spurious_release() {
+    let source = source().expect("event source");
+    let mut calls = 0;
+    let error = with_held_keys(
+        &source,
+        &[KeyName::Meta, KeyName::Char('l')],
+        |_event| {
+            calls += 1;
+            Err(DesktopError::background_unavailable(
+                "background keyboard input is unavailable",
+            ))
+        },
+        || panic!("refused press must not run the hold"),
+    )
+    .unwrap_err();
+    assert_eq!(calls, 1, "refused key must not be released in cleanup");
+    assert_eq!(error.code, ErrorCode::BackgroundUnavailable);
+    assert!(!error.message.contains("restoration also failed"));
+}
+
+#[test]
 fn computer_cancelling_text_releases_current_grapheme_and_stops() {
     let source = source().expect("event source");
     for (text, cancel_on) in [

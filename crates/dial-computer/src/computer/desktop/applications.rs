@@ -152,5 +152,186 @@ pub(crate) fn open(input: &str, options: ApplicationOpenOptions) -> CoreResult<A
     }
 }
 
+/// Gracefully quits (or force-terminates when `force` is true) a running
+/// application identified by its bundle/app id, display name, path, or numeric PID.
+/// Returns `Ok(true)` if a quit signal was delivered and `Ok(false)` if not running.
+pub(crate) fn quit(input: &str, force: bool) -> CoreResult<bool> {
+    if input.is_empty() || input.contains('\0') {
+        return Err(DesktopError::invalid_target(
+            "application identity must be nonempty and contain no NUL",
+        ));
+    }
+    #[cfg(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
+    {
+        let pid = if let Ok(numeric_pid) = input.trim().parse::<u32>()
+            && numeric_pid > 0
+        {
+            Some(numeric_pid)
+        } else {
+            let apps = platform::list()?;
+            let app = resolve(&apps, input)?.ok_or_else(|| {
+                DesktopError::invalid_target(format!(
+                    "application {input:?} was not found; use apps.list() or a numeric PID"
+                ))
+            })?;
+            app.pid
+        };
+        let Some(pid) = pid else {
+            return Ok(false);
+        };
+        quit_pid(pid, force)
+    }
+    #[cfg(not(any(dial_desktop_macos, dial_desktop_windows, dial_desktop_linux)))]
+    {
+        let _ = force;
+        Err(DesktopError::native_unavailable("application quit"))
+    }
+}
+
+#[cfg(dial_desktop_macos)]
+fn quit_pid(pid: u32, force: bool) -> CoreResult<bool> {
+    use objc2_app_kit::NSRunningApplication;
+    let pid = i32::try_from(pid)
+        .map_err(|_| DesktopError::invalid_target("invalid process id for quit"))?;
+    let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else {
+        return Ok(false);
+    };
+    if app.isTerminated() {
+        return Ok(false);
+    }
+    let ok = if force {
+        app.forceTerminate()
+    } else {
+        app.terminate()
+    };
+    if !ok {
+        return Err(DesktopError::input_failed(format!(
+            "macOS rejected {} request for pid {pid}",
+            if force { "forceTerminate" } else { "terminate" }
+        )));
+    }
+    Ok(true)
+}
+
+#[cfg(dial_desktop_windows)]
+fn quit_pid(pid: u32, force: bool) -> CoreResult<bool> {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/PID", &pid.to_string()]);
+    if force {
+        cmd.arg("/F");
+    }
+    let status = crate::platform::process::spawn(
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .map_err(|e| DesktopError::internal(format!("failed to run taskkill: {e}")))?
+    .wait()
+    .map_err(|e| DesktopError::internal(format!("taskkill failed: {e}")))?;
+    Ok(status.success())
+}
+
+#[cfg(dial_desktop_linux)]
+fn quit_pid(pid: u32, force: bool) -> CoreResult<bool> {
+    let pid = libc::pid_t::try_from(pid)
+        .map_err(|_| DesktopError::invalid_target("invalid process id for quit"))?;
+    let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+    // SAFETY: `kill` sends a POSIX signal to the specified PID.
+    let rc = unsafe { libc::kill(pid, signal) };
+    if rc == 0 {
+        Ok(true)
+    } else {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            Ok(false)
+        } else {
+            Err(DesktopError::input_failed(format!(
+                "failed to signal pid {pid}: {err}"
+            )))
+        }
+    }
+}
+
+/// Validates and opens an `http://`, `https://`, or `mailto:` URL in the OS default handler.
+pub(crate) fn open_url(url: &str) -> CoreResult<()> {
+    let trimmed = url.trim();
+    validate_open_url(trimmed)?;
+    open_with_os_handler(trimmed)
+}
+
+pub(crate) fn validate_open_url(url: &str) -> CoreResult<()> {
+    if url.is_empty() || url.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(DesktopError::invalid_target(
+            "URL must be nonempty and contain no control characters",
+        ));
+    }
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:"))
+    {
+        return Err(DesktopError::invalid_target(
+            "openUrl only supports http://, https://, and mailto: URLs",
+        ));
+    }
+    Ok(())
+}
+
+/// Opens an existing local file or directory path in the OS default application.
+pub(crate) fn open_path(path: &str) -> CoreResult<()> {
+    if path.is_empty() || path.contains('\0') {
+        return Err(DesktopError::invalid_target(
+            "path must be nonempty and contain no NUL",
+        ));
+    }
+    if !std::path::Path::new(path).exists() {
+        return Err(DesktopError::invalid_target(format!(
+            "path {path:?} does not exist"
+        )));
+    }
+    open_with_os_handler(path)
+}
+
+fn open_with_os_handler(target: &str) -> CoreResult<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    {
+        use std::process::{Command, Stdio};
+        #[cfg(target_os = "macos")]
+        let (program, args): (&str, Vec<&str>) = ("open", vec![target]);
+        #[cfg(target_os = "linux")]
+        let (program, args): (&str, Vec<&str>) = ("xdg-open", vec![target]);
+        #[cfg(windows)]
+        let (program, args): (&str, Vec<&str>) = if target.to_ascii_lowercase().starts_with("http")
+            || target.to_ascii_lowercase().starts_with("mailto:")
+        {
+            ("rundll32.exe", vec!["url.dll,FileProtocolHandler", target])
+        } else {
+            ("explorer.exe", vec![target])
+        };
+        let status = crate::platform::process::spawn(
+            Command::new(program)
+                .args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .map_err(|e| DesktopError::internal(format!("failed to invoke {program}: {e}")))?
+        .wait()
+        .map_err(|e| DesktopError::internal(format!("{program} failed: {e}")))?;
+        if !status.success() {
+            return Err(DesktopError::internal(format!(
+                "{program} exited with {status} for {target:?}"
+            )));
+        }
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        let _ = target;
+        Err(DesktopError::native_unavailable("openUrl / openPath"))
+    }
+}
+
 #[cfg(test)]
 mod tests;

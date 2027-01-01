@@ -12,14 +12,17 @@ use input::X11Input;
 
 use super::ax::AtSpiAx;
 use crate::computer::desktop::{
-    backend::{AxBackend, Backend, DeliveryMode, PointerEvent},
+    backend::{
+        AxBackend, Backend, DeliveryMode, NativeBatchOutcome, NativeBatchStep, PointerEvent,
+    },
     control::OperationToken,
     error::{CoreResult, DesktopError},
     frame::FrameGeometry,
     keys::KeyName,
     menus::DesktopMenuItem,
     types::{
-        CaptureCaps, DesktopCapabilities, DesktopDisplay, DesktopWindow, DisplaySelector, Target,
+        CaptureCaps, DesktopCapabilities, DesktopDisplay, DesktopPoint, DesktopWindow,
+        DisplaySelector, Target, WindowAction, WindowBounds,
     },
 };
 
@@ -141,6 +144,83 @@ impl Backend for X11Backend {
         self.input.hold_keys(target, keys, duration, mode)
     }
 
+    fn batch(
+        &mut self,
+        target: &Target,
+        steps: &[NativeBatchStep],
+        frame: Option<&FrameGeometry>,
+        mode: DeliveryMode,
+        stop_on_dialog: bool,
+        token: &OperationToken,
+    ) -> CoreResult<NativeBatchOutcome> {
+        token.check()?;
+        if let Target::Window(id) = target
+            && mode == DeliveryMode::Foreground
+        {
+            let capture = &self.capture;
+            return self
+                .input
+                .foreground_batch(id, steps, stop_on_dialog, || capture.windows());
+        }
+        let dialog_watch = if stop_on_dialog {
+            if let Target::Window(id) = target {
+                let win = self.window(id)?;
+                win.pid.map(|pid| {
+                    let prior: std::collections::HashSet<String> = self
+                        .windows()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|w| w.pid == Some(pid) && w.id != *id)
+                        .map(|w| w.id)
+                        .collect();
+                    (id.clone(), pid, prior)
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut completed = 0usize;
+        for step in steps {
+            token.check()?;
+            match step {
+                NativeBatchStep::Pointer(event) => {
+                    let frame = frame.ok_or_else(|| {
+                        DesktopError::invalid_coordinate_frame(
+                            "batch pointer step requires a captured coordinate frame",
+                        )
+                    })?;
+                    self.pointer(target, event.clone(), frame, mode, token)?;
+                }
+                NativeBatchStep::TypeText(text) => self.type_text(target, text, mode, token)?,
+                NativeBatchStep::KeyChord(keys) => self.key_chord(target, keys, mode, token)?,
+                NativeBatchStep::Wait(duration) => {
+                    crate::computer::desktop::control::wait(*duration)?
+                }
+            }
+            completed += 1;
+            if !step.is_wait()
+                && let Some((target_id, pid, prior)) = &dialog_watch
+                && let Ok(windows) = self.windows()
+            {
+                let opened = crate::computer::desktop::backend::newly_opened_dialogs(
+                    windows, target_id, *pid, prior,
+                );
+                if !opened.is_empty() {
+                    return Ok(NativeBatchOutcome {
+                        completed,
+                        dialogs: opened,
+                    });
+                }
+            }
+        }
+        Ok(NativeBatchOutcome {
+            completed,
+            dialogs: Vec::new(),
+        })
+    }
+
     fn menu_items(
         &mut self,
         window: &DesktopWindow,
@@ -166,6 +246,50 @@ impl Backend for X11Backend {
             .parse::<u32>()
             .map_err(|_| DesktopError::window_not_found(format!("invalid X11 window id {id}")))?;
         self.input.raise_window(window)
+    }
+
+    fn set_window_bounds(
+        &mut self,
+        id: &str,
+        bounds: &WindowBounds,
+        token: &OperationToken,
+    ) -> CoreResult<DesktopWindow> {
+        token.check()?;
+        let window = id
+            .parse::<u32>()
+            .map_err(|_| DesktopError::window_not_found(format!("invalid X11 window id {id}")))?;
+        self.input.set_window_bounds(window, bounds)?;
+        token.check()?;
+        self.window(id)
+    }
+
+    fn window_action(
+        &mut self,
+        id: &str,
+        action: WindowAction,
+        token: &OperationToken,
+    ) -> CoreResult<()> {
+        token.check()?;
+        let window = id
+            .parse::<u32>()
+            .map_err(|_| DesktopError::window_not_found(format!("invalid X11 window id {id}")))?;
+        self.input.window_action(window, action)
+    }
+
+    fn cursor_position(&mut self) -> CoreResult<DesktopPoint> {
+        self.input.cursor_position()
+    }
+
+    fn key_state(
+        &mut self,
+        target: &Target,
+        key: KeyName,
+        down: bool,
+        mode: DeliveryMode,
+        token: &OperationToken,
+    ) -> CoreResult<()> {
+        token.check()?;
+        self.input.key_state(target, key, down, mode)
     }
 
     fn ax(&mut self) -> Option<&mut dyn AxBackend> {

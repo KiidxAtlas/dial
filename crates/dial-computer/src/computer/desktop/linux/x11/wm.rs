@@ -10,8 +10,8 @@ use x11rb::{
     protocol::{
         Event,
         xproto::{
-            Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask,
-            InputFocus, MapState, PropMode, Window, WindowClass,
+            Atom, AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _,
+            CreateWindowAux, EventMask, InputFocus, MapState, PropMode, Window, WindowClass,
         },
     },
     rust_connection::RustConnection,
@@ -39,11 +39,17 @@ pub(super) struct Atoms {
     pub time_probe: Atom,
     /// `_NET_WM_WINDOW_TYPE`s of override-redirect windows that hold no grab.
     pub passive_popup_types: [Atom; 3],
+    pub net_wm_state: Atom,
+    pub net_wm_state_max_horz: Atom,
+    pub net_wm_state_max_vert: Atom,
+    pub net_wm_state_hidden: Atom,
+    pub net_close_window: Atom,
+    pub wm_change_state: Atom,
 }
 
 impl Atoms {
     pub(super) fn intern(conn: &RustConnection) -> CoreResult<Self> {
-        const NAMES: [&str; 10] = [
+        const NAMES: [&str; 16] = [
             "_NET_ACTIVE_WINDOW",
             "_NET_WM_PID",
             "_NET_WM_NAME",
@@ -54,6 +60,12 @@ impl Atoms {
             "_NET_WM_WINDOW_TYPE_TOOLTIP",
             "_NET_WM_WINDOW_TYPE_NOTIFICATION",
             "_NET_WM_WINDOW_TYPE_DND",
+            "_NET_WM_STATE",
+            "_NET_WM_STATE_MAXIMIZED_HORZ",
+            "_NET_WM_STATE_MAXIMIZED_VERT",
+            "_NET_WM_STATE_HIDDEN",
+            "_NET_CLOSE_WINDOW",
+            "WM_CHANGE_STATE",
         ];
         let cookies = NAMES
             .iter()
@@ -74,6 +86,12 @@ impl Atoms {
             wm_state: atoms[5],
             time_probe: atoms[6],
             passive_popup_types: [atoms[7], atoms[8], atoms[9]],
+            net_wm_state: atoms[10],
+            net_wm_state_max_horz: atoms[11],
+            net_wm_state_max_vert: atoms[12],
+            net_wm_state_hidden: atoms[13],
+            net_close_window: atoms[14],
+            wm_change_state: atoms[15],
         })
     }
 }
@@ -481,6 +499,99 @@ impl Wm<'_> {
             .is_some_and(|mut atoms| {
                 atoms.any(|atom| self.atoms.passive_popup_types.contains(&atom))
             })
+    }
+
+    fn send_root_client_message(
+        &self,
+        window: Window,
+        message_type: Atom,
+        data: [u32; 5],
+    ) -> CoreResult<()> {
+        let event = ClientMessageEvent::new(32, window, message_type, data);
+        self.conn
+            .send_event(
+                false,
+                self.root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                event,
+            )
+            .map_err(wm_failed)?;
+        self.conn.flush().map_err(wm_failed)?;
+        Ok(())
+    }
+
+    pub(super) fn set_window_bounds(
+        &self,
+        window: Window,
+        bounds: &crate::computer::desktop::types::WindowBounds,
+    ) -> CoreResult<()> {
+        let mut aux = ConfigureWindowAux::new();
+        if let Some(x) = bounds.x {
+            aux = aux.x(x);
+        }
+        if let Some(y) = bounds.y {
+            aux = aux.y(y);
+        }
+        if let Some(width) = bounds.width {
+            aux = aux.width(width.max(1));
+        }
+        if let Some(height) = bounds.height {
+            aux = aux.height(height.max(1));
+        }
+        self.conn
+            .configure_window(window, &aux)
+            .map_err(wm_failed)?;
+        self.conn.flush().map_err(wm_failed)?;
+        Ok(())
+    }
+
+    pub(super) fn window_action(
+        &self,
+        window: Window,
+        action: crate::computer::desktop::types::WindowAction,
+    ) -> CoreResult<()> {
+        use crate::computer::desktop::types::WindowAction;
+        match action {
+            WindowAction::Minimize => {
+                // ICCCM IconicState = 3
+                self.send_root_client_message(window, self.atoms.wm_change_state, [3, 0, 0, 0, 0])
+            }
+            WindowAction::Maximize => self.send_root_client_message(
+                window,
+                self.atoms.net_wm_state,
+                [
+                    1, // _NET_WM_STATE_ADD
+                    self.atoms.net_wm_state_max_horz,
+                    self.atoms.net_wm_state_max_vert,
+                    1,
+                    0,
+                ],
+            ),
+            WindowAction::Restore => {
+                self.send_root_client_message(
+                    window,
+                    self.atoms.net_wm_state,
+                    [
+                        0, // _NET_WM_STATE_REMOVE
+                        self.atoms.net_wm_state_max_horz,
+                        self.atoms.net_wm_state_max_vert,
+                        1,
+                        0,
+                    ],
+                )?;
+                let _ = self.send_root_client_message(
+                    window,
+                    self.atoms.net_wm_state,
+                    [0, self.atoms.net_wm_state_hidden, 0, 1, 0],
+                );
+                let _ = self.conn.map_window(window);
+                let _ = self.conn.flush();
+                Ok(())
+            }
+            WindowAction::Close => {
+                self.send_root_client_message(window, self.atoms.net_close_window, [0, 1, 0, 0, 0])
+            }
+        }
     }
 }
 

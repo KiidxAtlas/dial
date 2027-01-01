@@ -666,6 +666,7 @@ pub fn snapshot(
         text,
         node_count,
         truncated: state.truncated,
+        visual_regions: None,
     })
 }
 

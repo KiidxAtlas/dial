@@ -282,3 +282,30 @@ fn computer_compose_places_and_clips_tiles() {
     image::imageops::replace(&mut reference, &tile(3, 3, 2), 3, 1);
     assert_eq!(canvas, reference);
 }
+
+#[test]
+fn computer_map_rect_to_pixels_scales_and_clips_to_frame() {
+    let window = DesktopWindow {
+        id: "7".into(),
+        title: "Test".into(),
+        app: "Test".into(),
+        pid: Some(1),
+        x: 100,
+        y: 50,
+        width: 200,
+        height: 100,
+        focused: true,
+    };
+    let geometry = FrameGeometry::for_window(&window, 400, 200);
+    assert_eq!(
+        geometry.map_rect_to_pixels(110.0, 60.0, 50.0, 25.0),
+        Some((20, 20, 100, 50))
+    );
+    // Partially outside window clips to frame edge.
+    assert_eq!(
+        geometry.map_rect_to_pixels(280.0, 140.0, 50.0, 50.0),
+        Some((360, 180, 40, 20))
+    );
+    // Completely outside window returns None.
+    assert_eq!(geometry.map_rect_to_pixels(500.0, 500.0, 10.0, 10.0), None);
+}

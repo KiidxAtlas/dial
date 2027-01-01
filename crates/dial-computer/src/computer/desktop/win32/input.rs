@@ -4,14 +4,17 @@ use enigo::{Axis, Button, Direction, Enigo, Keyboard, Mouse, Settings};
 
 use super::{
     super::{
-        backend::{DeliveryMode, Modifiers, MouseButton, PointerEvent},
+        backend::{
+            DeliveryMode, Modifiers, MouseButton, NativeBatchOutcome, NativeBatchStep,
+            PointerEvent, newly_opened_dialogs,
+        },
         control,
         error::{CoreResult, DesktopError},
         keys::{KeyDirection, KeyName, hold_keys as with_held_keys},
         types::Target,
     },
     ax::Win32Ax,
-    window,
+    capture, window,
 };
 
 pub(super) fn create_global_input() -> CoreResult<Enigo> {
@@ -242,6 +245,26 @@ fn global_pointer(input: &mut Enigo, event: PointerEvent) -> CoreResult<()> {
                     .map_err(enigo_error)?;
             }
             Ok(())
+        }
+        PointerEvent::MouseDown {
+            x,
+            y,
+            button,
+            modifiers,
+        } => {
+            foreground::move_pointer(x, y)?;
+            let _ = modifiers;
+            global_button(input, button, Direction::Press)
+        }
+        PointerEvent::MouseUp {
+            x,
+            y,
+            button,
+            modifiers,
+        } => {
+            foreground::move_pointer(x, y)?;
+            let _ = modifiers;
+            global_button(input, button, Direction::Release)
         }
     }
 }
@@ -487,7 +510,10 @@ mod background {
         let root = hwnd(id)?;
         ensure_integrity(id, root)?;
         let kind = match event {
-            PointerEvent::Click { .. } | PointerEvent::Hold { .. } => EventKind::MouseClick,
+            PointerEvent::Click { .. }
+            | PointerEvent::Hold { .. }
+            | PointerEvent::MouseDown { .. }
+            | PointerEvent::MouseUp { .. } => EventKind::MouseClick,
             PointerEvent::Move { .. } | PointerEvent::Drag { .. } => EventKind::MouseMove,
             PointerEvent::Scroll { .. } => EventKind::MouseScroll,
         };
@@ -636,6 +662,30 @@ mod background {
                     post(target, WM_MOUSEWHEEL, wheel_wparam(vertical)?, location)?;
                 }
                 Ok(())
+            }
+            PointerEvent::MouseDown {
+                x,
+                y,
+                button,
+                modifiers,
+            } => {
+                let (target, location) = client_target(root, x, y)?;
+                ensure_delivery(id, target, kind)?;
+                let (down, _, _, flag) = button_messages(button);
+                let flags = modifier_flags(modifiers) | flag;
+                post(target, down, flags, location)
+            }
+            PointerEvent::MouseUp {
+                x,
+                y,
+                button,
+                modifiers,
+            } => {
+                let (target, location) = client_target(root, x, y)?;
+                ensure_delivery(id, target, kind)?;
+                let (_, up, _, _) = button_messages(button);
+                let flags = modifier_flags(modifiers);
+                post(target, up, flags, location)
             }
         }
     }
@@ -986,7 +1036,7 @@ mod foreground {
     /// Activates the target for foreground input and hands the foreground back
     /// to the user's window once the target has consumed it.
     struct ForegroundGuard {
-        previous: HWND,
+        previous: Option<HWND>,
         target: HWND,
         settle: Duration,
         armed: bool,
@@ -999,21 +1049,17 @@ mod foreground {
             background::ensure_integrity(id, target)?;
             // SAFETY: GetForegroundWindow has no preconditions.
             let previous = unsafe { GetForegroundWindow() };
-            if previous.is_null() {
-                return Err(DesktopError::input_failed(
-                    "cannot save the current foreground window; no input was sent",
-                ));
-            }
+            let previous = (!previous.is_null()).then_some(previous);
             let mut guard = Self {
                 previous,
                 target,
                 settle,
                 armed: true,
             };
-            if previous != target {
+            if previous != Some(target) {
                 let activation = (|| {
                     if window::request_foreground(target, id)? {
-                        guard.previous = target;
+                        guard.previous = Some(target);
                     }
                     control::wait(Duration::from_millis(20))
                 })();
@@ -1034,11 +1080,16 @@ mod foreground {
 
         fn restore(&mut self) -> CoreResult<()> {
             self.armed = false;
+            let Some(previous) = self.previous else {
+                // No window owned the foreground before takeover (e.g. desktop
+                // or transition state); nothing to restore.
+                return Ok(());
+            };
             control::cleanup(|| {
                 // SAFETY: these functions validate scalar handles. Owned modal
                 // windows qualify for restoration, never for input targeting.
                 let current = unsafe { GetForegroundWindow() };
-                if current == self.previous {
+                if current == previous {
                     return Ok(());
                 }
                 // SAFETY: GetAncestor validates the observed handle, including
@@ -1050,13 +1101,13 @@ mod foreground {
                     ));
                 }
                 // SAFETY: IsWindow validates the previously observed handle.
-                if unsafe { IsWindow(self.previous) } == 0 {
+                if unsafe { IsWindow(previous) } == 0 {
                     return Err(DesktopError::input_failed(
                         "the previous foreground window no longer exists",
                     ));
                 }
-                let _ = window::activate(self.previous)?;
-                if window::wait_for_foreground(self.previous, ACTIVATION_TIMEOUT)? {
+                let _ = window::activate(previous)?;
+                if window::wait_for_foreground(previous, ACTIVATION_TIMEOUT)? {
                     Ok(())
                 } else {
                     Err(DesktopError::input_failed(
@@ -1323,6 +1374,8 @@ mod foreground {
         let (x, y) = match &event {
             PointerEvent::Click { x, y, .. }
             | PointerEvent::Hold { x, y, .. }
+            | PointerEvent::MouseDown { x, y, .. }
+            | PointerEvent::MouseUp { x, y, .. }
             | PointerEvent::Move { x, y }
             | PointerEvent::Scroll { x, y, .. } => (*x, *y),
             PointerEvent::Drag { path, .. } => *path
@@ -1409,6 +1462,24 @@ mod foreground {
                     send_to(target, &[mouse_event(MOUSEEVENTF_WHEEL, vertical as u32)])?;
                 }
                 Ok(())
+            }
+            PointerEvent::MouseDown {
+                x,
+                y,
+                button,
+                modifiers: _,
+            } => {
+                let (down, _) = button_flags(button);
+                send_to(target, &[move_event(x, y)?, mouse_event(down, 0)])
+            }
+            PointerEvent::MouseUp {
+                x,
+                y,
+                button,
+                modifiers: _,
+            } => {
+                let (_, up) = button_flags(button);
+                send_to(target, &[move_event(x, y)?, mouse_event(up, 0)])
             }
         }
     }
@@ -1596,8 +1667,106 @@ mod foreground {
         ForegroundGuard::activate(id, KEY_SETTLE)?.run(|target| send_text(Some(target), text))
     }
 
+    /// Executes a foreground window batch under a single `ForegroundGuard`
+    /// activation and single cursor restoration.
+    pub(super) fn batch(
+        id: &str,
+        steps: &[NativeBatchStep],
+        stop_on_dialog: bool,
+    ) -> CoreResult<NativeBatchOutcome> {
+        control::check()?;
+        let root = background::hwnd(id)?;
+        for step in steps {
+            match step {
+                NativeBatchStep::KeyChord(keys) => {
+                    for &key in keys {
+                        background::virtual_key(key)?;
+                    }
+                }
+                NativeBatchStep::TypeText(_) => {
+                    background::ensure_text_supported(id, root)?;
+                }
+                _ => {}
+            }
+        }
+        let dialog_watch = if stop_on_dialog {
+            capture::windows().ok().and_then(|windows| {
+                let pid = windows.iter().find(|w| w.id == id)?.pid?;
+                let prior: std::collections::HashSet<String> = windows
+                    .into_iter()
+                    .filter(|w| w.pid == Some(pid) && w.id != id)
+                    .map(|w| w.id)
+                    .collect();
+                Some((pid, prior))
+            })
+        } else {
+            None
+        };
+        let has_pointer = steps.iter().any(NativeBatchStep::is_pointer);
+        let mut cursor = if has_pointer {
+            Some(CursorGuard::save()?)
+        } else {
+            None
+        };
+        let foreground = match ForegroundGuard::activate(id, KEY_SETTLE) {
+            Ok(foreground) => foreground,
+            Err(error) => {
+                if let Some(cursor) = &mut cursor {
+                    cursor.0 = None;
+                }
+                return Err(error);
+            }
+        };
+        let mut completed = 0usize;
+        let mut opened_dialogs = Vec::new();
+        let result = foreground.run(|target| {
+            for step in steps {
+                control::check()?;
+                match step {
+                    NativeBatchStep::Pointer(event) => pointer_active(target, event.clone())?,
+                    NativeBatchStep::TypeText(text) => {
+                        if !text.is_empty() {
+                            send_text(Some(target), text)?;
+                        }
+                    }
+                    NativeBatchStep::KeyChord(keys) => {
+                        with_keys(target, keys, control::check)?;
+                    }
+                    NativeBatchStep::Wait(duration) => {
+                        control::wait(*duration)?;
+                    }
+                }
+                completed += 1;
+                if !step.is_wait()
+                    && let Some((pid, prior)) = &dialog_watch
+                    && let Ok(windows) = capture::windows()
+                {
+                    let opened = newly_opened_dialogs(windows, id, *pid, prior);
+                    if !opened.is_empty() {
+                        opened_dialogs = opened;
+                        break;
+                    }
+                }
+            }
+            Ok(())
+        });
+        let restore = cursor.map_or(Ok(()), |mut guard| guard.restore());
+        super::completed(result, restore).map(|()| NativeBatchOutcome {
+            completed,
+            dialogs: opened_dialogs,
+        })
+    }
+
     #[cfg(test)]
     mod tests;
+}
+
+pub(super) fn foreground_batch(
+    id: &str,
+    steps: &[NativeBatchStep],
+    stop_on_dialog: bool,
+) -> CoreResult<NativeBatchOutcome> {
+    foreground::batch(id, steps, stop_on_dialog)
 }
 
 pub(super) fn pointer(
@@ -1678,4 +1847,126 @@ pub(super) fn raise_window(id: &str) -> CoreResult<()> {
         }
     }
     window::request_foreground(hwnd, id).map(|_| ())
+}
+
+pub(super) fn set_window_bounds(
+    id: &str,
+    current: &crate::computer::desktop::types::DesktopWindow,
+    bounds: &crate::computer::desktop::types::WindowBounds,
+) -> CoreResult<()> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::MoveWindow;
+    control::check()?;
+    let hwnd = background::hwnd(id)?;
+    background::ensure_integrity(id, hwnd)?;
+    let x = bounds.x.unwrap_or(current.x);
+    let y = bounds.y.unwrap_or(current.y);
+    let width = i32::try_from(bounds.width.unwrap_or(current.width).max(1))
+        .map_err(|_| DesktopError::input_failed("window width exceeds Win32 range"))?;
+    let height = i32::try_from(bounds.height.unwrap_or(current.height).max(1))
+        .map_err(|_| DesktopError::input_failed("window height exceeds Win32 range"))?;
+    // SAFETY: hwnd was validated; MoveWindow synchronously updates window bounds.
+    let ok = unsafe { MoveWindow(hwnd, x, y, width, height, 1) };
+    if ok == 0 {
+        return Err(DesktopError::input_failed(format!(
+            "MoveWindow failed for window '{id}'"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn window_action(
+    id: &str,
+    action: crate::computer::desktop::types::WindowAction,
+) -> CoreResult<()> {
+    use crate::computer::desktop::types::WindowAction;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, ShowWindow, WM_CLOSE,
+    };
+    control::check()?;
+    let hwnd = background::hwnd(id)?;
+    background::ensure_integrity(id, hwnd)?;
+    match action {
+        WindowAction::Minimize => {
+            // SAFETY: hwnd was validated.
+            unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+            Ok(())
+        }
+        WindowAction::Maximize => {
+            // SAFETY: hwnd was validated.
+            unsafe { ShowWindow(hwnd, SW_MAXIMIZE) };
+            Ok(())
+        }
+        WindowAction::Restore => {
+            // SAFETY: hwnd was validated.
+            unsafe { ShowWindow(hwnd, SW_RESTORE) };
+            Ok(())
+        }
+        WindowAction::Close => {
+            // SAFETY: hwnd was validated; WM_CLOSE posts a standard close request.
+            let ok = unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+            if ok == 0 {
+                return Err(DesktopError::input_failed(format!(
+                    "posting WM_CLOSE failed for window '{id}'"
+                )));
+            }
+            Ok(())
+        }
+    }
+}
+
+pub(super) fn cursor_position() -> CoreResult<crate::computer::desktop::types::DesktopPoint> {
+    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut pt = POINT { x: 0, y: 0 };
+    // SAFETY: `pt` is a valid writable POINT.
+    if unsafe { GetCursorPos(&mut pt) } == 0 {
+        return Err(DesktopError::input_failed("GetCursorPos failed"));
+    }
+    Ok(crate::computer::desktop::types::DesktopPoint {
+        x: f64::from(pt.x),
+        y: f64::from(pt.y),
+    })
+}
+
+pub(super) fn key_state(
+    global: &mut Enigo,
+    target: &Target,
+    key: KeyName,
+    down: bool,
+    mode: DeliveryMode,
+) -> CoreResult<()> {
+    control::check()?;
+    let direction = if down {
+        Direction::Press
+    } else {
+        Direction::Release
+    };
+    match target {
+        Target::Desktop | Target::Display(_) => {
+            global.key(enigo_key(key)?, direction).map_err(enigo_error)
+        }
+        Target::Window(id) if mode == DeliveryMode::Background => {
+            let hwnd = background::hwnd(id)?;
+            background::ensure_integrity(id, hwnd)?;
+            let vk = background::virtual_key(key)?;
+            let msg = if down {
+                windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN
+            } else {
+                windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYUP
+            };
+            // SAFETY: hwnd was validated.
+            let ok = unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(hwnd, msg, vk as usize, 0)
+            };
+            if ok == 0 {
+                return Err(DesktopError::input_failed(format!(
+                    "posting key state failed for window '{id}'"
+                )));
+            }
+            Ok(())
+        }
+        Target::Window(id) => {
+            let _ = id;
+            global.key(enigo_key(key)?, direction).map_err(enigo_error)
+        }
+    }
 }

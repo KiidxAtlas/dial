@@ -26,7 +26,7 @@ use super::{
         ax::{AxBounds, AxHandle, AxProps, normalize_role_macos},
         backend::AxBackend,
         error::{CoreResult, DesktopError},
-        types::DesktopWindow,
+        types::{DesktopWindow, WindowAction, WindowBounds},
     },
     date, process, skylight,
 };
@@ -83,6 +83,81 @@ impl MacAx {
     pub(super) fn raise(&mut self, window: &DesktopWindow) -> CoreResult<()> {
         let root = self.window_root(window)?;
         self.perform(&root, "AXRaise")
+    }
+
+    pub(super) fn set_bounds(
+        &mut self,
+        window: &DesktopWindow,
+        bounds: &WindowBounds,
+    ) -> CoreResult<()> {
+        let root = self.window_root(window)?;
+        let element = mac_handle(&root)?;
+        if bounds.x.is_some() || bounds.y.is_some() {
+            let point = CGPoint {
+                x: f64::from(bounds.x.unwrap_or(window.x)),
+                y: f64::from(bounds.y.unwrap_or(window.y)),
+            };
+            // SAFETY: `point` is a live CGPoint matching `AXValueType::CGPoint`.
+            let value = unsafe {
+                AXValue::new(AXValueType::CGPoint, NonNull::from(&point).cast())
+                    .ok_or_else(|| DesktopError::ax_failed("failed to create AXPosition value"))?
+            };
+            let attr = CFString::from_str("AXPosition");
+            // SAFETY: retained element, attribute name, and AXValue remain valid.
+            let err = unsafe { element.set_attribute_value(&attr, value.as_ref()) };
+            ax_result(err, "setting AXPosition failed")?;
+        }
+        if bounds.width.is_some() || bounds.height.is_some() {
+            let size = CGSize {
+                width: f64::from(bounds.width.unwrap_or(window.width).max(1)),
+                height: f64::from(bounds.height.unwrap_or(window.height).max(1)),
+            };
+            // SAFETY: `size` is a live CGSize matching `AXValueType::CGSize`.
+            let value = unsafe {
+                AXValue::new(AXValueType::CGSize, NonNull::from(&size).cast())
+                    .ok_or_else(|| DesktopError::ax_failed("failed to create AXSize value"))?
+            };
+            let attr = CFString::from_str("AXSize");
+            // SAFETY: retained element, attribute name, and AXValue remain valid.
+            let err = unsafe { element.set_attribute_value(&attr, value.as_ref()) };
+            ax_result(err, "setting AXSize failed")?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn window_action(
+        &mut self,
+        window: &DesktopWindow,
+        action: WindowAction,
+    ) -> CoreResult<()> {
+        let root = self.window_root(window)?;
+        let element = mac_handle(&root)?;
+        match action {
+            WindowAction::Minimize => {
+                let attr = CFString::from_str("AXMinimized");
+                // SAFETY: retained element, attribute, and singleton CFBoolean remain valid.
+                let err = unsafe { element.set_attribute_value(&attr, CFBoolean::new(true)) };
+                ax_result(err, "minimizing window via AXMinimized failed")
+            }
+            WindowAction::Restore => {
+                let attr = CFString::from_str("AXMinimized");
+                // SAFETY: retained element, attribute, and singleton CFBoolean remain valid.
+                let err = unsafe { element.set_attribute_value(&attr, CFBoolean::new(false)) };
+                ax_result(err, "restoring window via AXMinimized failed")
+            }
+            WindowAction::Maximize => {
+                let button = copy_element(element, "AXZoomButton").ok_or_else(|| {
+                    DesktopError::ax_failed("window does not expose an AXZoomButton")
+                })?;
+                perform_action(&button, "AXPress")
+            }
+            WindowAction::Close => {
+                let button = copy_element(element, "AXCloseButton").ok_or_else(|| {
+                    DesktopError::ax_failed("window does not expose an AXCloseButton")
+                })?;
+                perform_action(&button, "AXPress")
+            }
+        }
     }
 }
 

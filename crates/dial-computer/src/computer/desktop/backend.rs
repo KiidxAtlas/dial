@@ -10,7 +10,8 @@ use super::{
     keys::KeyName,
     menus::DesktopMenuItem,
     types::{
-        CaptureCaps, DesktopCapabilities, DesktopDisplay, DesktopWindow, DisplaySelector, Target,
+        CaptureCaps, DesktopCapabilities, DesktopDisplay, DesktopPoint, DesktopWindow,
+        DisplaySelector, Target, WindowAction, WindowBounds,
     },
 };
 
@@ -100,6 +101,18 @@ pub enum PointerEvent {
         dx: f64,
         dy: f64,
     },
+    MouseDown {
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        modifiers: Modifiers,
+    },
+    MouseUp {
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        modifiers: Modifiers,
+    },
 }
 
 impl PointerEvent {
@@ -165,8 +178,77 @@ impl PointerEvent {
                 let (x, y) = map(x, y)?;
                 Self::Scroll { x, y, dx, dy }
             }
+            Self::MouseDown {
+                x,
+                y,
+                button,
+                modifiers,
+            } => {
+                let (x, y) = map(x, y)?;
+                Self::MouseDown {
+                    x,
+                    y,
+                    button,
+                    modifiers,
+                }
+            }
+            Self::MouseUp {
+                x,
+                y,
+                button,
+                modifiers,
+            } => {
+                let (x, y) = map(x, y)?;
+                Self::MouseUp {
+                    x,
+                    y,
+                    button,
+                    modifiers,
+                }
+            }
         })
     }
+}
+
+/// Validated native step executed inside `Backend::batch`.
+#[derive(Debug, Clone)]
+pub enum NativeBatchStep {
+    Pointer(PointerEvent),
+    TypeText(String),
+    KeyChord(Vec<KeyName>),
+    Wait(Duration),
+}
+
+impl NativeBatchStep {
+    pub(crate) fn is_wait(&self) -> bool {
+        matches!(self, Self::Wait(_))
+    }
+
+    pub(crate) fn is_pointer(&self) -> bool {
+        matches!(self, Self::Pointer(_))
+    }
+}
+
+/// Outcome returned by `Backend::batch`.
+#[derive(Debug, Clone)]
+pub struct NativeBatchOutcome {
+    pub completed: usize,
+    pub dialogs: Vec<DesktopWindow>,
+}
+
+/// Finds newly opened sibling windows belonging to `pid` that were not in `prior_ids`.
+pub(crate) fn newly_opened_dialogs(
+    windows: Vec<DesktopWindow>,
+    target_id: &str,
+    pid: u32,
+    prior_ids: &std::collections::HashSet<String>,
+) -> Vec<DesktopWindow> {
+    let mut opened: Vec<DesktopWindow> = windows
+        .into_iter()
+        .filter(|w| w.pid == Some(pid) && w.id != target_id && !prior_ids.contains(&w.id))
+        .collect();
+    opened.sort_by_key(|w| std::cmp::Reverse(w.focused));
+    opened
 }
 
 #[cfg(test)]
@@ -255,6 +337,79 @@ pub trait Backend: Send {
         mode: DeliveryMode,
         token: &OperationToken,
     ) -> CoreResult<()>;
+    /// Executes a sequence of input steps, holding a single foreground focus
+    /// lease across the batch when `mode == DeliveryMode::Foreground` on
+    /// platforms that support it.
+    fn batch(
+        &mut self,
+        target: &Target,
+        steps: &[NativeBatchStep],
+        frame: Option<&FrameGeometry>,
+        mode: DeliveryMode,
+        stop_on_dialog: bool,
+        token: &OperationToken,
+    ) -> CoreResult<NativeBatchOutcome> {
+        let dialog_watch = if stop_on_dialog {
+            if let Target::Window(id) = target {
+                let win = self.window(id)?;
+                if let Some(pid) = win.pid {
+                    let prior: std::collections::HashSet<String> = self
+                        .windows()?
+                        .into_iter()
+                        .filter(|w| w.pid == Some(pid) && w.id != *id)
+                        .map(|w| w.id)
+                        .collect();
+                    Some((id.clone(), pid, prior))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut completed = 0usize;
+        for step in steps {
+            token.check()?;
+            match step {
+                NativeBatchStep::Pointer(event) => {
+                    let frame = frame.ok_or_else(|| {
+                        DesktopError::invalid_coordinate_frame(
+                            "batch pointer step requires a captured coordinate frame",
+                        )
+                    })?;
+                    self.pointer(target, event.clone(), frame, mode, token)?;
+                }
+                NativeBatchStep::TypeText(text) => {
+                    self.type_text(target, text, mode, token)?;
+                }
+                NativeBatchStep::KeyChord(keys) => {
+                    self.key_chord(target, keys, mode, token)?;
+                }
+                NativeBatchStep::Wait(duration) => {
+                    token.wait(*duration)?;
+                }
+            }
+            completed += 1;
+            if !step.is_wait()
+                && let Some((target_id, pid, prior)) = &dialog_watch
+                && let Ok(windows) = self.windows()
+            {
+                let opened = newly_opened_dialogs(windows, target_id, *pid, prior);
+                if !opened.is_empty() {
+                    return Ok(NativeBatchOutcome {
+                        completed,
+                        dialogs: opened,
+                    });
+                }
+            }
+        }
+        Ok(NativeBatchOutcome {
+            completed,
+            dialogs: Vec::new(),
+        })
+    }
     fn menu_items(
         &mut self,
         window: &DesktopWindow,
@@ -274,6 +429,43 @@ pub trait Backend: Send {
         ))
     }
     fn raise_window(&mut self, id: &str, token: &OperationToken) -> CoreResult<()>;
+    fn set_window_bounds(
+        &mut self,
+        _id: &str,
+        _bounds: &WindowBounds,
+        _token: &OperationToken,
+    ) -> CoreResult<DesktopWindow> {
+        Err(DesktopError::unsupported(
+            "moving or resizing windows is not supported on this backend",
+        ))
+    }
+    fn window_action(
+        &mut self,
+        _id: &str,
+        _action: WindowAction,
+        _token: &OperationToken,
+    ) -> CoreResult<()> {
+        Err(DesktopError::unsupported(
+            "window state transitions are not supported on this backend",
+        ))
+    }
+    fn cursor_position(&mut self) -> CoreResult<DesktopPoint> {
+        Err(DesktopError::unsupported(
+            "reading global cursor position is not supported on this backend",
+        ))
+    }
+    fn key_state(
+        &mut self,
+        _target: &Target,
+        _key: KeyName,
+        _down: bool,
+        _mode: DeliveryMode,
+        _token: &OperationToken,
+    ) -> CoreResult<()> {
+        Err(DesktopError::unsupported(
+            "split keyDown/keyUp input is not supported on this backend",
+        ))
+    }
     fn ax(&mut self) -> Option<&mut dyn AxBackend>;
 }
 

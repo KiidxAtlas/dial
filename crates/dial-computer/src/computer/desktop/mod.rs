@@ -1,7 +1,9 @@
+pub(crate) mod annotate;
 pub mod applications;
 pub(crate) mod ax;
 pub(crate) mod backend;
 pub(crate) mod control;
+pub(crate) mod diff;
 pub mod error;
 pub(crate) mod frame;
 pub(crate) mod keys;
@@ -18,6 +20,7 @@ pub(crate) use macos::spawn_audio as macos_audio_helper;
 mod menus;
 #[cfg(dial_desktop_macos)]
 mod native_helper;
+pub(crate) mod ocr;
 pub mod types;
 #[cfg(dial_desktop_windows)]
 mod win32;
@@ -41,7 +44,7 @@ use std::{
 };
 
 pub use applications::{Application, ApplicationOpenOptions, ApplicationQuery};
-use backend::{Backend, DeliveryMode, Modifiers, MouseButton, PointerEvent};
+use backend::{Backend, DeliveryMode, Modifiers, MouseButton, NativeBatchStep, PointerEvent};
 pub(crate) use control::CancelReason;
 use control::{CancellationSource, InputLease, OperationToken};
 use error::CoreResult;
@@ -66,6 +69,11 @@ enum Response {
     Window(DesktopWindow),
     WindowSnapshot(DesktopWindowSnapshot),
     Capture(DesktopCapture),
+    FrameDiff(FrameDiffResult),
+    Batch(BatchResult),
+    Ocr(OcrResult),
+    Point(DesktopPoint),
+    Bool(bool),
     ReplayPixels(Option<image::RgbaImage>),
     Observation(DesktopObservation),
     Applications(Vec<Application>),
@@ -105,6 +113,70 @@ enum Request {
     Capture {
         target: Target,
         caps: CaptureCaps,
+        reply: Reply,
+    },
+    CaptureDiff {
+        target: Target,
+        caps: CaptureCaps,
+        reply: Reply,
+    },
+    Batch {
+        target: Target,
+        steps: Vec<NativeBatchStep>,
+        takeover: Option<bool>,
+        stop_on_dialog: bool,
+        reply: Reply,
+    },
+    Ocr {
+        target: Target,
+        caps: CaptureCaps,
+        reply: Reply,
+    },
+    SetWindowBounds {
+        id: String,
+        bounds: WindowBounds,
+        reply: Reply,
+    },
+    WindowAction {
+        id: String,
+        action: WindowAction,
+        reply: Reply,
+    },
+    CursorPosition {
+        reply: Reply,
+    },
+    MouseDown {
+        target: Target,
+        x: f64,
+        y: f64,
+        options: ParsedPointerOptions,
+        reply: Reply,
+    },
+    MouseUp {
+        target: Target,
+        x: f64,
+        y: f64,
+        options: ParsedPointerOptions,
+        reply: Reply,
+    },
+    KeyState {
+        target: Target,
+        key: KeyName,
+        down: bool,
+        takeover: Option<bool>,
+        reply: Reply,
+    },
+    QuitApplication {
+        id: String,
+        force: bool,
+        reply: Reply,
+    },
+    OpenUrl {
+        url: String,
+        reply: Reply,
+    },
+    OpenPath {
+        path: String,
         reply: Reply,
     },
     ReplayPixels {
@@ -279,6 +351,18 @@ impl Request {
             | Self::GetWindow { reply, .. }
             | Self::ListWindowSnapshot { reply }
             | Self::Capture { reply, .. }
+            | Self::CaptureDiff { reply, .. }
+            | Self::Batch { reply, .. }
+            | Self::Ocr { reply, .. }
+            | Self::SetWindowBounds { reply, .. }
+            | Self::WindowAction { reply, .. }
+            | Self::CursorPosition { reply }
+            | Self::MouseDown { reply, .. }
+            | Self::MouseUp { reply, .. }
+            | Self::KeyState { reply, .. }
+            | Self::QuitApplication { reply, .. }
+            | Self::OpenUrl { reply, .. }
+            | Self::OpenPath { reply, .. }
             | Self::ReplayPixels { reply, .. }
             | Self::CaptureRegion { reply, .. }
             | Self::Observe { reply, .. }
@@ -332,6 +416,15 @@ impl Request {
                 | Self::BringToCurrentSpace { .. }
                 | Self::HoldKeys { .. }
                 | Self::HoldMouse { .. }
+                | Self::Batch { .. }
+                | Self::SetWindowBounds { .. }
+                | Self::WindowAction { .. }
+                | Self::MouseDown { .. }
+                | Self::MouseUp { .. }
+                | Self::KeyState { .. }
+                | Self::QuitApplication { .. }
+                | Self::OpenUrl { .. }
+                | Self::OpenPath { .. }
         )
     }
 
@@ -358,8 +451,20 @@ impl Request {
             }
             | Self::KeyChord {
                 target, takeover, ..
+            }
+            | Self::Batch {
+                target, takeover, ..
+            }
+            | Self::KeyState {
+                target, takeover, ..
             } => (target, delivery_mode(*takeover, token)),
             Self::Click {
+                target, options, ..
+            }
+            | Self::MouseDown {
+                target, options, ..
+            }
+            | Self::MouseUp {
                 target, options, ..
             }
             | Self::Drag {
@@ -377,7 +482,9 @@ impl Request {
 
     fn frame_target(&self) -> Option<&Target> {
         match self {
-            Self::Capture { target, .. } | Self::Observe { target, .. } => Some(target),
+            Self::Capture { target, .. }
+            | Self::Observe { target, .. }
+            | Self::Ocr { target, .. } => Some(target),
             _ => None,
         }
     }
@@ -438,6 +545,9 @@ struct Worker {
     backend: CoreResult<Box<dyn Backend>>,
     registry: AxRegistry,
     frames: HashMap<String, FrameGeometry>,
+    /// Last unannotated RGBA capture per target for fast pixel-diff polling and
+    /// unchanged-frame detection.
+    last_images: HashMap<String, image::RgbaImage>,
     /// Latest capabilities the worker computed, shared with the session so the
     /// getter can answer while an operation holds the worker.
     capabilities: Arc<Mutex<Option<DesktopCapabilities>>>,
@@ -459,6 +569,7 @@ impl Worker {
             backend,
             registry: AxRegistry::default(),
             frames: HashMap::new(),
+            last_images: HashMap::new(),
             capabilities,
         }
     }
@@ -634,8 +745,43 @@ impl Worker {
             displays,
         } = self.prepare_capture(target, caps, token)?;
         let (width, height) = image.dimensions();
+        let target_key = target.key().to_string();
+        let (changed, change_ratio, fingerprint) =
+            if let Some(previous) = self.last_images.get(&target_key) {
+                let d = diff::compare_frames(previous, &image);
+                (Some(d.changed), Some(d.change_ratio), Some(d.fingerprint))
+            } else {
+                (None, None, Some(diff::fingerprint(&image)))
+            };
+        self.last_images.insert(target_key.clone(), image.clone());
         let (png, accessibility) = match options {
             None => (encode_png(image)?, None),
+            Some(options) if options.annotate == Some(true) => {
+                token.check()?;
+                let mut json_options = options.clone();
+                json_options.format = Some("json".to_string());
+                let mut snapshot = self.snapshot(target, &json_options)?;
+                let mut annotated = image;
+                let visual_regions = annotate::annotate_frame(
+                    &mut annotated,
+                    &geometry,
+                    snapshot.nodes.as_deref().unwrap_or(&[]),
+                );
+                if !visual_regions.is_empty() {
+                    let mut extra = String::from("\n# Visual fallback regions (v1..vN):\n");
+                    for r in &visual_regions {
+                        use std::fmt::Write;
+                        let _ = writeln!(
+                            extra,
+                            "{} [{},{} {}x{}] center=({},{})",
+                            r.id, r.x, r.y, r.width, r.height, r.cx, r.cy
+                        );
+                    }
+                    snapshot.text.push_str(&extra);
+                    snapshot.visual_regions = Some(visual_regions);
+                }
+                (encode_png(annotated)?, Some(Ok(snapshot)))
+            }
             Some(options) => {
                 let (png, snapshot) = frame::encode_png_during(image, || {
                     token.check()?;
@@ -645,7 +791,7 @@ impl Worker {
             }
         };
         token.check()?;
-        self.frames.insert(target.key().to_string(), geometry);
+        self.frames.insert(target_key.clone(), geometry);
         // Refreshing here keeps the snapshot current for getter reads that
         // land while a later operation holds the worker.
         let capabilities = self.backend()?.capabilities();
@@ -659,10 +805,13 @@ impl Worker {
             coordinate_width: width,
             coordinate_height: height,
             region: None,
-            target: target.key().to_string(),
+            target: target_key,
             displays,
             backend: capabilities.backend,
             display_server: capabilities.display_server,
+            changed,
+            change_ratio,
+            fingerprint,
         };
         match accessibility {
             None => Ok(Response::Capture(capture)),
@@ -821,6 +970,77 @@ impl Worker {
                 Ok(Response::WindowSnapshot(self.backend()?.window_snapshot()?))
             }
             Request::Capture { target, caps, .. } => self.capture_full(target, caps, None, token),
+            Request::CaptureDiff { target, caps, .. } => {
+                let PreparedCapture { image, .. } = self.prepare_capture(target, caps, token)?;
+                let key = target.key().to_string();
+                let result = if let Some(previous) = self.last_images.get(&key) {
+                    diff::compare_frames(previous, &image)
+                } else {
+                    FrameDiffResult {
+                        changed: false,
+                        change_ratio: 0.0,
+                        changed_region: None,
+                        width: image.width(),
+                        height: image.height(),
+                        fingerprint: diff::fingerprint(&image),
+                    }
+                };
+                self.last_images.insert(key, image);
+                Ok(Response::FrameDiff(result))
+            }
+            Request::Batch {
+                target,
+                steps,
+                takeover,
+                stop_on_dialog,
+                ..
+            } => {
+                let has_keyboard = steps.iter().any(|step| match step {
+                    NativeBatchStep::TypeText(_) | NativeBatchStep::KeyChord(_) => true,
+                    NativeBatchStep::Pointer(PointerEvent::Click { modifiers, .. }) => {
+                        *modifiers != Modifiers::default()
+                    }
+                    _ => false,
+                });
+                if has_keyboard {
+                    self.validate_keyboard_target(target)?;
+                }
+                let has_pointer = steps.iter().any(NativeBatchStep::is_pointer);
+                let (frame, current) = if has_pointer {
+                    let (frame, current) = self.validated_frame(target)?;
+                    (Some(frame), current)
+                } else {
+                    (None, None)
+                };
+                let mut mapped = Vec::with_capacity(steps.len());
+                for step in steps {
+                    match step {
+                        NativeBatchStep::Pointer(event) => {
+                            let f = frame.as_ref().expect("pointer batch validated frame");
+                            let event = event
+                                .clone()
+                                .map_points(|x, y| f.map_point(x, y, current.as_ref()))?;
+                            mapped.push(NativeBatchStep::Pointer(event));
+                        }
+                        other => mapped.push(other.clone()),
+                    }
+                }
+                let total = mapped.len();
+                let outcome = self.backend()?.batch(
+                    target,
+                    &mapped,
+                    frame.as_ref(),
+                    delivery_mode(*takeover, token),
+                    *stop_on_dialog,
+                    token,
+                )?;
+                Ok(Response::Batch(BatchResult {
+                    completed: outcome.completed,
+                    total,
+                    stopped_for_dialog: !outcome.dialogs.is_empty(),
+                    dialogs: outcome.dialogs,
+                }))
+            }
             Request::ReplayPixels { caps, interval, .. } => {
                 // Replay needs no input geometry, layout snapshot or lossless PNG export.
                 let pixels = self.backend()?.replay_pixels(caps, *interval)?;
@@ -966,6 +1186,9 @@ impl Worker {
                     displays,
                     backend: capabilities.backend,
                     display_server: capabilities.display_server,
+                    changed: None,
+                    change_ratio: None,
+                    fingerprint: None,
                 }))
             }
             Request::Click {
@@ -1083,6 +1306,96 @@ impl Worker {
             }
             Request::RaiseWindow { id, .. } => {
                 self.backend()?.raise_window(id, token)?;
+                Ok(Response::Unit)
+            }
+            Request::SetWindowBounds { id, bounds, .. } => {
+                let updated = self.backend()?.set_window_bounds(id, bounds, token)?;
+                self.frames.remove(id);
+                Ok(Response::Window(updated))
+            }
+            Request::WindowAction { id, action, .. } => {
+                self.backend()?.window_action(id, *action, token)?;
+                self.frames.remove(id);
+                Ok(Response::Unit)
+            }
+            Request::CursorPosition { .. } => {
+                Ok(Response::Point(self.backend()?.cursor_position()?))
+            }
+            Request::MouseDown {
+                target,
+                x,
+                y,
+                options,
+                ..
+            } => {
+                let (event, frame) = self.map_pointer(
+                    target,
+                    PointerEvent::MouseDown {
+                        x: *x,
+                        y: *y,
+                        button: options.button,
+                        modifiers: options.modifiers,
+                    },
+                )?;
+                self.backend()?
+                    .pointer(target, event, &frame, options.mode(token), token)?;
+                Ok(Response::Unit)
+            }
+            Request::MouseUp {
+                target,
+                x,
+                y,
+                options,
+                ..
+            } => {
+                let (event, frame) = self.map_pointer(
+                    target,
+                    PointerEvent::MouseUp {
+                        x: *x,
+                        y: *y,
+                        button: options.button,
+                        modifiers: options.modifiers,
+                    },
+                )?;
+                self.backend()?
+                    .pointer(target, event, &frame, options.mode(token), token)?;
+                Ok(Response::Unit)
+            }
+            Request::KeyState {
+                target,
+                key,
+                down,
+                takeover,
+                ..
+            } => {
+                self.validate_keyboard_target(target)?;
+                self.backend()?.key_state(
+                    target,
+                    *key,
+                    *down,
+                    delivery_mode(*takeover, token),
+                    token,
+                )?;
+                Ok(Response::Unit)
+            }
+            Request::Ocr { target, caps, .. } => {
+                let PreparedCapture {
+                    image, geometry, ..
+                } = self.prepare_capture(target, caps, token)?;
+                token.check()?;
+                let result = ocr::recognize(&image)?;
+                self.frames.insert(target.key().to_string(), geometry);
+                Ok(Response::Ocr(result))
+            }
+            Request::QuitApplication { id, force, .. } => {
+                Ok(Response::Bool(applications::quit(id, *force)?))
+            }
+            Request::OpenUrl { url, .. } => {
+                applications::open_url(url)?;
+                Ok(Response::Unit)
+            }
+            Request::OpenPath { path, .. } => {
+                applications::open_path(path)?;
                 Ok(Response::Unit)
             }
             Request::AxSnapshot {
@@ -1931,6 +2244,105 @@ impl DesktopSession {
         }
     }
 
+    /// Captures the target without PNG encoding and compares against the
+    /// previous capture of the same target for fast change/settle polling.
+    pub fn capture_diff(
+        &self,
+        target: String,
+        caps: Option<CaptureCaps>,
+    ) -> CoreResult<FrameDiffResult> {
+        let target = Target::parse(&target);
+        match self.run(|reply| Request::CaptureDiff {
+            target,
+            caps: caps.unwrap_or_default(),
+            reply,
+        })? {
+            Response::FrameDiff(v) => Ok(v),
+            _ => unexpected(),
+        }
+    }
+
+    /// Runs a sequence of input steps under a single foreground focus lease
+    /// when `takeover: true` (or active control) is in effect.
+    pub fn batch(
+        &self,
+        target: String,
+        steps: Vec<BatchStep>,
+        options: Option<BatchOptions>,
+    ) -> CoreResult<BatchResult> {
+        if steps.is_empty() || steps.len() > 32 {
+            return Err(DesktopError::input_failed(
+                "batch requires between 1 and 32 steps",
+            ));
+        }
+        let mut parsed = Vec::with_capacity(steps.len());
+        for step in steps {
+            match step {
+                BatchStep::Click {
+                    x,
+                    y,
+                    button,
+                    count,
+                    modifiers,
+                } => {
+                    parsed.push(NativeBatchStep::Pointer(PointerEvent::Click {
+                        x,
+                        y,
+                        button: MouseButton::parse(button.as_deref())?,
+                        count: count.unwrap_or(1).max(1),
+                        modifiers: parse_modifiers(modifiers.as_deref().unwrap_or_default())?,
+                    }));
+                }
+                BatchStep::DoubleClick {
+                    x,
+                    y,
+                    button,
+                    modifiers,
+                } => {
+                    parsed.push(NativeBatchStep::Pointer(PointerEvent::Click {
+                        x,
+                        y,
+                        button: MouseButton::parse(button.as_deref())?,
+                        count: 2,
+                        modifiers: parse_modifiers(modifiers.as_deref().unwrap_or_default())?,
+                    }));
+                }
+                BatchStep::Type { text } => parsed.push(NativeBatchStep::TypeText(text)),
+                BatchStep::Press { keys } => {
+                    parsed.push(NativeBatchStep::KeyChord(parse_keys(&keys)?));
+                }
+                BatchStep::Scroll { x, y, dx, dy } => {
+                    parsed.push(NativeBatchStep::Pointer(PointerEvent::Scroll {
+                        x,
+                        y,
+                        dx,
+                        dy,
+                    }));
+                }
+                BatchStep::Wait { ms } => {
+                    if ms > 30_000 {
+                        return Err(DesktopError::input_failed(
+                            "batch wait step must be at most 30000 ms",
+                        ));
+                    }
+                    parsed.push(NativeBatchStep::Wait(Duration::from_millis(ms)));
+                }
+            }
+        }
+        let options = options.unwrap_or_default();
+        let target = Target::parse(&target);
+        match self.run(|reply| Request::Batch {
+            target,
+            steps: parsed,
+            takeover: options.takeover,
+            stop_on_dialog: options.stop_on_dialog.unwrap_or(true),
+            reply,
+        })? {
+            Response::Batch(v) => Ok(v),
+            _ => unexpected(),
+        }
+    }
+
     /// Capture a fresh native-detail region without replacing the full input
     /// coordinate frame.
     pub fn capture_region(
@@ -2058,6 +2470,116 @@ impl DesktopSession {
             id: window_id,
             reply,
         })
+    }
+
+    pub fn set_window_bounds(
+        &self,
+        window_id: String,
+        bounds: WindowBounds,
+    ) -> CoreResult<DesktopWindow> {
+        match self.run(move |reply| Request::SetWindowBounds {
+            id: window_id,
+            bounds,
+            reply,
+        })? {
+            Response::Window(v) => Ok(v),
+            _ => unexpected(),
+        }
+    }
+
+    pub fn window_action(&self, window_id: String, action: WindowAction) -> CoreResult<()> {
+        self.unit(move |reply| Request::WindowAction {
+            id: window_id,
+            action,
+            reply,
+        })
+    }
+
+    pub fn cursor_position(&self) -> CoreResult<DesktopPoint> {
+        match self.run(|reply| Request::CursorPosition { reply })? {
+            Response::Point(v) => Ok(v),
+            _ => unexpected(),
+        }
+    }
+
+    pub fn mouse_down(
+        &self,
+        target: String,
+        x: f64,
+        y: f64,
+        opts: Option<PointerOptions>,
+    ) -> CoreResult<()> {
+        let options = ParsedPointerOptions::parse(opts)?;
+        self.unit(move |reply| Request::MouseDown {
+            target: Target::parse(&target),
+            x,
+            y,
+            options,
+            reply,
+        })
+    }
+
+    pub fn mouse_up(
+        &self,
+        target: String,
+        x: f64,
+        y: f64,
+        opts: Option<PointerOptions>,
+    ) -> CoreResult<()> {
+        let options = ParsedPointerOptions::parse(opts)?;
+        self.unit(move |reply| Request::MouseUp {
+            target: Target::parse(&target),
+            x,
+            y,
+            options,
+            reply,
+        })
+    }
+
+    pub fn key_state(
+        &self,
+        target: String,
+        key: String,
+        down: bool,
+        opts: Option<PointerOptions>,
+    ) -> CoreResult<()> {
+        let keys = parse_keys(&[key])?;
+        let key = keys[0];
+        let takeover = ParsedPointerOptions::parse(opts)?.takeover;
+        self.unit(move |reply| Request::KeyState {
+            target: Target::parse(&target),
+            key,
+            down,
+            takeover,
+            reply,
+        })
+    }
+
+    pub fn ocr(&self, target: String, caps: Option<CaptureCaps>) -> CoreResult<OcrResult> {
+        let target = Target::parse(&target);
+        match self.run(move |reply| Request::Ocr {
+            target,
+            caps: caps.unwrap_or_default(),
+            reply,
+        })? {
+            Response::Ocr(v) => Ok(v),
+            _ => unexpected(),
+        }
+    }
+
+    pub fn quit_application(&self, id: String, force: bool) -> CoreResult<bool> {
+        match self.run(move |reply| Request::QuitApplication { id, force, reply })? {
+            Response::Bool(v) => Ok(v),
+            _ => unexpected(),
+        }
+    }
+
+    pub fn open_url(&self, url: String) -> CoreResult<()> {
+        self.unit(move |reply| Request::OpenUrl { url, reply })
+    }
+
+    pub fn open_path(&self, path: String) -> CoreResult<()> {
+        self.unit(move |reply| Request::OpenPath { path, reply })
     }
 
     pub fn ax_snapshot(

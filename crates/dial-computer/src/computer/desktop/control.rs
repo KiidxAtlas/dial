@@ -430,13 +430,61 @@ pub(crate) fn user_activity() -> u64 {
     USER_ACTIVITY.load(Ordering::Acquire)
 }
 
+/// Net pointer displacement (in points/pixels) required before mouse motion
+/// interrupts foreground control, so minor trackpad jitter or desk vibration
+/// does not abort an active foreground action. Clicks, drags, scrolls, and
+/// keys still interrupt immediately.
+#[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
+#[allow(dead_code)]
+pub(super) const MOTION_DEADZONE_PX: i64 = 24;
+
+#[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
+#[allow(dead_code)]
+struct ForegroundMotionState {
+    generation: u64,
+    motion_x: i64,
+    motion_y: i64,
+    anchor: Option<(i64, i64)>,
+}
+
+#[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
+#[allow(dead_code)]
+impl ForegroundMotionState {
+    const fn new(generation: u64) -> Self {
+        Self {
+            generation,
+            motion_x: 0,
+            motion_y: 0,
+            anchor: None,
+        }
+    }
+
+    fn record_delta(&mut self, dx: i64, dy: i64) -> bool {
+        self.motion_x = self.motion_x.saturating_add(dx);
+        self.motion_y = self.motion_y.saturating_add(dy);
+        let dist_sq = self
+            .motion_x
+            .saturating_mul(self.motion_x)
+            .saturating_add(self.motion_y.saturating_mul(self.motion_y));
+        dist_sq >= MOTION_DEADZONE_PX * MOTION_DEADZONE_PX
+    }
+
+    fn record_point(&mut self, x: i64, y: i64) -> bool {
+        let (ax, ay) = *self.anchor.get_or_insert((x, y));
+        let dx = x.saturating_sub(ax);
+        let dy = y.saturating_sub(ay);
+        let dist_sq = dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy));
+        dist_sq >= MOTION_DEADZONE_PX * MOTION_DEADZONE_PX
+    }
+}
+
 /// Shared physical-input interrupt state used by the OS monitors across macOS,
 /// Windows, and Linux so touching the mouse or keyboard yields foreground control.
 #[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
 #[allow(dead_code)]
 pub(super) struct PhysicalInputState {
     stop: EmergencyStop,
-    foreground: Mutex<Option<u64>>,
+    foreground: Mutex<Option<ForegroundMotionState>>,
 }
 
 #[cfg(any(test, dial_desktop_macos, dial_desktop_windows, dial_desktop_linux))]
@@ -458,17 +506,50 @@ impl PhysicalInputState {
         }
     }
 
+    pub(super) fn record_motion_delta(&self, dx: i64, dy: i64) {
+        let generation = {
+            let mut active = self.foreground.lock();
+            active
+                .as_mut()
+                .and_then(|guard| guard.record_delta(dx, dy).then_some(guard.generation))
+        };
+        if let Some(generation) = generation {
+            USER_ACTIVITY.fetch_add(1, Ordering::AcqRel);
+            if let Some(state) = self.stop.0.upgrade() {
+                CancellationSource(state)
+                    .cancel_generation(Some(generation), CancelReason::UserInput);
+            }
+        }
+    }
+
+    pub(super) fn record_motion_point(&self, x: i64, y: i64) {
+        let generation = {
+            let mut active = self.foreground.lock();
+            active
+                .as_mut()
+                .and_then(|guard| guard.record_point(x, y).then_some(guard.generation))
+        };
+        if let Some(generation) = generation {
+            USER_ACTIVITY.fetch_add(1, Ordering::AcqRel);
+            if let Some(state) = self.stop.0.upgrade() {
+                CancellationSource(state)
+                    .cancel_generation(Some(generation), CancelReason::UserInput);
+            }
+        }
+    }
+
     pub(super) fn interrupt_foreground(&self) {
         let active = self.foreground.lock();
-        if let Some(generation) = *active
+        if let Some(guard) = active.as_ref()
             && let Some(state) = self.stop.0.upgrade()
         {
-            CancellationSource(state).cancel_generation(Some(generation), CancelReason::UserInput);
+            CancellationSource(state)
+                .cancel_generation(Some(guard.generation), CancelReason::UserInput);
         }
     }
 
     pub(super) fn arm_foreground(&self, generation: u64) {
-        *self.foreground.lock() = Some(generation);
+        *self.foreground.lock() = Some(ForegroundMotionState::new(generation));
     }
 
     pub(super) fn disarm_foreground(&self) {

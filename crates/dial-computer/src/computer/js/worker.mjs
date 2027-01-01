@@ -135,7 +135,9 @@ function createNativeSession() {
 		listWindows: diagnostics => native("listWindows", { diagnostics }),
 		getWindow: id => readHandle("getWindow", id, { id }),
 		capture: (target, caps) => native("capture", { target, caps }),
+		captureDiff: (target, caps) => native("captureDiff", { target, caps }),
 		captureRegion: (target, region, caps) => native("captureRegion", { target, region, caps }),
+		batch: (target, steps, options) => native("batch", { target, steps, options }),
 		cancel: reason => native("cancel", { reason }),
 		retire: () => native("retire"),
 		listApplications: options => native("listApplications", { options }),
@@ -155,7 +157,18 @@ function createNativeSession() {
 		scroll: (target, x, y, dx, dy, opts) => native("scroll", { target, x, y, dx, dy, opts }),
 		typeText: (target, text, opts) => native("typeText", { target, text, opts }),
 		keyChord: (target, keys, opts) => native("keyChord", { target, keys, opts }),
+		mouseDown: (target, x, y, opts) => native("mouseDown", { target, x, y, opts }),
+		mouseUp: (target, x, y, opts) => native("mouseUp", { target, x, y, opts }),
+		keyDown: (target, key, opts) => native("keyDown", { target, key, opts }),
+		keyUp: (target, key, opts) => native("keyUp", { target, key, opts }),
+		cursorPosition: () => native("cursorPosition"),
 		raiseWindow: windowId => native("raiseWindow", { windowId }),
+		setWindowBounds: (windowId, bounds) => native("setWindowBounds", { windowId, bounds }),
+		windowAction: (windowId, action) => native("windowAction", { windowId, action }),
+		ocr: (target, caps) => native("ocr", { target, caps }),
+		quitApplication: (id, force) => native("quitApplication", { id, force }),
+		openUrl: url => native("openUrl", { url }),
+		openPath: path => native("openPath", { path }),
 		axSnapshot: (target, opts) => native("axSnapshot", { target, opts }),
 		axQuery: (target, query) => native("axQuery", { target, query }),
 		axElementAt: (target, x, y) => native("axElementAt", { target, x, y }),
@@ -213,12 +226,19 @@ function pointerArgs(method, target, x, y, options) {
 		const label = method === "scroll" ? "scroll point (pass {dx, dy} separately)" : `${method} point (pass options separately)`;
 		strictObject(x, ["x", "y", "target", "width", "height", "model"], label);
 		if (x.target !== undefined && x.target !== target) throw new ToolError(`${method}: point belongs to another target`);
-		if (options !== undefined || (y !== undefined && (!y || typeof y !== "object" || Array.isArray(y)))) {
-			throw new ToolError(`${method}(point, options?) cannot mix point and numeric coordinates`);
+		const isPlainObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+		// Allow `scroll({x, y}, {dx, dy}, {takeover: true})` by merging the third options object.
+		if (method === "scroll" && isPlainObject(y) && isPlainObject(options)) {
+			options = { ...y, ...options };
+			({ x, y } = x);
+		} else {
+			if (options !== undefined || (y !== undefined && !isPlainObject(y))) {
+				throw new ToolError(`${method}(point, options?) cannot mix point and numeric coordinates`);
+			}
+			if (y !== undefined && (method === "move" || method === "elementAt")) throw new ToolError(`${method}(point) takes no options`);
+			options = y;
+			({ x, y } = x);
 		}
-		if (y !== undefined && (method === "move" || method === "elementAt")) throw new ToolError(`${method}(point) takes no options`);
-		options = y;
-		({ x, y } = x);
 	}
 	if (!Number.isFinite(x) || !Number.isFinite(y)) {
 		throw new ToolError(`${method} needs two finite numbers (x, y) or {x, y} in the latest full screenshot of this same target.`);
@@ -493,6 +513,39 @@ function safeJsonStringify(value) {
 	}
 }
 
+const MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Keeps multi-screenshot runs within the host's 12 MB IPC frame cap by omitting
+ * the oldest inline base64 image payloads first while preserving their text
+ * summaries, disk paths, and the most recent inline screenshot(s).
+ */
+function fitDisplaysToFrame(displays, maxImageBytes = MAX_INLINE_IMAGE_BYTES) {
+	let imageBytes = 0;
+	let lastImageIndex = -1;
+	for (let i = 0; i < displays.length; i++) {
+		const entry = displays[i];
+		if (entry?.type === "image" && typeof entry.data === "string") {
+			imageBytes += entry.data.length;
+			lastImageIndex = i;
+		}
+	}
+	if (imageBytes <= maxImageBytes) return displays;
+	const trimmed = displays.slice();
+	for (let i = 0; i < trimmed.length && imageBytes > maxImageBytes; i++) {
+		if (i === lastImageIndex) continue;
+		const entry = trimmed[i];
+		if (entry?.type === "image" && typeof entry.data === "string") {
+			imageBytes -= entry.data.length;
+			trimmed[i] = {
+				type: "text",
+				text: "[earlier inline screenshot omitted to stay within the response frame limit; full PNG path is listed above]",
+			};
+		}
+	}
+	return trimmed;
+}
+
 /** Passes a return value across the run boundary: structured-cloneable as-is, else JSON round-trip, else String. */
 function cloneSafe(value) {
 	if (value === undefined) return undefined;
@@ -569,12 +622,24 @@ function bindRunFacade(target, signal) {
 					throwIfAborted(signal);
 					const result = Reflect.apply(value, current, args);
 					if (result && typeof result === "object" && typeof Reflect.get(result, "then") === "function") {
-						return markHandled(
+						const wrappedPromise = markHandled(
 							Promise.resolve(result).then(resolved => {
 								throwIfAborted(signal);
 								return resolved;
 							}),
 						);
+						for (const key of Object.keys(result)) {
+							if (typeof result[key] === "function") {
+								wrappedPromise[key] = (...methodArgs) =>
+									markHandled(
+										Promise.resolve(result[key](...methodArgs)).then(resolved => {
+											throwIfAborted(signal);
+											return resolved;
+										}),
+									);
+							}
+						}
+						return wrappedPromise;
 					}
 					throwIfAborted(signal);
 					return result;
@@ -1467,6 +1532,9 @@ async function emitScreenshot(context, frame, options, window) {
 		coordinateWidth: frame.coordinateWidth,
 		coordinateHeight: frame.coordinateHeight,
 		...(frame.region ? { region: frame.region } : {}),
+		...(frame.changed !== undefined ? { changed: frame.changed } : {}),
+		...(frame.changeRatio !== undefined ? { changeRatio: frame.changeRatio } : {}),
+		...(frame.fingerprint !== undefined ? { fingerprint: frame.fingerprint } : {}),
 	};
 	const scaled = frame.width !== frame.sourceWidth || frame.height !== frame.sourceHeight;
 	if (destination) context.screenshots.push({
@@ -1486,8 +1554,16 @@ async function emitScreenshot(context, frame, options, window) {
 		const previous = context.lastPreview;
 		const key = preview ? JSON.stringify(result) : undefined;
 		context.lastPreview = preview ? { key, data } : undefined;
-		const unchanged = preview && previous?.key === key && previous.data === data;
-		const suffix = destination ? ` → ${destination}` : unchanged ? " (unchanged preview)" : " (preview)";
+		const skipUnchanged = options?.skipUnchanged === true && frame.changed === false;
+		const unchanged = skipUnchanged || (preview && previous?.key === key && previous.data === data);
+		if (unchanged) result.unchanged = true;
+		const suffix = skipUnchanged
+			? " (unchanged frame; image omitted)"
+			: destination
+				? ` → ${destination}`
+				: unchanged
+					? " (unchanged preview)"
+					: " (preview)";
 		context.output.push({
 			type: "text",
 			text: frame.region
@@ -1527,10 +1603,48 @@ async function locateTarget(session, getContext, target, description) {
 
 function desktopHelp(topic) {
 	const signatures = {
-		window: ["desktop.windows({app?, title?, id?, pid?, focused?})", "desktop.window(id | filter | {binding})", "desktop.apps.list({query?, runningOnly?})", "desktop.apps.open(idOrName, options?)"],
+		window: [
+			"desktop.windows({app?, title?, id?, pid?, focused?})",
+			"desktop.window(id | filter | {binding})",
+			"win.setBounds({x?, y?, width?, height?})",
+			"win.moveTo(x, y)",
+			"win.resize(width, height)",
+			"win.minimize() / win.maximize() / win.restore() / win.close()",
+			"win.dialogs()",
+			"win.selectPath(path, {confirm?, takeover?})",
+			"win.batch(steps, {takeover?, stopOnDialog?})",
+			"win.waitUntil({ax?, axGone?, text?, changed?, settled?, dialog?}, {timeoutMs?, pollMs?, settleMs?})",
+			"desktop.apps.list({query?, runningOnly?})",
+			"desktop.apps.open(idOrName, options?)",
+			"desktop.apps.quit(idOrNameOrPid, {force?})",
+			"desktop.openUrl(url) / desktop.openPath(path)",
+		],
 		browser: ["desktop.browser.capabilities()", "desktop.browser.tabs({app, windowId?, titleContains?, urlContains?}) → {tabs, issues}", "(await desktop.ref(tab.ref)).activate(options?)"],
-		ax: ["win.ax({format: 'json', all?, maxDepth?, maxNodes?})", "win.axQuery(query) → nodes", "win.find({role?, title?, value?, limit?}) → elements", "(await desktop.ref(ref)).activate({expect: {elementValueEquals, timeoutMs?}})", "el.actions()", "el.value()", "el.attributes()"],
-		pointer: ["target.screenshot(options?)", "target.click(x, y, options?) or target.click({x, y}, options?)", "doubleClick, move, holdMouse and desktop.elementAt also accept points", "target.scroll(point, {dx?, dy?})", "target.drag([[x,y], {x,y}, …], options?)"],
+		ax: [
+			"win.ax({format: 'json', all?, maxDepth?, maxNodes?})",
+			"win.observe({annotate: true})",
+			"win.ocr() / win.findText(query, {caseSensitive?})",
+			"win.axQuery(query) → nodes",
+			"win.find({role?, title?, value?, limit?}) → elements",
+			"el.fill(text, {takeover?, submit?})",
+			"el.scrollIntoView({maxSteps?, takeover?})",
+			"(await desktop.ref(ref)).activate({expect?: {...}, fallback?: 'click'})",
+			"el.actions()",
+			"el.value()",
+			"el.attributes()",
+		],
+		pointer: [
+			"desktop.cursorPosition() → {x, y}",
+			"target.screenshot({preview?, annotate?, skipUnchanged?})",
+			"target.click(x, y, options?) or target.click({x, y}, options?)",
+			"target.mouseDown(x, y, options?) / target.mouseUp(x, y, options?)",
+			"target.keyDown(key, options?) / target.keyUp(key, options?)",
+			"target.paste(text, {takeover?, restoreClipboard?})",
+			"doubleClick, move, holdMouse and desktop.elementAt also accept points",
+			"target.scroll(point, {dx?, dy?}, options?)",
+			"target.drag([[x,y], {x,y}, …], options?)",
+			"desktop.clipboard.{read, write, readImage, writeImage}",
+		],
 	};
 	if (topic === undefined) return signatures;
 	if (typeof topic !== "string" || !Object.hasOwn(signatures, topic)) throw new ToolError(`help topics: ${Object.keys(signatures).join(", ")}`);
@@ -1635,6 +1749,59 @@ class El {
 		await nativeCall(context.signal, () => this.#session.axSetValue(this.ref, value));
 	}
 
+	/**
+	 * Fills a text control cleanly across both native apps and browser web content.
+	 * Uses native AX `setValue()` first; if the target is web content or rejects
+	 * `AXValue` writes, falls back to clicking the element, selecting all, and typing.
+	 */
+	async fill(value, options = {}) {
+		const context = this.#getContext();
+		guardRun(context, "fill");
+		if (typeof value !== "string") throw new ToolError("el.fill(value, options?) requires a string value");
+		strictObject(options, ["takeover", "submit", "fallback"], "el.fill options");
+		let method = "ax";
+		let target = null;
+		const useKeyboard = async () => {
+			const node = await nativeCall(context.signal, () => this.#session.axNode(this.ref));
+			target = node.windowId ?? "desktop";
+			const takeover = options.takeover ?? (process.platform === "darwin" ? true : undefined);
+			const opts = pointerOptions({ takeover });
+			await nativeCall(context.signal, () => this.#session.axClick(this.ref, opts));
+			const selectAll = process.platform === "darwin" ? ["Meta", "a"] : ["Ctrl", "a"];
+			await nativeCall(context.signal, () => this.#session.keyChord(target, selectAll, opts));
+			if (value.length > 0) {
+				await nativeCall(context.signal, () => this.#session.typeText(target, value, opts));
+			} else {
+				await nativeCall(context.signal, () => this.#session.keyChord(target, ["Backspace"], opts));
+			}
+			context.pendingInput = target;
+			method = "keyboard";
+		};
+		if (options.takeover === true) {
+			await useKeyboard();
+		} else {
+			try {
+				await nativeCall(context.signal, () => this.#session.axSetValue(this.ref, value));
+			} catch (error) {
+				const message = error?.message ?? "";
+				const isWebOrUnsettable =
+					/web content|incomplete AX ancestry|not settable|terminal AX text/i.test(message);
+				if (options.fallback === false || !isWebOrUnsettable) throw error;
+				await useKeyboard();
+			}
+		}
+		if (options.submit === true) {
+			if (!target) {
+				const node = await nativeCall(context.signal, () => this.#session.axNode(this.ref));
+				target = node.windowId ?? "desktop";
+			}
+			const takeover = options.takeover ?? (process.platform === "darwin" ? true : undefined);
+			await nativeCall(context.signal, () => this.#session.keyChord(target, ["Enter"], pointerOptions({ takeover })));
+			context.pendingInput = target;
+		}
+		return { method, submitted: options.submit === true };
+	}
+
 	async bounds() {
 		const { signal } = this.#getContext();
 		const node = await nativeCall(signal, () => this.#session.axNode(this.ref));
@@ -1665,8 +1832,14 @@ class El {
 		strictObject(plan, ["expect", "fallback"], "activate options");
 		if (plan.fallback !== undefined && (plan.fallback !== "click" || !plan.expect)) throw new ToolError("activate fallback must be 'click' with an observable expect condition");
 		if (!Object.hasOwn(plan, "expect")) {
+			const node = await nativeCall(context.signal, () => this.#session.axNode(this.ref));
+			if (node.nativeRole?.startsWith("AX") && node.actions?.length && !node.actions.includes("AXPress")) {
+				await nativeCall(context.signal, () => this.#session.axClick(this.ref, pointerOptions()));
+				if (node.windowId) context.pendingInput = node.windowId;
+				return { outcome: "dispatched", method: "click", inputSent: true };
+			}
 			await this.press();
-			return { outcome: "dispatched", inputSent: true };
+			return { outcome: "dispatched", method: "press", inputSent: true };
 		}
 		const { expect } = plan;
 		strictObject(expect, ["windowTitleContains", "elementQuery", "elementValueEquals", "elementFocused", "selected", "timeoutMs"], "activate expectation");
@@ -1713,6 +1886,58 @@ class El {
 		await nativeCall(context.signal, () => this.#session.axFocus(this.ref));
 	}
 
+	/**
+	 * Scrolls this element into view using native AX (`AXScrollToVisible` /
+	 * `ScrollIntoView`) when available, falling back to incremental window
+	 * scrolling toward the element's bounds.
+	 */
+	async scrollIntoView(options = {}) {
+		const context = this.#getContext();
+		guardRun(context, "scrollIntoView");
+		strictObject(options, ["maxSteps", "takeover"], "el.scrollIntoView options");
+		const node = await nativeCall(context.signal, () => this.#session.axNode(this.ref));
+		const actions = node.actions ?? [];
+		const nativeAction = actions.find(a => a === "AXScrollToVisible" || /^scrollintoview$/i.test(a));
+		if (nativeAction) {
+			await nativeCall(context.signal, () => this.#session.axPerform(this.ref, nativeAction));
+			const bounds = await this.bounds();
+			return { scrolled: true, method: "ax", bounds };
+		}
+		if (!node.windowId) {
+			return { scrolled: false, method: "none", bounds: await this.bounds() };
+		}
+		const win = await nativeCall(context.signal, () => this.#session.getWindow(node.windowId));
+		const maxSteps = Number.isInteger(options.maxSteps) ? Math.max(1, Math.min(options.maxSteps, 20)) : 8;
+		const isVisible = b =>
+			b &&
+			b.x + b.width > win.x &&
+			b.x < win.x + win.width &&
+			b.y + b.height > win.y &&
+			b.y < win.y + win.height;
+		let bounds = await this.bounds();
+		if (isVisible(bounds)) return { scrolled: false, method: "already_visible", bounds };
+		if (!bounds) return { scrolled: false, method: "none", bounds: null };
+		// Establish a coordinate frame for scrolling inside the window.
+		const frame = await nativeCall(context.signal, () =>
+			this.#session.capture(node.windowId, captureCaps(context, { preview: true })),
+		);
+		const cx = Math.round(frame.coordinateWidth / 2);
+		const cy = Math.round(frame.coordinateHeight / 2);
+		const opts = pointerOptions({ takeover: options.takeover });
+		for (let i = 0; i < maxSteps; i++) {
+			const dy = bounds.y < win.y ? -240 : bounds.y + bounds.height > win.y + win.height ? 240 : 0;
+			const dx = bounds.x < win.x ? -240 : bounds.x + bounds.width > win.x + win.width ? 240 : 0;
+			if (dx === 0 && dy === 0) break;
+			await nativeCall(context.signal, () => this.#session.scroll(node.windowId, cx, cy, dx, dy, opts));
+			context.pendingInput = node.windowId;
+			await sleep(80, context.signal);
+			bounds = await this.bounds();
+			if (isVisible(bounds)) return { scrolled: true, method: "scroll", bounds };
+			if (!bounds) break;
+		}
+		return { scrolled: true, method: "scroll", bounds };
+	}
+
 	async parent() {
 		const { signal } = this.#getContext();
 		const node = await nativeCall(signal, () => this.#session.axParent(this.ref));
@@ -1728,6 +1953,18 @@ class El {
 }
 
 const ELEMENT_METHODS = Object.getOwnPropertyNames(El.prototype).filter(name => name !== "constructor");
+
+/** Returns a promise for an `El` that also proxies every `El` method for chaining without `await`. */
+function refPromise(session, getContext, ref) {
+	const promise = markHandled((async () => {
+		const { signal } = getContext();
+		return new El(session, getContext, await nativeCall(signal, () => session.axNode(ref)));
+	})());
+	for (const method of ELEMENT_METHODS) {
+		promise[method] = (...args) => promise.then(el => el[method](...args));
+	}
+	return promise;
+}
 
 /** Element arrays from `find()`/`children()` reject element helpers with the fix instead of "x.click is not a function". */
 function elementList(elements) {
@@ -1816,6 +2053,9 @@ class Win {
 	}
 
 	screenshot(options) {
+		if (options?.annotate === true) {
+			return this.observe(options);
+		}
 		return captureScreenshot(this.#session, this.#getContext, this.id, options, undefined, this);
 	}
 
@@ -1895,6 +2135,11 @@ class Win {
 	async press(chord, options) {
 		const context = this.#getContext();
 		guardRun(context, "press");
+		if (typeof chord === "string" && /^e\d+$/.test(chord.trim())) {
+			throw new ToolError(
+				`press(${JSON.stringify(chord)}) on a window sends a keyboard chord, not an accessibility ref. To press element ${chord}, use \`await win.ref(${JSON.stringify(chord)}).press()\`.`,
+			);
+		}
 		await guardKeyboard(this.#session, context, this.id, this.pid);
 		await nativeCall(context.signal, () => this.#session.keyChord(this.id, chordKeys(chord), pointerOptions(options)));
 		context.pendingInput = this.id;
@@ -1920,6 +2165,147 @@ class Win {
 		context.pendingInput = this.id;
 	}
 
+	async mouseDown(x, y, options) {
+		const context = this.#getContext();
+		guardRun(context, "mouseDown");
+		[x, y, options] = pointerArgs("mouseDown", this.id, x, y, options);
+		await nativeCall(context.signal, () => this.#session.mouseDown(this.id, x, y, pointerOptions(options)));
+		context.pendingInput = this.id;
+	}
+
+	async mouseUp(x, y, options) {
+		const context = this.#getContext();
+		guardRun(context, "mouseUp");
+		[x, y, options] = pointerArgs("mouseUp", this.id, x, y, options);
+		await nativeCall(context.signal, () => this.#session.mouseUp(this.id, x, y, pointerOptions(options)));
+		context.pendingInput = this.id;
+	}
+
+	async keyDown(key, options) {
+		const context = this.#getContext();
+		guardRun(context, "keyDown");
+		if (typeof key !== "string" || !key.trim()) throw new ToolError("keyDown requires a non-empty key name");
+		await guardKeyboard(this.#session, context, this.id, this.pid);
+		await nativeCall(context.signal, () => this.#session.keyDown(this.id, key, pointerOptions(options)));
+		context.pendingInput = this.id;
+	}
+
+	async keyUp(key, options) {
+		const context = this.#getContext();
+		guardRun(context, "keyUp");
+		if (typeof key !== "string" || !key.trim()) throw new ToolError("keyUp requires a non-empty key name");
+		await guardKeyboard(this.#session, context, this.id, this.pid);
+		await nativeCall(context.signal, () => this.#session.keyUp(this.id, key, pointerOptions(options)));
+		context.pendingInput = this.id;
+	}
+
+	/**
+	 * Pastes `text` via the system clipboard (`Cmd+V` on macOS, `Ctrl+V` on
+	 * Windows/Linux) and restores the previous clipboard text afterwards.
+	 * Ideal for long text, code blocks, multiline strings, or emoji/Unicode.
+	 */
+	async paste(text, options = {}) {
+		const context = this.#getContext();
+		guardRun(context, "paste");
+		if (typeof text !== "string") throw new ToolError("paste(text, options?) requires a string");
+		strictObject(options, ["takeover", "restoreClipboard", "settleMs"], "paste options");
+		const restore = options.restoreClipboard !== false;
+		const settleMs = Number.isFinite(options.settleMs) ? Math.max(0, Math.min(options.settleMs, 2000)) : 80;
+		await guardKeyboard(this.#session, context, this.id, this.pid);
+		let previous = null;
+		let hadPrevious = false;
+		if (restore) {
+			try {
+				previous = await nativeCall(context.signal, () => native("clipboardRead"));
+				hadPrevious = typeof previous === "string";
+			} catch {
+				hadPrevious = false;
+			}
+		}
+		try {
+			await nativeCall(context.signal, () => native("clipboardWrite", { text }));
+			const chord = process.platform === "darwin" ? ["Meta", "v"] : ["Ctrl", "v"];
+			await nativeCall(context.signal, () =>
+				this.#session.keyChord(this.id, chord, pointerOptions({ takeover: options.takeover })),
+			);
+			context.pendingInput = this.id;
+			if (restore && settleMs > 0) await sleep(settleMs, context.signal);
+		} finally {
+			if (restore && hadPrevious) {
+				try {
+					await native("clipboardWrite", { text: previous });
+				} catch {
+					// Best-effort restoration.
+				}
+			}
+		}
+	}
+
+	/** Runs native on-device OCR on this target and returns text + clickable line bounds. */
+	async ocr(options = {}) {
+		const context = this.#getContext();
+		strictObject(options, ["preview", "maxWidth", "maxHeight"], "ocr options");
+		return await nativeCall(context.signal, () => this.#session.ocr(this.id, captureCaps(context, options)));
+	}
+
+	/** Finds OCR text lines matching a string or RegExp, returning clickable `{text, x, y, width, height, cx, cy}` entries. */
+	async findText(query, options = {}) {
+		if (typeof query !== "string" && !(query instanceof RegExp)) {
+			throw new ToolError("findText(query, options?) requires a string or RegExp");
+		}
+		strictObject(options, ["caseSensitive", "preview", "maxWidth", "maxHeight"], "findText options");
+		const { caseSensitive, ...ocrOpts } = options;
+		const res = await this.ocr(ocrOpts);
+		const needle = typeof query === "string" && !caseSensitive ? query.toLowerCase() : query;
+		return (res.lines ?? []).filter(line => {
+			if (needle instanceof RegExp) return needle.test(line.text);
+			return caseSensitive ? line.text.includes(needle) : line.text.toLowerCase().includes(needle);
+		});
+	}
+
+	/**
+	 * Portable file-dialog navigation: opens the path entry bar (`Cmd+Shift+G`
+	 * on macOS, `Ctrl+L` on Linux, `Alt+N` on Windows), pastes `filePath`, and
+	 * presses Enter (and a second Enter when `confirm: true`).
+	 */
+	async selectPath(filePath, options = {}) {
+		const context = this.#getContext();
+		guardRun(context, "selectPath");
+		if (typeof filePath !== "string" || !filePath.trim() || filePath.includes("\0")) {
+			throw new ToolError("selectPath(filePath, options?) requires a non-empty path without NUL");
+		}
+		strictObject(options, ["confirm", "takeover", "settleMs"], "selectPath options");
+		const settleMs = Number.isFinite(options.settleMs) ? Math.max(50, Math.min(options.settleMs, 2000)) : 200;
+		const takeover = options.takeover ?? true;
+		const opts = pointerOptions({ takeover });
+		await guardKeyboard(this.#session, context, this.id, this.pid);
+		if (process.platform === "darwin") {
+			await nativeCall(context.signal, () => this.#session.keyChord(this.id, ["Meta", "Shift", "g"], opts));
+			await sleep(settleMs, context.signal);
+			await this.paste(filePath, { takeover });
+			await sleep(80, context.signal);
+			await nativeCall(context.signal, () => this.#session.keyChord(this.id, ["Enter"], opts));
+		} else if (process.platform === "win32") {
+			await nativeCall(context.signal, () => this.#session.keyChord(this.id, ["Alt", "n"], opts));
+			await sleep(settleMs, context.signal);
+			await this.paste(filePath, { takeover });
+			await sleep(80, context.signal);
+			await nativeCall(context.signal, () => this.#session.keyChord(this.id, ["Enter"], opts));
+		} else {
+			await nativeCall(context.signal, () => this.#session.keyChord(this.id, ["Ctrl", "l"], opts));
+			await sleep(settleMs, context.signal);
+			await this.paste(filePath, { takeover });
+			await sleep(80, context.signal);
+			await nativeCall(context.signal, () => this.#session.keyChord(this.id, ["Enter"], opts));
+		}
+		if (options.confirm === true) {
+			await sleep(settleMs, context.signal);
+			await nativeCall(context.signal, () => this.#session.keyChord(this.id, ["Enter"], opts));
+		}
+		context.pendingInput = this.id;
+		return { path: filePath, confirmed: options.confirm === true };
+	}
+
 	async observe(options) {
 		const context = this.#getContext();
 		if (options?.preferAx !== undefined) {
@@ -1934,7 +2320,7 @@ class Win {
 			this.#session.observe(
 				this.id,
 				captureCaps(context, options),
-				options && { all: options.all, maxDepth: options.maxDepth },
+				options && { all: options.all, maxDepth: options.maxDepth, annotate: options.annotate },
 			),
 		);
 		const screenshot = await emitScreenshot(context, result.capture, options, this);
@@ -1944,6 +2330,7 @@ class Win {
 			ax: result.accessibility.text,
 			nodeCount: result.accessibility.nodeCount,
 			truncated: result.accessibility.truncated,
+			...(result.accessibility.visualRegions ? { visualRegions: result.accessibility.visualRegions } : {}),
 		};
 	}
 
@@ -2028,6 +2415,222 @@ class Win {
 		};
 	}
 
+	/** Visible sibling windows, sheets, or modal dialogs owned by the same process, focused first. */
+	async dialogs() {
+		if (!Number.isInteger(this.pid) || this.pid <= 0) return [];
+		const { signal, snapshot } = this.#getContext();
+		const listing = await listWindowSnapshot(this.#session, signal, snapshot.runtimeIdentity);
+		return listing.windows
+			.filter(window => window.pid === this.pid && window.id !== this.id)
+			.sort((a, b) => Number(b.focused) - Number(a.focused))
+			.map(window => Object.assign(new Win(this.#session, this.#getContext, window), window));
+	}
+
+	/**
+	 * Runs a cohesive sequence of window steps (click, doubleClick, type, press,
+	 * scroll, wait, fill) with shared `takeover` and optional early stop if a
+	 * modal dialog or sheet opens on the same process.
+	 *
+	 * Contiguous native input steps (`click`, `doubleClick`, `type`, `press`,
+	 * `scroll`, `wait`) are dispatched in a single native `batch` call so
+	 * foreground focus is acquired and restored once without per-step flicker.
+	 */
+	async batch(steps, options = {}) {
+		const context = this.#getContext();
+		guardRun(context, "batch");
+		if (!Array.isArray(steps) || steps.length < 1 || steps.length > 32) {
+			throw new ToolError("win.batch(steps, options?) requires 1–32 steps");
+		}
+		strictObject(options, ["takeover", "stopOnDialog"], "win.batch options");
+		const stopOnDialog = options.stopOnDialog !== false;
+		const canNative = typeof this.#session.batch === "function";
+		const toNativeStep = step => {
+			switch (step.action) {
+				case "click": {
+					const [x, y] = pointerArgs("click", this.id, step.x, step.y);
+					return { action: "click", x, y, button: step.button, count: step.count, modifiers: step.modifiers };
+				}
+				case "doubleClick": {
+					const [x, y] = pointerArgs("doubleClick", this.id, step.x, step.y);
+					return { action: "doubleClick", x, y, button: step.button, modifiers: step.modifiers };
+				}
+				case "type":
+					return { action: "type", text: String(step.text ?? "") };
+				case "press":
+					return { action: "press", keys: chordKeys(step.chord ?? step.keys) };
+				case "scroll": {
+					const [x, y] = pointerArgs("scroll", this.id, step.x, step.y);
+					return { action: "scroll", x, y, dx: step.dx ?? 0, dy: step.dy ?? 0 };
+				}
+				case "wait":
+					return { action: "wait", ms: Math.max(0, Math.round(step.ms ?? 100)) };
+				default:
+					return null;
+			}
+		};
+		const priorDialogs = stopOnDialog ? new Set((await this.dialogs()).map(d => d.id)) : new Set();
+		let completed = 0;
+		let index = 0;
+		while (index < steps.length) {
+			const step = steps[index];
+			if (!step || typeof step !== "object" || Array.isArray(step)) {
+				throw new ToolError("each batch step must be an object with an `action` field");
+			}
+			// Coalesce contiguous native-eligible steps sharing the same takeover mode.
+			if (canNative && step.action !== "fill") {
+				const runTakeover = step.takeover ?? options.takeover;
+				const nativeSteps = [];
+				let hasKeyboard = false;
+				let end = index;
+				while (end < steps.length) {
+					const candidate = steps[end];
+					if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+						throw new ToolError("each batch step must be an object with an `action` field");
+					}
+					if (candidate.action === "fill") break;
+					const candidateTakeover = candidate.takeover ?? options.takeover;
+					if (candidateTakeover !== runTakeover) break;
+					const mapped = toNativeStep(candidate);
+					if (!mapped) throw new ToolError(`unsupported batch action: ${String(candidate.action)}`);
+					if (candidate.action === "type" || candidate.action === "press") hasKeyboard = true;
+					nativeSteps.push(mapped);
+					end += 1;
+				}
+				if (hasKeyboard) await guardKeyboard(this.#session, context, this.id, this.pid);
+				const result = await nativeCall(context.signal, () =>
+					this.#session.batch(this.id, nativeSteps, {
+						...(runTakeover !== undefined ? { takeover: runTakeover } : {}),
+						stopOnDialog,
+					}),
+				);
+				completed += result.completed;
+				context.pendingInput = this.id;
+				if (result.stoppedForDialog) {
+					const dialogs = (result.dialogs ?? []).map(w => Object.assign(new Win(this.#session, this.#getContext, w), w));
+					return { completed, total: steps.length, stoppedForDialog: true, dialogs };
+				}
+				index = end;
+				continue;
+			}
+			const takeover = step.takeover ?? options.takeover;
+			const opts = takeover === undefined ? undefined : { takeover };
+			switch (step.action) {
+				case "click":
+					await this.click(step.x, step.y, { ...opts, button: step.button, count: step.count, modifiers: step.modifiers });
+					break;
+				case "doubleClick":
+					await this.doubleClick(step.x, step.y, { ...opts, button: step.button, modifiers: step.modifiers });
+					break;
+				case "type":
+					await this.type(step.text, opts);
+					break;
+				case "press":
+					await this.press(step.chord ?? step.keys, opts);
+					break;
+				case "scroll":
+					await this.scroll(step.x, step.y, { dx: step.dx ?? 0, dy: step.dy ?? 0, ...opts });
+					break;
+				case "fill": {
+					const el = await this.ref(step.ref);
+					await el.fill(step.value, { takeover, submit: step.submit });
+					break;
+				}
+				case "wait":
+					await sleep(step.ms ?? 100, context.signal);
+					break;
+				default:
+					throw new ToolError(`unsupported batch action: ${String(step.action)}`);
+			}
+			completed += 1;
+			index += 1;
+			if (stopOnDialog && step.action !== "wait") {
+				const currentDialogs = await this.dialogs();
+				const opened = currentDialogs.filter(d => !priorDialogs.has(d.id));
+				if (opened.length > 0) {
+					return { completed, total: steps.length, stoppedForDialog: true, dialogs: opened };
+				}
+			}
+		}
+		return { completed, total: steps.length, stoppedForDialog: false, dialogs: [] };
+	}
+
+	/**
+	 * Change-aware polling helper replacing brittle fixed `sleep()` calls.
+	 * Supports `{ ax, axGone, text, changed, settled, dialog }`.
+	 */
+	async waitUntil(condition, options = {}) {
+		const context = this.#getContext();
+		if (!condition || typeof condition !== "object" || Array.isArray(condition)) {
+			throw new ToolError("win.waitUntil(condition, options?) requires a condition object");
+		}
+		strictObject(condition, ["ax", "axGone", "text", "changed", "settled", "dialog"], "win.waitUntil condition");
+		strictObject(options, ["timeoutMs", "pollMs", "minChangeRatio", "settleMs", "throwOnTimeout"], "win.waitUntil options");
+		const timeoutMs = Number.isFinite(options.timeoutMs) ? Math.max(0, options.timeoutMs) : 5000;
+		const pollMs = Number.isFinite(options.pollMs) ? Math.max(25, options.pollMs) : 150;
+		const minChangeRatio = Number.isFinite(options.minChangeRatio) ? options.minChangeRatio : 0.002;
+		const settleMs = Number.isFinite(options.settleMs) ? Math.max(50, options.settleMs) : 350;
+		const throwOnTimeout = options.throwOnTimeout !== false;
+		const started = Date.now();
+		const deadline = started + timeoutMs;
+		const priorDialogs = condition.dialog ? new Set((await this.dialogs()).map(d => d.id)) : null;
+		const caps = captureCaps(context, { preview: true });
+		if (condition.changed || condition.settled) {
+			// Establish baseline frame without PNG encoding.
+			await nativeCall(context.signal, () => this.#session.captureDiff(this.id, caps));
+		}
+		let settledSince = null;
+		while (true) {
+			throwIfAborted(context.signal);
+			if (condition.ax !== undefined) {
+				const matches = await this.find(condition.ax);
+				if (matches.length > 0) {
+					return { matched: true, elapsedMs: Date.now() - started, matches };
+				}
+			} else if (condition.axGone !== undefined) {
+				const matches = await this.find(condition.axGone);
+				if (matches.length === 0) {
+					return { matched: true, elapsedMs: Date.now() - started };
+				}
+			} else if (condition.text !== undefined) {
+				const snapshot = await this.ax();
+				const hit = condition.text instanceof RegExp
+					? condition.text.test(snapshot)
+					: snapshot.includes(String(condition.text));
+				if (hit) {
+					return { matched: true, elapsedMs: Date.now() - started };
+				}
+			} else if (condition.dialog) {
+				const opened = (await this.dialogs()).filter(d => !priorDialogs.has(d.id));
+				if (opened.length > 0) {
+					return { matched: true, elapsedMs: Date.now() - started, dialogs: opened };
+				}
+			} else if (condition.changed) {
+				const diff = await nativeCall(context.signal, () => this.#session.captureDiff(this.id, caps));
+				if (diff.changed && diff.changeRatio >= minChangeRatio) {
+					return { matched: true, elapsedMs: Date.now() - started, diff };
+				}
+			} else if (condition.settled) {
+				const diff = await nativeCall(context.signal, () => this.#session.captureDiff(this.id, caps));
+				if (!diff.changed || diff.changeRatio < minChangeRatio) {
+					if (settledSince === null) settledSince = Date.now();
+					if (Date.now() - settledSince >= settleMs) {
+						return { matched: true, elapsedMs: Date.now() - started, diff };
+					}
+				} else {
+					settledSince = null;
+				}
+			} else {
+				throw new ToolError("win.waitUntil requires one of: ax, axGone, text, changed, settled, or dialog");
+			}
+			const remaining = deadline - Date.now();
+			if (remaining <= 0) {
+				if (!throwOnTimeout) return { matched: false, elapsedMs: Date.now() - started };
+				throw new ToolError(`win.waitUntil timed out after ${timeoutMs}ms waiting for ${JSON.stringify(condition)}`);
+			}
+			await sleep(Math.min(pollMs, remaining), context.signal);
+		}
+	}
+
 	async bringToCurrentSpace() {
 		const context = this.#getContext();
 		guardRun(context, "bringToCurrentSpace");
@@ -2038,6 +2641,54 @@ class Win {
 		const context = this.#getContext();
 		guardRun(context, "raise");
 		await nativeCall(context.signal, () => this.#session.raiseWindow(this.id));
+	}
+
+	async setBounds(bounds) {
+		const context = this.#getContext();
+		guardRun(context, "setBounds");
+		if (!bounds || typeof bounds !== "object" || Array.isArray(bounds)) {
+			throw new ToolError("win.setBounds({x?, y?, width?, height?}) requires an object");
+		}
+		strictObject(bounds, ["x", "y", "width", "height"], "win.setBounds");
+		const updated = await nativeCall(context.signal, () => this.#session.setWindowBounds(this.id, bounds));
+		Object.assign(this, updated);
+		return updated;
+	}
+
+	async moveTo(x, y) {
+		if (!Number.isFinite(x) || !Number.isFinite(y)) throw new ToolError("win.moveTo(x, y) requires finite numbers");
+		return await this.setBounds({ x: Math.round(x), y: Math.round(y) });
+	}
+
+	async resize(width, height) {
+		if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) {
+			throw new ToolError("win.resize(width, height) requires positive numbers");
+		}
+		return await this.setBounds({ width: Math.round(width), height: Math.round(height) });
+	}
+
+	async minimize() {
+		const context = this.#getContext();
+		guardRun(context, "minimize");
+		await nativeCall(context.signal, () => this.#session.windowAction(this.id, "minimize"));
+	}
+
+	async maximize() {
+		const context = this.#getContext();
+		guardRun(context, "maximize");
+		await nativeCall(context.signal, () => this.#session.windowAction(this.id, "maximize"));
+	}
+
+	async restore() {
+		const context = this.#getContext();
+		guardRun(context, "restore");
+		await nativeCall(context.signal, () => this.#session.windowAction(this.id, "restore"));
+	}
+
+	async close() {
+		const context = this.#getContext();
+		guardRun(context, "close");
+		await nativeCall(context.signal, () => this.#session.windowAction(this.id, "close"));
 	}
 
 	async ax(options) {
@@ -2074,14 +2725,7 @@ class Win {
 	}
 
 	ref(ref) {
-		const promise = (async () => {
-			const { signal } = this.#getContext();
-			return new El(this.#session, this.#getContext, await nativeCall(signal, () => this.#session.axNode(ref)));
-		})();
-		for (const method of ["press", "activate", "click", "doubleClick", "focus", "setValue", "fill", "type", "select", "reveal", "scroll", "screenshot", "value", "text", "bounds"]) {
-			promise[method] = (...args) => promise.then(el => el[method](...args));
-		}
-		return promise;
+		return refPromise(this.#session, this.#getContext, ref);
 	}
 }
 
@@ -2313,7 +2957,12 @@ class ComputerWorkerCore {
 				type: "result",
 				id: message.id,
 				ok: true,
-				payload: { displays: output.finish(), returnValue: cloneSafe(returnValue), screenshots, capabilities },
+				payload: {
+					displays: fitDisplaysToFrame(output.finish()),
+					returnValue: cloneSafe(returnValue),
+					screenshots,
+					capabilities,
+				},
 			});
 		}
 	}
@@ -2480,6 +3129,13 @@ class ComputerWorkerCore {
 					press: target.press.bind(target),
 					holdKeys: target.holdKeys.bind(target),
 					holdMouse: target.holdMouse.bind(target),
+					mouseDown: target.mouseDown.bind(target),
+					mouseUp: target.mouseUp.bind(target),
+					keyDown: target.keyDown.bind(target),
+					keyUp: target.keyUp.bind(target),
+					paste: target.paste.bind(target),
+					ocr: target.ocr.bind(target),
+					findText: target.findText.bind(target),
 				});
 			},
 			apps: {
@@ -2492,6 +3148,28 @@ class ComputerWorkerCore {
 					guardRun(context, "apps.open");
 					return await nativeCall(context.signal, () => session.openApplication(id, options));
 				},
+				quit: async (id, options = {}) => {
+					const context = getContext();
+					guardRun(context, "apps.quit");
+					strictObject(options, ["force"], "apps.quit options");
+					return await nativeCall(context.signal, () => session.quitApplication(String(id), options.force === true));
+				},
+			},
+			openUrl: async url => {
+				const context = getContext();
+				guardRun(context, "openUrl");
+				if (typeof url !== "string" || !url.trim()) throw new ToolError("desktop.openUrl(url) requires a non-empty URL");
+				await nativeCall(context.signal, () => session.openUrl(url));
+			},
+			openPath: async filePath => {
+				const context = getContext();
+				guardRun(context, "openPath");
+				if (typeof filePath !== "string" || !filePath.trim()) throw new ToolError("desktop.openPath(path) requires a non-empty path");
+				await nativeCall(context.signal, () => session.openPath(filePath));
+			},
+			cursorPosition: async () => {
+				const { signal } = getContext();
+				return await nativeCall(signal, () => session.cursorPosition());
 			},
 			control: {
 				acquire: async options => {
@@ -2570,6 +3248,13 @@ class ComputerWorkerCore {
 			press: desktopTarget.press.bind(desktopTarget),
 			holdKeys: desktopTarget.holdKeys.bind(desktopTarget),
 			holdMouse: desktopTarget.holdMouse.bind(desktopTarget),
+			mouseDown: desktopTarget.mouseDown.bind(desktopTarget),
+			mouseUp: desktopTarget.mouseUp.bind(desktopTarget),
+			keyDown: desktopTarget.keyDown.bind(desktopTarget),
+			keyUp: desktopTarget.keyUp.bind(desktopTarget),
+			paste: desktopTarget.paste.bind(desktopTarget),
+			ocr: desktopTarget.ocr.bind(desktopTarget),
+			findText: desktopTarget.findText.bind(desktopTarget),
 			elementAt: async (x, y) => {
 				const { signal } = getContext();
 				[x, y] = pointerArgs("elementAt", "desktop", x, y);
@@ -2581,10 +3266,7 @@ class ComputerWorkerCore {
 				const node = await nativeCall(signal, () => session.axFocused());
 				return node ? el(node) : null;
 			},
-			ref: async ref => {
-				const { signal } = getContext();
-				return el(await nativeCall(signal, () => session.axNode(ref)));
-			},
+			ref: ref => refPromise(session, getContext, ref),
 			clipboard: {
 				read: async () => {
 					const { signal } = getContext();
@@ -2594,6 +3276,22 @@ class ComputerWorkerCore {
 					const context = getContext();
 					guardRun(context, "clipboard.write");
 					await nativeCall(context.signal, () => native("clipboardWrite", { text }));
+				},
+				readImage: async () => {
+					const { signal } = getContext();
+					return await nativeCall(signal, () => native("clipboardReadImage"));
+				},
+				writeImage: async input => {
+					const context = getContext();
+					guardRun(context, "clipboard.writeImage");
+					if (typeof input === "string") {
+						await nativeCall(context.signal, () => native("clipboardWriteImage", { path: input }));
+					} else if (input && typeof input === "object" && !Array.isArray(input)) {
+						strictObject(input, ["data", "path"], "clipboard.writeImage");
+						await nativeCall(context.signal, () => native("clipboardWriteImage", input));
+					} else {
+						throw new ToolError("clipboard.writeImage requires a file path or {data | path}");
+					}
 				},
 			},
 			task: {
@@ -2647,6 +3345,13 @@ class ComputerWorkerCore {
 // ---------------------------------------------------------------------------
 // Entry: line-delimited JSON over stdin/stdout
 // ---------------------------------------------------------------------------
+
+// Prevent stray unawaited promises in user scripts (e.g. returning `[win.ref(id)]`)
+// from crashing the persistent worker process.
+process.on("unhandledRejection", reason => {
+	const message = reason instanceof Error ? reason.message : String(reason);
+	process.stderr.write(`computer worker: unhandled rejection: ${message}\n`);
+});
 
 let inboundHandler = null;
 

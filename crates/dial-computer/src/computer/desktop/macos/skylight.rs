@@ -301,7 +301,7 @@ pub(super) fn post_keyboard(pid: pid_t, event: &CGEvent) -> CoreResult<()> {
         front_process(spi.get_front).is_some_and(|front| front.pid == Some(pid))
     });
     if !foreground {
-        return Err(DesktopError::input_failed(
+        return Err(DesktopError::background_unavailable(
             "background keyboard input is unavailable: macOS exposes no supported event-authentication ABI; pass {takeover: true} (or acquire computer.control) to briefly focus the target window, or use AX setValue() for text fields",
         ));
     }
@@ -404,7 +404,7 @@ enum FocusDecision {
 struct BackgroundFocusLease {
     previous: ProcessSerialNumber,
     target: ProcessSerialNumber,
-    key: u32,
+    key: Option<u32>,
     activity: [u32; 5],
     disarmed: bool,
 }
@@ -418,7 +418,7 @@ impl BackgroundFocusLease {
     ) -> FocusDecision {
         if self.disarmed
             || (front != self.previous && front != self.target)
-            || (front == self.previous && key.is_some_and(|key| key != self.key))
+            || (front == self.previous && key.is_some_and(|key| self.key != Some(key)))
             || (front == self.target && activity != self.activity)
         {
             self.disarmed = true;
@@ -466,12 +466,7 @@ pub(super) fn with_background_guard<T>(
 			"cannot resolve the background target process; retry with takeover:true or use ax actions",
 		)
 	})?;
-    let previous_key = previous.pid.and_then(ax::key_window_id).ok_or_else(|| {
-        DesktopError::background_unavailable(
-            "cannot establish the user's key window for background focus restoration; retry with \
-			 takeover:true or use ax actions",
-        )
-    })?;
+    let previous_key = previous.pid.and_then(ax::key_window_id);
     let mut lease = BackgroundFocusLease {
         previous: previous.psn,
         target,
@@ -506,13 +501,15 @@ pub(super) fn with_background_guard<T>(
 							if front_process(spi.get_front).is_some_and(|front| front.psn == target)
 								&& activation_activity() == lease.activity
 							{
-								set_front(spi, previous.psn, previous_key)?;
+								set_front(spi, previous.psn, previous_key.unwrap_or(0))?;
 								restored = true;
-								if !post_record(
-									spi.post_record,
-									previous.psn,
-									&focus_record(previous_key, FOCUS_MARKER),
-								) {
+								if let Some(previous_key) = previous_key
+									&& !post_record(
+										spi.post_record,
+										previous.psn,
+										&focus_record(previous_key, FOCUS_MARKER),
+									)
+								{
 									return Err(DesktopError::input_failed(
 										"background key-window restoration was rejected",
 									));
@@ -607,20 +604,21 @@ pub(super) fn with_focus_without_raise<T>(
 			 with takeover:true or use ax actions",
         ))
     })?;
-    let previous_key = previous.pid.and_then(ax::key_window_id).ok_or_else(|| {
-		DesktopError::background_unavailable(
-			"cannot identify the previous key window to restore; retry with takeover:true or use ax \
-			 actions",
-		)
-	})?;
-    if previous.psn == target && previous_key == wid {
+    let previous_key = previous.pid.and_then(ax::key_window_id);
+    if previous.psn == target && previous_key == Some(wid) {
         return action();
     }
     // The defocus record names the window losing key status; within one process
-    // that distinguishes it from the target.
+    // that distinguishes it from the target. When the previous front app has no
+    // key window (e.g. Finder desktop or a menu-bar app), skip defocusing it.
     control::check()?;
-    let defocus = focus_record(previous_key, DEFOCUS_MARKER);
-    let defocused = post_record(spi.post_record, previous.psn, &defocus);
+    let defocused = previous_key.is_none_or(|key| {
+        post_record(
+            spi.post_record,
+            previous.psn,
+            &focus_record(key, DEFOCUS_MARKER),
+        )
+    });
     let focused = post_record(spi.post_record, target, &focus_record(wid, FOCUS_MARKER));
     if !defocused || !focused {
         return after_cleanup(
@@ -659,7 +657,7 @@ pub(super) fn with_focus_without_raise<T>(
 fn restore_focus_after_without_raise(
     spi: &RequiredSpi,
     previous: FrontProcess,
-    previous_key: u32,
+    previous_key: Option<u32>,
     target: ProcessSerialNumber,
     wid: u32,
     activity: u64,
@@ -678,7 +676,7 @@ fn restore_focus_after_without_raise(
     if previous
         .pid
         .and_then(ax::key_window_id)
-        .is_some_and(|key| key != previous_key && !(previous.psn == target && key == wid))
+        .is_some_and(|key| previous_key != Some(key) && !(previous.psn == target && key == wid))
     {
         return Ok(());
     }
@@ -688,11 +686,13 @@ fn restore_focus_after_without_raise(
         return Ok(());
     }
     let defocused = post_record(spi.post_record, target, &focus_record(wid, DEFOCUS_MARKER));
-    let focused = post_record(
-        spi.post_record,
-        previous.psn,
-        &focus_record(previous_key, FOCUS_MARKER),
-    );
+    let focused = previous_key.is_none_or(|key| {
+        post_record(
+            spi.post_record,
+            previous.psn,
+            &focus_record(key, FOCUS_MARKER),
+        )
+    });
     if !defocused || !focused {
         return Err(DesktopError::input_failed(
             "background focus restoration records were rejected",
@@ -731,16 +731,8 @@ pub(super) fn with_foreground<T>(
     if preserves_exact_existing_focus(Some(previous.psn), target, focused, wid) {
         return action(false).and_then(|value| control::wait(FOREGROUND_SETTLE).map(|()| value));
     }
-    let previous_pid = previous.pid.ok_or_else(|| {
-        DesktopError::input_failed(
-            "cannot identify the previous application for takeover restoration; no input was sent",
-        )
-    })?;
-    let previous_key = ax::key_window_id(previous_pid).ok_or_else(|| {
-        DesktopError::input_failed(
-            "cannot identify the previous key window for takeover restoration; no input was sent",
-        )
-    })?;
+    let previous_pid = previous.pid;
+    let previous_key = previous_pid.and_then(ax::key_window_id);
     let restore = |preparation_failed: bool| {
         if control::user_activity() != activity {
             return Ok(());
@@ -762,14 +754,23 @@ pub(super) fn with_foreground<T>(
         {
             return Ok(());
         }
-        set_front(spi, previous.psn, previous_key)?;
-        // Returning to an app often reinstates its original key window by
-        // itself. Re-making an already-key Chromium window can clear the user's
-        // renderer focus, just as reactivating an already-key input target can.
-        if ax::focused_window_id(previous_pid) != Some(previous_key) {
-            make_exact_window_key(spi, previous.psn, previous_key)?;
+        if let (Some(previous_pid), Some(previous_key)) = (previous_pid, previous_key) {
+            set_front(spi, previous.psn, previous_key)?;
+            // Returning to an app often reinstates its original key window by
+            // itself. Re-making an already-key Chromium window can clear the user's
+            // renderer focus, just as reactivating an already-key input target can.
+            if ax::focused_window_id(previous_pid) != Some(previous_key) {
+                make_exact_window_key(spi, previous.psn, previous_key)?;
+            }
+            await_window_focused(spi, previous_pid, previous_key, previous.psn)
+        } else if previous.psn != target {
+            // The previous front app had no key window (e.g. Finder desktop or
+            // a menu-bar app). Restore it best-effort without requiring a window.
+            let _ = set_front(spi, previous.psn, 0);
+            Ok(())
+        } else {
+            Ok(())
         }
-        await_window_focused(spi, previous_pid, previous_key, previous.psn)
     };
     let prepare = set_front(spi, target, wid)
         .and_then(|()| make_exact_window_key(spi, target, wid))
