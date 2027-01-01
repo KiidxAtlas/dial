@@ -10,19 +10,21 @@ from types import SimpleNamespace
 from unittest import mock
 
 import dial_server
+from dial_steering import install_mlx_compat
 from dial_server import ToolCallFormatter
 
 
 class EngineTests(unittest.TestCase):
     def test_vision_runner_uses_its_own_engine_and_compatible_steering_boundary(self):
         server = SimpleNamespace(main=mock.Mock())
-        steering = SimpleNamespace(install_vision_server=mock.Mock())
+        steering = SimpleNamespace(install_vision_server=mock.Mock(), install_mlx_compat=mock.Mock())
         with mock.patch.dict(os.environ, {"DIAL_MODEL_ENGINE": "mlx-vlm"}), \
              mock.patch.dict(sys.modules, {"mlx_vlm": SimpleNamespace(server=server),
                                            "mlx_lm": None, "dial_steering": steering}), \
              mock.patch.object(dial_server, "watch_parent"):
             dial_server.main()
         server.main.assert_called_once_with()
+        steering.install_mlx_compat.assert_called_once_with('mlx_vlm')
         steering.install_vision_server.assert_called_once_with(server, None)
 
     def test_embedding_runner_maps_vlm_checkpoints_to_their_embedding_model(self):
@@ -46,11 +48,32 @@ class EngineTests(unittest.TestCase):
 
     def test_lm_remapping_adds_qwen4_moe_without_overwriting_upstream(self):
         utils = SimpleNamespace(MODEL_REMAPPING={"llama": "llama"})
-        dial_server.install_lm_remapping(utils)
+        install_mlx_compat('mlx_lm', utils)
         self.assertEqual(utils.MODEL_REMAPPING["qwen4_moe"], "qwen4_exp")
         upstream = SimpleNamespace(MODEL_REMAPPING={"qwen4_moe": "qwen4_native"})
-        dial_server.install_lm_remapping(upstream)
+        install_mlx_compat('mlx_lm', upstream)
         self.assertEqual(upstream.MODEL_REMAPPING["qwen4_moe"], "qwen4_native")
+
+    def test_vision_alias_normalizes_only_matching_towers_and_respects_upstream(self):
+        utils = SimpleNamespace(MODEL_REMAPPING={}, load_config=json.loads)
+        install_mlx_compat('mlx_vlm', utils)
+        installed = utils.load_config
+        install_mlx_compat('mlx_vlm', utils)
+        self.assertIs(utils.load_config, installed)
+        config = {'model_type': 'qwen4_moe', 'vision_config': {'model_type': 'qwen4_moe_vision'},
+                  'text_config': {'model_type': 'qwen4_moe_text'}}
+        arch = SimpleNamespace(install_auto_processor_patch=mock.Mock(), Qwen3VLProcessor=object())
+        with mock.patch.dict(sys.modules, {'mlx_vlm.models': SimpleNamespace(qwen4_exp=arch)}):
+            self.assertEqual(utils.load_config(json.dumps(config)),
+                             {'model_type': 'qwen4_exp', 'vision_config': {'model_type': 'qwen4_exp_vision'},
+                              'text_config': {'model_type': 'qwen4_exp_text'}})
+            utils.load_config(json.dumps(config))
+        arch.install_auto_processor_patch.assert_called_once_with('qwen4_moe', arch.Qwen3VLProcessor)
+        for other in (dict(config, model_type='other'), dict(config, model_file='custom.py')):
+            self.assertEqual(utils.load_config(json.dumps(other)), other)
+        upstream = SimpleNamespace(MODEL_REMAPPING={'qwen4_moe': 'native'}, load_config=json.loads)
+        install_mlx_compat('mlx_vlm', upstream)
+        self.assertIs(upstream.load_config, json.loads)
 
     def test_horizon_kv_is_noop_when_disabled_and_attaches_on_load_when_enabled(self):
         import tempfile
