@@ -1553,12 +1553,18 @@ pub enum ReplaceScope {
     ExactAll,
 }
 
+/// Authorizes byte spans of the current text for replacement, or explains the refusal.
+pub type SpanWitness<'a> = dyn Fn(&[(usize, usize)]) -> Result<(), EditError> + 'a;
+
 /// Find and replace text using the same exact/fuzzy behavior as `replaceText`.
 ///
 /// `content` is the edit pipeline's editable text, in which only `\r\n` pairs were collapsed; it
 /// is used as given so that every offset passed to `witness` addresses that same text, and a lone
 /// `\r` (or the `\r` left from `\r\r\n`) in an untouched line is preserved. `old_text` and
 /// `new_text` get the same CRLF-only normalization.
+///
+/// `witness` authorizes byte spans before anything is replaced. Every literal match is passed in
+/// one call, because authorizing a span can cost a scan of the whole file.
 pub fn replace_text(
     content: &str,
     old_text: &str,
@@ -1566,7 +1572,7 @@ pub fn replace_text(
     fuzzy: bool,
     scope: ReplaceScope,
     threshold: Option<f64>,
-    witness: &dyn Fn(usize, usize) -> Result<(), EditError>,
+    witness: &SpanWitness<'_>,
 ) -> Result<ReplaceOutcome, EditError> {
     if old_text.is_empty() {
         return Err(EditError::apply("oldText must not be empty."));
@@ -1576,16 +1582,17 @@ pub fn replace_text(
     let normalized_old = crate::tools::edit::hashline::normalize_body(old_text);
     let normalized_new = crate::tools::edit::hashline::normalize_body(new_text);
     if scope != ReplaceScope::Single {
-        let exact_count = normalized_content
+        let exact: Vec<(usize, usize)> = normalized_content
             .match_indices(normalized_old.as_ref())
-            .count();
+            .take(4097)
+            .map(|(at, _)| (at, at + normalized_old.len()))
+            .collect();
+        let exact_count = exact.len();
         if exact_count > 0 {
             if exact_count > 4096 {
                 return Err(EditError::apply("replace_all exceeds 4096 occurrences"));
             }
-            for (at, _) in normalized_content.match_indices(normalized_old.as_ref()) {
-                witness(at, at + normalized_old.len())?;
-            }
+            witness(&exact)?;
             if normalized_old == normalized_new {
                 return Ok(ReplaceOutcome::NoChange);
             }
@@ -1607,6 +1614,8 @@ pub fn replace_text(
         }
         let mut replacements: Vec<Replacement> = Vec::new();
         let mut notes = Vec::new();
+        // Each pass rescans the file, but a pass places only a match that is unique under some
+        // rule, so repeated similar text ends the loop instead of multiplying the scans.
         loop {
             let excluded: Vec<ExcludedRange> = replacements
                 .iter()
@@ -1648,10 +1657,10 @@ pub fn replace_text(
                 break;
             };
             // Even unchanged matches must pass the source authority boundary.
-            witness(
+            witness(&[(
                 matched.start_index,
                 (matched.start_index + matched.actual_text.len()).min(normalized_content.len()),
-            )?;
+            )])?;
             if adjusted == matched.actual_text {
                 if replacements.is_empty() {
                     return Ok(ReplaceOutcome::NoChange);
@@ -1706,10 +1715,10 @@ pub fn replace_text(
         Some(matched) if outcome.occurrences.is_none_or(|count| count <= 1) => matched,
         _ => return Ok(ReplaceOutcome::Missed(outcome)),
     };
-    witness(
+    witness(&[(
         matched.start_index,
         matched.start_index + matched.actual_text.len(),
-    )?;
+    )])?;
     let adjusted = adjust_indentation(
         normalized_old.as_ref(),
         &matched.actual_text,

@@ -196,7 +196,7 @@ where
             each(&mut BufReader::new(&mut *io.stdin), &mut *io.stdout)
         } else {
             let path = io.path(name);
-            match File::open(path) {
+            match io.open(&path) {
                 Ok(file) => {
                     header(&mut *io.stdout, multi, &mut printed, label);
                     each(&mut BufReader::new(file), &mut *io.stdout)
@@ -508,7 +508,7 @@ fn head_bytes(io: &mut Io<'_>, operands: &[&str], bytes: usize) -> i32 {
             copy_prefix(&mut *io.stdin, &mut *io.stdout, bytes)
         } else {
             let path = io.path(name);
-            match File::open(path) {
+            match io.open(&path) {
                 Ok(mut file) => {
                     header(&mut *io.stdout, multi, &mut printed, label);
                     copy_prefix(&mut file, &mut *io.stdout, bytes)
@@ -779,7 +779,7 @@ pub(super) fn wc(io: &mut Io<'_>, args: &[String]) -> i32 {
             count_stream(&mut *io.stdin)
         } else {
             let path = io.path(name);
-            match File::open(path) {
+            match io.open(&path) {
                 Ok(mut file) => count_stream(&mut file),
                 Err(e) => {
                     status = report(io, name, &e);

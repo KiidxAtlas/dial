@@ -159,6 +159,12 @@ fn saved_exports_keep_only_allowed_changes_against_the_inherited_baseline() {
 fn only_cargo_test_harnesses_are_refused_as_hosts() {
     for (path, is_test) in [
         ("/t/debug/deps/dial_tools-0123456789abcdef", true),
+        (
+            "/t/debug/build/dial-tools/0123456789abcdef/out/dial_tools-0123456789abcdef",
+            true,
+        ),
+        ("/t/debug/build/dial/0123456789abcdef/out/dial", false),
+        ("/opt/out/dial-0123456789abcdef", false),
         ("/t/debug/dial", false),
         ("/t/debug/deps/dial", false),
         ("/opt/dial-host", false),

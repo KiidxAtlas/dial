@@ -1,6 +1,6 @@
 //! Stream commands for the built-in shell: `tee` and `seq`.
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Write};
 
 use super::files::{err_text, parse_flags};
@@ -16,7 +16,7 @@ pub(super) fn tee(io: &mut Io<'_>, args: &[String]) -> i32 {
     };
     let append = flags.contains('a');
     let mut status = 0;
-    let mut files: Vec<(String, File)> = Vec::new();
+    let mut files: Vec<(String, Box<dyn Write>)> = Vec::new();
     for name in names {
         let mut options = OpenOptions::new();
         options.write(true).create(true);
@@ -25,7 +25,12 @@ pub(super) fn tee(io: &mut Io<'_>, args: &[String]) -> i32 {
         } else {
             options.truncate(true);
         }
-        match options.open(io.path(name)) {
+        let path = io.path(name);
+        let opened: io::Result<Box<dyn Write>> = match io.shell_file(&path) {
+            Some(file) => file.try_clone().map(|file| Box::new(file) as _),
+            None => options.open(path).map(|file| Box::new(file) as _),
+        };
+        match opened {
             Ok(file) => files.push((name.to_owned(), file)),
             Err(error) => status = io.fail(format!("{name}: {}", err_text(&error))),
         }

@@ -154,6 +154,12 @@ fn admissible(literal: &str, relative: &Path) -> bool {
 }
 
 fn resource(workspace: &Workspace, path: &Path, writing: bool) -> Option<PathBuf> {
+    let resolved = unaliased(workspace, path, writing)?;
+    resolved.parent()?.is_dir().then_some(resolved)
+}
+
+/// [`resource`] without requiring the parent directory to exist.
+fn unaliased(workspace: &Workspace, path: &Path, writing: bool) -> Option<PathBuf> {
     if path.is_absolute() && workspace.root_containing(path).is_none() {
         return None;
     }
@@ -185,7 +191,7 @@ fn resource(workspace: &Workspace, path: &Path, writing: bool) -> Option<PathBuf
         .components()
         .filter(|part| !matches!(part, Component::CurDir))
         .collect();
-    if normalized != resolved || !resolved.parent()?.is_dir() {
+    if normalized != resolved {
         return None;
     }
     #[cfg(windows)]
@@ -285,6 +291,23 @@ pub fn literal_reads(workspace: &Workspace, paths: &[PathBuf]) -> Option<Footpri
             writes: Vec::new(),
         },
     )
+}
+
+/// Targets of an `edit` that may name files in absent directories. `edit` never creates parents,
+/// so such a call changes nothing there and still proves which files it concerned. This only
+/// decides whether a sibling call depends on it; [`resolve`] keeps the call a serial barrier.
+pub fn edit_targets(workspace: &Workspace, mode: EditMode, args: &Value) -> Option<Footprint> {
+    let targets = crate::tools::editing_targets(mode, args).ok()?;
+    if targets.is_empty() || targets.len() > 128 {
+        return None;
+    }
+    Some(Footprint {
+        reads: Vec::new(),
+        writes: targets
+            .iter()
+            .map(|path| unaliased(workspace, Path::new(path), true))
+            .collect::<Option<_>>()?,
+    })
 }
 
 /// Resolve a native or explicitly declared extension call. Unknown or ambiguous resources are

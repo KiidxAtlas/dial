@@ -751,7 +751,13 @@ fn web_search_history_recorded_before_added_providers_stays_valid() {
         .retain(|name, _| {
             !matches!(
                 name.as_str(),
-                "domains" | "exclude_domains" | "fetch_top" | "per_domain"
+                "domains"
+                    | "exclude_domains"
+                    | "fetch_top"
+                    | "per_domain"
+                    | "intent"
+                    | "package"
+                    | "cache"
             )
         });
     let mut registry = Registry::new();
@@ -1428,7 +1434,7 @@ fn optional_tool_bundles_preserve_prior_history_and_validate_shapes() {
         let properties: &[&str] = match name {
             "write" => &["verify"],
             "grep" => &["preview"],
-            "web_search" => &["per_domain", "fetch_top"],
+            "web_search" => &["cache", "package", "intent", "per_domain", "fetch_top"],
             "browser" => &["observe"],
             _ => panic!("unexpected schema {name}"),
         };

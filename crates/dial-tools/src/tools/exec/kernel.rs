@@ -458,20 +458,31 @@ fn use_bundled_python(program: &str) -> bool {
     program == crate::config::tools::kernel::DEFAULT_PYTHON && bundled_python::available()
 }
 
+pub(super) enum PythonLauncher {
+    Bundled,
+    External,
+}
+
 /// Side-effect-free counterpart of Python startup's environment selection. Do not launch a
 /// shim or import project code while describing prerequisites to the model.
-pub(super) fn python_launcher_resolves(workspace: &Path, config: &KernelConfig) -> bool {
+pub(super) fn python_launcher(workspace: &Path, config: &KernelConfig) -> Option<PythonLauncher> {
     match env::detect(workspace, &config.venv, &config.python, &|key| {
         std::env::var(key).ok()
     }) {
-        Ok(Some(environment)) => environment.launchers.iter().any(|candidate| {
-            candidate.to_str().is_some_and(|program| {
-                resolve_operator_executable(workspace, program, "kernel.python").is_ok()
+        Ok(Some(environment)) => environment
+            .launchers
+            .iter()
+            .any(|candidate| {
+                candidate.to_str().is_some_and(|program| {
+                    resolve_operator_executable(workspace, program, "kernel.python").is_ok()
+                })
             })
-        }),
-        Ok(None) if use_bundled_python(&config.python) => true,
-        Ok(None) => resolve_operator_executable(workspace, &config.python, "kernel.python").is_ok(),
-        Err(_) => false,
+            .then_some(PythonLauncher::External),
+        Ok(None) if use_bundled_python(&config.python) => Some(PythonLauncher::Bundled),
+        Ok(None) => resolve_operator_executable(workspace, &config.python, "kernel.python")
+            .ok()
+            .map(|_| PythonLauncher::External),
+        Err(_) => None,
     }
 }
 
@@ -1340,12 +1351,14 @@ fn detached_cell(
     cancel: &AtomicBool,
     display: &preludes::DisplayBuffer,
     _serial: Arc<crate::tools::SerialOperation>,
-) -> String {
+) -> ToolOutput {
     let interrupt = AtomicBool::new(false);
     let callback_wait = AtomicBool::new(false);
     let Some(mut process) = session.lock().take() else {
         *busy.lock() = None;
-        return "eval cell lost its kernel before it moved to the background".into();
+        return code_output(Err(
+            "eval cell lost its kernel before it moved to the background".into(),
+        ));
     };
     let backend = process.backend;
     let result = guarded_operation(end, pid, &interrupt, cancel, &callback_wait, || {
@@ -1369,20 +1382,34 @@ fn detached_cell(
             )?
             .ok_or_else(|| "background cell yielded again".to_owned())
     });
-    let (text, keep) = match result {
+    let (mut output, keep) = match result {
         Ok(mut value) => {
+            // Background jobs cannot associate write intent with a foreground disk observation.
+            if let Some(data) = value.as_object_mut() {
+                data.remove("_write_paths");
+            }
             value["backend"] = json!(backend);
             value["checks"] = json!(display.checks());
-            (code_output(Ok(value)).text, process.alive())
+            let alive = process.alive();
+            let error = value["error"].clone();
+            let mut output = code_output(Ok(value));
+            // The text already holds the whole value; the job keeps only how the cell ended.
+            output.data = Some(json!({
+                "error": error,
+                "runtime_state": if alive { "ready" } else { "exited" },
+                "namespace_retained": alive,
+            }));
+            (output, alive)
         }
-        Err(error) => (code_output(Err(error)).text, false),
+        Err(error) => (code_output(Err(error)), false),
     };
     if keep {
         process.operation.take();
         *session.lock() = Some(process);
     }
     *busy.lock() = None;
-    format!("{}{text}", display.take())
+    output.text.insert_str(0, &display.take());
+    output
 }
 
 /// Tool-owned prelude state wraps the neutral transport; browser processes do not install preludes.

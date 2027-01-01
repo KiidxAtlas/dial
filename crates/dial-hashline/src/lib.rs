@@ -57,8 +57,8 @@ mod text;
 use std::collections::HashMap;
 
 pub use apply::{
-    AnchorTarget, Applied, Edit, PREVIEW_LINE_CAP, Resolved, apply_edits, check_overlap,
-    dropped_report, preview_rows, resolve_anchor, translate,
+    AnchorTarget, Applied, Edit, PREVIEW_LINE_CAP, Resolved, apply_edits, authored_gap,
+    check_overlap, dropped_report, preview_edit, preview_rows, resolve_anchor, translate,
 };
 pub use block::{block_end, indent_of, is_blank};
 pub use diff::{MAX_DIFF_D, MAX_DIFF_LINES, hunks, line_map, myers, unchanged_line_map};

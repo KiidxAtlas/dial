@@ -23,6 +23,62 @@ pub(crate) fn workspace_with_artifacts() -> (tempfile::TempDir, tempfile::TempDi
     (work, state, ws)
 }
 
+/// Longest a fixture server waits for its client, so a request that never arrives fails the test
+/// instead of hanging the thread the test joins.
+pub(crate) const FIXTURE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A loopback listener whose next connection can be awaited with a deadline.
+pub(crate) trait FixtureListener {
+    type Stream;
+    fn poll_accept(&self) -> std::io::Result<Self::Stream>;
+}
+
+impl FixtureListener for std::net::TcpListener {
+    type Stream = std::net::TcpStream;
+    fn poll_accept(&self) -> std::io::Result<Self::Stream> {
+        self.set_nonblocking(true)?;
+        let accepted = self.accept();
+        self.set_nonblocking(false)?;
+        let (stream, _) = accepted?;
+        // Some platforms let an accepted socket inherit the listener's nonblocking mode.
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(FIXTURE_DEADLINE))?;
+        Ok(stream)
+    }
+}
+
+#[cfg(unix)]
+impl FixtureListener for std::os::unix::net::UnixListener {
+    type Stream = std::os::unix::net::UnixStream;
+    fn poll_accept(&self) -> std::io::Result<Self::Stream> {
+        self.set_nonblocking(true)?;
+        let accepted = self.accept();
+        self.set_nonblocking(false)?;
+        let (stream, _) = accepted?;
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(FIXTURE_DEADLINE))?;
+        Ok(stream)
+    }
+}
+
+/// Accepts one connection within [`FIXTURE_DEADLINE`]; reads on it have the same limit.
+pub(crate) fn accept<L: FixtureListener>(listener: &L) -> L::Stream {
+    let deadline = std::time::Instant::now() + FIXTURE_DEADLINE;
+    loop {
+        match listener.poll_accept() {
+            Ok(stream) => return stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no client connected to the fixture server"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(error) => panic!("fixture accept failed: {error}"),
+        }
+    }
+}
+
 pub(crate) fn run(ws: &Workspace, name: &str, args: Value) -> ToolOutput {
     execute(ws, name, &args, 20)
 }

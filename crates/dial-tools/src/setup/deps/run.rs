@@ -297,7 +297,8 @@ pub(in crate::setup) fn health_with_cancel(
             ensure!(out == "hub-ready", "incompatible Hugging Face client");
             Ok("Hugging Face client imports".into())
         }
-        "mlx-runtime" => probe(location, &["-c", "import mlx"]).map(|_| "MLX imports".into()),
+        "mlx-runtime" => probe(location, &["-I", "-c", "import mlx.core, mlx_lm, mlx_vlm"])
+            .map(|_| "MLX text and vision imports verified".into()),
         "horizon-kv" => probe(
             location,
             &[
@@ -936,6 +937,7 @@ pub fn preview_text(id: &str, env: &Env) -> String {
             lines.push(format!("Also sets up first: {}", preview_text("uv", env)));
         }
         lines.push("Method: uv sync --locked (Dial private Python MLX environment)".to_owned());
+        lines.push("Rebuilds the private environment; restores the previous one if installation or import checks fail.".to_owned());
         lines.push(format!("Installs into: {}", dir.join(".venv").display()));
         lines.push("Confirm with: /setup mlx-runtime yes".to_owned());
         return lines.join("\n");
@@ -1112,8 +1114,7 @@ pub fn install_and_save(
             .join(".venv")
             .join("bin")
             .join("python");
-        let detail = health_with_cancel("mlx-runtime", &py, None, cancel)?;
-        progress(&format!("ok: {detail}"));
+        progress("ok: MLX text and vision imports verified");
         done.push(format!("Local MLX runtime: {}", py.display()));
         return Ok(done);
     }

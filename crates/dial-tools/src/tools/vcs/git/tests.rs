@@ -1513,3 +1513,68 @@ fn git_show_blob_singular_path_and_action_contract() {
         missing.text
     );
 }
+
+#[test]
+fn scope_and_filter_arguments_are_honored_or_refused_never_dropped() {
+    let (dir, ws) = repo();
+    for name in ["one.txt", "two.txt"] {
+        std::fs::write(dir.path().join(name), "text\n").unwrap();
+    }
+    assert!(!call(&ws, json!({"action":"add","paths":["one.txt","two.txt"]})).is_error);
+    for action in ["diff", "log", "status"] {
+        let both = call(
+            &ws,
+            json!({"action":action,"vcs":"git","path":"one.txt","paths":["two.txt"]}),
+        );
+        assert!(
+            both.is_error && both.text.contains("not both"),
+            "{action}: {}",
+            both.text
+        );
+    }
+    let scoped = call(
+        &ws,
+        json!({"action":"commit","vcs":"git","message":"one","paths":["one.txt"]}),
+    );
+    assert!(
+        scoped.is_error && scoped.text.contains("staged"),
+        "{}",
+        scoped.text
+    );
+    let staged = call(
+        &ws,
+        json!({"action":"diff","vcs":"git","staged":true,"name_only":true,"paths":["one.txt","two.txt"]}),
+    );
+    assert!(
+        staged.text.contains("one.txt") && staged.text.contains("two.txt"),
+        "the refused commit left both files staged: {}",
+        staged.text
+    );
+    // Refused before `jj` starts, so this holds without jj installed.
+    for field in ["grep", "author"] {
+        let filtered = call(&ws, json!({"action":"log","vcs":"jj",field:"x"}));
+        assert!(
+            filtered.is_error && filtered.text.contains(&format!("`{field}`")),
+            "{}",
+            filtered.text
+        );
+    }
+}
+
+#[test]
+fn recovery_contracts_list_every_argument_the_action_requires() {
+    for (action, args) in [
+        ("pr_create", json!({"action":"pr_create","title":"t"})),
+        ("pr_view", json!({"action":"pr_view"})),
+        ("pr_checks", json!({"action":"pr_checks"})),
+        ("issue_view", json!({"action":"issue_view"})),
+    ] {
+        let (_dir, ws) = repo();
+        let error = call(&ws, args).text;
+        let contract = GIT_CONTRACTS.iter().find(|c| c.action == action).unwrap();
+        assert!(
+            contract.required.iter().any(|field| error.contains(field)),
+            "{action}: {error}"
+        );
+    }
+}

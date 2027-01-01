@@ -28,7 +28,8 @@ use std::path::{Path, PathBuf};
 
 use brush_core::builtins::{ContentOptions, ContentType, Registration};
 use brush_core::extensions::DefaultShellExtensions;
-use brush_core::{CommandArg, Error, ErrorKind, ExecutionContext, ExecutionResult};
+use brush_core::openfiles::OpenFile;
+use brush_core::{CommandArg, Error, ErrorKind, ExecutionContext, ExecutionResult, ShellFd};
 use futures_util::future::BoxFuture;
 
 /// Standard streams and environment for one command invocation.
@@ -44,6 +45,9 @@ pub(crate) struct Io<'a> {
     pub stdin: &'a mut (dyn Read + Send),
     pub stdout: &'a mut (dyn Write + Send),
     pub stderr: &'a mut (dyn Write + Send),
+    /// Files behind the `/dev/fd/N` operands. The numbers are the shell's own, as `<(…)` assigns
+    /// them, so the operating system cannot open those paths in this process.
+    pub fds: &'a [(ShellFd, OpenFile)],
     /// Set by [`Io::decline`]: why the arguments are outside this command's supported subset.
     pub declined: Option<String>,
 }
@@ -85,6 +89,9 @@ impl Io<'_> {
     /// Resolves an argument against the shell working directory. On Windows, MSYS (`/c/foo`) and
     /// WSL (`/mnt/c/foo`) drive prefixes are normalized to `C:/foo` first.
     pub fn path(&self, arg: &str) -> PathBuf {
+        if self.shell_file(Path::new(arg)).is_some() {
+            return PathBuf::from(arg);
+        }
         #[cfg(windows)]
         let normalized = normalize_windows_drive_path(arg);
         #[cfg(windows)]
@@ -95,6 +102,20 @@ impl Io<'_> {
         } else {
             self.cwd.join(path)
         }
+    }
+
+    /// The shell's open file named by a `/dev/fd/N` path, if it has one.
+    pub fn shell_file(&self, path: &Path) -> Option<&OpenFile> {
+        let fd = shell_fd(path.to_str()?)?;
+        self.fds.iter().find(|(n, _)| *n == fd).map(|(_, f)| f)
+    }
+
+    /// Opens a path from [`Io::path`] for reading.
+    pub fn open(&self, path: &Path) -> std::io::Result<Box<dyn Read + Send>> {
+        Ok(match self.shell_file(path) {
+            Some(file) => Box::new(file.try_clone()?),
+            None => Box::new(std::fs::File::open(path)?),
+        })
     }
 
     /// Writes `name: message` to stderr and returns exit code 1.
@@ -117,6 +138,10 @@ impl Io<'_> {
         self.declined = Some(message.into());
         2
     }
+}
+
+fn shell_fd(arg: &str) -> Option<ShellFd> {
+    arg.strip_prefix("/dev/fd/")?.parse().ok()
 }
 
 /// Reports a bad option or argument, then the usage line. Returns exit code 2.
@@ -375,6 +400,11 @@ fn execute(
         } else {
             Vec::new()
         };
+        let fds: Vec<_> = if argv.iter().any(|arg| shell_fd(arg).is_some()) {
+            context.iter_fds().collect()
+        } else {
+            Vec::new()
+        };
         let mut stdin = context.stdin();
         let mut stdout = context.stdout();
         let mut stderr = context.stderr();
@@ -386,6 +416,7 @@ fn execute(
             stdin: &mut stdin,
             stdout: &mut stdout,
             stderr: &mut stderr,
+            fds: &fds,
             declined: None,
         };
         let code = if argv.first().map(String::as_str) == Some("--help") {

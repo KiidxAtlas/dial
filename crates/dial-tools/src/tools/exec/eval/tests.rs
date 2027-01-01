@@ -106,6 +106,56 @@ fn whole_read_witnesses_are_private_and_exclude_partial_or_failed_reads() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn python_write_attempts_only_annotate_matching_observed_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = unsandboxed(&dir).with_shell_backend(crate::config::types::ShellBackend::System);
+    for name in ["path.txt", "file.txt", "peer.txt", "raced.txt"] {
+        let path = ws.root().join(name);
+        std::fs::write(&path, "old").unwrap();
+        ws.store().record(&path, "old", &[(1, 1)]);
+    }
+    let config = threshold_config(0);
+    let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
+    let code = r#"from pathlib import Path
+for name in ['path.txt', 'raced.txt']:
+    Path(name).write_text('new')
+with open('file.txt', 'w') as f:
+    f.write('new')
+Path('peer.txt').read_text()"#;
+    let out = tool.call(
+        &context(&ws, &config),
+        &json!({"language":"py", "code":code,"background":false}),
+    );
+    assert!(!out.is_error, "{}", out.text);
+    assert!(out.data.unwrap().get("_write_paths").is_none());
+    for name in ["peer.txt", "raced.txt"] {
+        std::fs::write(ws.root().join(name), "peer").unwrap();
+    }
+    let mut changes: Vec<_> = ws
+        .changed_observations_with_context()
+        .into_iter()
+        .map(|c| (c.path, c.eval_write_attempt))
+        .collect();
+    changes.sort();
+    assert_eq!(
+        changes,
+        [
+            ("file.txt".into(), true),
+            ("path.txt".into(), true),
+            ("peer.txt".into(), false),
+            ("raced.txt".into(), false)
+        ]
+    );
+    assert!(ws.changed_observations().is_empty());
+    assert!(
+        ws.store()
+            .check_ranges(&ws.root().join("file.txt"), "new", &[(1, 1)])
+            .is_err()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn eval_callback_files_are_visible_after_a_running_cell() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = unsandboxed(&dir);
@@ -629,6 +679,8 @@ fn installed_languages_reports_only_resolvable_operator_runtimes() {
     assert!(guidance.contains("Use the target runtime for checks"));
     assert!(guidance.contains("await import('pkg')"));
     assert!(guidance.contains("installed project packages"));
+    assert!(guidance.contains("packages may differ"));
+    assert!(!guidance.contains("bundled stdlib only"));
     // A launcher inside the editable workspace is never an operator-installed runtime.
     let planted = dir.path().join("python-fixture");
     std::fs::copy(&python, &planted).unwrap();
@@ -1100,6 +1152,37 @@ fn background_true_moves_at_once_and_background_false_stays_foreground() {
     .map(settled)
     .unwrap();
     assert_eq!(foreground["value"], "7");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_moved_cell_that_throws_fails_its_job_and_keeps_the_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = unsandboxed(&dir);
+    let config = threshold_config(1);
+    let tool = EvalTool::new(config.eval.clone(), config.kernel.clone());
+    let bg = background_tool(&config);
+    let ctx = context(&workspace, &config);
+    let adopt = |job: AdoptedJob| bg.adopt_job(job);
+    let job = moved_job(
+        run_cell(
+            &tool,
+            &ctx,
+            json!({"language":"js","code":"await new Promise(r => setTimeout(r, 300)); throw new Error('bad input')","background":true}),
+            &adopt,
+        )
+        .unwrap(),
+    );
+    let output = bg.call(&ctx, &json!({"action":"wait","name":job,"timeout":20}));
+    assert!(output.is_error, "{}", output.text);
+    assert!(output.text.contains("exited (failed)") && output.text.contains("bad input"));
+    let data = output.data.unwrap();
+    assert_eq!(data["eval"]["runtime_state"], "ready");
+    assert_eq!(data["eval"]["namespace_retained"], true);
+    let next = run_cell(&tool, &ctx, json!({"language":"js","code":"1"}), &adopt)
+        .map(settled)
+        .unwrap();
+    assert_eq!(next["value"], "1");
 }
 
 #[cfg(target_os = "macos")]

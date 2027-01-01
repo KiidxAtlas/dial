@@ -54,6 +54,8 @@ const SETTLE: Duration = Duration::from_millis(300);
 const DRAIN_GRACE: Duration = Duration::from_millis(300);
 /// How long a wait without a timeout blocks before it first returns to report on the job.
 const CHECK_IN: Duration = Duration::from_secs(600);
+/// The first check-in for a command that moved to the background during an unattended run.
+const EARLY_CHECK_IN: Duration = Duration::from_secs(60);
 const MAX_CHECK_IN: Duration = Duration::from_secs(3600);
 /// How long [`finish_reader`] waits for a stopped reader to report completion before detaching it.
 const JOIN_WAIT: Duration = Duration::from_millis(500);
@@ -135,6 +137,8 @@ pub(super) struct Ring {
     /// Structured tools are not processes; retain their original receipt independently of display.
     pub(super) tool_job: bool,
     pub(super) tool_result: Option<crate::tools::ToolOutput>,
+    /// How a finished native cell ended; its text is in the ring.
+    cell_result: Option<CellResult>,
     /// Latest neutral status only; it does not wake a controller waiting on this job.
     tool_progress: Option<ToolEvent>,
     pub(super) tool_log_tail: Option<String>,
@@ -146,6 +150,8 @@ pub(super) struct Ring {
     novelty: novelty::Novelty,
     /// Blocking time after which a wait without a timeout reports back; it doubles each time.
     pub(super) check_in: Duration,
+    /// Consecutive `output` checks on a running pipe job that returned no new output.
+    pub(super) empty_output_polls: u32,
     pub(super) pending: bool,
 }
 
@@ -264,6 +270,7 @@ impl Ring {
             read_failed: false,
             screen: None,
             tool_job: false,
+            cell_result: None,
             tool_result: None,
             tool_progress: None,
             tool_log_tail: None,
@@ -272,6 +279,7 @@ impl Ring {
             last_news: Instant::now(),
             novelty: novelty::Novelty::default(),
             check_in: CHECK_IN,
+            empty_output_polls: 0,
             pending: false,
         }
     }
@@ -786,14 +794,20 @@ impl ManagedProcess {
     }
 }
 
+struct CellResult {
+    failed: bool,
+    data: Option<serde_json::Value>,
+}
+
 /// Work moved to the background from a native cell. The worker receives the cancel flag that kill
-/// raises and returns the text the job keeps as its output.
+/// raises. The job keeps the returned text as its output, and `is_error` and `data` as the cell's
+/// own outcome: a cell has no exit code to report a failure through.
 pub struct CellJob {
     pub command: String,
     pub network: bool,
     /// Process running the cell, read only to notice that it is stuck; 0 when unknown.
     pub kernel_pid: u32,
-    pub work: Box<dyn FnOnce(Arc<AtomicBool>) -> String + Send>,
+    pub work: Box<dyn FnOnce(Arc<AtomicBool>) -> crate::tools::ToolOutput + Send>,
 }
 
 pub(super) struct Proc {
@@ -1057,14 +1071,49 @@ impl Proc {
         phase
     }
 
+    /// What someone watching a wait wants to know: how far the job is, how long it usually takes
+    /// and what it runs. The status always comes first. For display only.
+    pub(super) fn wait_status(&self) -> String {
+        const QUIET: Duration = Duration::from_secs(15);
+        const SHORT_COMMAND: usize = 60;
+        let activity = self.activity();
+        let quiet = lock(&self.ring).last_output.elapsed();
+        let explained = activity.as_deref().is_some_and(|text| {
+            ["no output", "stall", "queued"]
+                .iter()
+                .any(|word| text.contains(word))
+        });
+        let mut parts = vec![activity.unwrap_or_else(|| "running".into())];
+        if quiet >= QUIET && !explained {
+            parts.push(format!("no output for {}", idle::duration(quiet)));
+        }
+        if let Some(secs) = self.typical() {
+            let typical = idle::duration(Duration::from_secs(secs));
+            parts.push(format!("usually about {typical}"));
+        }
+        let command = self.command.trim();
+        if command.chars().count() <= SHORT_COMMAND && !command.contains(['\n', '\r']) {
+            parts.push(command.to_owned());
+        }
+        parts.join(" · ")
+    }
+
     pub(super) fn is_running(&self) -> bool {
         matches!(self.state, State::Running)
     }
 
     fn follow_redirects(&mut self) {
         if self.is_running() && self.pid != 0 {
-            let found = self.redirects.poll();
-            lock(&self.ring).file_failures.extend(found);
+            let mut ring = lock(&self.ring);
+            let mut wrote = false;
+            let found = self.redirects.poll(|line| {
+                wrote = true;
+                ring.activity.observe(line);
+            });
+            if wrote {
+                ring.last_output = Instant::now();
+            }
+            ring.file_failures.extend(found);
         }
     }
 
@@ -1201,7 +1250,17 @@ impl Proc {
         }
         let detail = failure.unwrap_or_else(|| match status {
             Some(status) => describe(status),
-            None if matches!(self.group, ManagedProcess::Cell { .. }) => "completed".into(),
+            None if matches!(self.group, ManagedProcess::Cell { .. }) => {
+                let ring = lock(&self.ring);
+                if ring.stop_requested {
+                    "stopped"
+                } else if ring.cell_result.as_ref().is_none_or(|cell| cell.failed) {
+                    "failed"
+                } else {
+                    "completed"
+                }
+                .into()
+            }
             None => "status unavailable".into(),
         });
         self.state = State::Exited {
@@ -1391,7 +1450,20 @@ pub(super) struct Snapshot {
 
 impl Snapshot {
     /// Retain immutable launch context even after the input handle closes or the child exits.
-    pub(super) fn with_launch(&self, output: crate::tools::ToolOutput) -> crate::tools::ToolOutput {
+    /// Reading a finished cell that failed is an error result, like the same cell in the foreground.
+    pub(super) fn with_launch(
+        &self,
+        mut output: crate::tools::ToolOutput,
+    ) -> crate::tools::ToolOutput {
+        if matches!(self.state, State::Exited { .. })
+            && let Some(cell) = &lock(&self.ring).cell_result
+        {
+            output.is_error |= cell.failed;
+            if let Some(data) = &cell.data {
+                let receipt = output.data.get_or_insert_with(|| serde_json::json!({}));
+                receipt["eval"] = data.clone();
+            }
+        }
         match &self.shell_launch {
             Some(launch) => {
                 let mut output =
@@ -1494,6 +1566,16 @@ impl Table {
         (proc.is_running() && proc.idle_unexpected())
             .then(|| proc.take_stall(Duration::ZERO))
             .flatten()
+    }
+
+    /// Bring the first check-in on `name` forward. One that has already happened keeps its backoff.
+    pub(super) fn check_in_early(&mut self, name: &str) {
+        if let Some(index) = self.position(name) {
+            let mut ring = lock(&self.procs[index].ring);
+            if ring.check_in == CHECK_IN {
+                ring.check_in = EARLY_CHECK_IN;
+            }
+        }
     }
 
     /// Whether a wait on `name` that has blocked for `waited` should report back now, and if so
@@ -1840,10 +1922,14 @@ impl Table {
             .name("dial-bg-cell".into())
             .spawn(move || {
                 let (work, ring, cancel, done) = worker;
-                let text = work(cancel);
+                let result = work(cancel);
                 {
                     let mut ring = lock(&ring);
-                    ring.push(text.as_bytes());
+                    ring.push(result.text.as_bytes());
+                    ring.cell_result = Some(CellResult {
+                        failed: result.is_error,
+                        data: result.data,
+                    });
                     ring.reached_eof = true;
                     ring.closed = true;
                 }

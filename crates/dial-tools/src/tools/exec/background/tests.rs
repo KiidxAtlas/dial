@@ -116,9 +116,9 @@ fn plain_wait_previews_progress_then_collects_the_same_job_at_exit() {
     assert!(!preview.execution.observation.as_ref().unwrap().satisfied);
     let events = events.into_inner().unwrap();
     assert!(
-        events
-            .iter()
-            .any(|event| { event.kind == "progress" && event.text.contains("Waiting for build") })
+        events.iter().any(|event| event.kind == "progress"
+            && event.text == "running · echo compiling; sleep 4; echo built"),
+        "{events:?}"
     );
     let out = bg(
         &tool,
@@ -130,6 +130,34 @@ fn plain_wait_previews_progress_then_collects_the_same_job_at_exit() {
         out.text.contains("exited") && out.text.contains("compiling") && out.text.contains("built"),
         "{}",
         out.text
+    );
+}
+
+#[test]
+fn a_pattern_wait_shows_test_counts_from_a_redirect_target() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    let command = "printf 'running 3 tests\\ntest a ... ok\\n' > run.log; sleep 4; echo done";
+    assert!(!start(&tool, &ws, "build", command).is_error);
+    let events = Mutex::new(Vec::new());
+    let out = tool.call_streaming(
+        &ToolContext {
+            workspace: &ws,
+            config: &Config::default(),
+            mutation_authorizer: None,
+            confirm: None,
+        },
+        &json!({"action":"wait", "name":"build", "until":"^done$"}),
+        &|event| events.lock().unwrap().push(event),
+        &AtomicBool::new(false),
+    );
+    assert!(out.text.contains("done"), "{}", out.text);
+    let events = events.into_inner().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == "progress" && event.text.starts_with("1 of 3 tests passed")),
+        "{events:?}"
     );
 }
 
@@ -659,7 +687,7 @@ fn a_stuck_eval_cell_is_noticed_through_its_kernel() {
                 while !cancel.load(Ordering::Acquire) {
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                String::new()
+                ToolOutput::ok(String::new())
             }),
         })
         .unwrap();
@@ -2326,6 +2354,54 @@ fn bash_adopted_job_is_awaited_until_it_is_killed() {
     assert!(tool.awaited_work().is_empty());
 }
 
+/// A bounded wait already provides a check-in; only unbounded unattended waits need an early one.
+#[cfg(unix)]
+#[test]
+fn moved_command_check_ins_respect_explicit_wait_bounds() {
+    for unattended in [true, false] {
+        let (_dir, ws) = open_workspace();
+        let tool = tool();
+        tool.set_unattended(unattended);
+        let cancel = AtomicBool::new(false);
+        let on_adopt = |job: crate::tools::exec::shell::ForegroundJob| tool.table().adopt(job);
+        let out = crate::tools::exec::shell::bash_tool_streaming_with_adopter(
+            &ws,
+            &json!({"command": "sleep 30"}),
+            0,
+            1,
+            &|_: &[u8]| {},
+            &cancel,
+            &on_adopt,
+        )
+        .unwrap();
+        let name = out.data.as_ref().unwrap()["background_job"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let ring = tool.table().snapshot(&name).unwrap().ring;
+        let wait = |timeout: u64| {
+            bg(
+                &tool,
+                &ws,
+                json!({"action":"wait", "name":name, "timeout":timeout}),
+            )
+        };
+        assert!(wait(1).text.starts_with("not ready: timed out"));
+        assert_eq!(lock(&ring).check_in, Duration::from_secs(600));
+        lock(&ring).check_in = Duration::from_millis(500);
+        let text = wait(1).text;
+        assert!(text.starts_with("not ready: timed out"), "{text}");
+        assert_eq!(lock(&ring).check_in, Duration::from_millis(500));
+        if unattended {
+            let text = wait(0).text;
+            assert!(text.starts_with("check-in: "), "{text}");
+            assert!(text.contains("running a smaller one"), "{text}");
+            assert_eq!(lock(&ring).check_in, Duration::from_secs(1));
+        }
+        assert!(!bg(&tool, &ws, json!({"action":"kill", "name":name})).is_error);
+    }
+}
+
 /// Ending a `bg wait` never leaves unknown effects: the job keeps running. A new user message
 /// (steering) ends it as an ordinary result so the agent continues with the message; a hard
 /// interrupt still aborts it, but without the "uncertain effects" stop that refuses further calls.
@@ -2912,7 +2988,7 @@ fn adopted_cells_do_not_invent_shell_attachments() {
             command: "cell".into(),
             network: false,
             kernel_pid: 0,
-            work: Box::new(|_| "cell output".into()),
+            work: Box::new(|_| ToolOutput::ok("cell output".into())),
         })
         .unwrap();
     for action in ["wait", "output"] {
@@ -3258,4 +3334,37 @@ fn a_missing_job_says_ordinary_jobs_do_not_survive_a_restart() {
             out.text
         );
     }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn repeated_empty_output_polls_on_running_job_nudge_against_polling() {
+    let (_dir, ws) = open_workspace();
+    let tool = tool();
+    let started = bg(
+        &tool,
+        &ws,
+        json!({"action": "start", "name": "quiet", "command": "sleep 30"}),
+    );
+    assert!(!started.is_error, "{}", started.text);
+
+    let first = bg(&tool, &ws, json!({"action": "output", "name": "quiet"}));
+    assert!(!first.is_error, "{}", first.text);
+    assert!(first.text.contains("(no new output)"), "{}", first.text);
+    assert!(
+        !first.text.contains("Avoid polling"),
+        "first empty check should not nag: {}",
+        first.text
+    );
+
+    let second = bg(&tool, &ws, json!({"action": "output", "name": "quiet"}));
+    assert!(!second.is_error, "{}", second.text);
+    assert!(second.text.contains("(no new output)"), "{}", second.text);
+    assert!(
+        second.text.contains("Avoid polling `jobs` action=output"),
+        "second consecutive empty check should nudge: {}",
+        second.text
+    );
+
+    assert!(!bg(&tool, &ws, json!({"action": "kill", "name": "quiet"})).is_error);
 }

@@ -42,8 +42,69 @@ pub fn exit_masking_hint(command: &str) -> Option<&'static str> {
     let segments = extract_flat_shell_command_segments(command);
     let printer = |text: &str| matches!(text.split_whitespace().next(), Some("echo" | "printf"));
     (segments.len() > 1 && segments.last().is_some_and(|segment| printer(&segment.text))
-        && segments.iter().any(|segment| !printer(&segment.text)))
+        && segments.iter().any(|segment| !printer(&segment.text))
+        && captured_status_probe(command, &segments).is_none())
         .then_some("[check warning] A trailing echo/printf after || can turn an earlier failure into exit 0. Acceptance checks must preserve a failing status; printed OK/FAIL is not a process verdict. Minimize the check helper before changing a previously passing artifact.")
+}
+
+/// The command whose status is tested, not the surrounding setup or display text.
+pub fn asserted_status_probe(command: &str) -> Option<String> {
+    let segments = extract_flat_shell_command_segments(command);
+    captured_status_probe(command, &segments).map(str::to_owned)
+}
+
+/// Under `set -e`, a standalone failed `test` exits before the printer runs. Only
+/// recognize a straight-line script with a single fallback that saves `$?`.
+fn captured_status_probe<'a>(command: &str, segments: &'a [FlatSegment]) -> Option<&'a str> {
+    let [setup, prefix @ .., init, probe, capture, assertion, printer] = segments else {
+        return None;
+    };
+    if !matches!(
+        setup.text.as_str(),
+        "set -e" | "set -eu" | "set -eo pipefail" | "set -euo pipefail"
+    ) || !matches!(
+        printer.text.split_whitespace().next(),
+        Some("echo" | "printf")
+    ) || prefix.iter().any(|segment| {
+        let program = segment
+            .text
+            .split_whitespace()
+            .find(|word| !word.contains('='));
+        !matches!(
+            program,
+            Some("cd" | "export" | "python" | "python3" | "node" | "ruby" | "perl")
+        )
+    }) || matches!(
+        probe.text.split_whitespace().next(),
+        Some("set" | "eval" | "source" | "." | "exit" | "exec")
+    ) {
+        return None;
+    }
+    // The flat scanner drops separators. Rule out pipelines, backgrounding and
+    // other conditionals, including `test ... || echo ...`.
+    let (before, after) = command.split_once("||")?;
+    if before.contains(['|', '&'])
+        || after.contains(['|', '&'])
+        || !before.trim_end().ends_with(&probe.text)
+        || !after.trim_start().starts_with(&capture.text)
+    {
+        return None;
+    }
+    let name = capture.text.strip_suffix("=$?")?;
+    let words: Vec<_> = assertion.text.split_whitespace().take(5).collect();
+    let ["test", value, "=" | "-eq", expected] = words.as_slice() else {
+        return None;
+    };
+    let variable = value
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(value);
+    (init.text.strip_suffix("=0") == Some(name)
+        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && variable.strip_prefix('$') == Some(name)
+        && expected.parse::<u8>().is_ok())
+    .then_some(probe.text.as_str())
 }
 
 /// Decides what happens to `command` when a dedicated tool in `available_tools` covers it;
@@ -78,20 +139,34 @@ pub fn check_in(
     check_in_with_loadable(config, available_tools, &[], command, in_workspace)
 }
 
-/// [`check_in`] that also knows which tools are loadable via `tool_search`.
-///
-/// In `Hint` mode, when a command matches a rule whose tool is not yet offered but is loadable,
-/// returns a hint pointing at `tool_search` to load it for the next round. `Block` mode never
-/// blocks for an unloaded tool.
-pub fn check_in_with_loadable(
+/// Number of offered `read`/`grep`/`glob` hints allowed in `Hint` mode before further pure
+/// lookup duplicates are blocked.
+pub(super) const LOOKUP_HINT_ESCALATION_THRESHOLD: usize = 2;
+
+/// Result of checking a bash command with optional `Hint` → `Block` escalation for repeated
+/// pure workspace lookups (`read`/`grep`/`glob`) when those tools are already offered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct EscalationCheck {
+    pub verdict: Option<Verdict>,
+    pub is_offered_lookup: bool,
+}
+
+/// [`check_in_with_loadable`] with session-level escalation: after
+/// [`LOOKUP_HINT_ESCALATION_THRESHOLD`] offered `read`/`grep`/`glob` lookup hints in `Hint` mode,
+/// further pure lookup duplicates are blocked instead of re-hinted.
+pub(super) fn check_with_escalation(
     config: &BashInterceptorConfig,
     available_tools: &[&str],
     loadable_tools: &[&str],
     command: &str,
     in_workspace: &dyn Fn(&str) -> bool,
-) -> Option<Verdict> {
+    prior_lookup_hints: usize,
+) -> EscalationCheck {
     if !config.enabled {
-        return None;
+        return EscalationCheck {
+            verdict: None,
+            is_offered_lookup: false,
+        };
     }
     let custom: Vec<Compiled>;
     let rules: &[Compiled] = match &config.patterns {
@@ -104,20 +179,40 @@ pub fn check_in_with_loadable(
     if config.mode == InterceptMode::Hint
         && let Some(batch) = lookup_batch(rules, available_tools, loadable_tools, command)
     {
-        // Same refusal as a single duplicate: the workspace tools would refuse the path.
         if batch.uses_workspace_file_tool
             && absolute_operands(command).any(|path| !in_workspace(path))
         {
-            return None;
+            return EscalationCheck {
+                verdict: None,
+                is_offered_lookup: false,
+            };
         }
-        return Some(Verdict::Hint(batch.message()));
+        let is_offered_lookup =
+            batch.uses_workspace_file_tool && !batch.uses_git && batch.loadable.is_empty();
+        let message = batch.message();
+        let verdict = if is_offered_lookup && prior_lookup_hints >= LOOKUP_HINT_ESCALATION_THRESHOLD
+        {
+            let plain = message.strip_prefix("[hint] ").unwrap_or(&message);
+            Verdict::Block(format!(
+                "Blocked after repeated hints: {plain}\n\nOriginal command: {command}"
+            ))
+        } else {
+            Verdict::Hint(message)
+        };
+        return EscalationCheck {
+            verdict: Some(verdict),
+            is_offered_lookup,
+        };
     }
     let candidates = match config.mode {
         InterceptMode::Block => interception_candidates(command),
         InterceptMode::Hint => hint_candidates(command),
     };
     if candidates.is_empty() {
-        return None;
+        return EscalationCheck {
+            verdict: None,
+            is_offered_lookup: false,
+        };
     }
     for compiled in rules {
         let offered = available_tools.contains(&compiled.tool.as_str());
@@ -133,9 +228,15 @@ pub fn check_in_with_loadable(
                     && needs_workspace_path(compiled)
                     && absolute_operands(command).any(|path| !in_workspace(path))
                 {
-                    return None;
+                    return EscalationCheck {
+                        verdict: None,
+                        is_offered_lookup: false,
+                    };
                 }
-                return Some(match config.mode {
+                let is_offered_lookup = offered
+                    && config.mode == InterceptMode::Hint
+                    && WORKSPACE_FILE_TOOLS.contains(&compiled.tool.as_str());
+                let verdict = match config.mode {
                     InterceptMode::Block => Verdict::Block(format!(
                         "Blocked: {}\n\nOriginal command: {command}",
                         compiled.message
@@ -144,12 +245,51 @@ pub fn check_in_with_loadable(
                         "[hint] Use `tools` action=load with names:[\"{}\"] to load the eligible capability for the next request. {}",
                         compiled.tool, compiled.message
                     )),
+                    InterceptMode::Hint
+                        if is_offered_lookup
+                            && prior_lookup_hints >= LOOKUP_HINT_ESCALATION_THRESHOLD =>
+                    {
+                        Verdict::Block(format!(
+                            "Blocked after repeated hints: {}\n\nOriginal command: {command}",
+                            compiled.message
+                        ))
+                    }
                     InterceptMode::Hint => Verdict::Hint(format!("[hint] {}", compiled.message)),
-                });
+                };
+                return EscalationCheck {
+                    verdict: Some(verdict),
+                    is_offered_lookup,
+                };
             }
         }
     }
-    None
+    EscalationCheck {
+        verdict: None,
+        is_offered_lookup: false,
+    }
+}
+
+/// [`check_in`] that also knows which tools are loadable via `tool_search`.
+///
+/// In `Hint` mode, when a command matches a rule whose tool is not yet offered but is loadable,
+/// returns a hint pointing at `tool_search` to load it for the next round. `Block` mode never
+/// blocks for an unloaded tool.
+pub fn check_in_with_loadable(
+    config: &BashInterceptorConfig,
+    available_tools: &[&str],
+    loadable_tools: &[&str],
+    command: &str,
+    in_workspace: &dyn Fn(&str) -> bool,
+) -> Option<Verdict> {
+    check_with_escalation(
+        config,
+        available_tools,
+        loadable_tools,
+        command,
+        in_workspace,
+        0,
+    )
+    .verdict
 }
 
 /// The exact `read`/`search` calls that replace a lookup command, for the built-in rules in hint
@@ -657,13 +797,17 @@ fn interception_candidates(command: &str) -> Vec<String> {
 }
 
 /// Candidates for `hint` mode: empty unless the command is one duplicate. A leading `cd DIR`
-/// segment is skipped and trailing `| head` / `| tail` stages are allowed, since the dedicated
-/// tools take a directory and limit their own output. Anything else (a second command, a pipe
-/// into another program, syntax the flat scanner declines) is deliberate shell work.
+/// segment and bare `echo`/`printf` separator lines are skipped, and trailing display-trim stages
+/// (`| head`, `| tail`, `| cut -c`) are allowed, since the dedicated tools take a directory and
+/// limit their own output. Anything else (a second command, a pipe into another program, syntax
+/// the flat scanner declines) is deliberate shell work.
 fn hint_candidates(command: &str) -> Vec<String> {
     let mut segments = extract_flat_shell_command_segments(command);
     if segments.len() > 1 && !segments[1].piped_stdin && is_cd(&segments[0].text) {
         segments.remove(0);
+    }
+    if !command.contains("&&") && !command.contains("||") {
+        segments.retain(|segment| segment.piped_stdin || !is_printing_line(&segment.text));
     }
     let Some((head, rest)) = segments.split_first() else {
         return Vec::new();
@@ -671,7 +815,7 @@ fn hint_candidates(command: &str) -> Vec<String> {
     if head.piped_stdin
         || !rest
             .iter()
-            .all(|stage| stage.piped_stdin && is_trim(&stage.text))
+            .all(|stage| stage.piped_stdin && is_display_trim(&stage.text))
     {
         return Vec::new();
     }
@@ -695,6 +839,19 @@ fn is_trim(stage: &str) -> bool {
     let mut words = stage.split_whitespace();
     matches!(words.next(), Some("head" | "tail"))
         && words.all(|word| !matches!(word, "-f" | "-F" | "--follow"))
+}
+
+/// Display-only pipe trims (`head`, `tail`, `cut -c`/`--characters`) that dedicated lookup tools
+/// already bound.
+fn is_display_trim(stage: &str) -> bool {
+    if is_trim(stage) {
+        return true;
+    }
+    let mut words = stage.split_whitespace();
+    if words.next() != Some("cut") {
+        return false;
+    }
+    words.any(|word| word.starts_with("-c") || word.starts_with("--characters"))
 }
 
 /// A trim keeping at most this many lines selects a value rather than hiding output.

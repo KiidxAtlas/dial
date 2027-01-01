@@ -8,6 +8,7 @@ fn query() -> Query<'static> {
         recency: None,
         filter: &UNFILTERED,
         today: 19_723,
+        intent: None,
     }
 }
 

@@ -7,6 +7,7 @@ fn query(recency: Option<Recency>) -> Query<'static> {
         recency,
         filter: &super::super::domains::UNFILTERED,
         today: 19_723,
+        intent: None,
     }
 }
 

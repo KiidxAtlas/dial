@@ -509,21 +509,41 @@ pub(crate) fn seen_guard(
     ws.store()
         .check_ranges(path, &hashline::normalize(before), ranges)
 }
-fn line_range(text: &str, start: usize, end: usize) -> (usize, usize) {
-    // Offsets come from matchers over normalized text; clamp defensively so a
-    // mid-character offset can never panic the slice below.
-    let start = text.floor_char_boundary(start);
-    let end = text.floor_char_boundary(end).max(start);
-    let first = text[..start].bytes().filter(|&b| b == b'\n').count() + 1;
-    let last = if start == end {
-        first
-    } else {
-        text[..end].bytes().filter(|&b| b == b'\n').count()
-            + usize::from(!text[..end].ends_with('\n'))
-    };
-    let total = hashline::split_lines(text).len().max(1);
-    (first.min(total), last.min(total).max(first.min(total)))
+/// Line numbers of byte spans in one text, from a single scan of it.
+struct LineIndex<'a> {
+    text: &'a str,
+    /// Offsets of every `\n`.
+    breaks: Vec<usize>,
+    total: usize,
 }
+
+impl<'a> LineIndex<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            breaks: text.match_indices('\n').map(|(at, _)| at).collect(),
+            total: hashline::split_lines(text).len().max(1),
+        }
+    }
+
+    /// The 1-based inclusive lines that `start..end` touches.
+    fn lines(&self, start: usize, end: usize) -> (usize, usize) {
+        // Offsets come from matchers over normalized text; clamp defensively so a
+        // mid-character offset can never panic the slice below.
+        let start = self.text.floor_char_boundary(start);
+        let end = self.text.floor_char_boundary(end).max(start);
+        let before = |offset| self.breaks.partition_point(|&at| at < offset);
+        let first = before(start) + 1;
+        let last = if start == end {
+            first
+        } else {
+            before(end) + usize::from(!self.text[..end].ends_with('\n'))
+        };
+        let first = first.min(self.total);
+        (first, last.min(self.total).max(first))
+    }
+}
+
 /// A satisfied edit is observational: it must never enter the write transaction.
 #[derive(Debug)]
 pub(crate) enum PreparedEdit {
@@ -560,7 +580,7 @@ fn replace_revision(args: &Value, all: bool) -> Result<Option<[u8; 32]>, String>
     }
     super::edit_source::parse_revision(req_str(args, "expected_sha256")?)
         .map(Some)
-        .ok_or_else(|| "expected_sha256 must be a 64-digit hexadecimal raw source SHA256".into())
+        .ok_or_else(|| "expected_sha256 must be a 64-digit hexadecimal raw source SHA256; `read` with format=text reports it".into())
 }
 
 fn replace_plan(
@@ -618,7 +638,7 @@ fn replace_plan(
                 &change.path,
                 lf,
                 source.raw_revision,
-                &[line_range(lf, at, at + new.len())],
+                &[LineIndex::new(lf).lines(at, at + new.len())],
             )?;
             generated_guard(ws, &change.path, Some(lf))?;
             if let Some(flag) = preview_no_change {
@@ -638,21 +658,12 @@ fn replace_plan(
     }
     let show_unseen = preview_no_change.is_none() && ws.edit_settings.enforce_seen_lines;
     let rel = super::edit_source::display_path(ws.rel(&change.path));
-    if all && show_unseen && revision.is_none() {
-        let norm_old = hashline::normalize_body(old);
-        let ranges: Vec<_> = lf
-            .match_indices(norm_old.as_ref())
-            .take(4096)
-            .map(|(at, _)| line_range(lf, at, at + norm_old.len()))
+    let index = LineIndex::new(lf);
+    let witness = |spans: &[(usize, usize)]| {
+        let ranges: Vec<_> = spans
+            .iter()
+            .map(|&(start, end)| index.lines(start, end))
             .collect();
-        if !ranges.is_empty() {
-            ws.store()
-                .check_or_show_ranges(&change.path, &rel, lf, source.raw_revision, &ranges)
-                .map_err(PrepareError::Refused)?;
-        }
-    }
-    let witness = |start, end| {
-        let ranges = [line_range(lf, start, end)];
         let checked = if revision.is_some() {
             ws.store()
                 .check_version_ranges(&change.path, lf, source.raw_revision, &ranges)
@@ -765,7 +776,10 @@ fn replace_plan(
         .map(|hint| format!("\n{hint}"))
         .unwrap_or_default();
     let flags = hashline::transition_flags(lf, &replaced.content, &source.flags(ws, &change.path));
+    // Fuzzy placement, indentation repair and notebook carriers save text the model did not send.
+    let literal = lf.replace(old, new) == replaced.content;
     let persisted = source.persist_checked(ws, replaced.content, &change.path, &flags)?;
+    change.literal_replacement = literal && persisted.projection.is_none();
     change.projection = persisted.projection;
     change.seen_after = Some(flags);
     change.report = Some(format!(
@@ -1149,9 +1163,8 @@ pub(crate) fn finish_prepared(
     execution: &Execution<'_>,
 ) -> Result<crate::tools::ToolOutput, PrepareError> {
     match prepared {
-        PreparedEdit::Changes(changes) => finish_with(ws, changes, commit, execution)
-            .map(|text| {
-                let output = crate::tools::ToolOutput::ok(text);
+        PreparedEdit::Changes(changes) => finish_impl(ws, changes, commit, execution, None)
+            .map(|output| {
                 if commit {
                     with_outcome(output, EditOutcome::Applied)
                 } else {
@@ -1228,15 +1241,7 @@ pub(crate) fn prepare_error_output(
 
 #[cfg(test)]
 pub(crate) fn finish(ws: &Workspace, changes: Vec<Change>, commit: bool) -> Result<String, String> {
-    finish_with(ws, changes, commit, &Execution::default())
-}
-pub(crate) fn finish_with(
-    ws: &Workspace,
-    changes: Vec<Change>,
-    commit: bool,
-    execution: &Execution<'_>,
-) -> Result<String, String> {
-    finish_impl(ws, changes, commit, execution, None).map(|output| output.text)
+    finish_impl(ws, changes, commit, &Execution::default(), None).map(|output| output.text)
 }
 
 pub(crate) fn finish_write_with(
@@ -1272,6 +1277,7 @@ fn finish_impl(
     let mut records = Vec::new();
     let mut receipts = Vec::new();
     let mut line_counts = Vec::new();
+    let mut current_state = false;
     if let Some((policies, _)) = write {
         execution.check_cancel()?;
         // Even an unchanged retry must pass admission for every requested destination.
@@ -1293,6 +1299,7 @@ fn finish_impl(
                 .find(|policy| policy.path == change.path)
                 .ok_or("missing write policy")?;
             if policy.idempotent
+                && !change.mode_changed()
                 && change.before.as_ref().map(|before| before.text.as_str())
                     == change.after.as_deref()
             {
@@ -1315,6 +1322,7 @@ fn finish_impl(
         }
     }
     let mut coach = super::syntax::Coach::new(execution.repair);
+    let mut repairs = Vec::with_capacity(changes.len());
     for change in &mut changes {
         execution.check_cancel()?;
         let mut repaired = false;
@@ -1344,7 +1352,7 @@ fn finish_impl(
             generated_guard(ws, &change.path, Some(projected_before))?;
         }
         if let Some(after) = &change.after {
-            if before == Some(after.as_str()) {
+            if before == Some(after.as_str()) && !change.mode_changed() {
                 execution.mark_no_change();
                 return Err(format!(
                     "{} would not change; nothing was written",
@@ -1387,7 +1395,7 @@ fn finish_impl(
                 if let Some(record) = source.blackbox {
                     records.push(record);
                 }
-                if before == change.after.as_deref() {
+                if before == change.after.as_deref() && !change.mode_changed() {
                     execution.mark_no_change();
                     return Err(format!(
                         "{} has no change after parse repair; nothing was written\n{}",
@@ -1397,98 +1405,19 @@ fn finish_impl(
                 }
             }
         }
-        if let Some(policy) = write_policy {
-            if let Some(expected) = &policy.exact_sha256
-                && !change
-                    .after
-                    .as_ref()
-                    .is_some_and(|after| super::edit_source::revision_hex(after) == *expected)
-            {
-                return Err(
-                    "syntax preparation changed artifact bytes; nothing was written".into(),
-                );
-            }
-            receipts.push(crate::tools::fs::write::receipt(
-                ws,
-                change,
-                if change.before.is_some() {
-                    "overwrote"
-                } else {
-                    "created"
-                },
-            ));
+        if let Some(policy) = write_policy
+            && let Some(expected) = &policy.exact_sha256
+            && !change
+                .after
+                .as_ref()
+                .is_some_and(|after| super::edit_source::revision_hex(after) == *expected)
+        {
+            return Err("syntax preparation changed artifact bytes; nothing was written".into());
         }
-        let summary = change.report.clone().unwrap_or_else(|| {
-            format!(
-                "{} {}",
-                if change.after.is_none() {
-                    "deleted"
-                } else if change.before.is_none() {
-                    "created"
-                } else {
-                    "updated"
-                },
-                super::edit_source::display_path(ws.rel(&change.path))
-            )
-        });
-        let logical_before = change
-            .projection
-            .as_ref()
-            .and_then(|projection| projection.before.as_deref())
-            .unwrap_or(before.unwrap_or(""));
-        let logical_after = change
-            .projection
-            .as_ref()
-            .map(|projection| projection.after.as_str())
-            .unwrap_or(change.after.as_deref().unwrap_or(""));
-        let kind_changed = change
-            .projection
-            .as_ref()
-            .is_some_and(|projection| projection.kind_changed);
-        let header = change
-            .after
-            .as_ref()
-            .filter(|_| !kind_changed)
-            .map_or(String::new(), |raw| {
-                format!(
-                    "[{}#{}]\n[Source raw SHA256:{}]\n{}",
-                    super::edit_source::display_path(ws.rel(&change.path)),
-                    hashline::tag_of(&hashline::normalize(logical_after)),
-                    super::edit_source::revision_hex(raw),
-                    if change.projection.is_some() {
-                        "[Notebook cell-source projection]\n"
-                    } else {
-                        ""
-                    }
-                )
-            });
-        let diff = if change.authored_whole && !repaired || kind_changed {
-            String::new()
-        } else {
-            super::diff::preview(logical_before, logical_after)
-        };
-        // A whole-file write shows the model no diff, but clients still show what it changed.
-        if !kind_changed {
-            let counts = super::diff::preview_counts(&diff)
-                .unwrap_or_else(|| super::diff::line_counts(logical_before, logical_after));
-            line_counts.push(super::diff::line_count_entry(&change.path, counts));
-        }
-        let current_hint = if commit && change.after.is_some() && !kind_changed {
-            "\nFile state is current in your context; no need to read it back."
-        } else {
-            ""
-        };
-        report.push(format!(
-            "{header}{summary}{}{current_hint}",
-            if change.authored_whole && !repaired {
-                String::new()
-            } else if kind_changed {
-                "\nCarrier extension changed; raw bytes were retained. Read the destination before further edits.".into()
-            } else {
-                diff
-            }
-        ));
+        repairs.push(repaired);
     }
+    // The proposed text of each file format-on-write went on to change.
+    let mut supplied: Vec<Option<String>> = vec![None; changes.len()];
     if commit && !changes.is_empty() {
         let paths = if let Some((policies, _)) = write {
             policies
@@ -1502,7 +1431,12 @@ fn finish_impl(
                 .collect::<Vec<_>>()
         };
         execution.authorize(&paths)?;
-        warnings.extend(edit_transaction::commit(ws, &changes)?);
+        let committed = edit_transaction::commit_published(
+            ws,
+            &changes,
+            crate::tools::code::lsp::WriteOrigin::Edit,
+        )?;
+        warnings.extend(committed.warnings);
         let mut store = ws.store();
         for change in &changes {
             if let Some(after) = &change.after {
@@ -1546,6 +1480,17 @@ fn finish_impl(
                 store.forget(&change.path);
             }
         }
+        // From here on every receipt, header and witness describes the text that was saved.
+        for (path, text) in committed.formatted {
+            if let Some(index) = changes.iter().position(|change| change.path == path) {
+                let proposed = changes[index]
+                    .after
+                    .replace(text.clone())
+                    .unwrap_or_default();
+                store.record_rewrite(&path, &proposed, &text);
+                supplied[index] = Some(proposed);
+            }
+        }
         drop(store);
         for record in records {
             if let Err(error) = super::syntax::record_blackbox(ws, &record) {
@@ -1555,9 +1500,123 @@ fn finish_impl(
             }
         }
     }
+    // What the model is shown when it already holds both sides of every replacement.
+    let echo_diff = write.is_some()
+        || !warnings.is_empty()
+        || supplied.iter().any(Option::is_some)
+        || repairs.contains(&true)
+        || !changes.iter().all(|change| change.literal_replacement);
+    let mut model_report = Vec::new();
+    for ((change, repaired), supplied) in changes.iter().zip(repairs).zip(&supplied) {
+        let supplied = supplied.as_deref();
+        if write.is_some() {
+            let mut receipt = crate::tools::fs::write::receipt(
+                ws,
+                change,
+                if change.before.is_some() {
+                    "overwrote"
+                } else {
+                    "created"
+                },
+            );
+            if supplied.is_some() {
+                receipt["formatted"] = json!(true);
+            }
+            receipts.push(receipt);
+        }
+        let summary = change.report.clone().unwrap_or_else(|| {
+            format!(
+                "{} {}",
+                if change.after.is_none() {
+                    "deleted"
+                } else if change.before.is_none() {
+                    "created"
+                } else {
+                    "updated"
+                },
+                super::edit_source::display_path(ws.rel(&change.path))
+            )
+        });
+        let before = change.before.as_ref().map(|x| x.text.as_str());
+        let logical_before = change
+            .projection
+            .as_ref()
+            .and_then(|projection| projection.before.as_deref())
+            .unwrap_or(before.unwrap_or(""));
+        let logical_after = change
+            .projection
+            .as_ref()
+            .map(|projection| projection.after.as_str())
+            .unwrap_or(change.after.as_deref().unwrap_or(""));
+        let kind_changed = change
+            .projection
+            .as_ref()
+            .is_some_and(|projection| projection.kind_changed);
+        let header = change
+            .after
+            .as_ref()
+            .filter(|_| !kind_changed)
+            .map_or(String::new(), |raw| {
+                format!(
+                    "[{}#{}]\n[Source raw SHA256:{}]\n{}",
+                    super::edit_source::display_path(ws.rel(&change.path)),
+                    hashline::tag_of(&hashline::normalize(logical_after)),
+                    super::edit_source::revision_hex(raw),
+                    if change.projection.is_some() {
+                        "[Notebook cell-source projection]\n"
+                    } else {
+                        ""
+                    }
+                )
+            });
+        // The model wrote a whole file itself, so show only what the formatter did to it.
+        let diff = if change.authored_whole
+            && !repaired
+            && let Some(supplied) = supplied
+        {
+            super::diff::preview(supplied, logical_after)
+        } else if change.authored_whole && !repaired || kind_changed {
+            String::new()
+        } else {
+            super::diff::preview(logical_before, logical_after)
+        };
+        // A whole-file write shows the model no diff, but clients still show what it changed.
+        if !kind_changed {
+            let counts = super::diff::preview_counts(&diff)
+                .filter(|_| supplied.is_none())
+                .unwrap_or_else(|| super::diff::line_counts(logical_before, logical_after));
+            line_counts.push(super::diff::line_count_entry(&change.path, counts));
+        }
+        let formatted_hint = if supplied.is_some() {
+            "\nFormat-on-write then changed this file; the header and diff describe the saved text. Read lines the formatter changed before editing them."
+        } else {
+            current_state |= commit && change.after.is_some() && !kind_changed;
+            ""
+        };
+        if !echo_diff {
+            model_report.push(format!("{header}{summary}{}", super::diff::outline(&diff)));
+        }
+        report.push(format!(
+            "{header}{summary}{}{formatted_hint}",
+            if change.authored_whole && !repaired && supplied.is_none() {
+                String::new()
+            } else if kind_changed {
+                "\nCarrier extension changed; raw bytes were retained. Read the destination before further edits.".into()
+            } else {
+                diff
+            }
+        ));
+    }
     let mut output = report.join("\n");
-    if !commit {
-        output.insert_str(0, "Preview only; no files modified.\n");
+    let mut model = model_report.join("\n");
+    for text in [&mut output, &mut model] {
+        // Once per result, however many files it covers.
+        if current_state {
+            text.push_str("\nFile state is current in your context; no need to read it back.");
+        }
+        if !commit {
+            text.insert_str(0, "Preview only; no files modified.\n");
+        }
     }
     for note in &warnings {
         output.push('\n');
@@ -1603,7 +1662,15 @@ fn finish_impl(
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            output = format!("{headers}\n{data}");
+            // The headers already give each file's tag and SHA-256; `data` keeps them for clients.
+            let mut shown = data.clone();
+            for receipt in shown["files"].as_array_mut().into_iter().flatten() {
+                if let Some(receipt) = receipt.as_object_mut() {
+                    receipt.remove("tag");
+                    receipt.remove("sha256");
+                }
+            }
+            output = format!("{headers}\n{shown}");
         }
         // For clients only; the receipt text above stays as it was.
         if commit && !line_counts.is_empty() {
@@ -1621,9 +1688,13 @@ fn finish_impl(
             output
         })
     } else {
-        let mut output = crate::tools::ToolOutput::ok(output);
+        let mut output = if echo_diff {
+            crate::tools::ToolOutput::ok(output)
+        } else {
+            crate::tools::surface::outcome::edit_projection(output, model)
+        };
         if commit && !line_counts.is_empty() {
-            output.data = Some(json!({"line_counts": line_counts}));
+            output.data.get_or_insert_with(|| json!({}))["line_counts"] = json!(line_counts);
         }
         Ok(output)
     }

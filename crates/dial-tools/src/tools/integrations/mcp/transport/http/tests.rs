@@ -155,7 +155,7 @@ fn redirects_never_forward_credentials_or_session_ids() {
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let location = format!("http://{}/redirected", target.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
+        let mut socket = crate::tools::testkit::accept(&listener);
         drain_request(&mut socket);
         write!(socket, "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
     });
@@ -223,7 +223,7 @@ fn streamable_get_session_termination_closes_the_shared_connection() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
+            let mut socket = crate::tools::testkit::accept(&listener);
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
@@ -302,11 +302,11 @@ fn notification_drop_recovers_and_shutdown_interrupts_a_silent_stream() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        let (mut first, _) = listener.accept().unwrap();
+        let mut first = crate::tools::testkit::accept(&listener);
         drain_request(&mut first);
         first.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: first\n\n").unwrap();
         drop(first);
-        let (mut recovered, _) = listener.accept().unwrap();
+        let mut recovered = crate::tools::testkit::accept(&listener);
         drain_request(&mut recovered);
         recovered.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: healthy\n\n").unwrap();
         let mut byte = [0];
@@ -348,7 +348,7 @@ fn notification_405_is_unsupported_not_a_connection_failure_or_retry_loop() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
+        let mut socket = crate::tools::testkit::accept(&listener);
         drain_request(&mut socket);
         socket.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
         listener
@@ -379,7 +379,7 @@ fn cancelled_http_request_closes_socket_and_settles_owned_worker() {
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let (entered, rx) = mpsc::channel();
     let server = std::thread::spawn(move || {
-        let (mut request, _) = listener.accept().unwrap();
+        let mut request = crate::tools::testkit::accept(&listener);
         drain_request(&mut request);
         entered.send(()).unwrap();
         let stalled = std::thread::spawn(move || {
@@ -390,7 +390,7 @@ fn cancelled_http_request_closes_socket_and_settles_owned_worker() {
                 "cancel must close active request socket"
             );
         });
-        let (mut cancellation, _) = listener.accept().unwrap();
+        let mut cancellation = crate::tools::testkit::accept(&listener);
         drain_request(&mut cancellation);
         cancellation
             .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -450,7 +450,7 @@ fn streamable_reconnect_sends_last_event_id_and_empty_id_clears_it_but_legacy_do
                 .into_iter()
                 .enumerate()
             {
-                let (mut socket, _) = listener.accept().unwrap();
+                let mut socket = crate::tools::testkit::accept(&listener);
                 socket
                     .set_read_timeout(Some(Duration::from_secs(3)))
                     .unwrap();

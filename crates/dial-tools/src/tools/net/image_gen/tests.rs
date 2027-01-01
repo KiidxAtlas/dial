@@ -25,7 +25,7 @@ fn serve_once(status: u16, body: String) -> (String, JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let handle = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
+        let stream = crate::tools::testkit::accept(&listener);
         let mut reader = BufReader::new(stream);
         let mut request = String::new();
         let mut length = 0usize;

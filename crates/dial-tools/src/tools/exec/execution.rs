@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{cell::RefCell, path::PathBuf};
 
-mod test_progress;
+pub(super) mod test_progress;
 
 /// A process instance follows a command across controllers. It is distinct from each tool
 /// invocation observing it, and is never an authorization token or a replay handle.
@@ -114,6 +114,55 @@ pub fn adoption_available(registry: &Registry) -> bool {
 struct BackgroundAdopter<'a>(&'a Registry);
 
 impl crate::tools::exec::shell::Adopter for BackgroundAdopter<'_> {
+    fn unattended(&self) -> bool {
+        self.0
+            .owner("bg")
+            .is_some_and(|owner| owner.is_unattended())
+    }
+
+    fn wait_for_handoff(&self, cancel: &AtomicBool) -> Option<ToolOutput> {
+        use std::time::{Duration, Instant};
+        // The public jobs facade may not expose the underlying owner's event predicate.
+        let owner = self.0.owner("bg")?;
+        let requested = owner.requested_background_work();
+        let moved = owner
+            .awaited_work()
+            .into_iter()
+            .any(|job| !requested.contains(&job));
+        if !moved && !owner.has_job_event() {
+            return None;
+        }
+        // Observe only: never consume a notification or claim a successful shell exit.
+        let waiter = crate::platform::wake::Waiter::new().ok()?;
+        let started = Instant::now();
+        let reason = loop {
+            if cancel.load(Ordering::Acquire)
+                || super::signals::wait_interrupted()
+                || super::signals::steering_requested()
+            {
+                return Some(before_start());
+            }
+            if owner.has_job_event() || owner.awaited_work().is_empty() {
+                break "A background job update is available.";
+            }
+            let left = Duration::from_secs(15).saturating_sub(started.elapsed());
+            if left.is_zero()
+                || waiter
+                    .wait::<std::io::PipeReader>(
+                        None,
+                        None,
+                        Some(left.min(Duration::from_millis(250))),
+                    )
+                    .is_err()
+            {
+                break "No job update observed during the bounded wait.";
+            }
+        };
+        Some(ToolOutput::err(format!(
+            "Command not started: its leading sleep exhausts the foreground timeout. {reason} Use jobs wait if available; run any follow-up separately."
+        )).with_effects(Effects::None))
+    }
+
     fn available(&self) -> bool {
         adoption_available(self.0)
     }

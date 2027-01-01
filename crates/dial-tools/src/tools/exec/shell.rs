@@ -227,6 +227,12 @@ const MAX_COMMAND: usize = 64 * 1024;
 // extra artifact-read round, while complete output is still spooled independently below.
 const BASH_HEAD: usize = 6 * 1024;
 const BASH_TAIL: usize = 10 * 1024;
+/// Keep medium source listings intact, leaving room for exit and session notes.
+const SOURCE_BODY_BYTES: usize = 24 * 1024;
+/// Hosted preview ceiling before model, configured and batch limits apply.
+pub const SOURCE_SHELL_PREVIEW_BYTES: usize = SOURCE_BODY_BYTES + 1024;
+// Capture::push holds this much contiguous output before dropping any bytes.
+const _: () = assert!(SOURCE_BODY_BYTES <= BASH_HEAD + 2 * BASH_TAIL);
 /// Complete outputs up to this size are re-read from their artifact so the output filter can
 /// apply even when the inline view had to be cut to head and tail.
 const FULL_FILTER_MAX: u64 = 4 * 1024 * 1024;
@@ -234,6 +240,8 @@ const FULL_FILTER_MAX: u64 = 4 * 1024 * 1024;
 const BASH_DIAGNOSTICS: usize = 3 * 1024;
 /// Farthest a cut moves to reach a line boundary; a longer line is cut by bytes instead.
 const BASH_LINE_SLACK: usize = 512;
+/// The original call already contains the script; don't repeat it in a job receipt.
+const HANDOFF_COMMAND_BYTES: usize = 256;
 #[cfg(not(windows))]
 const CLT_DIR: &str = "/Library/Developer/CommandLineTools";
 
@@ -384,6 +392,7 @@ fn entries_to_depth(dir: &Path, max_depth: usize) -> Option<DirectoryEntries> {
             if depth < max_depth
                 && kind.is_some_and(|kind| kind.is_dir())
                 && !UNWALKED_DIRS.contains(&name.to_string_lossy().as_ref())
+                && !PYTHON_CACHE_DIRS.contains(&name.to_string_lossy().as_ref())
             {
                 pending.push((path.clone(), depth + 1));
             }
@@ -406,12 +415,11 @@ const UNWALKED_DIRS: &[&str] = &[
     "target",
     ".venv",
     "venv",
-    "__pycache__",
     ".cache",
     ".tox",
-    ".mypy_cache",
-    ".pytest_cache",
 ];
+/// Also unwalked, but their creation is routine during verification.
+const PYTHON_CACHE_DIRS: &[&str] = &["__pycache__", ".mypy_cache", ".pytest_cache"];
 
 const PREVIEW_FILES: usize = 2;
 const PREVIEW_LINES: usize = 3;
@@ -493,6 +501,17 @@ fn created_entries_note(
             path.parent()
                 .is_none_or(|parent| parent.as_os_str().is_empty() || before.contains_key(parent))
         })
+        // Keep cache names in both snapshots for lost-input warnings. Files and
+        // links with the same names are not cache directories.
+        .filter(|path| {
+            !path.file_name().is_some_and(|name| {
+                PYTHON_CACHE_DIRS.contains(&name.to_string_lossy().as_ref())
+                    && dir
+                        .join(path)
+                        .symlink_metadata()
+                        .is_ok_and(|meta| meta.is_dir())
+            })
+        })
         .map(|path| path.to_string_lossy().replace('\\', "/"))
         .collect();
     // Removal and shrinkage are reported for the working directory's own entries only: nested
@@ -531,10 +550,7 @@ fn created_entries_note(
     };
     let mut note = String::new();
     if !created.is_empty() {
-        note.push_str(&format!(
-            "[new in the working directory: {}; remove scratch outputs the task does not want]\n",
-            described(&created)
-        ));
+        note.push_str(&format!("[new: {}]\n", described(&created)));
     }
     if detail && !changed.is_empty() {
         note.push_str(&format!(
@@ -556,7 +572,10 @@ fn created_entries_note(
         // A copy exists only when input preservation retained one; that path adds its own
         // `input_evidence_changed` notice naming the artifacts. Never imply a copy otherwise,
         // and never prescribe an unoffered tool or alarm over intentional scratch cleanup.
-        note.push_str(&format!("[working-directory files removed or shrank: {}. Ignore if you intentionally removed or replaced a temporary/output file. For original task inputs, Dial kept a copy only if an input_evidence_changed notice names its artifact; follow that notice to restore exact bytes. Otherwise the original bytes are gone: do not search for copies or invent lost data.]\n", lost.iter().take(10).cloned().collect::<Vec<_>>().join("; ")));
+        note.push_str(&format!(
+            "[{}. Ignore intentional cleanup. Restore exact input bytes only from artifacts named by input_evidence_changed. Otherwise no Dial copy; don't search for or invent lost data.]\n",
+            lost.iter().take(10).cloned().collect::<Vec<_>>().join("; ")
+        ));
     }
     (!note.is_empty()).then_some(note)
 }
@@ -751,6 +770,16 @@ fn pipe_stall_note(stall: &crate::platform::pipe_stall::PipeStall, elapsed: Dura
 
 /// Takes over a foreground command that should keep running in the background.
 pub trait Adopter: Sync {
+    fn unattended(&self) -> bool {
+        false
+    }
+
+    /// For a fixed delay that cannot finish in the foreground, yield to an already
+    /// handed-off command's next event instead. Never consumes the job's receipt.
+    fn wait_for_handoff(&self, _cancel: &AtomicBool) -> Option<ToolOutput> {
+        None
+    }
+
     /// Whether a hand-off would currently be accepted. The command is handed over only when this
     /// holds, because a refused hand-off drops the job and so stops the command.
     fn available(&self) -> bool {
@@ -966,6 +995,48 @@ pub(in crate::tools::exec) fn complete_utf8_prefix(bytes: &[u8]) -> usize {
         Err(error) if error.error_len().is_none() => error.valid_up_to(),
         _ => bytes.len(),
     }
+}
+
+/// Whether a shell command prints a diff or file contents, possibly trimmed by a pager-like filter.
+/// Saving a file (`cat > f`) or feeding one to another program does not print it.
+pub fn prints_source(command: &str) -> bool {
+    command
+        .split(['\n', ';'])
+        .flat_map(|line| line.split("&&"))
+        .any(|statement| {
+            let mut stages = statement.split('|').map(str::trim);
+            let words: Vec<&str> = stages
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect();
+            let shows = match words.as_slice() {
+                ["cat" | "head" | "nl" | "diff", _, ..] | ["sed", "-n", _, ..] => true,
+                ["git", rest @ ..] => {
+                    let mut rest = rest.iter();
+                    loop {
+                        match rest.next() {
+                            Some(&("-C" | "-c")) => {
+                                rest.next();
+                            }
+                            Some(word) if word.starts_with('-') => {}
+                            word => break matches!(word, Some(&("diff" | "show"))),
+                        }
+                    }
+                }
+                _ => false,
+            };
+            shows
+                && !words.iter().any(|word| {
+                    word.starts_with('>') || word.starts_with("1>") || word.starts_with("<<")
+                })
+                && stages.all(|stage| {
+                    matches!(
+                        stage.split_whitespace().next(),
+                        Some("cat" | "head" | "tail" | "nl" | "sed")
+                    )
+                })
+        })
 }
 
 /// The contract of one foreground command.
@@ -1381,10 +1452,26 @@ impl ForegroundRun {
             eof,
             interruption,
         } = self;
+        let mut capture = capture;
+        // Only spend extra context if it saves a second read of a complete listing.
+        // Otherwise preserve the usual head/tail split and middle diagnostics.
+        if (BASH_HEAD + BASH_TAIL + 1..=SOURCE_BODY_BYTES).contains(&capture.total)
+            && eof
+            && capture_error.is_none()
+            && interruption.is_none()
+            // A missing optional file can end a useful listing with status 1.
+            // Retain the bytes, not a pass: the process verdict is unchanged.
+            && matches!(exit.exit_code, Some(0 | 1))
+            && call.expected_codes.contains(&0)
+            && !exit.uncertain
+            && focus.is_none()
+            && prints_source(command)
+        {
+            capture.head.append(&mut capture.tail);
+        }
         let original = capture.total as u64;
         let inline_retained = (capture.head.len() + capture.tail.len().min(BASH_TAIL)) as u64;
         let elided = spool.as_ref().map(|spool| spool.elided_bytes());
-        let mut capture = capture;
         let index = std::mem::take(&mut capture.index).finish(eof);
         let mut text = captured_text(capture);
         let body_len = text.len();
@@ -1477,7 +1564,8 @@ impl ForegroundRun {
                 &mut text,
                 complete_capture && (original == inline_retained || raw.is_some()),
                 raw,
-            )
+            ) || (successful_zero
+                && raw.is_some_and(|full| preview_sections(full, body_len, &mut text)))
         };
         if digest_clipped
             && !success
@@ -1552,6 +1640,67 @@ fn read_full_output(ws: &Workspace, artifact: Option<&str>) -> Option<String> {
         .read_text(artifact?, FULL_FILTER_MAX)
         .ok()
         .flatten()
+}
+
+/// A single head/tail cut can hide whole files in a `=== name` listing. Share the
+/// same budget across sections only when the raw artifact is fully recoverable.
+fn preview_sections(full: &str, body_len: usize, text: &mut String) -> bool {
+    const BUDGET: usize = BASH_HEAD + BASH_TAIL - 512; // Leave room for the artifact link and exit.
+    const MAX_SECTIONS: usize = 32; // At least a few hundred bytes per file.
+    if !full.starts_with("=== ") || full.len() <= BUDGET {
+        return false;
+    }
+    let mut starts = vec![0];
+    for (at, _) in full.match_indices("\n=== ") {
+        if starts.len() == MAX_SECTIONS {
+            return false;
+        }
+        starts.push(at + 1);
+    }
+    if starts.len() < 3
+        || full
+            .lines()
+            .any(crate::tools::code::diagnostics::is_diagnostic)
+    {
+        return false;
+    }
+    let share = BUDGET / starts.len();
+    starts.push(full.len());
+    let mut preview = String::with_capacity(BUDGET);
+    let mut first_line = 1;
+    for pair in starts.windows(2) {
+        let section = &full[pair[0]..pair[1]];
+        let start = first_line;
+        first_line += section.lines().count();
+        if section.len() <= share {
+            preview.push_str(section);
+            continue;
+        }
+        // Keep complete lines, reserving space for an exact per-section omission notice.
+        let half = (share - 80) / 2;
+        let Some(head) = section[..section.floor_char_boundary(half)].rfind('\n') else {
+            return false;
+        };
+        let tail = section.ceil_char_boundary(section.len() - half);
+        let Some(offset) = section[tail..].find('\n') else {
+            return false;
+        };
+        let end = tail + offset + 1;
+        let gap = &section[head + 1..end];
+        let first = start + section[..=head].lines().count();
+        let last = first + gap.lines().count() - 1;
+        preview.push_str(&section[..=head]);
+        preview.push_str(&format!(
+            "[... {} bytes of output omitted (lines {first}-{last}) ...]\n",
+            gap.len()
+        ));
+        preview.push_str(&section[end..]);
+    }
+    if !preview.ends_with('\n') {
+        preview.push('\n');
+    }
+    text.replace_range(..body_len, &preview);
+    true
 }
 
 /// Replaces the first `body_len` bytes of `text` (the captured output) with their minimized form
@@ -1680,6 +1829,31 @@ fn effective_timeout(requested: Option<u64>, cap: u64) -> u64 {
         Some(requested) if cap == 0 => requested,
         Some(requested) => requested.min(cap),
     }
+}
+
+/// Only a literal, blocking first step; never reinterpret a loop, a fork or a pipeline.
+fn oversized_sleep(command: &str, wall_secs: u64) -> bool {
+    let first = command
+        .trim_start()
+        .split([';', '\n'])
+        .next()
+        .unwrap_or_default();
+    let first = first.split_once("&&").map_or(first, |(first, _)| first);
+    let mut words = first.split_whitespace();
+    if words.next() != Some("sleep") || wall_secs < 60 {
+        return false;
+    }
+    let Some(interval) = words.next() else {
+        return false;
+    };
+    let (number, scale) = match interval.strip_suffix('m') {
+        Some(minutes) => (minutes, 60),
+        None => (interval.strip_suffix('s').unwrap_or(interval), 1),
+    };
+    words.next().is_none()
+        && number
+            .parse::<u64>()
+            .is_ok_and(|n| n.saturating_mul(scale) >= wall_secs)
 }
 
 /// The opt-in silence limit for one foreground command. Absent keeps the wall-time contract. It is
@@ -1948,18 +2122,26 @@ fn with_bash_interceptor(
     });
     let hint = match &interceptor {
         Some((config, offered, loadable)) => {
-            match bash_interceptor::check_in_with_loadable(
+            let prior_hints = if is_check { 0 } else { ws.bash_lookup_hints() };
+            let checked = bash_interceptor::check_with_escalation(
                 config,
                 offered,
                 loadable,
                 command,
                 &|path| ws.resolve_read(path).is_ok(),
-            ) {
+                prior_hints,
+            );
+            match checked.verdict {
                 Some(Verdict::Block(message)) => {
                     return Ok(ToolOutput::err(message)
                         .with_effects(crate::runtime::execution::Effects::None));
                 }
-                Some(Verdict::Hint(line)) if !is_check => Some(line),
+                Some(Verdict::Hint(line)) if !is_check => {
+                    if checked.is_offered_lookup {
+                        ws.record_bash_lookup_hint();
+                    }
+                    Some(line)
+                }
                 _ => None,
             }
         }
@@ -2277,6 +2459,39 @@ fn run_bash(
     let requested_timeout = opt_u64(args, "timeout")?;
     let timeout_secs = effective_timeout(requested_timeout, timeout_secs);
     let idle_timeout = idle_timeout_secs(args, asynchronous, session.is_some(), timeout_secs)?;
+    if start_marker.is_none()
+        && session.is_none()
+        && ws.shell_policy() == ShellPolicy::Bash
+        && on_adopt.unattended()
+    {
+        let external_owner = cfg!(target_os = "linux")
+            && ws.unsandboxed
+            && !asynchronous
+            && std::env::var_os("DIAL_EXTERNAL_SERVICE_OWNER").as_deref()
+                == Some(std::ffi::OsStr::new("container"));
+        if command.contains('&')
+            && (command.contains("nohup") || command.contains("setsid"))
+            && ws.bash_interceptor().is_some_and(|(_, tools)| {
+                !tools
+                    .iter()
+                    .chain(ws.bash_interceptor_loadable())
+                    .any(|t| t == "bg" || t == "jobs")
+            })
+            && super::git_guard::unjoined_detach(&command, external_owner)
+        {
+            return Ok(ToolOutput::err(unjoined_detach_refusal(external_owner))
+                .with_effects(Effects::None));
+        }
+        if !asynchronous
+            && !must_stay_foreground
+            && idle_timeout.is_none()
+            && (auto_background_secs == 0 || timeout_secs < auto_background_secs)
+            && oversized_sleep(&command, timeout_secs)
+            && let Some(output) = on_adopt.wait_for_handoff(cancel)
+        {
+            return Ok(output);
+        }
+    }
 
     let ticket = if session.is_none() && start_marker.is_none() {
         super::schedule::Ticket::reserve(ws, &cwd, &command)
@@ -2472,6 +2687,7 @@ fn run_bash(
                 captured = capture.tail.clone();
             }
             let so_far = output_tail(&captured);
+            let pid = group.child().id();
             let job = ForegroundJob {
                 schedule,
                 instance,
@@ -2512,8 +2728,13 @@ fn run_bash(
                 let advice = background_output_note(&command)
                     .map(|note| format!(" {note}"))
                     .unwrap_or_default();
+                let label = if command.len() > HANDOFF_COMMAND_BYTES {
+                    "[long command omitted]"
+                } else {
+                    &command
+                };
                 let mut output = ToolOutput::ok(format!(
-                    "command is running as background job {id} (after {}s): {command}\n{so_far}You are notified when it finishes.{manage}{advice}",
+                    "command is running as background job {id} (after {}s): {label}\n{so_far}You are notified when it finishes.{manage}{advice}",
                     started.elapsed().as_secs()
                 ));
                 if let Some(stall) = &stall {
@@ -2526,7 +2747,12 @@ fn run_bash(
                     output.text.push_str(&format!("\n[output artifact error: {error}]"));
                 }
                 // Structured so the controller can follow the job without parsing this prose.
-                output.data = Some(serde_json::json!({"background_job": id}));
+                output.data = Some(if asynchronous {
+                    output.text.push_str(&format!("\n[session job {id}: launcher PID {pid}]"));
+                    serde_json::json!({"background_job": id, "pid": pid})
+                } else {
+                    serde_json::json!({"background_job": id})
+                });
                 let output = super::execution::with_instance(output, instance);
                 output.with_shell_launch(crate::runtime::execution::ShellLaunch {
                     stdin: crate::runtime::execution::ShellStdin::Eof,
@@ -2729,6 +2955,47 @@ fn resolve_runner(
             "the built-in shell is not in this build (the embedded-shell feature is disabled); set shell.backend to \"system\""
                 .into(),
         ),
+    }
+}
+
+/// `bash` parameters that cannot work in this host's configuration, so the offered schema leaves
+/// them out. Calls that pass one anyway still get the runtime's specific refusal.
+pub fn unavailable_parameters(shell: &crate::config::types::ShellConfig) -> Vec<&'static str> {
+    // A backend that does not resolve fails every call; its error names the setting to change.
+    let Ok(runner) = resolve_runner(
+        shell.backend,
+        find_system_bash(),
+        cfg!(feature = "embedded-shell"),
+        cfg!(windows),
+    ) else {
+        return Vec::new();
+    };
+    let mut hidden = Vec::new();
+    if !(cfg!(target_os = "linux") && matches!(runner, Runner::Bash(_))) {
+        hidden.push("trace");
+    }
+    if runner != Runner::Embedded {
+        hidden.push("session");
+    }
+    if shell.no_pty {
+        hidden.push("pty");
+    }
+    hidden
+}
+
+/// Removes [`unavailable_parameters`] from a `bash` schema. Each one is an additive property
+/// (`surface::contracts`), so history recorded with or without it stays valid.
+pub fn hide_unavailable_parameters(
+    schema: &mut serde_json::Value,
+    shell: &crate::config::types::ShellConfig,
+) {
+    if let Some(properties) = schema
+        .pointer_mut("/function/parameters/properties")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for name in unavailable_parameters(shell) {
+            properties.remove(name);
+        }
     }
 }
 
@@ -3192,6 +3459,18 @@ fn shell_command_with_state(
             .env("GIT_ASKPASS", "/usr/bin/false")
             .env("SSH_ASKPASS", "/usr/bin/false");
         Ok(ShellCommand { spawn, diagnostics })
+    }
+}
+
+/// Refusal text for an unjoined `nohup`/`setsid` `&` launch in an unattended Bash session
+/// without job control. When an external container owns service cleanup, `nohup ... &` alone
+/// still dies with the foreground process group, so point to `setsid` rather than steering away
+/// from it.
+fn unjoined_detach_refusal(external_owner: bool) -> &'static str {
+    if external_owner {
+        "Command not started: `nohup ... &` alone is killed when Dial reaps the foreground process group. For a service that must outlive this session, run setup separately and launch it with `setsid <cmd> >log 2>&1 </dev/null &`; for a session-only service, use shell background:true."
+    } else {
+        "Command not started: a detached '&' launch may be killed on shell exit or escape session cleanup. Run setup separately, then the service command alone without nohup, setsid or '&' using shell background:true for this session."
     }
 }
 

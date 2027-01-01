@@ -9,6 +9,7 @@ fn query(recency: Option<Recency>, limit: usize) -> Query<'static> {
         recency,
         filter: &UNFILTERED,
         today: 19_723,
+        intent: None,
     }
 }
 

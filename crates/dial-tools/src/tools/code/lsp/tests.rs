@@ -1534,6 +1534,80 @@ fn format_on_write_formats_once_and_observes_its_own_commit() {
     });
 }
 
+/// A formatter runs after the commit, so results must describe the text it saved, and lines the
+/// model never saw must not become editable.
+#[test]
+fn results_after_format_on_write_describe_the_saved_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path()).unwrap();
+    let logs: Arc<Mutex<Vec<Log>>> = Arc::default();
+    let tool = owner_tool(&fake_config(true), &logs);
+    let file = ws.root().join("a.fk");
+    std::fs::write(&file, "one\n").unwrap();
+    let symbols = json!({"action": "document_symbols", "path": "a.fk"});
+    assert!(!run_as(&*tool, &ws, symbols).is_error);
+    std::fs::remove_file(&file).unwrap();
+    let check = |output: &ToolOutput, saved: &str| {
+        assert!(!output.is_error, "{}", output.text);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+        let hash = dial_core::sha256_hex(saved.as_bytes());
+        assert!(output.text.contains(&hash), "{}", output.text);
+        let tag = crate::tools::edit::hashline::tag_of(saved);
+        assert!(
+            output.text.contains(&format!("[a.fk#{tag}]")),
+            "{}",
+            output.text
+        );
+        assert!(
+            !output.text.contains("no need to read it back"),
+            "{}",
+            output.text
+        );
+        let flags = ws.store().witness_flags(&file, saved);
+        assert!(!flags[0], "the formatter's line was never shown");
+        assert!(flags[1], "an untouched authored line stays editable");
+        tag
+    };
+
+    let written =
+        crate::tools::testkit::run(&ws, "write", json!({"path":"a.fk","content":"one\ntwo\n"}));
+    let saved = "// formatted\none\ntwo\n";
+    check(&written, saved);
+    let receipt = &written.data.as_ref().unwrap()["files"][0];
+    assert_eq!(receipt["bytes"], saved.len());
+    assert_eq!(receipt["formatted"], true);
+    assert!(written.text.contains("+// formatted"), "{}", written.text);
+
+    // The fake formatter adds its header only to a file without one.
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    assert!(!crate::tools::testkit::run(&ws, "read", json!({"path":"a.fk"})).is_error);
+    let tag = crate::tools::edit::hashline::tag_of("one\ntwo\n");
+    let edited = crate::tools::testkit::run(
+        &ws,
+        "edit",
+        json!({"input": format!("[a.fk#{tag}]\nPUT 1.=1:\n+ONE\n")}),
+    );
+    check(&edited, "// formatted\nONE\ntwo\n");
+}
+
+#[test]
+fn format_on_write_leaves_exact_files_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path()).unwrap();
+    let logs: Arc<Mutex<Vec<Log>>> = Arc::default();
+    let tool = owner_tool(&fake_config(true), &logs);
+    let file = ws.root().join("a.fk");
+    std::fs::write(&file, "one\n").unwrap();
+    let symbols = json!({"action": "document_symbols", "path": "a.fk"});
+    assert!(!run_as(&*tool, &ws, symbols).is_error);
+    let paths = [(file.clone(), 2)];
+    let exact = publish_commit(&ws, &paths, std::slice::from_ref(&file), WriteOrigin::Edit);
+    assert!(exact.formatted.is_empty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
+    let formatted = publish_commit(&ws, &paths, &[], WriteOrigin::Edit).formatted;
+    assert_eq!(formatted, [(file, "// formatted\none\n".to_owned())]);
+}
+
 #[test]
 fn edit_results_list_only_errors_the_edit_introduced() {
     let dir = tempfile::tempdir().unwrap();

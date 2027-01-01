@@ -225,7 +225,7 @@ pub fn review(id: &str, env: &Env) -> Result<(String, Option<String>)> {
         text.push_str(&format!("\nDestination: {}\n", plan.destination.display()));
         if id == "mlx-runtime" {
             text.push_str(&format!(
-                "Write the bundled uv.lock and compatibility manifest to {}:\n{}\n",
+                "Rebuild the private MLX environment with rollback on failure. Write the bundled uv.lock and compatibility manifest to {}:\n{}\n",
                 crate::config::paths::python_dir(&env.user_dir).display(),
                 PYPROJECT
             ));
@@ -320,106 +320,121 @@ pub fn update_reviewed(
     ensure!(fresh == approved, Refusal::PlanChanged(id.to_owned()));
     let plan = fresh.plan.context("no supported update is available")?;
     ensure!(!cancel.load(Ordering::Acquire), "update cancelled");
-    if id == "mlx-runtime" {
-        write_runtime_manifest(&crate::config::paths::python_dir(&env.user_dir))?;
-    }
-    if let Some(archive) = &fresh.archive {
-        super::prebuilt::fetch_update(
-            super::prebuilt::ArchiveSource {
-                url: &archive.url,
-                digest: &archive.sha256,
-                format: archive.format,
-            },
-            &plan.destination,
-            Path::new(archive.binary),
-            cancel,
-            progress,
-            |staged| {
-                let out = query(&step(staged, &["--version"], env), cancel)?;
-                ensure!(
-                    out.code == 0,
-                    "updated archive's version command failed: {}",
-                    out.stderr
-                );
-                let installed =
-                    archive_reported_version(recipe.id, &format!("{}\n{}", out.stdout, out.stderr));
-                ensure!(
-                    compare_versions(recipe.id, &installed, &archive.version) == Some(Cmp::Equal),
-                    "verified archive reports {installed}, expected {}",
-                    archive.version
-                );
-                ensure!(
-                    stamp(recipe, &path, env)? == fresh.stamp
-                        && std::fs::symlink_metadata(&plan.destination).is_ok_and(|m| m.is_dir()),
-                    Refusal::PlanChanged(id.to_owned())
-                );
-                Ok(())
-            },
-        )?;
-    } else if brew_refresh(&plan) {
-        // Refresh only after approval, then prove ownership again before touching a keg.
-        super::run::run_step(&plan.steps[0], cancel, progress)?;
-        progress(&format!("Rechecking Homebrew ownership for {id}…"));
-        let refreshed =
-            inspect_with_brew(recipe, &path, env, &mut |step| query(step, cancel), true)?;
-        ensure!(
-            refreshed.stamp == fresh.stamp,
-            Refusal::PlanChanged(id.to_owned())
-        );
-        if refreshed.row.status != Status::Current {
-            let next = refreshed
-                .plan
-                .context("Homebrew metadata refreshed, but no safe upgrade was found")?;
-            ensure!(
-                next.destination == plan.destination
-                    && next.expected == plan.expected
-                    && next.steps.last() == plan.steps.last()
-                    && (plan.method.contains("Homebrew tap")
-                        || (!brew_refresh(&next) && refreshed.row.detail == fresh.row.detail)),
-                Refusal::PlanChanged(id.to_owned())
-            );
-            super::run::run_step(
-                next.steps
-                    .last()
-                    .context("Homebrew upgrade command missing")?,
+    let mut apply = || {
+        if id == "mlx-runtime" {
+            write_runtime_manifest(&crate::config::paths::python_dir(&env.user_dir))?;
+        }
+        if let Some(archive) = &fresh.archive {
+            super::prebuilt::fetch_update(
+                super::prebuilt::ArchiveSource {
+                    url: &archive.url,
+                    digest: &archive.sha256,
+                    format: archive.format,
+                },
+                &plan.destination,
+                Path::new(archive.binary),
                 cancel,
                 progress,
+                |staged| {
+                    let out = query(&step(staged, &["--version"], env), cancel)?;
+                    ensure!(
+                        out.code == 0,
+                        "updated archive's version command failed: {}",
+                        out.stderr
+                    );
+                    let installed = archive_reported_version(
+                        recipe.id,
+                        &format!("{}\n{}", out.stdout, out.stderr),
+                    );
+                    ensure!(
+                        compare_versions(recipe.id, &installed, &archive.version)
+                            == Some(Cmp::Equal),
+                        "verified archive reports {installed}, expected {}",
+                        archive.version
+                    );
+                    ensure!(
+                        stamp(recipe, &path, env)? == fresh.stamp
+                            && std::fs::symlink_metadata(&plan.destination)
+                                .is_ok_and(|m| m.is_dir()),
+                        Refusal::PlanChanged(id.to_owned())
+                    );
+                    Ok(())
+                },
             )?;
+        } else if brew_refresh(&plan) {
+            // Refresh only after approval, then prove ownership again before touching a keg.
+            super::run::run_step(&plan.steps[0], cancel, progress)?;
+            progress(&format!("Rechecking Homebrew ownership for {id}…"));
+            let refreshed =
+                inspect_with_brew(recipe, &path, env, &mut |step| query(step, cancel), true)?;
+            ensure!(
+                refreshed.stamp == fresh.stamp,
+                Refusal::PlanChanged(id.to_owned())
+            );
+            if refreshed.row.status != Status::Current {
+                let next = refreshed
+                    .plan
+                    .context("Homebrew metadata refreshed, but no safe upgrade was found")?;
+                ensure!(
+                    next.destination == plan.destination
+                        && next.expected == plan.expected
+                        && next.steps.last() == plan.steps.last()
+                        && (plan.method.contains("Homebrew tap")
+                            || (!brew_refresh(&next) && refreshed.row.detail == fresh.row.detail)),
+                    Refusal::PlanChanged(id.to_owned())
+                );
+                super::run::run_step(
+                    next.steps
+                        .last()
+                        .context("Homebrew upgrade command missing")?,
+                    cancel,
+                    progress,
+                )?;
+            }
+        } else {
+            super::run::run_plan(&plan, cancel, progress)?;
         }
-    } else {
-        super::run::run_plan(&plan, cancel, progress)?;
-    }
-    // Re-query instead of claiming a package manager's successful exit means everything is current.
-    progress(&format!("Verifying {id} health and installed version…"));
-    let path = locate(recipe, env).context("updated tool could not be located")?;
-    if plan.method == "Go module install" {
-        query(&step(&path, &["version"], env), cancel)
-            .and_then(successful)
+        // Re-query instead of claiming a package manager's successful exit means everything is current.
+        progress(&format!("Verifying {id} health and installed version…"));
+        let path = locate(recipe, env).context("updated tool could not be located")?;
+        if plan.method == "Go module install" {
+            query(&step(&path, &["version"], env), cancel)
+                .and_then(successful)
+                .context("update ran but tool health verification failed")?;
+        } else {
+            super::run::health_with_cancel(
+                id,
+                &path,
+                (id == "whisper-cpp")
+                    .then(|| super::whisper_model_path(&env.user_dir))
+                    .as_deref(),
+                cancel,
+            )
             .context("update ran but tool health verification failed")?;
-    } else {
-        super::run::health_with_cancel(
-            id,
+        }
+        let verified = inspect_with_brew(
+            recipe,
             &path,
-            (id == "whisper-cpp")
-                .then(|| super::whisper_model_path(&env.user_dir))
-                .as_deref(),
-            cancel,
+            env,
+            &mut |step| query(step, cancel),
+            brew_refresh(&plan),
+        )?;
+        ensure!(
+            verified.row.status == Status::Current,
+            "update command completed, but verification is not current: {}",
+            verified.row.detail
+        );
+        Ok(format!("{}: {}", id, verified.row.detail))
+    };
+    if id == "mlx-runtime" {
+        crate::setup::replace_runtime(
+            &crate::config::paths::python_dir(&env.user_dir),
+            false,
+            apply,
         )
-        .context("update ran but tool health verification failed")?;
+    } else {
+        apply()
     }
-    let verified = inspect_with_brew(
-        recipe,
-        &path,
-        env,
-        &mut |step| query(step, cancel),
-        brew_refresh(&plan),
-    )?;
-    ensure!(
-        verified.row.status == Status::Current,
-        "update command completed, but verification is not current: {}",
-        verified.row.detail
-    );
-    Ok(format!("{}: {}", id, verified.row.detail))
 }
 
 /// Takes the reviewed plan for `key` only when `receipt` (if given) is its token. The comparison

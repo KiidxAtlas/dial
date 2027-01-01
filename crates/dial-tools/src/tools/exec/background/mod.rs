@@ -759,25 +759,18 @@ impl Background {
         // A finite command that moved here by itself will exit. The controller ends this wait for
         // anything actionable, so a periodic timeout would only spend a model request. A job the
         // caller backgrounded or started may be a service and keeps the bound.
-        let finite = super::signals::cooperative_wait()
-            && self
-                .table()
-                .procs
-                .iter()
-                // A background eval cell has no process to watch for a stall, so it keeps the bound.
-                .any(|proc| proc.name == name && proc.adopted && !proc.requested && proc.pid != 0);
+        let moved = self
+            .table()
+            .procs
+            .iter()
+            // A background eval cell has no process to watch for a stall, so it keeps the bound.
+            .any(|proc| proc.name == name && proc.adopted && !proc.requested && proc.pid != 0);
+        let finite = super::signals::cooperative_wait() && moved;
+        let unattended = self.unattended.load(Ordering::Acquire);
         let secs = match requested_timeout {
             // Dial moved this finite command here and delivers its exit, failures and stalls,
             // so a timeout would only return "still running". Unattended runs keep their bound.
-            Some(_)
-                if finite
-                    && plain
-                    && !until_exit
-                    && !initial.terminal
-                    && !self.unattended.load(Ordering::Acquire) =>
-            {
-                0
-            }
+            Some(_) if finite && plain && !until_exit && !initial.terminal && !unattended => 0,
             Some(secs) => secs.min(MAX_WAIT_SECS),
             None if !plain || initial.terminal => DEFAULT_WAIT_SECS,
             None if !until_exit
@@ -789,9 +782,7 @@ impl Background {
             {
                 PLAIN_WAIT_SECS
             }
-            None if self.unattended.load(Ordering::Acquire) || !(until_exit || finite) => {
-                BOUNDED_WAIT_SECS
-            }
+            None if unattended || !(until_exit || finite) => BOUNDED_WAIT_SECS,
             None => 0,
         };
         let secs = ready_timeout.unwrap_or(secs);
@@ -800,6 +791,12 @@ impl Background {
         } else {
             super::kernel::execution_deadline(Duration::from_secs(secs))
         };
+        // A bounded wait already returns control at its deadline. Only an unbounded unattended
+        // wait needs an early chance to replace an oversized check.
+        let early_check_in = deadline.is_none() && moved && plain && unattended;
+        if early_check_in {
+            self.table().check_in_early(name);
+        }
         // Blocking to exit cannot undo a failure the model has already seen. Say so once per
         // job, so it can stop the job or work meanwhile; repeating the wait blocks as requested.
         let warn_on_failure = !until_exit || !lock(&initial.ring).exit_wait_warned;
@@ -1121,6 +1118,9 @@ impl Background {
                         "\n[hint] This is not an exit receipt. Decide from the state below: if it is progressing, do independent work or repeat this wait (next check-in after {}s); if the result is already decided or no longer needed, kill {name}.\n",
                         next.as_secs()
                     ));
+                    if early_check_in {
+                        text.push_str("If this is a check you wrote, prefer killing it and running a smaller one (fewer iterations or cases) over waiting.\n");
+                    }
                     if !tool_job {
                         text.push_str(&self.redirect_note(name));
                         text.push_str(&unread_summary(&snap));
@@ -1182,7 +1182,7 @@ impl Background {
                 }));
             }
             let mut wake_at = deadline;
-            if plain && let Some(emit) = on_event {
+            if !startup && let Some(emit) = on_event {
                 // Coalesce bursts. Idle cards back off; a write wakes the wait immediately
                 // and restores the one-second cadence without polling the process for output.
                 let bytes = lock(&snap.ring).total;
@@ -1191,26 +1191,20 @@ impl Background {
                     cadence = Duration::from_secs(1);
                 }
                 if last_progress.elapsed() >= cadence {
-                    let elapsed = started.elapsed().as_secs();
-                    let delta = match progress_bytes {
-                        Some(previous) if changed => {
-                            format!(" (+{})", bytes.saturating_sub(previous))
-                        }
-                        Some(_) => " (quiet)".into(),
-                        None => String::new(),
-                    };
-                    let note = self
-                        .progress_note(name)
-                        .map(|note| format!(" · {note}"))
-                        .unwrap_or_default();
-                    emit(ToolEvent {
-                        kind: "progress".into(),
-                        name: "bg".into(),
-                        text: format!(
-                            "Waiting for {name} · {elapsed}s · {bytes} bytes of output{delta}{note}"
-                        ),
-                        artifact: None,
-                    });
+                    let status = self
+                        .table()
+                        .procs
+                        .iter()
+                        .find(|proc| proc.name == name)
+                        .map(table::Proc::wait_status);
+                    if let Some(text) = status {
+                        emit(ToolEvent {
+                            kind: "progress".into(),
+                            name: "bg".into(),
+                            text,
+                            artifact: None,
+                        });
+                    }
                     last_progress = Instant::now();
                     progress_bytes = Some(bytes);
                     if !changed {
@@ -2060,12 +2054,31 @@ fn render_body(snap: &Snapshot, mut body: String, lost: u64, tail: Option<usize>
         body.drain(..cut);
     }
     let mut text = String::new();
+    let empty_running_poll =
+        !snap.terminal && matches!(snap.state, State::Running) && body.is_empty();
+    let repeated_empty_poll = if !snap.terminal {
+        let mut ring = lock(&snap.ring);
+        if empty_running_poll {
+            ring.empty_output_polls = ring.empty_output_polls.saturating_add(1);
+            ring.empty_output_polls >= 2
+        } else {
+            ring.empty_output_polls = 0;
+            false
+        }
+    } else {
+        false
+    };
     if body.is_empty() {
         text.push_str(if snap.terminal {
             "(blank screen)\n"
         } else {
             "(no new output)\n"
         });
+        if repeated_empty_poll {
+            text.push_str(
+                "[No new output since the last check. Avoid polling `jobs` action=output; continue other work or use `jobs` action=wait when blocked.]\n",
+            );
+        }
     } else {
         text.push_str(&body);
         if !body.ends_with('\n') {
@@ -2224,7 +2237,7 @@ impl Tool for Background {
                 "rows": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "PTY rows (default 24)"},
                 "cols": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "PTY columns (default 80)"},
                 "text": {"type": "string", "description": "input: exact UTF-8 (max 64 KiB), no newline added; may hold control characters"},
-                "ready": {"type": "object", "additionalProperties": false, "description": "start/wait: log regex and/or owned port (host needs port); both must hold. Needs a named job.", "properties": {
+                "ready": {"type": "object", "additionalProperties": false, "description": "start/wait: log regex and/or owned port (host needs port); both must hold. Needs a named job; not with until.", "properties": {
                     "log": {"type": "string", "description": "regex in the job's output"},
                     "host": {"type": "string", "description": "numeric IP (default 127.0.0.1); needs port"},
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "TCP listener owned by the job; needs network approval (not for an unsandboxed job on loopback)"},
@@ -2232,9 +2245,9 @@ impl Tool for Background {
                 }},
                 "tail": {"type": "integer", "minimum": 1, "description": "output/wait: only the last N lines"},
                 "cursor": {"type": "string", "maxLength": MAX_OUTPUT_CURSOR, "description": "output only, session pipe jobs: use \"start\" to view unread output without consuming it, then pass the returned next_cursor for only newer output from the same job. Bounded newest output may omit earlier bytes. Omit cursor for the default view."},
-                "timeout": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "wait: seconds (max 300; 0 unlimited or 300s durable). Default 60s; stdin 3s; PTY/until/ready/durable 5s; non-PTY until_exit unlimited or 60s unattended. input/close_stdin/resize: 0..3600"},
-                "until": {"type": "string", "description": "wait: regex to wait for, ^/$ per line (default: exit)"},
-                "until_exit": {"type": "boolean", "description": "session wait only: wait for the exit receipt; a failure line ends it early once per job (still subject to timeout and interruption). Cannot combine with until or ready."},
+                "timeout": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "wait: seconds (max 300; 0 unlimited or 300s durable). Attended waits on a finite command Dial moved here run until it exits or needs attention. Default 60s; stdin 3s; PTY/until/ready/durable 5s; non-PTY until_exit unlimited or 60s unattended. input/close_stdin/resize: 0..3600"},
+                "until": {"type": "string", "description": "wait: regex to wait for, ^/$ per line (default: exit); not with ready"},
+                "until_exit": {"type": "boolean", "description": "session wait only: wait for the exit receipt; not with until or ready. A failure line ends it early once per job (still subject to timeout and interruption)."},
                 "all": {"type": "boolean", "description": "kill: every job"},
             }),
             &["action"],
@@ -2270,6 +2283,9 @@ impl Tool for Background {
 
     fn set_unattended(&self, unattended: bool) {
         self.unattended.store(unattended, Ordering::Release);
+    }
+    fn is_unattended(&self) -> bool {
+        self.unattended.load(Ordering::Acquire)
     }
 
     /// Job observations touch only the job table, so they can run beside workspace reads and

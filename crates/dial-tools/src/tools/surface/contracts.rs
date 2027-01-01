@@ -131,7 +131,15 @@ const ADDITIVE_PROPERTIES: &[(&str, &[&str])] = &[
     ("verify", &["acceptance", "plan"]),
     (
         "web_search",
-        &["domains", "exclude_domains", "fetch_top", "per_domain"],
+        &[
+            "domains",
+            "exclude_domains",
+            "fetch_top",
+            "per_domain",
+            "intent",
+            "package",
+            "cache",
+        ],
     ),
     ("dep_source", &["project_root"]),
     (

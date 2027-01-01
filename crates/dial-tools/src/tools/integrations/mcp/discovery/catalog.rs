@@ -1191,6 +1191,13 @@ pub fn curated_candidate(item: &Curated, user_dir: &Path, project_root: &Path) -
     }
 }
 
+/// Whether installing this curated entry saves the open project's path in its configuration.
+pub fn saves_project_path(id: &str) -> bool {
+    CURATED
+        .iter()
+        .any(|item| item.id == id && item.project == ProjectRoot::LastArg)
+}
+
 /// Curated entries whose id, title or summary contains `query` (all of them when empty).
 pub fn curated_matches(query: &str, user_dir: &Path, project_root: &Path) -> Vec<Candidate> {
     let needle = query.trim().to_lowercase();

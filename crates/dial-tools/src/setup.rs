@@ -103,6 +103,86 @@ pub fn refresh_worker(config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// uv writes absolute interpreter paths, so build at the final location. Keep the
+/// previous locked environment intact until the new one passes its import checks.
+fn replace_runtime<T>(
+    dir: &std::path::Path,
+    workers: bool,
+    install: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    use std::fs;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("setup.lock"))?;
+    lock.try_lock()
+        .map_err(std::io::Error::from)
+        .context("another MLX installation is running")?;
+    let mut files = vec![".venv", "pyproject.toml", "uv.lock"];
+    if workers {
+        files.extend([
+            "dial_worker.py",
+            "dial_peft_worker.py",
+            "dial_lora_export.py",
+            "dial_steering.py",
+            "dial_weights.py",
+        ]);
+    }
+    let backup = tempfile::Builder::new()
+        .prefix("mlx-previous-")
+        .tempdir_in(dir)?;
+    let mut staged = Vec::new();
+    let attempt = (|| {
+        for name in files {
+            let path = dir.join(name);
+            match path.symlink_metadata() {
+                Ok(meta) => {
+                    let managed = if name == ".venv" {
+                        meta.is_dir() && path.join("pyvenv.cfg").is_file()
+                    } else {
+                        meta.is_file()
+                    };
+                    ensure!(
+                        managed,
+                        "refusing to replace unexpected MLX runtime entry {}",
+                        path.display()
+                    );
+                    fs::rename(&path, backup.path().join(name))?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+            staged.push(name);
+        }
+        install()
+    })();
+    if let Err(error) = attempt {
+        let restore = (|| -> std::io::Result<()> {
+            for name in staged.into_iter().rev() {
+                let path = dir.join(name);
+                match fs::rename(&path, backup.path().join(format!("failed-{name}"))) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    other => other?,
+                }
+                let old = backup.path().join(name);
+                if old.try_exists()? {
+                    fs::rename(old, path)?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(problem) = restore {
+            return Err(error.context(format!(
+                "MLX rollback failed: {problem}; backup kept at {}",
+                backup.keep().display()
+            )));
+        }
+        return Err(error.context("MLX setup failed; previous runtime state restored"));
+    }
+    attempt
+}
+
 /// Cancellable installer shared by CLI setup and the interactive background worker.
 pub fn ensure_runtime_with(
     layout: &Layout,
@@ -120,53 +200,56 @@ pub fn ensure_runtime_with(
     progress("Preparing the local MLX runtime…");
     let dir = crate::config::paths::python_dir(&layout.user_dir);
     crate::platform::atomic::private_dir(&dir)?;
-    settings_store::write_private(&dir.join("dial_worker.py"), WORKER.as_bytes())?;
-    settings_store::write_private(&dir.join("dial_peft_worker.py"), PEFT_WORKER.as_bytes())?;
-    settings_store::write_private(&dir.join("dial_lora_export.py"), LORA_EXPORT.as_bytes())?;
-    settings_store::write_private(&dir.join("dial_steering.py"), STEERING.as_bytes())?;
-    settings_store::write_private(&dir.join("dial_weights.py"), WEIGHTS.as_bytes())?;
-    write_runtime_manifest(&dir)?;
-    let env = deps::Env::for_layout(layout);
-    let uv_recipe = deps::recipe("uv").expect("registered uv");
-    let uv = match deps::locate(uv_recipe, &env) {
-        Some(path) => path,
-        None => {
-            progress("Installing uv for the local Python runtime…");
-            deps::run::install("uv", &env, cancel, &mut |line| progress(line))
-                .context("installing uv before setting up the MLX runtime")?
-        }
-    };
-    progress("Installing locked MLX dependencies with uv…");
-    let mut command = std::process::Command::new(uv);
-    command
-        .args(["sync", "--locked", "--no-dev", "--project"])
-        .arg(&dir)
-        .env("UV_PROJECT_ENVIRONMENT", dir.join(".venv"))
-        .env("UV_NO_CONFIG", "1");
-    let timeout = Duration::from_secs(900);
-    let output = crate::runtime::process::run(
-        command,
-        None,
-        timeout,
-        1024 * 1024,
-        cancel,
-        &mut |_, bytes| {
-            progress(&String::from_utf8_lossy(bytes));
-        },
-    )
-    .map_err(anyhow::Error::msg)
-    .context("installing local MLX runtime; uv and network access are required")?;
-    ensure!(
-        output.success(),
-        "{}",
-        output.failure("installing local MLX runtime", timeout)
-    );
-    progress("Checking the installed Python interpreter…");
-    ensure!(
-        dir.join(".venv/bin/python").is_file(),
-        "MLX installation did not produce a Python interpreter"
-    );
-    Ok(())
+    replace_runtime(&dir, true, || {
+        settings_store::write_private(&dir.join("dial_worker.py"), WORKER.as_bytes())?;
+        settings_store::write_private(&dir.join("dial_peft_worker.py"), PEFT_WORKER.as_bytes())?;
+        settings_store::write_private(&dir.join("dial_lora_export.py"), LORA_EXPORT.as_bytes())?;
+        settings_store::write_private(&dir.join("dial_steering.py"), STEERING.as_bytes())?;
+        settings_store::write_private(&dir.join("dial_weights.py"), WEIGHTS.as_bytes())?;
+        write_runtime_manifest(&dir)?;
+        let env = deps::Env::for_layout(layout);
+        let uv_recipe = deps::recipe("uv").expect("registered uv");
+        let uv = match deps::locate(uv_recipe, &env) {
+            Some(path) => path,
+            None => {
+                progress("Installing uv for the local Python runtime…");
+                deps::run::install("uv", &env, cancel, &mut |line| progress(line))
+                    .context("installing uv before setting up the MLX runtime")?
+            }
+        };
+        progress("Installing locked MLX dependencies with uv…");
+        let mut command = std::process::Command::new(uv);
+        command
+            .args(["sync", "--locked", "--no-dev", "--project"])
+            .arg(&dir)
+            .env("UV_PROJECT_ENVIRONMENT", dir.join(".venv"))
+            .env("UV_NO_CONFIG", "1");
+        let timeout = Duration::from_secs(900);
+        let output = crate::runtime::process::run(
+            command,
+            None,
+            timeout,
+            1024 * 1024,
+            cancel,
+            &mut |_, bytes| {
+                progress(&String::from_utf8_lossy(bytes));
+            },
+        )
+        .map_err(anyhow::Error::msg)
+        .context("installing local MLX runtime; uv and network access are required")?;
+        ensure!(
+            output.success(),
+            "{}",
+            output.failure("installing local MLX runtime", timeout)
+        );
+        progress("Checking MLX text and vision imports…");
+        deps::run::health_with_cancel("mlx-runtime", &dir.join(".venv/bin/python"), None, cancel)?;
+        ensure!(
+            !cancel.load(Ordering::SeqCst),
+            "runtime installation cancelled"
+        );
+        Ok(())
+    })
 }
 
 /// Install the optional `horizonkv` package into Dial's private MLX Python environment.

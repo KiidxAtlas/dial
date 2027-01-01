@@ -13,9 +13,75 @@ fn anchored(name: &str, source: &str, rows: &str) -> String {
 }
 
 #[test]
+fn local_raw_flag_preserves_ranges_and_literal_target() {
+    let (dir, ws) = workspace();
+    fs::write(dir.path().join("notes.txt"), "one\ntwo\nthree\n").unwrap();
+    #[cfg(unix)]
+    for name in ["notes.txt:raw", "notes.txt:raw:2-3", "notes.txt:2-3:raw"] {
+        fs::write(dir.path().join(name), "decoy").unwrap();
+    }
+    for (args, expected) in [
+        (json!({"path":"notes.txt","raw":true}), "one\ntwo\nthree\n"),
+        (json!({"path":"notes.txt:2-3","raw":true}), "two\nthree\n"),
+        (
+            json!({"path":"notes.txt","offset":3,"limit":1,"raw":true}),
+            "three\n",
+        ),
+    ] {
+        let out = run(&ws, "read", args.clone());
+        assert_eq!(out.text, expected, "{args}");
+        assert!(ws.native_read_selection(&args).is_none());
+    }
+    let normal = run(&ws, "read", json!({"path":"notes.txt", "raw":false}));
+    assert_eq!(
+        normal.text,
+        anchored("notes.txt", "one\ntwo\nthree\n", "1:one\n2:two\n3:three\n")
+    );
+}
+
+#[test]
+fn local_raw_batch_preserves_targets_and_default_output() {
+    let (dir, ws) = workspace();
+    for name in ["a.py", "b.py", "c.py"] {
+        fs::write(dir.path().join(name), format!("head\n{name}  \n")).unwrap();
+        #[cfg(unix)]
+        fs::write(dir.path().join(format!("{name}:raw")), "decoy").unwrap();
+    }
+    let mut args = json!({"action":"file", "paths":["a.py", "b.py", "c.py"]});
+    let normal = run(&ws, "read", args.clone());
+    assert!(!normal.is_error, "{}", normal.text);
+    args["raw"] = json!(false);
+    let numbered = run(&ws, "read", args.clone());
+    assert_eq!(numbered.text, normal.text);
+    assert_eq!(numbered.data, normal.data);
+
+    args["raw"] = json!(true);
+    args["paths"][1] = json!("b.py:2-2");
+    let raw = run(&ws, "read", args);
+    assert_eq!(
+        raw.text,
+        "[target 1]\nhead\na.py  \n\n\n[target 2]\nb.py  \n\n\n[target 3]\nhead\nc.py  \n"
+    );
+    assert_eq!(raw.data.unwrap()["read"], 3);
+
+    fs::write(dir.path().join("a.py"), "line\n".repeat(1000)).unwrap();
+    let bounded = run(
+        &ws,
+        "read",
+        json!({"paths":["a.py", "b.py", "c.py"], "raw":true, "budget":1400}),
+    );
+    assert!(bounded.text.len() <= 1400, "{}", bounded.text);
+    let data = bounded.data.unwrap();
+    assert_eq!(data["read"], 1);
+    assert_eq!(data["targets"][0]["coverage"]["status"], "partial");
+    assert_eq!(data["omitted"], 2);
+}
+
+#[test]
 fn fetch_options_do_not_retarget_local_reads_or_override_url_dispatch() {
     let (dir, ws) = workspace();
     fs::write(dir.path().join("blob.bin"), [0, 255]).unwrap();
+    fs::write(dir.path().join("notes.txt"), "one\ntwo\n").unwrap();
     #[cfg(unix)]
     fs::write(dir.path().join("blob.bin:raw"), "decoy").unwrap();
     let read = |args: &serde_json::Value| {
@@ -29,6 +95,16 @@ fn fetch_options_do_not_retarget_local_reads_or_override_url_dispatch() {
     for args in [
         json!({"path":"blob.bin", "raw":true}),
         json!({"path":"blob.bin", "max_chars":10}),
+        json!({"path":"notes.txt", "raw":true, "max_chars":10}),
+        json!({"path":"notes.txt", "raw":true, "format":"text"}),
+        json!({"path":"notes.txt", "raw":true, "structural_context":true}),
+        json!({"path":"notes.txt:bytes=0+1", "raw":true}),
+        json!({"paths":["notes.txt", "blob.bin"], "raw":true}),
+        json!({"paths":["notes.txt", "sys://host"], "raw":true}),
+        json!({"paths":["notes.txt", "../outside"], "raw":true}),
+        json!({"paths":vec!["notes.txt"; MAX_READ_PATHS + 1], "raw":true}),
+        json!({"path":"notes.txt", "raw":"true"}),
+        json!({"path":"sys://host", "raw":true}),
         json!({"path":"https://example.invalid", "fetch":false, "raw":true}),
     ] {
         let out = read(&args);
@@ -245,6 +321,72 @@ fn read_output_is_capped_at_64_kib() {
 }
 
 #[test]
+fn compact_reads_page_only_implicit_single_text_and_witness_only_displayed_rows() {
+    let (dir, ws) = workspace();
+    let path = dir.path().join("notes.txt");
+    let source: String = (1..=600)
+        .map(|n| format!("entry {n} with a few descriptive words\n"))
+        .collect();
+    fs::write(&path, &source).unwrap();
+    fs::write(dir.path().join("blob.bin"), vec![0; 2048]).unwrap();
+    let read = |enabled, compact, args: &Value, budget| {
+        let mut config = crate::config::types::Config::default();
+        config.efficiency.enabled = enabled;
+        config.efficiency.compact_requests = compact;
+        let context = crate::tools::integrations::ext::ToolContext {
+            workspace: &ws,
+            config: &config,
+            confirm: None,
+            mutation_authorizer: None,
+        };
+        let out = crate::tools::read_with_context(
+            &context,
+            args,
+            &std::sync::atomic::AtomicBool::new(false),
+            budget,
+        );
+        assert!(!out.is_error, "{args}: {}", out.text);
+        out
+    };
+    let plain = json!({"path":"notes.txt"});
+    let page = read(true, true, &plain, MAX_READ_OUTPUT);
+    assert!(page.text.len() <= COMPACT_TEXT_PAGE);
+    assert!(page.text.contains("continue with `notes.txt:"));
+    let coverage = &page.data.as_ref().unwrap()["read_coverage"];
+    assert_eq!(coverage["status"], "partial");
+    let seen =
+        |row| crate::tools::edit::editing::seen_guard(&ws, &path, &source, &[(row, row)]).is_ok();
+    assert!(seen(1) && !seen(600));
+    let continuation = &coverage["recovery"]["steps"][0]["args"];
+    let next = read(true, true, continuation, MAX_READ_OUTPUT);
+    assert!(next.text.contains("entry 600 ") && seen(600));
+    assert!(read(true, true, &plain, 4096).text.len() <= 4096);
+    for (enabled, compact) in [(true, false), (false, true)] {
+        assert!(
+            read(enabled, compact, &plain, MAX_READ_OUTPUT)
+                .text
+                .contains("entry 600 ")
+        );
+    }
+    for args in [
+        json!({"path":"notes.txt","budget":32768}),
+        json!({"path":"notes.txt","offset":1}),
+        json!({"path":"notes.txt","limit":600}),
+        json!({"path":"notes.txt:1-600"}),
+        json!({"path":"notes.txt:raw"}),
+        json!({"path":"notes.txt","fresh":true}),
+        json!({"path":"notes.txt","structural_context":true}),
+        json!({"paths":["notes.txt","blob.bin"]}),
+        json!({"path":"blob.bin"}),
+    ] {
+        let regular = read(true, false, &args, MAX_READ_OUTPUT);
+        let compact = read(true, true, &args, MAX_READ_OUTPUT);
+        assert_eq!(compact.text, regular.text, "{args}");
+        assert_eq!(compact.data, regular.data, "{args}");
+    }
+}
+
+#[test]
 fn read_budget_bounds_the_rows_and_the_multi_path_total() {
     let (dir, ws) = workspace();
     let body: String = (1..=2000)
@@ -323,6 +465,16 @@ fn multi_path_reads_report_each_target_and_fail_only_when_nothing_was_read() {
     let clean = read_paths_output(&ws, &json!({"paths": ["a.txt"]}), &cancel, 4096).unwrap();
     assert!(!clean.is_error && !clean.text.contains("[paths:"));
     assert_eq!(clean.data.unwrap()["complete"], true);
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    let listed =
+        read_paths_output(&ws, &json!({"paths": ["a.txt", "sub"]}), &cancel, 4096).unwrap();
+    let data = listed.data.unwrap();
+    assert_eq!(data["all_opened"], true);
+    assert_eq!(
+        data["complete"],
+        Value::Null,
+        "a listing reports no coverage"
+    );
 
     // A budget too small for any row omits every target rather than reporting success.
     let omitted = read_paths_output(&ws, &json!({"paths": ["a.txt"]}), &cancel, 1).unwrap();
@@ -366,7 +518,8 @@ fn multi_path_budget_is_shared_so_a_large_first_file_does_not_starve_later_targe
     let from: usize = next.trim_end_matches('-').parse().unwrap();
     assert!(from > 1 && from < 2000, "{next}");
     let data = out.data.as_ref().unwrap();
-    assert_eq!(data["complete"], true, "all targets opened");
+    assert_eq!(data["all_opened"], true);
+    assert_eq!(data["complete"], false, "big.txt was cut short");
     assert_eq!(data["targets"][0]["coverage"]["status"], "partial");
     assert_eq!(
         data["targets"][0]["coverage"]["next"],

@@ -5,7 +5,7 @@ use super::json_apis::{array, count, result, text};
 use super::{HttpRequest, Parsed, Query, Recency};
 use serde_json::Value;
 
-const TINYFISH_URL: &str = "https://api.search.tinyfish.ai";
+pub(super) const TINYFISH_URL: &str = "https://api.search.tinyfish.ai";
 const MAX_RESULTS: usize = 20;
 
 /// TinyFish takes its recency window in minutes.

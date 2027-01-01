@@ -84,11 +84,12 @@ fn incomplete_numbered_previews_keep_only_distinct_diff_evidence() {
         let history = crate::tools::surface::outcome::message_for("edit", "call", &output);
         let model = history["content"].as_str().unwrap();
         assert!(output.text.contains("change preview"));
-        // A cut line keeps the diff; a preview cut after its row limit names the omitted
-        // count instead of repeating the change as a diff.
+        // A cut line keeps the diff; a long block names its range instead of repeating the
+        // change as a diff.
         assert_eq!(model.contains("change preview"), diff_for_model, "{model}");
         if !diff_for_model {
-            assert!(model.contains("[preview truncated;"), "{model}");
+            let gap = format!("… lines 2-{PREVIEW_MAX_ROWS} are as you sent them");
+            assert!(model.contains(&gap), "{model}");
         }
     }
 }
@@ -1032,4 +1033,75 @@ fn plus_prefixed_live_section_header_is_refused_instead_of_written_as_source() {
         format!("one\ntwo\n[src/main.rs#3FA9]\nPUT 4.=4:\n[b.txt#{btag}]\nnames b.txt\n")
     );
     assert_eq!(fs::read_to_string(&b).unwrap(), "other\n");
+}
+
+/// The middle of a block the model just sent is named, not repeated, and stays editable in this
+/// session and after the session is resumed from its history.
+#[test]
+fn a_sent_block_is_named_by_range_and_stays_editable() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path()).unwrap();
+    let path = ws.root().join("a.txt");
+    fs::write(&path, "one\ntwo\nthree\nfour\n").unwrap();
+    let tag = ws.store().record_all(&path, "one\ntwo\nthree\nfour\n");
+    let input = format!("[a.txt#{tag}]\nPUT 2.=2:\n+A\n+B\n+C\n+D\n+E\n");
+    let output = edit_output_with(
+        &ws,
+        &input,
+        true,
+        &super::super::editing::Execution::default(),
+    )
+    .unwrap();
+    let history = crate::tools::surface::outcome::message_for("edit", "call", &output);
+    let model = history["content"].as_str().unwrap();
+    assert!(
+        model.contains("1:one\n2:A\n… lines 3-5 are as you sent them\n6:E\n7:three\n8:four\n"),
+        "{model}"
+    );
+    assert!(!model.contains("change preview"), "{model}");
+    assert!(output.text.contains("+C\n"), "clients keep the diff");
+
+    let after = "one\nA\nB\nC\nD\nE\nthree\nfour\n";
+    let fresh = tag_of(after);
+    let change = format!("[a.txt#{fresh}]\nPUT 4.=4:\n+again\n");
+    let args = serde_json::json!({"input": input});
+
+    let resumed = Workspace::new(dir.path()).unwrap();
+    rehydrate(&resumed, [("edit", &args, output.text.as_str())]);
+    edit(&resumed, &change).unwrap();
+    let edited = after.replace("C\n", "again\n");
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+
+    // A gap proves nothing for another revision, or when it does not continue the shown rows.
+    fs::write(&path, after).unwrap();
+    for forged in [
+        output
+            .text
+            .replace("Source raw SHA256:", "Source raw SHA256:0"),
+        output.text.replace("2:A\n", ""),
+    ] {
+        let resumed = Workspace::new(dir.path()).unwrap();
+        rehydrate(&resumed, [("edit", &args, forged.as_str())]);
+        assert!(edit(&resumed, &change).is_err(), "{forged}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), after);
+    }
+    edit(&ws, &change).unwrap();
+}
+
+/// Rows whose text may differ from what was sent are shown in full.
+#[test]
+fn a_corrected_block_is_shown_in_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path()).unwrap();
+    let path = ws.root().join("a.txt");
+    fs::write(&path, "one\ntwo\n").unwrap();
+    let tag = ws.store().record_all(&path, "one\ntwo\n");
+    let text = edit(
+        &ws,
+        &format!("[a.txt#{tag}]\nPUT 2.=2:\n+A\nB\n+C\n+D\n+E\n"),
+    )
+    .unwrap();
+    assert!(text.contains("had no `+` prefix"), "{text}");
+    assert!(text.contains("3:B\n4:C\n5:D\n"), "{text}");
+    assert!(!text.contains("as you sent them"), "{text}");
 }

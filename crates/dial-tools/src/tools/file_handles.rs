@@ -206,6 +206,26 @@ impl Workspace {
         Ok(format!("{path}{suffix}"))
     }
 
+    /// The file an edit header must mean when its path is absent: the only file whose recorded
+    /// snapshot has `tag` and whose workspace path extends, or is extended by, the given path at
+    /// its start (`app/app/x.py` for `app/x.py`). Both facts are required and any ambiguity
+    /// yields `None`, so a tag collision alone never redirects an edit.
+    pub fn witnessed_edit_path(&self, input: &str, tag: &str) -> Option<String> {
+        let target = self.resolve(input).ok()?;
+        if std::fs::symlink_metadata(&target).is_ok() {
+            return None;
+        }
+        let wanted = target.strip_prefix(self.root()).ok()?;
+        let tag = tag.to_ascii_uppercase();
+        let store = self.store();
+        let mut matches = store.paths_with_tag(&tag).filter(|path| {
+            path.strip_prefix(self.root())
+                .is_ok_and(|known| wanted.ends_with(known) || known.ends_with(wanted))
+        });
+        let found = matches.next()?;
+        (matches.next().is_none() && found.is_file()).then(|| self.rel(found))
+    }
+
     /// Return the actual path for a bare handle, suitable for a user-facing `@fN(path)` label.
     pub fn file_handle_path(&self, handle: &str) -> Result<String, String> {
         match split_handle(handle) {

@@ -4,7 +4,7 @@ use super::json_apis::{optional_array, result, text};
 use super::{HttpRequest, Parsed, Query, Recency};
 use serde_json::{Value, json};
 
-const PERPLEXITY_URL: &str = "https://api.perplexity.ai/chat/completions";
+pub(super) const PERPLEXITY_URL: &str = "https://api.perplexity.ai/chat/completions";
 const MODEL: &str = "sonar-pro";
 
 pub fn build(query: &Query, key: &str) -> HttpRequest {

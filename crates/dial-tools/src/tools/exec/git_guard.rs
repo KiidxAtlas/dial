@@ -85,6 +85,7 @@ enum Token {
     Word(Word),
     /// A command boundary; `true` when the command's output is piped on (its `cd` has no effect).
     Sep(bool),
+    Background,
     Open,
     Close,
 }
@@ -224,11 +225,16 @@ fn lex(script: &str) -> Option<Vec<Token>> {
             '&' | '|' => {
                 flush!();
                 let piped = c == '|' && chars.get(i + 1) != Some(&'|');
+                let background = c == '&' && chars.get(i + 1) != Some(&'&');
                 if matches!(chars.get(i + 1), Some(&next) if next == c || (c == '|' && next == '&'))
                 {
                     i += 1;
                 }
-                tokens.push(Token::Sep(piped));
+                tokens.push(if background {
+                    Token::Background
+                } else {
+                    Token::Sep(piped)
+                });
             }
             '(' => {
                 flush!();
@@ -320,6 +326,7 @@ fn scan_script(script: &str, start: &Dir, roots: &[&Path], depth: usize) -> Opti
                 continue;
             }
             Token::Sep(piped) => piped,
+            Token::Background => false,
             Token::Open => {
                 let found = command(&std::mem::take(&mut words), &mut dir, false, roots, depth);
                 saved.push(dir.clone());
@@ -392,6 +399,39 @@ fn inline_script(words: &[Word]) -> Option<&Word> {
             .then(|| words.get(index + 1))
             .flatten()
     })
+}
+
+/// A detached launch left for shell cleanup, not a local fixture with a later wait or kill.
+/// Use the same command boundaries as the guard so quoted examples and heredocs are data.
+pub(super) fn unjoined_detach(script: &str, external_owner: bool) -> bool {
+    let mut pending = false;
+    let mut program: Option<String> = None;
+    let mut nohup_operand = false;
+    for token in lex(script).into_iter().flatten().chain([Token::Sep(false)]) {
+        if let Token::Word(word) = token {
+            if program.is_none() && !is_assignment(&word.text) {
+                program = Some(word.text);
+                nohup_operand = external_owner
+                    && program.as_deref().and_then(|p| p.rsplit('/').next()) == Some("nohup");
+            } else if nohup_operand {
+                nohup_operand = false;
+                if !word.dynamic && word.text.rsplit('/').next() == Some("setsid") {
+                    program = Some(word.text);
+                }
+            }
+            continue;
+        }
+        nohup_operand = false;
+        match program.take().as_deref().and_then(|p| p.rsplit('/').next()) {
+            // Only setsid creates a separate process group. nohup alone still dies
+            // when the foreground group is reaped, even with an external owner.
+            Some("setsid") if external_owner => {}
+            Some("nohup" | "setsid") if matches!(token, Token::Background) => pending = true,
+            Some("wait" | "kill" | "trap") => pending = false,
+            _ => {}
+        }
+    }
+    pending
 }
 
 /// Every simple command in `script` as its words, without wrappers and including those inside

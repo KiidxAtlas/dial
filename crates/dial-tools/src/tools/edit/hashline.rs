@@ -34,8 +34,9 @@ use crate::tools::fs::select::{
 };
 use dial_hashline::{
     Anchor, AnchorTarget, Edit, OpKind, Registers, Resolved, Section, Seen, Src, apply_edits,
-    block_end, carried_witnesses, check_overlap, dropped_report, ext_of, hunks, is_body_terminator,
-    join_lines, line_map, parse_header, parse_patch, preview_rows, resolve_anchor, translate,
+    authored_gap, block_end, carried_witnesses, check_overlap, dropped_report, ext_of, hunks,
+    is_body_terminator, join_lines, line_map, parse_header, parse_patch, preview_edit,
+    preview_rows, resolve_anchor, translate,
 };
 pub use dial_hashline::{
     MAX_INPUT, normalize, normalize_body, proposed_sources, ranges_from_flags, split_lines, tag_of,
@@ -95,6 +96,7 @@ pub struct EditStore {
     observation_id: u64,
     observation_cursor: usize,
     observations: HashMap<PathBuf, DiskObservation>,
+    eval_write_hints: HashMap<PathBuf, [u8; 32]>,
 }
 
 impl std::fmt::Debug for EditStore {
@@ -136,6 +138,7 @@ impl EditStore {
         let tag = format!("{:02X}{:02X}", digest[0], digest[1]);
         self.observation_id = self.observation_id.wrapping_add(1);
         self.observations.remove(path);
+        self.eval_write_hints.remove(path);
         let snaps = self.files.entry(path.to_path_buf()).or_default();
         // A retained version can reappear after another writer restores it. Carry the latest
         // unchanged observations even when the target snapshot already exists.
@@ -222,6 +225,7 @@ impl EditStore {
             let oldest = self.lru.remove(0);
             self.files.remove(&oldest);
             self.observations.remove(&oldest);
+            self.eval_write_hints.remove(&oldest);
         }
     }
 
@@ -230,6 +234,14 @@ impl EditStore {
     /// page cannot evict the files the model read or edited.
     pub fn record_search(&mut self, path: &Path, lf: &str, seen: &[(usize, usize)]) -> String {
         self.record_placed(path, lf, None, seen, true)
+    }
+
+    /// Files with a retained snapshot carrying `tag`, in no particular order.
+    pub(crate) fn paths_with_tag<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = &'a Path> {
+        self.files
+            .iter()
+            .filter(move |(_, snaps)| snaps.iter().any(|snap| snap.tag == tag))
+            .map(|(path, _)| path.as_path())
     }
 
     fn snapshot(&self, path: &Path, tag: &str) -> Option<&Snapshot> {
@@ -420,6 +432,16 @@ impl EditStore {
         );
     }
 
+    /// Records `after`, which a formatter produced from the recorded `proposed` text. Only lines it
+    /// left alone stay witnessed: nobody was shown the others.
+    pub(crate) fn record_rewrite(&mut self, path: &Path, proposed: &str, after: &str) {
+        let old = normalize(proposed);
+        let new = normalize(after);
+        let prior = Seen::from_ranges(&ranges_from_flags(&self.witness_flags(path, &old)));
+        let kept = carried_witnesses(&old, &prior, &new);
+        self.record(path, &new, &kept);
+    }
+
     /// Prove a unique exact retry against retained source witnesses, not just the
     /// presence of replacement text somewhere in the current file.
     pub(crate) fn witnessed_exact_replacement(
@@ -453,6 +475,7 @@ impl EditStore {
     pub fn forget(&mut self, path: &Path) {
         self.files.remove(path);
         self.observations.remove(path);
+        self.eval_write_hints.remove(path);
         self.lru.retain(|p| p != path);
     }
 }
@@ -828,6 +851,8 @@ struct Prepared {
     /// Lines a replace removed that its new text does not contain; see [`dropped_report`].
     dropped: String,
     warnings: Vec<String>,
+    /// Format-on-write changed the file after the edit; the texts above are the saved ones.
+    formatted: bool,
 }
 
 fn mismatch_error(
@@ -1024,6 +1049,7 @@ fn finalize(job: &mut Job, store: &mut EditStore) -> Result<Prepared, String> {
             removed: job.cur.len(),
             dropped: String::new(),
             warnings: std::mem::take(&mut job.warnings),
+            formatted: false,
         });
     }
     let mut edits = std::mem::take(&mut job.edits);
@@ -1100,7 +1126,13 @@ fn finalize(job: &mut Job, store: &mut EditStore) -> Result<Prepared, String> {
         .map_or(desired, |projection| projection.after);
     let new_text = persisted.raw;
     let canonical_lines = split_lines(&new_lf);
-    let (preview, shown) = preview_rows(
+    // A warning may mean the saved rows differ from the ones sent, so they are shown in full.
+    let render = if job.warnings.is_empty() && canonical_lines == applied.lines {
+        preview_edit
+    } else {
+        preview_rows
+    };
+    let (preview, shown) = render(
         &canonical_lines,
         &applied.regions,
         PREVIEW_CONTEXT,
@@ -1131,6 +1163,7 @@ fn finalize(job: &mut Job, store: &mut EditStore) -> Result<Prepared, String> {
         removed: applied.removed,
         dropped: dropped_report(&job.cur, &edits),
         warnings: std::mem::take(&mut job.warnings),
+        formatted: false,
     })
 }
 
@@ -1634,6 +1667,14 @@ pub(crate) fn edit_output_with(
                 Some(p.new_text.clone()),
             ));
         }
+        if (p.projected || p.carrier_changed)
+            && let Some(change) = changes
+                .iter_mut()
+                .rev()
+                .find(|change| change.path == target)
+        {
+            change.exact = true;
+        }
     }
     if commit {
         execution.authorize(
@@ -1642,9 +1683,15 @@ pub(crate) fn edit_output_with(
                 .map(|change| change.path.clone())
                 .collect::<Vec<_>>(),
         )?;
-        warnings.extend(super::edit_transaction::commit(ws, &changes)?);
+        let committed = super::edit_transaction::commit_published(
+            ws,
+            &changes,
+            crate::tools::code::lsp::WriteOrigin::Edit,
+        )?;
+        warnings.extend(committed.warnings);
+        let mut formatted: HashMap<PathBuf, String> = committed.formatted.into_iter().collect();
         let mut store = ws.store();
-        for p in &prepared {
+        for p in &mut prepared {
             if !p.changed && p.mv.is_none() {
                 continue;
             }
@@ -1670,6 +1717,16 @@ pub(crate) fn edit_output_with(
                         },
                         &p.seen_after,
                     );
+                }
+                // Describe the text format-on-write finally saved, not the one proposed.
+                if let Some(text) = formatted.remove(target) {
+                    store.record_rewrite(target, &p.new_text, &text);
+                    p.diff = super::diff::preview(&p.original.text, &text);
+                    (p.added, p.removed) = super::diff::line_counts(&p.original.text, &text);
+                    p.new_lf = normalize(&text);
+                    p.new_text = text;
+                    p.preview = String::new();
+                    p.formatted = true;
                 }
             }
         }
@@ -1703,7 +1760,13 @@ pub(crate) fn edit_output_with(
     let append_current_hint = commit
         && prepared
             .iter()
-            .any(|p| (p.changed || p.mv.is_some()) && !p.rem && !p.carrier_changed);
+            .any(|p| (p.changed || p.mv.is_some()) && !p.rem && !p.carrier_changed && !p.formatted);
+    for p in prepared.iter().filter(|p| p.formatted) {
+        warnings.push(format!(
+            "{}: format-on-write then changed this file; the header and diff describe the saved text. Read lines the formatter changed before editing them",
+            p.rel
+        ));
+    }
     for text in [&mut out, &mut model] {
         if !commit {
             text.insert_str(0, "Preview only; no files modified.\n");
@@ -1782,7 +1845,8 @@ fn describe(p: &Prepared, include_diff: bool) -> String {
     out.push_str(&p.preview);
     // The model sees the numbered preview (fresh anchors) and the removed-lines report; the diff
     // repeats the same change, so it is kept for the UI unless it carries something the preview
-    // cannot show: no preview at all, a line cut short, or a final-newline change. A preview cut
+    // cannot show: no preview at all, a line cut short, or a final-newline change. Rows the model
+    // sent and got saved unchanged are named by range instead of repeated. A preview cut
     // after its row limit names the omitted count, and the region can be read.
     if include_diff
         || p.preview.is_empty()
@@ -2116,8 +2180,14 @@ fn read_impl(
         if !missing_ranges.is_empty() || !clipped_ranges.is_empty() {
             let count =
                 |ranges: &[(usize, usize)]| ranges.iter().map(|&(a, b)| b - a + 1).sum::<usize>();
+            // The footer's continuation already names the gap when it starts there.
             let first_unseen = missing_ranges
                 .first()
+                .filter(|(a, _)| {
+                    !next
+                        .as_deref()
+                        .is_some_and(|next| next.starts_with(&format!("{a}-")))
+                })
                 .map_or_else(String::new, |&(a, b)| format!("; first unseen run {a}-{b}"));
             let note = format!(
                 "{}{} requested rows not shown; {} clipped{first_unseen}]\n",
@@ -2251,6 +2321,9 @@ fn read_impl(
 /// Restore authentic returned rows, not inferred content from a four-digit tag alone.
 /// Every notebook witness additionally binds its own result's raw JSON SHA256.
 type SeenFile = (bool, Vec<(usize, String)>, Option<[u8; 32]>, bool, bool);
+/// Rows an edit result left out because the model had just sent them, by index into `found`.
+/// They count only while the file still has the revision that result named.
+type AuthoredRows = Vec<(usize, (usize, usize))>;
 pub fn rehydrate<'a>(
     ws: &Workspace,
     results: impl IntoIterator<Item = (&'a str, &'a Value, &'a str)>,
@@ -2276,6 +2349,7 @@ pub fn rehydrate<'a>(
         Some((path, tag.to_ascii_uppercase()))
     }
     let mut found: Vec<((PathBuf, String), SeenFile)> = Vec::new();
+    let mut authored: AuthoredRows = Vec::new();
     let mut witness_bytes = 0;
     for (tool, args, text) in results {
         let requested = match tool {
@@ -2377,6 +2451,14 @@ pub fn rehydrate<'a>(
                 entry.3 = true;
                 continue;
             }
+            if entry.4
+                && let Some(index) = current
+                && let Some(gap) = authored_gap(line)
+                && entry.1.last().is_some_and(|(row, _)| row + 1 == gap.0)
+            {
+                authored.push((index, gap));
+                continue;
+            }
             if let Some((number, body)) = line.split_once(':')
                 && number.bytes().all(|b| b.is_ascii_digit())
                 && let Ok(number) = number.parse::<usize>()
@@ -2389,7 +2471,9 @@ pub fn rehydrate<'a>(
         }
     }
     let mut store = ws.store();
-    for ((abs, tag), (whole, rows, raw_revision, projected, edit_result)) in found {
+    for (index, ((abs, tag), (whole, rows, raw_revision, projected, edit_result))) in
+        found.into_iter().enumerate()
+    {
         // Legacy edit headers had no physical request/path-encoding version proof.
         if edit_result && raw_revision.is_none() {
             continue;
@@ -2415,9 +2499,14 @@ pub fn rehydrate<'a>(
             continue;
         }
         let lines = split_lines(&source.text);
-        let witnessed = if whole && !projected && raw_revision.is_some() {
+        let witnessed: Vec<(usize, usize)> = if whole && !projected && raw_revision.is_some() {
             vec![(1, lines.len())]
         } else {
+            // Edit results without a revision were skipped above, so these rows are unchanged.
+            let gaps = authored
+                .iter()
+                .filter(|(owner, (_, last))| *owner == index && *last <= lines.len())
+                .map(|&(_, gap)| gap);
             rows.into_iter()
                 .filter_map(|(number, body)| {
                     number
@@ -2425,6 +2514,7 @@ pub fn rehydrate<'a>(
                         .filter(|index| lines.get(*index).is_some_and(|line| *line == body))
                         .map(|_| (number, number))
                 })
+                .chain(gaps)
                 .collect()
         };
         if !witnessed.is_empty() {
@@ -2588,6 +2678,41 @@ pub(crate) fn snapshot_command_observations(
     cwd: &Path,
     command: &str,
 ) -> CommandObservationSnapshot {
+    snapshot_observations(ws, |path| {
+        command_references_path(ws.root(), cwd, path, command)
+    })
+}
+
+/// Python's audit hints are untrusted. Intersect with already witnessed paths, never
+/// open a supplied name, and tie the hint to the host's end-of-cell content digest.
+pub(crate) fn note_eval_write_intent(ws: &Workspace, paths: &[Value]) {
+    let paths: HashSet<_> = paths
+        .iter()
+        .take(OBSERVATION_FILES)
+        .filter_map(Value::as_str)
+        .filter(|p| p.len() <= 4096)
+        .map(Path::new)
+        .collect();
+    let snapshot = snapshot_observations(ws, |path| paths.contains(path));
+    let mut store = ws.store();
+    for entry in snapshot.entries {
+        if let DiskObservation::Content(digest) = entry.pre
+            && digest != entry.expected
+            && store
+                .files
+                .get(&entry.path)
+                .and_then(|s| s.last())
+                .is_some_and(|s| s.observation_id == entry.observation_id)
+        {
+            store.eval_write_hints.insert(entry.path, digest);
+        }
+    }
+}
+
+fn snapshot_observations(
+    ws: &Workspace,
+    includes: impl Fn(&Path) -> bool,
+) -> CommandObservationSnapshot {
     use std::time::{Duration, Instant};
 
     let started = Instant::now();
@@ -2598,9 +2723,7 @@ pub(crate) fn snapshot_command_observations(
             let Ok(relative) = path.strip_prefix(ws.root()) else {
                 continue;
             };
-            if is_ephemeral_observation_path(relative)
-                || !command_references_path(ws.root(), cwd, path, command)
-            {
+            if is_ephemeral_observation_path(relative) || !includes(path) {
                 continue;
             }
             let Some(snapshot) = store.files.get(path).and_then(|s| s.last()) else {
@@ -2705,7 +2828,14 @@ pub(crate) fn acknowledge_command_observations(
     }
 }
 
-pub(crate) fn changed_observations(ws: &Workspace) -> Vec<String> {
+/// Advisory only: a matching write attempt cannot rule out a concurrent writer.
+#[derive(Debug)]
+pub struct ChangedObservation {
+    pub path: String,
+    pub eval_write_attempt: bool,
+}
+
+pub(crate) fn changed_observations(ws: &Workspace) -> Vec<ChangedObservation> {
     use std::time::{Duration, Instant};
 
     let started = Instant::now();
@@ -2782,11 +2912,16 @@ pub(crate) fn changed_observations(ws: &Workspace) -> Vec<String> {
         {
             continue;
         }
+        let hint = store.eval_write_hints.remove(&path);
         if observed == DiskObservation::Content(expected) {
             store.observations.remove(&path);
         } else if store.observations.get(&path) != Some(&observed) {
-            store.observations.insert(path.clone(), observed);
-            notices.push(relative.to_string_lossy().into_owned());
+            notices.push(ChangedObservation {
+                path: relative.to_string_lossy().into_owned(),
+                eval_write_attempt: hint
+                    .is_some_and(|digest| observed == DiskObservation::Content(digest)),
+            });
+            store.observations.insert(path, observed);
         }
     }
     notices
