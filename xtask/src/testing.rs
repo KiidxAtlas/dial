@@ -151,7 +151,16 @@ fn ensure_embedded_host(root: &Path, profile: &str) -> Result<PathBuf> {
     if !bin.is_file() {
         bail!("expected built dial host binary at {}", bin.display());
     }
+    launch_host_once(&bin)?;
     Ok(bin)
+}
+
+/// macOS takes seconds to start a newly linked executable for the first time. Spend that here, not
+/// inside the short deadlines of whichever tests happen to launch the host first.
+fn launch_host_once(host: &Path) -> Result<()> {
+    let mut version = Command::new(host);
+    version.arg("--version");
+    run_cmd(&mut version, "launch dial embedded host")
 }
 
 fn collect_files_with_suffix(dir: &Path, suffix: &str) -> Result<Vec<PathBuf>> {
@@ -296,6 +305,19 @@ pub fn run_logic(root: &Path, args: &[String]) -> Result<()> {
             ensure_embedded_host(root, profile)?
         };
         if nextest_available {
+            // The workspace build can relink the host, so finish it before launching the host.
+            let mut build = Command::new(cargo_bin());
+            build.current_dir(root).args([
+                "nextest",
+                "run",
+                "--locked",
+                "--workspace",
+                "--no-run",
+                "--cargo-profile",
+                profile,
+            ]);
+            run_cmd(&mut build, "build workspace tests")?;
+            launch_host_once(&host)?;
             let mut nextest = Command::new(cargo_bin());
             nextest
                 .current_dir(root)

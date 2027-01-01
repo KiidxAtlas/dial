@@ -73,7 +73,7 @@ fn harness_records_behavioral_failure_before_the_model_edits() {
         name: "behavior".into(),
         command: command.into(),
         file_extensions: vec!["txt".into()],
-        timeout_secs: 5,
+        timeout_secs: 60,
     });
     e.config
         .verification

@@ -147,7 +147,7 @@ fn a_pattern_wait_shows_test_counts_from_a_redirect_target() {
             mutation_authorizer: None,
             confirm: None,
         },
-        &json!({"action":"wait", "name":"build", "until":"^done$"}),
+        &json!({"action":"wait", "name":"build", "until":"^done$", "timeout":20}),
         &|event| events.lock().unwrap().push(event),
         &AtomicBool::new(false),
     );
@@ -570,6 +570,13 @@ fn a_wait_without_a_timeout_checks_in_ever_less_often() {
     let tool = tool();
     let script = "echo begun; echo detail > run.log; sleep 30";
     assert!(!start(&tool, &ws, "long", script).is_error);
+    // The log is written after the output this test expects.
+    let log = ws.root().join("run.log");
+    let end = Instant::now() + Duration::from_secs(20);
+    while std::fs::read(&log).map_or(0, |text| text.len()) < 7 {
+        assert!(Instant::now() < end, "the job did not write its log");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let ring = tool.table().snapshot("long").unwrap().ring;
     lock(&ring).check_in = Duration::from_millis(500);
     let wait = |timeout: u64| {

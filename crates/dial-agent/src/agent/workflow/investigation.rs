@@ -221,6 +221,20 @@ fn complete_row(line: &str) -> Option<u32> {
     line.split_once(':')?.0.parse().ok()
 }
 
+/// Whether a read shows nothing but complete rows and their headers, so a pointer loses no text.
+fn only_source_rows(text: &str) -> bool {
+    text.lines().all(|line| {
+        line.is_empty()
+            || source_header(line).is_some()
+            || line.starts_with("[Source raw SHA256:")
+            || line.starts_with("[lines ")
+            || line
+                .split_once(':')
+                .is_some_and(|(number, _)| number.parse::<u32>().is_ok())
+    }) && !text.contains("…[truncated]")
+        && !text.contains("…[line truncated]")
+}
+
 /// Prefer the longest visible witness so overlapping reads need fewer citations.
 fn visible_run<'a>(
     known: &'a [(Run, String)],
@@ -487,17 +501,7 @@ impl ReturnedReads {
         sections: &[(String, Vec<Run>)],
         visible: &impl Fn(&str) -> bool,
     ) -> Option<String> {
-        if !text.lines().all(|line| {
-            line.is_empty()
-                || source_header(line).is_some()
-                || line.starts_with("[Source raw SHA256:")
-                || line.starts_with("[lines ")
-                || line
-                    .split_once(':')
-                    .is_some_and(|(number, _)| number.parse::<u32>().is_ok())
-        }) || text.contains("…[truncated]")
-            || text.contains("…[line truncated]")
-        {
+        if !only_source_rows(text) {
             return None;
         }
         let ids = if let Some(ids) = self.covering(sections, visible) {
@@ -739,6 +743,13 @@ impl ReadReuse {
         if let Some(view) = self.fold_rows(&output.text, &|_| true, |path, range, id| {
             covered.push(json!({"path":path,"range":range,"call_id":id}));
         }) {
+            // With no new row left, the publisher's unchanged-read pointer replaces the whole
+            // result, and repeat guards recognize it.
+            if only_source_rows(&output.text)
+                && !view.lines().any(|line| complete_row(line).is_some())
+            {
+                return output;
+            }
             output.text = view;
             data["read_reuse"] = json!({"covered":covered,"fully_reused":false});
         }

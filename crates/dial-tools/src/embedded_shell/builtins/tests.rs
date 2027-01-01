@@ -145,16 +145,30 @@ fn declined_program_feeding_a_read_loop_does_not_hang() {
     );
 }
 
-/// Runs `script` through the real host entry point, whose runtime decides whether it can hang.
+/// Runs `script` in its own host process, as a command does: the runtime decides whether it can
+/// hang, and descriptors opened by other tests must not be visible as `/dev/fd/N`.
 /// Returns `None` when it is still running after 30 seconds.
 fn run_on_host(dir: &Path, script: &str) -> Option<i32> {
-    crate::llm::fake::raise_fd_limit();
+    use crate::embedded_shell::{HOST_ARG, host_exe};
     let cwd = dir.display().to_string().replace('\'', r"'\''");
     let path = dir.join("script.sh");
     std::fs::write(&path, format!("cd '{cwd}' || exit 3\n{script}")).unwrap();
-    let (done, result) = std::sync::mpsc::channel();
-    std::thread::spawn(move || done.send(crate::embedded_shell::run_host_with_state(&path, None)));
-    result.recv_timeout(std::time::Duration::from_secs(30)).ok()
+    let mut host = std::process::Command::new(host_exe().unwrap())
+        .arg(HOST_ARG)
+        .arg(&path)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = host.try_wait().unwrap() {
+            return status.code();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    host.kill().unwrap();
+    host.wait().unwrap();
+    None
 }
 
 /// A loop, group or function that writes more than a pipe holds needs its reader running.
