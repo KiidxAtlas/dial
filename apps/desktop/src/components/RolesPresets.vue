@@ -29,8 +29,8 @@ import SCombo, { type ComboOption } from "./settings/SCombo.vue";
 
 const props = defineProps<{ snap: OpenSnapshot; companion?: boolean; description?: string }>();
 const shownRoles = computed(() => props.companion ? [
-  { id: "companion", label: "Chat model", detail: "Handles Companion replies, status and routing. Falls back to the main model when unassigned.", chat: true },
-  { id: "task", label: "Work model", detail: "Handles work Companion hands off. Shared with Delegated work in Roles & presets. Falls back to the main model for Companion when unassigned.", chat: true },
+  { id: "companion", label: "Companion model", detail: "Handles Companion replies, status and routing. Falls back to the main model when unassigned.", chat: true },
+  { id: "task", label: "Task model", detail: "Handles work Companion hands off. Shared with Task in Roles & presets. Falls back to the main model for Companion when unassigned.", chat: true },
 ] : ROLES);
 
 const live = computed(() => props.snap.connection.state === "live");
@@ -370,7 +370,7 @@ function inUse(p: Preset) {
     <SGroup v-else-if="error"><div class="s-empty bad">{{ error }}</div></SGroup>
     <template v-else>
       <SGroup v-if="!companion" title="Chat">
-        <SRow label="Main model" description="Chats and writes code with you. Unassigned chat roles use this model unless noted below.">
+        <SRow label="Main" description="Chats and writes code with you. Unassigned chat roles use this model unless noted below.">
           <span class="current">{{ snap.model ? modelRowName(snap.model) : '—' }}<span v-if="snap.model" class="s-muted"> · {{ providerName(snap.model.provider) }}<template v-if="snap.model.local"> · On-device</template><template v-if="snap.model.thinking"> · {{ snap.model.thinking }}</template></span></span>
           <button class="btn btn-secondary" @click="ui.modelLibrarySection = 'Language models'; ui.settingsTab = 'library'">Change…</button>
         </SRow>
@@ -388,7 +388,7 @@ function inUse(p: Preset) {
               collapsible
               :model-value="savedModelKey(r.id)"
               :options="roleOptions(r.id, true)"
-              :empty-label="!savedReady ? 'Loading…' : r.id === 'decision' ? 'Unassigned (Quick jobs, then main)' : 'Unassigned'"
+              :empty-label="!savedReady ? 'Loading…' : r.id === 'decision' ? 'Unassigned (Small, then Main)' : 'Unassigned'"
               :disabled="pickerDisabled"
               :label="companion ? r.label : `${r.label} model`"
               @update:model-value="pickRole(r.id, $event, true)"

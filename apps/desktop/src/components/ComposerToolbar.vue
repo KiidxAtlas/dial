@@ -14,6 +14,7 @@ import ApprovalMenu from "./ApprovalMenu.vue";
 import IdentityPicker from "./identities/IdentityPicker.vue";
 import ContextMeter from "./ContextMeter.vue";
 import PrivacyIndicator from "./PrivacyIndicator.vue";
+import ComposerResearch from './ComposerResearch.vue';
 
 const props = defineProps<{
   snap: OpenSnapshot;
@@ -106,6 +107,7 @@ function addMenu(event: MouseEvent) {
       </button>
       <ModelPicker ref="modelPicker" :snap="snap" />
       <ApprovalMenu ref="approvalMenu" :snap="snap" @modes="modelPicker?.showModes()" />
+      <ComposerResearch :snap="snap" :draft="draft" @focus-prompt="emit('focusPrompt')" />
       <IdentityPicker ref="identityPicker" :snap="snap" />
     </div>
     <slot name="hint" />
@@ -205,9 +207,14 @@ function addMenu(event: MouseEvent) {
 .replay-hint ul { margin: var(--space-xs) 0; padding-inline-start: 1.25em; list-style: disc; }
 .replay-hint span { display: block; color: var(--text-muted); }
 .action-label { display: flex; justify-content: center; gap: 4px; padding: 0 7px; width: auto; font-size: var(--text-sm); }
-@container composer-bar (max-width: 720px) {
+@container composer-bar (max-width: 680px) {
   :is(.mic, .speech-toggle) span { display: none; }
   :is(.mic, .speech-toggle) { width: 28px; padding: 0; }
+}
+/* A note typed while Dial works adds Send note beside Stop, which needs the words' room. */
+@container composer-bar (max-width: 820px) {
+  .bar:has(.split) :is(.mic, .speech-toggle) span { display: none; }
+  .bar:has(.split) :is(.mic, .speech-toggle) { width: 28px; padding: 0; }
 }
 @container composer-bar (max-width: 900px) {
   .replay span { display: none; }
@@ -230,6 +237,14 @@ function addMenu(event: MouseEvent) {
 .setup-group, .action-group { display: flex; align-items: center; gap: var(--space-xxs); }
 .action-group { flex-wrap: wrap; max-width: 100%; margin-left: auto; justify-content: flex-end; }
 .setup-group { flex: 0 1 auto; min-width: 0; max-width: min(100%, 530px); }
+/* The box keeps its height when a draft adds Send note during a turn, so the chat above holds still:
+   wide boxes shorten the model name to stay on one row, narrow ones use two rows throughout. */
+@container composer-bar (min-width: 600.01px) {
+  .bar:has(.turn-state) .setup-group { flex: 1000 1 0; min-width: 230px; max-width: max-content; }
+}
+@container composer-bar (max-width: 600px) {
+  .bar:has(.turn-state) .setup-group { flex: 1 0 100%; max-width: 100%; }
+}
 /* Pickers keep their natural width so the mode sits beside the model, not mid-bar. */
 .setup-group > .picker { flex: 0 1 auto; min-width: 0; }
 @container composer-bar (max-width: 280px) {

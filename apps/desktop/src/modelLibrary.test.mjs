@@ -41,8 +41,8 @@ test('local suggestions and default Hub format follow the native host capability
     assert.equal(html.includes('Inkling 2 Mini IQ2_M'), appleSilicon, platform);
     assert.equal(html.includes('mlx-community/'), appleSilicon, platform);
     assert.match(html, />Image models<\/button>/);
-    assert.match(html, />Embedding models<\/button>/);
-    assert.match(html, />Decision models<\/button>/);
+    assert.match(html, />More<\/button>/);
+    assert.doesNotMatch(html, />(?:Embedding models|Decision models|Inference engines)<\/button>/, 'expert kinds wait under More');
     assert.ok(!html.includes('embeddinggemma'));
     assert.ok(!html.includes('segmind/tiny-sd'));
     assert.match(html, /SmolLM2 1.7B Instruct/);
@@ -58,6 +58,7 @@ test('local suggestions and default Hub format follow the native host capability
   ui.modelLibrarySection = 'Embedding models';
   const embeddings = await render();
   assert.match(embeddings, /aria-pressed="true"[^>]*>Embedding models<\/button>/);
+  assert.match(embeddings, />Decision models<\/button>.*>Inference engines<\/button>/s);
   assert.match(embeddings, /Available embedding models/);
   assert.match(embeddings, /Suggested Ollama models/);
   assert.equal((embeddings.match(/<input\b/g) ?? []).length, 1);
@@ -151,6 +152,21 @@ test('model helper setup streams measured bytes, blocks duplicates and clears on
   assert.equal(await modelDownloads.setup(), true);
 });
 
+test('missing download status preserves the active transfer until a valid response', async t => {
+  const server = await bridgeServer(t, { appType: 'custom' });
+  const { transfer, refreshTransfer, pollError } = await server.ssrLoadModule('/src/modelTransfer.ts');
+  const running = { repo: 'org/model', running: true, completed: false };
+  transfer.value = running;
+  const responses = [null, { ...running, running: false, completed: true }];
+  fakeIpc(t, async () => responses.shift());
+  await refreshTransfer();
+  assert.deepEqual(transfer.value, running);
+  assert.match(pollError.value, /No download status/);
+  await refreshTransfer();
+  assert.equal(transfer.value.completed, true);
+  assert.equal(pollError.value, '');
+});
+
 test('cancelling a shared download ends recommendation setup and ignores a late status', async t => {
   const server = await bridgeServer(t, { appType: 'custom' });
   const { transfer, refreshTransfer, cancelTransfer, transferCompleted } = await server.ssrLoadModule('/src/modelTransfer.ts');
@@ -171,6 +187,42 @@ test('cancelling a shared download ends recommendation setup and ignores a late 
   await delayed;
   assert.equal(await completed, false);
   assert.deepEqual(transfer.value, cancelled);
+});
+
+test('library activation belongs to the completed variant and uninterrupted chat choice', async t => {
+  const server = await bridgeServer(t, { appType: 'custom' });
+  const { transfer } = await server.ssrLoadModule('/src/modelTransfer.ts');
+  const { snapshot } = await server.ssrLoadModule('/src/bridge.ts');
+  const { setUpRecommended } = await server.ssrLoadModule('/src/recommendedModel.ts');
+  const model = { repo: 'org/model', name: 'Model', file: 'nested/q4.gguf' };
+  const modelId = `/hub/models--org--model/snapshots/new/${model.file}`;
+  const chat = { workspace: { root: '/project' }, sessionId: 'original', engineId: 1, connection: { state: 'live' } };
+  const choices = [];
+  let unsupported = false;
+  fakeIpc(t, async (command, args) => {
+    if (command === 'discover_models') {
+      const roleReadiness = unsupported ? { chat: { state: 'needs_setup', reason_code: 'chat_role_not_supported' } } : undefined;
+      snapshot.value = { ...chat, models: [{ modelId, provider: 'mlx', local: true, roleReadiness }] };
+    } else {
+      assert.equal(command, 'set_model');
+      choices.push([args.modelId, args.expectSession]);
+    }
+    return true;
+  });
+  for (const scenario of ['wrong variant', 'left and returned', 'newer choice', 'unsupported', 'completed']) {
+    unsupported = scenario === 'unsupported';
+    snapshot.value = chat;
+    await setUpRecommended(model, async () => {
+      if (scenario === 'left and returned') {
+        snapshot.value = { ...chat, sessionId: 'other' };
+        snapshot.value = chat;
+      }
+      if (scenario === 'newer choice') snapshot.value = { ...chat, model: { modelId: 'other' } };
+      transfer.value = { repo: model.repo, file: scenario === 'wrong variant' ? 'q8.gguf' : model.file, running: false, completed: true };
+      return true;
+    });
+    assert.deepEqual(choices, scenario === 'completed' ? [[modelId, { sessionId: 'original', engineId: 1 }]] : [], scenario);
+  }
 });
 
 test('a confirmed model selection survives helper setup, but never bypasses either consent', async t => {

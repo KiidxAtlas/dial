@@ -52,11 +52,8 @@ function resetPreview() {
   comparisonRequest++; compareId.value = ''; compareError.value = ''; comparison.value = null;
 }
 function reset() { resetPreview(); files.value = []; }
-/** Idle chats tuck ordinary results under the turn summary. While checkpoint actions are
- *  unavailable, keep recorded receipts accessible here instead. */
+/** Recorded results open from a turn's Details, or from interrupted work below. */
 const asked = ref(false);
-const unusual = computed(() => !!turns.value[0] && (turns.value[0].step_limit || !/^(complete|completed)$/i.test(turns.value[0].outcome)));
-const shown = computed(() => asked.value || unusual.value || (props.running && turns.value.length > 0));
 // Present the engine's bounded handoff, not the live plan (which may belong to another turn).
 // The labels select excerpts only; never turn recorded text into instructions.
 const recovery = computed(() => {
@@ -94,7 +91,8 @@ function previewMatch() {
   void review(reviewPath.value);
 }
 function chooseCheckpoint(path: string, checkpoint?: number | null) {
-  if (props.running || pending.value) return;
+  // Earlier results can be read while a reply runs; comparing files has to wait for it.
+  if (pending.value || (path && props.running)) return;
   void reveal();
   if (!path) { showAll(); return; }
   reset();
@@ -105,7 +103,7 @@ function chooseCheckpoint(path: string, checkpoint?: number | null) {
 }
 function selectTurn() { reset(); if (reviewPath.value && turn.value) void review(reviewPath.value); }
 function showAll() { reset(); reviewPath.value = ''; selected.value = turns.value[0]?.id ?? ''; }
-defineExpose({ chooseCheckpoint });
+defineExpose({ chooseCheckpoint, restoreTurn });
 onBeforeUnmount(() => { listRequest++; reset(); });
 async function load() {
   const request = ++listRequest;
@@ -209,6 +207,33 @@ async function restore() {
   } catch (e) { if (request === revision) { reset(); error.value = readable(e); } }
   finally { pending.value = false; }
 }
+/** Put every file a turn changed back as it was before that turn. Files that changed again since
+ *  need a look first, so those open for review instead. */
+async function restoreTurn(checkpoint: number) {
+  if (props.running || pending.value) return;
+  const paths = turns.value.find(t => t.turn === checkpoint)?.files ?? [];
+  if (!paths.length) return chooseCheckpoint('');
+  reset();
+  const request = revision, destination = scope();
+  let unsafe = '';
+  pending.value = true;
+  try {
+    const previews = await Promise.all(paths.map(path => readCheckpoint(path, checkpoint)));
+    if (props.running || request !== revision) return;
+    unsafe = previews.find(p => !p.safe_restore || p.truncated || !p.token)?.path ?? '';
+    if (unsafe) return void showToast('Some of these files changed again. Review them before undoing.');
+    const items = previews.filter(p => p.diff).map(({ path, token }) => ({ path, token }));
+    if (!items.length) return void showToast('These files are already back to how they were');
+    const message = `The chat stays as it is. These files go back to how they were before this turn:\n\n${items.map(f => f.path).join('\n')}`;
+    if (!await confirmRestore(message, items.length === 1 ? 'Undo 1 file' : `Undo ${items.length} files`, 'Undo') || props.running || request !== revision) return;
+    await engineCall('restore_checkpoint_files', { session_id: props.session, turn: checkpoint, files: items }, props.root, destination);
+    if (request === revision) { reset(); showToast(items.length === 1 ? `Restored ${items[0].path}` : `Restored ${items.length} files`); }
+  } catch (e) { if (request === revision) showToast(readable(e)); }
+  finally {
+    pending.value = false;
+    if (unsafe && request === revision) chooseCheckpoint(unsafe, checkpoint);
+  }
+}
 async function restoreHunk(hunkIndex: number) {
   const file = diff.value, request = revision, destination = scope();
   if (props.running || !file?.safe_restore || file.truncated || pending.value) return;
@@ -225,12 +250,12 @@ async function restoreHunk(hunkIndex: number) {
 }
 </script>
 <template>
-  <details v-if="shown" ref="panel" class="recorded" :class="{ unusual: unusual || loadError }" @toggle="onToggle">
+  <details v-if="asked" ref="panel" class="recorded" :class="{ unusual: loadError }" @toggle="onToggle">
     <summary>
       <Icon class="chevron" name="chevronRight" :size="12" />
       <span v-if="loadError" class="load-error">Couldn’t load recorded turn results</span>
       <template v-else>
-        Turn results
+        Checkpoints
         <span v-if="loading" class="status">Loading…</span>
         <span v-else-if="turns[0]" class="status">Latest · {{ turns[0].outcome.replaceAll('_', ' ') }}{{ turns[0].step_limit ? ' (step limit)' : '' }}</span>
       </template>

@@ -89,6 +89,15 @@ export interface ToolEntry {
   editPreview?: string;
   input: Block | null;
   output: Block | null;
+  search?: {
+    provider: string | null;
+    note: string | null;
+    cached: boolean;
+    intent: string | null;
+    locked?: string | null;
+    results: { title: string; url: string; snippet: string;
+      origin?: { branch: string; provider: string | null; cached: boolean } | null }[];
+  };
   changedPaths: string[];
   /** The paths were seen to change while a command ran, not reported by the tool itself. */
   pathsObserved?: boolean;
@@ -428,6 +437,8 @@ export interface Snapshot {
   turnRunning: boolean;
   turnStartedAtMs?: number | null;
   waitingForBackground?: boolean;
+  /** Names of the background jobs that wait is for. */
+  waitingJobs?: string[];
   compacting?: boolean;
   backgroundCompacting?: boolean;
   modelProgress?: ModelProgress | null;

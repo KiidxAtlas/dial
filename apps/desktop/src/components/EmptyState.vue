@@ -86,7 +86,7 @@ function openSetup(tab: "library" | "providers") {
   align-items: center;
   gap: var(--space-sm);
   text-align: center;
-  animation: rise 360ms var(--ease) both;
+  animation: rise var(--dur-slow) var(--ease) both;
 }
 h2 {
   margin: 0;
@@ -118,7 +118,7 @@ h2 {
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
-  animation: rise 360ms var(--ease) both;
+  animation: rise var(--dur-slow) var(--ease) both;
 }
 .setup-text {
   display: flex;
@@ -162,7 +162,7 @@ h2 {
   font-size: var(--text-lg);
   color: var(--text-muted);
   text-shadow: var(--hero-shadow);
-  animation: rise 360ms var(--ease) both;
+  animation: rise var(--dur-slow) var(--ease) both;
 }
 .identity:hover { color: var(--text); background: var(--glass-soft); }
 .identity b { font-weight: 600; color: var(--text); }

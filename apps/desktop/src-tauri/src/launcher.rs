@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 mod probe;
@@ -253,11 +253,47 @@ pub(crate) fn engine_launch(launch: dial_client::Launch) -> dial_client::Launch 
         })
 }
 
+static MEDIA_BIN: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn register_media_tools(resources: &Path) {
+    let bin = resources.join("media/bin");
+    if bin.is_absolute()
+        && ["ffmpeg", "ffprobe"]
+            .iter()
+            .all(|name| is_executable(&bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))))
+    {
+        let _ = MEDIA_BIN.set(bin);
+    }
+}
+
+// Keep system tools first. Attachments, doctor and RPC must see the same fallback,
+// including after a login-shell reload. Never change the process or user's PATH.
+fn append_media_path(vars: &mut ChildEnv, bin: &Path, inherited: Option<OsString>) {
+    let entry = vars.iter_mut().find(|(key, _)| key == "PATH");
+    let path = entry.as_ref().map_or(inherited, |(_, value)| value.clone());
+    let mut dirs: Vec<_> = path.iter().flat_map(std::env::split_paths).collect();
+    if dirs.iter().any(|dir| dir == bin) {
+        return;
+    }
+    dirs.push(bin.to_owned());
+    if let Ok(path) = std::env::join_paths(dirs) {
+        if let Some((_, value)) = entry {
+            *value = Some(path);
+        } else {
+            vars.push(("PATH".into(), Some(path)));
+        }
+    }
+}
+
 fn reloaded_env() -> ChildEnv {
-    RELOADED
+    let mut vars = RELOADED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+        .clone();
+    if let Some(bin) = MEDIA_BIN.get() {
+        append_media_path(&mut vars, bin, std::env::var_os("PATH"));
+    }
+    vars
 }
 
 /// `PATH` as children see it, including the last [`reload_shell_env`].

@@ -1354,22 +1354,46 @@ const RUNNABLE: &[&str] = &[
     "lnk",
 ];
 
-/// File `path` inside the workspace, checked for opening in the system's default app.
-pub fn openable(root: &Path, path: &str) -> Result<PathBuf, String> {
-    let file = resolve(root, path)?;
-    if !file.is_file() {
-        return Err(format!("{path} is not a file"));
-    }
+/// Check a resolved file path before opening it with the system's default app.
+fn check_openable_file(file: &Path, display: &str) -> Result<(), String> {
     let ext = file
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     if RUNNABLE.contains(&ext.as_str()) {
         return Err(format!(
-            "{path} is a program or script; Dial does not open it. Use Show in file manager instead."
+            "{display} is a program or script; Dial does not open it. Use Show in file manager instead."
         ));
     }
+    Ok(())
+}
+
+/// File `path` inside the workspace, checked for opening in the system's default app.
+pub fn openable(root: &Path, path: &str) -> Result<PathBuf, String> {
+    let file = resolve(root, path)?;
+    if !file.is_file() {
+        return Err(format!("{path} is not a file"));
+    }
+    check_openable_file(&file, path)?;
     Ok(file)
+}
+
+/// Absolute local file or folder path (which may lie outside the workspace), checked before
+/// opening in the system's default app.
+pub fn openable_external(path: &str) -> Result<PathBuf, String> {
+    let raw = Path::new(path);
+    if !raw.is_absolute() {
+        return Err(format!("{path} is not an absolute path"));
+    }
+    let file = fs::canonicalize(raw).map_err(|e| format!("Could not find {path}: {e}"))?;
+    if file.is_file() {
+        check_openable_file(&file, path)?;
+        Ok(file)
+    } else if file.is_dir() {
+        Ok(file)
+    } else {
+        Err(format!("{path} is not a file or folder"))
+    }
 }
 
 /// Use VS Code's registered file URI. The plain system opener cannot request a line number.

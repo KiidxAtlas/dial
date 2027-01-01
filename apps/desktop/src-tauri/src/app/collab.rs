@@ -1242,7 +1242,7 @@ impl Chat {
                 id: "collab".into(),
                 name: "Companion".into(),
                 address_name: None,
-                description: Some("A candid teammate for this project.".into()),
+                description: Some("A cofounder and friend for this project.".into()),
                 agents_md: Some(format!("{PERSONA}\n\n{PROTOCOL}")),
                 resources_dir: None,
                 files: vec![],

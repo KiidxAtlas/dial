@@ -5,21 +5,24 @@ import { nextTick, reactive, shallowRef, watch } from "vue";
 import type { Entry, OpenSnapshot } from "./types";
 import type { Review } from "./turnReview";
 import { currentLayout, focusComposer, inspectorShown, parseLayout, ui, type InspectorTab, type Layout, type LineRange } from "./ui";
-import { isProjectRelativePath } from './paths';
+import { isProjectRelativePath, joinPath } from './paths';
+import { isAbsolutePath } from './imageViewer';
 import { appRevealRequest, appRunnerApi } from "./appRunner";
 import { listen } from "@tauri-apps/api/event";
-import { browserApi, showToast, snapshot } from "./bridge";
+import { browserApi, files, showToast, snapshot, workspaceFiles } from "./bridge";
 import { draftFor } from "./drafts";
 import { SIDEBAR_DOCK_MIN, MIN_WIDTH, clampSidebarWidth, defaultSidebarWidth, maxInspectorWidth, maxSidebarWidth, sidebarFits } from "./layoutRoom";
 import { DraftStore } from "./workspaceDrafts";
 import { workspacePreference } from "./workspacePrefs";
+import { exploreSource } from './browserOptions';
+import { sourceLink } from './webSearch';
 
 export { MIN_WIDTH };
 /** Workspace-level inline file editor drafts, preserved across file and panel switches. */
 export const workspaceDrafts = reactive(new DraftStore());
 
 /** Panels that need room: the inspector widens while they show (Files only with a file open). */
-const WIDE: InspectorTab[] = ["terminal", "browser", "app", "boards"];
+const WIDE: InspectorTab[] = ["terminal", "browser", "research", "app", "boards"];
 
 const { narrowWidth, wideWidth, sidebarWidth: savedSidebarWidth, previewAutoOpenOptIn } = workspacePreference.read();
 
@@ -33,6 +36,8 @@ export const workspace = reactive({
   previews: [] as string[],
   /** An address the browser panel should open when it next shows. */
   pendingUrl: null as string | null,
+  /** Public excerpt kept for webviews that cannot scroll to text fragments. */
+  passage: null as { url: string; text: string } | null,
   /** What the agent is doing in the browser right now (its MCP tools), or null. */
   agentActivity: null as string | null,
   /** The agent used the browser while its panel was out of sight; cleared once the user looks. */
@@ -288,6 +293,7 @@ watch([() => snapshot.value?.workspace?.root, () => snapshot.value?.sessionId], 
   activeView = root && id ? JSON.stringify([root, id]) : null;
   fileTrail.value = [];
   workspace.pendingUrl = null;
+  workspace.passage = null;
   const saved = activeView ? projectPref<SessionView>('sessionView.v1', activeView) : null;
   if (saved?.layout && typeof saved.layout === 'object') {
     Object.assign(ui, parseLayout(JSON.stringify(saved.layout)), { inspectorParked: false });
@@ -315,6 +321,23 @@ export function showFile(path: string, lines: LineRange | null = null, source?: 
   ui.fileLines = lines;
 }
 
+/** Open a file or folder the conversation named. Answers often shorten a path to its end
+ * (`limiter.rs`), so look it up; ask when several files match. */
+export async function openFileReference(root: string, path: string, lines: LineRange | null, source?: HTMLElement) {
+  if (isAbsolutePath(path)) return files.openExternalFile(path, lines?.start);
+  if (path.endsWith('/')) {
+    if (!isProjectRelativePath(path.slice(0, -1))) return showToast(`Could not open ${path}`);
+    return files.reveal(joinPath(root, path.slice(0, -1)));
+  }
+  const hits = await workspaceFiles.search(path, 50).catch(() => [] as string[]);
+  if (snapshot.value?.workspace?.root !== root) return;
+  const matches = hits.includes(path) ? [path] : hits.filter(hit => hit.endsWith(`/${path}`));
+  if (matches.length < 2 || !source?.isConnected) return showFile(matches.length === 1 ? matches[0] : path, lines, source);
+  const box = source.getBoundingClientRect();
+  ui.menu = { x: box.left, y: box.bottom + 4, anchor: source, trigger: source, title: 'Which file?',
+    items: matches.slice(0, 12).map(match => ({ label: match, run: () => showFile(match, lines, source) })) };
+}
+
 export function goBackFromFile() {
   const origin = fileTrail.value.at(-1);
   if (!origin) return;
@@ -334,8 +357,29 @@ export function goBackFromFile() {
 
 /** Open `url` (an address or a search) in the browser panel. */
 export function openInBrowser(url: string) {
+  workspace.passage = null;
   workspace.pendingUrl = url;
   showPanel("browser");
+}
+
+/** Request native scroll-to-text without running script on an untrusted page. */
+export function openEvidencePassage(url: string, snippet: string) {
+  const page = sourceLink(url);
+  if (!page) {
+    showToast('Cannot open this source. Use an HTTP or HTTPS link without credentials.');
+    return;
+  }
+  if (!exploreSource(url)) return openInBrowser(url);
+  // An excerpt can join non-contiguous matches. Target one contiguous phrase, not the ellipses.
+  const text = snippet.replace(/\s+/g, ' ').trim().slice(0, 1200);
+  const phrase = text.replace(/^\[\d{4}-\d{2}-\d{2}\]\s*/, '').split(/…|\.{3,}/).map(s => s.trim()).find(s => s.length >= 12);
+  if (phrase && !page.hash.includes(':~:')) {
+    const start = phrase.length <= 180 ? phrase : phrase.slice(0, 180).replace(/\s+\S*$/, '');
+    // Hyphens are reserved by the text fragment grammar; keep an existing anchor as fallback.
+    page.hash += ':~:text=' + encodeURIComponent(start.replace(/[\uD800-\uDFFF]/gu, '')).replace(/-/g, '%2D');
+  }
+  openInBrowser(page.href);
+  if (text) workspace.passage = { url: page.href.split('#', 1)[0], text };
 }
 
 /** Follow the agent's browser tools without taking over the window: pages open in the panel when

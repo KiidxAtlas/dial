@@ -2,6 +2,25 @@
 // panel session's page history, plus the Rust commands behind them (`browser.rs`).
 import type { BrowserState } from "./types";
 import { invoke } from "@tauri-apps/api/core";
+import { isLocalHost } from "./providerEndpoint.ts";
+import { sourceLink } from "./webSearch.ts";
+
+/** Offer a draft only for words. Enter always uses normalize_url_with in browser.rs. */
+export function browserQuery(input: string): string {
+  const text = input.trim();
+  if (text.includes("://") || /^(?:[a-z][\w+.-]*:|[/.\\]|\[)/i.test(text)) return "";
+  const host = text.split(/[/?#]/, 1)[0];
+  return !/\s/.test(text) && (host.includes(".") || host.toLowerCase() === "localhost") ? "" : text;
+}
+
+/** Never carry credentials, local file capabilities, query strings or fragments into Explore. */
+export function exploreSource(input: string): string | null {
+  const url = sourceLink(input);
+  if (!url) return null;
+  const host = url.hostname.replace(/\.$/, "");
+  if (!host.includes(".") || isLocalHost(host) || /\.(?:internal|\d+)$/.test(host)) return null;
+  return url.origin + url.pathname;
+}
 
 export type SearchEngineId = "duckduckgo" | "google" | "bing" | "brave" | "kagi" | "custom";
 
@@ -149,6 +168,18 @@ export function readSavedTabs(value: unknown): SavedTabs | null {
   return { urls, selected };
 }
 
+/** The exact process a Stop was offered for. */
+export interface ServerStop { pid: number; start: string }
+export interface LocalServer {
+  url: string;
+  port: number;
+  /** What is listening, such as `node vite.js`; null when the system cannot tell. */
+  program: string | null;
+  command: string | null;
+  /** Set only when Dial started this server and can stop it. */
+  stop: ServerStop | null;
+}
+
 export const browserOptionsApi = {
   /** The search template for what is typed into the address bar; `null` returns to DuckDuckGo. */
   setSearch: (template: string | null) => invoke<void>("browser_set_search", { template }),
@@ -157,6 +188,8 @@ export const browserOptionsApi = {
   /** Pick a local HTML file; resolves to its `http://127.0.0.1:…` address, or null when cancelled. */
   openFile: () => invoke<string | null>("browser_open_file"),
   stopLocal: () => invoke<void>("browser_stop_local"),
-  /** Web servers answering on this computer's usual development ports. */
-  localServers: () => invoke<string[]>("browser_local_servers"),
+  /** Web servers answering on this computer's usual development ports and on `ports`. */
+  localServers: (ports: number[]) => invoke<LocalServer[]>("browser_local_servers", { ports }),
+  /** Stop a server Dial started; refused when another process has taken its place. */
+  stopServer: (port: number, id: ServerStop) => invoke<void>("browser_stop_server", { port, id }),
 };

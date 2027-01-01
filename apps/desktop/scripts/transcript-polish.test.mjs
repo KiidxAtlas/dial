@@ -17,14 +17,14 @@ test(`${browserName}: an open thought stays visible when a tool absorbs it, unti
   await show(page, [request, { ...thought, streaming: true }], { turnRunning: true });
   await page.locator('.thinking').filter({ hasText: 'Thinking…' }).press('Enter');
   await show(page, [request, thought, edit], { turnRunning: true });
-  const run = page.locator('.k-run .run');
+  const run = page.locator('.k-work .work');
   await run.getByRole('button', { name: /Reasoning/, expanded: true }).waitFor();
   assert.equal(await run.locator('.thought').innerText(), thought.reasoning);
-  await run.locator(':scope > .line').press('Enter');
+  await run.locator('.work-line').press('Enter');
   await show(page, [request, thought, edit, answer('Updated.')], { turnFiles: { 0: { paths: ['notes.txt'], incomplete: null } } });
-  await page.locator('.turn-summary').getByText('No checks recorded', { exact: true }).waitFor();
-  assert.equal(await run.locator(':scope > .line').getAttribute('aria-expanded'), 'false');
-  await run.locator(':scope > .line').press('Enter');
+  await page.locator('.turn-summary').getByText('Not tested', { exact: true }).waitFor();
+  assert.equal(await run.locator('.work-line').getAttribute('aria-expanded'), 'false');
+  await run.locator('.work-line').press('Enter');
   assert.equal(await run.locator('.thought').innerText(), thought.reasoning);
   await show(page, [request]);
   await show(page, [request, { ...answer('Replaced.'), reasoning: 'Another attempt.' }]);
@@ -45,7 +45,7 @@ test(`${browserName}: a recovered failure says so, an unresolved one stays an er
   const page = await preview(t, { viewport: { width: 900, height: 740 } });
   const failed = (key, retryKey) => call(key, { retryKey, state: 'failed', outcome: 'checkFailed' });
   await show(page, [user('Fix'), failed('first', 'unit'), failed('lint', 'lint'), call('again', { retryKey: 'unit' }), answer('Done.')]);
-  await page.locator('.k-run .run > .line').press('Enter');
+  await page.locator('.k-work .work-line').press('Enter');
   assert.equal(await page.locator('[data-tool="first"] .badge').innerText(), 'Check failed · Recovered');
   assert.equal(await page.locator('[data-tool="first"] .badge.failed').count(), 0);
   assert.equal(await page.locator('[data-tool="lint"] .badge.failed').innerText(), 'Check failed');
@@ -56,6 +56,7 @@ test(`${browserName}: named arguments come before the raw JSON, which stays avai
   const input = { caption: 'arguments', text: JSON.stringify({ max_results: 5, recursive: true, query: 'limiter', nested: { a: 1 } }) };
   await show(page, [user('Look'), call('look', { activity: 'search', check: false, outcome: null, input, output: { caption: 'result', text: 'ok' } }), answer('Done.')]);
   const row = page.locator('[data-tool="look"]');
+  await page.locator('.k-work .work-line').press('Enter');
   await row.locator('.head').press('Enter');
   assert.deepEqual(await row.locator('.arguments dt').allTextContents(), ['max results', 'recursive', 'query']);
   assert.deepEqual(await row.locator('.arguments dd').allTextContents(), ['5', 'yes', 'limiter']);
@@ -84,20 +85,20 @@ test(`${browserName}: a long step shows its time and keeps its row height when i
   await page.clock.install();
   const step = call('build', { activity: 'run', check: false, state: 'running', outcome: null });
   await show(page, [user('Build'), step], { turnRunning: true });
-  const line = page.locator('.k-run .run > .line');
+  const line = page.locator('.k-work .work-line');
   await line.waitFor();
-  assert.equal(await line.locator('.step-time').count(), 0);
+  const time = page.locator('.k-work .live-progress .step-time');
+  assert.equal(await time.count(), 0);
   const before = (await line.boundingBox()).height;
   await page.clock.runFor(12_000);
-  assert.match(await line.locator('.step-time').innerText(), /^1[12]s$/);
+  assert.match(await time.innerText(), /^1[12]s$/);
   assert.equal((await line.boundingBox()).height, before);
   await show(page, [user('Build'), { ...step, state: 'succeeded', outcome: 'commandSucceeded' }], { turnRunning: true });
-  const head = page.locator('.k-run [data-tool="build"] .head');
-  await head.waitFor();
-  assert.equal((await head.boundingBox()).height, before);
+  await time.waitFor({ state: 'detached' });
+  assert.equal((await line.boundingBox()).height, before);
 });
 
-test(`${browserName}: moving artwork freezes while the reader types, then carries on`, async t => {
+test(`${browserName}: moving artwork keeps moving while the reader types and scrolls`, async t => {
   const page = await preview(t, { viewport: { width: 900, height: 740 }, reducedMotion: 'no-preference' });
   await show(page, [user('Hi'), answer('Hello.')]);
   await page.evaluate(async () => {
@@ -109,12 +110,17 @@ test(`${browserName}: moving artwork freezes while the reader types, then carrie
   const frame = () => canvas.evaluate(el => el.toDataURL());
   const moves = async from => page.waitForFunction(old => document.querySelector('main .backdrop canvas').toDataURL() !== old, from, { timeout: 8000 });
   await moves(await frame());
-  await page.keyboard.press('Shift');
-  await page.waitForTimeout(150);
-  const held = await frame();
-  await page.waitForTimeout(900);
-  assert.ok(await frame() === held, 'the picture holds while typing');
-  await moves(held);
+  await page.locator('textarea[data-prompt]').focus();
+  for (const act of [() => page.keyboard.press('a'), () => page.mouse.wheel(0, 40)]) {
+    await act();
+    await page.waitForTimeout(150);
+    const before = await frame();
+    await page.waitForTimeout(400);
+    assert.ok(await frame() !== before, 'the picture keeps moving');
+  }
+  // No dark column or bottom shade behind the conversation.
+  assert.equal(await page.locator('main .backdrop .page').evaluate(el => getComputedStyle(el).opacity), '0');
+  assert.ok(await page.locator('main .backdrop .floor').isHidden());
 });
 
 test(`${browserName}: quoting a prompt by keyboard appends to the unsent draft`, async t => {

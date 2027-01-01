@@ -6,9 +6,9 @@ import Icon from "./Icon.vue";
 import { installPercent } from "../modelDownloadProgress";
 import SPage from "./settings/SPage.vue";
 import SGroup from "./settings/SGroup.vue";
-import { TITLES, type ProjectPageProps, type ProjectTab } from "./projectPage";
+import { TITLES, pageLive, type ProjectTab, type SetupPageProps } from "./projectPage";
 
-const props = defineProps<ProjectPageProps & {
+const props = defineProps<SetupPageProps & {
   which: ProjectTab;
   loading: boolean;
   error?: string;
@@ -19,7 +19,7 @@ const props = defineProps<ProjectPageProps & {
   hideRefresh?: boolean;
 }>();
 const emit = defineEmits<{ refresh: [] }>();
-const live = computed(() => props.snap.connection.state === "live");
+const live = computed(() => pageLive(props.snap));
 const percent = computed(() => installPercent(props.phase ?? ""));
 </script>
 
@@ -34,7 +34,7 @@ const percent = computed(() => installPercent(props.phase ?? ""));
       <span v-else class="spinner" aria-hidden="true" />
       {{ phase }}
     </div>
-    <SGroup v-if="!live"><div class="s-empty">{{ snap.connection.state === "preview" ? "The design preview has no engine." : "This page loads once the Dial engine is connected." }}</div></SGroup>
+    <SGroup v-if="!live"><div class="s-empty">{{ snap.connection.state === "preview" ? "The design preview has no engine." : !snap.workspace ? "Install or choose a working Dial engine in Settings → Updates first." : "This page loads once the Dial engine is connected." }}</div></SGroup>
     <slot v-else-if="which === 'memory'" />
     <!-- Embedded under another page, the status card names what it is waiting for. -->
     <SGroup v-else-if="error || !ready" :title="embedded ? TITLES[which][0] : undefined">

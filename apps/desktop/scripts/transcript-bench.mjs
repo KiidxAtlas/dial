@@ -105,10 +105,10 @@ async function receipts(page) {
       changedPaths: [], images: [], facts: [], output: { caption: 'result', text: `case_${i} ... ok` } }));
     const renderMs = await window.renderTime(() => patch({ entriesFrom: 0, entriesTail: [snap.entries[0], ...tools,
       { ...snap.entries[1], text: 'Checks done' }], turnFiles: {} }),
-      () => document.querySelector('[data-run="1"] .line') && document.querySelector('[data-entry="501"]'));
+      () => document.querySelector('[data-run="1"] .work-line') && document.querySelector('[data-entry="501"]'));
     const foldedNodes = document.querySelectorAll('.transcript *').length;
     const run = document.querySelector('[data-run="1"]');
-    const expandMs = await window.renderTime(() => run.querySelector('.line').click(),
+    const expandMs = await window.renderTime(() => run.querySelector('.work-line').click(),
       () => run.querySelector('.calls'));
     const groups = [...run.querySelectorAll('.routine[aria-expanded="false"]')];
     const revealMs = groups.length ? await window.renderTime(() => groups.forEach(group => group.click()),
@@ -208,7 +208,13 @@ async function decisions(page) {
     await window.renderTime(() => patch({ historyLoading: true, connection: { ...snap.connection, state: 'live' } }),
       () => !document.querySelector('.recorded'));
     const evidenceMs = await window.renderTime(() => patch({ historyLoading: false }),
-      () => document.querySelector('.recorded summary')?.innerText.includes('stopped'));
+      () => {
+        // Recorded results open from a turn's Details.
+        const what = [...document.querySelectorAll('.turn-summary .what')].at(-1);
+        if (what?.getAttribute('aria-expanded') === 'false') what.click();
+        if (!document.querySelector('.recorded')) what?.closest('.turn-summary').querySelector('.results')?.click();
+        return document.querySelector('.recorded summary')?.innerText.includes('stopped');
+      });
     const input = document.querySelector('textarea[data-prompt]');
     input.focus();
     const approvalMs = await window.renderTime(() => patch({ turnRunning: true, approvals: [{ approvalId: 'bench',

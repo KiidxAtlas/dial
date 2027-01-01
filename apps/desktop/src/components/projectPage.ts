@@ -1,13 +1,15 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { OpenSnapshot, PendingChange } from "../types";
+import type { OpenSnapshot, PendingChange, Snapshot } from "../types";
 import { showToast } from "../bridge";
-import { cancelSessionChange, engineCall, readable } from "../engineTools";
+import { cancelSessionChange, engineCall, readable, type SessionScope } from "../engineTools";
+import { toolsCall } from "../setupTools";
+import { needsEngineInstall } from "../updates";
 
 export const TITLES = {
   usage: ["Usage & stats", "Plan limits for signed-in providers, this chat's tokens, and your recorded usage."],
   memory: ["Memory", "Manage remembered facts and inspect what Dial has learned about this codebase."],
-  skills: ["Skills", "Browse and install reusable procedures, or choose which skills Dial can use."],
-  extensions: ["Connectors", "Connect apps through MCP. Enabled means configured, not connected. Test a server to check access."],
+  skills: ["Skills", "Ready-made instructions for bigger tasks. Add some, or choose which ones Dial can use."],
+  extensions: ["Connectors", "Let Dial use other apps, such as GitHub, Slack or your calendar."],
   checks: ["Checks", "Commands Dial runs after it edits files, so mistakes surface right away."],
   folders: ["Extra folders", "Folders outside this project that Dial may read and write."],
   schedules: ["Schedules", "Prompts that run on a timer or when files change, for this project."],
@@ -19,11 +21,24 @@ export function isProjectTab(id: string): id is ProjectTab {
 }
 
 export interface ProjectPageProps { snap: OpenSnapshot; embedded?: boolean }
+/** Connectors and Skills also work with no project open; changes are then for every project. */
+export interface SetupPageProps { snap: Snapshot; embedded?: boolean }
+
+/** With no project its engine is not running, so a separate setup process answers instead. */
+export function pageLive(snap: Snapshot) {
+  const { state } = snap.connection;
+  if (snap.workspace) return state === "live";
+  return state !== "preview" && !(snap.connection.state === "failed" && needsEngineInstall(snap.connection.problem));
+}
+export function setupCall<T = Record<string, unknown>>(root: string | null, method: string, params: Record<string, unknown> = {}, scope?: SessionScope): Promise<T> {
+  return root === null ? toolsCall<T>(method, params) : engineCall<T>(method, params, root, scope);
+}
 
 type PageFetch = (latest: () => boolean) => Promise<void>;
 
-export function useProjectPage(props: ProjectPageProps, fetchData: string | PageFetch) {
-  const live = computed(() => props.snap.connection.state === "live");
+export function useProjectPage(props: SetupPageProps, fetchData: string | PageFetch) {
+  const live = computed(() => pageLive(props.snap));
+  const pageRoot = () => props.snap.workspace?.root ?? null;
   const loading = ref(false);
   const error = ref("");
   const data = ref<any>(null);
@@ -31,7 +46,7 @@ export function useProjectPage(props: ProjectPageProps, fetchData: string | Page
   const settled = ref(false);
   let mounted = true;
   onBeforeUnmount(() => { mounted = false; });
-  const current = (root?: string) => mounted && (root === undefined || root === props.snap.workspace.root);
+  const current = (root?: string | null) => mounted && (root === undefined || root === pageRoot());
   // A later refresh owns the result, including its error and loading state.
   let revision = 0;
   function checkpoint() {
@@ -60,7 +75,7 @@ export function useProjectPage(props: ProjectPageProps, fetchData: string | Page
     }
   }
   onMounted(load);
-  watch([() => props.snap.workspace.root, () => props.snap.sessionId, () => props.snap.engineId, live], () => {
+  watch([pageRoot, () => props.snap.sessionId, () => props.snap.engineId, live], () => {
     loading.value = false;
     data.value = null;
     settled.value = false;
@@ -73,9 +88,9 @@ export function useProjectPage(props: ProjectPageProps, fetchData: string | Page
   return { data, live, loading, load, run, page, current, checkpoint };
 }
 
-export function usePendingChanges(props: ProjectPageProps) {
+export function usePendingChanges(props: SetupPageProps) {
   const waitingChanges = computed(() => props.snap.pendingChanges?.changes ?? []);
-  const undoChange = (change: PendingChange) => void cancelSessionChange(props.snap, change);
+  const undoChange = (change: PendingChange) => { if (props.snap.workspace) void cancelSessionChange(props.snap as OpenSnapshot, change); };
   return { waitingChanges, undoChange };
 }
 
@@ -90,8 +105,8 @@ function newOperation() {
 }
 const pending = new Map<string, ReturnType<typeof newOperation>>();
 
-export function useProjectOperation(tab: "skills" | "extensions" | "schedules", root: string, refresh: () => void) {
-  const operationKey = `${tab}:${root}`;
+export function useProjectOperation(tab: "skills" | "extensions" | "schedules", root: string | null, refresh: () => void) {
+  const operationKey = `${tab}:${root ?? ""}`;
   const operation = pending.get(operationKey) ?? newOperation();
   const active = () => !!operation.busy.value || !!operation.phase.value;
   operation.mounted = true;

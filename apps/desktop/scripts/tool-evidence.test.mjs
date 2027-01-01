@@ -31,16 +31,122 @@ test(`${name}: turn disclosure controls single tools and their diff actions keep
   const first = page.locator('.k-run [data-tool="first"]');
   const disclosure = card.locator('.what');
   await disclosure.press('Enter');
+  await first.locator('.head').press('Enter');
   await first.locator('.details').waitFor();
-  assert.equal(await page.locator('.k-run [data-tool="second"] .head').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('.k-run [data-tool="second"]').count(), 0);
   await disclosure.press('Enter');
   await first.locator('.details').waitFor({ state: 'hidden' });
   await page.locator('.turn-summary .file-pill').last().click();
   const inspector = page.locator('aside.inspector');
   await inspector.getByText('-old 8 src/local.txt', { exact: true }).waitFor();
+  await page.locator('.k-work .work-line').first().press('Enter');
   await first.locator('.head').press('Enter');
+  await first.locator('.details').waitFor();
   await first.locator('.tool-actions .mono').press('Enter');
   await inspector.getByText('-old 7 src/local.txt', { exact: true }).waitFor();
+});
+
+test(`${name}: search evidence uses safe links and keeps the full receipt keyboard reachable`, async t => {
+  const page = await preview(t, { viewport: { width: 460, height: 780 } });
+  await page.evaluate(() => {
+    const state = window.__preview;
+    state.snap = { ...state.snap, entriesFrom: 0, turnRunning: false, entries: [
+      { kind: 'user', text: 'Find the guide', images: 0 },
+      { kind: 'tool', key: 'web', activity: 'webSearch', label: 'Search the web', state: 'succeeded',
+        target: 'guide', changedPaths: [], images: [], facts: [], output: { caption: 'result', text: 'Full receipt' },
+        search: { provider: 'exa', cached: true, intent: 'docs', results: [
+          { title: 'Guide', url: 'https://example.org/docs', snippet: '[2026-02-15] Migration guide' },
+          { title: '<img src=x>', url: 'javascript:alert(1)', snippet: 'a'.repeat(250) },
+        ] } },
+      { kind: 'assistant', text: 'See the guide.', reasoning: '', streaming: false },
+    ] };
+  });
+  await page.locator('.k-work .work-line').press('Enter');
+  const row = page.locator('.k-run [data-tool="web"]');
+  await row.getByText('1 source · Exa · Cached · docs').waitFor();
+  await row.locator('.head').press('Enter');
+  await row.getByText('[2026-02-15] Migration guide').waitFor();
+  await row.getByText('<img src=x>').waitFor();
+  await row.getByText('Powered by Exa').waitFor();
+  assert.equal(await row.locator('.sources img').count(), 0);
+  const link = row.getByRole('link');
+  assert.equal(await link.getAttribute('href'), 'https://example.org/docs');
+  assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth));
+  const tab = name === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+  await link.press(tab);
+  for (const title of ['Verify', 'Follow…', 'Keep as a Type']) {
+    const action = row.getByRole('button', { name: title, exact: true });
+    assert.ok(await action.evaluate(el => el === document.activeElement));
+    await action.press(tab);
+  }
+  const summary = row.getByText('Full search output');
+  assert.ok(await summary.evaluate(el => el === document.activeElement));
+  await summary.press('Enter');
+  await row.getByText('Full receipt').waitFor();
+});
+
+test(`${name}: answers surface sources without inline links and verify without sending the draft`, async t => {
+  const page = await preview(t, { viewport: { width: 390, height: 780 } });
+  await page.evaluate(() => {
+    const state = window.__preview, ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    window.sentResearch = [];
+    ipc.invoke = async (cmd, args) => {
+      if (cmd !== 'send_prompt') return invoke(cmd, args);
+      window.sentResearch.push(args.text);
+      return {};
+    };
+    state.snap = { ...state.snap, turnRunning: false, entries: [
+      { kind: 'user', text: 'Find the guide', images: 0 },
+      { kind: 'tool', key: 'web', activity: 'webSearch', label: 'Search the web', state: 'succeeded',
+        target: 'guide', changedPaths: [], images: [], facts: [],
+        search: { provider: 'exa', results: [{ url: 'https://example.org/docs', title: 'Guide', snippet: 'Example' }] } },
+      { kind: 'assistant', text: 'No inline links.', reasoning: '', streaming: false },
+    ] };
+  });
+  const composer = page.locator('textarea[data-prompt]');
+  await composer.fill('Leave this alone');
+  const row = page.locator('.answer-sources');
+  await row.getByRole('link', { name: 'example.org' }).waitFor();
+  await row.locator('summary').press('Enter');
+  await row.getByRole('button', { name: 'Verify' }).click();
+  await page.waitForFunction(() => window.sentResearch.length === 1);
+  const sent = await page.evaluate(() => window.sentResearch);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /Verify.*\n\["guide"\]$/);
+  assert.doesNotMatch(sent[0], /Leave this alone/);
+  assert.equal(await composer.inputValue(), 'Leave this alone');
+});
+
+test(`${name}: a pinned citation drafts only its own claim and snippet without sending`, async t => {
+  const page = await preview(t, { viewport: { width: 460, height: 780 } });
+  await page.evaluate(() => {
+    const state = window.__preview;
+    state.snap = { ...state.snap, turnRunning: false, entries: [
+      { kind: 'user', text: 'What changed?', images: 0 },
+      { kind: 'tool', key: 'web', activity: 'webSearch', label: 'Search the web', state: 'succeeded',
+        target: 'guide', changedPaths: [], images: [], facts: [], output: { caption: 'result', text: 'Full receipt' },
+        search: { provider: 'exa', results: [{ title: 'Guide', url: 'https://example.org/docs', snippet: 'Use options.' }] } },
+      { kind: 'assistant', text: 'Unrelated. The [guide](https://example.org/docs) requires **options**.\n\n[Guide](https://example.org/docs)', reasoning: '', streaming: false },
+    ] };
+  });
+  const composer = page.locator('textarea[data-prompt]');
+  await composer.fill('Existing draft');
+  const pins = page.getByRole('button', { name: 'Pin source from example.org' });
+  const check = page.getByRole('button', { name: 'Draft a claim check' });
+  await pins.last().press('Enter');
+  await page.locator('.citation').waitFor();
+  assert.equal(await check.count(), 0);
+  await page.keyboard.press('Escape');
+  await pins.first().press('Enter');
+  await check.waitFor();
+  assert.ok(await check.evaluate(el => el === document.activeElement));
+  await page.keyboard.press('Enter');
+  const draft = await composer.inputValue();
+  assert.ok(draft.startsWith('Existing draft\n\n'));
+  assert.deepEqual(JSON.parse(draft.split('\n').at(-1)), {
+    claim: 'The guide requires options.', url: 'https://example.org/docs', snippet: 'Use options.',
+  });
+  assert.equal(await page.evaluate(() => window.__preview.snap.entries.length), 3);
 });
 
 function mockLocalFile(page) {
@@ -109,25 +215,38 @@ test(`${name}: chat and Activity keep each call's state and evidence distinct`, 
   }, cases);
   for (const scope of ['.k-run', '.activity']) {
     if (scope === '.activity') await page.locator('.inspect').last().press('Enter');
-    const lines = page.locator(`${scope} .run > .line`);
-    await lines.nth(1).waitFor();
+    const lines = page.locator(scope === '.activity' ? '.activity .run > .line' : '.k-work .work-line');
+    await lines.first().waitFor();
     for (const line of await lines.all()) {
       if (await line.getAttribute('aria-expanded') === 'false') await line.press('Enter');
     }
+    // Chat puts routine calls behind one line per run; Activity lists them all.
+    const chat = scope === '.k-run';
+    if (chat) for (const line of await page.locator('.k-run .routine[aria-expanded="false"]').elementHandles()) await line.press('Enter');
     for (const [i, [activity, target, outcome, badge, state]] of cases.entries()) {
       const key = `${scope}: ${activity}/${outcome ?? state}`;
       const word = badge ?? { succeeded: 'Done', running: 'Running' }[state];
       const row = page.locator(`${scope} [data-tool="case-${i}"]`);
+      // The plan's steps are on screen in chat, so its updates are listed only in Activity.
+      if (chat && activity === 'plan') { assert.equal(await row.count(), 0, key); continue; }
       const head = row.locator('.head');
       // WebKit skips innerText layout for offscreen transcript rows.
       await head.scrollIntoViewIfNeeded();
+      // Results in chat are in plain words until opened. A question says what you answered. Rows inside the shared line name their call and target.
+      const plain = chat && await row.evaluate(el => el.classList.contains('brief'));
+      if (chat) assert.equal(plain, !!badge || state === 'running' || activity === 'ask', key);
+      if (plain) {
+        assert.equal(await head.locator('.target').count(), 0, key);
+        assert.deepEqual(await head.locator('.badge').allInnerTexts(), badge && badge !== 'Check passed' ? [badge] : [], key);
+        await head.press('Enter');
+      }
       // The source label; ToolRow capitalizes its first letter only for display.
       assert.equal(await head.locator('.label').textContent(), activity, key);
       assert.equal(await head.locator('.target').innerText(), target, key);
       assert.equal(await head.locator('.status').getAttribute('title'), word, key);
       assert.deepEqual(await head.locator('.badge').allInnerTexts(), badge ? [badge] : [], key);
       if (!badge) assert.ok(await head.getByRole('img', { name: word, exact: true }).isVisible(), key);
-      await head.press('Enter');
+      if (!plain) await head.press('Enter');
       assert.equal(await row.locator('.facts').innerText(), `Evidence ${i}`, key);
       if (state === 'unknown') assert.match(await row.locator('.details').innerText(), /Started/, key);
       assert.equal(await row.getByRole('button', { name: 'Ask about failure' }).count(), Number(state === 'failed'), key);
@@ -144,15 +263,18 @@ test(`${name}: a command keeps progress steady, retires it on success and links 
     turnRunning: true, entriesFrom: 0, entriesTail,
   }), [{ kind: 'user', text: 'Compile', images: 0 }, ...tools]);
   await update(call);
-  const line = page.locator('.k-run .run > .line');
-  await line.getByText('Compiling').waitFor();
+  const line = page.locator('.k-work .work-line');
+  const live = page.locator('.k-work .live-progress');
+  await live.getByText('Compiling').waitFor();
   const bounds = await line.boundingBox();
   await update({ ...call, progress: 'Compiling ' + 'a'.repeat(200) });
-  await line.getByText(/Compiling a/).waitFor();
+  await live.getByText(/Compiling a/).waitFor();
   assert.deepEqual(await line.boundingBox(), bounds);
   await page.locator('.send-group').getByRole('button', { name: /Stop/ }).click({ trial: true });
   const passed = { ...call, state: 'succeeded', outcome: 'commandSucceeded' };
   await update(passed);
+  await live.waitFor({ state: 'detached' });
+  await line.press('Enter');
   const row = page.locator('.k-run [data-tool="build"]');
   await row.locator('.head').waitFor();
   assert.doesNotMatch(await row.innerText(), /Compiling/);
@@ -186,18 +308,20 @@ test(`${name}: a matching rerun retires only its failure and keeps the first rec
   });
   const first = { ...check('first', 'unit', 'failed', 'checkFailed'), output: { caption: 'result', text: raw },
     input: { caption: 'command', text: 'echo setup\n'.repeat(60) + 'make test' } };
-  const update = (...calls) => page.evaluate(entries => window.__preview.patch({
-    turnRunning: true, entriesFrom: 0, entriesTail: entries,
-  }), [{ kind: 'user', text: 'Tests', images: 0 }, first, ...calls]);
-  await update();
+  const update = (turnRunning, ...calls) => page.evaluate(([turnRunning, entries]) => window.__preview.patch({
+    turnRunning, entriesFrom: 0, entriesTail: entries,
+  }), [turnRunning, [{ kind: 'user', text: 'Tests', images: 0 }, first, ...calls]]);
+  await update(true);
+  const line = page.locator('.k-work .work-line');
+  await line.press('Enter');
   const failed = page.locator('.k-run [data-tool="first"]');
   await failed.locator('.head').press('Enter');
   const other = check('other', 'lint', 'failed', 'checkFailed');
-  await update(other, check('again', 'unit', 'running'));
-  const line = page.locator('.k-run .run > .line');
-  await line.getByText('2 check runs failed').waitFor();
-  await update(other, check('again', 'unit', 'succeeded', 'checkPassed'));
-  await line.getByText('Passed on rerun').waitFor();
+  await update(true, other, check('again', 'unit', 'running'));
+  assert.equal(await page.locator('.k-run .badge.failed').count(), 2);
+  await update(false, other, check('again', 'unit', 'succeeded', 'checkPassed'));
+  await failed.getByText('Check failed · Recovered').waitFor();
+  assert.equal(await page.locator('.k-run .badge.failed').count(), 1);
   assert.equal(await line.locator('.failed').innerText(), 'Check failed');
   if (await line.getAttribute('aria-expanded') === 'false') await line.press('Enter');
   assert.equal(await failed.locator('.head').getAttribute('aria-expanded'), 'true');
@@ -240,12 +364,13 @@ test(`${name}: settling a draft distinguishes same-name shell changes and net co
   await update(false);
   await draft.waitFor({ state: 'hidden' });
   const summary = page.getByRole('region', { name: 'Turn summary' });
-  await summary.getByText('some files not counted').waitFor();
-  assert.match(await summary.locator('.what').textContent(), /\+9−6/);
   const chips = summary.locator('.file-pill');
-  assert.deepEqual(await chips.allTextContents(), ['app/index.ts+1−1', 'old/index.ts+0−5', 'new/index.ts+8−0']);
+  await chips.first().waitFor();
+  assert.deepEqual(await chips.allTextContents(), ['index.tsapp+1−1', 'index.tsold+0−5', 'index.tsnew+8−0']);
   await summary.getByRole('button', { name: /Show 1 more/ }).waitFor();
   await summary.locator('.what').press('Enter');
+  await summary.getByText('Some files not counted').waitFor();
+  await summary.getByText('+9 −6 in 4 files').waitFor();
   assert.deepEqual(await chips.allTextContents(), ['app/index.ts+1−1', 'old/index.ts+0−5', 'new/index.ts+8−0', 'generated.txt—']);
 });
 
@@ -259,6 +384,7 @@ test(`${name}: a shell command's row names the files that changed while it ran`,
     state.snap = { ...state.snap, turnRunning: true, turnFiles: {},
       entries: [{ kind: 'user', text: 'Update', images: 0 }, run] };
   });
+  await page.locator('.k-work .work-line').press('Enter');
   const row = page.locator('[data-tool="script"]');
   await row.getByText('Changed 2 files').waitFor();
   await row.locator('.head').press('Enter');
@@ -317,4 +443,48 @@ test(`${name}: a long-running command can move to the background, and a refusal 
   await moving.waitFor({ state: 'detached' });
   await page.waitForTimeout(5500);
   assert.equal(await button.count(), 0, 'only commands can move');
+});
+
+test(`${name}: undo under an answer restores that turn's files after one confirmation, and never overwrites later edits`, async t => {
+  const page = await preview(t, { viewport: { width: 980, height: 760 } });
+  await page.evaluate(() => {
+    const state = window.__preview, ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    const paths = ['src/a.ts', 'src/b.ts'];
+    window.restores = [];
+    window.changedAgain = true;
+    ipc.invoke = async (cmd, args) => {
+      if (cmd !== 'engine_call') return invoke(cmd, args);
+      const { method, params } = args;
+      if (method === 'evidence' && params.action === 'turns') return { session_id: state.snap.sessionId,
+        turns: [{ id: 't', label: 'Update', outcome: 'complete', step_limit: false, turn: 7, files: paths, details: [] }] };
+      if (method === 'checkpoint_diff') return { path: params.path, turn: params.turn, token: `token ${params.path}`,
+        safe_restore: !(window.changedAgain && params.path === paths[1]), conflict: 'The file changed on disk', diff: '@@ -1 +1 @@\n-old\n+new\n' };
+      if (method === 'restore_checkpoint_files') { window.restores.push(params); return {}; }
+      return invoke(cmd, args);
+    };
+    state.patch({ historyLoading: true });
+    state.snap = { ...state.snap, turnRunning: false, entries: [{ kind: 'user', text: 'Update', images: 0 },
+      { kind: 'assistant', text: 'Updated.', reasoning: '', streaming: false }],
+    turnFiles: { 0: { paths, incomplete: null, changeset: { outcome: 'completed', checkpoint_turn: 7, summary: {}, contract: {}, checks: [], groups: [] } } } };
+  });
+  await page.evaluate(() => window.__preview.patch({ historyLoading: false }));
+  const undo = page.locator('.k-assistant').getByRole('button', { name: 'Undo 2 files' });
+  await undo.click();
+  await page.locator('.recorded').getByText(/The file changed on disk/).waitFor();
+  assert.equal(await page.getByRole('dialog').count(), 0, 'a file edited since opens for review instead');
+  assert.deepEqual(await page.evaluate(() => window.restores), []);
+
+  await page.evaluate(() => { window.changedAgain = false; });
+  await undo.click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText(/src\/a\.ts/).waitFor();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => window.restores), [], 'cancelling changes nothing');
+  await undo.click();
+  await dialog.getByRole('button', { name: 'Undo', exact: true }).click();
+  await page.waitForFunction(() => window.restores.length === 1);
+  const [restored] = await page.evaluate(() => window.restores);
+  assert.equal(restored.turn, 7);
+  assert.deepEqual(restored.files, [{ path: 'src/a.ts', token: 'token src/a.ts' }, { path: 'src/b.ts', token: 'token src/b.ts' }]);
 });

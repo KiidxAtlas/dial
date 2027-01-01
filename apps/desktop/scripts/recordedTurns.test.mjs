@@ -30,7 +30,9 @@ async function restorePreview(t) {
     state.patch({ historyLoading: false });
   });
   const panel = page.locator('details.recorded');
-  await panel.locator('summary').filter({ hasText: 'Latest · failed' }).click();
+  await page.locator('.turn-summary .what').last().press('Enter');
+  await page.getByRole('button', { name: 'Recorded results & checkpoints…' }).last().press('Enter');
+  await panel.locator('summary').filter({ hasText: 'Latest · failed' }).waitFor();
   return { page, panel };
 }
 
@@ -122,7 +124,8 @@ test('failed reads retry the selected checkpoint without exposing stale actions'
     state.patch({ historyLoading: false });
   }, path);
   const panel = page.locator('details.recorded');
-  await panel.locator('summary').click();
+  await page.locator('.turn-summary .what').last().press('Enter');
+  await page.getByRole('button', { name: 'Recorded results & checkpoints…' }).last().press('Enter');
   const turns = panel.getByLabel('Recorded turns (newest first)');
   await turns.selectOption('t4');
   await page.evaluate(() => window.__preview.patch({ turnRunning: false }));

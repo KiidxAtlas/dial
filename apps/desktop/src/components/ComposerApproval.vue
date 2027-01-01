@@ -145,7 +145,6 @@ onUnmounted(() => window.removeEventListener("keydown", onApprovalKey, true));
   <section v-if="approval" :key="approvalKey" ref="card" class="card approval" @keydown.esc="closeScope" aria-label="Permission request" :aria-busy="pendingAnswer">
     <div class="request-details">
       <div class="card-head" role="alert" aria-live="assertive">
-        <span class="card-icon"><Icon name="shield" :size="14" /></span>
         <span v-if="requestedFolder">{{ approval.tool === 'request_sensitive_directory' ? 'Allow protected-file access in' : 'Give Dial access to' }} <strong class="mono">{{ requestedFolder }}</strong>?</span>
         <span v-else-if="approvalAction">Allow Dial to <strong>{{ approvalAction }}</strong>? <span class="tool-id mono">{{ approval.tool }}</span></span>
         <span v-else>Allow <strong>{{ approval.tool }}</strong>?</span>
@@ -183,11 +182,11 @@ onUnmounted(() => window.removeEventListener("keydown", onApprovalKey, true));
     <div class="actions">
       <button v-if="actions.includes('approve_once')" class="btn btn-primary" :disabled="pendingAnswer || offline"
         title="Allow this request (Enter while the button has focus)"
-        @click="answer($event, 'allow')">Allow once<kbd class="key" aria-hidden="true">↩</kbd></button>
-      <button v-if="actions.includes('deny')" class="btn btn-danger deny" :disabled="pendingAnswer || offline"
+        @click="answer($event, 'allow')">Allow once</button>
+      <button v-if="actions.includes('deny')" class="btn btn-secondary deny" :disabled="pendingAnswer || offline"
         :title="`Deny this request (${denyKey})`" :aria-keyshortcuts="mac ? 'Meta+Backspace' : 'Control+Backspace'"
         @click="answer($event, 'deny')">Deny<kbd class="key" aria-hidden="true">{{ denyKey }}</kbd></button>
-      <div class="alternatives">
+      <div class="alternatives" :class="{ apart: snap.approvals.length > 1 }">
         <button v-if="!scopeOpen && snap.approvals.length > 1" class="btn btn-secondary" :title="`Allow each of the ${snap.approvals.length} waiting requests once`" :aria-describedby="coversId" :key="batchKey" :disabled="batchPending || offline" @click="answer($event, 'allow', true)">
           Allow all {{ snap.approvals.length }} once
         </button>
@@ -217,20 +216,13 @@ onUnmounted(() => window.removeEventListener("keydown", onApprovalKey, true));
      of a laptop window) a 250px floor left the conversation a sliver too short to scroll to. */
   max-height: min(56vh, max(160px, 100vh - 270px));
   overflow-wrap: anywhere;
-  border-color: color-mix(in srgb, var(--warning) 45%, var(--border-strong));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 10%, transparent), 0 8px 28px rgb(0 0 0 / 22%);
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+  box-shadow: none;
 }
 .request-details { overflow: auto; min-height: 64px; }
-.card-icon {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--warning) 16%, transparent);
-  color: var(--warning);
-}
+.card-head { font-size: var(--text-input); font-weight: 550; color: var(--text-strong); }
+.card-head strong { font-weight: inherit; color: inherit; }
 .once-note { margin: var(--space-xs) 0 0; align-self: center; font-size: var(--text-sm); color: var(--text-muted); }
 .actions .key {
   margin-left: var(--space-xs-sm);
@@ -248,13 +240,15 @@ onUnmounted(() => window.removeEventListener("keydown", onApprovalKey, true));
 .waiting ol { margin: 0; padding: 0; list-style: none; max-height: 120px; overflow-y: auto; }
 .waiting summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .waiting details[open] summary { white-space: normal; overflow-wrap: anywhere; }
-.waiting summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.waiting summary:focus-visible { outline: 2px solid var(--focus-border); outline-offset: -2px; }
 .waiting summary::first-letter { text-transform: uppercase; }
 .waiting strong { font-weight: 600; color: var(--text); }
 .waiting .summary { max-height: none; }
 .card-head .mono { font-family: var(--font-mono); font-weight: 500; overflow-wrap: anywhere; }
 .card-head .tool-id { margin-left: var(--space-xs); font-size: var(--text-xs); color: var(--text-faint); }
-.alternatives { display: flex; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; gap: var(--space-xs-sm); }
+.alternatives { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); }
+/* Allow all covers more than the request shown, so it stands away from the other answers. */
+.alternatives.apart { justify-content: flex-end; margin-left: auto; }
 .scope-options {
   border-top: 1px solid var(--border);
   padding-top: var(--space-xs-sm);

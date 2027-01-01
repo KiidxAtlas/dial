@@ -18,7 +18,7 @@ function open(place: CrashPlace, event: MouseEvent) {
   <article class="crash" aria-label="Board crash">
     <header>
       <strong role="alert">The board crashed: {{ report.reason }}</strong>
-      <button class="close" title="Dismiss" aria-label="Dismiss crash" @click="$emit('dismiss')"><Icon name="cross" :size="13" /></button>
+      <button class="icon-btn" title="Dismiss" aria-label="Dismiss crash" @click="$emit('dismiss')"><Icon name="cross" :size="13" /></button>
     </header>
     <p v-if="report.meaning">{{ report.meaning }}</p>
     <p v-if="report.count > 1">It crashed {{ report.count }} times, so it is probably restarting in a loop.</p>
@@ -29,18 +29,16 @@ function open(place: CrashPlace, event: MouseEvent) {
     <details v-if="rest.length"><summary>{{ rest.length }} {{ rest.length === 1 ? 'place' : 'places' }} outside your code</summary>
       <ul><li v-for="(p, i) in rest" :key="i"><code>{{ p.function ?? '?' }}</code> <small>{{ placeName(p) }}</small></li></ul>
     </details>
-    <button v-if="!bare" class="fix" @click="addToPrompt(crashPrompt(report, device))">Ask Dial to fix it</button>
+    <button v-if="!bare" class="btn btn-primary fix" @click="addToPrompt(crashPrompt(report, device))">Ask Dial to fix it</button>
   </article>
 </template>
 
 <style scoped>
 .crash { display: grid; gap: var(--space-sm); padding: var(--space-md); border: 1px solid color-mix(in srgb, var(--danger) 50%, var(--border)); border-radius: var(--radius-md); background: color-mix(in srgb, var(--danger) 7%, var(--surface)); }
 header { display: flex; align-items: start; justify-content: space-between; gap: var(--space-sm); } header strong { font-size: var(--text-base); overflow-wrap: anywhere; }
-p, small, summary { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; } summary { cursor: pointer; }
+p, small, summary { margin: 0; color: var(--text-muted); font-size: var(--text-sm); line-height: 1.45; overflow-wrap: anywhere; } summary { cursor: pointer; }
 ol, ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-xs); } ul { padding-top: var(--space-xs); }
 code { font: 12px/1.45 var(--font-mono, monospace); overflow-wrap: anywhere; }
-button { cursor: pointer; font: inherit; font-size: 12px; color: var(--text); background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 5px 9px; }
-.place { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--space-sm); width: 100%; text-align: left; } .place:hover { background: var(--hover); }
-.close { border-color: transparent; background: transparent; padding: 3px 5px; } .close:hover { background: var(--hover); }
-.fix { justify-self: start; background: var(--accent); border-color: var(--accent); color: var(--on-accent); } .fix:hover { background: var(--accent-hover); }
+.place { color: var(--text); font-size: var(--text-sm); background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 5px 9px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--space-sm); width: 100%; text-align: left; } .place:hover { background: var(--hover); }
+.fix { justify-self: start; }
 </style>

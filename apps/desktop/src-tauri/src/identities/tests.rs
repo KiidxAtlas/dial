@@ -91,6 +91,225 @@ fn export_zip_includes_only_saved_resources_and_preserves_prior_export_on_failur
 }
 
 #[test]
+fn import_zip_round_trips_resources_clears_automatic_triggers_and_allocates_unique_id() {
+    let (tmp, store) = test_store();
+    let created = store
+        .create(
+            "Reviewer",
+            Some("Thorough code review"),
+            Some("⚡"),
+            Some("#0ea5e9"),
+        )
+        .unwrap();
+    let id = created.def.id;
+    store
+        .update_meta(
+            &id,
+            MetaPatch {
+                address_name: Some("Rev".into()),
+                agents_md: Some("Check edge cases first.".into()),
+                project: Some("/work/private-repo".into()),
+                ..MetaPatch::default()
+            },
+        )
+        .unwrap();
+    store
+        .import_file_bytes(&id, "spec.bin", &[1, 2, 3, 255], Some("Binary spec"))
+        .unwrap();
+    let doc = store
+        .add_doc(&id, "Style Guide", Some("Rust"), "Prefer explicit errors.")
+        .unwrap();
+    store
+        .update_doc(
+            &id,
+            &doc.meta.id,
+            DocPatch {
+                enabled: Some(false),
+                ..DocPatch::default()
+            },
+        )
+        .unwrap();
+    let link_with_snap = store
+        .add_link(
+            &id,
+            "https://example.org/docs",
+            Some("Docs"),
+            Some("API ref"),
+        )
+        .unwrap();
+    store
+        .update_link(
+            &id,
+            &link_with_snap.meta.id,
+            LinkPatch {
+                content: Some("Cached reference page".into()),
+                ..LinkPatch::default()
+            },
+        )
+        .unwrap();
+    store
+        .add_link(&id, "https://example.org/bare", Some("Bare"), None)
+        .unwrap();
+    store
+        .save_action(
+            &id,
+            None,
+            ActionDraft {
+                name: "Morning check".into(),
+                prompt: "Review open diffs.".into(),
+                on_load: true,
+                every_minutes: Some(30),
+                scheduled_at: None,
+            },
+        )
+        .unwrap();
+
+    let zip_path = tmp.path().join("dial-identity-reviewer.zip");
+    store.export_zip(&id, &zip_path).unwrap();
+
+    let (_dest_tmp, dest_store) = test_store();
+    let first = dest_store.import_zip(&zip_path).unwrap();
+    assert_eq!(first.def.id, "reviewer");
+    assert_eq!(first.def.name, "Reviewer");
+    assert_eq!(first.def.address_name.as_deref(), Some("Rev"));
+    assert_eq!(first.def.description, "Thorough code review");
+    assert_eq!(first.def.icon, "⚡");
+    assert_eq!(first.def.accent, "#0ea5e9");
+    assert_eq!(first.def.project, "");
+    assert!(!first.def.changed_by_agent);
+    assert_eq!(first.agents_md, "Check edge cases first.");
+
+    assert_eq!(first.def.files.len(), 1);
+    assert_eq!(first.def.files[0].name, "spec.bin");
+    assert_eq!(first.def.files[0].note, "Binary spec");
+    assert_eq!(first.def.files[0].size, 4);
+    let stored_file = dest_store
+        .file_path(&first.def.id, &first.def.files[0].id)
+        .unwrap();
+    assert_eq!(fs::read(stored_file).unwrap(), [1, 2, 3, 255]);
+
+    assert_eq!(first.docs.len(), 1);
+    assert_eq!(first.docs[0].meta.title, "Style Guide");
+    assert_eq!(first.docs[0].meta.topic, "Rust");
+    assert!(!first.docs[0].meta.enabled);
+    assert_eq!(first.docs[0].content, "Prefer explicit errors.");
+
+    assert_eq!(first.links.len(), 2);
+    assert_eq!(first.links[0].meta.url, "https://example.org/docs");
+    assert_eq!(first.links[0].content, "Cached reference page");
+    assert_eq!(first.links[1].meta.url, "https://example.org/bare");
+    assert_eq!(first.links[1].content, "");
+
+    assert_eq!(first.def.actions.len(), 1);
+    assert_eq!(first.def.actions[0].name, "Morning check");
+    assert_eq!(first.def.actions[0].prompt, "Review open diffs.");
+    assert!(!first.def.actions[0].on_load);
+    assert_eq!(first.def.actions[0].every_minutes, None);
+    assert_eq!(first.def.actions[0].scheduled_at, None);
+
+    // Re-importing the same archive allocates a fresh ID instead of overwriting.
+    let second = dest_store.import_zip(&zip_path).unwrap();
+    assert_eq!(second.def.id, "reviewer-2");
+    assert_eq!(dest_store.list().unwrap().len(), 2);
+}
+
+#[test]
+fn import_zip_accepts_single_folder_wrapper_and_rejects_malformed_archives() {
+    use zip::write::SimpleFileOptions;
+
+    let (tmp, store) = test_store();
+    let write_zip = |name: &str, entries: &[(&str, &[u8])]| -> PathBuf {
+        let path = tmp.path().join(name);
+        let file = File::create(&path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+        for (entry_name, bytes) in entries {
+            zip.start_file(*entry_name, opts).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        path
+    };
+
+    // Single top-level folder wrapper + __MACOSX noise succeeds.
+    let wrapped_def = serde_json::json!({
+        "version": 1,
+        "id": "shared",
+        "name": "Shared Role",
+        "icon": "★",
+        "accent": "#10b981",
+        "files": [],
+        "links": [],
+        "docs": [],
+        "actions": []
+    });
+    let wrapped = write_zip(
+        "wrapped.zip",
+        &[
+            (
+                "shared-role/identity.json",
+                wrapped_def.to_string().as_bytes(),
+            ),
+            ("shared-role/agents.md", b"Stay concise."),
+            ("__MACOSX/shared-role/._identity.json", b"appledouble"),
+        ],
+    );
+    let imported = store.import_zip(&wrapped).unwrap();
+    assert_eq!(imported.def.id, "shared-role");
+    assert_eq!(imported.agents_md, "Stay concise.");
+
+    type ZipEntries<'a> = &'a [(&'a str, &'a [u8])];
+    let cases: &[(&str, ZipEntries<'_>, &str)] = &[
+        (
+            "missing_manifest.zip",
+            &[("readme.txt", b"hello")],
+            "missing identity.json",
+        ),
+        (
+            "bad_version.zip",
+            &[("identity.json", br#"{"version":99,"name":"Future"}"#)],
+            "Unsupported Identity archive version",
+        ),
+        (
+            "traversal.zip",
+            &[(
+                "identity.json",
+                br#"{"version":1,"name":"Evil","files":[{"id":"1","name":"a.txt","storedName":"../escape.txt","size":1}]}"#,
+            )],
+            "Invalid file name",
+        ),
+        (
+            "bad_url.zip",
+            &[(
+                "identity.json",
+                br#"{"version":1,"name":"BadLink","links":[{"id":"1","url":"javascript:alert(1)"}]}"#,
+            )],
+            "http",
+        ),
+        (
+            "missing_file.zip",
+            &[(
+                "identity.json",
+                br#"{"version":1,"name":"Incomplete","files":[{"id":"1","name":"a.txt","storedName":"1-a.txt","size":4}]}"#,
+            )],
+            "Missing file resource",
+        ),
+    ];
+
+    for (filename, entries, expected_err) in cases {
+        let path = write_zip(filename, entries);
+        let err = store.import_zip(&path).unwrap_err();
+        assert!(
+            err.to_lowercase().contains(&expected_err.to_lowercase()),
+            "{filename}: expected error containing {expected_err:?}, got {err:?}"
+        );
+    }
+
+    // Failed imports must leave no leftover folders in the store root.
+    assert_eq!(store.list().unwrap().len(), 1);
+}
+
+#[test]
 fn address_name_is_independent_of_the_title_and_can_be_cleared() {
     let (_tmp, store) = test_store();
     let id = store

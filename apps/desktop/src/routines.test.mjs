@@ -3,6 +3,52 @@ import assert from 'node:assert/strict';
 import { daysLabel, lastRunLabel, nextLabel, normalizeDays, proposeTypeRoutine, replaceRequest, routineTitle, takeTypeRoutine, timeLabel, upcoming, whenLabel } from './routines.ts';
 import { ui } from './ui.ts';
 import { nextTick } from 'vue';
+import { followModes, proposeWebRoutine } from './routines.ts';
+
+test('following a question drafts a bounded search without silently changing project', t => {
+  t.after(() => { ui.settingsOpen = false; ui.settingsTab = ''; });
+  assert.equal(proposeWebRoutine([], '/work'), false);
+  assert.equal(proposeWebRoutine(['release'], '/work'), true);
+  assert.equal(proposeWebRoutine(['other'], '/work'), false);
+  const draft = takeTypeRoutine('/work', true);
+  assert.match(draft.prompt, /release/);
+  assert.ok(draft.prompt.startsWith('[Dial Research: Follow]'));
+  assert.match(draft.prompt, /at most one fresh public web_search/);
+  assert.equal(draft.typeId, '');
+  assert.equal(takeTypeRoutine('/work', true), null);
+});
+
+test('a Follow draft snapshots bounded, query-specific public evidence without other fields', t => {
+  t.after(() => { ui.settingsOpen = false; ui.settingsTab = ''; });
+  const rows = [
+    { query: 'other', url: 'https://example.org/other', title: 'omit' },
+    { url: 'http://127.0.0.1/', title: 'omit' },
+    ...Array.from({ length: 6 }, (_, i) => ({ query: 'release', title: `v${i}`, notes: 'omit',
+      url: `https://example.org/${i}?omit#omit`, snippet: 'Released\nhttps://localhost/omit ' + 'x'.repeat(500) })),
+  ];
+  assert.equal(proposeWebRoutine(['release'], '/work', rows, 'news'), true);
+  rows[2].title = 'omit';
+  const { typeId, prompt } = takeTypeRoutine('/work', true);
+  assert.equal(typeId, 'news');
+  assert.doesNotMatch(prompt, /omit|v5|x{321}/);
+  assert.match(prompt, /v0/);
+  assert.equal(prompt.match(/Released/g).length, 5);
+});
+
+test('each monitoring focus keeps its own prompt and the same bounded evidence', t => {
+  t.after(() => { ui.settingsOpen = false; ui.settingsTab = ''; });
+  const rows = [{ title: 'Guide', url: 'https://example.org', claims: ['private'], locked: 'private' }];
+  const prompts = new Set();
+  for (const mode of followModes) {
+    assert.equal(proposeWebRoutine(['guide'], '/work', rows, 'news', mode), true);
+    const { prompt } = takeTypeRoutine('/work', true);
+    assert.match(prompt, /Guide/);
+    assert.doesNotMatch(prompt, /private/);
+    prompts.add(prompt);
+    ui.settingsOpen = false;
+  }
+  assert.equal(prompts.size, followModes.length);
+});
 
 test('Type proposals open one project-bound draft and cannot replace an open editor', async t => {
   const reset = () => { ui.settingsOpen = false; ui.settingsTab = ''; };

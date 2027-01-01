@@ -166,7 +166,7 @@ fn probe(source: &Path) -> Result<Source, String> {
     parse_source(&String::from_utf8_lossy(&out))
 }
 
-/// Encode with each H.264 encoder in turn (FFmpeg builds without libx264 may have the platform's).
+/// Prefer H.264; fall back to the native MPEG-4 encoder on systems without H.264 support.
 fn encode_video(
     ffmpeg: &Path,
     source: &Path,
@@ -186,7 +186,8 @@ fn encode_video(
     );
     let audio = format!("{}k", plan.audio_kbps);
     let mut last = String::new();
-    for encoder in ["libx264", "h264_videotoolbox"] {
+    // The bundled LGPL build has platform encoders or native MPEG-4 Part 2.
+    for encoder in ["libx264", "h264_videotoolbox", "h264_mf", "mpeg4"] {
         let mut args: Vec<&std::ffi::OsStr> = vec![
             "-v".as_ref(),
             "error".as_ref(),

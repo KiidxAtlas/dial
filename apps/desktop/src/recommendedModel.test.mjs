@@ -20,9 +20,15 @@ test('the recommended model is the largest suggestion that fits, and its downloa
   ]) assert.equal(recommendedModel(catalog, apple, gib && gib * GiB)?.repo, repo, `${gib} GiB`);
 
   const model = recommendedModel(catalog, true, 48 * GiB);
-  const at = path => ({ provider: 'mlx', modelId: path });
-  const right = at(`/h/hub/models--Qwen--Qwen2.5-Coder-7B-Instruct-GGUF/snapshots/a/${model.file}`);
-  const other = at('/h/hub/models--Qwen--Qwen2.5-Coder-7B-Instruct-GGUF/snapshots/a/qwen2.5-coder-7b-instruct-q8_0.gguf');
+  const at = path => ({ provider: 'mlx', local: true, modelId: path });
+  const base = `/h/hub/models--Qwen--Qwen2.5-Coder-7B-Instruct-GGUF/snapshots/${model.revision}`;
+  const right = at(`${base}/${model.file}`);
+  const other = at(`${base}/qwen2.5-coder-7b-instruct-q8_0.gguf`);
+  const stale = at(right.modelId.replace(model.revision, 'old'));
+  assert.equal(downloadedRow(model, [stale, right]), right);
+  assert.equal(downloadedRow({ ...model, revision: undefined }, [stale, right]), undefined);
+  assert.equal(downloadedRow(model, [at(`${base}/other/${model.file}`), { ...right, local: false }]), undefined);
+  assert.equal(downloadedRow({ ...model, file: null }, [right, at(base)])?.modelId, base);
   assert.equal(downloadedRow(model, [other]), undefined, 'another quantization is not the recommended file');
   assert.equal(downloadedRow(model, [other, right]), right);
   const windows = at(right.modelId.replaceAll('/', '\\'));

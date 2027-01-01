@@ -24,6 +24,7 @@ const { version } = pkg;
 //   &theme=light|dark  the theme (otherwise the system's)
 //   &turns=N           repeat the conversation until it has N turns, for speed work
 //   &sessions=N        N sessions in the sidebar
+//   &feedback          open the post-update feedback popup (`&feedback=manual` for the Settings copy)
 //   &check            outline anything that runs past the edge of its pane (see __uiCheck)
 //
 // `__preview.stream(ms, chars)` streams an answer as the engine does (one patch per frame) and
@@ -523,6 +524,11 @@ export async function startPreview() {
         return null;
       }
       if (cmd === 'browser_local_servers') return window.__localServers ?? [];
+      if (cmd === 'browser_stop_server') {
+        if (window.__stopServerError) throw window.__stopServerError;
+        window.__localServers = window.__localServers.filter(s => s.port !== args.port || s.stop?.pid !== args.id.pid);
+        return null;
+      }
       if (cmd === 'browser_state') return browserState();
       if (cmd === 'browser_tab' || cmd === 'browser_show') {
         if (args.action === 'new') tabs.push(blankTab(activeTab = ++lastTab));
@@ -1053,6 +1059,10 @@ export async function startPreview() {
         jobs: [{ name: 'dev-server', command: 'npm run dev', status: 'running', running: true, stop_requested: false, terminal: false }],
         persistent_jobs: [],
       };
+      if (cmd === 'submit_feedback') {
+        console.info('[preview] submit_feedback', args.submission);
+        return null;
+      }
       if (cmd === 'list_dir') return args.path ? [] : [
         { name: 'src', path: 'src', dir: true },
         { name: 'Cargo.toml', path: 'Cargo.toml', dir: false },
@@ -1090,12 +1100,17 @@ export async function startPreview() {
   };
   // Startup awaits the fixture and app imports, so the page load event may already have fired.
   const expand = state === 'demo' && params.get('expand') !== '0';
-  if (expand || params.has('check')) return () => setTimeout(async () => {
+  const showFeedback = params.has('feedback') && params.get('feedback') !== '0';
+  if (expand || params.has('check') || showFeedback) return () => setTimeout(async () => {
     if (expand) await expandTranscript();
+    if (showFeedback) {
+      const { openFeedbackPrompt } = await import('../src/feedbackPrompt.ts');
+      openFeedbackPrompt(params.get('feedback') === 'manual');
+    }
     if (!params.has('check')) return;
     const problems = window.__uiCheck(true);
     console[problems.length ? 'warn' : 'info'](`UI check: ${problems.length} overflowing element(s)`, problems);
-  }, 800);
+  }, showFeedback && !expand ? 150 : 800);
 }
 
 // Open every disclosure in the conversation by using its own control, so what shows is what a

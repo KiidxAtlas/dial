@@ -107,3 +107,35 @@ test('Identity imports reject oversized drops before reading and continue after 
   assert.deepEqual(attached, [['reviewer', '/first.pdf'], ['reviewer', '/last.pdf']]);
   assert.equal(refreshes, 1);
 });
+
+test('importIdentity refreshes the list only when an archive is imported', async (t) => {
+  const { identities, identityApi, importIdentity } = await loadIdentities(t, {});
+  const importedSummary = {
+    id: 'shared-reviewer',
+    name: 'Shared Reviewer',
+    description: '',
+    icon: '◈',
+    accent: '',
+    updated: 1,
+    changedByAgent: false,
+    hasAgentsMd: true,
+    fileCount: 1,
+    linkCount: 0,
+    docCount: 0,
+    project: '',
+  };
+  let refreshes = 0;
+  let calls = 0;
+  identityApi.list = async () => { refreshes++; return [importedSummary]; };
+  identityApi.import = async () => {
+    calls++;
+    if (calls === 1) return null;
+    return { def: { ...importedSummary, version: 1, created: 1, files: [], links: [], docs: [], actions: [] }, agentsMd: 'Be thorough.', links: [], docs: [], resourcesDir: '' };
+  };
+  assert.equal(await importIdentity(), null);
+  assert.equal(refreshes, 0);
+  const full = await importIdentity();
+  assert.equal(full?.def.id, 'shared-reviewer');
+  assert.equal(refreshes, 1);
+  assert.deepEqual(identities.list.map((item) => item.id), ['shared-reviewer']);
+});

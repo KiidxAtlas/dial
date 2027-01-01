@@ -288,6 +288,8 @@ pub(super) fn build_panel(
         let _ = widget.destroy();
         return Err(error);
     }
+    #[cfg(target_os = "macos")]
+    crate::display_rate::follow_screen(&widget);
 
     Ok(())
 }

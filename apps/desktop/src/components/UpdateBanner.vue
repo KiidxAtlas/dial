@@ -40,9 +40,9 @@ function openUpdates() {
     <Icon name="download" :size="14" />
     <span class="truncate" :title="status">{{ status }}</span>
     <progress v-if="busy" aria-label="Update progress" :value="updates.engineBusy ? installPercent(updates.engineProgress) : updates.appProgress" :max="updates.engineBusy ? 100 : 1" />
-    <button class="link" :disabled="busy" @click="update">{{ updates.app ? updates.appAction : "Update" }}</button>
-    <button class="link muted" @click="openUpdates">Details</button>
-    <button class="close" title="Hide until the next release" aria-label="Hide until the next release" @click="updates.dismissed = bannerKey()">
+    <button class="s-link strong" :disabled="busy" @click="update">{{ updates.app ? updates.appAction : "Update" }}</button>
+    <button class="s-link" @click="openUpdates">Details</button>
+    <button class="icon-btn hide" title="Hide until the next release" aria-label="Hide until the next release" @click="updates.dismissed = bannerKey()">
       <Icon name="cross" :size="12" />
     </button>
   </div>
@@ -66,32 +66,11 @@ function openUpdates() {
   flex: none;
 }
 .banner progress { width: min(12vw, 96px); accent-color: var(--accent); }
-.link {
-  flex: none;
+.strong {
   color: var(--text);
   font-weight: 500;
 }
-.link:hover:not(:disabled) {
-  text-decoration: underline;
-}
-.link:disabled {
-  opacity: var(--disabled);
-}
-.muted {
-  color: var(--text-muted);
-  font-weight: 400;
-}
-.close {
+.hide {
   margin-left: auto;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-sm);
-  color: var(--text-faint);
-}
-.close:hover {
-  background: var(--hover);
-  color: var(--text);
 }
 </style>

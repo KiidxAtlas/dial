@@ -74,6 +74,40 @@ fn transcript_outcomes_require_execution_evidence() {
     };
     assert_eq!(view("search", false, None, None).outcome, Some(ToolError));
     assert_eq!(view("web_search", true, None, None).tool_id, "web_search");
+    assert_eq!(
+        view("search_web", true, None, None).activity,
+        ToolActivity::WebSearch
+    );
+    let evidence = json!({"provider":"exa", "cached":true, "intent":"docs", "note":null, "results":[
+        {"url":"https://example.org/", "title":"Guide", "snippet":"[2026-02-01] Example"}
+    ]});
+    let mut data = evidence.clone();
+    data["results"][0]["internal"] = json!(true);
+    let card = view("web_search", true, None, Some(data.clone()));
+    assert_eq!(serde_json::to_value(card.search).unwrap(), evidence);
+    data["locked"] = json!("example 1.2.3 · npm");
+    data["results"][0]["origin"] = json!({"provider":"exa","cached":true,"branch":"primary"});
+    let projected = view("web_search", true, None, Some(data.clone()));
+    let projected = serde_json::to_value(projected.search).unwrap();
+    assert_eq!(projected["locked"], data["locked"]);
+    assert_eq!(
+        projected["results"][0]["origin"],
+        data["results"][0]["origin"]
+    );
+    data["provider"] = Value::Null;
+    data["note"] = json!("One query failed");
+    let mixed = view("web_search", true, None, Some(data.clone()));
+    assert_eq!(
+        mixed.search.unwrap().note.as_deref(),
+        Some("One query failed")
+    );
+    for (name, ok, value) in [
+        ("web_search", false, data.clone()),
+        ("search", true, data),
+        ("web_search", true, json!({"results":[null]})),
+    ] {
+        assert!(view(name, ok, None, Some(value)).search.is_none());
+    }
     assert_eq!(view("bash", false, None, None).outcome, Some(ToolError));
     for (name, data, expected) in [
         (

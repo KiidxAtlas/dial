@@ -54,7 +54,8 @@ test(`${browserName}: active chats expose scoped receipts without enabling check
     assert.match(await picker.getAttribute('title'), /Last observed request succeeded/);
 
     const results = page.locator('details.recorded');
-    await results.locator('> summary').click();
+    await page.locator('.turn-summary .what').last().press('Enter');
+    await page.getByRole('button', { name: 'Recorded results & checkpoints…' }).last().press('Enter');
     const selection = results.getByRole('combobox', { name: 'Recorded turns (newest first)' });
     await selection.selectOption('earlier');
     await results.getByText('Recorded details', { exact: true }).click();

@@ -13,12 +13,12 @@ all chats. **Active** is hidden while every listed chat is active. A background 
 preferring approval requests, then questions, then completion.
 
 After an interrupted or step-limited turn, review recorded progress and add a review request
-to the draft. This does not send it, repeat work or recheck old results. In **Turn results**,
-review a file against disk and optionally compare another retained checkpoint against disk
+to the draft. This does not send it, repeat work or recheck old results. Under an answer,
+open **Details**, then **Recorded results & checkpoints**, to review a file against disk and optionally compare another retained checkpoint against disk
 as of its own preview. The second preview is read-only. Select reviewed files from one turn
 and confirm the list to restore them together without rewinding chat.
 
-**Turn results** distinguishes main-model attempts from observed outcomes. New receipts
+The recorded results distinguish main-model attempts from observed outcomes. New receipts
 show successful and unsuccessful requests and, when available, the last successful model
 label for that turn. A later failure does not erase that success. Interrupted attempts may
 have no recorded outcome. The history follows the chat branch, not the current account or
@@ -265,16 +265,16 @@ model unchanged.
 
 ## Choosing a model
 
-Use **Manage models** in the picker to open providers, the model library or roles and presets. Settings search lists matching controls before related pages.
+The left side of the picker lists favorites, local models and each provider; choose one to see only its models. Below them, **Get models**, **Add provider** and **Roles & presets** open the matching Settings pages. Settings search lists matching controls before related pages.
 
 Expand **Current** to see this conversation’s provider and model ID, the last matching request result,
 reasoning level and any reported context limits. The requested and loaded token counts can differ.
 An explicit reasoning level overrides the default even if both currently match. **Auto** adapts
-local effort. **Default model** shows the saved default and its scope when known. **Use for new chats**
+local effort. **New chats start with** shows the saved default and its scope when known. **Use for new chats**
 saves the current model as that default: for this project if the project already sets its own model,
 otherwise for all projects.
 
-Model rows show the engine’s readiness for that role when available. **Unverified** is not a
+Model rows show when a model needs setup or can’t be used. For one that is ready, hover to see whether chat was verified. **Unverified** is not a
 failed request, and **Ready** does not guarantee the next request succeeds. Focus a row to see
 any setup details. Reload to check the provider list again.
 

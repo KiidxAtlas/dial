@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
+import Icon from "../Icon.vue";
 import LoadingRows from "../LoadingRows.vue";
 import { onBeforeUnmount, ref, watch } from "vue";
 import { showToast } from "../../bridge";
@@ -68,9 +69,9 @@ async function restore(version: Version) {
   <button class="btn btn-ghost" aria-haspopup="dialog" @click="open">History</button>
   <Teleport to="body">
     <dialog ref="dialog" aria-label="Version history" @keydown.stop @cancel.prevent="close">
-      <header>
+      <header class="dialog-head">
         <h2>Version history</h2>
-        <button class="btn btn-secondary" autofocus @click="close">Close</button>
+        <button class="icon-btn" aria-label="Close" title="Close" autofocus @click="close"><Icon name="cross" :size="14" /></button>
       </header>
       <div v-if="error" role="alert">
         <p>{{ error }}</p>
@@ -105,8 +106,7 @@ dialog {
 }
 dialog[open] { display: flex; flex-direction: column; gap: var(--space-md); }
 dialog::backdrop { background: var(--scrim); }
-header, li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-sm); }
-h2 { margin: 0; font-size: var(--text-lg); }
+li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-sm); }
 p { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
 ol { list-style: none; margin: 0; padding: 0; overflow: auto; }
 li { border-top: 1px solid var(--border); padding: var(--space-sm) 2px; }

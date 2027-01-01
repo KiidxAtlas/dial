@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { captureTabs, readSavedTabs, TAB_LIMIT, HISTORY_LIMIT, isSearchTemplate, pushHistory, searchTemplate } from './browserOptions.ts';
+import { browserQuery, captureTabs, exploreSource, readSavedTabs, TAB_LIMIT, HISTORY_LIMIT, isSearchTemplate, pushHistory, searchTemplate } from './browserOptions.ts';
+
+test('address bar offers drafts for search words, not addresses', () => {
+  for (const text of [' Rust ', 'JavaScript 1.0', 'solar storage costs']) assert.equal(browserQuery(text), text.trim());
+  for (const text of [' ', 'example.com/path', 'localhost', 'localhost:3000', '[::1]', 'about:blank', 'https://example.com/a b', '/tmp/a']) {
+    assert.equal(browserQuery(text), '', text);
+  }
+});
+
+test('Explore omits query and fragment and avoids private and non-web addresses', () => {
+  assert.equal(exploreSource('https://example.com/news?token=secret#note'), 'https://example.com/news');
+  for (const text of ['https://me@example.com', 'data:text/plain,x', 'http://127.0.0.1:8500/key', 'http://[::1]', 'https://docs.localhost./', 'http://intranet/', 'http://printer.local/']) {
+    assert.equal(exploreSource(text), null, text);
+  }
+});
 
 test('search templates need http(s) and %s, like the backend', () => {
   for (const [template, ok] of [

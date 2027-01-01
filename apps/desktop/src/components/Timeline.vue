@@ -19,11 +19,19 @@ import Icon from "./Icon.vue";
 import LoadingRows from './LoadingRows.vue';
 import { animateDetails } from '../disclosure';
 import WorkingIndicator from "./WorkingIndicator.vue";
+import WorkLine from './WorkLine.vue';
+import LiveResearch from './LiveResearch.vue';
+import Markdown from './Markdown.vue';
+import ReasoningDisclosure from './ReasoningDisclosure.vue';
+import { questionInline, questionKey } from '../questionPlace';
+import { fileSteps, joinsStep, keepWork, quiet, rememberPlan, requestSteps, turnPlans, turnWork, type TurnWork } from '../turnWork';
 import { keepReviews, reviewsByRun, turnReviews, type Review } from "../turnReview";
 import RecordedTurns from './RecordedTurns.vue';
 import TurnSummary from "./TurnSummary.vue";
 import { bookkeeping, keepRuns, toolRuns, type ToolRun as Run } from "../toolFolds";
 import { turnProgress } from "../turnProgress";
+import { jobWaitStatus } from "../jobWait";
+import { listJobs } from "../engineTools";
 import { timelineFinder, transcriptRows } from '../chatFind';
 import FindText from './FindText.vue';
 import WorkNotice from './WorkNotice.vue';
@@ -31,7 +39,6 @@ import { identityTurnsFor, openIdentityEditor, identities } from "../identities"
 import { identityMarks, identityNames } from "../identityTurns";
 import { HISTORY_BATCH, readingOffsetChange, relatedRequests, requestOutline, scrollKey, type ScrollAnchor } from "../chatScroll";
 import { chatMoveProposal } from '../chatMoveProposal';
-import PlanCard from './PlanCard.vue';
 import BoardCard from './board/BoardCard.vue';
 import { boardProgress, isBoardEntry } from '../boardProgress';
 import SelectionActions from './SelectionActions.vue';
@@ -108,28 +115,8 @@ const selecting = ref(false);
 // Hold only the reply, not the snapshot: tools, approvals and Stop must stay live.
 type ReplyHold = { index: number; entry: Extract<OpenSnapshot['entries'][number], { kind: 'assistant' }> };
 const heldReply = shallowRef<ReplyHold>();
-const paused = shallowRef<ReplyHold>();
 const unread = ref(false);
-const liveReply = computed(() => {
-  const { tail, rows } = display.value;
-  return tail?.kind === 'assistant' && tail.streaming && !tail.abandoned && tail.text
-    ? { index: rows.length - 1, entry: tail } : undefined;
-});
-function toggleDisplay() {
-  if (paused.value) {
-    paused.value = undefined;
-    return;
-  }
-  pinned.value = false;
-  stopFollowing();
-  paused.value = heldReply.value ?? liveReply.value;
-}
 watch(display, ({ tail, rows }, previous) => {
-  // Rewrites, completion and a new row always supersede a visual pause.
-  const hold = paused.value;
-  if (hold && (hold.index !== liveReply.value?.index || !liveReply.value.entry.text.startsWith(hold.entry.text))) {
-    paused.value = undefined;
-  }
   if (pinned.value || unread.value || tail?.kind !== 'assistant' || !tail.text || tail.abandoned) return;
   const prior = previous.tail;
   if (rows.length > previous.rows.length || (rows.length === previous.rows.length && prior?.kind === 'assistant' && tail.text !== prior.text)) {
@@ -160,7 +147,7 @@ function selectionChanged() {
   if (tail?.kind !== 'assistant' || !tail.streaming) return;
   const index = rows.length - 1;
   const row = el.querySelector(`[data-entry="${index}"]`);
-  if (row && selection.getRangeAt(0).intersectsNode(row)) heldReply.value = paused.value ?? { index, entry: tail };
+  if (row && selection.getRangeAt(0).intersectsNode(row)) heldReply.value = { index, entry: tail };
 }
 watch(() => !pinned.value || selecting.value || conversationFindOpen.value, active => emit('reading', active));
 const searchInput = ref<HTMLInputElement | null>(null);
@@ -352,12 +339,12 @@ function stepPrompt(step: 1 | -1) {
   target.classList.add("flash");
 }
 
-/** The Quote and Save buttons over selected conversation text. */
+/** Actions over selected conversation text. */
 const selectionActions = ref<InstanceType<typeof SelectionActions> | null>(null);
 /** Quote a message, or the selection, into the prompt box. */
-function quote(text: string) {
+function quote(text: string, question = '') {
   const draft = draftFor(props.snap);
-  draft.text = withQuote(draft.text, text);
+  draft.text = withQuote(draft.text, text) + question;
   window.getSelection()?.removeAllRanges();
   selectionActions.value?.clear();
   focusComposer();
@@ -390,8 +377,27 @@ watch([() => documentVisible.value && props.snap.turnRunning && !progressState.v
   const timer = setInterval(tick, 1000);
   onCleanup(() => clearInterval(timer));
 }, { immediate: true });
+/** What the jobs a paused turn waits for are doing. Asked for only while it is on screen. */
+const jobStatus = ref('');
+watch(() => documentVisible.value && props.snap.turnRunning && props.snap.waitingForBackground && props.snap.waitingJobs?.length
+  ? JSON.stringify([props.snap.workspace.root, props.snap.sessionId, props.snap.engineId, props.snap.waitingJobs]) : '', (key, _, onCleanup) => {
+  jobStatus.value = '';
+  if (!key) return;
+  const { workspace: { root }, sessionId, engineId, waitingJobs = [] } = props.snap;
+  let stopped = false, timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => { stopped = true; clearTimeout(timer); });
+  const refresh = async () => {
+    try {
+      const { jobs } = await listJobs(root, { sessionId, engineId }, { persistent: false });
+      if (stopped) return;
+      jobStatus.value = jobWaitStatus(jobs, waitingJobs);
+      timer = setTimeout(refresh, 2000);
+    } catch { if (!stopped) jobStatus.value = ''; /* The plain waiting line still holds. */ }
+  };
+  void refresh();
+}, { immediate: true });
 const progress = computed(() => progressState.value?.showElapsed
-  ? turnProgress(props.snap, elapsedSecs.value)
+  ? turnProgress(props.snap, elapsedSecs.value, jobStatus.value)
   : progressState.value);
 /** The engine is gone: calls it was running will not finish, so they show as interrupted. */
 const stalled = computed(() => props.snap.connection.state === "failed" || props.snap.connection.state === "ended");
@@ -415,7 +421,7 @@ function onScroll() {
   // At the end: follow. Moving up: the reader is leaving, even within a few lines of the end
   // (otherwise the next streamed update snaps them straight back down). Moving down near the
   // end: follow again. Moving down further up (a smooth jump to the end) keeps the current state.
-  if (paused.value || selecting.value || hasNewer.value) pinned.value = false;
+  if (selecting.value || hasNewer.value) pinned.value = false;
   // Holding a control in place also scrolls; that is not the reader returning to the end.
   else if (holdFrame) { /* keep the current state */ }
   else if (distance <= 2) pinned.value = true;
@@ -439,6 +445,8 @@ function onWheel(event: WheelEvent) {
   }
 }
 function onScrollKey(event: KeyboardEvent) {
+  // A control in the transcript, such as a question's choices, used the key.
+  if (event.defaultPrevented) return;
   if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) revealVersion++;
   if (event.target instanceof HTMLElement && event.target.closest("input, textarea, [contenteditable]")) return;
   if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) {
@@ -461,7 +469,7 @@ function onDisclosure(event: MouseEvent) {
   if (trigger && !pinned.value) holdInPlace(trigger, !!opening);
 }
 /** Longer than any disclosure takes to open or close (see disclosure.ts). */
-const HOLD_MS = 480;
+const HOLD_MS = 400;
 /** How much of what a control opened has to clear the prompt box. */
 const PEEK = 160;
 let holdFrame = 0;
@@ -473,7 +481,7 @@ function holdInPlace(trigger: HTMLElement, opening: boolean) {
   releaseHold();
   const version = revealVersion;
   let place = trigger.getBoundingClientRect().top;
-  const opened = opening && trigger.closest('details, .row, .turn-summary, .transcript-footer');
+  const opened = opening && (trigger.closest('details') ?? trigger.closest('.answer-end') ?? trigger.closest('.row, .turn-summary, .transcript-footer'));
   const until = performance.now() + HOLD_MS;
   // The browser's own anchoring would answer the same height change a second time.
   el.style.overflowAnchor = 'none';
@@ -504,7 +512,6 @@ onBeforeUnmount(releaseHold);
 watch(pinned, (now) => {
   if (now) {
     requestedStart.value = null;
-    paused.value = undefined;
     unread.value = false;
     return;
   }
@@ -517,6 +524,8 @@ watch(pinned, (now) => {
 let followFrame = 0;
 let followTarget = 0;
 let followTime = 0;
+let followPos = 0;
+let followSpeed = 0;
 const motionPreference = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
 const reducedMotion = () => motionPreference?.matches ?? true;
 function stopFollowing() {
@@ -527,6 +536,10 @@ function setScrollTop(el: HTMLElement, top: number) {
   el.scrollTop = top;
   lastTop = el.scrollTop;
   lastExtent = el.scrollHeight - el.clientHeight;
+}
+function lastRow(el: HTMLElement) {
+  const rows = el.querySelectorAll<HTMLElement>('.row');
+  return rows[rows.length - 1];
 }
 function followEnd(el: HTMLElement, immediate = false) {
   followTarget = Math.max(0, el.scrollHeight - el.clientHeight);
@@ -545,19 +558,35 @@ function followEnd(el: HTMLElement, immediate = false) {
   }
   if (followFrame) return;
   followTime = performance.now();
+  followPos = el.scrollTop;
+  followSpeed = 0;
+  let row = lastRow(el), rowTop = row?.offsetTop ?? 0;
+  // A critically damped spring: new lines retarget it without losing its speed, so growth that
+  // arrives in bursts still reads as one movement.
   function step(now: number) {
     followFrame = 0;
     if (scroller.value !== el || !pinned.value || matches.value.length) return;
-    const from = el.scrollTop;
-    const delta = followTarget - from;
-    const elapsed = Math.max(1, now - followTime);
+    if (reducedMotion()) return setScrollTop(el, followTarget);
+    const dt = Math.min(.04, Math.max(.001, (now - followTime) / 1000));
     followTime = now;
-    if (Math.abs(delta) <= 1 || reducedMotion()) setScrollTop(el, followTarget);
-    else {
-      // Advance at least a pixel (some webviews round scrollTop writes to integers).
-      setScrollTop(el, from + Math.sign(delta) * Math.max(1, Math.abs(delta) * -Math.expm1(-elapsed / 45)));
-      followFrame = requestAnimationFrame(step);
-    }
+    // Work folding above the answer would add its speed to the scroll's. Absorb it, so the answer
+    // moves only as fast as the spring. If the browser already moved the page, continue from there.
+    const newest = lastRow(el), newestTop = newest?.offsetTop ?? 0;
+    if (Math.abs(el.scrollTop - followPos) > 1.5) followPos = el.scrollTop;
+    else if (newest && newest === row) followPos += newestTop - rowTop;
+    row = newest;
+    rowTop = newestTop;
+    followTarget = Math.max(0, el.scrollHeight - el.clientHeight);
+    const time = .2, k = 2 / time, x = k * dt;
+    const decay = 1 / (1 + x + .48 * x * x + .235 * x * x * x);
+    const reach = Math.max(1600, Math.abs(followPos - followTarget) * 2.5) * time;
+    const gap = Math.max(-reach, Math.min(reach, followPos - followTarget));
+    const push = (followSpeed + k * gap) * dt;
+    followSpeed = (followSpeed - k * push) * decay;
+    followPos += (gap + push) * decay - gap;
+    if (Math.abs(followTarget - followPos) < .5 && Math.abs(followSpeed) < 6) return setScrollTop(el, followTarget);
+    setScrollTop(el, followPos);
+    followFrame = requestAnimationFrame(step);
   }
   followFrame = requestAnimationFrame(step);
 }
@@ -646,9 +675,11 @@ function lastIndex(test: (entry: OpenSnapshot["entries"][number]) => boolean) {
 }
 /** The last prompt can be undone (files included) once its turn has ended. */
 const lastUser = computed(() => lastIndex((e) => e.kind === "user"));
+/** The conversation with the notes inside work left silent, so names mark what is still in view. */
+const spoken = computed(() => conversation.value.map((entry, i) => entry.kind === 'assistant' && inWork.value.has(i) ? { ...entry, text: '' } : entry));
 /** Answers an Identity shaped: its name above the first, what it drew on under the last. */
-const idMarks = computed(() => identityMarks(conversation.value, identityTurnsFor(root.value, session.value), running.value));
-const answerNames = computed(() => identityNames(conversation.value));
+const idMarks = computed(() => identityMarks(spoken.value, identityTurnsFor(root.value, session.value), running.value));
+const answerNames = computed(() => identityNames(spoken.value));
 /** Edit the Identity named on an answer, if it still exists. */
 function editMarked(id: string) {
   if (identities.list.some((item) => item.id === id)) void openIdentityEditor(id);
@@ -728,8 +759,7 @@ watch(
     if (switched || loadingChanged || reopened) {
       requestedStart.value = null;
       heldReply.value = undefined;
-      paused.value = undefined;
-      unread.value = false;
+        unread.value = false;
       selecting.value = false;
       pinned.value = true;
     }
@@ -784,11 +814,106 @@ watch(inRun, (next, previous) => {
     if (open && run && !previous.has(index)) setOpen(run, true);
   }
 });
+/** This request's steps, checked off in its work while the turn runs. */
+const planSteps = ref<OpenSnapshot["plan"]>([]);
+/** While a step is under way, what Dial is writing is that step's note until it outgrows one. */
+const joining = computed(() => running.value && !stalled.value && planSteps.value.some(step => step.status === 'in_progress') && joinsStep(display.value.tail));
+const works = computed<Map<number, TurnWork>>(previous => keepWork(previous, turnWork(conversation.value, runs.value, closingAnswers.value, session.value, joining.value)));
+/** Entries drawn inside a work line, by the segment that holds them. */
+const inWork = computed(() => {
+  const out = new Map<number, TurnWork>();
+  for (const work of works.value.values()) for (const item of work.items) {
+    if (item.kind === 'run') for (const { index } of item.run.items) out.set(index, work);
+    out.set(item.index, work);
+  }
+  return out;
+});
+/** The segment new work goes to: the turn's last one, while nothing but Dial's own words follows it. */
+const liveWork = computed(() => {
+  if (!running.value) return;
+  const work = [...works.value.values()].at(-1);
+  if (!work || work.start < lastUser.value) return;
+  return conversation.value.slice(work.end + 1).every(entry => entry.kind === 'assistant' || bookkeeping(entry) || quiet(entry)) ? work : undefined;
+});
+/** Before the first call there is no segment yet, but the same line already says what is happening. */
+const noWork: TurnWork = { start: -1, end: -1, key: '', items: [] };
+const footWork = computed(() => running.value && !stalled.value && !liveWork.value
+  && ((progress.value && !progress.value.tool && !progress.value.waiting) || planShown.value));
+/** The first of the segments after the same prompt owns its plan's key. */
+const planKeyAt = (prompt: number) => `${positionKey.value}:${prompt}`;
+const promptOf = (work: TurnWork) => {
+  for (let i = work.start; i >= 0; i--) if (conversation.value[i]?.kind === 'user') return i;
+  return -1;
+};
+/** A question shows where the work paused for it. A reader who is further up gets it above the message
+ *  box instead; so does a window too short for both. Settled when the question arrives. */
+const questionHere = ref<string | null>(null);
+watch([() => questionKey(props.snap), () => props.snap.historyLoading], ([key, loading]) => {
+  questionHere.value = key && !loading && pinned.value && !matches.value.length ? key : null;
+}, { immediate: true });
+const shownQuestion = computed(() => questionInline.value && !props.snap.historyLoading ? questionHere.value : null);
+const lastWorks = computed(() => {
+  const last = new Map<number, number>();
+  for (const work of works.value.values()) last.set(promptOf(work), work.start);
+  return new Set(last.values());
+});
+/** Segments whose turn went on to answer or to more work, and the recorded result of a turn that has just one. */
+const answeredWorks = computed(() => {
+  const prompts = new Set([...closingAnswers.value].map(index => {
+    while (index >= 0 && conversation.value[index]?.kind !== 'user') index--;
+    return index;
+  }));
+  // Work that more work followed did not end there either.
+  return new Set([...works.value.values()].filter(work => prompts.has(promptOf(work)) || !lastWorks.value.has(work.start)).map(work => work.start));
+});
+const worksByPrompt = computed(() => {
+  const all = new Map<number, TurnWork[]>();
+  for (const work of works.value.values()) all.set(promptOf(work), [...all.get(promptOf(work)) ?? [], work]);
+  return all;
+});
+const workReviews = computed(() => {
+  const out = new Map<number, Review>();
+  for (const group of reviews.value.values()) for (const review of group) {
+    const own = worksByPrompt.value.get(review.start);
+    if (own?.length === 1) out.set(own[0].start, review);
+  }
+  return out;
+});
+function stepsOf(review: Review) {
+  void planVersion.value;
+  return fileSteps(worksByPrompt.value.get(review.start) ?? [], turnPlans.get(planKeyAt(review.start)), root.value);
+}
+const planVersion = ref(0);
+function planOf(work: TurnWork) {
+  void planVersion.value;
+  return turnPlans.get(planKeyAt(work.items.length ? promptOf(work) : lastUser.value));
+}
+const openWorks = computed(() => new Set([...works.value.values()].filter(work =>
+  ui.expanded.has(work.key) || work.items.some(item => item.kind === 'run' ? !folded(item.run)
+    : item.index === highlighted.value || item.index === current.value?.entry)).map(work => work.start)));
+function setWorkOpen(work: TurnWork, open: boolean) {
+  if (open) return void ui.expanded.add(work.key);
+  ui.expanded.delete(work.key);
+  for (const item of work.items) if (item.kind === 'run') setOpen(item.run, false);
+}
+/** ⌥-click opens or closes the work of every turn, as in Finder's outline views. */
+function toggleWork(work: TurnWork, event: MouseEvent) {
+  const open = !openWorks.value.has(work.start);
+  for (const each of event.altKey ? works.value.values() : [work]) setWorkOpen(each, open);
+}
+/** The streaming tail can be newer than the structural rows. */
+const noteAt = (index: number, entry: Extract<OpenSnapshot['entries'][number], { kind: 'assistant' }>) => {
+  const { rows, tail } = display.value;
+  return index === rows.length - 1 && tail?.kind === 'assistant' ? tail : entry;
+};
+const firstRun = (work: TurnWork) => work.items.find(item => item.kind === 'run')?.index ?? work.start;
+/** A turn that ends in an answer shows its results inside that answer's footer. */
+const answered = (index: number) => conversation.value[index]?.kind === 'assistant' && !inWork.value.has(index) && reviews.value.has(index);
 /** The review controls only this turn's activity, never its messages. */
 function showSummaryWork(user: number, open: boolean) {
   const next = conversation.value.findIndex((entry, i) => i > user && entry.kind === 'user');
-  for (const run of runs.value.values()) {
-    if (run.start > user && (next < 0 || run.start < next)) setOpen(run, open);
+  for (const work of works.value.values()) {
+    if (work.start > user && (next < 0 || work.start < next)) setWorkOpen(work, open);
   }
 }
 /** Rows that arrive after the conversation is drawn ease in; the history already there does not. */
@@ -837,7 +962,7 @@ const highlighted = computed(() => current.value?.entry ?? transcriptMatch.value
 const rowIndices = computed(() => {
   const rows: number[] = [];
   conversation.value.forEach((entry, i) => {
-    if (runs.value.has(i) || (!inRun.value.has(i) && !bookkeeping(entry)) || reviews.value.has(i)) rows.push(i);
+    if (works.value.has(i) || reviews.value.has(i) || (!inWork.value.has(i) && (runs.value.has(i) || (!inRun.value.has(i) && !bookkeeping(entry))))) rows.push(i);
   });
   return rows;
 });
@@ -856,10 +981,10 @@ const windowStart = computed(() => page.value.start);
 const firstEntry = computed(() => rowIndices.value[windowStart.value] ?? 0);
 const endEntry = computed(() => rowIndices.value[windowStart.value + capacity] ?? conversation.value.length);
 const hasNewer = computed(() => endEntry.value < conversation.value.length);
-const showReadingControls = computed(() => !matches.value.length && (!pinned.value || !!liveReply.value));
+const showReadingControls = computed(() => !matches.value.length && !pinned.value);
 const renderedEntries = computed(() => {
   const { rows, tail } = display.value;
-  const hold = heldReply.value ?? paused.value;
+  const hold = heldReply.value;
   return rowIndices.value.slice(windowStart.value, windowStart.value + capacity)
     .map(index => {
       const entry = index === rows.length - 1 ? tail! : rows[index];
@@ -1020,16 +1145,18 @@ function chooseCheckpoint(path: string, turn?: number | null) {
 }
 const resultsSlot = computed(() => props.snap.connection.state === 'live' ? props.snap.sessionId : null);
 const reserveResultsSlot = computed(() => resultsSlot.value || (props.snap.connection.state === 'starting' && props.snap.sessionId));
-/** The engine keeps the last plan between turns. A plan already finished when this turn started
-    belongs to an earlier turn, so it stays hidden until the agent sends a different one. */
-const planKey = (plan: OpenSnapshot["plan"]) => JSON.stringify(plan.map((t) => [t.text, t.status]));
-const planFinished = (plan: OpenSnapshot["plan"]) => plan.length > 0 && plan.every((t) => ["completed", "abandoned", "cancelled", "skipped"].includes(t.status));
-const earlierPlan = ref<string | null>(null);
-watch([() => props.snap.turnRunning, () => props.snap.sessionId], ([running]) => {
-  earlierPlan.value = running && planFinished(props.snap.plan) ? planKey(props.snap.plan) : null;
+const planShown = computed(() => props.snap.turnRunning && planSteps.value.length > 0);
+watch([() => props.snap.turnRunning, () => props.snap.plan, () => planKeyAt(lastUser.value)], ([running, plan, key]) => {
+  const known = turnPlans.get(key);
+  if (!running && !known) return void (planSteps.value = []);
+  const steps = requestSteps(key, plan, conversation.value, lastUser.value);
+  planSteps.value = steps;
+  // The last step is often ticked in the same update that ends the turn.
+  const ending = !!known && steps.length === known.tasks.length && steps.every((task, i) => task.text === known.tasks[i].text);
+  if (!steps.length || (!running && !ending)) return;
+  rememberPlan(key, steps, conversation.value, lastUser.value);
+  planVersion.value++;
 }, { immediate: true });
-/** The plan, checked off under the live step while a turn runs. */
-const planShown = computed(() => props.snap.turnRunning && props.snap.plan.length > 0 && planKey(props.snap.plan) !== earlierPlan.value);
 </script>
 
 <template>
@@ -1073,23 +1200,43 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
     <button class="btn btn-secondary" @click="ui.transcriptJump = null">Dismiss</button>
   </div>
   <div v-if="!empty" :key="positionKey ?? undefined" ref="scroller" class="scroller" role="region" aria-label="Conversation"
-    :class="{ following: pinned, jumping: showReadingControls, 'voice-conversation': snap.voice.phase !== 'off' }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @click="animateDetails" @mouseup="selectionActions?.check()" @keyup.shift="selectionActions?.check()">
+    :class="{ following: pinned, 'voice-conversation': snap.voice.phase !== 'off' }" tabindex="-1" @scroll.passive="onScroll" @wheel.passive="onWheel" @keydown="onScrollKey" @pointerdown.capture="revealVersion++" @click.capture="onDisclosure" @click="animateDetails" @mouseup="selectionActions?.check()" @keyup.shift="selectionActions?.check()">
     <div class="column">
       <div v-if="windowStart > 0 && !snap.historyLoading" ref="historyEdge" class="older-history"
         :role="drawingOlder ? 'status' : undefined">
         <span v-if="drawingOlder">Loading older messages…</span>
       </div>
       <template v-for="{ entry, index } in renderedEntries" :key="entry.kind === 'tool' ? entry.key : index">
-        <div v-if="runs.get(index)" v-anchor-row class="row k-run" :class="{ enter: index >= animateFrom }" :data-run="index">
+        <div v-if="works.get(index)" v-anchor-row class="row k-work" :class="{ enter: index >= animateFrom }" :data-run="index">
+          <button v-if="works.get(index)!.items.some(item => item.kind === 'run')" class="inspect" title="Open in Activity" aria-label="Open in Activity" @click="inspectActivity(firstRun(works.get(index)!))"><Icon name="arrowUp" :size="14" /></button>
+          <WorkLine :work="works.get(index)!" :root="root" :open="openWorks.has(index)" :live="works.get(index) === liveWork && !stalled" :stalled="stalled" :progress="progress" :question="works.get(index) === liveWork ? shownQuestion : null" :plan="planOf(works.get(index)!)?.tasks" :began="planOf(works.get(index)!)?.began" :whole="lastWorks.has(index)" :answered="answeredWorks.has(index)" :review="workReviews.get(index)" @toggle="toggleWork(works.get(index)!, $event)">
+            <template #progress><WorkingIndicator v-if="progress && !progress.tool" inline :label="progress.label" :detail="progress.detail" :meta="progress.meta" :elapsed="progress.showElapsed ? undefined : elapsedSecs" :fraction="progress.fraction" :can-wrap-up="progress.thinking && snap.connection.state === 'live'" :wrapping-up="wrappingUp" :cache-state="progress.cacheState" @wrap-up="wrapUpThinking" /></template>
+            <template #item="{ item, mode }">
+              <div v-if="item.kind === 'run'" class="k-run" :data-run="item.index">
+                <ToolRun :mode="mode" :planned="!!planOf(works.get(index)!)" :answered="answeredWorks.has(index)" :review="runReviews.get(item.index)" :run="item.run" :root="root" open :session="snap.sessionId" :match="highlighted" :occurrence="current" :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen" @toggle="toggleFold" @toggle-thought="toggleThought" />
+              </div>
+              <div v-else-if="item.kind === 'note'" class="work-note" :class="{ live: mode === 'live', abandoned: item.entry.abandoned, 'current-match': item.index === highlighted }" :data-entry="item.index">
+                <ReasoningDisclosure v-if="noteAt(item.index, item.entry).reasoning" :text="noteAt(item.index, item.entry).reasoning" :open="reasoningOpen(item.index)" :active="noteAt(item.index, item.entry).streaming" :preview="snap.showThinking !== false" :match="current?.entry === item.index && current.field === 'reasoning' ? current : undefined" @toggle="toggleThought(item.index)" />
+                <span v-if="item.entry.abandoned" class="discarded">Discarded attempt</span>
+                <div v-if="current?.entry === item.index && current.field === 'text'" class="search-source"><FindText :text="item.entry.text" :match="current" /></div>
+                <Markdown v-else-if="noteAt(item.index, item.entry).text.trim()" nested :text="noteAt(item.index, item.entry).text" :streaming="noteAt(item.index, item.entry).streaming" :workspace-root="root" />
+              </div>
+              <WorkNotice v-else-if="mode === 'flat'" class="work-status" :data-entry="item.index" :message="item.entry.message" :kind="item.entry.noticeKind" :match="current?.entry === item.index ? current : undefined" />
+            </template>
+          </WorkLine>
+          <LiveResearch v-if="works.get(index) === liveWork && !stalled" :key="lastUser" :entries="conversation" :start="lastUser" />
+        </div>
+        <div v-else-if="runs.get(index) && !inWork.has(index)" v-anchor-row class="row k-run" :class="{ enter: index >= animateFrom }" :data-run="index">
           <button class="inspect" title="Open in Activity" aria-label="Open in Activity" @click="inspectActivity(index)"><Icon name="arrowUp" :size="14" /></button>
           <BoardCard v-if="isBoardEntry(entry) && highlighted !== index" :entry="entry" :current="index === boards?.index" :wired="index !== boards?.index || boards.wired" :running="snap.turnRunning" />
           <ToolRun v-else :review="runReviews.get(index)" :run="runs.get(index)!" :root="root" :open="openRuns.has(index)" :session="snap.sessionId" :match="highlighted" :occurrence="current" :stalled="stalled" :preview-reasoning="snap.showThinking !== false" :reasoning-open="reasoningOpen" @toggle="toggleFold" @toggle-thought="toggleThought" />
         </div>
-        <div v-else-if="!inRun.has(index) && !bookkeeping(entry)" v-anchor-row class="row" :class="[`k-${entry.kind}`, { closing: closingAnswers.has(index), 'current-match': index === highlighted, enter: index >= animateFrom }]" :data-entry="index">
+        <div v-else-if="!inRun.has(index) && !inWork.has(index) && !bookkeeping(entry)" v-anchor-row class="row" :class="[`k-${entry.kind}`, { closing: closingAnswers.has(index), 'current-match': index === highlighted, enter: index >= animateFrom }]" :data-entry="index">
           <UserRow v-if="entry.kind === 'user'" :snapshot="snapshot" :session="snap.sessionId" :root="snap.workspace.root" :running="snap.turnRunning" :entry="entry" :index="index" :match="current?.entry === index ? current : undefined" :highlighted="highlighted === index" :last="index === lastUser" :undoable="undoable" :live="liveTranscript" @quote="quote" />
 
           <AssistantRow
             v-else-if="entry.kind === 'assistant'"
+            :index="index"
             :snapshot="snapshot"
             :root="snap.workspace.root"
             :card-scope="cardScope(index, entry.text)"
@@ -1112,7 +1259,23 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
             @read="toggleReading(index, entry.text)"
             @toggle-thought="toggleThought(index)"
             @edit-identity="editMarked"
-          />
+          >
+            <template v-if="answered(index)" #results>
+              <TurnSummary
+                v-for="review in entry.kind === 'assistant' ? reviews.get(index) : []"
+                :key="review.start"
+                :class="{ 'summary-enter': index >= animateFrom }"
+                :review="review"
+                :root="snap.workspace.root"
+                :git="gitView"
+                :checkpoints="!!recorded && !snap.turnRunning" :results="!!recorded" :steps="stepsOf(review)"
+                @evidence="evidence"
+                @checkpoint="chooseCheckpoint($event, review.tracking?.changeset?.checkpoint_turn)"
+                @undo="recorded?.restoreTurn($event)"
+                @work="showSummaryWork(review.start, $event)"
+              />
+            </template>
+          </AssistantRow>
 
           <div v-else-if="entry.kind === 'notice' && entry.noticeKind === 'steer'" class="user" aria-label="Your mid-turn note">
             <div class="bubble user-text"><FindText v-if="current?.entry === index" :text="entry.message" :match="current" /><template v-else>{{ entry.message }}</template></div>
@@ -1125,38 +1288,37 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
           <ErrorRow v-else-if="entry.kind === 'error'" :snapshot="snapshot" :entry="entry" :match="current?.entry === index ? current : undefined" :last="index === lastError" />
         </div>
         <TurnSummary
-          v-for="review in reviews.get(index)"
+          v-for="review in answered(index) ? [] : reviews.get(index)"
           :key="review.start"
           :class="{ 'summary-enter': index >= animateFrom }"
           :review="review"
           :root="snap.workspace.root"
           :git="gitView"
-          :checkpoints="!!recorded && !snap.turnRunning"
+          :checkpoints="!!recorded && !snap.turnRunning" :results="!!recorded" :steps="stepsOf(review)"
           @evidence="evidence"
           @checkpoint="chooseCheckpoint($event, review.tracking?.changeset?.checkpoint_turn)"
+          @undo="recorded?.restoreTurn($event)"
           @work="showSummaryWork(review.start, $event)"
         />
       </template>
 
       <div v-if="hasNewer" ref="newerEdge" class="newer-history" aria-hidden="true" />
       <!-- Reserve one footer slot through session hydration and the working/results handoff. -->
-      <div v-show="!hasNewer" v-if="reserveResultsSlot || (progress && !progress.tool && !progress.waiting && !stalled) || planShown" class="transcript-footer">
+      <div v-show="!hasNewer" v-if="reserveResultsSlot || footWork" class="transcript-footer">
         <RecordedTurns ref="recorded" v-if="resultsSlot && !snap.historyLoading" :key="JSON.stringify([snap.workspace.root, snap.sessionId, snap.engineId])" :root="snap.workspace.root" :session="resultsSlot" :engine-id="snap.engineId" :running="snap.turnRunning" />
-        <PlanCard v-if="planShown" :plan="snap.plan" />
-        <!-- Running calls and speech own their live status; requests have their own card. -->
-        <WorkingIndicator v-if="progress && !progress.tool && !progress.waiting && !stalled" :key="positionKey ?? undefined" :label="progress.label" :detail="progress.detail" :meta="progress.meta" :elapsed="progress.showElapsed ? undefined : elapsedSecs" :fraction="progress.fraction" :waiting="progress.waiting" :can-wrap-up="progress.thinking && snap.connection.state === 'live'" :wrapping-up="wrappingUp" :cache-state="progress.cacheState" @wrap-up="wrapUpThinking" />
+        <!-- The same line the work moves into once the first call arrives. -->
+        <WorkLine v-if="footWork" :work="noWork" :root="root" :open="false" live :stalled="false" :progress="progress" :question="shownQuestion" :plan="planShown ? planSteps : null" :whole="true">
+          <template #progress><WorkingIndicator v-if="progress && !progress.tool" :key="positionKey ?? undefined" inline :label="progress.label" :detail="progress.detail" :meta="progress.meta" :elapsed="progress.showElapsed ? undefined : elapsedSecs" :fraction="progress.fraction" :can-wrap-up="progress.thinking && snap.connection.state === 'live'" :wrapping-up="wrappingUp" :cache-state="progress.cacheState" @wrap-up="wrapUpThinking" /></template>
+        </WorkLine>
       </div>
     </div>
-    <div v-if="showReadingControls" class="jump">
-      <button v-if="liveReply && !hasNewer" class="reading-action" :class="{ active: paused }"
-        :title="paused ? 'Show incoming text without moving your place' : 'Pause the display only. Dial keeps generating.'"
-        @click="toggleDisplay">{{ paused ? 'Resume display' : 'Pause display' }}</button>
-      <button v-if="!pinned" :class="{ 'reading-action active': unread }" title="Jump to the latest message"
+    <Transition name="pill"><div v-if="showReadingControls" class="jump">
+      <button :class="{ unread: unread || shownQuestion }" title="Jump to the latest message"
         aria-label="Jump to the latest message" :aria-description="unread ? 'New text below' : undefined" @click="jumpToEnd">
-        <span v-if="unread">New text</span>
-        <Icon name="arrowDown" :size="16" />
+        {{ shownQuestion ? 'Question' : unread ? 'New text' : 'Latest' }}
+        <Icon name="arrowDown" :size="14" />
       </button>
-    </div>
+    </div></Transition>
   </div>
   <SelectionActions ref="selectionActions" :snap="snap" :within="scroller" @quote="quote" />
 </template>
@@ -1262,6 +1424,8 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   overflow-anchor: none;
 }
 .transcript-footer { display: flow-root; min-height: 44px; padding-top: 4px; }
+/* A very short window needs that space for the answer itself. */
+@media (max-height: 480px) { .transcript-footer { min-height: 0; } }
 .row:first-child {
   margin-top: 0;
 }
@@ -1270,6 +1434,19 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 .row.k-run + .row.closing { margin-top: var(--space-lg-xl); }
 .row.k-user + .row.k-run { margin-top: var(--space-md); }
 .row.k-run:first-child { margin-top: 0; }
+.row.k-work { position: relative; margin-top: var(--space-lg); padding-right: 30px; }
+.row.k-work:first-child { margin-top: 0; }
+.row.k-work + .row.k-assistant { margin-top: var(--space-lg-xl); }
+.work-note { margin: 2px 0 var(--space-xs-sm); font-size: var(--text-md); color: var(--text-muted); }
+.work-note :deep(.prose) { --reading-size: var(--text-md); font-size: var(--text-md); line-height: 1.6; color: inherit; }
+.work-note :deep(.prose > * > :first-child) { margin-top: 0; }
+.work-note :deep(.prose > :last-child > :last-child) { margin-bottom: 0; }
+.work-note.live { color: var(--text); }
+.work-note.live :deep(.prose) { --reading-size: 15.5px; font-size: var(--reading-size); }
+.work-note.abandoned { opacity: .6; }
+.discarded { font-size: var(--text-sm); color: var(--text-faint); }
+.work-note.current-match { outline: 1px solid var(--accent); outline-offset: 5px; border-radius: var(--radius-sm); }
+.work-status { padding-block: 2px; font-size: var(--text-sm); color: var(--text-muted); }
 .row.k-notice:has(.divider), .row.k-notice:has(.divider) + .k-run { margin-top: var(--space-xs); }
 .inspect {
   position: absolute; top: 0; right: 0; width: 26px; height: 26px;
@@ -1278,22 +1455,23 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 .inspect :deep(svg) { transform: rotate(45deg); }
 .inspect:hover, .inspect:focus-visible { color: var(--text); background: var(--hover); }
 @media (hover: hover) {
-  .k-run:not(:hover):not(:focus-within) .inspect { opacity: 0; }
+  :is(.k-run, .k-work):not(:hover):not(:focus-within) .inspect { opacity: 0; }
 }
-.has-backdrop .scroller {
+.has-backdrop.photo .scroller {
   background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--bg) 24%, transparent) 20% 80%, transparent);
 }
 .row.k-user {
   display: flex;
   justify-content: flex-end;
-  margin-top: var(--space-lg-xl);
+  margin-top: 44px;
 }
-.turn-summary + .row.k-user { margin-top: var(--space-md); }
 .row.k-user:first-child { margin-top: 0; }
 .row.k-user + .row.k-user, .row.k-assistant + .row.k-assistant { margin-top: var(--space-sm); }
 .row.k-user + .row.k-assistant { margin-top: var(--space-xl); }
 .row.k-assistant:not(.closing) + .row.closing { margin-top: var(--space-lg); }
-.voice-conversation, .reading-focus .scroller { --reading-size: calc(var(--transcript-size, 16px) + 2px); }
+/* Set on the text itself: on the scroller, every element in the chat would restyle as a side panel
+   moves. `:where` lets a work note keep its own size. */
+:where(.voice-conversation, .reading-focus .scroller) :deep(:is(.prose, .bubble, .user-text)) { --reading-size: calc(var(--transcript-size, 16px) + 2px); }
 .row.k-assistant:has(.voice-state.active) {
   border-inline-start: 2px solid var(--accent);
   padding-inline-start: var(--space-md);
@@ -1307,10 +1485,6 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
 .row:has(.message-footer > .actions.mid) + .row:not(.k-user) {
   margin-top: 0;
 }
-/* Reserve a strip outside the scrolling viewport. The positioned transcript is
-   the containing block, so controls stay reachable without covering a line. */
-.scroller.jumping { margin-bottom: 48px; }
-:global(.main.dock-float .transcript .scroller.jumping > .column) { padding-bottom: calc(var(--space-lg) + 48px); }
 .jump {
   position: absolute;
   inset: auto 0 8px;
@@ -1320,36 +1494,22 @@ const planShown = computed(() => props.snap.turnRunning && props.snap.plan.lengt
   pointer-events: none;
 }
 .jump button {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs-sm);
+  padding: 6px 14px;
+  border-radius: 99px;
   background: var(--raised);
-  color: var(--text);
-  box-shadow: 0 1px 4px rgb(0 0 0 / 10%), inset 0 0 0 1px var(--border-strong);
+  color: var(--text-strong);
+  font-size: var(--text-base);
+  box-shadow: 0 4px 18px rgb(0 0 0 / 18%), inset 0 0 0 1px var(--border-strong);
   pointer-events: auto;
-  animation: rise var(--dur-base) var(--ease) both;
-  transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease);
 }
-.jump .reading-action {
-  display: inline-flex;
-  gap: var(--space-xs);
-  width: auto;
-  padding-inline: var(--space-md);
-  border-radius: 16px;
-  font-size: var(--text-xs);
-  font-weight: 500;
-  color: var(--text-muted);
-}
-.jump .active {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, var(--raised));
-}
-.jump button:hover {
-  background: color-mix(in srgb, var(--raised) 88%, var(--text));
-  transform: translateY(-1px);
-}
+.jump button.unread::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.jump button:hover { background: color-mix(in srgb, var(--raised) 88%, var(--text)); }
+.pill-enter-active, .pill-leave-active { transition: opacity var(--dur-base) var(--ease), transform var(--dur-base) var(--ease); }
+.pill-enter-from, .pill-leave-to { opacity: 0; transform: translateY(6px); }
 .alert, .divider { overflow-wrap: anywhere; }
 .alert {
   padding: var(--space-xs-sm) var(--space-sm-md);

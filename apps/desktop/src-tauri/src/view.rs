@@ -284,7 +284,7 @@ impl ToolActivity {
             ("bash" | "run", _) | ("shell", None | Some("run")) => Run,
             ("bg" | "background", None | Some("start")) | ("jobs", Some("start")) => Run,
             ("bg" | "background" | "jobs" | "monitor", _) => Jobs,
-            ("web_search", _) => WebSearch,
+            ("web_search" | "search_web", _) => WebSearch,
             ("web_fetch" | "fetch" | "web", _) => Web,
             ("image_gen", _) | ("image_generate", Some("generate")) => Image,
             (
@@ -465,6 +465,49 @@ fn transcript_outcome(
     ((!ok).then_some(ToolError), None)
 }
 
+/// Only project the search fields the transcript needs, never arbitrary provider data.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, Serialize)]
+pub struct SearchEvidence {
+    provider: Option<String>,
+    note: Option<String>,
+    cached: bool,
+    intent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locked: Option<String>,
+    results: Vec<SearchSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, Serialize)]
+struct SearchSource {
+    title: String,
+    url: String,
+    snippet: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<SearchOrigin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, Serialize)]
+struct SearchOrigin {
+    branch: String,
+    provider: Option<String>,
+    cached: bool,
+}
+
+impl SearchEvidence {
+    fn from_call(tool: &ToolEntry, activity: ToolActivity) -> Option<Box<Self>> {
+        let result = tool.result.as_ref()?;
+        if activity != ToolActivity::WebSearch || result.succeeded() != Some(true) {
+            return None;
+        }
+        let data = result.data.as_ref()?;
+        // Empty, malformed or oversized receipts still have the original output block.
+        if !(1..=20).contains(&data["results"].as_array()?.len()) {
+            return None;
+        }
+        serde::Deserialize::deserialize(data).ok()
+    }
+}
+
 /// One tool call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -491,6 +534,8 @@ pub struct ToolView {
     pub input: Option<Block>,
     /// The result text, else live output.
     pub output: Option<Block>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<Box<SearchEvidence>>,
     /// Changed files, relative to the workspace.
     pub changed_paths: Vec<String>,
     /// `changed_paths` were found by comparing the project around a shell command, not reported by
@@ -635,6 +680,7 @@ impl ToolView {
             edit_preview: tool.edit_preview.clone(),
             input,
             output,
+            search: SearchEvidence::from_call(tool, activity),
             images: shown_images(tool, workspace, activity, &args),
             changed_paths,
             paths_observed,
@@ -1060,6 +1106,8 @@ pub struct Snapshot {
     pub turn_running: bool,
     pub turn_started_at_ms: Option<u64>,
     pub waiting_for_background: bool,
+    /// Names of the background jobs that wait is for.
+    pub waiting_jobs: Vec<String>,
     pub compacting: bool,
     pub background_compacting: bool,
     pub model_progress: Option<crate::model::ModelProgress>,
@@ -1293,6 +1341,7 @@ impl Snapshot {
             turn_running: conversation.turn_running(),
             turn_started_at_ms: conversation.turn_started_at_ms(),
             waiting_for_background: conversation.waiting_for_background(),
+            waiting_jobs: conversation.waiting_jobs().to_vec(),
             compacting: model.compacting,
             background_compacting: model.background_compacting,
             model_progress: model.model_progress,
@@ -1637,6 +1686,7 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
         turn_running,
         turn_started_at_ms,
         waiting_for_background,
+        waiting_jobs,
         compacting,
         background_compacting,
         model_progress,
@@ -1693,6 +1743,7 @@ pub fn patch(prev: &Snapshot, next: &Snapshot) -> serde_json::Map<String, Value>
     field!(turn_running, "turnRunning");
     field!(turn_started_at_ms, "turnStartedAtMs");
     field!(waiting_for_background, "waitingForBackground");
+    field!(waiting_jobs, "waitingJobs");
     field!(compacting, "compacting");
     field!(background_compacting, "backgroundCompacting");
     field!(model_progress, "modelProgress");

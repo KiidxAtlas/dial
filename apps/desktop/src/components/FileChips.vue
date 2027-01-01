@@ -17,6 +17,12 @@ const props = defineProps<{
   root?: string;
   turn?: number | null;
   inspect?: (path: string) => void;
+  /** One file per line in a card, as under an answer. */
+  card?: boolean;
+  /** Just the names, as in the opened work. */
+  brief?: boolean;
+  /** Why each file changed, by project path; shown in the card in place of its folder. */
+  steps?: ReadonlyMap<string, string>;
 }>();
 
 // Keep the inline preview short. The detailed turn review always lists every file.
@@ -42,10 +48,11 @@ const unlink = (path: string) => { if (linkedPath.value === link(path)) linkedPa
 onBeforeUnmount(() => { if (props.files.some(file => link(file.path) === linkedPath.value)) linkedPath.value = null; });
 
 const name = (path: string) => path.split(/[\\/]/).pop() || path;
+const folder = (path: string) => { const shown = link(path); return shown.slice(0, Math.max(0, shown.length - name(shown).length - 1)); };
 </script>
 
 <template>
-  <div ref="list" class="files" :class="{ detailed: $slots.default }">
+  <div ref="list" class="files" :class="{ detailed: $slots.default, card, brief }">
     <template v-for="file in ($slots.default || expanded ? files : files.slice(0, limit))" :key="file.path">
       <button
         class="file file-pill"
@@ -57,21 +64,23 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
         @blur="unlink(file.path)"
         @click="inspect ? inspect(file.path) : showDiff(file.path, turn)"
       >
-        <Icon name="file" :size="12" />
-        <span class="mono truncate">{{ root ? relativeTo(root, file.path) : name(file.path) }}</span>
-        <span v-if="file.binary" class="unknown">Binary</span>
+        <Icon name="file" :size="card ? 15 : 12" />
+        <template v-if="card"><span class="name truncate">{{ name(file.path) }}</span><small class="truncate">{{ steps?.get(link(file.path)) ?? folder(file.path) }}</small><span class="gap" /></template>
+        <span v-else class="mono truncate">{{ root && !brief ? relativeTo(root, file.path) : name(file.path) }}</span>
+        <template v-if="brief" />
+        <span v-else-if="file.binary" class="unknown">Binary</span>
         <span v-else-if="file.added == null || file.removed == null" class="unknown" aria-label="Line counts unavailable">—</span>
         <template v-else>
           <span class="added">+{{ file.added }}</span>
           <span class="removed">−{{ file.removed }}</span>
         </template>
-        <span v-if="file.overlap" class="removed" :title="file.overlap">!</span>
+        <span v-if="file.overlap" class="overlap" :title="file.overlap">!</span>
       </button>
       <slot :path="file.path" />
     </template>
     <button v-if="!$slots.default && files.length > limit" class="file" :aria-expanded="expanded" @click="resize(list, () => { expanded = !expanded; })">
       {{ expanded ? 'Show fewer' : `Show ${files.length - limit} more ${files.length - limit === 1 ? 'file' : 'files'}` }}
-      <span v-if="!expanded && hiddenOverlaps" class="removed">{{ hiddenOverlaps }} overlapping</span>
+      <span v-if="!expanded && hiddenOverlaps" class="sr-only">{{ hiddenOverlaps }} overlapping</span>
     </button>
   </div>
 </template>
@@ -112,6 +121,19 @@ const name = (path: string) => path.split(/[\\/]/).pop() || path;
 .added, .removed { flex: none; font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .added { color: var(--success); }
 .removed { color: var(--danger); }
+.files.card { display: block; padding: 5px; border-radius: var(--radius-lg); background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }
+.files.card .file { display: flex; width: 100%; max-width: 100%; height: auto; min-height: 39px; gap: 10px; padding: 7px 10px; border-radius: var(--radius-md); font-size: var(--text-md); color: var(--text); text-align: left; }
+.files.card .file:not(:hover, :focus-visible, .active, .linked) { background: transparent; }
+.files.card .file:hover, .files.card .file.active { box-shadow: none; }
+.files.card .file[aria-expanded] { color: var(--text-muted); font-size: var(--text-ui); }
+.files:is(.card, .brief) .file :deep(svg) { flex: none; color: var(--accent); }
+.overlap { flex: none; color: var(--warning); font-size: var(--text-xs); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.card .name { flex: 0 1 auto; min-width: 0; }
+.card small { flex: 0 100 auto; min-width: 0; font-size: var(--text-ui); color: var(--text-faint); }
+.card .gap { flex: 1; }
+.card :is(.added, .removed, .unknown) { font-size: var(--text-sm); }
+.files.card .file.settled { color: var(--text-faint); }
 /* Quieter through colour, not opacity, so the name stays readable over any background. */
 .file.settled, .file.settled :is(.unknown, .added, .removed) { color: var(--text-faint); }
 </style>

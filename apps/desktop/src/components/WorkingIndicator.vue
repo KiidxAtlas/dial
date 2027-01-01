@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from "vue";
 import { formatElapsed, type CacheState } from "../turnProgress";
+import { BASE_MS, EASE } from '../disclosure';
 import Icon from './Icon.vue';
 
 // `waiting`: the turn is paused on the user (an approval or a question), so it reads as a prompt
@@ -15,6 +16,8 @@ const props = defineProps<{
   canWrapUp?: boolean;
   wrappingUp?: boolean;
   cacheState?: CacheState;
+  /** Beside a work line, which already has the mark and says the phase. */
+  inline?: boolean;
 }>();
 const emit = defineEmits<{ wrapUp: [] }>();
 const statusText = ref<HTMLElement>();
@@ -28,7 +31,7 @@ watch(() => props.label, () => {
   handoff = el.animate([
     { transform: "translateY(3px)", opacity: 0.7 },
     { transform: "none", opacity: 1 },
-  ], { duration: 180, easing: "ease-out" });
+  ], { duration: BASE_MS, easing: EASE });
 }, { flush: "post" });
 
 // Only measured prompt prefill has a denominator. Other phases indicate activity, not completion.
@@ -42,8 +45,8 @@ const showMetrics = ref(false);
 </script>
 
 <template>
-  <div class="working" :class="{ waiting }">
-    <span class="glyph" :class="{ 'prefill-bar': measured }"
+  <div class="working" :class="{ waiting, inline }">
+    <span v-if="!inline || measured" class="glyph" :class="{ 'prefill-bar': measured }"
       :role="measured ? 'progressbar' : undefined" :aria-hidden="!measured"
       :aria-valuenow="measured ? Math.round((fraction ?? 0) * 100) : undefined"
       :aria-label="measured ? label : undefined">
@@ -59,7 +62,7 @@ const showMetrics = ref(false);
         </g>
       </svg>
     </span>
-    <span ref="statusText" class="label" role="status">{{ label }}</span>
+    <span v-if="!inline" ref="statusText" class="label" role="status">{{ label }}</span>
     <span v-if="elapsedLabel" class="elapsed">{{ elapsedLabel }}</span>
     <button v-if="metrics" type="button" class="show-metrics" :aria-expanded="showMetrics"
       :title="showMetrics ? 'Hide model metrics' : 'Show model metrics'"
@@ -95,6 +98,7 @@ const showMetrics = ref(false);
   margin-top: var(--space-sm);
   font-size: var(--text-sm);
 }
+.working.inline { margin-top: 0; }
 .glyph {
   display: flex;
   flex: none;

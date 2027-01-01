@@ -190,6 +190,32 @@ test(`${browserName}: minimum inspector fits long plan paths and all board tools
   }
 });
 
+test(`${browserName}: Browser comparison drafts contain only the chosen public links and cited passage`, async t => {
+  const { page, panel } = await inspector(t);
+  const prompt = page.locator('textarea[data-prompt]');
+  await prompt.fill('Existing draft');
+  const visit = (url, snippet) => page.evaluate(async ([url, snippet]) => {
+    const workspace = await import('/src/workspace.ts');
+    if (snippet) workspace.openEvidencePassage(url, snippet);
+    else workspace.openInBrowser(url);
+  }, [url, snippet]);
+  await visit('https://first.example/docs?secret=private#section');
+  const explore = panel.getByRole('button', { name: 'Explore', exact: true });
+  await explore.press('Enter');
+  assert.equal(await page.getByRole('menuitem', { name: 'Visit another source to compare' }).isEnabled(), false);
+  await page.keyboard.press('Escape');
+  await visit('https://second.example/guide?key=private', 'A cited passage about timeouts.');
+  await panel.getByText(/Cited passage ·/).press('Enter');
+  await panel.getByText('A cited passage about timeouts.', { exact: true }).waitFor();
+  await explore.press('Enter');
+  await page.getByRole('menuitem', { name: 'Draft comparison with…' }).press('Enter');
+  await page.getByRole('menuitem', { name: 'https://first.example/docs', exact: true }).press('Enter');
+  const text = await prompt.inputValue();
+  assert.match(text, /^Existing draft\n\n/);
+  for (const source of ['https://first.example/docs', 'https://second.example/guide', 'A cited passage about timeouts.']) assert.ok(text.includes(source));
+  assert.doesNotMatch(text, /=private|#section|:~:text=/i);
+});
+
 test(`${browserName}: background browser page can retry a failed reveal without navigating again`, async t => {
   const { page, panel, select } = await inspector(t);
   await page.evaluate(async () => {

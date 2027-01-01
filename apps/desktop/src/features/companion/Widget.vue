@@ -735,7 +735,7 @@ html[data-companion-panel] .widget:not(.folded) {
 .brand { min-width: 0; pointer-events: none; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .widget:not(.folded) .card { animation: reveal .18s var(--ease); }
+  .widget:not(.folded) .card { animation: reveal var(--dur-base) var(--ease); }
 }
 @keyframes reveal { from { opacity: .45; transform: translateY(4px); } }
 

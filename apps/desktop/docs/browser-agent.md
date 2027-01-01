@@ -72,7 +72,7 @@ The engine offers them as `mcp__dial_desktop__<name>`.
 | `browser_tab(action, id?)` | `list` the tabs (active one marked), `new` a blank tab, `select` one by id, or `close` one by id. The other tools act on the active tab. Up to 16 tabs; closing the last leaves a blank one. |
 | `browser_wait(text?, timeout_ms?)` | Wait for text to show (up to 30 s) |
 | `browser_eval(script)` | Run a function body (async; `await` works) and return JSON |
-| `browser_screenshot()` | PNG of the panel, returned as an MCP image block |
+| `browser_screenshot(viewport?, width?, height?)` | PNG of the active Browser tab, returned as an MCP image block. Defaults to a 1280×800 desktop viewport instead of the narrow sidebar panel (temporarily resized off-screen and restored); pass `viewport` (`desktop`, `tablet`, `phone`, `panel`) or logical `width` and `height` for another size |
 | `app_desktop(action, runId?, frameSeq?, token?, actions?)` | Launch graphical apps in a configured private guest or a connected VM. `state` checks readiness; `start` opens the guest in the App panel; `frame` returns the screen and a token; `input` runs a batch of up to 64 actions (`click` with `count`, `double_click`, `move`, `drag`, `scroll`, `press` with combos like `ctrl+c`, `type` with whole strings, `wait`) on that frame with one token and replies with the screen after it, plus the next token. Agent access is the user's switch in the App panel. |
 | `desktop_view(screenshot?)` | What the Dial Desktop window shows, as JSON (project, session, model, approval mode, pending approvals, plan, changes, sessions, open panels and settings page, appearance, notices); `screenshot` adds a PNG of the window (macOS) |
 | `desktop_commands(query?)` | Every command-palette action available now, with ids; filtered like the palette |
@@ -105,6 +105,13 @@ separate agent wiring:
 The panel opens on `browser_open` and shows each step. A "Dial: Clicking [4]" line sits above
 the page while a tool runs (`agent-browser` events, `workspace.agentActivity`). The user can take
 over at any time; it is one shared browser.
+
+An empty tab lists the web servers this chat started and others answering on common development
+ports, with the program behind each when the system can tell. **Stop** appears on servers Dial
+started, from a chat or the terminal panel, and asks first. It stops the command that started the
+server; for a local model it stops only the model's server. Servers started outside Dial have no
+Stop. On macOS and Linux this needs `lsof`; without it the servers are listed without a program or
+Stop.
 
 The panel's own controls, beside the address bar:
 

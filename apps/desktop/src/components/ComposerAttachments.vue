@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, watch } from "vue";
+import { computed, nextTick } from "vue";
 import type { OpenSnapshot } from "../types";
 import { draftReady, type Draft } from "../draftInput";
 import { RECORDING_INVESTIGATION } from "../taskRecipes";
 import { addToPrompt } from "../workspace";
-import { installMediaTools, loadMediaTools, mediaKind, mediaTools, missingMediaTools, reviewingMedia } from "../mediaTools";
+import { mediaKind, missingMediaTools } from "../mediaTools";
+import { capabilitySetup } from '../capabilitySetup';
 import { sendsNatively } from "../attachmentFormats";
 import AttachmentChip from './AttachmentChip.vue';
-import Icon from "./Icon.vue";
+import Icon from './Icon.vue';
 
 const props = defineProps<{
   snap: OpenSnapshot;
@@ -18,7 +19,7 @@ const props = defineProps<{
 const emit = defineEmits<{ selectPaste: [] }>();
 
 /** Tools the attached video or audio needs that aren't installed. */
-const mediaMissing = computed(() => missingMediaTools(props.draft.attachments.map((a) => a.name), mediaTools.report));
+const mediaMissing = computed(() => missingMediaTools(mediaAttached.value.map(a => a.name), capabilitySetup.report));
 /** Attached video and audio, prepared on send unless the user turns it off (the one approval). */
 const mediaAttached = computed(() => props.draft.attachments.filter((a) => !a.url && mediaKind(a.name)));
 const hasVideo = computed(() => mediaAttached.value.some(a => mediaKind(a.name) === 'video'));
@@ -26,6 +27,7 @@ const hasVideo = computed(() => mediaAttached.value.some(a => mediaKind(a.name) 
 const mediaNative = computed(() => mediaAttached.value.length > 0 && mediaAttached.value.every((a) => sendsNatively(a.name, props.snap.model)));
 const mediaLabel = computed(() => {
   if (mediaNative.value) return "Send the file to the model";
+  if (!capabilitySetup.report || mediaMissing.value.some(t => t.id === 'ffmpeg')) return 'Prepare video and audio on send';
   const frames = props.snap.model?.acceptsImages !== false && hasVideo.value;
   const speech = !mediaMissing.value.some((t) => t.id === "whisper-cpp");
   return frames && speech ? "Send frames and a transcript" : frames ? "Send frames" : speech ? "Send a transcript" : "Prepare video and audio on send";
@@ -33,7 +35,6 @@ const mediaLabel = computed(() => {
 function setMediaPrepare(on: boolean) {
   props.draft.attachments = props.draft.attachments.map((a) => (mediaKind(a.name) && !a.url ? { ...a, skipMedia: !on } : a));
 }
-watch(() => props.draft.attachments.some((a) => mediaKind(a.name)), (media) => { if (media) void loadMediaTools(); }, { immediate: true });
 
 function removeAttachment(key: string) {
   const target = props.draft;
@@ -57,18 +58,11 @@ function removeAttachment(key: string) {
       <Icon name="copy" :size="14" /> Pasted text · {{ pasted.split('\n').length }} {{ pasted.includes('\n') ? 'lines' : 'line' }}
     </button>
   </TransitionGroup>
-  <div v-if="mediaAttached.length" class="media-missing" :role="mediaMissing.length ? 'status' : undefined" @click.stop>
-    <template v-if="!mediaNative && mediaMissing.some((t) => t.id === 'ffmpeg')">
-      <Icon name="help" :size="13" />
-      <span>Dial can't look inside video or audio until FFmpeg is installed.</span>
-    </template>
-    <label v-else class="media-toggle" :title="mediaNative ? 'This model takes the audio or video itself; files over 14 MiB are re-encoded smaller with FFmpeg, and only recordings too long for that get frames and a transcript instead' : snap.model?.acceptsImages === false ? 'This model cannot view images, so only speech is transcribed' : 'Frames go to the model as images; the transcript is saved next to the file'">
+  <div v-if="mediaAttached.length" class="media-missing" @click.stop>
+    <label class="media-toggle" :title="mediaNative ? 'This model takes the audio or video itself; files over 14 MiB are re-encoded smaller with FFmpeg, and only recordings too long for that get frames and a transcript instead' : snap.model?.acceptsImages === false ? 'This model cannot view images, so only speech is transcribed' : 'Frames go to the model as images; the transcript is saved next to the file'">
       <input type="checkbox" :checked="mediaAttached.some((a) => !a.skipMedia)" @change="setMediaPrepare(($event.target as HTMLInputElement).checked)" />
       {{ mediaLabel }}
     </label>
-    <button v-if="!mediaNative && mediaMissing.length" :disabled="reviewingMedia || !!mediaTools.installing" @click="installMediaTools(mediaMissing)">
-      {{ mediaTools.progress || (reviewingMedia ? 'Reviewing setup…' : 'Set up recording support…') }}
-    </button>
     <button v-if="draftReady(draft) && hasVideo" type="button" title="Draft an investigation prompt using this recording and any supporting files"
       :disabled="draft.text.includes(RECORDING_INVESTIGATION)" @click="addToPrompt(RECORDING_INVESTIGATION)">
       Investigate this recording
@@ -105,7 +99,6 @@ function removeAttachment(key: string) {
   font-size: var(--text-sm);
   color: var(--text-muted);
 }
-.media-missing svg { flex: none; color: var(--warning); }
 .media-missing button {
   padding: 3px 9px;
   border-radius: var(--radius-sm);

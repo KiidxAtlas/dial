@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isProjectRelativePath, joinPath, projectFileLink, relativeTo, separatorOf, shellQuote } from './paths.ts';
+import { externalFileLink, isProjectRelativePath, joinPath, projectFileLink, relativeTo, separatorOf, shellQuote } from './paths.ts';
 
 test('only normalized portable selections can be restored or linked from command output', () => {
   for (const path of ['.env.example', 'src/a file.ts', 'a'.repeat(4096)]) assert.ok(isProjectRelativePath(path), path);
@@ -57,6 +57,15 @@ test('file citations accept Windows drive paths without admitting URL schemes', 
     ...['#anchor', 'file:///tmp/a', 'file://server/share/a.ts', 'data:text/plain,x', 'javascript:alert(1)', 'https://site', 'x://host/a', 'C:relative'].map(href => [win, href, null]),
   ]) assert.deepEqual(projectFileLink(root, href), want, href);
   assert.throws(() => projectFileLink(win, 'bad%escape'), URIError);
+});
+
+test('local file URLs outside the project decode without admitting remote hosts', () => {
+  for (const [href, want] of [
+    ['file:///Users/me/.gemini/research-tab-light.png', { path: '/Users/me/.gemini/research-tab-light.png', lines: null }],
+    ['file://localhost/tmp/a%20b.md#L4-L9', { path: '/tmp/a b.md', lines: { start: 4, end: 9 } }],
+    ['file:///C:/Users/me/notes.md#L12', { path: 'C:/Users/me/notes.md', lines: { start: 12, end: 12 } }],
+    ...['file://server/share/a.ts', 'https://example.com/a.png', 'javascript:alert(1)', 'data:text/plain,x', '#anchor', '/tmp/a.png'].map(href => [href, null]),
+  ]) assert.deepEqual(externalFileLink(href), want, href);
 });
 
 test('a path placed in the terminal stays one literal word', () => {

@@ -79,11 +79,11 @@ const install = () => run("install", async () => {
 </script>
 
 <template>
-  <SGroup title="Chrome extension" description="Use Desktop’s Browser pane for project previews or standalone Chromium for a separate session. Neither needs this extension.">
-    <SRow label="Use my Chrome tabs" :description="`The local relay lets Dial act as you in signed-in tabs. Turning it off disables the relay, not other browser attachments.${savedFor}`">
+  <SGroup title="Chrome extension" description="Lets Dial work in Chrome tabs where you’re already signed in. You don’t need it for previews in Dial’s own Browser pane.">
+    <SRow label="Use my Chrome tabs" :description="`Dial can act as you in those tabs. Turning this off stops the extension’s local relay, not other browser attachments.${savedFor}`">
       <SSwitch :model-value="on" label="Use my Chrome tabs" :disabled="!!busy || !relay" @update:model-value="toggle" />
     </SRow>
-    <SRow label="Extension files" description="Write them once, and again after updating Dial.">
+    <SRow label="Extension files" description="Set this up once, and again after updating Dial.">
       <button type="button" class="btn btn-secondary" :disabled="!!busy" @click="install">{{ busy === "install" ? "Writing…" : folder ? "Write again" : "Set up extension" }}</button>
     </SRow>
     <div v-if="folder" class="s-row stacked">

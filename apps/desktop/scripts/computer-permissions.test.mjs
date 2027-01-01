@@ -18,7 +18,7 @@ for (const [backend, buttons] of [['macos', 1], ['linux', 0]]) {
         return cmd === 'engine_call' && args.method === 'computer_status' ? { ...result, capabilities: { ...result.capabilities, backend, capturePermission: window.granted ? 'granted' : 'denied' } } : result;
       };
       const { ui } = await import('/src/ui.ts');
-      ui.settingsTab = 'integrations';
+      ui.settingsTab = 'computer';
       ui.settingsOpen = true;
     }, backend);
     const settings = page.getByRole('dialog', { name: 'Settings' });

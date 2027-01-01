@@ -1262,7 +1262,7 @@ const HANDLERS: Record<string, Handler> = {
   },
   undo: async ({ snap, args }) => {
     if (args[0]?.toLowerCase() === "files") {
-      return showResult({ title: "Undo files only", text: "To restore a file without rewinding the chat, open Turn results in the chat, choose a recorded turn and file under Checkpoint review, then use Restore file if offered. To restore a turn’s files together, use /undo files [n] in the owning terminal session." });
+      return showResult({ title: "Undo files only", text: "To restore a file without rewinding the chat, open Details under an answer, then Recorded results & checkpoints. Choose a recorded turn and file under Checkpoint review, then use Restore file if offered. Undo files under an answer restores everything that turn changed. To restore a turn’s files together, use /undo files [n] in the owning terminal session." });
     }
     const turns = Number(args[0] ?? 1);
     if (!(turns >= 1)) return usage("undo", "[n|files]");

@@ -157,13 +157,34 @@ fn exploring_and_editing(d: &mut Demo<'_>) {
         ok("tokio 1.40 · time/instant.rs"),
     );
     d.respond();
+    d.text("I’ll check the HTTP specifications before changing the middleware.");
+    d.respond();
+    let mut status = ok("RFC 6585 §4: 429 Too Many Requests");
+    status["data"] = json!({"provider":"exa","intent":"docs","cached":false,"results":[
+        {"title":"RFC 6585 · Additional HTTP Status Codes","url":"https://www.rfc-editor.org/rfc/rfc6585","snippet":"The 429 status code indicates that the user has sent too many requests in a given amount of time."},
+        {"title":"429 Too Many Requests","url":"https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/429","snippet":"A Retry-After header may be included to indicate how long a client should wait."}
+    ]});
     d.call(
         "web_search",
         "Web search",
         "token bucket Retry-After",
         json!({"query": "token bucket Retry-After"}),
-        ok("RFC 6585 §4: 429 Too Many Requests"),
+        status,
     );
+    let mut timing = ok("Retry-After accepts a date or a delay in seconds.");
+    timing["data"] = json!({"provider":"exa","intent":"docs","cached":true,"results":[
+        {"title":"RFC 9110 · HTTP Semantics","url":"https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3","snippet":"The value of this field can be either an HTTP-date or a number of seconds to delay after receiving the response."}
+    ]});
+    d.call(
+        "web_search",
+        "Web search",
+        "Retry-After delay seconds",
+        json!({"query":"Retry-After delay seconds", "intent":"docs", "cache":true}),
+        timing,
+    );
+    d.respond();
+    d.text("Use **429 Too Many Requests** when a client exceeds its limit. [RFC 6585](https://www.rfc-editor.org/rfc/rfc6585) allows a Retry-After header.");
+    d.respond();
     d.call(
         "web_fetch",
         "Fetch",

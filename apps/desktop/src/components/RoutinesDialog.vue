@@ -18,9 +18,9 @@ function openSettings() {
 
 <template>
   <Overlay :open="open" label="Routines" width="640px" max-height="86vh" top teleport class="routines" @close="emit('close')">
-    <header class="head">
-      <div class="head-text">
-        <h2><Icon name="clock" :size="18" /> Routines</h2>
+    <header class="dialog-head head">
+      <div>
+        <h2>Routines</h2>
         <p>Schedule recurring tasks for this project.</p>
       </div>
       <button type="button" class="icon-btn" aria-label="Routine settings" title="Routine settings" @click="openSettings"><Icon name="gear" :size="14" /></button>
@@ -33,10 +33,6 @@ function openSettings() {
 </template>
 
 <style scoped>
-.head { display: flex; align-items: flex-start; gap: var(--space-xs); padding: var(--space-lg) var(--space-lg) var(--space-sm); }
-.head-text { flex: 1; min-width: 0; }
-.head h2 { display: flex; align-items: center; gap: var(--space-xs-sm); margin: 0; font-size: var(--text-lg, 17px); font-weight: 600; color: var(--text); }
-.head h2 svg { color: var(--accent); }
-.head p { margin: 4px 0 0; color: var(--text-muted); font-size: var(--text-sm); }
+.head { padding: var(--space-lg) var(--space-lg) var(--space-sm); }
 .body { padding: var(--space-sm) var(--space-lg) var(--space-lg); overflow: auto; }
 </style>

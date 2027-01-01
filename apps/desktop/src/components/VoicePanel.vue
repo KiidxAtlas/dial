@@ -178,6 +178,6 @@ function editHeard() {
   .text { flex-basis: 100%; order: 1; }
 }
 button:enabled:hover { filter: brightness(1.12); }
-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .meter i { transition: none; } }
 </style>

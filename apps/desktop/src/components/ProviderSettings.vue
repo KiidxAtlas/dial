@@ -6,9 +6,11 @@ import { engine, models, openExternal, providerApi, restartQueued, restartWhenId
 import { applySettingsChange, engineCall, readable, settingsApplyNote, type SettingsApply } from "../engineTools";
 import { checkEndpoint, editedTable, endpointForm, endpointTable, ENDPOINT_PROTOCOLS, localEndpoint, localServers, testProviderId, testResult, type EndpointForm, type ListedReply, type LocalServer, type TestResult } from "../providerEndpoint";
 import type { ModelOption, OpenSnapshot, SettingScope, Snapshot } from "../types";
-import { modelDefault, modelKey, usableModels } from "../modelPicker";
+import { matchProviders, providerDirectory } from "../providerDirectory";
+import { chatReadiness, modelDefault, modelKey, usableModels } from "../modelPicker";
 import { ui } from "../ui";
 import { needsEngineInstall } from "../updates";
+import DefaultModel from "./DefaultModel.vue";
 import SGroup from "./settings/SGroup.vue";
 import SRow from "./settings/SRow.vue";
 
@@ -33,46 +35,73 @@ const busyKey = computed(() => [...keys.value, ...(endpointKeys.value ?? [])].fi
 const accountId = ref(""), keyId = ref("");
 const account = computed(() => accounts.value.find(p => p.provider === accountId.value));
 const keyProvider = computed(() => keys.value.find(p => p.provider === keyId.value));
-const accountSelect = ref<HTMLSelectElement | null>(null), keySelect = ref<HTMLSelectElement | null>(null);
-const connected = computed(() => [
+const managedControl = ref<HTMLButtonElement | null>(null);
+const savedProviders = computed(() => [
   ...accounts.value.filter(p => p.signed_in),
   ...keys.value.filter(p => p.key_saved),
 ]);
 
-// ── One section at a time ────────────────────────────────────────────────────
+// ── Adding and managing ──────────────────────────────────────────────────────
 
-type Method = "account" | "key" | "local" | "endpoint" | "cli";
-/** The open section: `null` follows the default (sign-in while nothing is connected), `""` is closed. */
-const method = ref<Method | "" | null>(null);
-/** The connected provider whose section is open; otherwise the section adds a new one. */
+/** Rows shown before "Show all": enough for the common providers without a wall of names. */
+const FIRST = 6;
+const providerQuery = ref(""), showAll = ref(false);
+const directory = computed(() => providerDirectory(accounts.value, keys.value));
+const matches = computed(() => matchProviders(directory.value, providerQuery.value));
+const listed = computed(() => showAll.value || providerQuery.value.trim() ? matches.value : matches.value.slice(0, FIRST));
+
+const directoryList = ref<HTMLElement | null>(null);
+/** "Show all" goes away once used: continue from the first row it revealed. */
+async function showEvery() {
+  const row = listed.value.length;
+  showAll.value = true;
+  await nextTick();
+  directoryList.value?.querySelectorAll(".s-row")[row]?.querySelector("button")?.focus();
+}
+
+/** The open section for a server that is not in the list. */
+const method = ref<"local" | "endpoint" | "">("");
+/** The saved provider whose controls are open. */
 const managed = ref("");
-const shown = computed<Method | "">(() => method.value ?? (loaded.value && !connected.value.length && !configured.value.length ? "account" : ""));
+const managedKey = computed(() => managed.value.startsWith("api-key:"));
 const canAddEndpoint = computed(() => hasProject.value || !!globalTables.value);
-const methods = computed(() => ([
-  { id: "account", label: "Account" },
-  { id: "key", label: "API key" },
-  { id: "local", label: "Local server", hidden: !canTest.value },
-  { id: "endpoint", label: "Custom endpoint", hidden: !canAddEndpoint.value },
-  { id: "cli", label: "CLI" },
-] as { id: Method; label: string; hidden?: boolean }[]).filter(m => !m.hidden));
-function show(next: Method | "") {
+function show(next: "local" | "endpoint" | "") {
   managed.value = "";
   method.value = next;
   if (next === "endpoint") openForm();
   else if (!editing.value) adding.value = false;
   if (next === "local") void findLocal();
 }
+function select(provider: string) {
+  managed.value = provider;
+  if (managedKey.value) keyId.value = provider;
+  else accountId.value = provider;
+}
 async function manage(p: ProviderAccount | KeyProvider) {
   if (managed.value === p.provider) { show(""); return; }
-  const isAccount = 'signed_in' in p;
-  show(isAccount ? "account" : "key");
-  managed.value = p.provider;
-  if (isAccount) accountId.value = p.provider;
-  else keyId.value = p.provider;
+  show("");
+  select(p.provider);
   await nextTick();
-  const control = isAccount ? accountSelect.value : keySelect.value;
+  const control = managedControl.value;
   control?.focus();
   control?.scrollIntoView({ block: 'center' });
+}
+/** Connect a provider from the list, then leave its controls open for the next step. */
+async function connect(provider: string) {
+  if (session === null || busy.value || storedBusy.value) return;
+  show("");
+  if (provider.startsWith("api-key:")) keyId.value = provider;
+  else accountId.value = provider;
+  await start(provider);
+  if (savedProviders.value.some(p => p.provider === provider)) select(provider);
+}
+/** Progress and results share one place, above the list that started them. */
+const statusArea = ref<HTMLElement | null>(null);
+async function showStatus() {
+  await nextTick();
+  statusArea.value?.scrollIntoView({ block: "nearest" });
+  // The button that started this is gone while it runs: continue from the result, not the window.
+  if (document.activeElement === document.body) statusArea.value?.focus({ preventScroll: true });
 }
 const loaded = ref(false), loading = ref(false), error = ref(""), notice = ref("");
 const busy = ref(""), signingOut = ref(false), cancelling = ref(false);
@@ -105,11 +134,11 @@ function event(e: ProviderEvent) {
 async function list(id: number) {
   const result = await providerApi.list(id);
   if (id !== session) return;
+  tests.value = {}; // A credential change invalidates earlier probes, including in-flight results.
   accounts.value = result.providers;
   keys.value = result.key_providers ?? [];
   endpointKeys.value = result.endpoint_keys ?? null;
-  if (!account.value) accountId.value = accounts.value[0]?.provider ?? "";
-  if (!keyProvider.value) keyId.value = (keys.value.find(p => p.provider === "api-key:anthropic") ?? keys.value[0])?.provider ?? "";
+  if (managed.value && !savedProviders.value.some(p => p.provider === managed.value)) managed.value = "";
   loaded.value = true;
 }
 async function load() {
@@ -140,17 +169,16 @@ async function start(provider: string, logout = false) {
     if (!ok || session !== id || accountId.value !== provider || busy.value || storedBusy.value) return;
   }
   const wasSignedIn = accountId.value === provider && account.value?.signed_in;
-  // Signing in connects the first provider; keep its section open for the next step.
-  method.value = shown.value;
   busy.value = provider;
   signingOut.value = logout;
   error.value = notice.value = url.value = next.value = "";
   const key = provider.startsWith("api-key:");
   progress.value = logout ? "Signing out…" : key ? "Preparing secure input…" : "Starting sign-in…";
+  void showStatus();
   try {
     await (logout ? providerApi.logout : providerApi.login)(id, provider);
     if (id !== session) return;
-    notice.value = logout ? "Signed out." : `${key ? "API key saved." : "Signed in."}${hasProject.value ? "" : " Open a project to choose a model."}`;
+    notice.value = logout ? "Signed out." : `${key ? `${keys.value.find(p => p.provider === provider)?.name ?? "API"} key saved.` : "Signed in."}${hasProject.value || !globalTables.value ? "" : " Now choose the model new chats start with."}`;
     if (!logout) next.value = testProviderId(provider);
     void engine.refreshModels();
     await list(id);
@@ -162,6 +190,7 @@ async function start(provider: string, logout = false) {
       busy.value = url.value = answer.value = "";
       prompt.value = null;
       cancelling.value = signingOut.value = false;
+      void showStatus();
     }
   }
 }
@@ -205,12 +234,13 @@ async function cancel() {
 const next = ref(""), reconnecting = ref(false);
 const openChat = computed(() => props.snap.workspace && props.snap.connection.state === "live" && !props.snap.historyLoading ? props.snap as OpenSnapshot : null);
 const canReconnect = computed(() => next.value === "reconnect" && !!openChat.value);
-const readyModels = computed(() => !openChat.value || !next.value || next.value === "reconnect" ? [] : usableModels(models.value)
-  .filter(m => m.provider === next.value && !m.catalogOnly && (m.roleReadiness?.chat?.state ?? "ready") === "ready"));
-/** Named only when nothing has to be guessed: the saved default, or the provider's one ready model. */
+const selectableModels = computed(() => !openChat.value || !next.value || next.value === "reconnect" ? [] : usableModels(models.value)
+  .filter(m => m.provider === next.value && !m.catalogOnly && chatReadiness(m)?.state !== "needs_setup"));
+/** Older engines omit readiness. Allow explicit selection of listed rows without claiming verification. */
 const suggested = computed(() => {
   const route = modelDefault(settingsPage.value?.settings.find(s => s.key === "model"))?.route;
-  return readyModels.value.find(m => route === modelKey(m)) ?? (readyModels.value.length === 1 ? readyModels.value[0] : undefined);
+  const choices = selectableModels.value.filter(m => chatReadiness(m)?.state === "ready" || (!chatReadiness(m) && m.listed));
+  return choices.find(m => route === modelKey(m)) ?? (choices.length === 1 ? choices[0] : undefined);
 });
 async function reconnect() {
   const chat = openChat.value;
@@ -279,8 +309,14 @@ async function changeStored(a: StoredAccount, action: "select" | "remove") {
 async function endpointCall<T = Record<string, unknown>>(method: EndpointMethod, params: Record<string, unknown>, destination: Snapshot): Promise<T> {
   if (destination.workspace) return engineCall<T>(method, params, destination.workspace.root, { engineId: destination.engineId, sessionId: destination.sessionId });
   if (session === null) throw new Error("Provider setup has closed. Reopen this page.");
-  return providerApi.endpoint<T>(session, method, params);
+  const id = session;
+  if (method !== "list_models") return providerApi.endpoint<T>(id, method, params);
+  // The setup connection runs one listing at a time and refuses a second.
+  const run = listing.then(() => providerApi.endpoint<T>(id, method, params));
+  listing = run.catch(() => {});
+  return run;
 }
+let listing: Promise<unknown> = Promise.resolve();
 async function applyEndpoints(destination: Snapshot): Promise<SettingsApply> {
   return destination.workspace ? applySettingsChange({ ...destination, workspace: destination.workspace }) : "applied";
 }
@@ -316,15 +352,16 @@ const tests = ref<Record<string, { busy: boolean; result?: TestResult; error?: s
 async function testConnection(provider: string, destination = props.snap) {
   if (tests.value[provider]?.busy || !canTest.value || !stillHere(destination)) return;
   tests.value = { ...tests.value, [provider]: { busy: true } };
+  const pending = tests.value[provider];
   let next: { busy: boolean; result?: TestResult; error?: string };
   try {
     const reply = await endpointCall<ListedReply>("list_models", { provider, refresh: true }, destination);
     next = { busy: false, result: testResult(reply, provider) };
-    if (next.result?.ok && stillHere(destination)) refreshPicker(destination);
+    if (next.result?.ok && tests.value[provider] === pending && stillHere(destination)) refreshPicker(destination);
   } catch (e) {
     next = { busy: false, error: `Test failed: ${readable(e)}` };
   }
-  if (stillHere(destination)) tests.value = { ...tests.value, [provider]: next };
+  if (tests.value[provider] === pending && stillHere(destination)) tests.value = { ...tests.value, [provider]: next };
 }
 const testText = (provider: string) => {
   const t = tests.value[provider];
@@ -335,7 +372,8 @@ const testStatus = (provider: string) => {
   const t = tests.value[provider];
   if (!t) return null;
   if (t.busy) return { text: "Testing…" };
-  return t.error || !t.result?.ok ? { text: "Failed", kind: "bad" as const } : { text: "Connected", kind: "ok" as const };
+  if (t.result?.ok === null) return { text: "Unverified" };
+  return t.error || !t.result?.ok ? { text: "Failed", kind: "bad" as const } : { text: "Reachable", kind: "ok" as const };
 };
 
 // ── Local servers ────────────────────────────────────────────────────────────
@@ -345,6 +383,7 @@ let localRun = 0;
 async function findLocal() {
   const run = ++localRun, destination = props.snap;
   const here = () => run === localRun && stillHere(destination);
+  local.value = null;
   localBusy.value = true;
   localError.value = "";
   try {
@@ -424,16 +463,17 @@ function stillHere(destination: Snapshot) {
 
 watch([() => props.snap.workspace?.root, () => props.snap.engineId, () => props.snap.sessionId, () => props.snap.historyLoading], () => {
   tests.value = {};
+  next.value = "";
   // The open section is the user's place on the page; only its results belong to the old chat.
   local.value = null;
-  if (shown.value === "local") void findLocal();
+  if (method.value === "local") void findLocal();
   adding.value = false;
   editing.value = null;
   formError.value = formNotice.value = "";
 });
 
 // Saving or cancelling a new endpoint closes its section.
-watch(adding, open => { if (!open && method.value === "endpoint") method.value = null; });
+watch(adding, open => { if (!open && method.value === "endpoint") method.value = ""; });
 function openForm(id: string | null = null) {
   if (id && method.value === "endpoint") method.value = "";
   editing.value = id;
@@ -521,33 +561,25 @@ async function removeEndpoint(p: { id: string; label: string }) {
 <template>
   <p v-if="unavailable" class="s-note">{{ unavailable }}</p>
   <template v-else>
-    <SGroup title="Connected providers" description="Accounts and API keys saved in Dial.">
-      <template v-if="loaded">
-        <SRow v-for="p in connected" :key="p.provider" :label="p.name" :status="{ text: 'signed_in' in p ? 'Signed in' : 'API key saved', kind: 'ok' }">
-          <button class="btn btn-secondary" :aria-expanded="managed === p.provider" :aria-label="`Manage ${p.name} ${'signed_in' in p ? 'account' : 'API key'}`" :disabled="!!busy || !!storedBusy" @click="manage(p)">{{ managed === p.provider ? "Done" : "Manage" }}</button>
-        </SRow>
-      </template>
-      <SRow v-else :label="loading ? 'Loading providers…' : 'Could not load provider accounts'" :description="loading ? undefined : 'Try again or check the engine in Settings → Updates.'">
+    <SGroup v-if="!loaded" title="Providers">
+      <SRow :label="loading ? 'Loading providers…' : 'Could not load provider accounts'" :description="loading ? undefined : 'Try again or check the engine in Settings → Updates.'">
         <button v-if="!loading" class="btn btn-secondary" @click="load">Try again</button>
       </SRow>
-      <SRow :label="connected.length ? 'Add another provider' : 'Add a provider'" description="Sign in, use an API key, or connect a server you run." :stacked="!!shown && !managed">
-        <div v-if="shown && !managed" class="segmented" role="group" aria-label="How to connect">
-          <button v-for="m in methods" :key="m.id" type="button" :aria-pressed="shown === m.id" :class="{ on: shown === m.id }" :disabled="!!busy || !!storedBusy || saving" @click="show(m.id)">{{ m.label }}</button>
-        </div>
-        <button v-else class="btn btn-primary" :disabled="!!busy || !!storedBusy || saving" @click="show('account')">Add provider</button>
+    </SGroup>
+    <SGroup v-else-if="savedProviders.length" title="Connected providers">
+      <SRow v-for="p in savedProviders" :key="p.provider" :label="p.name" :status="{ text: 'signed_in' in p ? 'Signed in' : 'API key saved' }">
+        <button class="btn btn-secondary" :aria-expanded="managed === p.provider" :aria-label="`Manage ${p.name} ${'signed_in' in p ? 'account' : 'API key'}`" :disabled="!!busy || !!storedBusy" @click="manage(p)">{{ managed === p.provider ? "Done" : "Manage" }}</button>
       </SRow>
     </SGroup>
-    <SGroup v-if="shown === 'account' && loaded" title="Provider account" description="Connect a subscription or sign in with your provider.">
-      <SRow v-if="loaded && account" label="Account" :description="[account.signed_in ? 'Signed in' : 'Not signed in', account.signed_in && testText(testProviderId(account.provider))].filter(Boolean).join(' · ')" :status="account.signed_in ? testStatus(testProviderId(account.provider)) : null">
-        <select ref="accountSelect" v-model="accountId" class="s-select" aria-label="Account provider" :disabled="!!busy || !!storedBusy"><option v-for="p in accounts" :key="p.provider" :value="p.provider">{{ p.name }}</option></select>
+    <SGroup v-if="managed && !managedKey && loaded && account" :title="account.name" description="Testing checks model listings, not whether a chat will work.">
+      <SRow label="Account" :description="[account.signed_in ? 'Signed in' : 'Not signed in', account.signed_in && testText(testProviderId(account.provider))].filter(Boolean).join(' · ')" :status="account.signed_in ? testStatus(testProviderId(account.provider)) : null">
         <button v-if="account.signed_in && canTest" class="btn btn-secondary" :disabled="!!busy || tests[testProviderId(account.provider)]?.busy" @click="testConnection(testProviderId(account.provider))">Test connection</button>
-        <button class="btn btn-secondary" :disabled="!!busy || !!storedBusy" @click="start(accountId, account.signed_in)">{{ account.signed_in ? 'Sign out' : 'Sign in' }}</button>
+        <button ref="managedControl" class="btn btn-secondary" :disabled="!!busy || !!storedBusy" @click="start(accountId, account.signed_in)">{{ account.signed_in ? 'Sign out' : 'Sign in' }}</button>
       </SRow>
-      <SRow v-else-if="loaded" label="No subscription accounts available" description="This engine listed no providers that sign in through Dial. CLI providers and API keys are separate." />
-      <template v-if="loaded && account?.signed_in && stored.length">
+      <template v-if="account.signed_in && stored.length">
         <SRow v-for="a in stored" :key="a.key" :label="a.detail || a.key" :description="a.detail ? a.key : undefined" :status="a.active ? { text: 'Active', kind: 'ok' } : null">
           <button v-if="!a.active" class="btn btn-secondary" :disabled="!!storedBusy || !!busy" @click="changeStored(a, 'select')">{{ storedBusy === a.key ? "Switching…" : "Use this account" }}</button>
-          <button class="btn btn-secondary" :disabled="!!storedBusy || !!busy" @click="changeStored(a, 'remove')">Remove</button>
+          <button class="btn btn-danger" :disabled="!!storedBusy || !!busy" @click="changeStored(a, 'remove')">Remove</button>
         </SRow>
         <SRow label="Add another account" description="Sign in again to keep a second account for this provider and switch between them here.">
           <button class="btn btn-secondary" :disabled="!!busy || !!storedBusy" @click="start(accountId)">Sign in to another</button>
@@ -555,19 +587,57 @@ async function removeEndpoint(p: { id: string; label: string }) {
       </template>
       <template v-if="storedError" #after><p role="alert" class="s-note bad">{{ storedError }}</p></template>
     </SGroup>
-    <SGroup v-if="shown === 'local'" title="Local server" description="Dial looks for Ollama and LM Studio on this computer. Their models need no key or address.">
-      <SRow v-if="localBusy && !local" label="Looking for Ollama and LM Studio…" />
-      <SRow v-for="s in local ?? []" :key="s.id" :label="s.name" :description="s.text" :status="s.running ? { text: 'Running', kind: 'ok' } : { text: 'Not connected' }">
-        <button v-if="s.models && openChat" class="btn btn-secondary" :aria-label="`Choose a model from ${s.name}`" @click="chooseLocal(s.id)">Choose a model</button>
+    <SGroup v-if="managedKey && loaded && keyProvider" :title="keyProvider.name" description="Testing checks model listings, not whether a chat will work.">
+      <SRow label="API key" :description="[!keyProvider.key_saved ? 'No saved key' : canRemoveKey(keyProvider) ? 'Key saved' : 'Key saved. This engine does not support removing saved keys from Desktop.', testText(testProviderId(keyProvider.provider))].filter(Boolean).join(' · ')" :status="testStatus(testProviderId(keyProvider.provider))">
+        <button ref="managedControl" class="btn btn-secondary" :disabled="!!busy" @click="start(keyId)">{{ keyProvider.key_saved ? 'Replace key' : 'Add key' }}</button>
+        <button v-if="canTest" class="btn btn-secondary" :disabled="!!busy || tests[testProviderId(keyProvider.provider)]?.busy" @click="testConnection(testProviderId(keyProvider.provider))">Test connection</button>
+        <button v-if="canRemoveKey(keyProvider)" class="btn btn-danger" :disabled="!!busy" @click="removeKey()">Remove key</button>
       </SRow>
-      <SRow label="Not listed?" description="Use a custom endpoint for another server or address.">
-        <button class="btn btn-secondary" :disabled="localBusy" @click="findLocal">{{ localBusy ? "Checking…" : "Check again" }}</button>
-        <button v-if="canAddEndpoint" class="btn btn-secondary" @click="show('endpoint')">Enter an address</button>
-      </SRow>
-      <template v-if="localError" #after><p role="alert" class="s-note bad">{{ localError }}</p></template>
     </SGroup>
-    <SGroup v-if="shown === 'cli'" title="CLI providers" description="These providers manage their own sign-in outside Dial." aria-label="CLI providers">
-      <SRow label="Antigravity CLI" description="Install Google’s Antigravity CLI, then run agy in a terminal to sign in. Check the CLI here to load its models." :status="testStatus(antigravityProvider)" stacked>
+    <div ref="statusArea" class="status-area" tabindex="-1">
+      <SGroup v-if="busy" :title="busyKey?.name ?? account?.name">
+        <SRow :label="prompt?.message || progress" stacked>
+          <form v-if="prompt" class="answer" @submit.prevent="submit">
+            <input ref="input" v-model="answer" class="s-input grow" :aria-label="prompt.message" :placeholder="prompt.placeholder || undefined" :type="prompt.secret ? 'password' : 'text'" autocomplete="off" spellcheck="false" />
+            <button class="btn btn-primary" :disabled="cancelling || (!answer && !prompt.allow_empty)">{{ busyKey ? 'Save key' : 'Continue' }}</button>
+          </form>
+          <button v-if="url" class="btn btn-secondary" @click="openExternal(url)">Open sign-in page</button>
+          <button v-if="!signingOut" class="btn btn-secondary" :disabled="cancelling" @click="cancel">Cancel</button>
+        </SRow>
+      </SGroup>
+      <p v-if="error" role="alert" class="s-note">{{ error }}</p>
+      <p v-if="notice" role="status" class="s-note">{{ notice }}</p>
+      <div v-if="canReconnect || selectableModels.length" class="next">
+        <button v-if="canReconnect" class="btn btn-secondary" :disabled="reconnecting" @click="reconnect">{{ reconnecting ? "Reconnecting…" : restartQueued(snap) ? "Cancel reconnect" : snap.turnRunning ? "Reconnect when this turn ends" : "Reconnect now" }}</button>
+        <template v-else>
+          <button v-if="suggested" class="btn btn-primary" @click="chooseModel(suggested)">Use {{ suggested.label }}</button>
+          <button class="btn btn-secondary" @click="chooseModel()">Choose a model</button>
+        </template>
+      </div>
+    </div>
+    <DefaultModel v-if="!hasProject && globalTables && loaded && !busy && (savedProviders.length || configured.length)" :key="savedProviders.map(p => p.provider).join()" :prefer="next" :auto="savedProviders.length > 0" :list="() => endpointCall<ListedReply>('list_models', { refresh: true }, snap)" />
+    <SGroup v-if="loaded && !busy" :title="savedProviders.length ? 'Add another provider' : 'Add a provider'" description="Use an account you already have, or paste an API key. Both are saved on this computer for every project.">
+      <div v-if="directory.length > FIRST" class="s-card-pad">
+        <input v-model="providerQuery" type="search" class="s-input provider-search" aria-label="Search providers" :placeholder="`Search ${directory.length} providers`" autocomplete="off" spellcheck="false" />
+      </div>
+      <div v-if="listed.length" ref="directoryList" class="directory">
+        <SRow v-for="p in listed" :key="p.id" :label="p.name" :description="p.detail">
+          <button v-if="p.account" class="btn btn-secondary" :aria-label="`Sign in to ${p.name}`" :disabled="!!storedBusy || saving" @click="connect(p.account)">Sign in</button>
+          <button v-if="p.key" class="btn btn-secondary" :aria-label="`Add key for ${p.name}`" :disabled="!!storedBusy || saving" @click="connect(p.key)">Add key</button>
+        </SRow>
+      </div>
+      <SRow v-if="directory.length && !matches.length" label="No other provider matches" description="Connected providers are listed above. For a server that is not in the list, add a custom endpoint below." />
+      <button v-if="listed.length < matches.length" type="button" class="s-row show-all" @click="showEvery">Show all {{ matches.length }} providers</button>
+      <SRow v-if="!keys.length" label="API-key setup unavailable" description="Update the engine in Settings → Updates to add a key here." />
+    </SGroup>
+    <SGroup v-if="loaded && !busy" title="Other ways to connect" aria-label="Other ways to connect">
+      <SRow v-if="canTest" label="Local server" description="Ollama or LM Studio running on this computer.">
+        <button class="btn btn-secondary" :aria-expanded="method === 'local'" :disabled="!!storedBusy || saving" @click="show(method === 'local' ? '' : 'local')">Look for servers</button>
+      </SRow>
+      <SRow v-if="canAddEndpoint" label="Custom endpoint" description="A company proxy, vLLM or another compatible server.">
+        <button class="btn btn-secondary" :aria-expanded="method === 'endpoint'" :disabled="!!storedBusy || saving" @click="show(method === 'endpoint' ? '' : 'endpoint')">Add endpoint</button>
+      </SRow>
+      <SRow label="Antigravity CLI" description="Signs in outside Dial: install Google’s CLI and run agy in a terminal, then check it here to load its models." :status="testStatus(antigravityProvider)" stacked>
         <template #below-text>
           <p v-if="testText(antigravityProvider)" class="s-desc">{{ testText(antigravityProvider) }}</p>
           <p v-else-if="!canTest && loaded" class="s-desc">Open a project to check the CLI.</p>
@@ -576,33 +646,25 @@ async function removeEndpoint(p: { id: string; label: string }) {
         <button class="btn btn-secondary" :disabled="!canTest || snap.historyLoading || tests[antigravityProvider]?.busy" @click="testConnection(antigravityProvider)">Check CLI</button>
       </SRow>
     </SGroup>
-    <SGroup v-if="shown === 'key' && loaded" title="API key" description="Use a key instead of a subscription. Dial stores it on this computer.">
-      <SRow v-if="keyProvider" label="Key provider" :description="[!keyProvider.key_saved ? 'No saved key' : canRemoveKey(keyProvider) ? 'Key saved' : 'Key saved. This engine does not support removing saved keys from Desktop.', keyProvider.key_saved && testText(testProviderId(keyProvider.provider))].filter(Boolean).join(' · ')" :status="keyProvider.key_saved ? testStatus(testProviderId(keyProvider.provider)) : null">
-        <select ref="keySelect" v-model="keyId" class="s-select" aria-label="API key provider" :disabled="!!busy"><option v-for="p in keys" :key="p.provider" :value="p.provider">{{ p.name }}</option></select>
-        <button class="btn btn-secondary" :disabled="!!busy" @click="start(keyId)">{{ keyProvider.key_saved ? 'Replace key' : 'Add key' }}</button>
-        <button v-if="keyProvider.key_saved && canTest" class="btn btn-secondary" :disabled="!!busy || tests[testProviderId(keyProvider.provider)]?.busy" @click="testConnection(testProviderId(keyProvider.provider))">Test connection</button>
-        <button v-if="canRemoveKey(keyProvider)" class="btn btn-secondary" :disabled="!!busy" @click="removeKey()">Remove key</button>
+    <SGroup v-if="method === 'local'" title="Local server" description="Dial checks server addresses for model listings. This does not check which runtimes are installed.">
+      <SRow v-if="localBusy && !local" label="Checking local servers…" />
+      <SRow v-for="s in local ?? []" :key="s.id" :label="s.name" :description="s.text" :status="s.running ? { text: 'Reachable', kind: 'ok' } : { text: 'Not connected' }">
+        <button v-if="s.models && openChat" class="btn btn-secondary" :aria-label="`Choose a model from ${s.name}`" @click="chooseLocal(s.id)">Choose a model</button>
       </SRow>
-      <SRow v-else label="API-key setup unavailable" description="Update the engine in Settings → Updates to add a key here." />
-    </SGroup>
-    <SGroup v-if="busy" :title="busyKey?.name ?? account?.name">
-      <SRow :label="prompt?.message || progress" stacked>
-        <form v-if="prompt" @submit.prevent="submit">
-          <input ref="input" v-model="answer" class="s-input grow" :aria-label="prompt.message" :placeholder="prompt.placeholder || undefined" :type="prompt.secret ? 'password' : 'text'" autocomplete="off" spellcheck="false" />
-          <button class="btn btn-primary" :disabled="cancelling || (!answer && !prompt.allow_empty)">{{ busyKey ? 'Save key' : 'Continue' }}</button>
-        </form>
-        <button v-if="url" class="btn btn-secondary" @click="openExternal(url)">Open sign-in page</button>
-        <button v-if="!signingOut" class="btn btn-secondary" :disabled="cancelling" @click="cancel">Cancel</button>
+      <SRow label="Not listed?" description="Use a custom endpoint for another server or address.">
+        <button class="btn btn-secondary" :disabled="localBusy" @click="findLocal">{{ localBusy ? "Checking…" : "Check again" }}</button>
+        <button v-if="canAddEndpoint" class="btn btn-secondary" @click="show('endpoint')">Enter an address</button>
       </SRow>
+      <template v-if="localError" #after><p role="alert" class="s-note bad">{{ localError }}</p></template>
     </SGroup>
     <p v-if="!hasProject && loaded && !canTest" class="s-note">Accounts and keys are saved for every project. {{ endpointsUnavailable }}</p>
     <SGroup v-if="canAddEndpoint && (configured.length || adding)" title="Custom endpoints" description="OpenAI-compatible and self-hosted servers: Ollama, LM Studio, vLLM, OpenRouter or a company proxy. New ones are saved for every project.">
       <SRow v-for="p in configured" :key="p.id" :label="p.label" :description="[p.baseUrl, endpointKey(p.id)?.key_saved && 'Key saved', testText(p.id)].filter(Boolean).join(' · ')" :hint="`providers.${p.id}${scopeOf(p.id) === 'project' ? ' · this project' : ''}`" :status="testStatus(p.id)">
         <button class="btn btn-secondary" :disabled="tests[p.id]?.busy || saving || !!removing" @click="testConnection(p.id)">Test connection</button>
         <button v-if="endpointKey(p.id)" class="btn btn-secondary" :disabled="!!busy || removing === p.id" title="Dial stores the key on this computer; it is never written to the settings file" @click="start(`api-key:${p.id}`)">{{ endpointKey(p.id)?.key_saved ? "Replace key" : "Add key" }}</button>
-        <button v-if="endpointKey(p.id)?.key_saved && endpointKey(p.id)?.can_remove" class="btn btn-secondary" :disabled="!!busy || removing === p.id" @click="removeKey(endpointKey(p.id))">Remove key</button>
+        <button v-if="endpointKey(p.id)?.key_saved && endpointKey(p.id)?.can_remove" class="btn btn-danger" :disabled="!!busy || removing === p.id" @click="removeKey(endpointKey(p.id))">Remove key</button>
         <button class="btn btn-secondary" :disabled="saving || removing === p.id || (adding && editing === p.id)" @click="openForm(p.id)">Edit</button>
-        <button class="btn btn-secondary" :disabled="saving || !!removing" @click="removeEndpoint(p)">{{ removing === p.id ? "Removing…" : "Remove" }}</button>
+        <button class="btn btn-danger" :disabled="saving || !!removing" @click="removeEndpoint(p)">{{ removing === p.id ? "Removing…" : "Remove" }}</button>
       </SRow>
       <SRow v-if="adding" :label="editing ? `Edit “${configured.find((c) => c.id === editing)?.label ?? editing}”` : 'Add custom endpoint'" :description="editing ? `Saved ${scopeOf(editing) === 'project' ? 'for this project' : 'for every project'}; other keys in its table are kept.` : undefined" stacked>
         <form class="endpoint" novalidate @submit.prevent="saveEndpoint">
@@ -640,23 +702,20 @@ async function removeEndpoint(p: { id: string; label: string }) {
     </SGroup>
     <p v-if="formError" role="alert" class="s-note s-note-error">{{ formError }}</p>
     <p v-if="formNotice" role="status" class="s-note">{{ formNotice }}</p>
-    <p v-if="error" role="alert" class="s-note">{{ error }}</p>
-    <p v-if="notice" role="status" class="s-note">{{ notice }}</p>
-    <div v-if="canReconnect || readyModels.length" class="next">
-      <button v-if="canReconnect" class="btn btn-secondary" :disabled="reconnecting" @click="reconnect">{{ reconnecting ? "Reconnecting…" : restartQueued(snap) ? "Cancel reconnect" : snap.turnRunning ? "Reconnect when this turn ends" : "Reconnect now" }}</button>
-      <template v-else>
-        <button v-if="suggested" class="btn btn-primary" @click="chooseModel(suggested)">Use {{ suggested.label }}</button>
-        <button class="btn btn-secondary" @click="chooseModel()">Choose a model</button>
-      </template>
-    </div>
   </template>
 </template>
 
 <style scoped>
 /* Inputs and selects use the shared .s-input / .s-select (settings.css). */
-.segmented { flex-wrap: wrap; }
+.status-area { display: flex; flex-direction: column; gap: var(--space-sm); scroll-margin: var(--space-lg); outline: none; }
+.status-area:not(:empty) { margin-top: 26px; }
+.provider-search { width: 100%; }
+.directory > * + * { border-top: 1px solid var(--border); }
+.show-all { width: 100%; justify-content: center; font-size: var(--text-sm); color: var(--accent); }
+.show-all:hover { background: var(--hover); }
 form { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); }
-.grow { flex: 1; }
+.answer { flex: 1 1 320px; }
+.grow { flex: 1 1 140px; }
 .endpoint { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--space-sm-md) var(--space-md); width: 100%; }
 .endpoint label { display: flex; flex-direction: column; gap: var(--space-xs); font-size: var(--text-sm); color: var(--text-muted); }
 .endpoint label.check { flex-direction: row; align-items: center; gap: var(--space-xs-sm); }

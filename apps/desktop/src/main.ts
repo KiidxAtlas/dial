@@ -1,11 +1,11 @@
 import "./webviewCompat";
 import { createApp } from "vue";
 import App from "./App.vue";
-import { connect, openExternal, showToast, snapshot } from "./bridge";
+import { connect, files, openExternal, showToast, snapshot } from "./bridge";
 import { startAppearance } from "./appearance";
-import { openInBrowser, previewUrlsIn, showFile } from "./workspace";
-import { IMAGE_EXT, viewImage } from "./imageViewer";
-import { projectFileLink } from "./paths";
+import { openInBrowser, openFileReference, previewUrlsIn } from "./workspace";
+import { IMAGE_EXT, isAbsolutePath, viewImage } from "./imageViewer";
+import { externalFileLink, projectFileLink } from "./paths";
 import { startNotifications } from "./notifications";
 import { startTypes } from "./savedTypes";
 import { installLegacyKeyGuard } from "./macKeys";
@@ -50,18 +50,15 @@ document.addEventListener(
   true,
 );
 
-/** `src/app.ts#L12` or an absolute path inside the project; the backend refuses anything else. */
+/** `src/app.ts#L12`, an absolute path, or a local `file:` URL (inside or outside the project). */
 function openProjectFile(href: string, source?: HTMLElement) {
   const root = snapshot.value?.workspace?.root;
-  if (!root) return;
   try {
-    const file = projectFileLink(root, href);
-    if (!file) {
-      if (/^file:/i.test(href)) showToast(`Outside the project folder: ${href}`);
-      return;
-    }
+    const file = (root ? projectFileLink(root, href) : null) ?? externalFileLink(href);
+    if (!file) return;
     if (IMAGE_EXT.test(file.path)) viewImage(file.path);
-    else showFile(file.path, file.lines, source);
+    else if (isAbsolutePath(file.path) || !root) void files.openExternalFile(file.path, file.lines?.start);
+    else void openFileReference(root, file.path, file.lines, source);
   } catch {
     return showToast(`Could not open ${href}`);
   }

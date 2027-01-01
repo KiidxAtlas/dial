@@ -9,6 +9,8 @@ export interface ConnectorRow {
   tags?: string[];
   details?: string[];
   deny_selector?: string;
+  /** Installing it saves the open project's folder in its settings. */
+  needs_project?: boolean;
 }
 
 interface ConnectorRule {
@@ -61,9 +63,31 @@ export function oneClick(row: ConnectorRow): boolean {
   return row.origin === "curated" && !!row.tags?.includes("OAuth sign-in");
 }
 
+// The engine's requirement tags, in words that say what the user has to do. An empty entry only
+// repeats what the page already shows; anything else is passed through.
+const tagWords = new Map([
+  ["curated", ""],
+  ["installed", ""],
+  ["OAuth sign-in", "Sign in with your browser"],
+  ["API key/token required", "Needs an API key"],
+  ["API key/token optional", "API key optional"],
+  ["no key declared", "No key needed"],
+  ["auth unknown", "May need an account"],
+  ["server auth unknown", "May need an account"],
+  ["configuration required", "Asks for a few settings"],
+  ["Smithery key required", "Needs a Smithery key"],
+  ["checked on install", ""],
+  ["settings on install", ""],
+  ["manual setup", "Set up by hand"],
+]);
+export function connectorTags(row: ConnectorRow): { text: string; warn: boolean }[] {
+  const tags = (row.tags ?? []).map(tag => ({ text: tagWords.get(tag) ?? tag, warn: /unknown|manual setup/i.test(tag) }));
+  return tags.filter((tag, i) => tag.text && tags.findIndex(other => other.text === tag.text) === i);
+}
+
 export function matchesConnector(row: ConnectorRow, query: string): boolean {
   const needle = query.trim().toLowerCase();
-  return [row.id, row.title, row.summary, connectorCategory(row), ...(row.tags ?? [])]
+  return [row.id, row.title, row.summary, connectorCategory(row), ...(row.tags ?? []), ...connectorTags(row).map(tag => tag.text)]
     .some(value => value?.toLowerCase().includes(needle));
 }
 

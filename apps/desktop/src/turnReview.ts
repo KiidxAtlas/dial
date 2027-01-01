@@ -8,23 +8,27 @@ export interface Review { start: number; root?: string; calls: Receipt[]; checks
 export type ProofTone = 'failed' | 'partial' | 'passed' | 'plain';
 export interface ProofPart { text: string; tone: ProofTone }
 
+const NO_CHECKS = 'No checks recorded';
+
 /** Each kind of result on its own, so a pass never takes a failure's colour. */
 export function verificationParts(review: Review, attempts: TurnSummary): ProofPart[] {
+  // Changed files with no check behind them are worth saying plainly.
+  const none = review.files.length ? 'Not tested' : NO_CHECKS;
   const cs = review.tracking?.changeset;
   if (!cs) {
     const tone = attempts.failed ? 'failed' : attempts.unknown || review.tracking?.incomplete ? 'partial' : 'plain';
     return review.checks.length
       ? [{ text: 'Tool results only', tone: 'plain' }, { text: checksLabel(attempts), tone }]
-      : [{ text: 'No checks recorded', tone }];
+      : [{ text: none, tone }];
   }
   const parts: ProofPart[] = [];
   if (cs.outcome === 'needs_input') parts.push({ text: 'Needs your answer', tone: 'partial' });
   else if (cs.outcome && !['completed', 'answered'].includes(cs.outcome)) parts.push({ text: `Turn ${cs.outcome.replaceAll('_', ' ')}`, tone: 'partial' });
-  return parts.concat(checkParts(cs.summary));
+  return parts.concat(checkParts(cs.summary, none));
 }
 
 /** Reused passes are included in checks_passed, not additional runs. */
-export function checkParts(s: ChangesetSummary): ProofPart[] {
+export function checkParts(s: ChangesetSummary, none = NO_CHECKS): ProofPart[] {
   const parts: ProofPart[] = [];
   const add = (n: number, text: string, tone: ProofTone) => { if (n > 0) parts.push({ text: `${n} ${text}`, tone }); };
   add(s.regressions, `regression${s.regressions === 1 ? '' : 's'}`, 'failed');
@@ -36,7 +40,7 @@ export function checkParts(s: ChangesetSummary): ProofPart[] {
   const reused = s.checks_reused ?? 0;
   add(s.checks_passed - reused, 'passed', 'passed');
   add(reused, 'reused', 'plain');
-  if (!parts.length) parts.push({ text: 'No checks recorded', tone: 'plain' });
+  if (!parts.length) parts.push({ text: none, tone: 'plain' });
   return parts;
 }
 

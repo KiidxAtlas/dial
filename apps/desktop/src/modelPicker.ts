@@ -115,12 +115,13 @@ export interface PickerGroup {
   title: string;
   provider?: string;
   rows: ModelOption[];
-  hiddenCount: number;
+  collapsed?: { provider: string; count: number }[];
 }
 
 export interface PickerProvider {
   provider: string;
   count: number;
+  hasVerifiedChat: boolean;
 }
 
 const ACCOUNT_SCOPED_PROVIDERS = new Set(["chatgpt"]);
@@ -169,16 +170,22 @@ export function unavailableForChat(m: RolePickerOption): boolean {
     (chat.reason_code === 'chat_loader_unavailable' || chat.reason_code === 'chat_role_not_supported');
 }
 
-/** Distinct providers outside the on-device filter, sorted alphabetically. */
+/** Only a successful text probe verifies this route, not a declaration or live listing. */
+export function verifiedChat(m: RolePickerOption): boolean {
+  const chat = chatReadiness(m);
+  return !m.catalogOnly && chat?.state === 'ready' && chat.evidence === 'probe';
+}
+
 export function pickerProviders(models: ModelOption[]): PickerProvider[] {
-  const counts = new Map<string, number>();
+  const providers = new Map<string, PickerProvider>();
   for (const m of models) {
     if (isOnDeviceModel(m)) continue;
-    counts.set(m.provider, (counts.get(m.provider) ?? 0) + 1);
+    const item = providers.get(m.provider) ?? { provider: m.provider, count: 0, hasVerifiedChat: false };
+    item.count++;
+    item.hasVerifiedChat ||= verifiedChat(m);
+    providers.set(m.provider, item);
   }
-  return Array.from(counts.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([provider, count]) => ({ provider, count }));
+  return [...providers.values()].sort((a, b) => providerName(a.provider).localeCompare(providerName(b.provider)));
 }
 
 export interface BuildGroupsOptions {
@@ -206,10 +213,9 @@ function floatFavorites(rows: ModelOption[], isFavorite: (m: ModelOption) => boo
  * Group models for the composer picker.
  * - Typing a query always searches across every matching usable model without collapsing.
  * - Selecting a specific provider shows all of that provider's usable models, with favorites first.
- * - The default "all" view leads with Favorites and Recent models, then Your models, Downloaded
- *   models, and compact providers inline, while collapsing large catalogs (such as OpenRouter)
- *   behind a single expand row until searched, filtered by provider, or explicitly expanded.
- *   Models that cannot answer until something is set up come last.
+ * - The default "all" view leads with Favorites and Recent, then Your models and Local.
+ *   Discover combines the remaining catalogs, collapsing large ones until searched or expanded.
+ *   Models that need setup come last.
  */
 export function buildPickerGroups(
   models: ModelOption[],
@@ -245,19 +251,19 @@ export function buildPickerGroups(
     }
     dated.sort((a, b) => b.date - a.date);
     const groups: PickerGroup[] = [];
-    if (dated.length) groups.push({ title: "Newest first", rows: dated.map(({ model }) => model), hiddenCount: 0 });
-    if (undated.length) groups.push({ title: "Date unavailable", rows: undated, hiddenCount: 0 });
+    if (dated.length) groups.push({ title: "Newest first", rows: dated.map(({ model }) => model) });
+    if (undated.length) groups.push({ title: "Date unavailable", rows: undated });
     return groups;
   }
 
   if (filter === "favorites") {
     const rows = models.filter((m) => isFavorite(m) && matches(m));
-    return rows.length ? [{ title: "Favorites", rows, hiddenCount: 0 }] : [];
+    return rows.length ? [{ title: "Favorites", rows }] : [];
   }
 
   if (filter === "on-device") {
     const rows = floatFavorites(models.filter((m) => isOnDeviceModel(m) && matches(m)), isFavorite);
-    return rows.length ? [{ title: "On-device models", rows, hiddenCount: 0 }] : [];
+    return rows.length ? [{ title: "Local", rows }] : [];
   }
 
   if (filter !== "all") {
@@ -265,7 +271,7 @@ export function buildPickerGroups(
       models.filter((m) => !isOnDeviceModel(m) && m.provider === filter && matches(m)),
       isFavorite,
     );
-    return rows.length ? [{ title: filter, provider: filter, rows, hiddenCount: 0 }] : [];
+    return rows.length ? [{ title: filter, provider: filter, rows }] : [];
   }
 
   const rows = models.filter(matches);
@@ -285,40 +291,49 @@ export function buildPickerGroups(
     }
   }
   const topSet = new Set([...favorites, ...recent]);
-  const blocked = rows.filter((m) => !topSet.has(m) && !isCurrent(m) && chatReadiness(m)?.state === 'needs_setup');
-  for (const m of blocked) topSet.add(m);
-  const local = rows.filter((m) => m.local && !topSet.has(m));
-  const mine = rows.filter((m) => !m.local && !topSet.has(m) && (m.configured || isCurrent(m)));
-  const mineSet = new Set(mine);
+  const blocked: ModelOption[] = [];
+  const local: ModelOption[] = [];
+  const mine: ModelOption[] = [];
   const byProvider = new Map<string, ModelOption[]>();
   for (const m of rows) {
-    if (m.local || topSet.has(m) || mineSet.has(m)) continue;
-    const list = byProvider.get(m.provider);
-    if (list) list.push(m);
-    else byProvider.set(m.provider, [m]);
+    if (topSet.has(m)) continue;
+    if (!isCurrent(m) && chatReadiness(m)?.state === 'needs_setup') blocked.push(m);
+    else if (isOnDeviceModel(m)) local.push(m);
+    else if (m.configured || isCurrent(m)) mine.push(m);
+    else {
+      const list = byProvider.get(m.provider) ?? [];
+      list.push(m);
+      byProvider.set(m.provider, list);
+    }
   }
 
   const out: PickerGroup[] = [];
-  if (favorites.length) out.push({ title: "Favorites", rows: favorites, hiddenCount: 0 });
-  if (recent.length) out.push({ title: "Recent", rows: recent, hiddenCount: 0 });
-  if (mine.length) out.push({ title: "Your models", rows: mine, hiddenCount: 0 });
-  if (local.length) out.push({ title: "Downloaded models", rows: local, hiddenCount: 0 });
-  for (const [provider, list] of byProvider) {
-    if (searching || list.length <= inlineLimit || expanded.has(provider)) {
-      out.push({ title: provider, provider, rows: list, hiddenCount: 0 });
-    } else {
-      out.push({ title: provider, provider, rows: [], hiddenCount: list.length });
+  if (favorites.length) out.push({ title: "Favorites", rows: favorites });
+  if (recent.length) out.push({ title: "Recent", rows: recent });
+  if (mine.length) out.push({ title: "Your models", rows: mine });
+  if (local.length) out.push({ title: "Local", rows: local });
+  if (byProvider.size) {
+    const discover: ModelOption[] = [];
+    const collapsed = [];
+    for (const [provider, list] of byProvider) {
+      if (!searching && list.length > inlineLimit && !expanded.has(provider)) {
+        collapsed.push({ provider, count: list.length });
+      } else {
+        for (const m of list) discover.push(m);
+      }
     }
+    discover.sort((a, b) => Number(verifiedChat(b)) - Number(verifiedChat(a)));
+    out.push({ title: 'Discover', rows: discover, collapsed });
   }
   const setup = blocked.filter(m => !unavailableForChat(m));
   const unavailable = blocked.filter(unavailableForChat);
-  if (setup.length) out.push({ title: "Needs setup", rows: setup, hiddenCount: 0 });
-  if (unavailable.length) out.push({ title: "Unavailable for chat", rows: unavailable, hiddenCount: 0 });
+  if (setup.length) out.push({ title: "Needs setup", rows: setup });
+  if (unavailable.length) out.push({ title: "Unavailable for chat", rows: unavailable });
   return out;
 }
 
 export interface ChatRoleChoice<T> {
-  /** The chat picker group the row appears under ("Your models", "Downloaded models", a provider). */
+  /** The chat picker group the row appears under (Your models, Local, Discover, etc.). */
   group: string;
   option: ModelOption;
   /** The role listing's row for the same route (readiness, thinking levels), when it has one. */
@@ -326,7 +341,7 @@ export interface ChatRoleChoice<T> {
 }
 
 /**
- * Chat role pickers (Companion conversation and work models, helper roles) offer exactly the
+ * Chat role pickers (Companion and Task models, helper roles) offer exactly the
  * composer picker's models, in its grouping. `listed` only adds readiness and thinking levels to
  * routes the picker already shows; it never adds or removes a model. Rows match on provider and
  * model id together, so a ChatGPT and an OpenRouter route for the same model stay distinct.

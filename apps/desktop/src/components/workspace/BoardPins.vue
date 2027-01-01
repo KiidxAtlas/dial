@@ -125,7 +125,7 @@ function askRecipe() {
 p { margin: 0; } p, small { color: var(--text-muted); font-size: var(--text-xs); line-height: 1.45; overflow-wrap: anywhere; }
 .show { display: flex; align-items: center; gap: var(--space-sm); font-size: var(--text-xs); color: var(--text-muted); } .show select { flex: 1; min-width: 0; }
 button { background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); padding: var(--space-xs) var(--space-sm-md); font: inherit; font-size: var(--text-xs); cursor: pointer; }
-button:disabled { opacity: .55; cursor: default; } .primary { background: var(--active); }
+button:not(:disabled):hover { background: var(--hover); } button:disabled { opacity: var(--disabled); cursor: default; } .primary { background: var(--primary); border-color: transparent; color: var(--bg); font-weight: 500; } .primary:not(:disabled):hover { background: var(--primary-hover); }
 .legend { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-sm-md); font-size: var(--text-xs); color: var(--text-muted); }
 .legend span { display: inline-flex; align-items: center; gap: var(--space-xs); } .legend i { width: 8px; height: 8px; border-radius: 50%; background: var(--k); }
 .power { --k: var(--danger); } .ground { --k: var(--text-muted); } .io { --k: var(--teal); } .caution { --k: var(--warning); } .reserved { --k: var(--text-faint); } .legend .reserved i { background: none; box-shadow: inset 0 0 0 1.5px var(--k); }

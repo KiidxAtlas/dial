@@ -154,7 +154,7 @@ function more(event: MouseEvent) {
       <Icon name="list" :size="12" /> {{ planDone }}/{{ snap.plan.length }}
     </button>
     <GoalPill v-if="!type || ui.typeMode === 'chat'" :snap="snap" />
-    <div v-if="type" class="switch" role="tablist" aria-label="Type or its chat">
+    <div v-if="type" class="segmented switch" role="tablist" aria-label="Type or its chat">
       <button role="tab" :aria-selected="ui.typeMode === 'type'" :class="{ on: ui.typeMode === 'type' }" @click="ui.typeMode = 'type'">
         <span class="switch-icon">{{ type.icon }}</span><span class="truncate">{{ type.name }}</span>
       </button>
@@ -388,13 +388,8 @@ h1 {
 }
 /* Keep both tabs in the layout: a centered overlay can cover status and panel actions. */
 .switch {
+  flex: 0 1 auto;
   min-width: 0;
-  display: flex;
-  gap: var(--space-xxs);
-  padding: 3px;
-  border-radius: var(--radius-md);
-  background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--border);
 }
 .switch button {
   display: flex;
@@ -411,14 +406,6 @@ h1 {
   overflow: hidden;
   text-overflow: ellipsis;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-.switch button:hover {
-  color: var(--text);
-}
-.switch button.on {
-  background: var(--bg);
-  color: var(--text);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.14);
 }
 .switch-icon {
   flex: none;

@@ -72,9 +72,12 @@ test(`${browserName}: a connector retest replaces the failure on only that serve
     };
   });
   const row = page.locator('.connector-row', { hasText: 'work' });
-  const check = row.getByRole('button', { name: 'Test', exact: true });
+  const manage = row.getByRole('button', { name: 'Manage work', exact: true });
+  const check = page.getByRole('menuitem', { name: 'Test connection', exact: true });
+  await manage.press('Enter');
   await check.press('Enter');
   await row.getByRole('alert').filter({ hasText: 'Sign in required' }).waitFor();
+  await manage.click();
   await check.click();
   await row.getByRole('status').filter({ hasText: 'work connected with 2 tool(s): mcp__work__read, mcp__work__list' }).waitFor();
   assert.equal(await row.getByRole('alert').count(), 0);

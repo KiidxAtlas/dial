@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Settings › Overview › Back up and move settings: export the saved Dial settings (no
+// Settings › Import & export: export the saved Dial settings (no
 // credentials) to a file, and import one after showing what changes (`settingsTransfer`).
 import { computed, ref } from "vue";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";

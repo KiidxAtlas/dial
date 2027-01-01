@@ -307,7 +307,12 @@ test(`${name}: panels link up and keep their place for each project`, async t =>
   await page.evaluate(() => {
     const ipc = window.__dialDevInternals, original = ipc.invoke.bind(ipc);
     window.typed = [];
-    window.__localServers = ['http://localhost:4321/'];
+    const server = (port, program, stop) => ({ url: `http://localhost:${port}/`, port, program, command: `${program} --port ${port}`, stop });
+    window.__localServers = [
+      server(4321, 'node vite.js', { pid: 42, start: '7' }),
+      server(8080, 'llama-server', { pid: 43, start: '8' }),
+      server(9000, 'com.docker.backend', null),
+    ];
     ipc.invoke = async (cmd, args) => {
       if (cmd === 'terminal_write') window.typed.push(args.data);
       return original(cmd, args);
@@ -329,6 +334,27 @@ test(`${name}: panels link up and keep their place for each project`, async t =>
   await button('Browser').click();
   await panel.getByText('Running on this computer', { exact: true }).waitFor();
   await panel.getByRole('button', { name: 'http://localhost:4321/' }).waitFor();
+  await capture(page, 'local-servers');
+
+  // Only servers Dial started can be stopped, after a confirmation, and a failure is shown.
+  await panel.getByRole('button', { name: 'http://localhost:9000/' }).waitFor();
+  assert.equal(await panel.getByRole('button', { name: 'Stop localhost:9000' }).count(), 0);
+  const stop = panel.getByRole('button', { name: 'Stop localhost:4321' });
+  const confirm = page.getByRole('alertdialog').or(page.getByRole('dialog')).filter({ hasText: 'Stop localhost:4321?' });
+  await stop.click();
+  await capture(page, 'stop-server');
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.equal(await page.evaluate(() => window.__localServers.length), 3);
+  await page.evaluate(() => { window.__stopServerError = 'The server on port 4321 is still running.'; });
+  await stop.click();
+  await confirm.getByRole('button', { name: 'Stop localhost:4321' }).click();
+  await panel.getByRole('alert').getByText('The server on port 4321 is still running.').waitFor();
+  await page.evaluate(() => { window.__stopServerError = undefined; });
+  await stop.click();
+  await confirm.getByRole('button', { name: 'Stop localhost:4321' }).click();
+  await panel.getByRole('button', { name: 'http://localhost:4321/' }).waitFor({ state: 'detached' });
+  assert.equal(await panel.getByRole('alert').count(), 0);
+  await panel.getByRole('button', { name: 'Stop localhost:8080' }).waitFor();
 
   // Each project keeps its own panel width.
   const setRoot = root => page.evaluate(root => {

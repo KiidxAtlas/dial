@@ -3,7 +3,7 @@ import test from 'node:test';
 import { browserName, preview } from './transcript-preview.mjs';
 
 const KINDS = {
-  'tool run': '.k-run .run > .line',
+  'work line': '.k-work .work-line',
   'tool call': '.k-run .call [data-tool] .head, .k-run .call .head',
   'grouped calls': '.calls > .routine',
   reasoning: '.reasoning > .thinking',
@@ -15,11 +15,10 @@ const KINDS = {
   'answer section': '.section-toggle',
   'long notice': '.k-notice summary',
   'diagram source': '.reply-diagram summary',
-  plan: '.plan-card summary',
 };
 
 async function demo(t, reducedMotion = 'no-preference') {
-  const page = await preview(t, { state: 'demo&expand=0&settled&theme=dark', ready: '.turn-summary .file-pill',
+  const page = await preview(t, { state: 'demo&expand=0&settled&theme=dark', ready: '.turn-summary .files .file',
     viewport: { width: 1200, height: 1000 }, reducedMotion });
   // The demo chat has no grouped calls, message, long file list, long prompt, long notice or plan.
   await page.evaluate(() => {
@@ -39,14 +38,16 @@ async function demo(t, reducedMotion = 'no-preference') {
         { kind: 'notice', message: `Setup needs attention\n${Array.from({ length: 12 }, (_, i) => `Detail ${i} about what to do next`).join('\n')}` },
         { kind: 'received', source: 'live', sender: 'coordinator', text: 'One\nTwo\nThree\nFour' },
         { kind: 'assistant', text: 'Next.', reasoning: '', streaming: false },
-        call(0), call(1), call(2), call(3, { activity: 'plan', title: 'Plan', target: '4 steps' }),
+        // The plan call starts the current step, so the reads after it are grouped beside it.
+        call(3, { activity: 'plan', title: 'Plan', target: '4 steps' }), call(0), call(1), call(2),
         { kind: 'assistant', text: 'Done.', reasoning: '', streaming: false },
       ],
     });
   });
+  // Calls, groups and received messages only exist inside open work.
+  await page.getByText('Done.', { exact: true }).last().waitFor();
+  await page.evaluate(() => document.querySelectorAll('.k-work .work-line[aria-expanded="false"]').forEach(line => line.click()));
   await page.locator('.received').first().waitFor();
-  // Groups only exist inside an open run.
-  await page.evaluate(() => [...document.querySelectorAll('.k-run .run > .line')].at(-1).click());
   await page.waitForTimeout(700);
   return page;
 }
@@ -83,6 +84,8 @@ test(`${browserName}: everything that opens in the transcript also closes throug
   const page = await demo(t);
   for (const [name, selector] of Object.entries(KINDS)) await t.test(name, async () => {
     const el = await control(page, selector);
+    // Details also closes the work above it, which the fixture opened separately.
+    if (name === 'turn receipts') { await record(el); await record(el); }
     const first = await record(el);
     const second = await record(el);
     assert.ok(Math.abs(first.change) > 4, `changes height: ${JSON.stringify(first)}`);
@@ -127,7 +130,7 @@ test(`${browserName}: a row opened just above the prompt box brings its content 
 
 test(`${browserName}: reversing part-way ends in the right state`, async t => {
   const page = await demo(t);
-  for (const name of ['tool run', 'reasoning', 'diagram source', 'long prompt', 'answer section']) await t.test(name, async () => {
+  for (const name of ['work line', 'reasoning', 'diagram source', 'long prompt', 'answer section']) await t.test(name, async () => {
     const el = await control(page, KINDS[name]);
     const height = () => page.locator('.scroller').first().evaluate(node => node.scrollHeight);
     const start = await height();
@@ -143,7 +146,7 @@ test(`${browserName}: reversing part-way ends in the right state`, async t => {
 
 test(`${browserName}: reduced motion changes height in one step`, async t => {
   const page = await demo(t, 'reduce');
-  for (const name of ['tool run', 'reasoning', 'diagram source', 'long prompt', 'answer section']) await t.test(name, async () => {
+  for (const name of ['work line', 'reasoning', 'diagram source', 'long prompt', 'answer section']) await t.test(name, async () => {
     const el = await control(page, KINDS[name]);
     for (let i = 0; i < 2; i++) assert.equal((await record(el)).between, 0);
   });

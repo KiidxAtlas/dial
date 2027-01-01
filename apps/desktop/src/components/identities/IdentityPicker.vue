@@ -409,7 +409,7 @@ watch(open, (isOpen, _, cleanup) => {
   font-size: var(--text-sm);
   outline: none;
 }
-.create-input:focus { border-color: var(--accent); }
+.create-input:focus { border-color: var(--focus-border); }
 .create-go {
   flex: none;
   height: 28px;

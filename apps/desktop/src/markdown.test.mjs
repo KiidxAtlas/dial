@@ -202,3 +202,24 @@ test('inline image paths allow filename spaces but not whitespace in directories
       assert.doesNotMatch(renderMarkdown('`' + path + '`'), /data-image-path=/);
     }
   }));
+
+test('files, folders, addresses and local images an answer names can be opened', () =>
+  withMarkdown(({ renderMarkdown }) => {
+    const hrefs = text => [...renderMarkdown(text).matchAll(/<a href="([^"]*)"/g)].map(m => m[1]);
+    for (const [text, want] of [
+      ['`src/app.ts:12`', ['src/app.ts#L12']],
+      ['`src/components/`', ['src/components/']],
+      ['`https://example.org/a`', ['https://example.org/a']],
+      ['`localhost:5173`', ['http://localhost:5173']],
+      ['Edit src/app.ts:12 and README.md.', ['src/app.ts#L12', 'README.md']],
+      ['main.rs:12 fails, see main.rs', ['main.rs#L12', 'main.rs']],
+      ['example.com and https://example.org/main.rs', ['http://example.com', 'https://example.org/main.rs']],
+      ['[`src/app.ts`](https://example.org)', ['https://example.org']],
+      ['`npm run build` and `foo.bar()` in Node.js', []],
+    ]) assert.deepEqual(hrefs(text), want, text);
+    assert.doesNotMatch(renderMarkdown('```\nsrc/app.ts\n```'), /<a /);
+    for (const src of ['/Users/me/app/out/a.png', 'file:///Users/me/app/out/a.png'])
+      assert.match(renderMarkdown(`![Shot](${src})`), /data-workspace-image="\/Users\/me\/app\/out\/a\.png"/, src);
+    assert.match(renderMarkdown('![Shot](file:///C:/app/a.png)'), /data-workspace-image="C:\/app\/a\.png"/);
+    assert.doesNotMatch(renderMarkdown('![Shot](//example.org/a.png)'), /data-workspace-image/);
+  }));

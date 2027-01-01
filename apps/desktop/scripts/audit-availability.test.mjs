@@ -73,7 +73,7 @@ test(`${browserName}: offline provider leaves the engine connected and retry exp
   assert.equal(await page.getByRole('button', { name: 'Reconnect', exact: true }).count(), 0);
   const attempts = () => page.evaluate(() => window.__preview.calls.filter(cmd => ['send_prompt', 'retry_turn'].includes(cmd)));
   assert.deepEqual(await attempts(), ['send_prompt']);
-  await chat.getByRole('button', { name: /Retry/ }).press('Enter');
+  await chat.getByRole('button', { name: 'Try again', exact: true }).press('Enter');
   await page.locator('.send-group .stop').waitFor();
   assert.deepEqual(await attempts(), ['send_prompt', 'retry_turn']);
   assert.equal(await page.evaluate(() => window.__preview.snap.connection.state), 'live');

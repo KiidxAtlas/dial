@@ -20,8 +20,11 @@ pub mod browser;
 mod browser_extension;
 pub mod browser_mcp;
 pub mod cli;
+#[cfg(target_os = "macos")]
+mod display_rate;
 pub mod engine;
 pub mod engine_cli;
+pub mod feedback;
 pub mod files;
 pub mod identities;
 pub mod launcher;

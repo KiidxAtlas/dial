@@ -2,7 +2,9 @@
 
 Use **Identities** in the Desktop sidebar to create a reusable set of instructions and reference resources. Click an Identity row to turn it on for the current chat. Click it again to turn it off and return to **Default Dial**. Click the pencil to edit its `AGENTS.md`, files, site links, or documentation without changing which Identity is active. You can also switch Identities with the picker beside the prompt. Desktop remembers the choice across reopening and restarts. New chats start with **Default Dial** unless you start them in a [folder with a default Identity](sessions.md#the-sidebar).
 
-Right-click an Identity or open **More actions → Export Identity…** and choose where to save the ZIP. It contains the saved definition, actions, instructions, attached files, documentation and link snapshots, but not chats or the project visibility setting. Review the contents before sharing: the archive is not encrypted.
+Right-click an Identity, open **More actions → Export Identity…**, use the export button in the pencil editor, or open **Settings → Identities → Export…** and choose where to save the ZIP. It contains the saved definition, actions, instructions, attached files, documentation and link snapshots, but not chats or the project visibility setting. Review the contents before sharing: the archive is not encrypted.
+
+To import a shared Identity ZIP, select **Import Identity** in the sidebar’s **Identities** header or **Settings → Identities → Import Identity…**. Imported Identities keep their saved instructions, files, links, documentation and actions, get a unique ID if one with the same name already exists, appear in all projects by default, and have automatic action triggers turned off until you review and enable them.
 
 Dial asks before removing a document, file, link or action in this editor. When an Identity refreshes, unsaved edits to document fields and file notes stay in place for items that still exist.
 

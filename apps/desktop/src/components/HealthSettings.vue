@@ -280,7 +280,7 @@ onMounted(() => { void load(); void loadLink(); });
         <button v-if="link && !link.linked && !link.blocked" class="btn btn-primary" :disabled="linking" @click="setLink(false)">
           <Icon name="terminal" :size="14" /> {{ linking ? "Saving…" : link.managed ? "Update command" : "Add to PATH" }}
         </button>
-        <button v-if="link?.managed" class="btn btn-secondary" :disabled="linking" @click="setLink(true)">Remove</button>
+        <button v-if="link?.managed" class="btn btn-danger" :disabled="linking" @click="setLink(true)">Remove</button>
         <template v-if="link || linkError" #below-text>
           <code v-if="link" class="path" :title="link.link">{{ link.link }} → {{ link.engine }}</code>
           <p v-if="linkError" role="alert" class="s-error">{{ linkError }}</p>

@@ -35,12 +35,27 @@ export function isProjectRelativePath(path: string): boolean {
 
 /** Decode a local `file:` URL (`file:///…` or `file://localhost/…`) to a native path; `null` for
  * remote hosts or malformed URLs. Does not check workspace containment. */
-function localFileUrlPath(href: string): string | null {
+export function localFileUrlPath(href: string): string | null {
   const match = /^file:\/\/(?:localhost)?(\/[^?#]*)/i.exec(href);
   if (!match) return null;
   const decoded = decodeURIComponent(match[1]);
   // `file:///C:/work/a.ts` uses a leading slash before the Windows drive letter.
   return /^\/[a-z]:[\\/]/i.test(decoded) ? decoded.slice(1) : decoded;
+}
+
+function parseLineRange(href: string): { start: number; end: number } | null {
+  const match = /#L([1-9]\d*)(?:-L([1-9]\d*))?$/.exec(href);
+  const start = Number(match?.[1]), end = Number(match?.[2] ?? start);
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start ? { start, end } : null;
+}
+
+/** Decode a local `file:` URL regardless of workspace containment, preserving any `#L` line range.
+ * Returns `null` for remote hosts or non-`file:` URLs. A malformed percent escape throws URIError. */
+export function externalFileLink(href: string) {
+  if (!/^file:/i.test(href)) return null;
+  const path = localFileUrlPath(href);
+  if (!path) return null;
+  return { path, lines: parseLineRange(href) };
 }
 
 /** Decode a file citation, not a URL or a fragment. Local `file:` URLs are accepted only when they
@@ -63,10 +78,7 @@ export function projectFileLink(root: string, href: string) {
     path = relativeTo(root, decoded).replace(/^\.\//, "");
   }
   if (!path) return null;
-  const match = /#L([1-9]\d*)(?:-L([1-9]\d*))?$/.exec(href);
-  const start = Number(match?.[1]), end = Number(match?.[2] ?? start);
-  const lines = Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start ? { start, end } : null;
-  return { path, lines };
+  return { path, lines: parseLineRange(href) };
 }
 
 /** `path` as one shell word: unquoted when plain, otherwise in the host shell's quotes. */

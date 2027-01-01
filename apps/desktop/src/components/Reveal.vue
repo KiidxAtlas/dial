@@ -2,10 +2,10 @@
 // Opens and closes its one child by height, so whatever sits below glides instead of jumping.
 // Closing part-way through opening (or the reverse) continues from the height on screen.
 import { onBeforeUnmount } from 'vue';
-import { clip, closeMs, EASE, openMs, shape, SHUT, still } from '../disclosure';
+import { clip, closeMs, MOVE, openMs, shape, SHUT, still } from '../disclosure';
 
 /** How long `revealing` stays on, for children that stagger in after the height starts moving. */
-const STAGGER_MS = 460;
+const STAGGER_MS = 360;
 let opening: Animation | null = null;
 let closing: { motion: Animation; height: number } | null = null;
 let settle = 0;
@@ -26,7 +26,7 @@ function enter(node: Element, done: () => void) {
   clearTimeout(settle);
   settle = window.setTimeout(() => el.classList.remove('revealing'), STAGGER_MS);
   const start = from ? { ...full, height: `${from}px`, opacity: Math.min(1, from / height) } : SHUT;
-  const motion = opening = el.animate([start, full], { duration: openMs(height), easing: EASE });
+  const motion = opening = el.animate([start, full], { duration: openMs(height), easing: MOVE });
   motion.onfinish = () => { opening = null; clip(el, false); done(); };
 }
 function leave(node: Element, done: () => void) {
@@ -39,7 +39,7 @@ function leave(node: Element, done: () => void) {
   clip(el, true);
   const height = parseFloat(from.height);
   // Held at zero until Vue has removed or hidden the element, so it cannot flash back.
-  const motion = el.animate([from, SHUT], { duration: closeMs(height), easing: EASE, fill: 'forwards' });
+  const motion = el.animate([from, SHUT], { duration: closeMs(height), easing: MOVE, fill: 'forwards' });
   closing = { motion, height };
   motion.onfinish = () => { closing = null; done(); clip(el, false); motion.cancel(); };
 }

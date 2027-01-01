@@ -177,7 +177,7 @@ for (const [width, short] of [[1280, false], [1023, false], [1022, true]]) {
     // scrollbar and reproduces it; headless Chromium hides scrollbars, so there it checks layout only.
     const gutter = await nav.evaluate(el => el.offsetWidth - el.clientWidth);
     t.diagnostic(`scrollbar gutter ${gutter}px`);
-    const item = nav.getByRole('button', { name: 'Providers & accounts', exact: true });
+    const item = nav.getByRole('button', { name: 'Models & providers', exact: true });
     const shown = await item.evaluate(el => {
       const full = el.querySelector('.full-name'), brief = el.querySelector('.short-name');
       return { full: getComputedStyle(full).display !== 'none', short: getComputedStyle(brief).display !== 'none',

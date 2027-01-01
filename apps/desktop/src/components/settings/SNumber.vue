@@ -118,7 +118,7 @@ const reading = computed(() => {
   transition: border-color var(--dur-fast) var(--ease);
 }
 .stepper:focus-within {
-  border-color: var(--accent);
+  border-color: var(--focus-border);
 }
 .stepper.bad {
   border-color: var(--danger);

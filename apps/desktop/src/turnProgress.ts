@@ -79,19 +79,19 @@ export function formatLastInference(p: ModelProgress | null | undefined, outputT
 }
 
 /** Present the latest evidence, without assuming a slow first token means the model is loading. */
-export function turnProgress(snap: Turn, elapsedSecs?: number): Progress | null {
-  const progress = primaryProgress(snap, elapsedSecs);
+export function turnProgress(snap: Turn, elapsedSecs?: number, jobStatus?: string): Progress | null {
+  const progress = primaryProgress(snap, elapsedSecs, jobStatus);
   if (!snap.backgroundCompacting || snap.compacting || !progress || progress.waiting || progress.tool) return progress;
   return { ...progress, meta: [progress.meta, 'Compacting in background'].filter(Boolean).join(' · ') };
 }
 
-function primaryProgress(snap: Turn, elapsedSecs?: number): Progress | null {
+function primaryProgress(snap: Turn, elapsedSecs?: number, jobStatus?: string): Progress | null {
   if (!snap.turnRunning) return null;
   if (snap.approvals.length) return { label: 'Waiting for your approval', waiting: true };
   if (snap.question) return { label: 'Waiting for your answer', waiting: true };
   const duration = formatElapsed(elapsedSecs);
   const elapsed = duration ? `${duration} elapsed` : undefined;
-  if (snap.waitingForBackground) return { label: 'Waiting for background work…', showElapsed: true, meta: elapsed };
+  if (snap.waitingForBackground) return { label: 'Waiting for background work…', showElapsed: true, meta: [jobStatus, elapsed].filter(Boolean).join(' · ') || undefined };
   if (snap.compacting) return { label: 'Compacting chat…', showElapsed: true, meta: elapsed };
   if (snap.stats.running) {
     let tool: ToolEntry | undefined;

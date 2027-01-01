@@ -295,7 +295,7 @@ async function installMissingRuntime() {
 </script>
 
 <template>
-  <SPage title="LoRA / DoRA training" description="Teach a local model with verified examples from your work. Supports Apple Silicon MLX, GGUF (--lora &amp; fused), and CUDA PyTorch/PEFT + EXL3.">
+  <SPage title="LoRA training" description="Teach a local model (LoRA or DoRA) with verified examples from your work. Supports Apple Silicon MLX, GGUF (--lora &amp; fused), and CUDA PyTorch/PEFT + EXL3.">
     <div v-if="!live || snap.turnRunning" class="banner" role="status">{{ live ? 'Finish this turn before starting or changing a training job, preparing weights, or exporting.' : 'Connect to the project’s engine to manage training.' }}</div>
     <SGroup title="1 · Choose a base">
       <div class="step">
@@ -303,7 +303,7 @@ async function installMissingRuntime() {
         <div class="line"><select id="training-base" v-model="model" class="s-select" :disabled="readLocked">
           <option value="" disabled>Select a downloaded model…</option>
           <option v-for="[id, name] in choices" :key="id" :value="id">{{ name }}</option>
-        </select><button class="btn btn-secondary" :disabled="readLocked" @click="browse()">Browse folder…</button><button class="link" :disabled="readLocked" @click="browse(false)">Open GGUF file…</button></div>
+        </select><button class="btn btn-secondary" :disabled="readLocked" @click="browse()">Browse folder…</button><button class="s-link" :disabled="readLocked" @click="browse(false)">Open GGUF file…</button></div>
         <div v-if="data" class="badges">
           <span class="badge">Format: <b>{{ formatLabel(data.format) }}</b></span>
           <span v-if="data.backend" class="badge">Backend: <b>{{ data.backend === 'mlx' ? 'MLX (Apple Silicon)' : 'PyTorch / PEFT' }}</b></span>
@@ -319,7 +319,7 @@ async function installMissingRuntime() {
           </template>
         </div>
         <template v-if="data?.gguf_file"><button class="btn btn-secondary prepare" :disabled="locked" @click="prepareGguf">Prepare training weights…</button><p>Dequantizes a single unsplit GGUF into a trainable FP16 safetensors folder. After preparation, select the new checkpoint folder above.</p></template>
-        <button v-if="!model || data?.unavailable" class="link" @click="emit('library')">Open model library →</button>
+        <button v-if="!model || data?.unavailable" class="s-link" @click="emit('library')">Open Local models →</button>
       </div>
     </SGroup>
 
@@ -380,7 +380,7 @@ async function installMissingRuntime() {
         </div>
         <div class="line">
           <label class="toggle"><input type="checkbox" :checked="cfg.grad_checkpoint" :disabled="readLocked || savingSetting" @change="setTrainingSetting('training.grad_checkpoint', ($event.target as HTMLInputElement).checked)" /> Gradient checkpointing (lower memory)</label>
-          <button class="link" @click="emit('settings')">All Learning settings →</button>
+          <button class="s-link" @click="emit('settings')">All Learning settings →</button>
         </div>
       </div>
     </SGroup>
@@ -390,7 +390,7 @@ async function installMissingRuntime() {
         <div v-if="data && !data.unavailable" class="facts"><span><b>{{ data.approved_snapshots }}</b> approved chat turns</span><span><b>{{ data.verified_turns }}</b> verified local turns</span></div>
         <p v-if="data">Dial needs {{ data.minimum }} curated training examples and at least {{ data.validation_minimum }} separate validation example{{ data.validation_minimum === 1 ? '' : 's' }}. One chat stays on one side of the split.</p>
         <p v-else>Approve useful chats, including work done with a hosted, GGUF, or EXL3 model. Use more than one chat so Dial can keep validation examples separate.</p>
-        <div class="line"><button class="btn btn-secondary" :disabled="locked || !data || !!data.unavailable || !!data.job?.active || !snap.sessionId" @click="act('approve')">Approve this chat…</button><button class="link" @click="emit('settings')">Learning settings</button></div>
+        <div class="line"><button class="btn btn-secondary" :disabled="locked || !data || !!data.unavailable || !!data.job?.active || !snap.sessionId" @click="act('approve')">Approve this chat…</button><button class="s-link" @click="emit('settings')">Learning settings</button></div>
       </div>
     </SGroup>
 
@@ -419,7 +419,7 @@ async function installMissingRuntime() {
         <div class="line"><button v-if="data?.job?.active" class="btn btn-secondary" :disabled="locked || data.job.stop_requested" @click="act('stop')">Stop job…</button>
           <button v-else-if="data?.paused" class="btn btn-secondary" :disabled="locked" @click="act('resume')">Resume scheduling…</button>
           <button v-else class="btn btn-primary" :disabled="locked || !!blocked" @click="act('start')">Start training…</button>
-          <button v-if="model" class="link" :disabled="readLocked || loading" @click="refresh">Refresh status</button>
+          <button v-if="model" class="s-link" :disabled="readLocked || loading" @click="refresh">Refresh status</button>
           <button v-if="data?.version && data.previous_version != null" class="btn btn-secondary" :disabled="locked || !!data.job?.active" @click="rollBack">Roll back to v{{ data.previous_version }}…</button></div>
         <p v-if="data && blocked && !data.unavailable && !data.job?.active">{{ blocked }}</p>
       </div>
@@ -524,9 +524,9 @@ async function installMissingRuntime() {
 .facts { font-size: var(--text-sm); color: var(--text-muted); }
 .prepare { justify-self: start; }
 .facts b { font-variant-numeric: tabular-nums; color: var(--text); }
-.link, summary { width: fit-content; color: var(--text-muted); cursor: pointer; font-size: var(--text-sm); }
-.link { text-decoration: underline; text-underline-offset: 3px; }
-.link:hover, summary:hover { color: var(--text); }
+.step > .s-link { justify-self: start; }
+summary { width: fit-content; color: var(--text-muted); cursor: pointer; font-size: var(--text-sm); }
+summary:hover { color: var(--text); }
 .banner { background: var(--hover); padding: 10px 13px; border-radius: var(--radius-sm); }
 .s-group + .banner, .formats { margin-top: var(--space-lg); }
 .problem { color: var(--danger, var(--text)); white-space: pre-wrap; user-select: text; }

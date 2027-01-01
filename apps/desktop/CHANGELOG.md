@@ -10,10 +10,13 @@ engine are released separately; the engine's notes are in its own
 
 ### Added
 
+- One-time post-update feedback prompt for existing users upgrading to `0.4.16` (brand-new installs are skipped) with structured focus areas, open feedback, a link to the Dial Discord, and a **Feedback & Community** section in **Settings → Updates**.
+- Import shared Identity `.zip` archives from the sidebar’s **Identities** header or **Settings → Identities → Import Identity…**, and export Identities from the Identity editor and **Settings → Identities** in addition to the sidebar menu. Imported Identities keep their instructions, files, links, documentation and saved actions with automatic triggers turned off for review.
 - **Project index** in the command palette opens what Dial has indexed about the project: files covered, declarations, and each file's outline and freshness. The view now loads by itself.
 
 ### Fixed
 
+- Integrated browser screenshots (`browser_screenshot`) now capture at a 1280×800 desktop viewport by default (with optional `viewport` presets or `width`/`height`) instead of the narrow sidebar size, and background agent page loads use the desktop viewport while the panel is hidden.
 - You no longer have to wait for a turn to finish before changing things. The reasoning level or model you pick shows right away and applies when the turn ends. So do presets, session modes, project folders, permission rules, connector blocks, review thresholds, unloading a model and engine restarts.
 - A goal can be paused, resumed, dropped or given a new budget while Dial is working on it, and schedules can be added or removed. This needs the updated engine.
 - **Roles & presets** shows your saved roles and presets right away instead of waiting for the model list, and changing a role no longer locks the page while the list reloads.

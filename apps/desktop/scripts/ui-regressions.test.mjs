@@ -10,14 +10,18 @@ assert.ok(browserType, `Unknown UI test browser: ${browserName}`);
 let browser, server, origin;
 const piperModels = Object.entries({ 'jarvis': 'Jarvis', 'hfc-male': 'Hfc Male', 'ryan': 'Ryan', 'cori': 'Cori', 'mei': 'Mei' })
   .map(([id, label]) => ({ id: `piper:${id}`, label }));
-/** Open a Settings page that is a tab of a menu entry (Model settings → Compaction). */
+/** Open a Settings page that is a tab of a menu entry (Model tuning → Compaction). */
 async function openSettingsTab(settings, entry, tab) {
-  await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: entry, exact: true }).click();
+  await openSettingsPage(settings, entry);
   await settings.getByRole('navigation', { name: `${entry} pages` }).getByRole('button', { name: tab, exact: true }).click();
 }
 
+/** Open a menu entry, unfolding Advanced first: a folded entry has no accessible name to find it by. */
 async function openSettingsPage(settings, name) {
-  await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name, exact: true }).click();
+  const nav = settings.getByRole('navigation', { name: 'Settings pages' });
+  const advanced = nav.getByRole('button', { name: 'Advanced group' });
+  if (await advanced.getAttribute('aria-expanded') === 'false') await advanced.click();
+  await nav.getByRole('button', { name, exact: true }).click();
 }
 
 before(async () => {
@@ -90,14 +94,14 @@ test(`${browserName}: failed turns offer Retry, never Regenerate or Stats on dis
   await transcript.getByText('Discarded attempt').waitFor();
   assert.equal(await transcript.getByRole('button', { name: 'Regenerate answer' }).count(), 0);
   assert.equal(await transcript.locator('.inference').count(), 0);
-  await transcript.getByRole('button', { name: /Retry/ }).waitFor();
+  await transcript.getByRole('button', { name: 'Try again', exact: true }).waitFor();
   await page.evaluate(() => {
     const p = window.__preview;
     p.patch({ entries: [...p.snap.entries, { kind: 'assistant', streaming: false, reasoning: '', text: 'Complete answer' }] });
   });
   const final = transcript.locator('.k-assistant').filter({ hasText: 'Complete answer' });
   await final.getByRole('button', { name: 'Regenerate answer' }).waitFor();
-  assert.equal(await transcript.getByRole('button', { name: /Retry/ }).count(), 0);
+  assert.equal(await transcript.getByRole('button', { name: 'Try again', exact: true }).count(), 0);
   await page.evaluate(() => window.__preview.patch({ turnOutputTokens: 1840,
     lastInference: { phase: 'generating', tokensPerSecond: 42, rateSource: 'request' } }));
   await final.getByText('42 tok/s · 1,840 output tokens', { exact: true }).waitFor();
@@ -516,6 +520,8 @@ test(`${browserName}: a board shows its pins when plugged in, and one click swit
     assert.equal(await pins.getByRole('button', { name: 'GP15', exact: true }).isVisible(), true, 'pins stay up while wiring an unplugged board');
     assert.equal(await page.getByRole('button', { name: 'Connect', exact: true }).count(), 0);
     await open();
+    // Opening the page starts with nothing plugged in.
+    await plug('flip', 'demo');
     await row(/Raspberry Pi Pico/).waitFor();
     assert.equal(await selected(), 'Raspberry Pi Pico', 'the board used last is selected again');
     await page.setViewportSize({ width: 760, height: 700 });
@@ -829,16 +835,16 @@ test(`${browserName}: release highlights match the installed version and remembe
     await version('0.4.9');
     assert.equal(await notes.count(), 0);
     await page.locator('.sidebar button[aria-label="Settings"]').click();
-    await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Updates', exact: true }).click();
+    await openSettingsPage(page, 'Updates');
     await version('0.4.10');
     assert.equal(await notes.count(), 0);
     await version('0.4.9');
     for (const [feature, destination] of [['Wake word', 'Companion'], ['Hearing', 'Roles & presets'], ['Local decisions', 'Local models'], ['Background work', 'Notifications']]) {
-      await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Updates', exact: true }).click();
+      await openSettingsPage(page, 'Updates');
       await notes.getByRole('button', { name: new RegExp(feature) }).click();
       // The destination is current as a menu entry or as a tab of one.
       await page.locator('.settings .item, .settings .subtab').and(page.getByRole('button', { name: destination, exact: true })).and(page.locator('[aria-current="page"]')).first().waitFor();
-      if (feature === 'Local decisions') await page.getByText('Decision models make typed choices', { exact: false }).waitFor();
+      if (feature === 'Local decisions') await page.getByText('separate model for its own quick choices', { exact: false }).waitFor();
     }
   } finally { await page.close(); }
 });
@@ -1251,11 +1257,11 @@ test(`${browserName}: MCP installation shows progress, blocks competing actions 
     await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
     const settings = page.getByRole('dialog', { name: 'Settings' });
     await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Connectors', exact: true }).click();
-    const search = settings.getByRole('button', { name: 'Search', exact: true });
+    const search = settings.getByRole('button', { name: 'Search online', exact: true });
     await search.click();
     const install = async () => {
       await settings.getByRole('button', { name: 'Install', exact: true }).last().click();
-      await page.getByRole('dialog', { name: 'Install MCP server' }).getByRole('button', { name: 'Install', exact: true }).click();
+      await page.getByRole('dialog', { name: 'Install connector' }).getByRole('button', { name: 'Install', exact: true }).click();
       await page.waitForFunction(() => !!window.finishInstall);
     };
     await install();
@@ -1264,7 +1270,7 @@ test(`${browserName}: MCP installation shows progress, blocks competing actions 
     if (process.env.DIAL_MCP_SCREENSHOT) await settings.screenshot({ path: process.env.DIAL_MCP_SCREENSHOT, animations: 'disabled' });
     assert.equal(await search.isDisabled(), true);
     const pages = settings.getByRole('navigation', { name: 'Settings pages' });
-    await pages.getByRole('button', { name: 'Overview', exact: true }).click();
+    await pages.getByRole('button', { name: 'Home', exact: true }).click();
     await page.evaluate(() => window.__preview.patch({ extensionProgress: { revision: 2, phase: 'Downloading: 75% (12.0 MiB of 16.0 MiB)' } }));
     await pages.getByRole('button', { name: 'Connectors', exact: true }).click();
     await settings.locator('progress[value="75"]').waitFor();
@@ -1272,7 +1278,7 @@ test(`${browserName}: MCP installation shows progress, blocks competing actions 
     await page.evaluate(() => window.__preview.patch({ extensionProgress: { revision: 3, phase: 'Checking server…' } }));
     await settings.getByText(/Checking server…/).waitFor();
     assert.equal(await settings.getByRole('progressbar').count(), 0);
-    assert.equal(await settings.getByRole('button', { name: 'Remove' }).count(), 0);
+    assert.equal(await settings.getByRole('button', { name: /^Manage / }).count(), 0);
     await page.evaluate(() => { window.finishInstall(false); delete window.finishInstall; });
     await settings.getByRole('alert').filter({ hasText: 'Health check failed' }).waitFor();
     await search.click();
@@ -1280,11 +1286,15 @@ test(`${browserName}: MCP installation shows progress, blocks competing actions 
     assert.equal(await settings.getByText(/Checking server…/).count(), 0);
     await page.evaluate(() => window.finishInstall(true));
     await settings.getByRole('button', { name: 'Installed', exact: true, disabled: true }).waitFor();
-    await settings.getByRole('button', { name: 'Remove' }).first().waitFor();
-    assert.equal(await settings.getByRole('button', { name: 'Remove' }).count(), 2);
+    await settings.getByRole('button', { name: /^Manage / }).first().waitFor();
+    assert.equal(await settings.getByRole('button', { name: /^Manage / }).count(), 2);
     assert.equal(await page.evaluate(() => window.installs), 2);
     await settings.getByText(/Blocked by project rule/).waitFor();
-    assert.equal(await settings.getByRole('button', { name: 'Unblock in chat' }).count(), 0);
+    const blocked = settings.locator('.connector-row', { hasText: 'Blocked by project rule' });
+    await blocked.getByRole('button', { name: /^Manage / }).click();
+    await page.getByRole('menuitem', { name: 'Remove' }).waitFor();
+    assert.equal(await page.getByRole('menuitem', { name: 'Unblock in chat' }).count(), 0, 'a saved project rule is not lifted from here');
+    await page.keyboard.press('Escape');
     await settings.getByRole('button', { name: 'Use in chat' }).click();
     const prompt = page.locator('textarea[data-prompt]');
     await prompt.waitFor();
@@ -1354,14 +1364,17 @@ test(`${browserName}: connector catalog filters locally, reviews setup and confi
     await settings.getByRole('button', { name: 'Connectors', exact: true }).click();
     const category = settings.getByLabel('Connector category');
     await category.waitFor();
-    await settings.getByRole('button', { name: 'Block in chat', exact: true }).click();
+    const manage = settings.getByRole('button', { name: 'Manage Work', exact: true });
+    await manage.click();
+    await page.getByRole('menuitem', { name: 'Block in chat', exact: true }).click();
     await page.getByRole('dialog', { name: 'Block connector calls' }).getByRole('button', { name: 'Block' }).click();
     await settings.getByText(/Blocked in this chat/).waitFor();
     assert.equal(await settings.getByRole('button', { name: 'Use in chat' }).count(), 0);
     const session = await page.evaluate(() => window.__preview.snap.sessionId);
     assert.ok(session);
     assert.deepEqual(await page.evaluate(() => window.ruleChanges), [[session, { effect: 'deny', tool: 'mcp__work__*', persist: false }]]);
-    await settings.getByRole('button', { name: 'Unblock in chat' }).click();
+    await manage.click();
+    await page.getByRole('menuitem', { name: 'Unblock in chat' }).click();
     await page.getByRole('dialog', { name: 'Unblock connector calls' }).getByRole('button', { name: 'Unblock' }).click();
     await settings.getByRole('button', { name: 'Use in chat' }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.ruleChanges[1]), [session, { index: 0, persist: false, expected: {
@@ -1376,12 +1389,12 @@ test(`${browserName}: connector catalog filters locally, reviews setup and confi
     const filter = settings.getByLabel('Filter connectors');
     await filter.fill('PULL REQUESTS');
     assert.equal(await cards.count(), 1);
-    assert.match(await cards.innerText(), /API key\/token required/);
+    assert.match(await cards.innerText(), /Needs an API key/);
     await cards.locator('summary').press('Enter');
     await cards.getByText('needs: docker on PATH').waitFor();
     assert.deepEqual(await page.evaluate(() => window.connectorActions), []);
     await cards.getByRole('button', { name: 'Install' }).click();
-    await page.getByRole('dialog', { name: 'Install MCP server' }).getByRole('button', { name: 'Install' }).click();
+    await page.getByRole('dialog', { name: 'Install connector' }).getByRole('button', { name: 'Install' }).click();
     const secret = settings.getByLabel(/GitHub personal access token/);
     assert.equal(await secret.getAttribute('type'), 'password');
     await secret.fill('fixture-only');
@@ -1389,20 +1402,20 @@ test(`${browserName}: connector catalog filters locally, reviews setup and confi
     await filter.fill('');
     const toggle = settings.getByRole('switch', { name: 'Work' });
     await toggle.click();
-    const dialog = page.getByRole('dialog', { name: 'Disable MCP server' });
+    const dialog = page.getByRole('dialog', { name: 'Turn off connector' });
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     assert.deepEqual(await page.evaluate(() => window.connectorActions), [['install_curated_mcp', 'github', true]]);
     await toggle.click();
-    await dialog.getByRole('button', { name: 'Disable' }).click();
-    await settings.getByText('disabled', { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: 'Turn off' }).click();
+    await settings.getByText('Off', { exact: true }).waitFor();
     assert.equal(await settings.getByRole('button', { name: 'Use in chat' }).count(), 0);
     assert.deepEqual(await page.evaluate(() => window.connectorActions.at(-1)), ['toggle_mcp', 'work', true]);
-    await settings.getByRole('button', { name: 'Search', exact: true }).click();
+    await settings.getByRole('button', { name: 'Search online', exact: true }).click();
     await settings.getByRole('button', { name: 'Load more connectors' }).click();
     await settings.getByRole('button', { name: 'Manual setup', disabled: true }).waitFor();
     assert.equal(await cards.count(), 2);
     assert.equal(await settings.getByRole('button', { name: 'Load more connectors' }).count(), 0);
-    await settings.getByRole('button', { name: 'Back to curated' }).click();
+    await settings.getByRole('button', { name: 'Back to popular' }).click();
     await category.waitFor();
     assert.equal(await cards.getByText('External').count(), 0);
     await category.selectOption('Design');
@@ -1595,7 +1608,7 @@ test(`${browserName}: another tool row does not duplicate the spoken Companion a
     assert.deepEqual((await spokenRows.locator('.message-body').allTextContents()).map(text => text.trim()), ['Checking the build now.', 'The build is still running.']);
     assert.deepEqual((await spokenRows.locator('.voice-state').allTextContents()).map(text => text.trim()), ['Spoken', 'Spoken']);
     assert.equal(await page.locator('.scroller .answer-mark').count(), 1);
-    assert.equal(await page.locator('.k-run').count(), 1, 'only the workspace check is activity');
+    assert.equal(await page.locator('.k-work').count(), 1, 'only the workspace check is activity');
   } finally { await page.close(); }
 });
 
@@ -2278,23 +2291,35 @@ test(`${browserName}: mixed outcomes fit beside the run disclosure in narrow cha
     });
     await page.locator('.turn-state [role=status]', { hasText: 'Running' }).waitFor();
     assert.ok(await page.locator('.turn-state .stop').isEnabled());
-    for (const scope of ['.k-run', '.activity']) {
-      if (scope === '.activity') {
-        await page.setViewportSize({ width: 980, height: 840 });
-        await page.locator('.inspect').last().click();
-      }
-      const lines = page.locator(`${scope} .run > .line`);
-      await lines.nth(1).locator('.outcomes').waitFor();
-      for (const line of await lines.all()) {
-        const fits = await line.evaluate(el => {
-          const summary = el.querySelector('.summary').getBoundingClientRect();
-          const arrow = el.querySelector('.chevron').getBoundingClientRect();
-          const outcomes = el.querySelector('.outcomes');
-          return arrow.top < summary.bottom && arrow.bottom > summary.top &&
-            outcomes.scrollWidth <= outcomes.clientWidth + 1 && outcomes.getBoundingClientRect().right <= arrow.left;
-        });
-        assert.ok(fits, `${scope}: disclosure stays beside the headline, clear of badges`);
-      }
+    await page.setViewportSize({ width: 980, height: 840 });
+    await page.locator('.inspect').last().click();
+    const lines = page.locator('.activity .run > .line');
+    await lines.nth(1).locator('.outcomes').waitFor();
+    for (const line of await lines.all()) {
+      const fits = await line.evaluate(el => {
+        const summary = el.querySelector('.summary').getBoundingClientRect();
+        const arrow = el.querySelector('.chevron').getBoundingClientRect();
+        const outcomes = el.querySelector('.outcomes');
+        return arrow.top < summary.bottom && arrow.bottom > summary.top &&
+          outcomes.scrollWidth <= outcomes.clientWidth + 1 && outcomes.getBoundingClientRect().right <= arrow.left;
+      });
+      assert.ok(fits, 'Activity: disclosure stays beside the headline, clear of badges');
+    }
+    // The chat names every failure on the one work line once the turn ends.
+    await page.evaluate(async () => {
+      (await import('/src/ui.ts')).ui.inspectorOpen = false;
+      const p = window.__preview;
+      p.patch({ turnRunning: false, entriesFrom: 0, entriesTail: [...p.snap.entries.map(entry => entry.key === 'f' ? { ...entry, state: 'succeeded', outcome: 'checkPassed' } : entry),
+        { kind: 'assistant', text: 'Two checks failed.', reasoning: '', streaming: false, abandoned: false }] });
+    });
+    for (const width of [640, 390]) {
+      await page.setViewportSize({ width, height: 840 });
+      const line = page.locator('.k-work .work-line');
+      await line.locator('.badge.failed').first().waitFor();
+      const boxes = await line.evaluate(el => ({ over: el.scrollWidth - el.clientWidth, right: el.getBoundingClientRect().right, page: el.closest('.column').getBoundingClientRect().right,
+        parts: [...el.querySelectorAll('.status, .badge, .chev')].map(part => { const { left, right } = part.getBoundingClientRect(); return [left, right]; }) }));
+      assert.ok(boxes.over <= 1 && boxes.right <= boxes.page + 1, `${width}: ${JSON.stringify(boxes)}`);
+      assert.ok(boxes.parts.every(([left, right], n) => right > left), `${width}: ${JSON.stringify(boxes)}`);
     }
   } finally { await page.close(); }
 });
@@ -2317,9 +2342,11 @@ test(`${browserName}: partial search and read receipts keep limits visible witho
             changedPaths: [], images: [], facts: [], output: { caption: 'result', text } },
           { kind: 'assistant', text: 'Done.', reasoning: '', streaming: false }], turnFiles: {}, turnRunning: false };
       }, { activity, text });
+      const work = page.locator('.k-work .work-line');
+      if (await work.getAttribute('aria-expanded') === 'false') await work.press('Enter');
       const row = page.locator(`[data-tool="${activity}"]`);
       await row.getByText(hint, { exact: true }).waitFor();
-      assert.equal(await row.locator('.head .label').textContent(), activity === 'search' ? 'search the project' : 'read content');
+      assert.equal(await row.locator('.head .label').textContent(), activity === 'search' ? 'Searched the code' : 'Read f.txt');
       assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth && el.classList.contains('succeeded')));
     }
   } finally { await page.close(); }
@@ -2340,6 +2367,7 @@ test(`${browserName}: command lens filters evidence, preserves raw output and dr
             text: 'raw receipt marker\nsrc/main.rs:12:3: warning: unused\ntest suite::broken ... FAILED\ntest result: FAILED. 1 failed' } },
         { kind: 'assistant', text: 'One failure.', reasoning: '', streaming: false }], turnFiles: {}, turnRunning: false };
     });
+    await page.locator('.k-work .work-line').press('Enter');
     const tool = page.locator('.k-run [data-tool="lens"]');
     await tool.locator('.head').press('Enter');
     const lens = tool.getByRole('region', { name: 'Command highlights' });
@@ -2417,7 +2445,7 @@ test(`${browserName}: turn summary opens the turn's work timeline with actions o
         ] } }, turnRunning: false };
     });
     const card = page.getByRole('region', { name: 'Turn summary' });
-    const toggle = card.getByRole('button', { name: /15 files changed/ });
+    const toggle = card.getByRole('button', { name: /^Details: 15 files changed/ });
     await toggle.waitFor();
     const chips = card.locator('.file-pill');
     assert.equal(await chips.count(), 3);
@@ -2427,33 +2455,33 @@ test(`${browserName}: turn summary opens the turn's work timeline with actions o
     assert.equal(await card.locator('.files button[aria-expanded=true]').count(), 1);
     assert.equal(await chips.count(), 15);
     assert.ok(await chips.last().isVisible());
-    assert.match(await chips.first().textContent(), /file-0\.ts\+0−1/);
+    assert.match(await chips.first().textContent(), /file-0\.ts.*\+0−1/);
     assert.match(await chips.nth(13).textContent(), /Binary/);
     assert.match(await chips.last().textContent(), /—/);
     assert.match(await chips.last().getAttribute('title'), /Another writer/);
-    assert.match(await toggle.textContent(), /\+78−13/);
     const header = await card.locator('.head').evaluate(el => [...el.querySelectorAll('button')].map(button => {
       const rect = button.getBoundingClientRect();
       return rect.y + rect.height / 2;
     }));
-    assert.equal(header.length, 3, 'summary, checks and review');
+    assert.equal(header.length, 3, 'checks, review and details');
     assert.ok(Math.max(...header) - Math.min(...header) < 2, 'summary and its actions share one row');
     assert.equal(await page.getByRole('button', { name: 'Undo this turn', exact: true }).count(), 1, 'one Undo, beside the prompt');
     await toggle.press('Enter');
     assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
     assert.equal(await card.getByRole('region', { name: 'Tool calls' }).count(), 0, 'no separate flat call list');
-    const worked = page.locator('.k-run .run > .line').last();
+    const worked = page.locator('.k-work .work-line').last();
     assert.equal(await worked.getAttribute('aria-expanded'), 'true');
-    assert.ok(await page.locator('.k-run .file-pill').first().isVisible());
     // The opened summary groups the files instead; the chips leave once they have closed.
     await card.locator('.changed').waitFor({ state: 'detached' });
-    const run = page.locator('.k-run').filter({ hasText: 'src/inputs.ts' });
+    const run = page.locator('.k-work');
+    // Results first; the routine calls share one line.
+    await run.getByText('Ran a check', { exact: true }).waitFor();
+    await run.locator('.routine').press('Enter');
     await run.getByText('src/inputs.ts', { exact: true }).waitFor();
-    await run.getByText('pnpm test', { exact: true }).waitFor();
     await toggle.click();
     assert.equal(await worked.getAttribute('aria-expanded'), 'false');
-    await run.waitFor({ state: 'hidden' });
-    await page.locator('.k-run').last().getByRole('button', { name: 'Open in Activity' }).click();
+    await run.getByText('src/inputs.ts', { exact: true }).waitFor({ state: 'detached' });
+    await run.last().getByRole('button', { name: 'Open in Activity' }).click();
     await page.locator('.activity .run.open').getByText('src/inputs.ts', { exact: true }).waitFor();
     assert.equal(await worked.getAttribute('aria-expanded'), 'false', 'inspection does not reopen the inline list');
     await card.getByRole('button', { name: 'Review changes' }).click();
@@ -2688,6 +2716,7 @@ test(`${browserName}: Identity context menu shows it only in this project and ba
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
     await page.locator('textarea[data-prompt]').waitFor();
     const root = await page.evaluate(async () => {
+      window.isTauri = true; // The list is read again after an import.
       const ipc = window.__dialDevInternals;
       const invoke = ipc.invoke.bind(ipc);
       const here = window.__preview.snap.workspace.root;
@@ -2698,11 +2727,19 @@ test(`${browserName}: Identity context menu shows it only in this project and ba
       ];
       window.identityUpdates = [];
       window.identityExports = [];
+      window.identityImports = 0;
       ipc.invoke = async (command, args) => {
         if (command === 'identities_list') return items.map(item => ({ ...item }));
         if (command === 'identities_export') {
           window.identityExports.push(args);
           return window.identityExports.length > 1;
+        }
+        if (command === 'identities_import') {
+          window.identityImports += 1;
+          if (window.identityImports === 1) return null;
+          const imported = { ...base, id: 'shared-guide', name: 'Shared Guide' };
+          items.push(imported);
+          return { def: { ...imported, files: [], links: [], docs: [], actions: [] }, agentsMd: '', links: [], docs: [], resourcesDir: '' };
         }
         if (command === 'identities_update') {
           window.identityUpdates.push(args);
@@ -2748,6 +2785,13 @@ test(`${browserName}: Identity context menu shows it only in this project and ba
       { id: 'reviewer', patch: { project: root } },
       { id: 'reviewer', patch: { project: '' } },
     ]);
+    const importBtn = sidebar.getByRole('button', { name: 'Import Identity', exact: true });
+    await importBtn.click();
+    await page.waitForFunction(() => window.identityImports === 1);
+    assert.equal(await page.getByText('Imported Shared Guide').count(), 0, 'cancelled import is silent');
+    await importBtn.click();
+    await page.getByText('Imported Shared Guide').waitFor();
+    await sidebar.getByRole('button', { name: '◈ Shared Guide', exact: true }).waitFor();
   } finally { await page.close(); }
 });
 
@@ -2758,6 +2802,7 @@ test(`${browserName}: Identity settings list every Identity, including other pro
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
     await page.locator('textarea[data-prompt]').waitFor();
     await page.evaluate(async () => {
+      window.isTauri = true; // The list is read again after an import.
       const ipc = window.__dialDevInternals;
       const invoke = ipc.invoke.bind(ipc);
       const base = { icon: '◈', fileCount: 0, linkCount: 0, docCount: 0, project: '' };
@@ -2766,8 +2811,20 @@ test(`${browserName}: Identity settings list every Identity, including other pro
         { ...base, id: 'elsewhere', name: 'Elsewhere', project: '/somewhere/else' },
       ];
       window.identityUpdates = [];
+      window.identityExports = [];
+      window.identityImports = 0;
       ipc.invoke = async (command, args) => {
         if (command === 'identities_list') return items.map(item => ({ ...item }));
+        if (command === 'identities_export') {
+          window.identityExports.push(args);
+          return true;
+        }
+        if (command === 'identities_import') {
+          window.identityImports += 1;
+          const imported = { ...base, id: 'team-lead', name: 'Team Lead' };
+          items.push(imported);
+          return { def: { ...imported, files: [], links: [], docs: [], actions: [] }, agentsMd: '', links: [], docs: [], resourcesDir: '' };
+        }
         if (command === 'identities_update') {
           window.identityUpdates.push(args);
           const item = items.find(entry => entry.id === args.id);
@@ -2791,6 +2848,12 @@ test(`${browserName}: Identity settings list every Identity, including other pro
     await page.waitForFunction(() => window.identityUpdates.length === 1);
     assert.deepEqual(await page.evaluate(() => window.identityUpdates), [{ id: 'elsewhere', patch: { project: '' } }]);
     await all.getByRole('button', { name: 'Only this project' }).nth(1).waitFor();
+    await all.getByRole('button', { name: 'Export…' }).first().click();
+    await page.waitForFunction(() => window.identityExports.length === 1);
+    assert.deepEqual(await page.evaluate(() => window.identityExports), [{ id: 'elsewhere' }]);
+    await all.getByRole('button', { name: 'Import Identity…' }).click();
+    await page.waitForFunction(() => window.identityImports === 1);
+    await all.getByText('◈ Team Lead', { exact: true }).waitFor();
   } finally { await page.close(); }
 });
 
@@ -3033,7 +3096,7 @@ test(`${browserName}: goal and mode hubs work without standalone shortcuts`, asy
     await prompt.fill('/undo fi');
     await command('undo files').click();
     const undoFiles = page.getByRole('dialog', { name: 'Undo files only' });
-    await undoFiles.getByText(/Turn results.*Checkpoint review.*Restore file/).waitFor();
+    await undoFiles.getByText(/Details.*Recorded results & checkpoints.*Checkpoint review.*Restore file/).waitFor();
     await undoFiles.getByRole('button', { name: 'Close', exact: true }).click();
 
     await prompt.fill('/mode');
@@ -3864,7 +3927,7 @@ test(`${browserName}: reading above live output stays put until jumping to the l
     await view.evaluate(el => { el.scrollTop -= 400; });
     const jump = view.getByRole('button', { name: 'Jump to the latest message' });
     await jump.waitFor();
-    assert.equal(await jump.innerText(), '');
+    assert.equal(await jump.innerText(), 'Latest');
     // WebKit compensates for row resizes above the reader by changing scrollTop.
     // Measure the line being read, not the scrollbar's absolute offset.
     const line = page.locator(`[data-entry="${row}"] .prose p`).nth(48);
@@ -3878,44 +3941,6 @@ test(`${browserName}: reading above live output stays put until jumping to the l
     await jump.click();
     await atEnd();
     await jump.waitFor({ state: 'detached' });
-  } finally { await page.close(); }
-});
-
-test(`${browserName}: pausing the display holds one reply, not generation or the reading position`, async () => {
-  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 480, height: 740 } });
-  page.setDefaultTimeout(5000);
-  try {
-    await page.goto(origin + '/dev/ui-preview.html?state=idle');
-    const view = page.locator('.transcript .scroller');
-    await view.waitFor();
-    const row = await page.evaluate(() => window.__preview.snap.entries.length);
-    const append = (lines, streaming = true) => page.evaluate(({ row, lines, streaming }) => window.__preview.patch({
-      turnRunning: streaming, entriesFrom: row, entriesTail: [{ kind: 'assistant', text: 'Read here.\n\n'.repeat(lines),
-        reasoning: '', streaming, abandoned: false }],
-    }), { row, lines, streaming });
-    const lines = view.locator(`[data-entry="${row}"] .prose p`);
-    const pause = view.getByRole('button', { name: 'Pause display' });
-    const resume = view.getByRole('button', { name: 'Resume display' });
-    await append(40);
-    await lines.nth(39).waitFor();
-    await page.evaluate(() => document.fonts.ready);
-    await pause.press('Enter');
-    await resume.waitFor();
-    const position = () => lines.nth(36).evaluate(el => el.getBoundingClientRect().top);
-    const before = await position();
-    await append(60);
-    await view.getByText('New text', { exact: true }).waitFor();
-    assert.equal(await lines.count(), 40);
-    assert.ok(await page.evaluate(() => window.__preview.snap.turnRunning));
-    await resume.press('Enter');
-    await lines.nth(59).waitFor();
-    assert.ok(Math.abs(await position() - before) < 1);
-    await pause.click();
-    await resume.waitFor();
-    await append(70, false);
-    await lines.nth(69).waitFor();
-    await resume.waitFor({ state: 'detached' });
-    assert.ok(Math.abs(await position() - before) < 1);
   } finally { await page.close(); }
 });
 
@@ -3973,7 +3998,7 @@ test(`${browserName}: transcript glides on growth and holds position through lat
       const reply = { kind: 'assistant', reasoning: '', text: 'A new line of the streaming response. '.repeat(75), streaming: true };
       p.patch({ turnRunning: true, entriesFrom: at, entriesTail: [reply] });
       const samples = [];
-      for (let i = 0; i < 30; i++) { await tick(); samples.push(el.scrollTop); }
+      for (let i = 0; i < 100; i++) { await tick(); samples.push(el.scrollTop); }
       const end = el.scrollHeight - el.clientHeight;
       el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }));
       el.scrollTop -= 160;
@@ -4009,13 +4034,12 @@ test(`${browserName}: transcript glides on growth and holds position through lat
         const before = sample();
         p.patch({ historyLoading: false });
         for (let i = 0; i < 12 && !finish; i++) await tick();
-        // Results appear on their own only when a turn ends unusually; that is the late arrival to hold steady through.
         finish({ session_id: p.snap.sessionId, turns: [{ id: 'done', outcome: 'stopped' }] });
         await tick(); await tick();
-        return { before, after: sample(), summary: el.querySelector('.recorded summary')?.textContent };
+        return { before, after: sample(), recorded: el.querySelectorAll('.recorded').length };
       } finally { ipc.invoke = original; }
     });
-    assert.match(reopen.summary, /Turn results.*stopped/);
+    assert.equal(reopen.recorded, 0, 'recorded results wait to be asked for');
     assert.ok(Math.abs(reopen.after.y - reopen.before.y) <= 1, 'late results do not move the reply');
     assert.ok(Math.abs(reopen.after.top - reopen.before.top) <= 1, 'late results do not change the scroll position');
   } finally { await page.close(); }
@@ -4063,26 +4087,32 @@ test(`${browserName}: updates stay between activities during and after work, wit
       ...(running ? [] : [{ kind: 'assistant', text: 'Done, all tests pass.', reasoning: '', streaming: false, abandoned: false }]),
     ];
     const at = await page.evaluate(() => window.__preview.snap.entries.length);
+    // Steps already finished when a turn starts belong to earlier requests, so this one finishes during the turn.
     await page.evaluate(({ at, entries }) => window.__preview.patch({ turnRunning: true, turnStartedAtMs: Date.now() - 14000, entriesFrom: at, entriesTail: entries,
-      plan: [{ text: 'Restore the batch', status: 'completed' }, { text: 'Run the tests', status: 'in_progress' }, { text: 'Open a PR', status: 'pending' }] }), { at, entries: tail(true) });
-    const plan = page.locator('.transcript-footer .plan-card');
-    await plan.getByText('1 of 3', { exact: true }).waitFor();
-    await plan.locator('summary').getByText('Run the tests').waitFor();
-    assert.equal(await plan.locator('li').count(), 0);
-    await plan.locator('summary').press('Enter');
+      plan: [{ text: 'Write the batch', status: 'completed' }, { text: 'Restore the batch', status: 'in_progress' }] }), { at, entries: tail(true) });
+    await page.getByRole('region', { name: 'Work' }).last().getByText('Restore the batch', { exact: true }).waitFor();
+    await page.evaluate(() => window.__preview.patch({
+      plan: [{ text: 'Write the batch', status: 'completed' }, { text: 'Restore the batch', status: 'completed' }, { text: 'Run the tests', status: 'in_progress' }, { text: 'Open a PR', status: 'pending' }] }));
+    const plan = page.getByRole('region', { name: 'Work' }).last();
     await plan.locator('li').nth(2).waitFor();
+    assert.equal(await plan.locator('li').count(), 3);
+    assert.equal(await plan.getByText(/steps done/).count(), 0, 'the steps already show how far it is');
+    assert.equal(await plan.getByText('Write the batch').count(), 0, 'a step from an earlier request is left out');
     const current = plan.locator('[aria-current="step"]');
     assert.equal(await current.locator('.text').textContent(), 'Run the tests');
     assert.match(await current.ariaSnapshot(), /in progress: Run the tests/);
     await page.getByText('Restoring the batch now.').waitFor();
-    await page.locator('.k-run, .row', { hasText: 'pnpm test' }).last().waitFor();
+    await plan.locator('.act', { hasText: 'pnpm test' }).waitFor();
 
     await page.evaluate(({ at, entries }) => window.__preview.patch({ turnRunning: false, entriesFrom: at, entriesTail: entries }), { at, entries: tail(false) });
     await page.getByText('Done, all tests pass.').waitFor();
-    assert.equal(await plan.count(), 0, 'the plan leaves with the finished turn');
-    const sequence = await page.locator('.scroller .column > .row').evaluateAll(rows => rows.slice(-5).map(row => row.classList[1]));
-    assert.deepEqual(sequence, ['k-user', 'k-run', 'k-assistant', 'k-run', 'k-assistant']);
-    assert.equal(await page.getByText('Restoring the batch now.').count(), 1);
+    assert.equal(await plan.locator('li').count(), 0, 'the plan folds away with the finished turn');
+    const sequence = await page.locator('.scroller .column > .row').evaluateAll(rows => rows.slice(-3).map(row => row.classList[1]));
+    assert.deepEqual(sequence, ['k-user', 'k-work', 'k-assistant']);
+    assert.equal(await page.getByText('Restoring the batch now.').count(), 0);
+    await plan.locator('.work-line').press('Enter');
+    await plan.getByText('Restoring the batch now.').waitFor();
+    await plan.locator('[data-tool="fold-c1"]').waitFor();
   } finally { await page.close(); }
 });
 
@@ -4129,7 +4159,8 @@ test(`${browserName}: background wait and turn age survive reopening a running c
       p.patch(window.runningChat);
     });
     const indicator = page.locator('.working');
-    await indicator.getByText('Waiting for background work…', { exact: true }).waitFor();
+    const work = page.locator('.scroller .work').last();
+    await work.getByText('Waiting for background work…', { exact: true }).waitFor();
     const elapsed = () => indicator.locator('.meta').textContent().then(text => {
       const match = /^(?:(\d+)m )?(\d+)s elapsed$/.exec(text.trim());
       assert.ok(match, text);
@@ -4140,10 +4171,10 @@ test(`${browserName}: background wait and turn age survive reopening a running c
     await page.evaluate(() => window.__preview.patch({ sessionId: 'other-session', turnRunning: false, waitingForBackground: false, turnStartedAtMs: null }));
     await indicator.waitFor({ state: 'detached' });
     await page.evaluate(() => window.__preview.patch(window.runningChat));
-    await indicator.getByText('Waiting for background work…', { exact: true }).waitFor();
+    await work.getByText('Waiting for background work…', { exact: true }).waitFor();
     assert.ok(await elapsed() >= before);
     await page.evaluate(() => window.__preview.patch({ waitingForBackground: false }));
-    await indicator.getByText('Waiting for the model…', { exact: true }).waitFor();
+    await work.getByText('Waiting for the model…', { exact: true }).waitFor();
     assert.ok(await elapsed() >= before);
   } finally { await page.close(); }
 });
@@ -4579,7 +4610,7 @@ test(`${browserName}: a folded Companion widget stays folded and the model chip 
     const picker = page.getByRole('dialog', { name: 'Choose a model' });
     const search = picker.getByRole('textbox', { name: 'Search models' });
     await trigger.click();
-    await picker.getByRole('button', { name: /^OpenAI 1$/ }).click();
+    await picker.getByRole('group', { name: 'Show models from' }).getByRole('button', { name: /^OpenAI/ }).click();
     assert.equal(await picker.getByRole('button', { name: /Claude Sonnet/ }).count(), 0);
     await search.fill('not-a-model');
     await picker.getByText('No model matches “not-a-model”.').waitFor();
@@ -4593,7 +4624,7 @@ test(`${browserName}: a folded Companion widget stays folded and the model chip 
     await picker.waitFor({ state: 'hidden' });
     await page.waitForFunction(() => document.activeElement?.matches('.model-chip'));
     await trigger.click();
-    await picker.getByRole('button', { name: 'On-device', exact: true }).click();
+    await picker.getByRole('group', { name: 'Show models from' }).getByRole('button', { name: /^Local/ }).click();
     assert.equal(await picker.getByRole('button', { name: /GPT-5/ }).count(), 0);
     const local = picker.getByRole('button', { name: /Qwen3-8B-4bit/ });
     assert.equal((await local.innerText()).includes('/Users/'), false, 'local models show a name, not a path');
@@ -4820,7 +4851,7 @@ test(`${browserName}: compaction settings switch trigger modes without leaving a
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
     const settings = page.locator('.settings');
     const nav = settings.getByRole('navigation', { name: 'Settings pages' });
-    const compaction = { click: () => openSettingsTab(settings, 'Model settings', 'Compaction') };
+    const compaction = { click: () => openSettingsTab(settings, 'Model tuning', 'Compaction') };
     const open = () => page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
     await open();
     await settings.getByPlaceholder('Search settings').fill('fixed token trigger');
@@ -6048,6 +6079,7 @@ test(`${browserName}: Model library lists compatible routes and downloads sugges
     const images = library.getByRole('combobox', { name: 'Available image model' });
     await images.locator('option').filter({ hasText: 'Working generator' }).waitFor({ state: 'attached' });
     assert.doesNotMatch(await images.innerText(), /Vision only|Needs setup/);
+    await library.getByRole('button', { name: 'More', exact: true }).click();
     await library.getByRole('button', { name: 'Decision models', exact: true }).click();
     const judge = library.getByRole('button', { name: 'Use Compatible judge for decisions' });
     await judge.waitFor({ timeout: 4000 });
@@ -6199,6 +6231,7 @@ test(`${browserName}: inference engines browse by format and install independent
       ui.settingsOpen = true;
     });
     const library = page.locator('.library');
+    await library.getByRole('button', { name: 'More', exact: true }).click();
     await library.getByRole('button', { name: 'Inference engines', exact: true }).click();
     const search = library.getByRole('searchbox', { name: 'Search inference engines' });
     await library.getByText('Installed', { exact: true }).waitFor();
@@ -6353,7 +6386,7 @@ test(`${browserName}: Model library downloads and assigns only a usable local im
     await download.click();
     await confirmation.getByRole('button', { name: 'Download' }).click();
     await library.getByText('Downloading checkpoint', { exact: true }).waitFor();
-    await library.getByRole('button', { name: 'Embedding models', exact: true }).click();
+    await library.getByRole('button', { name: 'More', exact: true }).click();
     await library.getByRole('button', { name: 'Image models', exact: true }).click();
     await page.evaluate(() => window.completeImageDownload());
     await library.getByText('Download complete.', { exact: true }).waitFor();
@@ -6643,9 +6676,9 @@ test(`${browserName}: model picker sorts newest across providers and keeps filte
       };
       const row = (provider, modelId, label, createdAt) => ({ provider, modelId, label, createdAt, listed: true });
       window.__preview.patch({ models: [
-        row('anthropic', 'older', 'Older model', 1_700_000_000),
+        { ...row('anthropic', 'older', 'Older model', 1_700_000_000), roleReadiness: { chat: { state: 'ready', evidence: 'declared' } } },
         row('openai', 'unknown', 'Undated model'),
-        row('openai', 'newer', 'Newer model', 1_800_000_000),
+        { ...row('openai', 'newer', 'Newer model', 1_800_000_000), roleReadiness: { chat: { state: 'ready', evidence: 'probe' } } },
       ] });
     });
     await trigger.click();
@@ -6653,19 +6686,47 @@ test(`${browserName}: model picker sorts newest across providers and keeps filte
     const sort = dialog.getByRole('combobox', { name: 'Sort models' });
     const names = () => dialog.locator('.model-line .name').allTextContents();
     assert.equal(await sort.inputValue(), 'grouped');
+    await dialog.getByRole('button', { name: /Older model.*Chat declared · not verified/ }).waitFor();
+    await dialog.getByRole('button', { name: /Newer model.*Verified chat/ }).waitFor();
     await dialog.getByRole('button', { name: 'Reload the model list' }).click();
     assert.deepEqual(await page.evaluate(() => window.modelDiscoveries), [true], 'only explicit refresh requests discovery when the list is populated');
     await sort.selectOption('newest');
     assert.deepEqual(await names(), ['Newer model', 'Older model', 'Undated model']);
-    await dialog.getByRole('button', { name: /^OpenAI / }).click();
+    const openai = dialog.getByRole('group', { name: 'Show models from' }).getByRole('button', { name: /^OpenAI/ });
+    await openai.click();
     assert.deepEqual(await names(), ['Newer model', 'Undated model']);
+    await openai.click();
+    assert.equal((await names()).length, 3, 'a second click shows every provider again');
+    await openai.click();
     await dialog.getByRole('textbox', { name: 'Search models' }).fill('undated');
     assert.deepEqual(await names(), ['Undated model']);
     await sort.selectOption('grouped');
     assert.deepEqual(await names(), ['Undated model']);
-    await dialog.getByRole('combobox', { name: 'Manage models' }).selectOption('library');
+    await dialog.getByRole('button', { name: 'Get models…' }).press('Enter');
     await page.getByRole('navigation', { name: 'Settings pages' }).waitFor();
-    await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Local models', exact: true }).and(page.locator('[aria-current="page"]')).waitFor({ timeout: 3000 });
+    await page.getByRole('navigation', { name: 'Models & providers pages' }).getByRole('button', { name: 'Local models', exact: true }).and(page.locator('[aria-current="page"]')).waitFor({ timeout: 3000 });
+  } finally { await page.close(); }
+});
+
+test(`${browserName}: model picker filters by provider in one click and keeps its size`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin + '/dev/ui-preview.html?state=idle');
+    const trigger = page.locator('.picker .trigger');
+    await trigger.waitFor();
+    await page.evaluate(() => window.__preview.patch({ models: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'zeta'].map(p =>
+      ({ provider: `${p}-host`, modelId: `${p}-model`, label: `Model ${p}`, listed: true, ...(p === 'zeta' ? { roleReadiness: { chat: { state: 'ready', evidence: 'probe' } } } : {}) })) }));
+    await trigger.click();
+    const from = page.getByRole('dialog', { name: 'Choose a model' }).getByRole('group', { name: 'Show models from' });
+    const hosts = from.getByRole('button', { name: /-host/ });
+    assert.equal(await hosts.count(), 8, 'every provider is one click away');
+    assert.match(await hosts.first().innerText(), /zeta/, 'a verified provider is not hidden by the alphabet');
+    const size = () => page.getByRole('dialog', { name: 'Choose a model' }).evaluate(e => e.offsetHeight);
+    const before = await size();
+    await from.getByRole('button', { name: /^g-host/ }).press('Enter');
+    assert.deepEqual(await page.locator('.model-line .name').allTextContents(), ['Model g']);
+    await from.getByRole('button', { name: /^g-host/, pressed: true }).waitFor();
+    assert.equal(await size(), before, 'filtering does not resize the window');
   } finally { await page.close(); }
 });
 
@@ -6939,7 +7000,7 @@ test(`${browserName}: saved roles and presets show before a slow model list, and
     ui.settingsOpen = true;
   });
   const settings = page.getByRole('dialog', { name: 'Settings' });
-  const small = settings.getByRole('button', { name: 'Quick jobs model', exact: true });
+  const small = settings.getByRole('button', { name: 'Small model', exact: true });
   await small.getByText('Claude Sonnet 4.5').waitFor();
   await settings.getByText('everyday', { exact: true }).waitFor();
   await settings.getByRole('button', { name: 'Loading models…' }).waitFor();
@@ -6952,7 +7013,7 @@ test(`${browserName}: saved roles and presets show before a slow model list, and
   await settings.getByRole('option', { name: 'Unassigned', exact: true }).click();
   await small.getByText('Unassigned').waitFor();
   await page.waitForFunction(() => window.pendingLists.length > 0);
-  await page.waitForFunction(() => !document.querySelector('[aria-label="Quick jobs model"]').disabled);
+  await page.waitForFunction(() => !document.querySelector('[aria-label="Small model"]').disabled);
   await page.evaluate(() => window.pendingLists.splice(0).forEach(resolve => resolve()));
   await settings.getByRole('button', { name: 'Refresh', exact: true }).waitFor();
 });
@@ -6967,7 +7028,7 @@ test(`${browserName}: Companion settings reuse role settings, link to voice sett
       await openSettingsPage(settings, 'Companion');
     };
     await open();
-    for (const [name, role] of [['Chat model', 'companion'], ['Work model', 'task']]) {
+    for (const [name, role] of [['Companion model', 'companion'], ['Task model', 'task']]) {
       const picker = settings.getByRole('button', { name, exact: true });
       await picker.getByText('Main model (fallback)').waitFor();
       await picker.click();
@@ -7071,7 +7132,7 @@ test(`${browserName}: a new turn does not start with the last turn's finished pl
   try {
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
     await page.locator('.sidebar').waitFor();
-    const card = page.locator('.plan-card');
+    const card = page.locator('.scroller .stages');
     const set = (fields) => page.evaluate((f) => { window.__preview.snap = { ...window.__preview.snap, ...f }; }, fields);
     const user = { kind: 'user', text: 'Next request', images: 0 };
     const finished = [{ text: 'Old step one', status: 'completed' }, { text: 'Old step two', status: 'completed' }];
@@ -7084,7 +7145,7 @@ test(`${browserName}: a new turn does not start with the last turn's finished pl
     await set({ plan: [{ text: 'New step', status: 'in_progress' }] });
     await card.getByText('New step').waitFor();
     await set({ plan: [{ text: 'New step', status: 'completed' }] });
-    await card.getByText('1 of 1').waitFor();
+    await card.locator('[data-s=done]', { hasText: 'New step' }).waitFor();
     // An unfinished plan carried into the next turn keeps showing.
     await set({ turnRunning: false });
     await set({ plan: [{ text: 'Carry on', status: 'completed' }, { text: 'Still open', status: 'pending' }] });
@@ -7113,8 +7174,9 @@ test(`${browserName}: calls Dial batched are joined by one green line`, async ()
         ],
       };
     });
-    const run = page.locator('.run').last();
-    await run.locator('.line').click();
+    await page.locator('.k-work .work-line').click();
+    const run = page.locator('.k-work .run').last();
+    await run.locator('.routine').click();
     const calls = run.locator('.call');
     await calls.nth(5).waitFor();
     const shape = await calls.evaluateAll(rows => rows.map(row => [row.classList.contains('batched'), row.classList.contains('batch-link')]));
@@ -7294,13 +7356,10 @@ test(`${browserName}: Settings sidebar sections stay hidden on reload and can be
     await page.goto(url);
     for (const [, , row] of targets) await row.waitFor();
     await open();
-    // Engine purposes, without a second stop for a single page of the same name.
     const labels = nav.locator('.nav-label');
     await labels.first().waitFor();
-    await nav.getByRole('button', { name: 'Experimental', exact: true }).waitFor();
-    const titles = (await nav.locator('.nav-label, .standalone > span').allTextContents()).map(t => t.trim());
-    assert.deepEqual(titles, ['Common', 'Appearance', 'Keys', 'Model', 'Connections', 'Safety', 'Tools', 'Memory', 'Learning', 'Experimental', 'Advanced']);
-    for (const label of await labels.all()) assert.equal(await label.getAttribute('aria-expanded'), 'true');
+    assert.deepEqual((await labels.allTextContents()).map(t => t.trim()), ['Set up', 'Preferences', 'Safety', 'Features', 'Advanced']);
+    for (const label of await labels.all()) assert.equal(await label.getAttribute('aria-expanded'), String(await label.textContent().then(t => t.trim() !== 'Advanced')));
     await labels.first().press('Enter');
     assert.equal(await labels.first().getAttribute('aria-expanded'), 'false');
     await labels.first().press('Enter');
@@ -7330,8 +7389,8 @@ test(`${browserName}: Providers explains Antigravity CLI setup even with no subs
     await page.goto(origin + '/dev/ui-preview.html?state=idle');
     const settings = page.getByRole('dialog', { name: 'Settings' });
     await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
-    await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Providers & accounts', exact: true }).click();
-    await settings.getByText('No subscription accounts available', { exact: true }).waitFor({ timeout: 4000 });
+    await openSettingsPage(settings, 'Models & providers');
+    await settings.getByText('Antigravity CLI', { exact: true }).waitFor({ timeout: 4000 });
     await page.evaluate(() => {
       const ipc = window.__dialDevInternals;
       const invoke = ipc.invoke.bind(ipc);
@@ -7344,8 +7403,7 @@ test(`${browserName}: Providers explains Antigravity CLI setup even with no subs
         return invoke(command, args);
       };
     });
-    await settings.getByRole('group', { name: 'How to connect' }).getByRole('button', { name: 'CLI', exact: true }).click();
-    const cli = settings.getByRole('region', { name: 'CLI providers' });
+    const cli = settings.getByRole('region', { name: 'Other ways to connect' });
     await cli.getByText('Antigravity CLI', { exact: true }).waitFor();
     assert.equal(await cli.getByRole('button', { name: 'Sign in', exact: true }).count(), 0);
     const check = cli.getByRole('button', { name: 'Check CLI' });
@@ -7471,7 +7529,7 @@ test(`${browserName}: Providers offers the next step after sign-in and after swi
   });
   const button = name => settings.getByRole('button', { name, exact: true });
   await open();
-  await button('Sign in').click();
+  await button('Sign in to Fixture').click();
   await button('Use Fixture One').click();
   await settings.waitFor({ state: 'detached' });
   assert.deepEqual(await page.evaluate(() => window.nextCalls), [['set_model', 'fixture', 'one']]);
@@ -7489,7 +7547,7 @@ test(`${browserName}: Providers offers the next step after sign-in and after swi
   await signOut.getByRole('button', { name: 'Sign out', exact: true }).click();
   await settings.getByText('Signed out.').waitFor();
   assert.equal(await button('Choose a model').count(), 0);
-  await button('Sign in').click();
+  await button('Sign in to Fixture').click();
   await button('Choose a model').waitFor();
   assert.equal(await settings.getByRole('button', { name: /^Use Fixture/ }).count(), 0);
 
@@ -7498,6 +7556,58 @@ test(`${browserName}: Providers offers the next step after sign-in and after swi
   await settings.getByText('This chat reconnected with the account you chose.').waitFor();
   assert.equal(await button('Reconnect now').count(), 0);
   assert.deepEqual(await page.evaluate(() => window.nextCalls.at(-1)), ['reconnect']);
+});
+
+test(`${browserName}: Home leads to one provider list where a key is saved in place`, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.waitForFunction(() => !!window.__dialDevInternals && !!window.__preview?.snap?.workspace);
+  await page.evaluate(async () => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc), saved = new Set();
+    const names = ['Anthropic', 'OpenAI', 'Groq', 'Mistral', 'DeepSeek', 'Together', 'Venice', 'Zed'];
+    let output, finish;
+    window.answers = [];
+    ipc.invoke = async (command, args) => {
+      if (command === 'provider_setup_open') { output = args.output; return 7; }
+      if (command !== 'provider_setup_call') return invoke(command, args);
+      const { method, params } = args;
+      if (method === 'auth_providers') return { providers: [{ provider: 'openai', name: 'ChatGPT subscription', signed_in: false }],
+        key_providers: names.map(name => ({ provider: `api-key:${name.toLowerCase()}`, name, key_saved: saved.has(name.toLowerCase()), can_remove: true })), endpoint_keys: [] };
+      if (method === 'get_settings') return { key: 'providers', value: {} };
+      if (method === 'login') {
+        output.onmessage({ event: 'auth_prompt', provider: params.provider, prompt_id: 'p1', message: 'Paste the key', allow_empty: false, secret: true });
+        return new Promise(resolve => { finish = () => { saved.add(params.provider.slice('api-key:'.length)); resolve({}); }; });
+      }
+      if (method === 'auth_code') { window.answers.push(params.code); finish(); return {}; }
+      throw `unexpected ${method}`;
+    };
+    window.__preview.patch({ workspace: null, sessionId: null, settingsPage: null });
+    (await import('/src/ui.ts')).ui.settingsOpen = true;
+  });
+  const settings = page.locator('section.settings');
+  const button = name => settings.getByRole('button', { name, exact: true });
+  await button('Connect a model: AI model').click();
+  // One entry per provider, offering only what it supports.
+  await button('Sign in to OpenAI').waitFor();
+  assert.equal(await button('Add key for OpenAI').count(), 1);
+  assert.equal(await button('Sign in to Anthropic').count(), 0);
+  assert.equal(await button('Add key for Zed').count(), 0, 'the long tail waits for a search');
+  await button('Show all 8 providers').press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Add key for Venice', 'focus continues at the first revealed row');
+  await settings.getByLabel('Search providers').fill('groq');
+  assert.equal(await settings.getByRole('button', { name: /^Add key for/ }).count(), 1);
+  await button('Add key for Groq').press('Enter');
+  const key = settings.getByLabel('Paste the key');
+  assert.equal(await key.getAttribute('type'), 'password');
+  await key.fill('fixture');
+  await button('Save key').click();
+  await settings.getByText(/^\S.* key saved\./).waitFor();
+  await button('Remove key').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.answers), ['fixture']);
+  await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Home', exact: true }).click();
+  await settings.getByText(/^Connected: Groq\./).waitFor();
 });
 
 test(`${browserName}: Providers adds, tests and removes a custom endpoint without a project`, async t => {
@@ -7512,9 +7622,11 @@ test(`${browserName}: Providers adds, tests and removes a custom endpoint withou
     let output, finishLogin;
     window.setup = { calls: [], old: false };
     ipc.invoke = async (command, args) => {
-      if (command === 'provider_setup_open') { output = args.output; return 7; }
+      if (command === 'provider_setup_open') { if (args.tools) return 8; output = args.output; return 7; }
       if (command !== 'provider_setup_call') return invoke(command, args);
       const { method, params } = args;
+      // The default model is covered on its own; one is chosen here.
+      if (args.id === 8) return { key: params.key, value: params.key === 'model' ? 'chosen' : 'lab' };
       if (method === 'auth_providers') return { providers: [], key_providers: [],
         endpoint_keys: Object.keys(tables).map(id => ({ provider: `api-key:${id}`, name: id, key_saved: saved.has(id), can_remove: true })) };
       window.setup.calls.push([method, params]);
@@ -7540,9 +7652,7 @@ test(`${browserName}: Providers adds, tests and removes a custom endpoint withou
     ui.settingsOpen = true;
   });
   const add = async (id, url) => {
-    const start = settings.getByRole('button', { name: 'Add provider', exact: true });
-    if (await start.count()) await start.click();
-    await settings.getByRole('button', { name: 'Custom endpoint', exact: true }).click();
+    await settings.getByRole('button', { name: 'Add endpoint', exact: true }).click();
     assert.equal(await settings.getByLabel('API key variable (optional)').isVisible(), false, 'the variable stays under Advanced');
     await settings.getByPlaceholder('my-proxy', { exact: true }).fill(id);
     await settings.getByLabel('Base URL').fill(url);
@@ -7582,7 +7692,72 @@ test(`${browserName}: Providers adds, tests and removes a custom endpoint withou
   await settings.waitFor({ state: 'detached' });
   await open();
   await settings.getByText(/open a project, or update the engine/).waitFor();
-  assert.equal(await settings.getByRole('button', { name: 'Custom endpoint', exact: true }).count(), 0);
+  assert.equal(await settings.getByRole('button', { name: 'Add endpoint', exact: true }).count(), 0);
+});
+
+test(`${browserName}: Web search takes a key without a project and says what searches use`, async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.waitForFunction(() => !!window.__dialDevInternals && !!window.__preview?.snap?.workspace);
+  await page.evaluate(() => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
+    let output, finish, fail, saved = false;
+    window.search = { answers: [], removed: 0, old: false };
+    ipc.invoke = async (command, args) => {
+      if (command === 'provider_setup_open') { output = args.output; return 7; }
+      if (command !== 'provider_setup_call') return invoke(command, args);
+      const { method, params } = args;
+      const row = (service, name, over) => ({ provider: `api-key:search:${service}`, name, service, variable: `${service.toUpperCase()}_API_KEY`,
+        key_saved: false, can_remove: true, in_environment: false, key_url: 'https://example.com', ...over });
+      if (method === 'auth_providers') return { providers: [], key_providers: [], ...(window.search.old ? {} : {
+        search_keys: [row('exa', 'Exa', { key_saved: saved }), row('brave', 'Brave Search', { in_environment: true }), row('kagi', 'Kagi')],
+        search_order: [...(saved ? ['exa'] : []), 'brave', 'duckduckgo'] }) };
+      if (method === 'login') {
+        output.onmessage({ event: 'auth_prompt', provider: params.provider, prompt_id: 'p1', message: 'API key', allow_empty: false, secret: true });
+        return new Promise((resolve, reject) => { finish = () => { saved = true; resolve({}); }; fail = () => reject('setup cancelled'); });
+      }
+      if (method === 'auth_code') { window.search.answers.push(params.code); finish(); return {}; }
+      if (method === 'auth_cancel') { fail(); return {}; }
+      if (method === 'remove_api_key') { window.search.removed++; saved = false; return {}; }
+      throw `unexpected ${method}`;
+    };
+    window.__preview.patch({ workspace: null, sessionId: null, settingsPage: null });
+  });
+  const settings = page.locator('section.settings');
+  const button = name => settings.getByRole('button', { name, exact: true });
+  await page.evaluate(async () => { const { ui } = await import('/src/ui.ts'); ui.settingsOpen = true; });
+  await settings.getByLabel('Search settings').fill('exa api key');
+  await settings.getByRole('button', { name: /Web search/ }).first().click();
+  await settings.getByText('Brave Search. If it fails, free search engines.').waitFor();
+  await settings.getByText('Uses BRAVE_API_KEY from your environment.').waitFor();
+  assert.deepEqual(await settings.getByLabel('Search service').locator('option').allTextContents(), ['Exa', 'Kagi']);
+
+  await button('Add key').click();
+  const key = settings.getByLabel('Exa API key');
+  assert.equal(await key.getAttribute('type'), 'password');
+  assert.ok(await button('Get a key').isEnabled(), 'the key page stays reachable while the field is open');
+  await button('Cancel').click();
+  await settings.getByText('No key was changed.').waitFor();
+
+  await button('Add key').click();
+  await key.fill(' fixture ');
+  await button('Save key').click();
+  await settings.getByText('Exa, then Brave Search. If they fail, free search engines.').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.search.answers), ['fixture'], 'pasted spaces are dropped');
+  assert.equal(await key.count(), 0);
+
+  await button('Remove Exa key').click();
+  await page.getByRole('dialog', { name: 'Remove search key?' }).getByRole('button', { name: 'Remove key', exact: true }).click();
+  await settings.getByText('Exa key removed from this computer.').waitFor();
+
+  // An engine that cannot save search keys says so instead of offering a form that fails.
+  await page.evaluate(async () => { const { ui } = await import('/src/ui.ts'); window.search.old = true; ui.settingsOpen = false; });
+  await settings.waitFor({ state: 'detached' });
+  await page.evaluate(async () => { const { ui } = await import('/src/ui.ts'); ui.settingsTab = 'websearch'; ui.settingsOpen = true; });
+  await settings.getByText('Update Dial to add search keys here').waitFor();
+  assert.equal(await button('Add key').count(), 0);
 });
 
 test(`${browserName}: Providers finds a running local server and offers its models`, async t => {
@@ -7609,9 +7784,8 @@ test(`${browserName}: Providers finds a running local server and offers its mode
   });
   const settings = page.locator('section.settings');
   await settings.getByText('Signed in', { exact: true }).waitFor();
-  assert.equal(await settings.getByRole('group', { name: 'How to connect' }).count(), 0, 'nothing else is open once a provider is connected');
-  await settings.getByRole('button', { name: 'Add provider', exact: true }).click();
-  await settings.getByRole('button', { name: 'Local server', exact: true }).click();
+  assert.equal(await settings.getByRole('button', { name: 'Check again' }).count(), 0, 'nothing else is open until asked');
+  await settings.getByRole('button', { name: 'Look for servers', exact: true }).click();
   await settings.getByText('Start Ollama, then check again.').waitFor();
   // A chat reload clears the old results and looks again without closing the section.
   await page.evaluate(() => window.__preview.patch({ historyLoading: true }));
@@ -7636,17 +7810,18 @@ test(`${browserName}: the recommended model downloads and becomes the chat model
   await page.evaluate(async () => {
     const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc);
     const repo = 'Qwen/Qwen2.5-Coder-7B-Instruct-GGUF';
-    const modelId = `/h/hub/models--${repo.replace('/', '--')}/snapshots/a/qwen2.5-coder-7b-instruct-q4_k_m.gguf`;
+    const file = 'qwen2.5-coder-7b-instruct-q4_k_m.gguf';
+    const modelId = `/h/hub/models--${repo.replace('/', '--')}/snapshots/13fb94bfda8c8cf22497dc57b78f391a9acb426a/${file}`;
     window.setupCalls = [];
     window.modelId = modelId;
     let started = false;
     window.downloaded = false;
-    const status = () => ({ repo: started ? repo : '', file: null, running: started && !window.downloaded, completed: window.downloaded, message: 'Downloading', expectedBytes: 1, elapsedSecs: 1, retryable: false });
+    const status = () => ({ repo: started ? repo : '', file: started ? file : null, running: started && !window.downloaded, completed: window.downloaded, message: 'Downloading', expectedBytes: 1, elapsedSecs: 1, retryable: false });
     ipc.invoke = async (command, args) => {
       if (command === 'model_host_memory') return 48 * 1024 ** 3;
       if (command === 'model_cache_list' || command === 'model_hub_search') return [];
       if (command === 'model_download_status') return status();
-      if (command === 'model_download_start') { started = true; window.setupCalls.push(['download', args.repo]); return status(); }
+      if (command === 'model_download_start') { started = true; window.setupCalls.push(['download', args.repo, args.file]); return status(); }
       if (command === 'discover_models') {
         if (window.downloaded) window.__preview.patch({ models: [{ provider: 'mlx', modelId, label: 'Qwen 7B', local: true, listed: true, contextWindow: null, reasoning: false, vision: false, configured: false }] });
         return true;
@@ -7669,7 +7844,7 @@ test(`${browserName}: the recommended model downloads and becomes the chat model
   await page.evaluate(async () => { (await import('/src/ui.ts')).ui.settingsOpen = false; window.downloaded = true; });
   await page.getByText('This chat now uses Qwen2.5 Coder 7B.').waitFor();
   const [calls, id] = await page.evaluate(() => [window.setupCalls, window.modelId]);
-  assert.deepEqual(calls, [['download', 'Qwen/Qwen2.5-Coder-7B-Instruct-GGUF'], ['use', id]]);
+  assert.deepEqual(calls, [['download', 'Qwen/Qwen2.5-Coder-7B-Instruct-GGUF', 'qwen2.5-coder-7b-instruct-q4_k_m.gguf'], ['use', id]]);
 });
 
 test(`${browserName}: Types model preference is saved and used before sending in a new Type chat`, async () => {
@@ -7789,7 +7964,7 @@ test(`${browserName}: Companion repairs bare model IDs and saves the selected pr
     assert.equal(await search.inputValue(), 'shared-chat');
     assert.equal(await menu.getByRole('button', { name: /Shared Chat/ }).count(), 3);
     await menu.getByRole('button', { name: /Shared Chat.*chatgpt.*test-workspace/ }).click();
-    const conversation = settings.getByRole('button', { name: 'Chat model', exact: true });
+    const conversation = settings.getByRole('button', { name: 'Companion model', exact: true });
     await conversation.getByText(/Shared Chat.*chatgpt.*test-workspace/).waitFor();
     assert.equal(await repair.count(), 0);
     assert.deepEqual(await read('companion'), { provider: 'chatgpt', model: 'shared-chat', base_url: 'https://chatgpt.example/v1', account_id: 'test-workspace' });
@@ -7798,10 +7973,10 @@ test(`${browserName}: Companion repairs bare model IDs and saves the selected pr
     await page.waitForFunction(() => document.querySelector('dialog.menu button.chip.on')?.textContent.trim() === 'high');
     assert.equal((await read('companion')).account_id, 'test-workspace');
     await page.keyboard.press('Escape');
-    await settings.getByRole('button', { name: 'Work model', exact: true }).click();
+    await settings.getByRole('button', { name: 'Task model', exact: true }).click();
     await menu.getByRole('button', { name: /^relay 2$/ }).click();
     await menu.getByRole('button', { name: /Shared Chat.*secondary.example/ }).click();
-    await settings.getByRole('button', { name: 'Work model' }).getByText(/secondary.example/).waitFor({ timeout: 3000 });
+    await settings.getByRole('button', { name: 'Task model' }).getByText(/secondary.example/).waitFor({ timeout: 3000 });
     assert.deepEqual(await page.evaluate(() => window.companionProbeCalls), []);
     assert.deepEqual(await read('task'), { provider: 'relay', model: 'shared-chat', base_url: 'https://secondary.example/v1' });
     assert.equal(await settings.getByText(/needs setup/i).count(), 0);
@@ -8403,4 +8578,63 @@ test(`${browserName}: saved browser tabs require consent after restart and resto
   await page.reload();
   await address.waitFor();
   assert.equal(await reopen.count(), 0);
+});
+
+test(`${browserName}: connectors, skills and the default model can be set up with no project open`, async t => {
+  const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.goto(origin + '/dev/ui-preview.html?state=idle');
+  await page.waitForFunction(() => !!window.__dialDevInternals && !!window.__preview?.snap?.workspace);
+  await page.evaluate(() => {
+    const ipc = window.__dialDevInternals, invoke = ipc.invoke.bind(ipc), log = window.__setupLog = [];
+    const mcp = [
+      { id: 'brave', title: 'Brave Search', state: 'available', origin: 'curated', summary: 'Web search', tags: ['curated', 'API key/token required'] },
+      { id: 'filesystem', title: 'Filesystem', state: 'available', origin: 'curated', summary: 'Files', tags: ['curated'], needs_project: true },
+    ];
+    let id = 0, skill = 'on';
+    ipc.invoke = async (command, args) => {
+      if (command === 'engine_call') { log.push(['engine', args.method]); throw new Error('no project is open'); }
+      if (command === 'provider_setup_open') return ++id;
+      if (command === 'provider_setup_close') return;
+      if (command !== 'provider_setup_call') return invoke(command, args);
+      const { method, params } = args;
+      log.push([method, params]);
+      if (method === 'auth_providers') return { providers: [], key_providers: [{ provider: 'api-key:groq', name: 'Groq', key_saved: true }] };
+      if (method === 'get_settings') return { key: params.key, value: params.key === 'providers' ? {} : '' };
+      if (method === 'list_models') return { models: [
+        { provider: 'groq', model_id: 'fast', label: 'Fast', sources: ['listing'] },
+        { provider: 'openai', model_id: 'unreachable', label: 'Unreachable', sources: ['catalog'] },
+      ] };
+      if (method === 'list_extensions') return { mcp: mcp.map(row => ({ ...row })) };
+      if (method === 'extension_action') { Object.assign(mcp[0], { state: 'enabled', origin: 'installed' }); return { ok: true, message: 'Installed.', apply_settings: true }; }
+      if (method === 'list_skills') return { text: params.action ? '' : `debugging [${skill}; bundled] x — Fix bugs` };
+      if (method === 'skill_action') skill = 'off';
+      return {};
+    };
+    window.__preview.patch({ workspace: null, sessionId: null, settingsPage: null, connection: { state: 'starting' } });
+  });
+  await page.evaluate(async () => { (await import('/src/ui.ts')).ui.settingsOpen = true; });
+  const settings = page.locator('section.settings'), button = name => settings.getByRole('button', { name, exact: true });
+  const nav = name => settings.locator('.nav').getByRole('button', { name, exact: true });
+
+  await nav('Models & providers').click();
+  await button('Use Fast from Groq').click();
+  await button('Change model').waitFor();
+  assert.equal(await settings.getByText('Unreachable').count(), 0);
+
+  await nav('Connectors').click();
+  assert.equal(await button('Open a project first').isDisabled(), true, 'it would save a folder and none is open');
+  await button('Install').click();
+  await page.getByRole('dialog', { name: 'Install connector' }).getByRole('button', { name: 'Install', exact: true }).click();
+  await settings.getByRole('switch').waitFor();
+
+  await nav('Skills').click();
+  await settings.getByRole('switch', { name: 'debugging' }).click();
+  await settings.getByText('Off', { exact: true }).waitFor();
+
+  const log = await page.evaluate(() => window.__setupLog);
+  assert.deepEqual(log.filter(([method]) => method === 'engine'), [], 'no project engine is asked');
+  assert.deepEqual(log.find(([method]) => method === 'set_settings')[1], { values: { provider: 'groq', model: 'fast' }, scope: 'global' });
+  assert(log.some(([method]) => method === 'extension_action') && log.some(([method]) => method === 'skill_action'));
 });

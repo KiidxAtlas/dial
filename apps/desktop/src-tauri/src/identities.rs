@@ -40,10 +40,13 @@ const MAX_IDENTITIES: usize = 100;
 const MAX_FILES: usize = 32;
 const MAX_LINKS: usize = 32;
 const MAX_DOCS: usize = 32;
+const MAX_ACTIONS: usize = 32;
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_AGENTS_MD_BYTES: usize = 64 * 1024;
 const MAX_DOC_BYTES: usize = 128 * 1024;
 const MAX_LINK_CONTENT_BYTES: usize = 128 * 1024;
+const MAX_IDENTITY_JSON_BYTES: u64 = 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 512;
 const MAX_TEXT_EXCERPT_FILE_BYTES: u64 = 8 * 1024;
 const MAX_INLINE_EXCERPT_BYTES: usize = 4 * 1024;
 const MAX_RPC_ITEM_BYTES: usize = 24 * 1024;
@@ -603,11 +606,272 @@ impl Store {
         }
         let mut def = Self::read_def(&dir)?;
         def.project.clear();
+        def.changed_by_agent = false;
         let parent = path.parent().ok_or("Choose a ZIP file")?;
         let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
         write_archive(&dir, &def, temp.as_file_mut()).map_err(|e| e.to_string())?;
         temp.persist(path).map_err(|e| e.error.to_string())?;
         Ok(())
+    }
+
+    pub fn import_zip(&self, path: &Path) -> Result<IdentityFull, String> {
+        let _guard = self.guard_edit()?;
+        let root = self.root_dir()?;
+        let existing_count = fs::read_dir(root)
+            .map(|it| {
+                it.flatten()
+                    .filter(|e| e.path().join("identity.json").is_file())
+                    .count()
+            })
+            .unwrap_or(0);
+        if existing_count >= MAX_IDENTITIES {
+            return Err(format!(
+                "You can create at most {MAX_IDENTITIES} identities"
+            ));
+        }
+        let file =
+            File::open(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file() {
+            return Err("Selected path is not a regular file".into());
+        }
+        let mut archive =
+            zip::ZipArchive::new(file).map_err(|e| format!("Could not read ZIP archive: {e}"))?;
+        if archive.len() > MAX_ARCHIVE_ENTRIES {
+            return Err("Identity archive contains too many entries".into());
+        }
+
+        let prefix = find_archive_prefix(&mut archive)?;
+        let raw_json = read_zip_bounded(
+            &mut archive,
+            &format!("{prefix}identity.json"),
+            MAX_IDENTITY_JSON_BYTES,
+            "identity.json",
+        )?;
+        let source_def: IdentityDef = serde_json::from_slice(&raw_json)
+            .map_err(|e| format!("Could not parse identity.json: {e}"))?;
+        if source_def.version == 0 || source_def.version > VERSION {
+            return Err(format!(
+                "Unsupported Identity archive version ({})",
+                source_def.version
+            ));
+        }
+        let name = clip(&source_def.name, 80);
+        if name.is_empty() {
+            return Err("The Identity archive is missing a name".into());
+        }
+        if source_def.files.len() > MAX_FILES {
+            return Err(format!("An identity can hold at most {MAX_FILES} files"));
+        }
+        if source_def.links.len() > MAX_LINKS {
+            return Err(format!("An identity can hold at most {MAX_LINKS} links"));
+        }
+        if source_def.docs.len() > MAX_DOCS {
+            return Err(format!(
+                "An identity can hold at most {MAX_DOCS} documentation entries"
+            ));
+        }
+        if source_def.actions.len() > MAX_ACTIONS {
+            return Err(format!(
+                "An Identity can have at most {MAX_ACTIONS} actions"
+            ));
+        }
+
+        let id = self.allocate_id(&name)?;
+        let now = now_ms();
+        let stage = tempfile::TempDir::new_in(root)
+            .map_err(|e| format!("Could not prepare Identity folder: {e}"))?;
+        let stage_dir = stage.path();
+        fs::create_dir_all(stage_dir.join("files")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(stage_dir.join("links")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(stage_dir.join("docs")).map_err(|e| e.to_string())?;
+
+        if let Some(agents_bytes) = read_zip_optional_bounded(
+            &mut archive,
+            &format!("{prefix}agents.md"),
+            MAX_AGENTS_MD_BYTES as u64,
+            "agents.md",
+        )? {
+            let text = String::from_utf8(agents_bytes)
+                .map_err(|_| "agents.md in archive is not valid UTF-8".to_owned())?;
+            if !text.trim().is_empty() {
+                write_atomic(&stage_dir.join("agents.md"), text.as_bytes())?;
+            }
+        }
+
+        let mut files = Vec::with_capacity(source_def.files.len());
+        for (idx, file_meta) in source_def.files.iter().enumerate() {
+            if !valid_resource_name(&file_meta.stored_name) {
+                return Err("Invalid file name in Identity archive".into());
+            }
+            let orig_name = if file_meta.name.trim().is_empty() {
+                "file".to_owned()
+            } else {
+                clip(&file_meta.name, 200)
+            };
+            let file_id = short_id(&format!("{orig_name}-{idx}"), now);
+            let stored_name = format!("{file_id}-{}", sanitize_filename(&orig_name));
+            let entry_name = format!("{prefix}files/{}", file_meta.stored_name);
+            let mut entry = archive
+                .by_name(&entry_name)
+                .map_err(|_| format!("Missing file resource in archive: {}", file_meta.name))?;
+            let dest = stage_dir.join("files").join(&stored_name);
+            let mut out =
+                File::create_new(&dest).map_err(|e| format!("Could not save file: {e}"))?;
+            let copied = io::copy(&mut (&mut entry).take(MAX_FILE_BYTES + 1), &mut out)
+                .map_err(|e| format!("Could not extract {}: {e}", file_meta.name))?;
+            if copied > MAX_FILE_BYTES {
+                return Err("Files are limited to 64 MiB each".into());
+            }
+            files.push(IdentityFile {
+                id: file_id,
+                kind: file_kind(&orig_name),
+                name: orig_name,
+                stored_name,
+                size: copied,
+                note: clip(&file_meta.note, 800),
+                added: now,
+            });
+        }
+
+        let mut docs = Vec::with_capacity(source_def.docs.len());
+        for (idx, doc_meta) in source_def.docs.iter().enumerate() {
+            if !valid_resource_name(&doc_meta.id) {
+                return Err("Invalid documentation id in Identity archive".into());
+            }
+            let title = {
+                let t = clip(&doc_meta.title, 200);
+                if t.is_empty() {
+                    "Documentation".to_owned()
+                } else {
+                    t
+                }
+            };
+            let entry_name = format!("{prefix}docs/{}.md", doc_meta.id);
+            let raw = read_zip_bounded(&mut archive, &entry_name, MAX_DOC_BYTES as u64, &title)?;
+            let text = String::from_utf8(raw)
+                .map_err(|_| format!("Documentation '{title}' in archive is not valid UTF-8"))?;
+            let doc_id = short_id(&format!("{title}-{idx}"), now);
+            write_atomic(
+                &stage_dir.join("docs").join(format!("{doc_id}.md")),
+                text.as_bytes(),
+            )?;
+            docs.push(IdentityDoc {
+                id: doc_id,
+                title,
+                topic: clip(&doc_meta.topic, 100),
+                enabled: doc_meta.enabled,
+                updated: now,
+                content_bytes: text.len(),
+            });
+        }
+
+        let mut links = Vec::with_capacity(source_def.links.len());
+        for (idx, link_meta) in source_def.links.iter().enumerate() {
+            let url = fetch::normalize_url(&link_meta.url)?;
+            let link_id = short_id(&format!("{url}-{idx}"), now);
+            let (content_bytes, fetched_at, fetch_error) = if link_meta.content_bytes > 0 {
+                if !valid_resource_name(&link_meta.id) {
+                    return Err("Invalid link id in Identity archive".into());
+                }
+                let entry_name = format!("{prefix}links/{}.md", link_meta.id);
+                let raw = read_zip_bounded(
+                    &mut archive,
+                    &entry_name,
+                    MAX_LINK_CONTENT_BYTES as u64,
+                    &url,
+                )?;
+                let text = String::from_utf8(raw)
+                    .map_err(|_| format!("Link snapshot for '{url}' is not valid UTF-8"))?;
+                write_atomic(
+                    &stage_dir.join("links").join(format!("{link_id}.md")),
+                    text.as_bytes(),
+                )?;
+                (text.len(), link_meta.fetched_at.or(Some(now)), None)
+            } else {
+                (
+                    0,
+                    link_meta.fetched_at,
+                    link_meta.fetch_error.as_deref().map(|e| clip(e, 400)),
+                )
+            };
+            links.push(IdentityLink {
+                id: link_id,
+                url,
+                title: clip(&link_meta.title, 200),
+                usage: clip(&link_meta.usage, 800),
+                fetched_at,
+                fetch_error,
+                content_bytes,
+                added: now,
+            });
+        }
+
+        let mut actions = Vec::with_capacity(source_def.actions.len());
+        for action in &source_def.actions {
+            let action_name = action.name.trim();
+            let prompt = action.prompt.trim();
+            if action_name.is_empty() || action_name.chars().count() > 80 {
+                return Err("Invalid action name in Identity archive".into());
+            }
+            if prompt.is_empty() || prompt.len() > 16 * 1024 {
+                return Err("Invalid action prompt in Identity archive".into());
+            }
+            let revision = format!("{:032x}", rand::random::<u128>());
+            actions.push(IdentityAction {
+                id: revision.clone(),
+                revision,
+                name: action_name.to_owned(),
+                prompt: prompt.to_owned(),
+                on_load: false,
+                every_minutes: None,
+                scheduled_at: None,
+            });
+        }
+
+        let address_name = source_def
+            .address_name
+            .as_deref()
+            .map(|s| clip(s, 80))
+            .filter(|s| !s.is_empty());
+        let icon = {
+            let ic: String = source_def.icon.trim().chars().take(4).collect();
+            if ic.is_empty() { "◈".to_owned() } else { ic }
+        };
+        let accent = {
+            let trimmed = source_def.accent.trim();
+            if valid_color(trimmed) {
+                trimmed.to_owned()
+            } else {
+                String::new()
+            }
+        };
+        let mut def = IdentityDef {
+            version: VERSION,
+            id: id.clone(),
+            name,
+            address_name,
+            description: clip(&source_def.description, 400),
+            icon,
+            accent,
+            created: now,
+            updated: now,
+            changed_by_agent: false,
+            files,
+            links,
+            docs,
+            actions,
+            project: String::new(),
+        };
+        self.write_def(stage_dir, &mut def)?;
+
+        let dest_dir = root.join(&id);
+        let staged_path = stage.keep();
+        if let Err(err) = fs::rename(&staged_path, &dest_dir) {
+            let _ = fs::remove_dir_all(&staged_path);
+            return Err(format!("Could not finish importing Identity: {err}"));
+        }
+        self.read_full_unlocked(&id)
     }
 
     pub fn update_meta(&self, id: &str, patch: MetaPatch) -> Result<IdentityFull, String> {
@@ -1292,6 +1556,69 @@ impl Store {
     }
 }
 
+fn valid_resource_name(name: &str) -> bool {
+    !name.contains(['/', '\\', ':']) && !matches!(name, "" | "." | "..")
+}
+
+fn find_archive_prefix(archive: &mut zip::ZipArchive<File>) -> Result<String, String> {
+    if archive.by_name("identity.json").is_ok() {
+        return Ok(String::new());
+    }
+    let mut prefix: Option<String> = None;
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|e| format!("Could not read ZIP archive: {e}"))?;
+        let Ok(name) = entry.name() else {
+            continue;
+        };
+        if let Some(folder) = name.strip_suffix("/identity.json")
+            && valid_resource_name(folder)
+            && folder != "__MACOSX"
+        {
+            if prefix.is_some() {
+                return Err("Archive contains more than one Identity".into());
+            }
+            prefix = Some(format!("{folder}/"));
+        }
+    }
+    prefix.ok_or_else(|| {
+        "This ZIP file is not a Dial Identity archive (missing identity.json)".to_owned()
+    })
+}
+
+fn read_zip_optional_bounded(
+    archive: &mut zip::ZipArchive<File>,
+    name: &str,
+    limit: u64,
+    label: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let entry = match archive.by_name(name) {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(err) => return Err(format!("Could not read {label} from archive: {err}")),
+    };
+    let mut buf = Vec::new();
+    entry
+        .take(limit + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Could not read {label} from archive: {e}"))?;
+    if buf.len() as u64 > limit {
+        return Err(format!("{label} in archive exceeds the size limit"));
+    }
+    Ok(Some(buf))
+}
+
+fn read_zip_bounded(
+    archive: &mut zip::ZipArchive<File>,
+    name: &str,
+    limit: u64,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    read_zip_optional_bounded(archive, name, limit, label)?
+        .ok_or_else(|| format!("Missing {label} in Identity archive"))
+}
+
 fn write_archive(dir: &Path, def: &IdentityDef, output: &mut File) -> io::Result<()> {
     use zip::write::SimpleFileOptions;
 
@@ -1301,7 +1628,7 @@ fn write_archive(dir: &Path, def: &IdentityDef, output: &mut File) -> io::Result
     serde_json::to_writer_pretty(&mut zip, def)?;
     // Only export manifest entries, never orphaned or unrelated files.
     let mut add = |folder: &str, name: &str| -> io::Result<()> {
-        if name.contains(['/', '\\', ':']) || matches!(name, "" | "." | "..") {
+        if !valid_resource_name(name) {
             return Err(io::Error::other("Invalid Identity resource name"));
         }
         let parent = dir.join(folder.trim_end_matches('/'));

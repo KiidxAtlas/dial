@@ -395,7 +395,7 @@ function more(event: MouseEvent) {
       <button class="icon-btn" title="More file actions" aria-label="More file actions" @click="more"><Icon name="more" :size="14" /></button>
     </div>
     <div class="scope-bar">
-      <div v-if="!tracked" class="scopes" role="tablist" aria-label="Diff view" @keydown="navigateScope">
+      <div v-if="!tracked" class="segmented scopes" role="tablist" aria-label="Diff view" @keydown="navigateScope">
         <button v-for="mode in modes" :key="mode" role="tab" :aria-selected="scope === mode" :tabindex="scope === mode ? 0 : -1" class="scope-tab" :class="{ on: scope === mode }" @click="scope = mode">
           {{ mode === 'all' ? 'All' : mode === 'unstaged' ? 'Unstaged' : 'Staged' }}
         </button>
@@ -669,31 +669,7 @@ section[aria-current] .hunk { box-shadow: inset 2px 0 var(--accent); color: var(
   gap: var(--space-xs-sm);
   padding-bottom: var(--space-xs-sm);
 }
-.scopes {
-  display: inline-flex;
-  gap: var(--space-xxs);
-  padding: var(--space-xxs);
-  border-radius: var(--radius-sm);
-  background: var(--active);
-}
-.scope-tab {
-  border: 0;
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: var(--text-xs);
-  min-height: 28px;
-  padding: 3px 10px;
-  border-radius: calc(var(--radius-sm) - 1px);
-  cursor: pointer;
-}
-.scope-tab:hover { background: var(--hover); color: var(--text); }
 .scope-tab:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
-.scope-tab.on {
-  background: var(--raised);
-  color: var(--text);
-  box-shadow: var(--shadow-lift);
-}
 .note {
   margin: 0;
   padding: 0 var(--space-xs);

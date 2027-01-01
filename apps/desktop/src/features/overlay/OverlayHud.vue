@@ -166,7 +166,6 @@ onMounted(async () => {
 .badge {
   font-weight: 600;
   color: var(--accent);
-  text-transform: uppercase;
   font-size: 10px;
   letter-spacing: 0.06em;
 }

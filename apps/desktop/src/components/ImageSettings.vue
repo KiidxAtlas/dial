@@ -3,6 +3,7 @@
 // settings for that model (the terminal's `/image settings`). Reads `image_settings`; the model is
 // the `image` role, and per-model values save as one `image.models.<key>` entry.
 import { computed, onMounted, ref } from "vue";
+import ErrorNotice from "./ErrorNotice.vue";
 import LoadingRows from "./LoadingRows.vue";
 import type { OpenSnapshot } from "../types";
 import { showToast } from "../bridge";
@@ -177,8 +178,8 @@ const word = (s: string) => (s === "auto" ? "Automatic" : s[0].toUpperCase() + s
       <button v-if="live" class="btn btn-secondary" :disabled="loading || busy" @click="load(true)"><Icon name="refresh" :size="14" /> {{ refreshing ? "Refreshing…" : "Refresh" }}</button>
     </template>
 
-    <div v-if="!live" class="empty">Connect to the Dial engine to change image settings.</div>
-    <div v-else-if="error" class="empty bad">{{ error }}</div>
+    <div v-if="!live" class="s-empty">Connect to the Dial engine to change image settings.</div>
+    <ErrorNotice v-else-if="error" title="Could not load image settings" :error="error" :busy="loading" @retry="load(true)" />
     <template v-else-if="page">
       <SGroup title="Model">
         <div class="status" :class="page.ok ? 'ok' : 'bad'">
@@ -268,7 +269,7 @@ const word = (s: string) => (s === "auto" ? "Automatic" : s[0].toUpperCase() + s
           <SRow v-if="lora" label="LoRA strength" description="1.0 is full strength.">
             <SNumber :model-value="lora.scale ?? 1" :min="-page.options.lora_scale_limit" :max="page.options.lora_scale_limit" :step="0.05" label="LoRA strength" @update:model-value="setLoraScale" />
           </SRow>
-          <p v-if="(entry.loras?.length ?? 0) > 1" class="note">{{ entry.loras!.length - 1 }} more LoRA{{ entry.loras!.length > 2 ? "s are" : " is" }} stacked after this one; edit them in the terminal with /image settings.</p>
+          <p v-if="(entry.loras?.length ?? 0) > 1" class="s-note">{{ entry.loras!.length - 1 }} more LoRA{{ entry.loras!.length > 2 ? "s are" : " is" }} stacked after this one; edit them in the terminal with /image settings.</p>
         </template>
       </SGroup>
     </template>
@@ -311,18 +312,6 @@ const word = (s: string) => (s === "auto" ? "Automatic" : s[0].toUpperCase() + s
 }
 .status.bad > svg,
 .status.bad b {
-  color: var(--danger);
-}
-.note {
-  padding: var(--space-sm) var(--space-md-lg) var(--space-md);
-  font-size: var(--text-xs);
-  color: var(--text-faint);
-}
-.empty {
-  padding: var(--space-xl) 0;
-  color: var(--text-muted);
-}
-.empty.bad {
   color: var(--danger);
 }
 </style>

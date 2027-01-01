@@ -13,7 +13,7 @@ import { draftFor } from "../drafts";
 import AttachmentChip from "./AttachmentChip.vue";
 import Icon from "./Icon.vue";
 
-const props = defineProps<{ snap: OpenSnapshot; question: Question }>();
+const props = defineProps<{ snap: OpenSnapshot; question: Question; /** Shown in the work, not above the message box. */ inline?: boolean }>();
 
 // Composer keys the card by worker and question, not by the changing snapshot.
 const owner = questionOwner(props.snap);
@@ -100,6 +100,16 @@ function toggle(item: QuestionItem, label: string) {
   } else {
     pick.selected = [label];
   }
+}
+
+/** One question with one answer: choosing it sends it. Text or images typed first are kept, so then
+ *  the choice waits for Answer. */
+const oneClick = computed(() => props.question.items.length === 1 && !!item.value?.options.length && !item.value.multi);
+const typed = computed(() => !!pick.value && (!!pick.value.custom.trim() || pick.value.attachments.length > 0));
+const chosen = computed(() => !!pick.value?.selected.length && !pick.value.preselected);
+function choose(item: QuestionItem, label: string) {
+  toggle(item, label);
+  if (oneClick.value && !typed.value) void submit();
 }
 
 function clearChoice() {
@@ -204,6 +214,9 @@ async function reply(action: 'sending' | 'skipping', send: () => Promise<boolean
   } else form.reply = null;
 }
 
+/** Short answers with nothing to explain sit side by side. */
+const brief = computed(() => !!item.value?.options.every(option => !option.description && !option.preview && option.label.length <= 32));
+
 /** Enter moves to the next question, and on the last one sends every answer. */
 function next() {
   if (!item.value || !done(item.value)) return;
@@ -228,23 +241,23 @@ function onKey(event: KeyboardEvent) {
 </script>
 
 <template>
-  <section ref="card" class="card question" :class="{ sent }" aria-live="polite" @keydown.enter.capture="guardEnter">
+  <section ref="card" class="card question" :class="{ sent, inline, quick: oneClick }" aria-live="polite" @keydown.enter.capture="guardEnter">
     <!-- Only the question scrolls, so the actions stay in reach. -->
     <div v-if="item" :key="item.id" ref="scrollBox" class="items scroll-x">
       <div class="item">
         <div class="ask">
-          <div v-if="item.header || question.items.length > 1" class="context">
+          <div v-if="!oneClick && (item.header || question.items.length > 1)" class="context">
             <span v-if="item.header" class="header">{{ item.header }}</span>
             <span v-if="question.items.length > 1" class="count">Question {{ step + 1 }} of {{ question.items.length }}</span>
           </div>
-          <div class="ask-line"><span class="card-icon" aria-hidden="true"><Icon name="help" :size="14" /></span><p role="heading" aria-level="3">{{ item.text }}</p></div>
+          <p role="heading" aria-level="3">{{ item.text }}</p>
         </div>
-        <div v-if="answerable && item.options.length" class="hint">
-          {{ item.multi ? "Choose any that apply" : "Choose one" }}
+        <div v-if="answerable && item.options.length && (!oneClick || (chosen && !sent))" class="hint">
+          <template v-if="!oneClick">{{ item.multi ? "Choose any that apply" : "Choose one" }}</template>
           <button v-if="!item.multi && pick?.selected.length" class="clear" :disabled="sent" @click="clearChoice">Clear choice</button>
         </div>
-        <template v-if="answerable">
-          <div v-if="item.options.length" class="options" :role="item.multi ? 'group' : 'radiogroup'" :aria-label="item.text">
+        <div v-if="answerable" class="reply" :class="{ row: oneClick && brief }">
+          <div v-if="item.options.length" class="options" :class="{ brief }" :role="item.multi ? 'group' : 'radiogroup'" :aria-label="item.text">
             <button
               v-for="(option, index) in item.options"
               :key="option.label"
@@ -255,7 +268,7 @@ function onKey(event: KeyboardEvent) {
               :tabindex="item.multi || index === radioIndex ? 0 : -1"
               @keydown="navigateOption($event, index)"
               :disabled="sent"
-              @click="toggle(item, option.label)"
+              @click="choose(item, option.label)"
             >
               <span class="mark" :class="item.multi ? 'box' : 'circle'">
                 <Icon v-if="picks[item.id]?.selected.includes(option.label)" name="check" :size="11" />
@@ -279,7 +292,7 @@ function onKey(event: KeyboardEvent) {
               data-prose
               :disabled="sent"
               :aria-label="item.text"
-              :placeholder="pick.selected.length && !pick.preselected ? 'Add details…' : item.options.length ? 'Or type your own answer…' : 'Type your answer…'"
+              :placeholder="pick.selected.length && !pick.preselected ? 'Add details…' : oneClick ? 'Something else…' : item.options.length ? 'Or type your own answer…' : 'Type your answer…'"
               @keydown="onKey"
               @paste="onPaste(item, $event)"
             />
@@ -297,7 +310,7 @@ function onKey(event: KeyboardEvent) {
           <div v-if="picks[item.id]?.attachments.length" class="thumbs">
             <AttachmentChip v-for="a in picks[item.id].attachments" :key="a.key" :name="a.name" :url="a.url" :path="a.path" :disabled="sent" @remove="detach(item, a.key)" />
           </div>
-        </template>
+        </div>
       </div>
     </div>
 
@@ -307,7 +320,7 @@ function onKey(event: KeyboardEvent) {
       <button v-if="!last" class="btn btn-primary" :disabled="sent || !item || !done(item)" @click="next">
         Next <Icon name="chevronRight" :size="13" />
       </button>
-      <button v-else class="btn btn-primary" :disabled="!canSubmit" @click="submit">
+      <button v-else-if="!oneClick || typed || chosen" class="btn btn-primary" :disabled="!canSubmit" @click="submit">
         <Icon name="check" :size="14" /> {{ question.items.length > 1 ? "Send answers" : "Answer" }}
       </button>
       <button v-if="step > 0" class="btn btn-secondary" :disabled="sent" @click="step--">Back</button>
@@ -336,12 +349,12 @@ function onKey(event: KeyboardEvent) {
   container-type: inline-size;
   padding: var(--space-md-lg) var(--space-lg);
   border-radius: var(--radius-lg);
-  background: var(--glass);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--border-strong);
-  --tone: var(--accent);
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+  --tone: var(--warning);
 }
+/* The composer styles every card above it; a question keeps its own edge. */
+.card.question { border-color: color-mix(in srgb, var(--warning) 45%, transparent); }
 .context {
   display: flex;
   align-items: baseline;
@@ -369,17 +382,15 @@ function onKey(event: KeyboardEvent) {
   margin: var(--space-xs) 0 0;
 }
 .clear { margin-left: var(--space-sm); color: var(--text-muted); text-decoration: underline; }
-.option:focus-visible, .custom:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.ask-line { display: flex; align-items: flex-start; gap: var(--space-sm); }
-.ask-line p { min-width: 0; padding-top: 2px; }
-.card-icon { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.option:focus-visible, .custom:focus-visible { outline: 2px solid var(--focus-border); outline-offset: -2px; }
 .key { margin-left: var(--space-xs-sm); padding: 0 var(--space-xs); border: 0; background: color-mix(in srgb, currentColor 14%, transparent); color: inherit; font-size: var(--text-xs); opacity: 0.7; }
 /* A narrow card needs its width and height for the question and answers. */
-@media (max-width: 520px) { .key, .card-icon { display: none; } .ask-line p { padding-top: 0; } }
+@media (max-width: 520px) { .key { display: none; } }
 .ask p {
   margin: 0;
-  font-size: var(--text-md);
-  font-weight: 600;
+  font-size: var(--text-input);
+  font-weight: 550;
+  color: var(--text-strong);
   user-select: text;
   -webkit-user-select: text;
 }
@@ -402,6 +413,21 @@ function onKey(event: KeyboardEvent) {
     background var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease);
 }
+.reply.row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); margin-top: var(--space-md); }
+.reply.row > * { margin-top: 0; }
+.reply.row > .custom-row { flex: 1 1 200px; }
+.quick .btn.attach { box-shadow: none; background: none; color: var(--text-faint); }
+.quick .btn.attach:is(:hover, :focus-visible) { color: var(--text); background: var(--hover); }
+.quick .actions { margin-top: var(--space-sm); }
+.quick .actions .btn.btn-secondary { box-shadow: none; background: none; color: var(--text-muted); }
+.quick .actions .btn.btn-secondary:hover:not(:disabled) { color: var(--text); background: var(--hover); }
+.quick .actions .key { display: none; }
+.card.inline { margin: var(--space-xs-sm) 0 var(--space-sm); }
+.options.brief { flex-flow: row wrap; gap: var(--space-sm); }
+.brief .option { width: auto; max-width: 100%; padding-block: 6px; }
+.brief[role="radiogroup"] .mark { display: none; }
+.brief[role="radiogroup"] .option.on { border-color: transparent; background: var(--primary); color: var(--bg); }
+.brief[role="radiogroup"] .option.on .suggested { color: inherit; opacity: 0.75; }
 .option:hover:not(:disabled) {
   background: var(--hover);
 }

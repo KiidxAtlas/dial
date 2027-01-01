@@ -20,14 +20,14 @@ async function demo(t, options = {}) {
   t.after(() => page.close());
   page.setDefaultTimeout(5000);
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/dev/ui-preview.html?state=demo&expand=0&settled&theme=dark`);
-  await page.locator('.turn-summary .file-pill').first().waitFor();
+  await page.locator('.turn-summary .files .file').first().waitFor();
   return page;
 }
 
 test(`${browserName}: a changed file points to the work that changed it, by pointer and by keyboard`, async t => {
   const page = await demo(t);
-  const chip = page.locator('.turn-summary .file-pill').first();
-  const run = page.locator('.run.linked');
+  const chip = page.locator('.turn-summary .files .file').first();
+  const run = page.locator('.work.linked');
   await chip.hover();
   await run.waitFor();
   assert.equal(await run.count(), 1, 'only the run that changed the file');
@@ -35,9 +35,9 @@ test(`${browserName}: a changed file points to the work that changed it, by poin
   await run.waitFor({ state: 'detached' });
   await chip.focus();
   await run.waitFor();
-  await run.locator('> .line').click();
+  await run.locator('.work-line').click();
   await chip.hover();
-  await page.locator('.tool.linked').first().waitFor();
+  await page.locator('.tool.linked, .routine.linked').first().waitFor();
   assert.equal(await run.count(), 0, 'an open run lets its calls answer');
 });
 
@@ -61,8 +61,9 @@ test(`${browserName}: outages stand apart from routine notices, and task items d
 
 test(`${browserName}: reduced motion opens calls and moves the tab highlight without animation`, async t => {
   const page = await demo(t, { reducedMotion: 'reduce' });
-  await page.locator('.k-run .run > .line').first().click();
-  assert.deepEqual(await page.locator('.calls').first().evaluate(el =>
+  await page.locator('.k-work .work-line').first().click();
+  await page.locator('.k-work .routine[aria-expanded=false]').first().click();
+  assert.deepEqual(await page.locator('.calls').filter({ has: page.locator('.call') }).first().evaluate(el =>
     [getComputedStyle(el, '::before').animationName, getComputedStyle(el.querySelector('.call')).animationName]), ['none', 'none']);
   const thumb = page.locator('.kind-compare .thumb').first();
   await thumb.waitFor();

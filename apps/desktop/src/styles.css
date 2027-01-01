@@ -40,12 +40,11 @@
   /* Hairline outlines around blocks (composer, cards, sheets). */
   --ink: rgb(255 255 255 / 14%);
   --composer-focus: rgb(255 255 255 / 22%);
-  --bubble-tint: 9%;
   --primary: #d2d3d4;
   --primary-hover: #e6e7e8;
   --scrim: rgb(8 10 12 / 34%);
   --glyph-shade: 0%;
-  --user-bubble: #252a30;
+  --user-bubble: #262a2e;
   --shadow-pop: 0 24px 64px rgb(0 0 0 / 52%), 0 0 0 1px rgb(255 255 255 / 10%);
   color-scheme: dark;
 }
@@ -81,7 +80,6 @@
   --ink: rgb(22 22 22 / 16%);
   --composer-focus: rgb(22 22 22 / 26%);
   /* Less accent in the bubble than in the dark set: on paper it turns the grey muddy. */
-  --bubble-tint: 3%;
   --primary: #161616;
   --primary-hover: #000000;
   --scrim: rgb(22 24 28 / 22%);
@@ -130,7 +128,7 @@
   --control-height: 30px;
   --disabled: 0.45; /* every unavailable control fades by the same amount */
 
-  --content: 800px;
+  --content: 720px;
   --inspector-width: 300px;
   --topbar: 48px;
 
@@ -147,20 +145,24 @@
   --text-base: 13px; /* buttons, inputs, group headings */
   --text-ui: 13.5px; /* setting labels, list rows */
   --text-md: 14px;
-  --text-input: 15px; /* the message box and large search fields */
+  --text-input: 15px; /* the message box, large search fields, request and error card titles */
   --text-lg: 16px; /* figures in stat tiles, dialog titles */
   --text-title: 22px; /* Settings page titles */
   --text-mono: 12.5px;
   --reading-size: var(--transcript-size, 16px);
-  --reading-lead-size: 1.06em;
+  --reading-lead-size: 1.25em;
 
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-in-out: cubic-bezier(.4, 0, .2, 1);
+  /* For things that push their neighbours: starts gently. Same curve as MOVE in disclosure.ts. */
+  --move: cubic-bezier(.45, .05, .15, 1);
   /* How long a change takes: hover and press feedback, things opening or moving, larger entrances.
      One-off effects (a pulse, a long fade) keep their own time. */
-  --dur-fast: 120ms;
-  --dur-base: 160ms;
-  --dur-slow: 240ms;
+  --dur-fast: 100ms;
+  --dur-base: 140ms;
+  --dur-slow: 200ms;
+  /* Side panels, chevrons and anything else that moves with resizing content. */
+  --dur-move: 260ms;
 
   /* Space between a popover and the control it opens from. */
   --pop-gap: 8px;
@@ -392,6 +394,7 @@ kbd {
 }
 .btn-danger {
   background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
   color: var(--danger);
 }
 .btn-danger:hover:not(:disabled) {
@@ -469,6 +472,32 @@ button.s-select {
 }
 .icon-btn:disabled {
   opacity: var(--disabled);
+}
+
+/* The top of every dialog: a title, an optional sentence, then icon buttons ending in Close. */
+.dialog-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-xs);
+}
+.dialog-head > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.dialog-head h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.dialog-head p {
+  margin: var(--space-xxs) 0 0;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .pill {
@@ -612,14 +641,31 @@ button.s-select {
 .prose a {
   color: var(--text);
   text-decoration: underline;
-  text-decoration-color: var(--border-strong);
+  text-decoration-color: var(--text-faint);
   text-underline-offset: 3px;
   cursor: pointer;
 }
 .prose a:hover {
-  text-decoration-color: var(--text-muted);
+  color: var(--text-strong);
+  text-decoration-color: currentColor;
 }
+/* Inline code that opens something: an outline sets it apart from code that does not. */
+.prose a:has(> code:only-child) { text-decoration: none; }
+.prose a > code:only-child { box-shadow: inset 0 0 0 1px var(--border-strong); }
+.prose a:hover > code:only-child { background: var(--active); color: var(--text-strong); }
 /* Image files the answer names: open the viewer. Never dragged by a click that wobbles. */
+/* A project file: its mark, name and line. The full path is in the tooltip. */
+.prose a.file-ref {
+  padding: .1em .4em; border-radius: var(--radius-xs); background: var(--surface); box-shadow: inset 0 0 0 1px var(--border-strong);
+  color: var(--text-strong); font-size: .94em; text-decoration: none; overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+.prose a.file-ref::before {
+  content: ""; display: inline-block; width: .95em; height: .95em; margin-right: .35em; vertical-align: -.12em; background: var(--accent);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.prose a.file-ref small { margin-left: .2em; font-size: 1em; color: var(--text-faint); }
+.prose a.file-ref:hover { background: var(--active); }
 .prose a.image-path {
   color: var(--accent);
   text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
@@ -799,7 +845,7 @@ button.s-select {
   border: 0;
   border-radius: 0;
   background: none;
-  animation: diagram-in 0.45s var(--ease) both;
+  animation: diagram-in var(--dur-slow) var(--ease) both;
 }
 @keyframes diagram-in {
   from { opacity: 0; transform: translateY(6px) scale(0.985); }

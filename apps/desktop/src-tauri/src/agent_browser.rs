@@ -294,8 +294,28 @@ pub fn tools() -> Value {
             "browser_screenshot",
             "Screenshot",
             true,
-            "A PNG of what the Browser panel shows (macOS and Windows).",
-            none,
+            "A PNG of the active Browser tab (macOS and Windows). Defaults to a 1280×800 desktop \
+             viewport instead of the narrow sidebar panel; pass `viewport` (desktop, tablet, phone, \
+             panel) or `width` and `height` for another size.",
+            json!({"type": "object", "properties": {
+                "viewport": {
+                    "type": "string",
+                    "enum": ["desktop", "tablet", "phone", "panel"],
+                    "description": "Viewport preset: desktop (1280×800, default), tablet (820×1180), phone (390×844), or panel (current sidebar size)"
+                },
+                "width": {
+                    "type": "integer",
+                    "minimum": 320,
+                    "maximum": 2560,
+                    "description": "Custom viewport width in logical pixels (requires `height`)"
+                },
+                "height": {
+                    "type": "integer",
+                    "minimum": 240,
+                    "maximum": 2560,
+                    "description": "Custom viewport height in logical pixels (requires `width`)"
+                }
+            }}),
         ),
         tool(
             "app_desktop",
@@ -1350,26 +1370,134 @@ pub fn call(app: &AppHandle, tool: &str, args: &Value) -> Result<Reply, String> 
         }
         "browser_screenshot" => {
             ensure_open(app)?;
+            let viewport = parse_screenshot_viewport(args)?;
             let _ = app.emit("agent-browser", json!({"kind": "show"}));
-            capture(app)
+            capture(app, viewport)
         }
         other => Err(format!("Unknown tool `{other}`")),
     }
 }
 
+/// Viewport requested for `browser_screenshot`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScreenshotViewport {
+    Desktop,
+    Tablet,
+    Phone,
+    Panel,
+    Custom { width: u32, height: u32 },
+}
+
+impl ScreenshotViewport {
+    #[cfg(any(target_os = "macos", windows, test))]
+    fn size(self) -> Option<(f64, f64)> {
+        match self {
+            Self::Desktop => Some(browser::DEFAULT_VIEWPORT),
+            Self::Tablet => Some((820.0, 1180.0)),
+            Self::Phone => Some((390.0, 844.0)),
+            Self::Panel => None,
+            Self::Custom { width, height } => Some((f64::from(width), f64::from(height))),
+        }
+    }
+}
+
+fn parse_screenshot_viewport(args: &Value) -> Result<ScreenshotViewport, String> {
+    let preset = args.get("viewport").filter(|v| !v.is_null());
+    let width = args.get("width").filter(|v| !v.is_null());
+    let height = args.get("height").filter(|v| !v.is_null());
+    if width.is_some() || height.is_some() {
+        if preset.is_some() {
+            return Err("Use either `viewport` or `width`/`height`, not both".into());
+        }
+        let parse = |value: Option<&Value>, min: u64, max: u64| -> Result<u32, String> {
+            let n = value
+                .and_then(Value::as_u64)
+                .ok_or("`width` (320-2560) and `height` (240-2560) must both be integers")?;
+            if (min..=max).contains(&n) {
+                Ok(n as u32)
+            } else {
+                Err("`width` (320-2560) and `height` (240-2560) must both be integers".into())
+            }
+        };
+        return Ok(ScreenshotViewport::Custom {
+            width: parse(width, 320, 2560)?,
+            height: parse(height, 240, 2560)?,
+        });
+    }
+    match preset {
+        None => Ok(ScreenshotViewport::Desktop),
+        Some(value) => match value.as_str() {
+            Some("desktop") => Ok(ScreenshotViewport::Desktop),
+            Some("tablet") => Ok(ScreenshotViewport::Tablet),
+            Some("phone") => Ok(ScreenshotViewport::Phone),
+            Some("panel") => Ok(ScreenshotViewport::Panel),
+            _ => Err("`viewport` must be desktop, tablet, phone or panel".into()),
+        },
+    }
+}
+
 #[cfg(any(target_os = "macos", windows))]
-fn capture(app: &AppHandle) -> Result<Reply, String> {
-    // Let the panel come up if the agent's call just showed it.
-    thread::sleep(Duration::from_millis(250));
-    let view = browser::active_view(app)?;
-    #[cfg(target_os = "macos")]
-    let png = screenshot::capture(&view, None)?;
-    #[cfg(windows)]
-    let png = screenshot_windows::capture(&view)?;
+fn wait_for_viewport(view: &tauri::Webview, width: f64, height: f64) {
+    let deadline = Instant::now() + Duration::from_millis(600);
+    while Instant::now() < deadline {
+        if let Ok(raw) = browser::eval_view_raw(
+            view,
+            "JSON.stringify([window.innerWidth, window.innerHeight])",
+            Duration::from_millis(250),
+        ) && let Ok(Value::Array(pair)) = browser::unwrap_json(&raw)
+            && pair.len() == 2
+            && let (Some(w), Some(h)) = (pair[0].as_f64(), pair[1].as_f64())
+            && (w - width).abs() <= 2.0
+            && (h - height).abs() <= 2.0
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    // Let responsive layout, ResizeObservers and the compositor paint the resized frame.
+    thread::sleep(Duration::from_millis(150));
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn capture(app: &AppHandle, viewport: ScreenshotViewport) -> Result<Reply, String> {
+    let target = viewport.size();
+    let (png, actual) = browser::with_capture_viewport(app, target, |view, resized| {
+        if resized && let Some((width, height)) = target {
+            wait_for_viewport(view, width, height);
+        } else {
+            // Let the panel come up if the agent's call just showed it.
+            thread::sleep(Duration::from_millis(250));
+        }
+        let actual = target
+            .map(|(w, h)| (w.round() as u32, h.round() as u32))
+            .or_else(|| {
+                browser::eval_view_raw(
+                    view,
+                    "JSON.stringify([window.innerWidth, window.innerHeight])",
+                    Duration::from_millis(250),
+                )
+                .ok()
+                .and_then(|raw| browser::unwrap_json(&raw).ok())
+                .and_then(|val| {
+                    let pair = val.as_array()?;
+                    let w = pair.first()?.as_f64()?.round() as u32;
+                    let h = pair.get(1)?.as_f64()?.round() as u32;
+                    (w > 0 && h > 0).then_some((w, h))
+                })
+            });
+        #[cfg(target_os = "macos")]
+        let png = screenshot::capture(view, None)?;
+        #[cfg(windows)]
+        let png = screenshot_windows::capture(view)?;
+        Ok((png, actual))
+    })?;
     let state = app.state::<Browser>().current();
+    let size_suffix = actual
+        .map(|(w, h)| format!(" at {w}×{h}"))
+        .unwrap_or_default();
     screenshot_wire::reply(
         format!(
-            "Screenshot of {} ({})",
+            "Screenshot of {} ({}){size_suffix}",
             clip(&state.title, 512),
             clip(&state.url, 2048)
         ),
@@ -1378,7 +1506,7 @@ fn capture(app: &AppHandle) -> Result<Reply, String> {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn capture(_app: &AppHandle) -> Result<Reply, String> {
+fn capture(_app: &AppHandle, _viewport: ScreenshotViewport) -> Result<Reply, String> {
     Err("Screenshots of the Browser panel are available on macOS and Windows".into())
 }
 

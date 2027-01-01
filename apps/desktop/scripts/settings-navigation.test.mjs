@@ -15,7 +15,7 @@ test(`${browserName}: Settings hubs open an available child from welcome, includ
   await heading('Image generation').waitFor();
   await settings.getByText('Open a project to change these settings.', { exact: true }).waitFor();
   const search = settings.getByRole('textbox', { name: 'Search settings' });
-  for (const [query, destination] of [['Model settings', 'Image generation']]) {
+  for (const [query, destination] of [['Model tuning', 'Image generation']]) {
     await search.fill(query);
     await settings.getByRole('button', { name: new RegExp(`^${query} `) }).press('Enter');
     await heading(destination).waitFor();
@@ -24,7 +24,7 @@ test(`${browserName}: Settings hubs open an available child from welcome, includ
   }
   await settings.getByRole('button', { name: 'Appearance', exact: true }).press('Enter');
   await heading('Appearance').waitFor();
-  assert.equal(await settings.getByRole('button', { name: 'Interface group' }).count(), 1);
+  assert.equal(await settings.getByRole('button', { name: 'Preferences group' }).count(), 1);
   assert.equal(await settings.getByRole('button', { name: 'Appearance', exact: true }).count(), 1);
   await settings.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Notifications', exact: true }).press('Enter');
   await heading('Notifications').waitFor();
@@ -56,14 +56,15 @@ test(`${browserName}: narrow Settings shows whole navigation buttons after openi
     assert.deepEqual(clipped, []);
   };
   await whole();
+  await strip.getByRole('button', { name: 'Advanced group' }).press('Enter');
   await strip.evaluate(el => { el.scrollLeft += 173; });
   await whole();
   await strip.getByRole('button', { name: 'Voice', exact: true }).tap();
   await expectCurrent('Voice');
   for (const width of [320, 540, 400]) {
     await page.setViewportSize({ width, height: 720 });
-    await strip.getByRole('button', { name: 'Model settings', exact: true }).press('Enter');
-    await expectCurrent('Model settings');
+    await strip.getByRole('button', { name: 'Model tuning', exact: true }).press('Enter');
+    await expectCurrent('Model tuning');
     const buttons = strip.locator('button:visible');
     await buttons.first().focus();
     const count = await buttons.count();
@@ -103,17 +104,22 @@ for (const width of [400, 1280]) for (const project of [true, false]) {
     const page = await preview(t, { viewport: { width, height: 720 } });
     const pages = await page.evaluate(async project => {
       const { ui } = await import('/src/ui.ts');
-      const { PAGES } = await import('/src/settingsNav.ts');
+      const { PAGES, pageOfSetting } = await import('/src/settingsNav.ts');
       if (!project) window.__preview.patch({ workspace: null, sessionId: null, settingsPage: null });
       ui.settingsOpen = true;
-      return PAGES;
+      if (!project) return PAGES;
+      while (!window.__preview.snap.settingsPage) await new Promise(resolve => setTimeout(resolve, 20));
+      // Engine-only pages are listed when the preview's settings land on them.
+      const { isCompactionSetting } = await import('/src/compactionSettings.ts');
+      const filled = new Set(window.__preview.snap.settingsPage.settings.map(s => isCompactionSetting(s.key) ? 'compaction' : pageOfSetting(s)));
+      return PAGES.filter(p => !p.engineOnly || filled.has(p.id));
     }, project);
-    if (project) await page.waitForFunction(() => window.__preview.snap.settingsPage !== null);
     const settings = page.locator('section.settings');
     const menu = settings.getByRole('navigation', { name: 'Settings pages' });
     const body = settings.locator('.body');
     const button = (nav, name) => nav.getByRole('button', { name, exact: true });
     const failures = [];
+    await menu.getByRole('button', { name: 'Advanced group' }).press('Enter');
     // Drive the real buttons rather than setting ui.settingsTab. Hubs open their first
     // visible child; on welcome even the Tools parent has only its non-engine children.
     for (const entry of pages.filter(p => !p.parent)) {
@@ -125,7 +131,7 @@ for (const width of [400, 1280]) for (const project of [true, false]) {
         continue;
       }
       await item.press('Enter');
-      if (entry.hub) assert.ok((await item.innerText()).includes(entry.label), entry.id);
+      if (entry.hub) assert.ok([entry.label, entry.shortLabel].includes((await item.locator('span:visible').first().innerText()).trim()), entry.id);
       assert.equal(await item.getAttribute('aria-current'), 'page', entry.id);
       const tabs = body.getByRole('navigation', { name: `${entry.label} pages`, exact: true });
       assert.equal(await tabs.getByRole('button').count(), members.length > 1 ? members.length : 0, entry.id);
@@ -135,8 +141,7 @@ for (const width of [400, 1280]) for (const project of [true, false]) {
           if (member !== members[0]) await tab.press('Enter');
           assert.equal(await tab.getAttribute('aria-current'), 'page', member.id);
         }
-        const title = member.id === 'library' ? 'Model library'
-          : member.id === 'training' && project ? 'LoRA / DoRA training' : member.label;
+        const title = member.label;
         const heading = body.getByRole('heading', { name: title, level: 2, exact: true });
         await heading.waitFor();
         const unavailable = body.getByText('Open a project to change these settings.', { exact: true });
@@ -194,7 +199,7 @@ test(`${browserName}: a changed switch names its default in words, and the chang
   await settings.getByRole('heading', { name: 'Changed settings' }).waitFor();
   assert.doesNotMatch(await settings.locator('.body').innerText(), /Default: (true|false|auto)\b/);
   await settings.getByRole('button', { name: 'Show all pages' }).click();
-  await settings.getByRole('heading', { name: 'Overview', level: 2 }).waitFor();
+  await settings.getByRole('heading', { name: 'Home', level: 2 }).waitFor();
 });
 
 test(`${browserName}: a project trigger can be inspected and reset without editing its linked values separately`, async t => {

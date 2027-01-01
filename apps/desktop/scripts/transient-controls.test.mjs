@@ -116,7 +116,7 @@ test(`${browserName}: shortcuts own focus and Escape during rapid reopen`, async
     await page.keyboard.press(`${mod}+/`);
     await filter.waitFor();
     await page.keyboard.press('Shift+Tab');
-    assert.equal(await page.locator('.overlay .close:focus').count(), 1);
+    assert.ok(await page.locator('.overlay').getByRole('button', { name: 'Close', exact: true }).evaluate(el => el === document.activeElement));
     await page.keyboard.press('Tab');
     assert.ok(await filter.evaluate(el => el === document.activeElement));
     await page.keyboard.press(`${mod}+k`);

@@ -13,16 +13,16 @@ import { imageChoices, type ImageRoute, type RoleModel } from "./imageModels";
 import { inventoryRows, legacyInventoryNotice, requestInventory, roleSelectable, type ModelRole } from "./roleInventory";
 
 export const ROLES: { id: string; label: string; detail: string; chat: boolean }[] = [
-  { id: "small", label: "Quick jobs", detail: "Summarizes long chats, writes commit messages and looks things up. A fast, cheap model works well. The terminal calls this Small.", chat: true },
-  { id: "task", label: "Delegated work", detail: "Does the work Dial hands to helpers, such as building one part of a change. The terminal calls this Task.", chat: true },
-  { id: "companion", label: "Companion chat", detail: "Answers in Companion and reports progress. Work it hands off uses Delegated work.", chat: true },
-  { id: "coach", label: "Second opinion", detail: "Steps in with advice when the chat model gets stuck. A stronger model works well. The terminal calls this Coach.", chat: true },
-  { id: "tester", label: "Review and testing", detail: "Checks changes and runs tests. The terminal calls this Tester.", chat: true },
-  { id: "memory", label: "Memory", detail: "Picks out and tidies what Dial remembers. Unassigned, automatic retention uses Quick jobs or pauses. Local memory and Sharpshooter stay inactive.", chat: true },
-  { id: "decision", label: "Quick decisions", detail: "Makes small yes-or-no and pick-one choices. Unassigned, it uses Quick jobs, then the main model. The terminal calls this Decision.", chat: true },
-  { id: "embedding", label: "Finding by meaning", detail: "Lets memory and search match meaning, not only exact words. This role has no main model fallback. The terminal calls this Embedding.", chat: false },
+  { id: "small", label: "Small", detail: "Summarizes long chats, writes commit messages and looks things up. A fast, cheap model works well.", chat: true },
+  { id: "task", label: "Task", detail: "Does the work Dial hands to helpers, such as building one part of a change.", chat: true },
+  { id: "companion", label: "Companion", detail: "Answers in Companion and reports progress. Work it hands off uses Task.", chat: true },
+  { id: "coach", label: "Coach", detail: "Steps in with advice when the chat model gets stuck. A stronger model works well.", chat: true },
+  { id: "tester", label: "Tester", detail: "Checks changes and runs tests.", chat: true },
+  { id: "memory", label: "Memory", detail: "Picks out and tidies what Dial remembers. Unassigned, automatic retention uses Small or pauses. Local memory and Sharpshooter stay inactive.", chat: true },
+  { id: "decision", label: "Decision", detail: "Makes small yes-or-no and pick-one choices. Unassigned, it uses Small, then Main.", chat: true },
+  { id: "embedding", label: "Embedding", detail: "Lets memory and search match meaning, not only exact words. This role has no main model fallback.", chat: false },
   { id: "image", label: "Image", detail: "Generates images.", chat: false },
-  { id: "listen", label: "Hearing", detail: "Hears replay sound clips when the main model can’t take audio. Without an audio-capable model, Dial can’t listen to these clips.", chat: true },
+  { id: "listen", label: "Listen", detail: "Hears replay sound clips when the main model can’t take audio. Without an audio-capable model, Dial can’t listen to these clips.", chat: true },
 ];
 
 export interface Selection { provider: string; model: string; thinking?: string | null; [key: string]: unknown }

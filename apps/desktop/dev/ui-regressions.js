@@ -70,7 +70,7 @@ export async function providerScenarios() {
   const results = [];
   try {
     if (!document.querySelector('.settings')) await openSettings();
-    await click(document, 'Providers');
+    await click(document, 'Models & providers');
     await put('global-check', 'global', { base_url: 'https://global.example/v1', label: 'Global check' });
     await put('project-check', 'project', { base_url: 'https://project.example/v1', label: 'Project check' });
     await put('mixed-check', 'global', { base_url: 'https://mixed.example/v1', label: 'Lower layer', api_key_env: 'FIXTURE_KEY' });
@@ -132,8 +132,8 @@ export async function providerScenarios() {
     const sameJournal = state.snap.sessionId;
     state.patch({ engineId: worker + 1, settingsPage: null });
     pending.resolve({ applied: 'rebuild' });
-    // Both buttons stay disabled while a save is running.
-    await until(() => (button(document, 'Add provider') || button(document, 'Custom endpoint')) && !note('Applying…'), 'old save settled');
+    // The button stays disabled while a save is running.
+    await until(() => button(document, 'Add endpoint') && !note('Applying…'), 'old save settled');
     assert(state.snap.sessionId === sameJournal && oldReads() === readCount && !note('Saved on original worker'), 'A replaced worker refreshed or showed old feedback');
     results.push('replace worker while applying without retargeting the refresh');
 
@@ -329,7 +329,8 @@ export async function questionScenarios() {
     input().dispatchEvent(new Event('input', { bubbles: true }));
   };
   const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
-  const pending = () => action('Skip')?.disabled && action('Answer')?.disabled;
+  // With choices to click, Answer appears only once there is something to send.
+  const pending = () => action('Skip')?.disabled && action('Answer')?.disabled !== false;
   const question = id => {
     shown = `${base.items[0].text} (${id})`;
     return { id, items: [{ ...base.items[0], text: shown }] };
@@ -748,16 +749,19 @@ export async function toolProgressScenarios() {
   const entries = state.snap.entries;
   const check = entries.find(entry => entry.kind === 'tool' && entry.state === 'running' && entry.check);
   assert(check, 'Use the running check preview fixture');
-  const currentRun = () => document.querySelector('.run.running');
+  const currentRun = () => document.querySelector('.k-work .run.running')?.closest('.work');
+  const approvals = state.snap.approvals;
   try {
-    await until(() => currentRun()?.querySelector('.meter.results'), 'colored check meter');
+    // A pending approval takes over the line; this is about the call that is running.
+    state.patch({ approvals: [] });
+    await until(() => currentRun()?.querySelector('.meter.results') && currentRun().textContent.includes('Verifying'), 'colored check meter');
     assert(currentRun().textContent.includes('Verifying') && currentRun().textContent.includes('8 passed'), 'Check progress is not labeled distinctly');
     state.patch({ entries: entries.map(entry => entry === check ? { ...entry, activity: 'run', check: false } : entry) });
     await until(() => currentRun()?.textContent.includes('Running commands'), 'ordinary shell progress');
     assert(currentRun().querySelector('.meter:not(.results)') && !currentRun().querySelector('.meter.results'), 'Ordinary command output was styled as evidence of a check');
     return ['check activity alone enables result coloring'];
   } finally {
-    state.patch({ entries });
+    state.patch({ entries, approvals });
   }
 }
 
@@ -772,16 +776,17 @@ export async function toolOutcomeScenarios() {
   });
   const failed = { ...tool('check-1', 'verify', 'unit tests', 'checkFailed'), retryKey: 'unit tests' };
   const passed = { ...tool('check-2', 'verify', 'unit tests', 'checkPassed', 'succeeded'), retryKey: 'unit tests' };
-  const run = () => document.querySelector('.run:has(.line)');
+  const run = () => document.querySelector('.scroller .work');
+  const turnRunning = state.snap.turnRunning;
   try {
-    state.patch({ entries: [failed, tool('command', 'run', 'git diff --check', 'commandFailed'), tool('search', 'search', 'src', 'toolError')] });
+    state.patch({ turnRunning: false, entries: [failed, tool('command', 'run', 'git diff --check', 'commandFailed'), tool('search', 'search', 'src', 'toolError')] });
     await until(() => run()?.textContent.includes('Check failed'), 'collapsed check failure');
     assert(run().textContent.includes('Command failed') && run().textContent.includes('Tool error'), 'Distinct failures were not visible in the collapsed run');
     assert(!run().textContent.includes('Example diagnostic output'), 'Diagnostics are visible without expansion');
     state.patch({ entries: [...state.snap.entries, passed] });
-    await until(() => run()?.textContent.includes('Passed on rerun'), 'collapsed rerun result');
-    assert(!run().querySelector('.line').textContent.includes('Check failed'), 'Recovered check still counted as a current failure');
-    run().querySelector('.line').click();
+    await until(() => !run()?.querySelector('.work-line').textContent.includes('Check failed'), 'recovered check leaves the work line');
+    assert(run().querySelector('.work-line').textContent.includes('Command failed'), 'An unrelated failure was retired with it');
+    run().querySelector('.work-line').click();
     const row = await until(() => document.querySelector('[data-tool="check-1"]'), 'historical failed check');
     assert(row.textContent.includes('Check failed') && !row.textContent.includes('status: error'), 'Original failure is missing or too noisy');
     assert(document.querySelector('[data-tool="check-2"]').textContent.includes('Passed on rerun'), 'Passing row did not explain the rerun');
@@ -795,13 +800,13 @@ export async function toolOutcomeScenarios() {
       tool('cancelled', 'run', 'sleep', 'cancelled'),
       tool('accepted', 'run', 'inspection', 'expectedExit', 'succeeded'),
     ] });
-    const summary = await until(() => run()?.querySelector('.line')?.textContent.includes('Expected exit') && run().querySelector('.line'), 'classified outcomes');
+    const summary = await until(() => run()?.textContent.includes('Expected exit') && run(), 'classified outcomes');
     for (const label of ['Invalid call', 'Unsupported operation', 'Provider unavailable', 'Stopped']) {
-      assert(summary.textContent.includes(label), `Missing ${label} in run summary`);
+      assert(summary.textContent.includes(label), `Missing ${label} in the opened work`);
     }
     assert(!/Check (failed|passed)/.test(summary.textContent), 'Non-check outcome counted as verification');
     return ['distinct outcomes and recovered checks stay visible without opening diagnostics'];
   } finally {
-    state.patch({ entries });
+    state.patch({ entries, turnRunning });
   }
 }

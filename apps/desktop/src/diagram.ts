@@ -35,9 +35,9 @@ const STYLE = `
   .xychart-bar { stroke: none !important; }
   ${Array.from({ length: 8 }, (_, i) => `svg .xychart-bar.xychart-color-${i} { fill: color-mix(in srgb, var(--xychart-color-${i}) 82%, var(--bg)); }`).join('\n  ')}
   @media (prefers-reduced-motion: no-preference) {
-    .edge[pathLength] { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw .7s var(--at, .2s) cubic-bezier(0.4, 0, 0.2, 1) forwards, appear .2s var(--at, .2s) both; }
-    .node, .actor, .edge-label, .message, .xychart-dot { animation: rise .45s var(--at, 0s) cubic-bezier(0.2, 0.8, 0.2, 1) both; }
-    path.xychart-bar { transform-box: fill-box; transform-origin: bottom; animation: grow .6s var(--at, 0s) cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+    .edge[pathLength] { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw .4s var(--at, .2s) cubic-bezier(0.4, 0, 0.2, 1) forwards, appear .2s var(--at, .2s) both; }
+    .node, .actor, .edge-label, .message, .xychart-dot { animation: rise .2s var(--at, 0s) cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+    path.xychart-bar { transform-box: fill-box; transform-origin: bottom; animation: grow .3s var(--at, 0s) cubic-bezier(0.2, 0.8, 0.2, 1) both; }
     @keyframes draw { to { stroke-dashoffset: 0; } }
     @keyframes appear { from { opacity: 0; } }
     @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
